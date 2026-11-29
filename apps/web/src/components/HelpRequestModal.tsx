@@ -609,7 +609,7 @@ export function HelpRequestModal({
                         ? "Send request"
                         : "Send message"
                 }
-                isDisabled={busy}
+                isDisabled={busy || error === SUPPORT_REVOKED_MESSAGE}
                 isLoading={busy}
               />
             </HStack>
@@ -726,7 +726,12 @@ export function HelpRequestModal({
                     }
                     variant="primary"
                     isLoading={busy}
-                    isDisabled={busy || (!draft.trim() && !receipt.pendingMessage) || !thread}
+                    isDisabled={
+                      busy ||
+                      (!draft.trim() && !receipt.pendingMessage) ||
+                      !thread ||
+                      error === SUPPORT_REVOKED_MESSAGE
+                    }
                   />
                 </HStack>
               </VStack>
