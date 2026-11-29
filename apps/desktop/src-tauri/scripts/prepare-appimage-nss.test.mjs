@@ -13,7 +13,7 @@ test("stages NSS modules from the Arch library path", () => {
       mkdirSync(path.dirname(source), { recursive: true });
       writeFileSync(source, name);
     }
-    prepareAppImageNss({ root, repoRoot: root });
+    prepareAppImageNss({ platform: "linux", root, repoRoot: root });
     const staged = path.join(root, "apps/desktop/src-tauri/helpers/appimage");
     for (const name of ["libsoftokn3.so", "libfreeblpriv3.so"])
       assert.equal(readFileSync(path.join(staged, name), "utf8"), name);
@@ -30,7 +30,7 @@ test("stages NSS modules from the Debian library path", () => {
       mkdirSync(path.dirname(source), { recursive: true });
       writeFileSync(source, name);
     }
-    prepareAppImageNss({ root, repoRoot: root });
+    prepareAppImageNss({ platform: "linux", root, repoRoot: root });
     const staged = path.join(root, "apps/desktop/src-tauri/helpers/appimage");
     for (const name of ["libsoftokn3.so", "libfreeblpriv3.so"])
       assert.equal(readFileSync(path.join(staged, name), "utf8"), name);
