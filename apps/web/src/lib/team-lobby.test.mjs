@@ -1428,3 +1428,40 @@ test("failed polls back off with jitter, honour Retry-After, and reset on succes
     controller.stop();
   });
 });
+test("absent members are kept and an absent-member 409 gets its own message", async () => {
+  const b = votingBoard();
+  b.members[0] = { ...b.members[0], absent: true };
+  assert.equal(parseTeamLobby(b).members[0].absent, true);
+  let state;
+  let n = 0;
+  const controller = createTeamLobbyController({
+    apiBase: "https://example.test",
+    contestUid: "contest",
+    headers: () => ({}),
+    hidden: () => false,
+    onState: (s) => (state = s),
+    request: async () =>
+      ++n === 2
+        ? Response.json({ detail: "an absent member cannot change an approval" }, { status: 409 })
+        : Response.json(votingBoard()),
+  });
+  await flush();
+  controller.approve(1);
+  await flush();
+  assert.match(state.error, /marked absent/);
+  controller.stop();
+});
+test("a revoked login on 401 is not reported as an expired sign-in", async () => {
+  let state;
+  const controller = createTeamLobbyController({
+    apiBase: "https://example.test",
+    contestUid: "contest",
+    headers: () => ({}),
+    hidden: () => false,
+    onState: (s) => (state = s),
+    request: async () => Response.json({ detail: "This login has been revoked." }, { status: 401 }),
+  });
+  await flush();
+  assert.match(state.error, /login was revoked/);
+  controller.stop();
+});

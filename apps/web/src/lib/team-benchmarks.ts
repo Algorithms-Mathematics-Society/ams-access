@@ -47,11 +47,13 @@ export function parseBenchmarks(value: unknown): BenchmarkRun[] {
         share: p.share as number,
         symbols: (Array.isArray(p.top_symbols) ? p.top_symbols : [])
           .slice(0, 10)
-          .flatMap((s) =>
-            Array.isArray(s) && typeof s[0] === "string" && number(s[1]) !== null
-              ? [[text(s[0], 200), s[1]] as [string, number]]
-              : []
-          ),
+          .flatMap((s): [string, number][] => {
+            // The worker sends {symbol, samples}; older builds sent [name, count].
+            const [name, count] = Array.isArray(s) ? s : record(s) ? [s.symbol, s.samples] : [];
+            return typeof name === "string" && number(count) !== null
+              ? [[text(name, 200), count as number]]
+              : [];
+          }),
       });
     }
     return {

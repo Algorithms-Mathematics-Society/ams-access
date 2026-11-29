@@ -12,6 +12,7 @@ import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/Segme
 import { Badge } from "@astryxdesign/core/Badge";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { Banner } from "@astryxdesign/core/Banner";
+import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import {
   isPendingSubmissionStatus,
   type RunAttempt,
@@ -793,9 +794,21 @@ const AttemptRow = memo(function AttemptRow({
                       </HStack>
                     );
                   })}
+                  {tests.length === 0 &&
+                    sub.compile_output &&
+                    (sub.final_verdict ?? sub.status) === "CE" && (
+                      <VStack gap={2}>
+                        <Text type="supporting" weight="medium">
+                          Compiler output
+                        </Text>
+                        <CodeBlock code={sub.compile_output} language="text" />
+                      </VStack>
+                    )}
                   {visibleTests.length === 0 && (
                     <Text type="supporting" color="secondary">
-                      No {testResultFilter} tests in this attempt.
+                      {tests.length === 0 && sub.compile_output
+                        ? "No tests ran: the code did not compile."
+                        : `No ${testResultFilter === "all" ? "" : `${testResultFilter} `}tests in this attempt.`}
                     </Text>
                   )}
                 </VStack>

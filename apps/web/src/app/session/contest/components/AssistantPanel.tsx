@@ -13,7 +13,9 @@ import {
   ProctorApiError,
   type DocsMessage,
 } from "../../../../lib/proctor-api";
+import { acquireOrdinaryEscape } from "../escape-ownership";
 import {
+  MAX_QUESTION_CHARS,
   MAX_QUESTION_WORDS,
   askErrorMessage,
   countWords,
@@ -75,7 +77,27 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
   }, [contestUid]);
 
   const words = countWords(question);
-  const tooLong = words > MAX_QUESTION_WORDS;
+  const tooLong = words > MAX_QUESTION_WORDS || question.length > MAX_QUESTION_CHARS;
+
+  // Native lockdown swallows Escape at window capture; own it while focus is
+  // in this panel, the way ReferencePanel does.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    const releaseEscape = acquireOrdinaryEscape();
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const active = document.activeElement;
+      if (!active?.closest(".contest-assistant-panel")) return;
+      event.preventDefault();
+      closeRef.current();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      releaseEscape();
+    };
+  }, []);
 
   // Keep the newest exchange in view; earlier ones are a scroll up.
   useEffect(() => {
@@ -207,7 +229,8 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
             hasTabularNumbers
             aria-live="polite"
           >
-            {words} / {MAX_QUESTION_WORDS} words{tooLong ? " — shorten your question" : ""}
+            {words} / {MAX_QUESTION_WORDS} words · {question.length} / {MAX_QUESTION_CHARS}{" "}
+            characters{tooLong ? " — shorten your question" : ""}
           </Text>
           <Button
             label={sending ? "Sending…" : "Send"}

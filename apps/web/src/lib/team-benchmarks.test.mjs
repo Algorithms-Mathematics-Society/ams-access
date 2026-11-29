@@ -228,3 +228,17 @@ authListener();
 resolveRequest(new Response(JSON.stringify(history)));
 await new Promise((r) => setImmediate(r));
 assert.equal(pager().props.page, 1, "identity changes reset pagination");
+// The worker sends top_symbols as {symbol, samples} objects (tests/fixtures/bench/ok.json).
+const workerShape = parseBenchmarks([
+  {
+    ...run,
+    parts_profile: [
+      {
+        owner: "1",
+        share: 0.97,
+        top_symbols: [{ symbol: "ingest(int)", samples: 594 }, { symbol: 1 }],
+      },
+    ],
+  },
+]);
+assert.deepEqual(workerShape[0].parts[0].symbols, [["ingest(int)", 594]]);

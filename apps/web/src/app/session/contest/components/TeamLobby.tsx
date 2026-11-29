@@ -343,8 +343,10 @@ export function TeamLobbyMembers({
                     onChange={(value: number) => onVolume(peer.memberUid, value / 100)}
                   />
                 )}
-                {state.board?.readiness_supported === true &&
-                state.board.phase.name === "choosing" ? (
+                {member.absent ? (
+                  <Token label="Absent" />
+                ) : state.board?.readiness_supported === true &&
+                  state.board.phase.name === "choosing" ? (
                   <Token label={member.ready ? "Ready" : "Not ready"} />
                 ) : member.assigned_by === "auto" ? (
                   <Token label="Auto-assigned" />

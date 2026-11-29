@@ -1,3 +1,4 @@
+import { signInFailureMessage } from "./auth-expired-message.ts";
 import { jitteredDelayMs } from "./retry-jitter.ts";
 import { createVoiceInputMeter } from "./team-voice-input.ts";
 import type { NativeVoiceBackend, NativeVoiceEvent } from "./team-voice-native.ts";
@@ -18,13 +19,7 @@ export type TeamVoicePeer = {
 };
 export type TeamVoiceSnapshot = {
   status:
-    | "idle"
-    | "connecting"
-    | "connected"
-    | "reconnecting"
-    | "unavailable"
-    | "closed"
-    | "replaced";
+    "idle" | "connecting" | "connected" | "reconnecting" | "unavailable" | "closed" | "replaced";
   muted: boolean;
   inputLevel?: number | null;
   volume: number;
@@ -833,8 +828,12 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
    */
   async function refusal(): Promise<string | null> {
     try {
-      const { status } = await credentialsResponse();
-      if (status === 401) return "Your sign-in has expired.";
+      const response = await credentialsResponse();
+      const { status } = response;
+      if (status === 401) {
+        const body = await response.json().catch(() => null);
+        return signInFailureMessage(body?.detail);
+      }
       if (status === 403 || status === 404 || status === 409 || status === 410)
         return "Team voice is not available to you.";
     } catch {
@@ -976,12 +975,12 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       socket = ws;
       // The server sends {type:"error"} before closing a rate violation with 1000.
       let serverError = false;
-      const closed = (code: number) => {
+      const closed = (code: number, reason = "") => {
         if (!valid(g)) return;
         // Only 4410 means the round is over; the other application codes stay retryable.
         if (code === 4411) finish("replaced");
         else if (code === 4410) finish("closed");
-        else if (code === 4401) finish("unavailable", "Your sign-in has expired.");
+        else if (code === 4401) finish("unavailable", reason || signInFailureMessage());
         else if (code === 4403) finish("unavailable", "Team voice is not available to you.");
         else if (code === 4429) disconnected(10_000);
         else if (code >= 4400 && code < 4500)
@@ -995,7 +994,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         else disconnected(serverError ? 10_000 : 0);
       };
       // No onerror handler: browsers follow error with close, and only close carries the code.
-      ws.onclose = (event) => closed(event.code);
+      ws.onclose = (event) => closed(event.code, event.reason);
       later(() => {
         // A runtime that reports a refused handshake only as an error still lands here.
         if (welcomed) return;

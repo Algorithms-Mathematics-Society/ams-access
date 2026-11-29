@@ -5477,9 +5477,16 @@ export default function ContestPageClient() {
                   cameraPreviewVisible={!cameraCollapsed && Boolean(cameraStream ?? cameraError)}
                   onToggleCameraPreview={() => setCameraCollapsed((collapsed) => !collapsed)}
                   referenceOpen={referenceOpen}
-                  onToggleReference={() => setReferenceOpen((open) => !open)}
+                  onToggleReference={() => {
+                    // The reference overlay covers the assistant, so only one is open.
+                    setAssistantOpen(false);
+                    setReferenceOpen((open) => !open);
+                  }}
                   assistantOpen={assistantOpen}
-                  onToggleAssistant={() => setAssistantOpen((open) => !open)}
+                  onToggleAssistant={() => {
+                    setReferenceOpen(false);
+                    setAssistantOpen((open) => !open);
+                  }}
                 />
                 {assistantOpen && (
                   <>

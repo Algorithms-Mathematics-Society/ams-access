@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  MAX_QUESTION_CHARS,
   MAX_QUESTION_WORDS,
   askErrorMessage,
   countWords,
@@ -26,7 +27,10 @@ test("errors explain the limit, outage and rejected questions", () => {
     askErrorMessage({ status: 422, message: "Value error, questions are limited to 200 words" }),
     "Value error, questions are limited to 200 words"
   );
+  assert.match(askErrorMessage({ status: 500 }), /had a problem/);
+  assert.doesNotMatch(askErrorMessage({ status: 500 }), /connection/);
   assert.match(askErrorMessage({ status: 0 }), /connection/);
+  assert.equal(MAX_QUESTION_CHARS, 2000);
 });
 
 const older = { exchange_uid: "older", asked_at: "server-older" };
