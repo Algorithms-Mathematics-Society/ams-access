@@ -284,6 +284,7 @@ export function TeamBenchmarks({
                   {ns(run.iqr)} · Repetitions: {run.repetitions ?? "unavailable"} · Instructions:{" "}
                   {run.instructions?.toLocaleString() ?? "unavailable"}
                 </Text>
+                {run.error && <Text style={{ overflowWrap: "anywhere" }}>{run.error}</Text>}
                 {!!run.parts.length && (
                   <>
                     <HStack

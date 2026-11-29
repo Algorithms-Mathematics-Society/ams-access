@@ -18,6 +18,13 @@ const run = {
 };
 const parsed = parseBenchmarks([run]);
 assert.equal(parsed[0].parts[0].symbols[0][0], "foo");
+assert.equal(parsed[0].error, null);
+assert.equal(parseBenchmarks([{ ...run, error: null }])[0].error, null);
+assert.equal(
+  parseBenchmarks([{ ...run, error: "Too noisy; retrying." }])[0].error,
+  "Too noisy; retrying."
+);
+assert.equal(parseBenchmarks([{ ...run, error: "x".repeat(1000) }])[0].error.length, 300);
 assert.equal(parsed[0].iqr, 5);
 const pendingRuns = parseBenchmarks([{ ...run, status: "noisy", pending_remeasurement: true }]);
 assert.match(benchmarkStatus(pendingRuns[0]), /not a regression/);
