@@ -50,6 +50,11 @@ export const AssistantPanel = memo(function AssistantPanel(props: AssistantPanel
   return <ContestAssistantPanel key={props.contestUid} {...props} />;
 });
 
+// Enter adds a newline; only the modifier chord sends. navigator.platform, not
+// the user agent: the desktop app sets its own user agent.
+const sendShortcut = () =>
+  typeof navigator !== "undefined" && /^Mac/.test(navigator.platform) ? "⌘+Enter" : "Ctrl+Enter";
+
 function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelProps) {
   const [messages, setMessages] = useState<DocsMessage[]>([]);
   const [question, setQuestion] = useState("");
@@ -219,7 +224,7 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
           }}
         />
         <Text type="supporting" color="secondary">
-          Questions and answers are logged for audit.
+          Questions and answers are logged for audit. {sendShortcut()} sends.
         </Text>
         <HStack gap={2} align="center" justify="between">
           <Text
