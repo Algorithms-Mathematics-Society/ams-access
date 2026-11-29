@@ -252,15 +252,24 @@ export function TeamBenchmarks({
           {trend.map((r, i) => (
             <g key={r.uid}>
               {r.iqr !== null && r.iqr > 0 && (
-                <line
-                  x1={30 + (i * 540) / Math.max(1, trend.length - 1)}
-                  x2={30 + (i * 540) / Math.max(1, trend.length - 1)}
-                  y1={125 - (Math.max(0, r.median! - r.iqr / 2) / max) * 100}
-                  y2={125 - ((r.median! + r.iqr / 2) / max) * 100}
-                  stroke="currentColor"
-                  strokeOpacity={0.45}
-                  strokeWidth={2}
-                />
+                <g stroke="currentColor" strokeOpacity={0.55} strokeWidth={1.5}>
+                  {/* End caps reach past the dot, so a short IQR stays visible. */}
+                  <line
+                    x1={30 + (i * 540) / Math.max(1, trend.length - 1)}
+                    x2={30 + (i * 540) / Math.max(1, trend.length - 1)}
+                    y1={125 - (Math.max(0, r.median! - r.iqr / 2) / max) * 100}
+                    y2={125 - ((r.median! + r.iqr / 2) / max) * 100}
+                  />
+                  {[r.median! - r.iqr / 2, r.median! + r.iqr / 2].map((edge, k) => (
+                    <line
+                      key={k}
+                      x1={30 + (i * 540) / Math.max(1, trend.length - 1) - 6}
+                      x2={30 + (i * 540) / Math.max(1, trend.length - 1) + 6}
+                      y1={125 - (Math.max(0, edge) / max) * 100}
+                      y2={125 - (Math.max(0, edge) / max) * 100}
+                    />
+                  ))}
+                </g>
               )}
               <circle
                 cx={30 + (i * 540) / Math.max(1, trend.length - 1)}
