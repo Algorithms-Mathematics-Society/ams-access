@@ -32,6 +32,7 @@ import { UpdateRequiredDialog } from "./UpdateRequiredDialog";
 import { BrandPane } from "./components/BrandPane";
 import { SlipForm } from "./components/SlipForm";
 import styles from "./login.module.css";
+import { LOGIN_NOTICE_TEXT, takeLoginNotice } from "@/lib/login-notice";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -53,6 +54,12 @@ export default function LoginPage() {
   const loginInFlightRef = useRef(false);
   const cooldownUntil = useRef(0);
   const coolingDown = cooldownSeconds > 0;
+  // The room signed this participant out for a reason they cannot fix by
+  // signing in again (a revoked login): say so before they try.
+  useEffect(() => {
+    const notice = takeLoginNotice();
+    if (notice) setError(LOGIN_NOTICE_TEXT[notice]);
+  }, []);
   useEffect(() => {
     if (!coolingDown) return;
     const timer = setInterval(() => {
