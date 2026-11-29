@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { voiceMemberRows } from "../../../lib/team-voice-members.ts";
+import { voiceErrorAdvice } from "../../../lib/team-voice-presentation.ts";
 function harness() {
   const source = readFileSync(
     new URL("./components/VoiceEndedNotice.tsx", import.meta.url),
@@ -220,7 +221,10 @@ test("voice presentation moves between reserved lobby region and toolbar without
     if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
     if (name === "react-dom") return { createPortal: (node, target) => ({ node, target }) };
     if (name === "@/lib/team-voice-presentation")
-      return { voiceStatusText: (status) => `Voice status: ${status}` };
+      return {
+        voiceStatusText: (status) => `Voice status: ${status}`,
+        voiceErrorAdvice,
+      };
     return Object.fromEntries(
       ["Button", "Popover", "HStack", "Text", "Mic", "MicOff"].map((n) => [n, n])
     );
@@ -272,7 +276,11 @@ test("voice presentation moves between reserved lobby region and toolbar without
       },
     });
     assert.equal(trigger(state).props.label, "Audio issue");
-    assert.equal(trigger(state).props.tooltip, notice ?? "Allow audio playback to hear your team.");
+    // The tooltip carries the candidate-facing advice, not the engine's string.
+    assert.equal(
+      trigger(state).props.tooltip,
+      notice ?? "Audio playback is blocked. Choose Retry audio playback to hear your team."
+    );
   }
   for (const muted of [true, false]) {
     let toggles = 0;

@@ -7,6 +7,7 @@ import { HStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import type { TeamVoiceSnapshot } from "@/lib/team-voice-engine";
 import { voicePeerStatus } from "@/lib/team-voice-members";
+import { voiceErrorAdvice } from "@/lib/team-voice-presentation";
 import { acquireOrdinaryEscape } from "../escape-ownership";
 
 function hasVisiblePriorityDialog() {
@@ -165,7 +166,10 @@ export function TeamVoicePresentation({
               <AlertCircle aria-hidden="true" />
             ) : undefined
           }
-          tooltip={notice || snapshot?.error || "Open team voice settings"}
+          // Only candidate-facing advice, never the engine's internal error string.
+          tooltip={
+            notice || voiceErrorAdvice(snapshot?.error ?? null) || "Open team voice settings"
+          }
           onClick={() => {
             if (!suspended && !connected && canJoin && !busy) onRequestJoin();
           }}
