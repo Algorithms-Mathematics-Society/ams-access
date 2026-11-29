@@ -19,7 +19,13 @@ export type TeamVoicePeer = {
 };
 export type TeamVoiceSnapshot = {
   status:
-    "idle" | "connecting" | "connected" | "reconnecting" | "unavailable" | "closed" | "replaced";
+    | "idle"
+    | "connecting"
+    | "connected"
+    | "reconnecting"
+    | "unavailable"
+    | "closed"
+    | "replaced";
   muted: boolean;
   inputLevel?: number | null;
   volume: number;
@@ -96,7 +102,11 @@ const MAX_PEERS = 4,
   MAX_RETRIES = 6,
   MAX_ICE_RESTARTS = 3,
   ICE_CONNECT_MS = 20_000,
-  ICE_RETRY_MS = 15_000;
+  ICE_RETRY_MS = 15_000,
+  // A link that used up its ICE restarts is rebuilt from scratch while the
+  // teammate is still in voice: a long relay outage ends without a rejoin.
+  REBUILD_FIRST_MS = 15_000,
+  REBUILD_MAX_MS = 120_000;
 function nativeTurnServers(servers: RTCIceServer[]): RTCIceServer[] {
   return servers.flatMap((server) => {
     if (
@@ -146,6 +156,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   const listeners = new Set<() => void>(),
     peers = new Map<string, Peer>(),
     failedPeers = new Map<string, TeamVoicePeer>(),
+    rebuilds = new Map<string, { attempt: number; info: Record<string, unknown> }>(),
     timers = new Set<ReturnType<typeof setTimeout>>();
   let error: string | null = null;
   let generation = 0,
@@ -265,7 +276,27 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     const uid = p.view.memberUid;
     remove(uid);
     failedPeers.set(uid, { ...p.view, speaking: false, stream: null, link: "unavailable" });
+    const attempt = (rebuilds.get(uid)?.attempt ?? 0) + 1;
+    rebuilds.set(uid, {
+      attempt,
+      info: { member_uid: uid, display_name: p.view.displayName, muted: p.view.muted },
+    });
+    later(() => rebuild(uid), Math.min(REBUILD_FIRST_MS * 2 ** (attempt - 1), REBUILD_MAX_MS));
     emit();
+  }
+  /** Re-create a failed teammate link; failing again backs off up to two minutes. */
+  function rebuild(uid: string) {
+    const failed = failedPeers.get(uid),
+      pending = rebuilds.get(uid);
+    if (!failed || !pending || peers.has(uid)) return;
+    failedPeers.delete(uid);
+    add(pending.info);
+    if (peers.has(uid)) emit();
+    else failedPeers.set(uid, failed);
+  }
+  function forget(uid: string) {
+    rebuilds.delete(uid);
+    remove(uid);
   }
   function releaseMicrophone() {
     inputMeter?.stop();
@@ -285,6 +316,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     muteTimer = false;
     for (const uid of peers.keys()) remove(uid);
     failedPeers.clear();
+    rebuilds.clear();
     const old = socket;
     socket = null;
     if (old) {
@@ -431,6 +463,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       p.connectionState = event.state ?? "unknown";
       if (event.state === "connected") {
         p.restarts = 0;
+        rebuilds.delete(p.view.memberUid);
         p.watching = false;
         p.recoveryToken++;
       } else if (event.state === "failed" && !p.watching) {
@@ -661,6 +694,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       if (pc.connectionState === "connected") {
         clearPeerDeadline(p);
         restarts = 0;
+        rebuilds.delete(uid);
         p.view.link = undefined;
         emit();
       } else if (pc.connectionState === "failed" && restarts === 0) {
@@ -675,7 +709,10 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     emit();
   }
   function relay(raw: Record<string, unknown>) {
-    const p = peers.get(String(raw.from));
+    const from = String(raw.from);
+    // The teammate rebuilt its side first: answer now rather than at our backoff.
+    if (!peers.has(from) && raw.kind === "offer") rebuild(from);
+    const p = peers.get(from);
     if (!p) return;
     if (p.kind === "native") return relayNative(p, raw);
     const data = raw.data as Record<string, unknown> | null;
@@ -1025,10 +1062,10 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
             if (raw.type === "pong") pongs++;
             else if (raw.type === "error") serverError = true;
             else if (raw.type === "peer-joined") {
-              remove(raw.member_uid);
+              forget(raw.member_uid);
               add(raw);
             } else if (raw.type === "peer-left") {
-              remove(raw.member_uid);
+              forget(raw.member_uid);
               emit();
             } else if (raw.type === "peer-muted" || raw.type === "peer-unmuted") {
               const p = peers.get(raw.member_uid);
