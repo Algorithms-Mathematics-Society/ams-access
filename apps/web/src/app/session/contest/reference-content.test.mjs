@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveReferenceAsset, referenceContent } from "./reference-content.ts";
+import {
+  resolveReferenceAsset,
+  referenceContent,
+  REFERENCE_CHROME_SELECTOR,
+} from "./reference-content.ts";
 
 test("reference images resolve only inside the bundled asset namespace", () => {
   const from = "reference/en/cpp/language/functions.html";
@@ -32,4 +36,10 @@ test("reference image URLs reject network, traversal, query and malformed source
 
 test("sanitizer fails closed when called without a browser DOM", () => {
   assert.equal(referenceContent("<p>offline</p>", "/cppref/reference/en/cpp.html"), "");
+});
+
+test("cppreference page chrome that floats over the panel is stripped", () => {
+  for (const selector of [".t-navbar", "#siteSub", "#contentSub"]) {
+    assert.ok(REFERENCE_CHROME_SELECTOR.split(", ").includes(selector), selector);
+  }
 });

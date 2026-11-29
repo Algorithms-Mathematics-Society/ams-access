@@ -36,6 +36,7 @@ import { invoke } from "@ams/api-client";
 import { resolveApiBase } from "@/lib/api-base";
 import { referenceContent } from "../reference-content";
 import { useTheme } from "@/lib/theme";
+import { acquireOrdinaryEscape } from "../escape-ownership";
 
 const ASSET_BASE = "/cppref/assets";
 
@@ -55,7 +56,36 @@ const ASSET_BASE = "/cppref/assets";
  * float over text and a transparent one is unreadable.
  */
 const THEME_CSS = `
-.cppref-page { color: var(--color-text-primary); }
+/* Reading column. The book's own layout is a fixed-width 2011 page; here the
+   article is centred at a comfortable measure and clipped to its box, so
+   nothing in it can be positioned over the panel's toolbar. */
+.cppref-page {
+  color: var(--color-text-primary);
+  position: relative;
+  contain: layout paint;
+  max-width: 110ch;
+  margin-inline: auto;
+  padding-block: var(--spacing-4) var(--spacing-8);
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+.cppref-page #cpp-content-base,
+.cppref-page #content {
+  width: auto !important;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  float: none !important;
+}
+.cppref-page p, .cppref-page li { max-width: 90ch; }
+.cppref-page img { max-width: 100%; height: auto; }
+.cppref-page pre {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  line-height: 1.4;
+}
+.cppref-page table { max-width: 100%; }
 
 .cppref-page[data-theme="dark"] #content,
 .cppref-page[data-theme="dark"] div#content,
@@ -138,13 +168,22 @@ const THEME_CSS = `
 .cppref-page[data-theme="dark"] a.external,
 .cppref-page[data-theme="dark"] a.stub,
 .cppref-page[data-theme="dark"] a:visited {
-  color: #7fb4ff !important;
+  color: var(--color-info) !important;
 }
 .cppref-page[data-theme="dark"] a.new,
 .cppref-page[data-theme="dark"] a[href*="redlink"] {
-  color: #ff8a80 !important;
+  color: var(--color-error) !important;
 }
 .cppref-page[data-theme="dark"] a:hover { text-decoration: underline; }
+
+/* The book's version marks are dark green, which is too dim on a dark page. */
+.cppref-page[data-theme="dark"] .t-mark,
+.cppref-page[data-theme="dark"] .t-mark-rev,
+.cppref-page[data-theme="dark"] .t-since,
+.cppref-page[data-theme="dark"] [class*="t-since-"],
+.cppref-page[data-theme="dark"] [class*="t-until-"] {
+  color: var(--color-success) !important;
+}
 
 /* Diagrams and formula images are black ink on transparent. */
 .cppref-page[data-theme="dark"] img[src*="/math/"],
@@ -157,6 +196,34 @@ const STYLESHEETS = [
   `${ASSET_BASE}/reference/common/site_modules.css`,
 ];
 
+/** Bold the part of a result's name the candidate typed. */
+function highlight(label: string, query: string) {
+  const needle = query
+    .trim()
+    .toLowerCase()
+    .replace(/^std::/, "")
+    .split(/::|\s+|\/|\./)
+    .pop();
+  const at = needle ? label.toLowerCase().lastIndexOf(needle) : -1;
+  if (!needle || at < 0) return label;
+  return (
+    <>
+      {label.slice(0, at)}
+      <mark
+        style={{
+          background: "none",
+          color: "inherit",
+          fontWeight: 700,
+          textDecoration: "underline",
+        }}
+      >
+        {label.slice(at, at + needle.length)}
+      </mark>
+      {label.slice(at + needle.length)}
+    </>
+  );
+}
+
 type Status = { kind: "idle" } | { kind: "loading" } | { kind: "error"; message: string };
 
 export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClose: () => void }) {
@@ -165,6 +232,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
   const scrollRef = useRef<HTMLDivElement>(null);
   const selectedHitRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const escapeRef = useRef({ query: "", onClose });
 
   const [path, setPath] = useState(HOME_PAGE);
   const [book, setBook] = useState<"cpp" | "boost">("cpp");
@@ -410,6 +478,30 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
     [cursor, go, hits, onClose, query]
   );
 
+  // Native lockdown and client.tsx swallow Escape at window capture, so the
+  // React handler never sees it; own it here the way ReferenceSheet does.
+  escapeRef.current = { query, onClose };
+  useEffect(() => {
+    const releaseEscape = acquireOrdinaryEscape();
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      const { query: current, onClose: close } = escapeRef.current;
+      if (current) {
+        setQuery("");
+        setHits([]);
+        inputRef.current?.focus();
+      } else {
+        close();
+      }
+    };
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      releaseEscape();
+    };
+  }, []);
+
   // The search box is the point of arriving here, so it takes focus.
   useEffect(() => {
     inputRef.current?.focus();
@@ -439,18 +531,24 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
           onClick={onClose}
         />
 
-        <span style={{ width: 1, alignSelf: "stretch", background: "var(--color-border)" }} />
+        <span
+          aria-hidden
+          style={{
+            width: "var(--border-width)",
+            alignSelf: "stretch",
+            background: "var(--color-border)",
+          }}
+        />
 
-        {history.length > 0 ? (
-          <IconButton
-            type="button"
-            onClick={back}
-            label="Previous reference page"
-            variant="secondary"
-            size="sm"
-            icon={<CornerUpLeft size={15} aria-hidden />}
-          />
-        ) : null}
+        <IconButton
+          type="button"
+          onClick={back}
+          label="Previous reference page"
+          variant="secondary"
+          size="sm"
+          isDisabled={history.length === 0}
+          icon={<CornerUpLeft size={15} aria-hidden />}
+        />
         <BookOpen size={15} aria-hidden style={{ flexShrink: 0 }} />
         <HStack gap={2} align="center" wrap="wrap" style={{ minWidth: 0 }}>
           <Button
@@ -508,7 +606,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
             autoComplete="off"
             style={{
               font: "inherit",
-              padding: "4px 8px",
+              padding: "var(--spacing-1) var(--spacing-2)",
               minWidth: 0,
               flex: 1,
               border: "var(--border-width) solid var(--color-border)",
@@ -552,7 +650,11 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
         <HStack
           gap={8}
           align="center"
-          style={{ padding: "6px 12px", background: "rgba(255,186,0,.12)", flexShrink: 0 }}
+          style={{
+            padding: "var(--spacing-2) var(--spacing-3)",
+            background: "var(--color-background-subtle)",
+            flexShrink: 0,
+          }}
         >
           <Text size="xsm">
             {`"${blocked}" points outside the reference, so it is not available during the exam.`}
@@ -576,9 +678,27 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
       )}
 
       {query.trim() && hits.length === 0 && !searchError ? (
-        <HStack style={{ padding: "8px 12px", flexShrink: 0 }}>
-          <Text size="xsm">Nothing in the reference matches that.</Text>
+        <HStack
+          role="status"
+          style={{ padding: "var(--spacing-2) var(--spacing-3)", flexShrink: 0 }}
+        >
+          <Text size="xsm">{`No pages match "${query.trim()}". Try a shorter name, such as vector.`}</Text>
         </HStack>
+      ) : null}
+
+      {hits.length > 0 ? (
+        <Text
+          size="xsm"
+          role="status"
+          style={{
+            padding: "var(--spacing-1) var(--spacing-3)",
+            opacity: 0.7,
+            flexShrink: 0,
+            borderBottom: "var(--border-width) solid var(--color-border)",
+          }}
+        >
+          {`${hits.length} ${hits.length === 1 ? "result" : "results"} · ↑ ↓ to move, Enter to open, Esc to clear`}
+        </Text>
       ) : null}
 
       {hits.length > 0 ? (
@@ -606,21 +726,22 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
               style={{
                 display: "flex",
                 alignItems: "baseline",
-                gap: 10,
+                justifyContent: "space-between",
+                gap: "var(--spacing-3)",
                 textAlign: "left",
-                padding: "6px 12px",
+                padding: "var(--spacing-2) var(--spacing-3)",
                 background:
-                  at === cursor ? "var(--color-background-subtle, rgba(127,127,127,.14))" : "none",
+                  at === cursor ? "var(--color-background-subtle, var(--color-border))" : "none",
                 border: "none",
                 cursor: "pointer",
                 font: "inherit",
                 color: "inherit",
               }}
             >
-              <Text size="sm" style={{ fontWeight: at === cursor ? 600 : 400 }}>
-                {hit.label}
+              <Text size="sm" style={{ fontWeight: at === cursor ? 600 : 500, minWidth: 0 }}>
+                {highlight(hit.label, query)}
               </Text>
-              <Text size="xsm" style={{ opacity: 0.65 }}>
+              <Text size="xsm" style={{ opacity: 0.65, flexShrink: 0 }}>
                 {hit.category}
               </Text>
             </button>
