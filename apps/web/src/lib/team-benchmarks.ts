@@ -10,6 +10,7 @@ export type BenchmarkRun = {
   repetitions: number | null;
   instructions: number | null;
   hasProfile: boolean;
+  error: string | null;
   parts: BenchmarkPart[];
 };
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -67,6 +68,7 @@ export function parseBenchmarks(value: unknown): BenchmarkRun[] {
       repetitions: number(v.repetitions),
       instructions: number(v.instructions),
       hasProfile: v.has_profile === true,
+      error: text(v.error, 300).trim() || null,
       parts,
     };
   });
