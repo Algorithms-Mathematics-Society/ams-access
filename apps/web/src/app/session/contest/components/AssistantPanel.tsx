@@ -62,6 +62,7 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const log = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -129,6 +130,9 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
       );
     } finally {
       setSending(false);
+      // The textarea was disabled while sending, which dropped focus to <body>;
+      // put it back so the shortcut works again without a click.
+      setTimeout(() => input.current?.focus(), 0);
     }
   }
 
@@ -214,6 +218,9 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
           value={question}
           onChange={setQuestion}
           isDisabled={sending}
+          ref={(el: HTMLTextAreaElement | null) => {
+            input.current = el;
+          }}
           hasSpellCheck={false}
           rows={3}
           onKeyDown={(event: React.KeyboardEvent) => {
