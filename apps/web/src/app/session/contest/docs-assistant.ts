@@ -1,5 +1,6 @@
 /** The server refuses longer questions; the panel says so before sending. */
 export const MAX_QUESTION_WORDS = 200;
+export const MAX_QUESTION_CHARS = 2000;
 
 export function countWords(text: string): number {
   const trimmed = text.trim();
@@ -19,6 +20,8 @@ export function askErrorMessage(error: {
       ? `You have reached the hourly question limit. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`
       : "You have reached the hourly question limit. Try again later.";
   }
+  if (error.status !== undefined && error.status >= 500 && error.status !== 503)
+    return "The documentation assistant had a problem. Try again in a moment.";
   if (error.status === 503) return "The documentation assistant is unavailable right now.";
   if (error.status === 409 || error.status === 422)
     return error.message || "That question was not accepted.";

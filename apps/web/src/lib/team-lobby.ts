@@ -1,3 +1,4 @@
+import { signInFailureMessage } from "./auth-expired-message.ts";
 import { jitteredDelayMs, retryAfterSeconds } from "./retry-jitter.ts";
 import { parseTeamVote, voteRemainingMs, type TeamVote } from "./team-vote.ts";
 /** Published participant projection only. Never infer allocation from local actions. */
@@ -13,6 +14,7 @@ export type TeamLobbyBoard = {
     is_me: boolean;
     part_label: string | null;
     assigned_by: string | null;
+    absent?: boolean;
     ready?: boolean;
     ready_at?: string | null;
   }[];
@@ -149,12 +151,13 @@ export function parseTeamLobby(v: unknown): TeamLobbyBoard {
   return {
     team: { uid: source.team.uid, name: source.team.name, number: source.team.number },
     members: source.members.map(
-      ({ member_uid, display_name, is_me, part_label, assigned_by, ready, ready_at }) => ({
+      ({ member_uid, display_name, is_me, part_label, assigned_by, absent, ready, ready_at }) => ({
         ...(member_uid ? { member_uid } : {}),
         display_name,
         is_me,
         part_label,
         assigned_by,
+        ...(absent === true ? { absent: true } : {}),
         ...(source.readiness_supported === true ? { ready, ready_at } : {}),
       })
     ),
@@ -377,7 +380,7 @@ export function createTeamLobbyController(options: {
             status: "denied",
             error:
               response.status === 401
-                ? "Your sign-in has expired. Exit and sign in again."
+                ? `${signInFailureMessage(object(body) ? body.detail : undefined)} Exit and sign in again.`
                 : "You do not have access to this team in this contest. Use Help to contact your organizer, or exit.",
           });
           return;
@@ -402,9 +405,11 @@ export function createTeamLobbyController(options: {
           voteAction
             ? response.status === 409 && /deadline has passed/.test(detail)
               ? "The team submission deadline has passed. Your team's current revision is submitted at the deadline."
-              : response.status === 409
-                ? "The team revision or approval changed. Review the updated count before approving again."
-                : "Could not update your approval. Check the current revision and try again."
+              : response.status === 409 && /absent member/.test(detail)
+                ? "You were marked absent, so you can't change the team's approval."
+                : response.status === 409
+                  ? "The team revision or approval changed. Review the updated count before approving again."
+                  : "Could not update your approval. Check the current revision and try again."
             : action === "ready" && response.status === 404
               ? "Ready is unavailable on this server. Your parts will lock when the selection timer ends."
               : detail
