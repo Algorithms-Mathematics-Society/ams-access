@@ -36,6 +36,8 @@ const NO_CLIPBOARD = {
 export interface AssistantPanelProps {
   contestUid: string;
   onClose: () => void;
+  /** Percent of the contest body. */
+  width: number;
 }
 
 /** The documentation assistant: one chat per contest on the left of the
@@ -46,7 +48,7 @@ export const AssistantPanel = memo(function AssistantPanel(props: AssistantPanel
   return <ContestAssistantPanel key={props.contestUid} {...props} />;
 });
 
-function ContestAssistantPanel({ contestUid, onClose }: AssistantPanelProps) {
+function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelProps) {
   const [messages, setMessages] = useState<DocsMessage[]>([]);
   const [question, setQuestion] = useState("");
   const [sending, setSending] = useState(false);
@@ -109,7 +111,7 @@ function ContestAssistantPanel({ contestUid, onClose }: AssistantPanelProps) {
       gap={0}
       className="contest-assistant-panel"
       aria-label="Documentation assistant"
-      width={360}
+      width={`${width}%`}
       {...NO_CLIPBOARD}
       style={{
         flexShrink: 0,
@@ -123,16 +125,12 @@ function ContestAssistantPanel({ contestUid, onClose }: AssistantPanelProps) {
       <HStack
         padding={4}
         gap={2}
-        align="start"
+        align="center"
         justify="between"
         style={{ flexShrink: 0, borderBottom: "var(--border-width) solid var(--color-border)" }}
       >
         <VStack gap={1} style={{ minWidth: 0 }}>
           <Text type="label">Docs assistant</Text>
-          <Text type="supporting" color="secondary">
-            Points you to C++, nlohmann/json and Boost documentation. It does not write code, and
-            copy and paste are off here.
-          </Text>
         </VStack>
         <IconButton
           label="Close docs assistant"
@@ -262,6 +260,7 @@ function Exchange({ message }: { message: DocsMessage }) {
           <CodeBlock
             code={message.example}
             language="cpp"
+            isWrapped
             hasCopyButton={false}
             width="100%"
             size="sm"
