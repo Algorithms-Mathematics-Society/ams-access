@@ -18,6 +18,7 @@ import {
   currentParticipantUid,
 } from "@/lib/proctor-api";
 import {
+  SUPPORT_REVOKED_MESSAGE,
   SUPPORT_STORAGE_KEY,
   matchesGuestIssueDraft,
   mergeSupportMessages,
@@ -564,7 +565,7 @@ export function HelpRequestModal({
                 if (el) el.required = true;
               }}
             />
-            {pendingStart && (
+            {pendingStart && error !== SUPPORT_REVOKED_MESSAGE && (
               <Text type="supporting">
                 This request is awaiting confirmation. Retry sends the same request safely. To
                 correct details, start a new request.
@@ -608,7 +609,7 @@ export function HelpRequestModal({
                         ? "Send request"
                         : "Send message"
                 }
-                isDisabled={busy}
+                isDisabled={busy || error === SUPPORT_REVOKED_MESSAGE}
                 isLoading={busy}
               />
             </HStack>
@@ -704,7 +705,7 @@ export function HelpRequestModal({
                     if (el) el.required = true;
                   }}
                 />
-                {receipt.pendingMessage && (
+                {receipt.pendingMessage && error !== SUPPORT_REVOKED_MESSAGE && (
                   <Text type="supporting">
                     Awaiting confirmation. Retry sends this same message safely.
                   </Text>
@@ -725,7 +726,12 @@ export function HelpRequestModal({
                     }
                     variant="primary"
                     isLoading={busy}
-                    isDisabled={busy || (!draft.trim() && !receipt.pendingMessage) || !thread}
+                    isDisabled={
+                      busy ||
+                      (!draft.trim() && !receipt.pendingMessage) ||
+                      !thread ||
+                      error === SUPPORT_REVOKED_MESSAGE
+                    }
                   />
                 </HStack>
               </VStack>

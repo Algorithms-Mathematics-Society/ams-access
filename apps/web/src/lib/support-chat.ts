@@ -53,6 +53,10 @@ export type GuestIssueDraft = {
 };
 export const SUPPORT_STORAGE_KEY = STORAGE_KEYS.SUPPORT_CONVERSATION;
 
+/** A revoked login can never send: no retry will confirm the request. */
+export const SUPPORT_REVOKED_MESSAGE =
+  "Your login was revoked, so this chat cannot reach the organisers. Ask the staff in the room for help.";
+
 export function newSupportAccess(): SupportAccess {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   return {
@@ -243,11 +247,13 @@ export async function supportRequest<T>(
     }
     if (!response.ok) {
       const detail =
-        typeof data.detail === "string" && data.detail.trim()
-          ? data.detail
-          : response.status === 429
-            ? "Too many requests. Retry later."
-            : "Check your contact details and retry.";
+        response.status === 401 && typeof data.detail === "string" && /revoked/i.test(data.detail)
+          ? SUPPORT_REVOKED_MESSAGE
+          : typeof data.detail === "string" && data.detail.trim()
+            ? data.detail
+            : response.status === 429
+              ? "Too many requests. Retry later."
+              : "Check your contact details and retry.";
       throw new SupportRequestError(
         detail,
         response.status,

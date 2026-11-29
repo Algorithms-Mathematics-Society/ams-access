@@ -50,6 +50,11 @@ export const AssistantPanel = memo(function AssistantPanel(props: AssistantPanel
   return <ContestAssistantPanel key={props.contestUid} {...props} />;
 });
 
+// Enter adds a newline; only the modifier chord sends. navigator.platform, not
+// the user agent: the desktop app sets its own user agent.
+const sendShortcut = () =>
+  typeof navigator !== "undefined" && /^Mac/.test(navigator.platform) ? "⌘+Enter" : "Ctrl+Enter";
+
 function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelProps) {
   const [messages, setMessages] = useState<DocsMessage[]>([]);
   const [question, setQuestion] = useState("");
@@ -57,6 +62,15 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const log = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement | null>(null);
+  const refocus = useRef(false);
+  // The textarea is disabled while sending, which drops focus to <body>. Put
+  // it back once it is enabled again, so the shortcut works without a click.
+  useEffect(() => {
+    if (sending || !refocus.current) return;
+    refocus.current = false;
+    input.current?.focus();
+  }, [sending]);
 
   useEffect(() => {
     let cancelled = false;
@@ -124,6 +138,7 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
       );
     } finally {
       setSending(false);
+      refocus.current = true;
     }
   }
 
@@ -209,6 +224,9 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
           value={question}
           onChange={setQuestion}
           isDisabled={sending}
+          ref={(el: HTMLTextAreaElement | null) => {
+            input.current = el;
+          }}
           hasSpellCheck={false}
           rows={3}
           onKeyDown={(event: React.KeyboardEvent) => {
@@ -219,7 +237,7 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
           }}
         />
         <Text type="supporting" color="secondary">
-          Questions and answers are logged for audit.
+          Questions and answers are logged for audit. {sendShortcut()} sends.
         </Text>
         <HStack gap={2} align="center" justify="between">
           <Text

@@ -103,6 +103,27 @@ export function benchmarkStatus(run: BenchmarkRun): string {
   );
 }
 /** Pending/noisy points are deliberately excluded from the measured trend. */
+/** A duration in nanoseconds in the largest unit that keeps it readable. */
+export function formatDuration(nanoseconds: number): string {
+  const units: [number, string][] = [
+    [1e9, "s"],
+    [1e6, "ms"],
+    [1e3, "µs"],
+  ];
+  for (const [size, unit] of units)
+    if (nanoseconds >= size) {
+      const value = nanoseconds / size;
+      return `${value.toLocaleString(undefined, { maximumFractionDigits: value < 10 ? 2 : value < 100 ? 1 : 0 })} ${unit}`;
+    }
+  return `${Math.round(nanoseconds).toLocaleString()} ns`;
+}
+/** The worker also attributes time outside every part ("other") and to the
+ * benchmark driver itself ("entry"); neither is a team member's part. */
+export function partLabel(owner: string): string {
+  if (owner === "other") return "Outside the parts";
+  if (owner === "entry") return "Benchmark driver";
+  return `Part ${owner}`;
+}
 export function benchmarkTrend(runs: BenchmarkRun[]) {
   return runs
     .filter((r) => r.status === "ok" && !r.pending && !r.superseded && r.median !== null)

@@ -380,7 +380,10 @@ export function createTeamLobbyController(options: {
             status: "denied",
             error:
               response.status === 401
-                ? `${signInFailureMessage(object(body) ? body.detail : undefined)} Exit and sign in again.`
+                ? // Signing in again cannot help a revoked login; only an expired one.
+                  /revoked/i.test(String(object(body) ? body.detail : ""))
+                  ? signInFailureMessage(object(body) ? body.detail : undefined)
+                  : `${signInFailureMessage(object(body) ? body.detail : undefined)} Exit and sign in again.`
                 : "You do not have access to this team in this contest. Use Help to contact your organizer, or exit.",
           });
           return;

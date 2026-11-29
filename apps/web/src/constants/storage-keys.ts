@@ -25,6 +25,10 @@ export const STORAGE_KEYS = {
   PREFERRED_CAMERA: "ams_preferred_camera",
 
   THEME: "ams_theme",
+
+  // Why the room signed the participant out (sessionStorage, read once by
+  // the login page), e.g. "revoked" when staff revoked this login.
+  LOGIN_NOTICE: "ams_login_notice",
 } as const;
 
 /** Presentation only. The server still authorizes any new exam entry. */

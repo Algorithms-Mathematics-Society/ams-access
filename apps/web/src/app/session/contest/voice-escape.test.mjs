@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import ts from "typescript";
 import { acquireOrdinaryEscape, setEditorEscapeFocused } from "./escape-ownership.ts";
+import { voiceErrorAdvice } from "../../../lib/team-voice-presentation.ts";
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -124,6 +125,7 @@ test("voice Escape restores its trigger and yields to visible priority dialogs",
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "react-dom") return { createPortal: (node) => node };
       if (name === "../escape-ownership") return { acquireOrdinaryEscape };
+      if (name === "@/lib/team-voice-presentation") return { voiceErrorAdvice };
       return Object.fromEntries(
         ["Button", "Popover", "HStack", "Text", "Mic", "MicOff"].map((key) => [key, key])
       );

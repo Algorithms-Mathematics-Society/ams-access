@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "predev": "node scripts/setup-tfjs-wasm.mjs && node scripts/setup-blazeface-model.mjs && node scripts/setup-cppreference.mjs",
+    "predev": "node scripts/setup-tfjs-wasm.mjs && node scripts/setup-blazeface-model.mjs && node scripts/setup-mediapipe.mjs --if-used && node scripts/setup-cppreference.mjs",
     "prebuild": "node scripts/setup-tfjs-wasm.mjs && node scripts/setup-blazeface-model.mjs && node scripts/setup-mediapipe.mjs --if-used && node scripts/setup-cppreference.mjs",
     "build": "next build && node scripts/check-size-budgets.mjs",
     "lint": "next typegen && tsc --noEmit",
@@ -14,7 +14,7 @@
     "mediapipe:setup": "node scripts/setup-mediapipe.mjs",
     "size:check": "node scripts/check-size-budgets.mjs",
     "dev:hosted": "next dev --port 3001",
-    "predev:hosted": "node scripts/setup-tfjs-wasm.mjs && node scripts/setup-blazeface-model.mjs && node scripts/setup-cppreference.mjs"
+    "predev:hosted": "node scripts/setup-tfjs-wasm.mjs && node scripts/setup-blazeface-model.mjs && node scripts/setup-mediapipe.mjs --if-used && node scripts/setup-cppreference.mjs"
   },
   "dependencies": {
     "@ams/api-client": "workspace:*",

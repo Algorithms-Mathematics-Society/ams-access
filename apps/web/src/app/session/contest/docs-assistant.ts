@@ -22,6 +22,9 @@ export function askErrorMessage(error: {
   }
   if (error.status !== undefined && error.status >= 500 && error.status !== 503)
     return "The documentation assistant had a problem. Try again in a moment.";
+  // The per-worker capacity gate: momentary, with a Retry-After of a few seconds.
+  if (error.status === 503 && /busy/i.test(error.message ?? ""))
+    return "The documentation assistant is busy. Try again in a few seconds.";
   if (error.status === 503) return "The documentation assistant is unavailable right now.";
   if (error.status === 409 || error.status === 422)
     return error.message || "That question was not accepted.";

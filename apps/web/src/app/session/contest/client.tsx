@@ -235,6 +235,7 @@ import {
   uploadIdentityPhoto,
 } from "@/lib/proctor-api";
 import { Info, ShieldCheck, Shield, Wifi, WifiOff, Save } from "lucide-react";
+import { rememberLoginNotice } from "@/lib/login-notice";
 import {
   MAX_CUSTOM_CASES,
   type CustomCase,
@@ -3358,7 +3359,7 @@ export default function ContestPageClient() {
         setAnnouncements(readAnnouncements(payload));
       } catch (caught) {
         if (cancelled || authExpired) return;
-        if (caught instanceof ProctorApiError && caught.status === 401) unauthorized();
+        if (caught instanceof ProctorApiError && caught.status === 401) unauthorized(caught);
         // Revision deliberately not advanced: retried on the next heartbeat.
       } finally {
         announcementFetchInFlightRef.current = false;
@@ -3403,7 +3404,7 @@ export default function ContestPageClient() {
           requestAtFetch < acceptedSuccess
         )
           return;
-        if (caught instanceof ProctorApiError && caught.status === 401) unauthorized();
+        if (caught instanceof ProctorApiError && caught.status === 401) unauthorized(caught);
         // Keep the last published sheet offline; retry a changed revision on the next heartbeat.
       } finally {
         referenceFetchInFlightRef.current = false;
@@ -3412,11 +3413,13 @@ export default function ContestPageClient() {
 
     // AUTH-1: one 401 is provisional; it signs out only if it repeats after a
     // recheck (see `auth-loss.ts`). Every 401 path here goes through this.
-    const unauthorized = () => {
+    const unauthorized = (caught: ProctorApiError) => {
       const step = onUnauthorized(unauthorizedAtRef.current, Date.now());
       unauthorizedAtRef.current = step.firstAt;
       if (step.signedOut) {
         authExpired = true;
+        // A revoked login cannot sign in again: tell the login page why.
+        if (/revoked/i.test(caught.message)) rememberLoginNotice("revoked");
         // The token expired mid-exam. Keep `ams_active_session` so the
         // resume path still has something to resume.
         void redirectAfterRelease("/login");
@@ -3527,7 +3530,7 @@ export default function ContestPageClient() {
           // A newer transport failure cannot invalidate an earlier auth rejection.
           // A newer accepted server reply can: it proved the session is still valid.
           if (request <= acceptedSuccess) return;
-          unauthorized();
+          unauthorized(caught);
           return;
         }
         if (request !== latestRequest) return;
