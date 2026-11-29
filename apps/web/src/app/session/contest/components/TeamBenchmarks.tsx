@@ -14,11 +14,13 @@ import {
   parseBenchmarks,
   benchmarkStatus,
   benchmarkTrend,
+  formatDuration,
+  partLabel,
   readBoundedResponse,
   BENCHMARK_HISTORY_LIMIT,
   type BenchmarkRun,
 } from "@/lib/team-benchmarks";
-const ns = (n: number | null) => (n === null ? "unavailable" : `${n.toLocaleString()} ns`);
+const ns = (n: number | null) => (n === null ? "unavailable" : formatDuration(n));
 // WKWebView sends <a download href="blob:"> through the navigation guard,
 // which refuses it, so on macOS the folded stacks are shown in the app instead.
 const PAGE_SIZE = 25;
@@ -196,7 +198,8 @@ export function TeamBenchmarks({
   }, [contestUid, visible, apiBase]);
   const { trend, max } = useMemo(() => {
     const trend = benchmarkTrend(runs).slice(-30);
-    return { trend, max: Math.max(1, ...trend.map((r) => r.median!)) };
+    // Leave room for the IQR whiskers above the slowest median.
+    return { trend, max: Math.max(1, ...trend.map((r) => r.median! + (r.iqr ?? 0) / 2)) };
   }, [runs]);
   const pageCount = Math.max(1, Math.ceil(runs.length / PAGE_SIZE));
   const shownPage = Math.min(page, pageCount);
@@ -248,6 +251,17 @@ export function TeamBenchmarks({
           />
           {trend.map((r, i) => (
             <g key={r.uid}>
+              {r.iqr !== null && r.iqr > 0 && (
+                <line
+                  x1={30 + (i * 540) / Math.max(1, trend.length - 1)}
+                  x2={30 + (i * 540) / Math.max(1, trend.length - 1)}
+                  y1={125 - (Math.max(0, r.median! - r.iqr / 2) / max) * 100}
+                  y2={125 - ((r.median! + r.iqr / 2) / max) * 100}
+                  stroke="currentColor"
+                  strokeOpacity={0.45}
+                  strokeWidth={2}
+                />
+              )}
               <circle
                 cx={30 + (i * 540) / Math.max(1, trend.length - 1)}
                 cy={125 - (r.median! / max) * 100}
@@ -268,8 +282,8 @@ export function TeamBenchmarks({
       )}
       {!!trend.length && (
         <Text>
-          Horizontal axis: revision. Vertical axis: median runtime (ns), from 0 to{" "}
-          {max.toLocaleString()}. Pending and superseded measurements are excluded.
+          Horizontal axis: revision. Vertical axis: median runtime, from 0 to {formatDuration(max)};
+          each bar is the run&apos;s IQR. Pending and superseded measurements are excluded.
         </Text>
       )}
       <List>
@@ -295,7 +309,7 @@ export function TeamBenchmarks({
                       {run.parts.map((part, i) => (
                         <Text
                           key={`${part.owner}-${i}`}
-                          aria-label={`${part.owner}: ${(part.share * 100).toFixed(1)}%`}
+                          aria-label={`${partLabel(part.owner)}: ${(part.share * 100).toFixed(1)}%`}
                           style={{
                             width: `${part.share * 100}%`,
                             minWidth: 0,
@@ -312,7 +326,11 @@ export function TeamBenchmarks({
                     </HStack>
                     {run.parts.map((part, i) => (
                       <Text key={`${part.owner}-${i}`} style={{ overflowWrap: "anywhere" }}>
-                        Part {part.owner}: {(part.share * 100).toFixed(1)}% · Hottest symbols:{" "}
+                        {partLabel(part.owner)}: {(part.share * 100).toFixed(1)}%
+                        {run.median !== null
+                          ? ` (about ${formatDuration(part.share * run.median)})`
+                          : ""}{" "}
+                        · Hottest symbols:{" "}
                         {part.symbols.length
                           ? part.symbols
                               .map(([name, count]) => `${name} (${count} samples)`)
