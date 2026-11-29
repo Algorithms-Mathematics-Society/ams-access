@@ -84,6 +84,13 @@ const ALLOWED_ATTR = [
   "width",
 ];
 
+/**
+ * MediaWiki page chrome that duplicates the panel's own breadcrumb. The
+ * `.t-navbar` tabs are positioned against the page, not the article, so in the
+ * panel they floated over the search box.
+ */
+export const REFERENCE_CHROME_SELECTOR = ".t-navbar, #siteSub, #contentSub";
+
 /** Resolve an image source to the only local reference asset namespace. */
 export function resolveReferenceAsset(source: string, from: string): string | null {
   const raw = source.trim();
@@ -174,6 +181,10 @@ export function referenceContent(html: string, from: string): string {
     FORBID_ATTR: ["action", "formaction", "srcdoc", "target", "download", "xlink:href"],
     RETURN_DOM_FRAGMENT: true,
   }) as DocumentFragment;
+
+  for (const chrome of Array.from(fragment.querySelectorAll(REFERENCE_CHROME_SELECTOR))) {
+    chrome.remove();
+  }
 
   for (const anchor of Array.from(fragment.querySelectorAll("a"))) {
     const original = anchor.getAttribute("href");
