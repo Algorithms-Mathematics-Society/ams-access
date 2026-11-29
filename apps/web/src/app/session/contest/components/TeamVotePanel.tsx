@@ -65,7 +65,12 @@ export function TeamVotePanel({
     Date.now()
   );
   const submitted = vote.submitted_revision === vote.revision;
+  // Staff marked these members absent: their approvals no longer count.
+  const members = board.members ?? [];
+  const absent = members.filter((m) => m.absent);
+  const meAbsent = members.some((m) => m.is_me && m.absent);
   const disabled =
+    meAbsent ||
     suspended ||
     state.pending ||
     state.status !== "team" ||
@@ -79,9 +84,22 @@ export function TeamVotePanel({
   return (
     <VStack gap={3}>
       <Heading level={3}>
-        Revision {vote.revision} · {vote.votes} / {vote.needed} approvals
+        Revision {vote.revision} · {vote.votes} / {vote.needed}{" "}
+        {vote.needed === 1 ? "approval" : "approvals"}
       </Heading>
       {seen?.message && <Text role="status">{seen.message}</Text>}
+      {meAbsent ? (
+        <Text role="status">
+          The organizer marked you absent, so your approval does not count. Ask the staff in the
+          room if this is a mistake.
+        </Text>
+      ) : (
+        absent.length > 0 && (
+          <Text type="supporting">
+            {`Marked absent by the organizer: ${absent.map((m) => m.display_name).join(", ")}. Their approvals do not count, so fewer approvals are needed.`}
+          </Text>
+        )
+      )}
       <HStack gap={2} wrap="wrap" vAlign="center">
         <Button
           label={
