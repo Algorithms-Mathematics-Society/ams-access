@@ -93,7 +93,7 @@ export function BoostReferenceManager({ iconOnly }: { iconOnly: boolean }) {
       <AccessDialog
         open={open}
         onClose={() => setOpen(false)}
-        title="Offline references"
+        title="Downloads"
         subtitle="Download documentation to read in the contest reference panel."
         labelId="boost-reference-title"
         width="calc(var(--spacing-10) * 14)"
