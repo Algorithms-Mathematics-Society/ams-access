@@ -554,15 +554,28 @@ This uses the existing board projection and adds no requests or polling.
 Unsupported native platforms show the team-round restriction on Home and in device readiness. Selecting a contest makes one abortable, eight-second team probe before setup state or navigation; only an authoritative solo result proceeds. Other results remain on Home with explicit retry advice. There is no per-card polling, automatic retry, or extra request on supported platforms/browser.
 
 Team submission approval uses the shared lobby controller and the exact displayed
-revision. The Team progress dialog shows the revision, aggregate approval count and only the
-candidate's own vote state; the API does not publish individual teammate votes.
-Changing revision invalidates previous approvals visibly. Conflicts refresh once
-without replaying a vote; pending, expired, unavailable and submitted revisions
-cannot mutate. Deadline submission stays server-owned, with no client submission
-request at zero. Results show a bounded current integration summary in place;
-full benchmark/flamegraph results remain a separate feature. No new polling is
-introduced; staging must still verify the existing lobby rate and five-member
-consensus under concurrency.
+revision. An approval means the member's own part is finished, so it carries to
+later revisions; only the member who submitted a new version has theirs cleared,
+and the own-part Submit warning says so. The team view opens full page rather
+than as a centred dialog, with Progress, Integration, Standings and Benchmarks
+as tabs. Progress is one row per part — holder, verdict as a word and a colour,
+and whether that member has finished — above the approval control, its
+done-of-needed progress and the deadline. The lobby payload carries each
+member's `approved` flag so the view can name who it is waiting for; a server
+that omits it shows the count alone and no per-member mark. Conflicts refresh
+once without replaying a vote; pending, expired, unavailable and submitted
+revisions cannot mutate. Deadline submission stays server-owned, with no client
+submission request at zero. No new polling is introduced; staging must still
+verify the existing lobby rate and five-member consensus under concurrency.
+
+Benchmarks show one selected run — status, median, IQR, repetitions,
+instructions, a share bar and its legend — with the trend chart and a paged list
+of earlier runs as the ways to select another. Folded stacks are not offered as
+a download: the app reads that artifact and draws an interactive flamegraph from
+it, where selecting a frame narrows to it, hovering gives the symbol and its
+share, and frames carry the colour of the part that owns them. Nothing from a
+profile is ever injected as markup. Standings are a table: rank, team, points,
+solved and the performance score, with the own team marked.
 
 Team workspaces load only the candidate's assigned published part. Teammate
 statements, samples, starter code, drafts, Run and Submit routes are inaccessible.
@@ -570,9 +583,9 @@ The assigned part supports the capability-gated multi-file editor and read-only
 reference attachments. The click-time scoring guard uses the shared server clock and deadline;
 the API remains authoritative if allocation changes. A previous submitted team
 revision does not block a new part submission before the deadline. The own-part
-Submit warning explains that a new revision resets votes. Team progress and voting
-open from the compact TopBar Team progress control, reusing the existing board without new
-polling. Loading a team workspace fetches only the assigned part projection
+Submit warning explains that submitting clears only the submitter's own approval.
+The team view opens from the compact TopBar Team control, reusing the existing
+board without new polling. Loading a team workspace fetches only the assigned part projection
 and existing statement assets once per authorized workspace load; staging must
 measure this entry burst for 3,000 participants. Native layout remains unverified.
 

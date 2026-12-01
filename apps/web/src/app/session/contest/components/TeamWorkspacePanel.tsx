@@ -31,7 +31,7 @@ function verdictBadge(part: TeamLobbyBoard["parts"][number]) {
 }
 /** Who holds each part, where it stands, and who has finished. One row per
  *  part; everything else about a part lives in its own tab. */
-function Roster({ board }: { board: TeamLobbyBoard }) {
+export function Roster({ board }: { board: TeamLobbyBoard }) {
   const members = board.members ?? [];
   const approvalKnown = members.some((m) => m.approved !== undefined);
   return (
@@ -147,7 +147,10 @@ export default function TeamWorkspacePanel({
           open
           onClose={() => setOpen(false)}
           title={board.team.name}
-          width="min(calc(100vw - var(--spacing-8)), calc(var(--spacing-10) * 16))"
+          // A view, not a prompt: the roster, the result, the standings and a
+          // flamegraph do not fit a centred box, and a team reads them together.
+          width="calc(100vw - var(--spacing-6))"
+          height="calc(100dvh - var(--spacing-6))"
           labelId="team-workspace-dialog"
           shouldRestoreFocus={shouldRestoreFocus}
         >

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Pagination } from "@astryxdesign/core/Pagination";
 import { Badge } from "@astryxdesign/core/Badge";
+import { Table, pixel, proportional } from "@astryxdesign/core/Table";
 import { VStack, HStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Tooltip } from "@astryxdesign/core/Tooltip";
@@ -86,108 +87,104 @@ export default function TeamLiveBoard({
       )}
       {state.board && teams.length === 0 && <Text type="supporting">No team results yet.</Text>}
       {teams.length > 0 && (
-        <VStack gap={0}>
-          <HStack gap={3} align="center" style={{ padding: "0 var(--spacing-3)" }}>
-            <Text type="supporting" style={{ width: "3ch", flexShrink: 0 }}>
-              #
-            </Text>
-            <Text type="supporting" style={{ flex: "1 1 auto" }}>
-              Team
-            </Text>
-            <Text type="supporting" style={{ width: "6ch", flexShrink: 0, textAlign: "end" }}>
-              Points
-            </Text>
-            <Text type="supporting" style={{ width: "6ch", flexShrink: 0, textAlign: "end" }}>
-              Solved
-            </Text>
-            {state.board?.benchmarked && (
-              <Tooltip content="The fastest team's median divided by yours. The leader scores 1.000, and another team getting faster can lower yours.">
-                <Text
-                  tabIndex={0}
-                  type="supporting"
-                  style={{ width: "8ch", flexShrink: 0, textAlign: "end" }}
-                >
-                  Speed
-                </Text>
-              </Tooltip>
-            )}
-          </HStack>
-          {teams.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE).map((team) => (
-            <HStack
-              key={team.uid}
-              gap={3}
-              align="center"
-              style={{
-                padding: "var(--spacing-2) var(--spacing-3)",
-                borderTop: "1px solid var(--color-border)",
-                background:
-                  team.uid === ownTeamUid ? "var(--color-background-surface)" : "transparent",
-              }}
-            >
-              <Text style={{ width: "3ch", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
-                {team.rank}
-              </Text>
-              <Text
-                style={{
-                  flex: "1 1 auto",
-                  minWidth: 0,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {team.name}
-              </Text>
-              {team.uid === ownTeamUid && <Badge variant="info" label="You" />}
-              {team.integrationPassed && <Badge variant="success" label="Integrated" />}
-              <Text
-                style={{
-                  width: "6ch",
-                  flexShrink: 0,
-                  textAlign: "end",
-                  fontVariantNumeric: "tabular-nums",
-                }}
-              >
-                {team.score}
-              </Text>
-              <Text
-                type="supporting"
-                style={{
-                  width: "6ch",
-                  flexShrink: 0,
-                  textAlign: "end",
-                  fontVariantNumeric: "tabular-nums",
-                }}
-              >
-                {team.solved}
-              </Text>
-              {state.board?.benchmarked && (
-                <span
-                  style={{ width: "8ch", flexShrink: 0, textAlign: "end" }}
-                  title={
-                    team.performance?.pending
-                      ? "Re-measuring; this is the last confirmed score"
-                      : typeof team.performance?.medianNs === "number"
-                        ? `Median ${team.performance.medianNs.toLocaleString()} ns`
-                        : undefined
-                  }
-                >
+        <Table
+          aria-label="Team standings"
+          density="compact"
+          dividers="rows"
+          idKey="uid"
+          data={teams.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)}
+          columns={[
+            {
+              key: "rank",
+              header: "#",
+              width: pixel(48),
+              align: "end",
+              renderCell: (team) => (
+                <Text style={{ fontVariantNumeric: "tabular-nums" }}>{team.rank}</Text>
+              ),
+            },
+            {
+              key: "name",
+              header: "Team",
+              width: proportional(1),
+              renderCell: (team) => (
+                <HStack gap={2} align="center" style={{ minWidth: 0 }}>
                   <Text
                     style={{
-                      fontFamily: "var(--font-family-code)",
-                      fontVariantNumeric: "tabular-nums",
-                      color: team.performance?.pending
-                        ? "var(--color-text-secondary)"
-                        : "var(--color-text-primary)",
+                      minWidth: 0,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
                     }}
                   >
-                    {team.performance?.score == null ? "—" : team.performance.score.toFixed(3)}
+                    {team.name}
                   </Text>
-                </span>
-              )}
-            </HStack>
-          ))}
-        </VStack>
+                  {team.uid === ownTeamUid && <Badge variant="info" label="You" />}
+                  {team.integrationPassed && <Badge variant="success" label="Integrated" />}
+                </HStack>
+              ),
+            },
+            {
+              key: "score",
+              header: "Points",
+              width: pixel(76),
+              align: "end",
+              renderCell: (team) => (
+                <Text style={{ fontVariantNumeric: "tabular-nums" }}>{team.score}</Text>
+              ),
+            },
+            {
+              key: "solved",
+              header: "Solved",
+              width: pixel(76),
+              align: "end",
+              renderCell: (team) => (
+                <Text type="supporting" style={{ fontVariantNumeric: "tabular-nums" }}>
+                  {team.solved}
+                </Text>
+              ),
+            },
+            ...(state.board?.benchmarked
+              ? [
+                  {
+                    key: "speed",
+                    header: (
+                      <Tooltip content="The fastest team's median divided by yours. The leader scores 1.000, and another team getting faster can lower yours.">
+                        <span tabIndex={0}>Speed</span>
+                      </Tooltip>
+                    ),
+                    width: pixel(88),
+                    align: "end" as const,
+                    renderCell: (team: (typeof teams)[number]) => (
+                      <span
+                        title={
+                          team.performance?.pending
+                            ? "Re-measuring; this is the last confirmed score"
+                            : typeof team.performance?.medianNs === "number"
+                              ? `Median ${team.performance.medianNs.toLocaleString()} ns`
+                              : undefined
+                        }
+                      >
+                        <Text
+                          style={{
+                            fontFamily: "var(--font-family-code)",
+                            fontVariantNumeric: "tabular-nums",
+                            color: team.performance?.pending
+                              ? "var(--color-text-secondary)"
+                              : "var(--color-text-primary)",
+                          }}
+                        >
+                          {team.performance?.score == null
+                            ? "\u2014"
+                            : team.performance.score.toFixed(3)}
+                        </Text>
+                      </span>
+                    ),
+                  },
+                ]
+              : []),
+          ]}
+        />
       )}
       {teams.length > PAGE_SIZE && (
         <VStack gap={2}>

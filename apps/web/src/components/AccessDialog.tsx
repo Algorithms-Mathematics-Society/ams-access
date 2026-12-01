@@ -11,6 +11,7 @@ export function AccessDialog({
   title,
   subtitle,
   width,
+  height,
   children,
   labelId,
   shouldRestoreFocus,
@@ -20,6 +21,10 @@ export function AccessDialog({
   title: string;
   subtitle?: string;
   width: string;
+  /** Fill this height rather than hugging the content: for a dialog that is a
+   *  view rather than a prompt. Dialog itself only caps a height, so the
+   *  content region claims it. */
+  height?: string;
   children: ReactNode;
   labelId: string;
   shouldRestoreFocus?: () => boolean;
@@ -55,7 +60,7 @@ export function AccessDialog({
       purpose="form"
       padding={6}
       width={width}
-      maxHeight="calc(100dvh - var(--spacing-8))"
+      maxHeight={height ?? "calc(100dvh - var(--spacing-8))"}
       aria-label={title}
       data-dialog-id={labelId}
       style={{ borderColor: "var(--color-border)" }}
@@ -72,7 +77,15 @@ export function AccessDialog({
             hasDivider
           />
         }
-        content={<LayoutContent padding={6}>{children}</LayoutContent>}
+        content={
+          <LayoutContent padding={6}>
+            {height ? (
+              <div style={{ minHeight: `calc(${height} - var(--spacing-12))` }}>{children}</div>
+            ) : (
+              children
+            )}
+          </LayoutContent>
+        }
       />
     </Dialog>
   );

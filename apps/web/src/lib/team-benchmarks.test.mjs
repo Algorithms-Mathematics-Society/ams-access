@@ -58,6 +58,7 @@ let cursor = 0,
   epoch = 1,
   authListener,
   resolveRequest;
+const flamegraph = await import("./flamegraph.ts");
 const react = {
   useState(initial) {
     const i = cursor++;
@@ -71,6 +72,9 @@ const react = {
   },
   useMemo(fn) {
     return fn();
+  },
+  useCallback(fn) {
+    return fn;
   },
   useRef(initial) {
     const i = cursor++;
@@ -102,6 +106,7 @@ new Function(
     if (name === "react/jsx-runtime")
       return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
     if (name.includes("team-benchmarks")) return helpers;
+    if (name.includes("flamegraph")) return flamegraph;
     if (name.includes("candidate-auth"))
       return {
         authHeaders: () => ({ Authorization: "Bearer test" }),
@@ -135,6 +140,19 @@ const render = (visible) => {
   while (pending.length) pending.shift()();
   return result;
 };
+function nodes(node) {
+  if (!node || typeof node !== "object") return [];
+  return [
+    node,
+    ...(Array.isArray(node.props?.children) ? node.props.children : [node.props?.children])
+      .flat(Infinity)
+      .flatMap(nodes),
+    ...nodes(node.props?.description),
+  ];
+}
+const json = (value) =>
+  new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+
 render(false);
 assert.equal(requests.length, 0);
 render(true);
@@ -147,7 +165,7 @@ const resolveStale = resolveRequest;
 authListener();
 assert.equal(requests[0].signal.aborted, true, "sign out aborts request");
 assert.equal(requests.length, 2, "a new sign-in reloads the visible history");
-resolveStale(new Response(JSON.stringify([run])));
+resolveStale(json([run]));
 await new Promise((r) => setImmediate(r));
 assert.deepEqual(slots[0], [], "stale authenticated response is discarded");
 render(false);
@@ -156,55 +174,60 @@ render(true);
 assert.equal(requests.length, 3);
 render(false);
 assert.equal(requests[2].signal.aborted, true, "hidden view aborts request");
+
+// The profile is drawn from data the app parses, never from markup the worker
+// sent: no path exists for a profile to inject anything into the document.
 assert.doesNotMatch(source, /dangerouslySetInnerHTML|innerHTML\s*=/);
-assert.match(source, /<img[\s\S]*?src=\{profile.url\}/);
+// Folded stacks are not offered as a file; they are read and drawn.
+assert.doesNotMatch(source, /download/i);
+assert.match(source, /parseFoldedStacks/);
+
 render(true);
-resolveRequest(new Response(JSON.stringify([run])));
+resolveRequest(json([run]));
 await new Promise((r) => setImmediate(r));
-function nodes(node) {
-  if (!node || typeof node !== "object") return [];
-  return [
-    node,
-    ...(Array.isArray(node.props?.children) ? node.props.children : [node.props?.children])
-      .flat(Infinity)
-      .flatMap(nodes),
-    ...nodes(node.props?.description),
-  ];
-}
+
+// Selecting a run fetches its profile and draws it, with no button to press.
+const detail = (tree) => nodes(tree).find((n) => n.props?.run !== undefined);
 let tree = render(true);
-const view = nodes(tree).find((n) => n.props?.label === "View flamegraph for revision 3");
-assert.ok(view);
-view.props.onClick();
+assert.equal(detail(tree).props.run.uid, run.uid, "the newest run is selected on load");
+const stacksRequest = requests.at(-1);
+assert.match(stacksRequest.url, /\/stacks$/, "the profile artifact is requested for the selection");
 resolveRequest(
-  new Response('<svg xmlns="http://www.w3.org/2000/svg"><script>evil()</script></svg>', {
-    headers: { "content-type": "image/svg+xml" },
-  })
+  new Response("main;foo 90\nmain;[external] 10\n", { headers: { "content-type": "text/plain" } })
 );
 await new Promise((r) => setImmediate(r));
 tree = render(true);
-assert.equal(nodes(tree).find((n) => n.type === "img").props.src, "blob:test");
-nodes(tree)
-  .find((n) => n.props?.label === "Close flamegraph")
-  .props.onClick();
-assert.ok(revoked.includes("blob:test"), "close revokes image URL");
+const profile = detail(tree).props.profile;
+assert.ok(profile, "the folded stacks become a profile the app draws");
+assert.equal(profile.total, 100);
+assert.equal(profile.frames[0].name, "All samples");
+assert.ok(
+  profile.frames.some((f) => f.name === "foo" && f.value === 90),
+  "the hot frame survives the parse"
+);
+assert.equal(
+  profile.frames.find((f) => f.name === "foo").owner,
+  "1",
+  "a frame the profile attributes is coloured by the part that owns it"
+);
+// An artifact that does not arrive as text is refused rather than drawn.
+assert.match(source, /The measurement came back in an unexpected format/);
 
 // A failed request belongs to the old identity and must clear on sign-out.
 nodes(render(true))
-  .find((n) => n.props?.label === "Refresh benchmarks")
+  .find((n) => n.props?.label === "Refresh measurements")
   .props.onClick();
 resolveRequest(new Response("unavailable", { status: 503 }));
 await new Promise((r) => setImmediate(r));
-assert.ok(nodes(render(true)).some((n) => n.props?.role === "alert"));
+const errorBanner = () =>
+  nodes(render(true)).find((n) => n.type === "Banner" && n.props.status === "error");
+assert.ok(errorBanner());
 const beforeSignOut = requests.length;
 token = null;
 epoch++;
 authListener();
 assert.equal(requests.length, beforeSignOut, "sign-out must not fetch another history");
-assert.equal(
-  nodes(render(true)).some((n) => n.props?.role === "alert"),
-  false,
-  "sign-out clears the old identity's request error"
-);
+assert.equal(errorBanner(), undefined, "sign-out clears the old identity's request error");
 
 // Paging only changes the rendered slice of the already-loaded history.
 token = "next-session";
@@ -215,26 +238,31 @@ const history = Array.from({ length: 61 }, (_, i) => ({
   uid: `11111111-1111-1111-1111-${String(i).padStart(12, "0")}`,
   revision: i + 1,
 }));
-resolveRequest(new Response(JSON.stringify(history)));
+resolveRequest(json(history));
 await new Promise((r) => setImmediate(r));
-const pagingRequests = requests.length;
+const runRows = () =>
+  nodes(render(true)).filter((n) => n.type === "button" && n.props?.["aria-current"] !== undefined);
 const pager = () => nodes(render(true)).find((n) => n.type === "Pagination");
-assert.equal(nodes(render(true)).filter((n) => n.type === "ListItem").length, 25);
-pager().props.onChange(3);
-assert.equal(nodes(render(true)).filter((n) => n.type === "ListItem").length, 11);
+assert.equal(runRows().length, 10);
+// After the newly selected run has asked for its profile: paging itself must
+// add nothing.
+const pagingRequests = requests.length;
+pager().props.onChange(7);
+assert.equal(runRows().length, 1, "the last page holds the remainder");
 assert.equal(requests.length, pagingRequests, "paging makes no requests");
 nodes(render(true))
-  .find((n) => n.props?.label === "Refresh benchmarks")
+  .find((n) => n.props?.label === "Refresh measurements")
   .props.onClick();
-resolveRequest(new Response(JSON.stringify(history.slice(0, 30))));
+resolveRequest(json(history.slice(0, 30)));
 await new Promise((r) => setImmediate(r));
-assert.equal(pager().props.page, 2, "shrinking history clamps the current page");
-assert.equal(nodes(render(true)).filter((n) => n.type === "ListItem").length, 5);
+assert.equal(pager().props.page, 1, "a reload returns to the newest measurements");
+assert.equal(runRows().length, 10);
 epoch++;
 authListener();
-resolveRequest(new Response(JSON.stringify(history)));
+resolveRequest(json(history));
 await new Promise((r) => setImmediate(r));
 assert.equal(pager().props.page, 1, "identity changes reset pagination");
+
 // The worker sends top_symbols as {symbol, samples} objects (tests/fixtures/bench/ok.json).
 const workerShape = parseBenchmarks([
   {

@@ -25,7 +25,10 @@ function text(node) {
   if (node == null || node === false) return "";
   if (Array.isArray(node)) return node.map(text).join(" ");
   if (typeof node !== "object") return String(node);
-  return [node.props.label, node.props.description, node.props.children].map(text).join(" ");
+  // Banner carries its message as `title`, which is rendered, not metadata.
+  return [node.props.label, node.props.title, node.props.description, node.props.children]
+    .map(text)
+    .join(" ");
 }
 const result = () => ({
   revision: 4,
@@ -45,8 +48,8 @@ test("a substituted AC is never rendered as a pass or credited integration", () 
   const rendered = text(module.exports.TeamIntegrationResult({ result: result() }));
   assert.doesNotMatch(rendered, /\bAC\b/);
   assert.match(rendered, /scores nothing/);
-  assert.match(rendered, /Not eligible for integration credit/);
-  assert.match(rendered, /Substituted · no score/);
+  assert.match(rendered, /No credit while a part is substituted/);
+  assert.match(rendered, /Substituted/);
 });
 test("part verdicts and suite verdict are separate and project-wide failure avoids blame", () => {
   const r = result();
@@ -55,11 +58,14 @@ test("part verdicts and suite verdict are separate and project-wide failure avoi
   r.details.integration_verdict = "WA";
   r.details.project_failure = true;
   r.details.failing_parts = ["3"];
-  const rendered = text(module.exports.TeamIntegrationResult({ result: r }));
-  assert.match(rendered, /AC · 2\/2 checks/);
-  assert.match(rendered, /Suite verdict: WA/);
+  const rendered = text(module.exports.TeamIntegrationResult({ result: r })).replaceAll(
+    /\s+/g,
+    " "
+  );
+  assert.match(rendered, /Part 3 2 \/ 2 Accepted/);
+  assert.match(rendered, /Integration suite 2 \/ 2 checks WA/);
   assert.match(rendered, /no single part/);
-  assert.doesNotMatch(rendered, /Check parts/);
+  assert.doesNotMatch(rendered, /Look at part/);
 });
 test("missing detail does not advertise a passing summary", () => {
   const r = result();
@@ -69,13 +75,22 @@ test("missing detail does not advertise a passing summary", () => {
   assert.match(rendered, /pass cannot be confirmed/);
 });
 
-test("pending integration explains when details appear", () => {
+test("a running integration shows it is running, and claims nothing about the result", () => {
   const r = result();
   r.status = "running";
   r.details = null;
-  const rendered = text(module.exports.TeamIntegrationResult({ result: r }));
-  assert.match(rendered, /after judging finishes/);
-  assert.doesNotMatch(rendered, /pass cannot be confirmed/);
+  const tree = module.exports.TeamIntegrationResult({ result: r });
+  const rendered = text(tree);
+  const types = [];
+  (function walk(n) {
+    if (!n || typeof n !== "object") return;
+    if (Array.isArray(n)) return n.forEach(walk);
+    types.push(n.type);
+    walk(n.props.children);
+  })(tree);
+  assert.ok(types.includes("Spinner"));
+  // Nothing is said about parts or a pass until there is a result to say it about.
+  assert.doesNotMatch(rendered, /pass cannot be confirmed|Part 3/);
 });
 
 const viewSource = readFileSync(

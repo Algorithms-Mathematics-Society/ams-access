@@ -8,6 +8,7 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Spinner } from "@astryxdesign/core/Spinner";
+import { Pagination } from "@astryxdesign/core/Pagination";
 import { Tooltip } from "@astryxdesign/core/Tooltip";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { authGeneration, subscribeAuthChanges } from "@/lib/proctor-api";
@@ -30,8 +31,8 @@ import { Flamegraph } from "./Flamegraph";
 const HISTORY_BYTES = 8 * 1024 * 1024;
 const STACKS_BYTES = 8 * 1024 * 1024;
 const TIMEOUT = 10_000;
-/** Older runs stay reachable, but a dialog is not a log viewer. */
-const HISTORY_SHOWN = 12;
+/** Enough rows to scan at once; the rest are a page away rather than hidden. */
+const PAGE_SIZE = 10;
 const tone = (run: BenchmarkRun) =>
   run.status === "ok" && !run.pending && !run.superseded
     ? "success"
@@ -64,6 +65,7 @@ export function TeamBenchmarks({
   const [selected, setSelected] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<Record<string, FlameProfile>>({});
   const [profiling, setProfiling] = useState(false);
+  const [page, setPage] = useState(1);
   const epoch = useRef(0);
   const flight = useRef<AbortController | null>(null);
   const base = apiBase.replace(/\/$/, "");
@@ -71,7 +73,7 @@ export function TeamBenchmarks({
 
   /** Identity is read per call and rechecked after the await: a sign-out
    *  mid-flight must not land someone else's measurements on screen. */
-  const fetchArtifact = useCallback(async (url: string, expected: string, limit: number) => {
+  const fetchArtifact = useCallback(async (url: string, expected: string | null, limit: number) => {
     const generation = authGeneration();
     const token = participantToken();
     const currentEpoch = epoch.current;
@@ -90,7 +92,9 @@ export function TeamBenchmarks({
             ? "Your sign-in cannot read these measurements."
             : "Measurements are unavailable right now."
         );
-      if (!response.headers.get("content-type")?.toLowerCase().startsWith(expected))
+      // Only the artifacts: an artifact served as something else is a sign the
+      // response is not what it claims, and both are rendered, not just read.
+      if (expected && !response.headers.get("content-type")?.toLowerCase().startsWith(expected))
         throw new Error("The measurement came back in an unexpected format.");
       const bytes = await readBoundedResponse(response, limit);
       const current =
@@ -111,13 +115,14 @@ export function TeamBenchmarks({
     setBusy(true);
     setError(null);
     try {
-      const bytes = await fetchArtifact(team, "application/json", HISTORY_BYTES);
+      const bytes = await fetchArtifact(team, null, HISTORY_BYTES);
       if (!bytes) return;
       const history: unknown = JSON.parse(new TextDecoder().decode(bytes));
       const parsed = parseBenchmarks(history);
       setRuns(parsed);
       setTruncated(Array.isArray(history) && history.length > BENCHMARK_HISTORY_LIMIT);
       setLoaded(true);
+      setPage(1);
       setSelected((previous) =>
         previous && parsed.some((r) => r.uid === previous) ? previous : (parsed[0]?.uid ?? null)
       );
@@ -128,6 +133,10 @@ export function TeamBenchmarks({
     }
   }, [team, visible, fetchArtifact]);
 
+  // Held in a ref, not a dependency: re-running the loader because a render
+  // produced a new closure is how a panel ends up refetching on every frame.
+  const reload = useRef(loadHistory);
+  reload.current = loadHistory;
   const run = useMemo(() => runs.find((r) => r.uid === selected) ?? null, [runs, selected]);
   const owners = useMemo(() => (run ? symbolOwners(run.parts) : new Map()), [run]);
 
@@ -158,7 +167,7 @@ export function TeamBenchmarks({
     };
     // `owners` follows `run`; `profiles` is read as a cache, never depended on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run?.uid, run?.hasProfile, visible, team, fetchArtifact]);
+  }, [run?.uid, run?.hasProfile, visible, team]);
 
   useEffect(() => {
     epoch.current++;
@@ -168,7 +177,8 @@ export function TeamBenchmarks({
     setTruncated(false);
     setSelected(null);
     setProfiles({});
-    if (visible) void loadHistory();
+    setPage(1);
+    if (visible) void reload.current();
     const unsubscribe = subscribeAuthChanges(() => {
       epoch.current++;
       flight.current?.abort();
@@ -181,7 +191,8 @@ export function TeamBenchmarks({
       setTruncated(false);
       setSelected(null);
       setProfiles({});
-      if (visible) void loadHistory();
+      setPage(1);
+      if (visible) void reload.current();
     });
     return () => {
       unsubscribe();
@@ -189,8 +200,11 @@ export function TeamBenchmarks({
       flight.current?.abort();
       flight.current = null;
     };
-  }, [contestUid, visible, apiBase, loadHistory]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contestUid, visible, apiBase]);
 
+  const pageCount = Math.max(1, Math.ceil(runs.length / PAGE_SIZE));
+  const shownPage = Math.min(page, pageCount);
   const { trend, ceiling } = useMemo(() => {
     const trend = benchmarkTrend(runs).slice(-30);
     return { trend, ceiling: Math.max(1, ...trend.map((r) => r.median! + (r.iqr ?? 0) / 2)) };
@@ -233,7 +247,7 @@ export function TeamBenchmarks({
         <VStack gap={2}>
           <Text type="supporting">Earlier runs</Text>
           <VStack gap={0}>
-            {runs.slice(0, HISTORY_SHOWN).map((item) => (
+            {runs.slice((shownPage - 1) * PAGE_SIZE, shownPage * PAGE_SIZE).map((item) => (
               <button
                 key={item.uid}
                 type="button"
@@ -269,6 +283,17 @@ export function TeamBenchmarks({
               </button>
             ))}
           </VStack>
+          {pageCount > 1 && (
+            <Pagination
+              label="Measurement pages"
+              page={shownPage}
+              onChange={setPage}
+              totalItems={runs.length}
+              pageSize={PAGE_SIZE}
+              variant="compact"
+              size="sm"
+            />
+          )}
           {truncated && (
             <Text type="supporting">
               Newest {BENCHMARK_HISTORY_LIMIT.toLocaleString()} measurements only.
