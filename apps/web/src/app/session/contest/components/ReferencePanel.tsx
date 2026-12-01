@@ -21,16 +21,20 @@ import { ArrowLeft, BookOpen, CornerUpLeft, Download, Search, X } from "lucide-r
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Button } from "@astryxdesign/core/Button";
+import { Selector } from "@astryxdesign/core/Selector";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { HOME_PAGE, type Hit, labelOf, readPage, resolveHref, search } from "../cppref";
 import {
+  boostLibraries,
   boostPackSize,
   clearBoostCache,
   labelBoost,
+  libraryOf,
   loadBoostIndex,
   readBoostPage,
   resolveBoostHref,
   searchBoost,
+  type ReferenceLibrary,
 } from "../boostref";
 import { invoke } from "@ams/api-client";
 import { resolveApiBase } from "@/lib/api-base";
@@ -239,6 +243,8 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
   const [boostReady, setBoostReady] = useState(false);
   // Download size of a published pack that is missing or newer than this device's.
   const [boostOffer, setBoostOffer] = useState<number | null>(null);
+  const [libraries, setLibraries] = useState<ReferenceLibrary[]>([]);
+  const [library, setLibrary] = useState<string>("");
   const [boostDownloading, setBoostDownloading] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
   const [status, setStatus] = useState<Status>({ kind: "loading" });
@@ -366,7 +372,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      void (book === "boost" ? searchBoost(query) : search(query))
+      void (book === "boost" ? searchBoost(query, 30, library || undefined) : search(query))
         .then((found) => {
           if (!cancelled) {
             setHits(found);
@@ -386,7 +392,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, book]);
+  }, [query, book, library]);
 
   // The C++ home page would only repeat the C++ button beside it.
   const crumb = useMemo(
@@ -417,18 +423,49 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
       setBlocked(null);
       if (next === "boost") {
         try {
-          const index = await loadBoostIndex();
+          const [index, books] = await Promise.all([loadBoostIndex(), boostLibraries()]);
           setBook("boost");
-          setPath(index.home);
+          setLibraries(books);
+          // The pack index is a list of books, not a book: open the first one
+          // rather than a contents page nobody reads.
+          const first = books[0];
+          setLibrary(first?.id ?? "");
+          setPath(first?.home ?? index.home);
         } catch (error) {
           setSearchError(error instanceof Error ? error.message : "Boost reference unavailable.");
         }
       } else {
         setBook("cpp");
+        setLibrary("");
         setPath(HOME_PAGE);
       }
     },
     [book]
+  );
+
+  // A link can cross from one book to another; the control follows the page
+  // rather than claiming the reader is still where they started.
+  useEffect(() => {
+    if (book !== "boost" || !libraries.length) return;
+    const id = libraryOf(path);
+    setLibrary((previous) =>
+      previous !== id && libraries.some((item) => item.id === id) ? id : previous
+    );
+  }, [book, path, libraries]);
+
+  /** Choosing a library opens it and scopes the search to it. */
+  const chooseLibrary = useCallback(
+    (id: string) => {
+      const found = libraries.find((item) => item.id === id);
+      if (!found) return;
+      setHistory([]);
+      setQuery("");
+      setHits([]);
+      setBlocked(null);
+      setLibrary(id);
+      setPath(found.home);
+    },
+    [libraries]
   );
 
   const downloadBoost = useCallback(async () => {
@@ -561,12 +598,25 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
           {boostReady ? (
             <Button
               type="button"
-              // The pack carries nlohmann/json as well as Boost, so the tab is
-              // named for what it holds rather than for one of its libraries.
+              // The pack holds several independent references, so the control
+              // is named for the shelf and the Selector beside it picks a book.
               label="Libraries"
               size="sm"
               variant={book === "boost" ? "primary" : "ghost"}
               onClick={() => void chooseBook("boost")}
+            />
+          ) : null}
+          {book === "boost" && libraries.length > 1 ? (
+            <Selector
+              label="Library"
+              isLabelHidden
+              size="sm"
+              value={library}
+              options={libraries.map((item) => ({
+                value: item.id,
+                label: `${item.name} (${item.pages})`,
+              }))}
+              onChange={chooseLibrary}
             />
           ) : null}
           {boostOffer !== null ? (
@@ -598,11 +648,13 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
             onKeyDown={onSearchKey}
             placeholder={
               book === "boost"
-                ? "Search Boost articles"
+                ? `Search ${libraries.find((item) => item.id === library)?.name ?? "the libraries"}`
                 : "Search, e.g. std::string or vector::push_back"
             }
             aria-label={
-              book === "boost" ? "Search the Boost reference" : "Search the C++ reference"
+              book === "boost"
+                ? `Search ${libraries.find((item) => item.id === library)?.name ?? "the libraries"}`
+                : "Search the C++ reference"
             }
             spellCheck={false}
             autoComplete="off"

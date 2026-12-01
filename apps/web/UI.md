@@ -396,6 +396,14 @@ Installed apps read the embedded index and bounded Brotli blocks through native
 `read_cppref_asset` IPC; development servers use the existing Brotli response headers.
 Missing bundles fail preparation rather than producing a broken installer. Reference
 load errors offer Retry, and rejected index/block loads remain retryable.
+
+The downloadable pack is several independent references in one archive, so the
+panel presents them as books rather than one shelf: the library a page belongs
+to is derived from its path, Libraries opens the first book instead of the
+pack's contents page, and a Selector beside it switches between them. Search is
+scoped to the chosen book, every hit says which book it came from, and
+following a link into another book moves the Selector with it. Groups of a
+single page are the pack index, not a book, and are not offered.
 Reference HTML is sanitized before rendering: scripts, forms, frames, inline styles,
 event handlers and external image sources are removed. Article anchors carry only
 controlled navigation metadata, so clicks, keyboard activation and middle-clicks

@@ -12,6 +12,8 @@ type Index = {
   titles?: string[];
 };
 export type BoostHit = { path: string; label: string; category: string };
+/** One selectable book inside the pack. */
+export type ReferenceLibrary = { id: string; name: string; home: string; pages: number };
 let indexPromise: Promise<Index> | null = null;
 let searchable: { path: string; label: string; text: string }[] | null = null;
 const blocks = new Map<string, Promise<Uint8Array>>();
@@ -136,7 +138,67 @@ export function resolveBoostHref(href: string, from: string): string | null {
     return null;
   return path;
 }
-export async function searchBoost(query: string, limit = 30): Promise<BoostHit[]> {
+/** Which book a page belongs to.
+ *
+ * The pack is one archive of several independent references -- Boost libraries
+ * and nlohmann/json -- and a contestant looking for `basic_json::at` should not
+ * have to read past Boost.Math to find it. The path says which book a page is
+ * in, so no extra metadata has to ship.
+ */
+export function libraryOf(path: string): string {
+  const parts = path.split("/");
+  if (parts[1] === "nlohmann") return "nlohmann";
+  if (parts[1] === "libs" && parts[2]) return `libs/${parts[2]}`;
+  // boost/doc/html/<name>/... and boost/doc/html/<name>.html are one book.
+  if (parts[1] === "doc" && parts[2] === "html" && parts[3])
+    return `doc/${parts[3].replace(/\.html?$/, "")}`;
+  return "boost";
+}
+const TITLE_CASE = (name: string) =>
+  name.replace(
+    /(^|[\s_-])([a-z])/g,
+    (_, lead: string, letter: string) => lead + letter.toUpperCase()
+  );
+export function libraryName(id: string): string {
+  if (id === "nlohmann") return "nlohmann/json";
+  if (id === "boost") return "Boost";
+  return `Boost.${TITLE_CASE(id.replace(/^(libs|doc)\//, "").replace(/[_-]/g, " ")).replace(/ /g, "")}`;
+}
+/** A book's landing page: its own index where it has one, otherwise the page
+ *  closest to its root, which is what a reader would reach first anyway. */
+function landing(paths: string[]): string {
+  const depth = (p: string) => p.split("/").length;
+  const index = paths.filter((p) => p.endsWith("/index.html"));
+  const pick = (index.length ? index : paths)
+    .slice()
+    .sort((a, b) => depth(a) - depth(b) || a.length - b.length);
+  return pick[0];
+}
+export async function boostLibraries(): Promise<ReferenceLibrary[]> {
+  const index = await loadBoostIndex();
+  const grouped = new Map<string, string[]>();
+  for (const path of Object.keys(index.files)) {
+    const id = libraryOf(path);
+    const list = grouped.get(id);
+    if (list) list.push(path);
+    else grouped.set(id, [path]);
+  }
+  // A book of one page is the pack's own index, not something to choose.
+  return [...grouped.entries()]
+    .filter(([, paths]) => paths.length > 1)
+    .map(([id, paths]) => ({
+      id,
+      name: libraryName(id),
+      home: landing(paths),
+      pages: paths.length,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+export async function searchBoost(
+  query: string,
+  limit = 30,
+  library?: string
+): Promise<BoostHit[]> {
   const index = await loadBoostIndex();
   const parts = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (!parts.length) return [];
@@ -144,14 +206,17 @@ export async function searchBoost(query: string, limit = 30): Promise<BoostHit[]
     const label = index.titles?.[at] || labelBoost(path);
     return { path, label, text: `${label} ${path}`.toLocaleLowerCase() };
   });
-  const hits = searchable.filter((page) => parts.every((part) => page.text.includes(part)));
+  const scope = library
+    ? searchable.filter((page) => libraryOf(page.path) === library)
+    : searchable;
+  const hits = scope.filter((page) => parts.every((part) => page.text.includes(part)));
   // Pages whose title names the query come before pages that merely live near it.
   const titled = (label: string) =>
     parts.every((part) => label.toLocaleLowerCase().includes(part)) ? 0 : 1;
   return hits
     .sort((a, b) => titled(a.label) - titled(b.label) || a.label.length - b.label.length)
     .slice(0, limit)
-    .map(({ path, label }) => ({ path, label, category: "Boost" }));
+    .map(({ path, label }) => ({ path, label, category: libraryName(libraryOf(path)) }));
 }
 export function clearBoostCache() {
   indexPromise = null;
