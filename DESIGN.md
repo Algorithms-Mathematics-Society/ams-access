@@ -117,7 +117,10 @@ Use neutral surface changes and restrained borders for grouping. Existing
 `--shadow-low`, `--shadow-med` and `--shadow-high` serve actual elevation such as
 overlays. Do not add background glows, glass panels or dramatic shadows to app
 branding. Use a visible focus ring rather than decorative elevation to indicate
-keyboard focus.
+keyboard focus. Selection and the caret are the app's, not the platform's:
+`::selection` sets both a background and a foreground from the blue tokens, so
+a selection reads the same on every machine in the room and stays legible on a
+dark surface, where the OS accent often does not.
 
 ## Shapes
 
