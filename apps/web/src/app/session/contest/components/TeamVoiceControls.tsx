@@ -629,6 +629,10 @@ export function TeamVoiceControls({
                   onChange={(value) =>
                     void session.current
                       ?.setInputDevice(value === "default" ? "" : value)
+                      // A device that works clears the complaint about the one
+                      // that did not; otherwise the status line keeps blaming a
+                      // microphone nobody is using any more.
+                      .then(() => setMessage(null))
                       .catch((error: unknown) =>
                         setMessage(
                           error instanceof Error
@@ -656,6 +660,7 @@ export function TeamVoiceControls({
                   onChange={(value) =>
                     void session.current
                       ?.setOutputDevice(value === "default" ? "" : value)
+                      .then(() => setMessage(null))
                       .catch(() =>
                         setMessage(
                           "Audio output could not be changed. Choose another output or retry."
