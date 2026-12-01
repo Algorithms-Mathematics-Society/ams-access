@@ -172,20 +172,31 @@ export default function TeamWorkspacePanel({
                 <Tab key={value} value={value} label={label} />
               ))}
             </TabList>
-            {section === "progress" ? (
-              <VStack gap={4}>
-                <Roster board={board} />
-                <TeamVotePanel
-                  state={state}
-                  onApprove={onApprove}
-                  onWithdraw={onWithdraw}
-                  suspended={suspended}
-                  onResults={() => setSection("integration")}
-                />
-              </VStack>
-            ) : (
-              <TeamResultsView contestUid={contestUid} board={board} section={section} />
-            )}
+            {/* The panel is the tab list's next stop. A tab list gives one
+                tabbable tab, so without this Tab from the selected tab leaves
+                the dialog entirely on a section whose content has no controls
+                of its own -- Integration being exactly that. */}
+            <div
+              role="tabpanel"
+              tabIndex={0}
+              aria-label={SECTIONS.find((item) => item.value === section)?.label}
+              style={{ outlineOffset: 2 }}
+            >
+              {section === "progress" ? (
+                <VStack gap={4}>
+                  <Roster board={board} />
+                  <TeamVotePanel
+                    state={state}
+                    onApprove={onApprove}
+                    onWithdraw={onWithdraw}
+                    suspended={suspended}
+                    onResults={() => setSection("integration")}
+                  />
+                </VStack>
+              ) : (
+                <TeamResultsView contestUid={contestUid} board={board} section={section} />
+              )}
+            </div>
           </VStack>
         </AccessDialog>
       )}
