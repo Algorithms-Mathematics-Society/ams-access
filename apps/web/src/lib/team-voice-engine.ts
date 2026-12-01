@@ -1083,6 +1083,46 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       if (valid(g)) finish("unavailable", "Voice connection could not be started.");
     }
   }
+  /** Send a peer's volume to the helper, newest value only, one call at a time.
+   *
+   *  Dragging a slider produces a call per frame. Sent unthrottled they queue
+   *  behind each other and arrive out of order, and the ones that lose the
+   *  race fail. A volume is a single current value, so an older one that has
+   *  not gone yet is simply replaced.
+   *
+   *  A failure here used to remove the peer, which is why a teammate could
+   *  vanish from a call while someone adjusted their volume. Volume says
+   *  nothing about whether media is flowing: a refused call leaves the peer
+   *  where it was, and the next change supersedes it.
+   */
+  const volumeInFlight = new Set<string>();
+  const volumeWanted = new Map<string, number>();
+  function applyNativeVolume(peer: NativePeer, volume: number) {
+    const uid = peer.view.memberUid;
+    volumeWanted.set(uid, volume);
+    if (volumeInFlight.has(uid)) return;
+    volumeInFlight.add(uid);
+    const send = (): void => {
+      const next = volumeWanted.get(uid);
+      const backend = nativeBackend;
+      const current = nativeSession;
+      if (next === undefined || !backend || !current || !peers.has(uid)) {
+        volumeInFlight.delete(uid);
+        volumeWanted.delete(uid);
+        return;
+      }
+      volumeWanted.delete(uid);
+      void backend
+        .call({ op: "volume", session: current, peer: uid, volume: next })
+        .catch(() => {
+          // Deliberately nothing: the peer is still connected, and the next
+          // change carries the value that matters.
+        })
+        .finally(send);
+    };
+    send();
+  }
+
   return {
     async start() {
       if (active || snapshot.status === "replaced" || snapshot.status === "closed") return;
@@ -1135,14 +1175,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       for (const p of peers.values()) {
         const output = snapshot.volume * p.view.volume;
         if (p.kind === "browser") p.audio.volume = output;
-        else if (nativeSession) {
-          const session = nativeSession;
-          void nativeBackend
-            ?.call({ op: "volume", session, peer: p.view.memberUid, volume: output })
-            .catch(() => {
-              if (nativeSession === session) remove(p.view.memberUid);
-            });
-        }
+        else if (nativeSession) applyNativeVolume(p, output);
       }
       emit();
     },

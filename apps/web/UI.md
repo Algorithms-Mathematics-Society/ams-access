@@ -496,6 +496,12 @@ Authentication changes, page exit, unmount, local session end, and the server
 voice window closing stop the session and abort its requests. Mandatory overlays
 make the controls inert and dismiss the voice popover. The workspace shows a
 compact mic toggle and peer speaking indicators inside the existing TopBar.
+Changing a peer's volume never removes that peer. Volume says nothing about
+whether media is flowing, and a refused call used to drop the teammate from the
+call, which is how someone vanished while a slider was being dragged. Native
+volume calls are coalesced per peer -- one in flight, newest value next -- so a
+drag sends the value it stopped at rather than one call per frame.
+
 Voice opens member volume, output selection and Leave in a popover; leaving
 requires confirmation. The expanded lobby presentation and compact workspace
 share a mounted session owner, so changing presentation does not reacquire media

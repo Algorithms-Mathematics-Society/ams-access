@@ -1065,3 +1065,51 @@ test("remote ICE restart can exchange fresh candidates after the first 24, with 
   assert.equal(pc.candidates.length, 96);
   h.session.stop();
 });
+
+test("a refused volume leaves the peer on the call, and a drag sends only the last value", async () => {
+  const calls = [];
+  let fail = false;
+  const h = harness({
+    nativeVoice: () => ({
+      async start() {
+        return "native-1";
+      },
+      stop() {},
+      async call(request) {
+        calls.push(request);
+        if (request.op === "volume" && fail) throw new Error("busy");
+        if (request.op === "local_description")
+          return { type: request.type, sdp: "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" };
+        return {};
+      },
+      async stats() {
+        return 0;
+      },
+    }),
+  });
+  await h.welcome("z", 2);
+  assert.equal(h.session.getSnapshot().peers.length, 2);
+
+  // A volume call that the helper refuses must not take the teammate with it.
+  fail = true;
+  h.session.setMemberVolume("peer0", 0.2);
+  await h.flush();
+  assert.equal(
+    h.session.getSnapshot().peers.length,
+    2,
+    "a refused volume removed the peer from the call"
+  );
+  assert.ok(h.session.getSnapshot().peers.some((p) => p.memberUid === "peer0"));
+
+  // A slider drag: one call goes, the rest collapse into the newest value.
+  fail = false;
+  const before = calls.filter((call) => call.op === "volume").length;
+  for (const value of [0.3, 0.4, 0.5, 0.6, 0.7]) h.session.setMemberVolume("peer0", value);
+  await h.flush();
+  const sent = calls.filter((call) => call.op === "volume").slice(before);
+  const forPeer0 = sent.filter((call) => call.peer === "peer0");
+  assert.ok(forPeer0.length <= 2, `a drag sent ${forPeer0.length} calls for one peer`);
+  assert.equal(forPeer0.at(-1).volume, 0.7, "the value that lands is the one the slider stopped at");
+  assert.equal(h.session.getSnapshot().peers.find((p) => p.memberUid === "peer0").volume, 0.7);
+  h.session.stop();
+});
