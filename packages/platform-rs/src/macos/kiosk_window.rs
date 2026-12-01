@@ -626,7 +626,15 @@ fn lock_window_shape(window: *mut AnyObject) -> bool {
     ok
 }
 
-/// Give back the style mask and frame taken by `lock_window_shape`.
+/// Give back what `lock_window_shape` took, where it still holds.
+///
+/// The shape was saved inside simple fullscreen: no title bar, the whole
+/// screen. On exit the app leaves simple fullscreen first, and tao puts its
+/// own saved title bar and frame back. Writing the saved shape back wholesale
+/// after that made the window full screen again, and tao, no longer in simple
+/// fullscreen, ignored every later request to leave it. So only the controls
+/// taken here come back, and the frame moves only while it is still the
+/// screen-sized one set here.
 fn restore_window_shape(ns_window: usize) {
     let Some((window, style, frame)) = lock(&WINDOW_SHAPE).take() else {
         return;
@@ -636,10 +644,24 @@ fn restore_window_shape(ns_window: usize) {
     }
     let window = ns_window as *mut AnyObject;
     guarded(|| unsafe {
-        let _: () = msg_send![window, setStyleMask: style];
+        let current: usize = msg_send![window, styleMask];
+        let _: () = msg_send![window, setStyleMask: current | (style & STYLE_ESCAPES)];
     });
     guarded(|| unsafe {
-        let _: () = msg_send![window, setFrame: frame, display: Bool::YES];
+        let screen: *mut AnyObject = msg_send![window, screen];
+        if screen.is_null() {
+            return;
+        }
+        let bounds: Rect = msg_send![screen, frame];
+        let current: Rect = msg_send![window, frame];
+        let same = |a: f64, b: f64| (a - b).abs() < 1.0;
+        if same(current.origin.x, bounds.origin.x)
+            && same(current.origin.y, bounds.origin.y)
+            && same(current.size.width, bounds.size.width)
+            && same(current.size.height, bounds.size.height)
+        {
+            let _: () = msg_send![window, setFrame: frame, display: Bool::YES];
+        }
     });
 }
 
