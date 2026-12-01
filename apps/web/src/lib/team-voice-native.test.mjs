@@ -384,3 +384,37 @@ test("queued work for a replaced peer cannot reach its new incarnation", async (
     globalThis.window = previous;
   }
 });
+
+test("probe turns helper device reasons into known voice errors", async () => {
+  const previous = globalThis.window;
+  let reply;
+  globalThis.window = {
+    __TAURI__: {
+      core: {
+        async invoke() {
+          if (reply instanceof Error) throw reply;
+          return reply;
+        },
+      },
+      event: { listen: async () => () => {} },
+    },
+  };
+  try {
+    for (const [reason, expected] of [
+      ["no-input", "No microphone was found."],
+      ["no-output", "Audio output is unavailable."],
+      ["no-audio-server", "Audio service is unavailable."],
+      ["constructor", false],
+      [undefined, false],
+    ]) {
+      reply = { available: false, backend: "gstreamer", reason };
+      assert.equal(await probeLinuxVoice(), expected);
+    }
+    reply = { available: false, reason: "no-input" };
+    assert.equal(await probeLinuxVoice(), false);
+    reply = new Error("Native voice is busy");
+    assert.equal(await probeLinuxVoice(), false);
+  } finally {
+    globalThis.window = previous;
+  }
+});
