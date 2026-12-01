@@ -432,7 +432,7 @@ export default function ContestPageClient() {
     sampledAt: 0,
   });
   const lobbyController = useRef<ReturnType<typeof createTeamLobbyController> | null>(null);
-  const [voiceToolbarTarget, setVoiceToolbarTarget] = useState<HTMLDivElement | null>(null);
+  const [voiceFooterTarget, setVoiceFooterTarget] = useState<HTMLDivElement | null>(null);
   const [lobbyVoiceTarget, setLobbyVoiceTarget] = useState<HTMLElement | null>(null);
   const [lobbyMembersTarget, setLobbyMembersTarget] = useState<HTMLElement | null>(null);
   const [voiceMembersReady, setVoiceMembersReady] = useState(false);
@@ -5274,7 +5274,6 @@ export default function ContestPageClient() {
         )}
         {!renderTeamLobby && (
           <TopBar
-            voiceToolbarRef={setVoiceToolbarTarget}
             online={!networkDisconnected}
             markedQuestionIds={markedQuestionIds}
             workspaceControls={
@@ -5371,7 +5370,7 @@ export default function ContestPageClient() {
           ) && (
             <TeamVoiceControls
               compact={!renderTeamLobby}
-              toolbarTarget={voiceToolbarTarget}
+              toolbarTarget={voiceFooterTarget}
               lobbyTarget={lobbyVoiceTarget}
               membersTarget={renderTeamLobby ? lobbyMembersTarget : null}
               onMembersReady={setVoiceMembersReady}
@@ -5477,8 +5476,6 @@ export default function ContestPageClient() {
                   questionStatusMap={questionStatusMap}
                   acceptedQuestionCount={acceptedQuestionCount}
                   cameraPreviewAvailable={Boolean(cameraStream ?? cameraError)}
-                  cameraPreviewVisible={!cameraCollapsed && Boolean(cameraStream ?? cameraError)}
-                  onToggleCameraPreview={() => setCameraCollapsed((collapsed) => !collapsed)}
                   referenceOpen={referenceOpen}
                   onToggleReference={() => {
                     // The reference overlay covers the assistant, so only one is open.
@@ -5736,6 +5733,11 @@ export default function ContestPageClient() {
             attemptedQuestionCount={attemptedQuestionCount}
             acceptedQuestionCount={acceptedQuestionCount}
             remainingQuestionCount={remainingQuestionCount}
+            sidebarCollapsed={sidebarCollapsed}
+            cameraPreviewAvailable={Boolean(cameraStream ?? cameraError)}
+            cameraPreviewVisible={!cameraCollapsed && Boolean(cameraStream ?? cameraError)}
+            onToggleCameraPreview={() => setCameraCollapsed((collapsed) => !collapsed)}
+            voiceTargetRef={setVoiceFooterTarget}
           />
         )}
       </VStack>

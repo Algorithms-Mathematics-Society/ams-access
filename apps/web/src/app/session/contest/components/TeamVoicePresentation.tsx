@@ -6,7 +6,6 @@ import { Popover } from "@astryxdesign/core/Popover";
 import { HStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import type { TeamVoiceSnapshot } from "@/lib/team-voice-engine";
-import { voicePeerStatus } from "@/lib/team-voice-members";
 import { voiceErrorAdvice } from "@/lib/team-voice-presentation";
 import { acquireOrdinaryEscape } from "../escape-ownership";
 
@@ -87,6 +86,9 @@ export function TeamVoicePresentation({
     snapshot?.peers.some((peer) => peer.link === "reconnecting");
   const attention = Boolean(notice || snapshot?.error);
   const settingsLabel = reconnecting ? "Reconnecting…" : attention ? "Audio issue" : "Voice";
+  const speakers = snapshot?.peers
+    .filter((peer) => peer.speaking && !peer.muted)
+    .map((peer) => peer.displayName);
   return createPortal(
     <HStack
       gap={2}
@@ -97,9 +99,19 @@ export function TeamVoicePresentation({
       role="group"
       aria-label="Team voice"
     >
+      <Text
+        type="supporting"
+        role="status"
+        aria-live="polite"
+        maxLines={1}
+        style={{ width: "calc(var(--spacing-10) * 3)", maxWidth: "100%", minWidth: 0 }}
+      >
+        {speakers?.length ? `Speaking: ${speakers.join(", ")}` : ""}
+      </Text>
       {connected && (
         <Button
           size="sm"
+          variant="secondary"
           label={snapshot?.muted ? "Muted" : "Live"}
           aria-label={
             snapshot?.muted ? "Muted: unmute team microphone" : "Live: mute team microphone"
@@ -108,30 +120,10 @@ export function TeamVoicePresentation({
           aria-keyshortcuts="Control+Shift+M"
           tooltip={`${snapshot?.muted ? "Unmute" : "Mute"} team microphone (Ctrl+Shift+M)`}
           icon={snapshot?.muted ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
-          style={{
-            background: snapshot?.muted ? undefined : "var(--color-success-muted)",
-            borderColor: snapshot?.muted ? undefined : "var(--color-border-green)",
-            color: snapshot?.muted ? "var(--color-text-secondary)" : "var(--color-text-green)",
-          }}
           onClick={onToggleMute}
           isDisabled={suspended}
         />
       )}
-      {snapshot?.peers.map((peer) => (
-        <Text
-          key={peer.memberUid}
-          role="img"
-          aria-label={`${peer.displayName}: ${voicePeerStatus(peer)}`}
-          style={{
-            color:
-              peer.speaking && !peer.muted
-                ? "var(--color-text-green)"
-                : "var(--color-text-secondary)",
-          }}
-        >
-          {peer.speaking && !peer.muted ? "●" : "○"}
-        </Text>
-      ))}
       <Popover
         label="Team voice settings"
         alignment="end"

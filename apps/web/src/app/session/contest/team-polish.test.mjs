@@ -198,7 +198,7 @@ test("part rows render real descriptions as wrapping text and preserve legacy ro
   assert.equal(details.props.children[2].props.children, summary);
 });
 
-test("voice presentation moves between reserved lobby region and toolbar without a second owner", () => {
+test("voice presentation moves between reserved lobby region and the workspace footer without a second owner", () => {
   const source = readFileSync(
     new URL("./components/TeamVoicePresentation.tsx", import.meta.url),
     "utf8"
@@ -232,7 +232,7 @@ test("voice presentation moves between reserved lobby region and toolbar without
   const props = {
     compact: false,
     lobbyTarget: { id: "lobby" },
-    toolbarTarget: { id: "toolbar" },
+    toolbarTarget: { id: "footer" },
     suspended: false,
     snapshot: null,
     onToggleMute() {},
@@ -246,7 +246,17 @@ test("voice presentation moves between reserved lobby region and toolbar without
   assert.equal(lobby.node, props.children);
   const workspace = exports.TeamVoicePresentation({ ...props, compact: true });
   assert.equal(workspace.target, props.toolbarTarget);
-  assert.equal(workspace.node.props.children[0], false);
+  const status = (view) => view.node.props.children[0];
+  const idleStatus = status(workspace);
+  assert.equal(idleStatus.props.role, "status");
+  assert.equal(idleStatus.props["aria-live"], "polite");
+  assert.equal(idleStatus.props.children, "");
+  assert.equal(idleStatus.props.maxLines, 1);
+  assert.deepEqual(idleStatus.props.style, {
+    width: "calc(var(--spacing-10) * 3)",
+    maxWidth: "100%",
+    minWidth: 0,
+  });
   const trigger = (view) => view.node.props.children.at(-1).props.children;
   assert.equal(trigger(workspace).props.label, "Join voice");
   for (const status of ["connecting", "reconnecting", "unavailable", "closed", "replaced"]) {
@@ -292,16 +302,39 @@ test("voice presentation moves between reserved lobby region and toolbar without
         toggles += 1;
       },
     });
-    const mic = joined.node.props.children[0];
+    const mic = joined.node.props.children.find(
+      (node) => node?.props?.label === (muted ? "Muted" : "Live")
+    );
     assert.equal(mic.props.label, muted ? "Muted" : "Live");
+    assert.equal(mic.props.variant, "secondary");
     assert.ok(mic.props["aria-label"].includes(mic.props.label));
     assert.equal(mic.props["aria-keyshortcuts"], "Control+Shift+M");
     assert.match(mic.props.tooltip, /Ctrl\+Shift\+M/);
     assert.equal(mic.props.isDisabled, false);
-    if (!muted) assert.equal(mic.props.style.color, "var(--color-text-green)");
+    assert.equal(mic.props.style, undefined, "voice state is not presented as a green indicator");
+    assert.deepEqual(status(joined), idleStatus);
     mic.props.onClick();
     assert.equal(toggles, 1);
   }
+
+  const longName = "Alexandria".repeat(20);
+  const speaking = exports.TeamVoicePresentation({
+    ...props,
+    compact: true,
+    snapshot: {
+      status: "connected",
+      muted: true,
+      peers: [
+        { memberUid: "alice", displayName: "Alice", speaking: true, muted: false },
+        { memberUid: "bob", displayName: "Bob", speaking: true, muted: true },
+        { memberUid: "alexandria", displayName: longName, speaking: true, muted: false },
+      ],
+    },
+  });
+  assert.deepEqual(status(speaking), {
+    ...idleStatus,
+    props: { ...idleStatus.props, children: `Speaking: Alice, ${longName}` },
+  });
 
   assert.equal(workspace.node.props.children.at(-1).props.content, props.children);
   assert.equal(
@@ -416,10 +449,11 @@ test("connected voice uses the mic control for state and shortcut without redund
         (node) => node?.props?.label === (muted ? "Muted" : "Live")
       );
       if (compact) {
-        assert.equal(mic, undefined, "workspace uses only the persistent toolbar microphone");
+        assert.equal(mic, undefined, "workspace uses only the persistent footer microphone");
         continue;
       }
       assert.equal(mic.props["aria-pressed"], !muted);
+      assert.equal(mic.props.variant, "secondary");
       assert.equal(mic.props["aria-keyshortcuts"], "Control+Shift+M");
       assert.match(mic.props.tooltip, /Ctrl\+Shift\+M/);
       assert.equal(
@@ -428,8 +462,7 @@ test("connected voice uses the mic control for state and shortcut without redund
         "connected status is conveyed by the mic button"
       );
       if (!muted) {
-        assert.equal(mic.props.style.color, "var(--color-text-green)");
-        assert.equal(mic.props.style.background, "var(--color-success-muted)");
+        assert.equal(mic.props.style, undefined);
       }
       const rendered = JSON.stringify(settings);
       assert.doesNotMatch(

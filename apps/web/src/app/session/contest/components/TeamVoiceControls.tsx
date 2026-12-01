@@ -432,6 +432,7 @@ export function TeamVoiceControls({
             {connected && !compact && (
               <Button
                 label={snapshot?.muted ? "Muted" : "Live"}
+                variant="secondary"
                 aria-label={
                   snapshot?.muted ? "Muted: unmute team microphone" : "Live: mute team microphone"
                 }
@@ -439,13 +440,6 @@ export function TeamVoiceControls({
                 aria-keyshortcuts="Control+Shift+M"
                 tooltip={`${snapshot?.muted ? "Unmute" : "Mute"} team microphone (Ctrl+Shift+M)`}
                 icon={snapshot?.muted ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
-                style={{
-                  background: snapshot?.muted ? undefined : "var(--color-success-muted)",
-                  borderColor: snapshot?.muted ? undefined : "var(--color-border-green)",
-                  color: snapshot?.muted
-                    ? "var(--color-text-secondary)"
-                    : "var(--color-text-green)",
-                }}
                 isDisabled={suspended}
                 onClick={toggleMute}
               />
