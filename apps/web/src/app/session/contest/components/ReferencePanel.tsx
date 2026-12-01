@@ -21,7 +21,6 @@ import { ArrowLeft, BookOpen, CornerUpLeft, Download, Search, X } from "lucide-r
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Button } from "@astryxdesign/core/Button";
-import { Selector } from "@astryxdesign/core/Selector";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { HOME_PAGE, type Hit, labelOf, readPage, resolveHref, search } from "../cppref";
 import {
@@ -623,19 +622,23 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
               onClick={() => void chooseBook("boost")}
             />
           ) : null}
-          {book === "boost" && libraries.length > 1 ? (
-            <Selector
-              label="Library"
-              isLabelHidden
-              size="sm"
-              value={library}
-              options={libraries.map((item) => ({
-                value: item.id,
-                label: `${item.name} (${item.pages})`,
-              }))}
-              onChange={chooseLibrary}
-            />
-          ) : null}
+          {book === "boost" && libraries.length > 1
+            ? // Buttons, not a Selector: the same control as C++ and Libraries
+              // beside them, one click instead of two, and no second component
+              // in a route whose bundle budget is already at its limit. The
+              // group says "Libraries", so each book drops the Boost. prefix.
+              libraries.map((item) => (
+                <Button
+                  key={item.id}
+                  type="button"
+                  label={item.name.replace(/^Boost\./, "").replace("nlohmann/json", "JSON")}
+                  tooltip={`${item.name} · ${item.pages} pages`}
+                  size="sm"
+                  variant={library === item.id ? "primary" : "ghost"}
+                  onClick={() => chooseLibrary(item.id)}
+                />
+              ))
+            : null}
           {boostOffer !== null ? (
             <Button
               type="button"
