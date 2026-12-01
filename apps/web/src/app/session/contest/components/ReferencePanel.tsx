@@ -166,19 +166,36 @@ const THEME_CSS = `
   border-color: var(--color-border) !important;
 }
 
-/* The book forces links black with !important, which on a dark page is an
-   invisible link. Declared last and just as loudly. */
-.cppref-page[data-theme="dark"] a,
-.cppref-page[data-theme="dark"] a.external,
-.cppref-page[data-theme="dark"] a.stub,
-.cppref-page[data-theme="dark"] a:visited {
-  color: var(--color-info) !important;
+/* The books force links black with !important. On a dark page that is an
+   invisible link; on a light one it is a link that looks exactly like the
+   sentence around it, which is how the Boost and nlohmann pages read. Declared
+   for both themes and just as loudly. */
+.cppref-page a,
+.cppref-page a.external,
+.cppref-page a.stub,
+.cppref-page a:visited {
+  color: var(--color-reference-link) !important;
 }
-.cppref-page[data-theme="dark"] a.new,
-.cppref-page[data-theme="dark"] a[href*="redlink"] {
+.cppref-page a.new,
+.cppref-page a[href*="redlink"] {
   color: var(--color-error) !important;
 }
-.cppref-page[data-theme="dark"] a:hover { text-decoration: underline; }
+/* Colour alone does not carry "this is a link" for everyone who has to click
+   it, and these pages are read under time pressure. */
+.cppref-page a { text-decoration: underline; text-underline-offset: 0.15em; }
+.cppref-page a:hover { text-decoration-thickness: 2px; }
+/* Navigation chrome and headings link to themselves; underlining those turns
+   a contents list into a wall of rules. */
+.cppref-page .t-navbar a,
+.cppref-page .t-nv a,
+.cppref-page #toc a,
+.cppref-page .toc a,
+.cppref-page h1 a,
+.cppref-page h2 a,
+.cppref-page h3 a,
+.cppref-page h4 a {
+  text-decoration: none;
+}
 
 /* The book's version marks are dark green, which is too dim on a dark page. */
 .cppref-page[data-theme="dark"] .t-mark,

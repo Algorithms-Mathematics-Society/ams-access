@@ -40,6 +40,12 @@
   --color-indicator-warn: var(--color-warning);
   --color-indicator-info: var(--color-text-blue);
   --color-info: var(--color-text-blue);
+  /* A link inside a reference page. The book sets its own link colour, so this
+     is the one the app forces over it. Both sides are tokens: --color-text-blue
+     is the right ink on a light page, and on a dark one it is close enough to
+     lavender to read as purple, so the dark side takes the stronger blue of
+     the same family. */
+  --color-reference-link: light-dark(var(--color-text-blue), var(--color-border-blue));
   --font-mono: var(--font-family-code);
   --font-sans: var(--font-family-body);
 }
