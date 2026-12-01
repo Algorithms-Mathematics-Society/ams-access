@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Info } from "lucide-react";
 import { IconButton } from "@ams/shared-ui";
-import { VStack } from "@astryxdesign/core/Stack";
+import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { AccessDialog } from "@/components/AccessDialog";
 import { clockIsSynchronised, serverNow } from "@/lib/proctor-api";
@@ -58,43 +58,33 @@ export const ContestInformation = memo(function ContestInformation({
           width="min(calc(100vw - var(--spacing-8)), calc(var(--spacing-10) * 16))"
           shouldRestoreFocus={shouldRestoreFocus}
         >
-          <VStack gap={4}>
-            <Heading level={3}>{contest?.title ?? "Contest"}</Heading>
-            <Text>Starts: {contestTimestamp(contest?.start_at)}</Text>
-            <Text>
-              Ends:{" "}
-              {contest?.end_at === null
-                ? "No scheduled deadline"
-                : contestTimestamp(contest?.end_at)}
-            </Text>
-            <Text type="supporting" color="secondary">
-              Times above are supplied by the contest server and shown in UTC. Leaving or
-              reconnecting does not pause the timer. An extension is effective only when the server
-              updates the deadline.
-            </Text>
-            {clockMessage && <Text role="status">{clockMessage}</Text>}
-            <Heading level={3}>What each action means</Heading>
-            <Text>
-              Run checks your active file against the selected sample or custom tests; it does not
-              submit that file for scoring. Submit sends that file for scoring; wait for server
-              acceptance and then its verdict. Saving a draft on this device is not a submission.
-            </Text>
-            <Text>
-              Finish ends the attempt after the server confirms it. Recovery exits restore device
-              controls without confirming a finish. Returning depends on the contest’s current entry
-              rules.
-            </Text>
-            <Heading level={3}>Rules and reference</Heading>
-            <Text>
-              {contest?.reference_sheet
-                ? "Use Reference in the contest header to read the organizer’s published sheet. It opens inside this workspace and keeps your editor in place."
-                : "No published reference sheet was included with this contest. This does not grant permission to use external material."}
-            </Text>
-            <Text type="supporting" color="secondary">
-              Follow the organizer’s instructions about allowed material, camera and microphone use,
-              and submission limits. If a rule or scoring consequence is unclear, ask an invigilator
-              before acting. This screen does not announce a postponement or scoring-policy change.
-            </Text>
+          <VStack gap={6} style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+            <VStack gap={3}>
+              <Heading level={3}>{contest?.title ?? "Contest"}</Heading>
+              <HStack gap={6} wrap="wrap">
+                <VStack gap={1}>
+                  <Text type="supporting" color="secondary">
+                    Starts (UTC)
+                  </Text>
+                  <Text>{contestTimestamp(contest?.start_at)}</Text>
+                </VStack>
+                <VStack gap={1}>
+                  <Text type="supporting" color="secondary">
+                    Ends (UTC)
+                  </Text>
+                  <Text>
+                    {contest?.end_at === null
+                      ? "No scheduled deadline"
+                      : contestTimestamp(contest?.end_at)}
+                  </Text>
+                </VStack>
+              </HStack>
+              <Text type="supporting" color="secondary">
+                Server times apply. Leaving or reconnecting does not pause the timer. Extensions
+                apply when the server updates the deadline.
+              </Text>
+              {clockMessage && <Text role="status">{clockMessage}</Text>}
+            </VStack>
           </VStack>
         </AccessDialog>
       )}
