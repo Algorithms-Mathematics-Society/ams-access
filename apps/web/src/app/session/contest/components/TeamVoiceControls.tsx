@@ -81,7 +81,7 @@ export function TeamVoiceControls({
   });
   const linuxNative = typeof navigator !== "undefined" && navigator.platform === "Linux x86_64";
   const [nativeSupported, setNativeSupported] = useState(false);
-  const nativeProbe = useRef<Promise<boolean> | null>(null);
+  const nativeProbe = useRef<Promise<boolean | string> | null>(null);
   const connectPending = useRef(false);
   const supportsRtc = linuxNative ? nativeSupported : typeof RTCPeerConnection === "function";
   const [snapshot, setSnapshot] = useState<TeamVoiceSnapshot | null>(null);
@@ -124,7 +124,9 @@ export function TeamVoiceControls({
     const probe = probeLinuxVoice();
     nativeProbe.current = probe;
     void probe.then((available) => {
-      if (alive) setNativeSupported(available);
+      // Only success is cached: a missing device or busy helper is probed again on Join.
+      if (available !== true && nativeProbe.current === probe) nativeProbe.current = null;
+      if (alive) setNativeSupported(available !== false);
     });
     return () => {
       alive = false;
@@ -222,10 +224,11 @@ export function TeamVoiceControls({
       connectPending.current = false;
       return;
     }
-    if (!available) {
+    if (available !== true) {
       connectPending.current = false;
       setMessage(
-        "Team voice is unavailable in this app. Ask your organizer for a supported app build or device."
+        (typeof available === "string" && voiceErrorAdvice(available)) ||
+          "Team voice is unavailable in this app. Ask your organizer for a supported app build or device."
       );
       return;
     }
@@ -510,7 +513,7 @@ export function TeamVoiceControls({
           )}
           {connected && (
             <VStack gap={1}>
-              {!linuxNative && (
+              {(!linuxNative || snapshot?.inputLevel != null) && (
                 <Text aria-label="Microphone input level">
                   {snapshot?.inputLevel == null
                     ? "Input level unavailable. Enable the local meter to check your microphone."

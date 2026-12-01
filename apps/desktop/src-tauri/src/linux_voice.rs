@@ -242,19 +242,39 @@ fn read_frame(reader: &mut impl std::io::BufRead) -> Result<Value, ()> {
     Ok(value)
 }
 
+/// `Err` is a transport fault that must end the worker. `Ok(Err)` is a well-formed
+/// refusal scoped to one request, such as one teammate's negotiation failing.
+#[cfg(any(target_os = "linux", test))]
+fn reply_result(reply: &Value, id: u32) -> Result<Result<Value, String>, String> {
+    if reply.get("id").and_then(Value::as_u64) != Some(u64::from(id)) {
+        return Err("Invalid native voice response".into());
+    }
+    match reply.get("ok").and_then(Value::as_bool) {
+        Some(true) => Ok(Ok(reply.get("result").cloned().unwrap_or(json!({})))),
+        Some(false) => Ok(Err(reply
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|e| e.len() <= 64)
+            .unwrap_or("Native voice operation failed")
+            .to_owned())),
+        None => Err("Invalid native voice response".into()),
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod native {
     use super::*;
-    use std::io::{BufReader, Write};
+    use std::io::{BufReader, Read, Write};
     use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc, Mutex, OnceLock,
     };
     use std::time::{Duration, Instant};
-    use tauri::Emitter;
-    #[cfg(not(debug_assertions))]
-    use tauri::Manager;
+    use tauri::{Emitter, Manager};
+
+    const LOG_MAX: u64 = 1 << 20;
+    const RUN_LOG_MAX: u64 = 256 << 10;
 
     static WORKER: OnceLock<Mutex<Option<Worker>>> = OnceLock::new();
     static CONTROL: OnceLock<Mutex<Option<Control>>> = OnceLock::new();
@@ -310,7 +330,7 @@ mod native {
         input: ChildStdin,
         replies: mpsc::Receiver<Value>,
         next: u32,
-        peers: std::collections::HashMap<String, (u16, u16)>,
+        peers: std::collections::HashMap<String, u16>,
     }
     impl Drop for Worker {
         fn drop(&mut self) {
@@ -331,6 +351,20 @@ mod native {
             return Err("Native voice is restricted to the main app".into());
         }
         Ok(())
+    }
+    /// Appends to a size-capped worker log; a log over LOG_MAX starts again.
+    fn worker_log(app: &tauri::AppHandle) -> Option<std::fs::File> {
+        let dir = app.path().app_log_dir().ok()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join("linux-voice-worker.log");
+        let reset = std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX);
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(!reset)
+            .write(true)
+            .truncate(reset)
+            .open(path)
+            .ok()
     }
     impl Worker {
         fn spawn(app: &tauri::AppHandle) -> Result<Self, String> {
@@ -354,9 +388,21 @@ mod native {
             let mut process = Command::new(path)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|_| "Native voice worker is not installed")?;
+            if let Some(mut stderr) = process.stderr.take() {
+                let log = worker_log(app);
+                // Keep draining past the cap so the worker never blocks on stderr.
+                let _ = std::thread::Builder::new()
+                    .name("ams-voice-log".into())
+                    .spawn(move || {
+                        if let Some(mut log) = log {
+                            let _ = std::io::copy(&mut (&mut stderr).take(RUN_LOG_MAX), &mut log);
+                        }
+                        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+                    });
+            }
             let input = process
                 .stdin
                 .take()
@@ -387,7 +433,8 @@ mod native {
                                 break;
                             }
                         } else if let Some(event) = value.get("event").and_then(Value::as_str) {
-                            if !matches!(event, "ice" | "negotiation" | "state" | "ended") {
+                            if !matches!(event, "ice" | "negotiation" | "state" | "ended" | "level")
+                            {
                                 break;
                             }
                             let session =
@@ -483,21 +530,16 @@ mod native {
                     .replies
                     .recv_timeout(Duration::from_secs(8))
                     .map_err(|_| "Native voice worker timed out")?;
-                if reply.get("id").and_then(Value::as_u64) != Some(u64::from(self.next)) {
-                    return Err("Invalid native voice response".into());
-                }
-                if reply.get("ok").and_then(Value::as_bool) != Some(true) {
-                    return Err("Native voice operation failed".into());
-                }
-                Ok(reply.get("result").cloned().unwrap_or(json!({})))
+                reply_result(&reply, self.next)
             })();
             if let Ok(mut deadline) = self.control.rpc_deadline.lock() {
                 *deadline = None;
             }
-            if result.is_err() {
+            // Only a broken transport ends the worker; a refusal fails just this request.
+            result.unwrap_or_else(|fault| {
                 self.control.kill();
-            }
-            result
+                Err(fault)
+            })
         }
     }
     fn with_worker(
@@ -554,7 +596,9 @@ mod native {
                         .map_err(|_| "Voice state unavailable")? = Instant::now();
                     *active = Some(session.clone());
                 }
-                w.rpc(json!({"op":"start","session":session}))?;
+                // A refused start leaves no usable session, so reset the worker.
+                w.rpc(json!({"op":"start","session":session}))
+                    .inspect_err(|_| w.control.kill())?;
                 Ok(json!({"session":session}))
             })
         })
@@ -590,7 +634,7 @@ mod native {
                         if w.peers.contains_key(&peer) || w.peers.len() >= 4 {
                             return Err("Native voice peer limit reached".into());
                         }
-                        w.peers.insert(peer.clone(), (0, 0));
+                        w.peers.insert(peer.clone(), 0);
                     }
                     "mute" => {}
                     "keepalive" => {
@@ -606,21 +650,16 @@ mod native {
                         }
                     }
                     _ => {
-                        let bounds = w
+                        // The worker owns the description budget and resets it once a link connects.
+                        let candidates = w
                             .peers
                             .get_mut(&peer)
                             .ok_or("Native voice peer unavailable")?;
-                        if matches!(op, "local_description" | "remote_description") {
-                            if bounds.0 >= 16 {
-                                return Err("Native voice description limit reached".into());
-                            }
-                            bounds.0 += 1;
-                        }
                         if op == "ice" {
-                            if bounds.1 >= 96 {
+                            if *candidates >= 96 {
                                 return Err("Native voice candidate limit reached".into());
                             }
-                            bounds.1 += 1;
+                            *candidates += 1;
                         }
                     }
                 }
@@ -855,6 +894,23 @@ mod tests {
             assert!(!valid_turn(
                 &json!({"urls":url,"username":"u","credential":"p"})
             ));
+        }
+    }
+    #[test]
+    fn only_transport_faults_end_the_worker() {
+        let ok = json!({"v":1,"id":3,"ok":true,"result":{"audioLevel":0.5}});
+        assert_eq!(reply_result(&ok, 3), Ok(Ok(json!({"audioLevel":0.5}))));
+        let refused = json!({"v":1,"id":3,"ok":false,"error":"description limit"});
+        assert_eq!(
+            reply_result(&refused, 3),
+            Ok(Err("description limit".into()))
+        );
+        for fault in [
+            json!({"v":1,"id":2,"ok":true}),
+            json!({"v":1,"id":3}),
+            json!({"v":1,"ok":false}),
+        ] {
+            assert!(reply_result(&fault, 3).is_err(), "{fault}");
         }
     }
     #[test]

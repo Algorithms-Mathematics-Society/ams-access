@@ -25,6 +25,12 @@ export function voiceErrorAdvice(error: string | null): string | null {
       return "The microphone did not respond. Check the permission prompt and try again.";
     case "Microphone could not be opened.":
       return "Your microphone could not be opened. Check your audio device and try again.";
+    case "Audio service is unavailable.":
+      return "Your computer’s sound service is not running. Restart it or your computer, then try voice again.";
+    case "Audio output is unavailable.":
+      return "Audio output is unavailable. Connect speakers or a headset, then try voice again.";
+    case "Native audio stopped.":
+      return "Audio on this computer stopped. Check your microphone and speakers, then choose Retry voice.";
     case "Allow audio playback to hear your team.":
       return "Audio playback is blocked. Choose Retry audio playback to hear your team.";
     case "Your sign-in has expired.":
