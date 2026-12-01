@@ -8,7 +8,14 @@ const code = ts.transpileModule(
   source.slice(source.indexOf("    async function init()"), source.indexOf("    void init();")),
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 ).outputText;
-function harness(os, permission = async () => {}) {
+/** A microphone that is open and delivering, unless the test says otherwise. */
+const liveTrack = () => ({
+  readyState: "live",
+  muted: false,
+  addEventListener() {},
+  removeEventListener() {},
+});
+function harness(os, permission = async () => {}, track = liveTrack) {
   const calls = [];
   const c = {
     cancelled: false,
@@ -17,6 +24,9 @@ function harness(os, permission = async () => {}) {
     completedRef: { current: false },
     retryQueuedRef: { current: true },
     cancelAttemptRef: { current: null },
+    // Defined outside the slice this harness runs; the stage calls it to
+    // release capture when a check turns out to have failed.
+    cancelAttempt: () => calls.push("cancel"),
     setWaitingForPermission() {},
     clearTimeout() {},
     DOMException,
@@ -34,7 +44,7 @@ function harness(os, permission = async () => {}) {
       mediaDevices: {
         getUserMedia: async () => {
           calls.push("audio");
-          return {};
+          return track ? { getAudioTracks: () => [track()] } : {};
         },
       },
     },
@@ -58,10 +68,10 @@ function harness(os, permission = async () => {}) {
     cancelAnimationFrame() {},
     setTimeout: () => 1,
     setPhase: (p) => calls.push(p),
-    setMissing() {},
+    setMissing: (value) => calls.push(`missing:${value}`),
     setUnanswered: (value) => calls.push(`unanswered:${value}`),
     setLevel() {},
-    onPass() {},
+    onPass: () => calls.push("passed"),
   };
   vm.runInNewContext(code, c);
   return { c, calls, run: () => c.init() };
@@ -391,7 +401,12 @@ function pendingHarness(os = "linux", permission) {
     drain,
     captures: () => captures,
     passes: () => passes,
-    grant: (stream) => captureResolve(stream),
+    // A granted stream carries a live track, as a real one does. Same object:
+    // the stop assertions identify the stream they expect to be released.
+    grant: (stream) =>
+      captureResolve(
+        stream && Object.assign(stream, { getAudioTracks: () => [liveTrack()] })
+      ),
     showPending() {
       const entry = [...timers].find(([, timer]) => timer.delay === 15_000);
       assert.ok(entry, "presentation deadline exists while awaiting access");
@@ -565,4 +580,44 @@ test("rendered pending recovery offers honest warning continuation without a sec
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /has not been confirmed/);
   assert.match(warnings[0], /entry requirements still apply/);
+});
+
+test("a microphone that opens but delivers nothing is not a pass", async () => {
+  // getUserMedia resolving says a device was granted, not that it works. A
+  // track already ended, or muted at the source because another application
+  // holds the device, produces silence for the whole contest.
+  for (const bad of [
+    () => ({ readyState: "ended", muted: false, addEventListener() {}, removeEventListener() {} }),
+    () => ({ readyState: "live", muted: true, addEventListener() {}, removeEventListener() {} }),
+  ]) {
+    const h = harness("linux", async () => {}, bad);
+    await h.run();
+    assert.ok(!h.calls.includes("pass"), "a dead or muted input must not report a pass");
+    assert.ok(h.calls.includes("missing:true"), "it is reported as no usable microphone");
+    assert.ok(h.calls.includes("stop"), "and the device is released");
+  }
+  // No track at all is the same answer.
+  const none = harness("linux", async () => {}, null);
+  await none.run();
+  assert.ok(!none.calls.includes("pass"));
+  assert.ok(!none.calls.includes("passed"));
+});
+
+test("losing the microphone before the result is recorded fails the check", async () => {
+  const listeners = {};
+  const h = harness("linux", async () => {}, () => ({
+    readyState: "live",
+    muted: false,
+    addEventListener: (name, fn) => {
+      listeners[name] = fn;
+    },
+    removeEventListener: () => {},
+  }));
+  await h.run();
+  assert.ok(listeners.ended && listeners.mute, "the device is watched while the result is shown");
+  listeners.ended();
+  assert.ok(h.calls.includes("fail"), "unplugging inside the window fails");
+  assert.ok(h.calls.includes("missing:true"));
+  // The stage never told the rest of onboarding that the microphone passed.
+  assert.ok(!h.calls.includes("passed"));
 });

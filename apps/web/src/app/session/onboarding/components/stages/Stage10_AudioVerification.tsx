@@ -95,6 +95,16 @@ export function Stage10_AudioVerification({
           stopMediaStream(stream);
           return;
         }
+        // getUserMedia resolving is not the same as a microphone working. A
+        // device already held by another application, or one unplugged between
+        // the grant and now, hands back a track that is ended or muted at the
+        // source and produces silence for the whole contest. Passing on that
+        // is the one outcome this check must never produce.
+        const input = stream.getAudioTracks()[0];
+        if (!input || input.readyState === "ended" || input.muted) {
+          stopMediaStream(stream);
+          throw new DOMException("no usable microphone", "NotFoundError");
+        }
         streamRef.current = stream;
         const ctx = new AudioContext();
         if (cancelled) {
@@ -129,11 +139,25 @@ export function Stage10_AudioVerification({
         clearTimeout(waitTimer);
         setWaitingForPermission(false);
         setPhase("pass");
+        // The device can still go away inside the window the candidate spends
+        // reading the result. Losing it before the pass is recorded fails the
+        // check rather than letting a stale "pass" through.
+        const lost = () => {
+          if (cancelled || completedRef.current) return;
+          if (passTimer) clearTimeout(passTimer);
+          cancelAttempt();
+          setMissing(true);
+          setPhase("fail");
+        };
+        input.addEventListener("ended", lost);
+        input.addEventListener("mute", lost);
         passTimer = setTimeout(() => {
-          if (!cancelled && !completedRef.current) {
-            completedRef.current = true;
-            onPass();
-          }
+          input.removeEventListener("ended", lost);
+          input.removeEventListener("mute", lost);
+          if (cancelled || completedRef.current) return;
+          if (input.readyState !== "live" || input.muted) return lost();
+          completedRef.current = true;
+          onPass();
         }, 3500);
       } catch (err) {
         if (cancelled) return;
