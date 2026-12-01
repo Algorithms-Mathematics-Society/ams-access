@@ -9,6 +9,7 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { Pagination } from "@astryxdesign/core/Pagination";
+import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { Tooltip } from "@astryxdesign/core/Tooltip";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { authGeneration, subscribeAuthChanges } from "@/lib/proctor-api";
@@ -41,6 +42,8 @@ const tone = (run: BenchmarkRun) =>
       : run.pending || run.status === "waiting" || run.status === "queued"
         ? "info"
         : "warning";
+/** A run that has no numbers yet, and will have them without anyone acting. */
+const WAITING = new Set(["queued", "waiting"]);
 const describe = (e: unknown, fallback: string) =>
   e instanceof Error && /sign-in|unavailable|format|too large/i.test(e.message)
     ? e.message
@@ -441,6 +444,16 @@ function RunDetail({
         <Badge variant={tone(run)} label={benchmarkStatus(run)} />
       </HStack>
       {run.error && <Banner status="warning" title={run.error} />}
+      {WAITING.has(run.status) && (
+        <VStack gap={2}>
+          <ProgressBar label="Measuring" isIndeterminate isLabelHidden />
+          <Text type="supporting">
+            {run.status === "queued"
+              ? "Waiting for a measurement machine. Timings only compare when they come off the same quiet host, so runs queue rather than share one."
+              : "Measuring. The harness discards a warm-up, then takes the median of several runs."}
+          </Text>
+        </VStack>
+      )}
       <HStack gap={6} wrap="wrap">
         <Stat
           label={run.pending ? "provisional median" : "median"}
