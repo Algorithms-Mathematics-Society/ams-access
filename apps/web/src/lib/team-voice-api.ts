@@ -126,16 +126,31 @@ async function requestMacMicrophonePermission(): Promise<void> {
   }
 }
 
-/** Clone shared proctoring audio; release of the returned stream cannot stop it. */
+/** Clone shared proctoring audio; release of the returned stream cannot stop it.
+ *
+ * `deviceId` names a microphone the candidate picked. The shared proctoring
+ * clone is whatever the system calls default, so a named device never reuses
+ * it -- otherwise choosing a headset would silently keep the built-in mic.
+ */
 export async function acquireVoiceMicrophone(
   shared: MediaStream | null,
-  requestPermission: () => Promise<void> = requestMacMicrophonePermission
+  requestPermission: () => Promise<void> = requestMacMicrophonePermission,
+  deviceId?: string
 ): Promise<MediaStream> {
-  const track = shared?.getAudioTracks().find((item) => item.readyState === "live");
-  if (track) return new MediaStream([track.clone()]);
+  if (!deviceId) {
+    const track = shared?.getAudioTracks().find((item) => item.readyState === "live");
+    if (track) return new MediaStream([track.clone()]);
+  }
   await requestPermission();
   return navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      // `exact`: silently falling back to another microphone would make the
+      // control a lie. An unplugged device fails, and the caller keeps the old one.
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+    },
     video: false,
   });
 }
