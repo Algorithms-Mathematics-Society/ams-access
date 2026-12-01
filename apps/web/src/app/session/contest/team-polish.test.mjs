@@ -637,13 +637,16 @@ test("assignment roster renders once in its own rail with authoritative member a
     snapshot,
     onVolume: (...change) => changes.push(change),
   }).props.children.props.children;
-  const presence = (row) => row.props.endContent.props.children[0].props.children;
-  assert.equal(presence(liveRows[0]).props["aria-label"], "Same name: muted");
-  assert.equal(presence(liveRows[1]).props["aria-label"], "Same name: speaking");
-  assert.equal(presence(liveRows[2]).props["aria-label"], "Waiting member: not in voice");
+  const presence = (row) => {
+    const { name, status } = row.props.endContent.props.children[0].props;
+    return `${name}: ${status}`;
+  };
+  assert.equal(presence(liveRows[0]), "Same name: muted");
+  assert.equal(presence(liveRows[1]), "Same name: speaking");
+  assert.equal(presence(liveRows[2]), "Waiting member: not in voice");
   liveRows[1].props.endContent.props.children[1].props.onChange(35);
   assert.deepEqual(changes, [["peer", 0.35]]);
-  assert.equal(presence(rows[1]).props["aria-label"], "Same name: join voice to see");
+  assert.equal(presence(rows[1]), "Same name: join voice to see");
   const main = exports.TeamLobby({
     state,
     contestUid: "contest",

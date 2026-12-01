@@ -166,30 +166,7 @@ export function TeamVoicePresentation({
               setExpanded(open);
             }}
             isEnabled={!suspended}
-            content={
-              <>
-                <Text role="status">
-                  {busy
-                    ? "Connecting…"
-                    : connected
-                      ? reconnecting
-                        ? "Reconnecting…"
-                        : "Connected"
-                      : "Disconnected"}
-                </Text>
-                {snapshot?.peers.map((peer) => (
-                  <Text
-                    key={peer.memberUid}
-                    style={{
-                      color: !peer.link ? "var(--color-text-green)" : "var(--color-text-yellow)",
-                    }}
-                  >
-                    {peer.displayName}: {peer.link || "connected"}
-                  </Text>
-                ))}
-                {children}
-              </>
-            }
+            content={children}
           >
             <Button
               ref={triggerRef}

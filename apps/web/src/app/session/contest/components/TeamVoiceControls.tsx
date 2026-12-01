@@ -15,6 +15,7 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { List, ListItem } from "@astryxdesign/core/List";
 import { voiceMemberRows } from "@/lib/team-voice-members";
+import { VoiceMemberStatus } from "./VoiceMemberStatus";
 import { Slider } from "@astryxdesign/core/Slider";
 import { Selector } from "@astryxdesign/core/Selector";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
@@ -535,10 +536,14 @@ export function TeamVoiceControls({
                 {voiceMemberRows(team, snapshot).map(({ key, member, peer, status }) => (
                   <ListItem
                     key={key}
-                    label={<Text>{`${member.display_name}${member.is_me ? " (you)" : ""}`}</Text>}
+                    label={
+                      <HStack gap={2} align="center">
+                        <VoiceMemberStatus name={member.display_name} status={status} />
+                        <Text>{`${member.display_name}${member.is_me ? " (you)" : ""}`}</Text>
+                      </HStack>
+                    }
                     description={
                       <VStack gap={1}>
-                        <Text>{status}</Text>
                         {peer && (
                           <Slider
                             label={`${member.display_name} volume`}
