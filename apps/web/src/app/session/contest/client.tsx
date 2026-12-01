@@ -32,6 +32,10 @@ import { WorkspaceControls } from "./components/WorkspaceControls";
 import { WorkspaceResizeHandle } from "./components/WorkspaceResizeHandle";
 import { boundedPercent, parseQuestionMarks } from "./workspace-preferences";
 import { CONTEST_STYLES } from "./components/workspace-styles";
+import {
+  ASSISTANT_PANEL_LAYOUT_KEY,
+  ASSISTANT_PANEL_LAYOUT_RESET_EVENT,
+} from "./assistant-panel-layout";
 
 import {
   useState,
@@ -258,7 +262,6 @@ const API_URL = resolveApiBase();
 const ACTIVE_SESSION_KEY = STORAGE_KEYS.ACTIVE_SESSION;
 const MOVED_SESSION_HOME = "/home?handoff=complete";
 const EDITOR_THEME_KEY = "ams_contest_editor_theme";
-const ASSISTANT_WIDTH_KEY = "ams_contest_assistant_width";
 const PROBLEM_SPLIT_WIDTH_KEY = "ams_contest_problem_split_width";
 const DEFAULT_EDITOR_THEME: ContestEditorThemeId = "ams-terminal";
 
@@ -566,7 +569,6 @@ export default function ContestPageClient() {
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [selectedLanguage, setSelectedLanguage] = useState("C++17");
   const [problemPaneWidth, setProblemPaneWidth] = useState(35);
-  const [assistantWidth, setAssistantWidth] = useState(24);
   const [outputHeightPercent, setOutputHeightPercent] = useState(34);
   const [editorFocused, setEditorFocused] = useState(false);
   const [markedQuestionIds, setMarkedQuestionIds] = useState<string[]>([]);
@@ -1309,7 +1311,6 @@ export default function ContestPageClient() {
           52
         )
       );
-      setAssistantWidth(boundedPercent(localStorage.getItem(ASSISTANT_WIDTH_KEY), 24, 18, 36));
       setOutputHeightPercent(
         boundedPercent(localStorage.getItem(`ams_contest_output_height:${contestId}`), 34, 18, 55)
       );
@@ -1369,12 +1370,11 @@ export default function ContestPageClient() {
           `${PROBLEM_SPLIT_WIDTH_KEY}:${contestId || "default"}`,
           String(problemPaneWidth)
         );
-        localStorage.setItem(ASSISTANT_WIDTH_KEY, String(assistantWidth));
         localStorage.setItem(`ams_contest_output_height:${contestId}`, String(outputHeightPercent));
       } catch {}
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [contestId, problemPaneWidth, assistantWidth, outputHeightPercent]);
+  }, [contestId, problemPaneWidth, outputHeightPercent]);
   function toggleEditorFocus() {
     if (editorFocused) {
       setSidebarCollapsed(previousLayoutRef.current.sidebarCollapsed);
@@ -1391,8 +1391,13 @@ export default function ContestPageClient() {
     setSidebarCollapsed(false);
     setTerminalCollapsed(false);
     updateProblemWidth(35);
-    setAssistantWidth(24);
     updateOutputHeight(34);
+    try {
+      localStorage.removeItem(ASSISTANT_PANEL_LAYOUT_KEY);
+    } catch {
+      // Workspace geometry can still reset when storage is unavailable.
+    }
+    window.dispatchEvent(new Event(ASSISTANT_PANEL_LAYOUT_RESET_EVENT));
   }
   function navigateWorkspace(region: "problem" | "code" | "output") {
     if (region === "problem" && editorFocused) {
@@ -5493,21 +5498,7 @@ export default function ContestPageClient() {
                 />
                 {assistantOpen && (
                   <>
-                    <AssistantPanel
-                      contestUid={contestId}
-                      onClose={closeAssistant}
-                      width={assistantWidth}
-                    />
-                    <WorkspaceResizeHandle
-                      className="contest-splitter"
-                      direction="horizontal"
-                      value={assistantWidth}
-                      min={18}
-                      max={36}
-                      onChange={setAssistantWidth}
-                      containerSelector=".contest-body"
-                      label="Resize docs assistant panel"
-                    />
+                    <AssistantPanel contestUid={contestId} onClose={closeAssistant} />
                   </>
                 )}
                 <ProblemPane
