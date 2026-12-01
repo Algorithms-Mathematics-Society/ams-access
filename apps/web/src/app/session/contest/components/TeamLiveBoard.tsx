@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Pagination } from "@astryxdesign/core/Pagination";
-import { List, ListItem } from "@astryxdesign/core/List";
-import { VStack } from "@astryxdesign/core/Stack";
+import { Badge } from "@astryxdesign/core/Badge";
+import { VStack, HStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Tooltip } from "@astryxdesign/core/Tooltip";
 import { authHeaders } from "@/lib/candidate-auth";
@@ -75,69 +75,120 @@ export default function TeamLiveBoard({
   if (!visible) return null;
   return (
     <VStack gap={3}>
-      {state.status === "loading" && <Text role="status">Loading live board…</Text>}
+      {state.status === "loading" && <Text role="status">Loading standings…</Text>}
       {state.status === "retrying" && (
-        <Text role="status">
-          Live board is reconnecting.{" "}
-          {state.board ? "Showing the last confirmed standings." : "Waiting for standings."}
+        <Text role="status" type="supporting">
+          Reconnecting. {state.board ? "Showing the last confirmed standings." : ""}
         </Text>
       )}
       {state.status === "denied" && (
-        <Text role="status">
-          Live board access ended. Return to your contest list or contact your organizer.
-        </Text>
+        <Text role="alert">Standings are no longer available. Ask your organizer.</Text>
       )}
-      {state.board?.benchmarked && (
-        <Tooltip content="Best median divided by yours. Another team improving can lower your score; the leader scores 1.000.">
-          <Text tabIndex={0} type="supporting">
-            How performance scores change
-          </Text>
-        </Tooltip>
-      )}
-      {state.board && state.board.teams.length === 0 && <Text>No team results yet.</Text>}
-      <List aria-label="Live team standings">
-        {teams.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE).map((team) => (
-          <ListItem
-            key={team.uid}
-            label={
-              <Text style={{ overflowWrap: "anywhere" }}>
-                {`${team.rank}. ${team.name}${team.uid === ownTeamUid ? " · Your team" : ""}`}
-              </Text>
-            }
-            style={
-              team.uid === ownTeamUid ? { backgroundColor: "var(--color-bg-secondary)" } : undefined
-            }
-            description={
-              <VStack gap={1}>
-                <Text>
-                  {team.score} points · {team.solved} solved · Integration{" "}
-                  {team.integrationPassed ? "passed" : "not passed"}
+      {state.board && teams.length === 0 && <Text type="supporting">No team results yet.</Text>}
+      {teams.length > 0 && (
+        <VStack gap={0}>
+          <HStack gap={3} align="center" style={{ padding: "0 var(--spacing-3)" }}>
+            <Text type="supporting" style={{ width: "3ch", flexShrink: 0 }}>
+              #
+            </Text>
+            <Text type="supporting" style={{ flex: "1 1 auto" }}>
+              Team
+            </Text>
+            <Text type="supporting" style={{ width: "6ch", flexShrink: 0, textAlign: "end" }}>
+              Points
+            </Text>
+            <Text type="supporting" style={{ width: "6ch", flexShrink: 0, textAlign: "end" }}>
+              Solved
+            </Text>
+            {state.board?.benchmarked && (
+              <Tooltip content="The fastest team's median divided by yours. The leader scores 1.000, and another team getting faster can lower yours.">
+                <Text
+                  tabIndex={0}
+                  type="supporting"
+                  style={{ width: "8ch", flexShrink: 0, textAlign: "end" }}
+                >
+                  Speed
                 </Text>
-                {team.performance && (
-                  <Text type="supporting">
-                    {team.performance.pending
-                      ? "Re-measuring · previous confirmed measurement"
-                      : "Performance"}
-                    :{" "}
-                    {team.performance.score === null
-                      ? "Not ranked"
-                      : team.performance.score.toFixed(3)}
-                    {team.performance.medianNs !== null
-                      ? ` · median ${team.performance.medianNs.toLocaleString()} ns`
-                      : ""}
-                    {team.performance.iqrNs !== null
-                      ? ` · IQR ${team.performance.iqrNs.toLocaleString()} ns`
-                      : ""}
-                    {team.performance.revision !== null
-                      ? ` · revision ${team.performance.revision}`
-                      : ""}
+              </Tooltip>
+            )}
+          </HStack>
+          {teams.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE).map((team) => (
+            <HStack
+              key={team.uid}
+              gap={3}
+              align="center"
+              style={{
+                padding: "var(--spacing-2) var(--spacing-3)",
+                borderTop: "1px solid var(--color-border)",
+                background:
+                  team.uid === ownTeamUid ? "var(--color-background-surface)" : "transparent",
+              }}
+            >
+              <Text style={{ width: "3ch", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+                {team.rank}
+              </Text>
+              <Text
+                style={{
+                  flex: "1 1 auto",
+                  minWidth: 0,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {team.name}
+              </Text>
+              {team.uid === ownTeamUid && <Badge variant="info" label="You" />}
+              {team.integrationPassed && <Badge variant="success" label="Integrated" />}
+              <Text
+                style={{
+                  width: "6ch",
+                  flexShrink: 0,
+                  textAlign: "end",
+                  fontVariantNumeric: "tabular-nums",
+                }}
+              >
+                {team.score}
+              </Text>
+              <Text
+                type="supporting"
+                style={{
+                  width: "6ch",
+                  flexShrink: 0,
+                  textAlign: "end",
+                  fontVariantNumeric: "tabular-nums",
+                }}
+              >
+                {team.solved}
+              </Text>
+              {state.board?.benchmarked && (
+                <span
+                  style={{ width: "8ch", flexShrink: 0, textAlign: "end" }}
+                  title={
+                    team.performance?.pending
+                      ? "Re-measuring; this is the last confirmed score"
+                      : typeof team.performance?.medianNs === "number"
+                        ? `Median ${team.performance.medianNs.toLocaleString()} ns`
+                        : undefined
+                  }
+                >
+                  <Text
+                    style={{
+                      fontFamily: "var(--font-family-code)",
+                      fontVariantNumeric: "tabular-nums",
+                      color: team.performance?.pending
+                        ? "var(--color-text-secondary)"
+                        : "var(--color-text-primary)",
+                    }}
+                  >
+                    {team.performance?.score == null ? "—" : team.performance.score.toFixed(3)}
                   </Text>
-                )}
-              </VStack>
-            }
-          />
-        ))}
-      </List>
+                </span>
+              )}
+            </HStack>
+          ))}
+        </VStack>
+      )}
       {teams.length > PAGE_SIZE && (
         <VStack gap={2}>
           <Pagination

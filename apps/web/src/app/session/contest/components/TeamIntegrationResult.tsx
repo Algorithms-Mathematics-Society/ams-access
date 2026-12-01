@@ -1,63 +1,108 @@
-import { VStack } from "@astryxdesign/core/Stack";
+import { VStack, HStack } from "@astryxdesign/core/Stack";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Text } from "@astryxdesign/core/Text";
-import { List, ListItem } from "@astryxdesign/core/List";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Banner } from "@astryxdesign/core/Banner";
+import { Spinner } from "@astryxdesign/core/Spinner";
 import type { TeamIntegrationSummary } from "@/lib/team-vote";
 import { integrationStatus } from "@/lib/team-vote";
-const counts = (passed: number | null, total: number | null) =>
-  passed !== null && total !== null ? ` · ${passed}/${total} checks` : "";
+const PENDING = new Set(["queued", "pending", "running", "judging"]);
+/** A verdict is a judgement: it carries a word as well as a colour. */
+const verdict = (value: string | null, substituted = false) =>
+  substituted ? (
+    <Badge variant="warning" label="Substituted" />
+  ) : value === "AC" ? (
+    <Badge variant="success" label="Accepted" />
+  ) : value ? (
+    <Badge variant="error" label={value} />
+  ) : (
+    <Badge variant="info" label="Judging" />
+  );
 
 export function TeamIntegrationResult({ result }: { result: TeamIntegrationSummary | null }) {
-  if (!result) return <Text>No finished integration result yet.</Text>;
+  if (!result) return <Text type="supporting">Nothing integrated yet.</Text>;
   const detail = result.details;
-  const pending = ["queued", "pending", "running", "judging"].includes(result.status);
+  const pending = PENDING.has(result.status);
   return (
     <VStack gap={3}>
-      <Heading level={3}>Integration result · revision {result.revision}</Heading>
-      <Text>{integrationStatus(result)}</Text>
-      {pending ? (
-        <Text>Part and suite results will appear after judging finishes.</Text>
-      ) : !detail ? (
-        <Text>Detailed part results are unavailable. A pass cannot be confirmed.</Text>
+      <HStack gap={2} align="center" wrap="wrap">
+        <Heading level={3} style={{ flex: "1 1 auto" }}>
+          Revision {result.revision}
+        </Heading>
+        {pending && <Spinner size="sm" />}
+        <Badge
+          variant={
+            pending
+              ? "info"
+              : result.verdict === "AC"
+                ? "success"
+                : result.verdict
+                  ? "error"
+                  : "warning"
+          }
+          label={integrationStatus(result)}
+        />
+      </HStack>
+      {pending ? null : !detail ? (
+        <Banner
+          status="warning"
+          title="Part results did not come back, so a pass cannot be confirmed."
+        />
       ) : (
         <>
           {detail.substitutions.map((sub, index) => (
-            <Text key={`${sub.label}-${index}`} role="status" style={{ overflowWrap: "anywhere" }}>
-              Part {sub.label} was not supplied by your team —{" "}
-              {sub.reference ? "the setter’s reference" : "a substitute"} was linked so the rest
-              could be tested. It scores nothing, and integration does not count until every part is
-              your team’s own. Reason: {sub.reason}.
-            </Text>
+            <Banner
+              key={`${sub.label}-${index}`}
+              status="warning"
+              title={`Part ${sub.label} came from ${sub.reference ? "the setter" : "a stand-in"}`}
+              description={`${sub.reason}. It scores nothing, and the team does not pass integration until every part is your own.`}
+            />
           ))}
-          <List aria-label="Individual part results">
+          <VStack gap={0}>
             {detail.parts.map((part) => (
-              <ListItem
+              <HStack
                 key={part.label}
-                label={`Part ${part.label}`}
-                description={
-                  part.substituted
-                    ? "Substituted · no score (not a team pass)"
-                    : `${part.verdict ?? "Verdict pending"}${counts(part.passed_count, part.total_count)}`
-                }
-              />
+                gap={3}
+                align="center"
+                style={{
+                  padding: "var(--spacing-2) var(--spacing-3)",
+                  borderBottom: "1px solid var(--color-border)",
+                }}
+              >
+                <Text style={{ flex: "1 1 auto" }}>Part {part.label}</Text>
+                {part.passed_count !== null && part.total_count !== null && (
+                  <Text
+                    type="supporting"
+                    style={{ fontVariantNumeric: "tabular-nums", flexShrink: 0 }}
+                  >
+                    {part.passed_count}/{part.total_count}
+                  </Text>
+                )}
+                {verdict(part.verdict, part.substituted)}
+              </HStack>
             ))}
-          </List>
-          <Heading level={4}>Integration suite</Heading>
-          <Text>
-            {detail.substitutions.length
-              ? "Not eligible for integration credit while parts are substituted."
-              : `Suite verdict: ${detail.integration_verdict ?? "Pending"}`}
-          </Text>
-          <Text>
-            Total checks across the result{counts(detail.passed_count, detail.total_count)}.
-          </Text>
+          </VStack>
+          <HStack gap={3} align="center" wrap="wrap">
+            <Text style={{ flex: "1 1 auto" }}>Integration suite</Text>
+            {detail.passed_count !== null && detail.total_count !== null && (
+              <Text type="supporting" style={{ fontVariantNumeric: "tabular-nums" }}>
+                {detail.passed_count}/{detail.total_count} checks
+              </Text>
+            )}
+            {detail.substitutions.length ? (
+              <Badge variant="warning" label="No credit while a part is substituted" />
+            ) : (
+              verdict(detail.integration_verdict)
+            )}
+          </HStack>
           {detail.project_failure ? (
-            <Text role="status">
-              The project fails as a whole; no single part is identified as the cause.
-            </Text>
+            <Banner
+              status="error"
+              title="The project fails as a whole; no single part is named as the cause."
+            />
           ) : (
             detail.failing_parts.length > 0 && (
-              <Text role="status">Check parts: {detail.failing_parts.join(", ")}.</Text>
+              <Text type="supporting">Look at part {detail.failing_parts.join(", ")}.</Text>
             )
           )}
         </>

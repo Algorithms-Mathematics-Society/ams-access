@@ -614,7 +614,8 @@ export function EditorPanel({
 
       {teamRevisionWarning && (
         <Text type="supporting" style={{ padding: "var(--spacing-2)" }}>
-          Submitting creates a new team revision — the team’s votes reset.
+          Submitting starts a new team revision. Your teammates keep their approval; yours clears,
+          so mark your part done again.
         </Text>
       )}
       {judgingUnavailableReason && (

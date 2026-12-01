@@ -1,21 +1,25 @@
 "use client";
 import { useEffect, useState } from "react";
 import { VStack, HStack } from "@astryxdesign/core/Stack";
-import { Heading } from "@astryxdesign/core/Heading";
 import { Text } from "@astryxdesign/core/Text";
 import { Button } from "@astryxdesign/core/Button";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Banner } from "@astryxdesign/core/Banner";
+import { ProgressBar } from "@astryxdesign/core/ProgressBar";
+import { Spinner } from "@astryxdesign/core/Spinner";
 
 import type { LobbyState } from "@/lib/team-lobby";
 import { voteRemainingMs, integrationStatus, shownIntegration } from "@/lib/team-vote";
-const duration = (ms: number) => {
+const clock = (ms: number) => {
   const seconds = Math.ceil(ms / 1000);
   const minutes = Math.floor(seconds / 60);
-  const remainder = String(seconds % 60).padStart(2, "0");
+  const rest = String(seconds % 60).padStart(2, "0");
   return minutes >= 60
-    ? `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${remainder}`
-    : `${minutes}:${remainder}`;
+    ? `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${rest}`
+    : `${minutes}:${rest}`;
 };
-/** Parent dialog owns focus/geometry; shared lobby controller owns every request. */
+/** The parent dialog owns focus and geometry; the lobby controller owns every
+ *  request. This is the one control that sends the team's work. */
 export function TeamVotePanel({
   state,
   onApprove,
@@ -29,33 +33,15 @@ export function TeamVotePanel({
   suspended?: boolean;
   onResults?: () => void;
 }) {
-  const board = state.board,
-    vote = board?.submission;
+  const board = state.board;
+  const vote = board?.submission;
   const [now, setNow] = useState(() => performance.now());
-  const [seen, setSeen] = useState<{
-    team: string;
-    revision: number;
-    message: string | null;
-  } | null>(null);
-  useEffect(() => {
-    if (!board || !vote) return;
-    setSeen((previous) => ({
-      team: board.team.uid,
-      revision: vote.revision,
-      message:
-        previous?.team === board.team.uid && previous.revision !== vote.revision
-          ? `Revision changed (${previous.revision} → ${vote.revision}); approvals on the previous revision no longer count.`
-          : previous?.team === board.team.uid
-            ? previous.message
-            : null,
-    }));
-  }, [board?.team.uid, vote?.revision]);
   useEffect(() => {
     if (!vote) return;
     const timer = setInterval(() => setNow(performance.now()), 1000);
     return () => clearInterval(timer);
   }, [vote?.deadline]);
-  if (!board || !vote) return <Text>Team approval status is unavailable.</Text>;
+  if (!board || !vote) return <Text>Approval status is unavailable.</Text>;
   const remaining = voteRemainingMs(
     vote,
     board.server_time,
@@ -65,92 +51,99 @@ export function TeamVotePanel({
     Date.now()
   );
   const submitted = vote.submitted_revision === vote.revision;
-  // Staff marked these members absent: their approvals no longer count.
   const members = board.members ?? [];
   const absent = members.filter((m) => m.absent);
   const meAbsent = members.some((m) => m.is_me && m.absent);
+  const nothingYet = vote.revision === 0;
   const disabled =
     meAbsent ||
     suspended ||
     state.pending ||
     state.status !== "team" ||
     !board.allocation.locked ||
-    vote.revision === 0 ||
+    nothingYet ||
     submitted ||
     remaining <= 0;
-  const result = shownIntegration(vote),
-    inFlight =
-      vote.integration && vote.integration.revision !== result?.revision ? vote.integration : null;
+  const result = shownIntegration(vote);
+  const running =
+    vote.integration && vote.integration.revision !== result?.revision ? vote.integration : null;
   return (
-    <VStack gap={3}>
-      <Heading level={3}>
-        Revision {vote.revision} · {vote.votes} / {vote.needed}{" "}
-        {vote.needed === 1 ? "approval" : "approvals"}
-      </Heading>
-      {seen?.message && <Text role="status">{seen.message}</Text>}
-      {meAbsent ? (
-        <Text role="status">
-          The organizer marked you absent, so your approval does not count. Ask the staff in the
-          room if this is a mistake.
-        </Text>
-      ) : (
-        absent.length > 0 && (
-          <Text type="supporting">
-            {`Marked absent by the organizer: ${absent.map((m) => m.display_name).join(", ")}. Their approvals do not count, so fewer approvals are needed.`}
-          </Text>
-        )
-      )}
-      <HStack gap={2} wrap="wrap" vAlign="center">
+    <VStack
+      gap={3}
+      style={{
+        padding: "var(--spacing-4)",
+        borderRadius: "var(--radius-container)",
+        background: "var(--color-background-surface)",
+      }}
+    >
+      <ProgressBar
+        label={`${vote.votes} of ${vote.needed} done`}
+        value={vote.votes}
+        max={Math.max(1, vote.needed)}
+        hasValueLabel
+        formatValueLabel={() => `${vote.votes} of ${vote.needed} done`}
+        variant={vote.votes >= vote.needed ? "success" : "accent"}
+      />
+      <HStack gap={3} align="center" wrap="wrap">
         <Button
           label={
             state.pending
-              ? "Updating approval…"
+              ? "Saving…"
               : vote.mine
-                ? "Withdraw approval"
-                : `Approve revision ${vote.revision}`
+                ? "I'm not done"
+                : nothingYet
+                  ? "Submit your part first"
+                  : "My part is done"
           }
+          variant={vote.mine ? "secondary" : "primary"}
           isDisabled={disabled}
-          tooltip={
-            vote.revision === 0 ? "Submit your part before approving a team revision." : undefined
-          }
           onClick={() => (vote.mine ? onWithdraw(vote.revision) : onApprove(vote.revision))}
         />
-        {vote.revision > 0 && !submitted && (
-          <Text>
+        {!submitted && !nothingYet && (
+          <Text type="supporting">
             {remaining > 0
-              ? `Deadline in ${duration(remaining)}`
-              : "Deadline reached. Waiting for server confirmation."}
+              ? `Sent when everyone is done, or in ${clock(remaining)}`
+              : "Deadline reached. Waiting for the server."}
           </Text>
         )}
+        {submitted && (
+          <Badge
+            variant="success"
+            label={`Revision ${vote.submitted_revision} sent${
+              vote.submitted_by === "deadline" ? " at the deadline" : ""
+            }`}
+          />
+        )}
       </HStack>
-      {!submitted && remaining > 0 && vote.revision > 0 && (
-        <Text type="supporting">
-          The server submits the current revision at the deadline, regardless of approvals.
-        </Text>
+      {meAbsent ? (
+        <Banner
+          status="warning"
+          title="You are marked absent"
+          description="Your approval does not count. Speak to the staff in the room."
+        />
+      ) : (
+        absent.length > 0 && (
+          <Text type="supporting">
+            Marked absent: {absent.map((m) => m.display_name).join(", ")}. Fewer approvals are
+            needed.
+          </Text>
+        )
       )}
-      {vote.submitted_revision !== null && (
-        <Text role="status">
-          Revision {vote.submitted_revision} submitted
-          {vote.submitted_by === "deadline"
-            ? " at the deadline"
-            : vote.submitted_by === "vote"
-              ? " by vote"
-              : ""}
-          .
-        </Text>
+      {state.error && <Banner status="error" title={state.error} />}
+      {running && (
+        <HStack gap={2} align="center">
+          <Spinner size="sm" />
+          <Text type="supporting">
+            Revision {running.revision} · {integrationStatus(running)}
+          </Text>
+        </HStack>
       )}
-      {state.error && <Text role="alert">{state.error}</Text>}
-      {inFlight && (
-        <Text role="status">
-          Revision {inFlight.revision} integration · {integrationStatus(inFlight)}
-        </Text>
-      )}
-      {result && (
+      {result && onResults && (
         <Button
           variant="secondary"
-          label={`Results for revision ${result.revision} · ${integrationStatus(result)}`}
+          size="sm"
+          label={`Revision ${result.revision} · ${integrationStatus(result)}`}
           onClick={onResults}
-          isDisabled={!onResults}
         />
       )}
     </VStack>
