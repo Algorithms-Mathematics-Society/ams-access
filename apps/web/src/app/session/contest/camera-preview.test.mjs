@@ -170,6 +170,24 @@ test("camera keeps a stable workspace anchor above the independently sized foote
   assert.match(region.parent.getText(ast), /<FooterTrustStrip/);
 });
 
+test("workspace camera toggle and voice controls share the bottom status area", () => {
+  const footer = readFileSync(
+    new URL("./components/FooterTrustStrip.tsx", import.meta.url),
+    "utf8"
+  );
+  const rail = readFileSync(new URL("./components/QuestionRail.tsx", import.meta.url), "utf8");
+  assert.match(footer, /ref=\{voiceTargetRef\}/);
+  assert.match(footer, /sidebarCollapsed && \(/);
+  assert.match(
+    footer,
+    /label=\{cameraPreviewVisible \? "Hide camera preview" : "Show camera preview"\}/
+  );
+  assert.doesNotMatch(rail, /cameraPreviewVisible|onToggleCameraPreview/);
+  assert.match(source, /toolbarTarget=\{voiceFooterTarget\}/);
+  assert.match(source, /voiceTargetRef=\{setVoiceFooterTarget\}/);
+  assert.match(source, /sidebarCollapsed=\{sidebarCollapsed\}/);
+});
+
 test("lobby camera occupies its own region even after the workspace preview was collapsed", () => {
   const source = readFileSync(new URL("./components/CameraTile.tsx", import.meta.url), "utf8");
   const exports = {};

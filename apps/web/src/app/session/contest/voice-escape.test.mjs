@@ -144,11 +144,10 @@ test("voice Escape restores its trigger and yields to visible priority dialogs",
       canJoin: true,
       children: null,
     });
-    const popover = rendered.props.children.at(-1);
+    const popover = rendered.props.children[1].props.children.at(-1);
     assert.equal(popover.props.children.props.ref.current, trigger);
-    assert.equal(popover.props.children.props.label, "Join voice");
-    popover.props.children.props.onClick();
-    assert.equal(joinRequests, 1, "Join only requests confirmation; it cannot capture media");
+    assert.equal(popover.props.children.props.label, "Team voice settings");
+    assert.equal(joinRequests, 0, "Opening settings cannot capture media");
     const suspendedView = exports.TeamVoicePresentation({
       compact: true,
       toolbarTarget: {},
@@ -162,8 +161,10 @@ test("voice Escape restores its trigger and yields to visible priority dialogs",
       canJoin: true,
       children: null,
     });
-    suspendedView.props.children.at(-1).props.children.props.onClick();
-    assert.equal(joinRequests, 1, "mandatory overlay blocks confirmation");
+    assert.equal(
+      suspendedView.props.children[1].props.children.at(-1).props.children.props.isDisabled,
+      true
+    );
     assert.equal(popover.props.hasEscapeDismiss, false);
     const cleanup = effects[1]();
     await flush();

@@ -198,7 +198,7 @@ test("part rows render real descriptions as wrapping text and preserve legacy ro
   assert.equal(details.props.children[2].props.children, summary);
 });
 
-test("voice presentation moves between reserved lobby region and toolbar without a second owner", () => {
+test("voice presentation moves between reserved lobby region and the workspace footer without a second owner", () => {
   const source = readFileSync(
     new URL("./components/TeamVoicePresentation.tsx", import.meta.url),
     "utf8"
@@ -232,7 +232,7 @@ test("voice presentation moves between reserved lobby region and toolbar without
   const props = {
     compact: false,
     lobbyTarget: { id: "lobby" },
-    toolbarTarget: { id: "toolbar" },
+    toolbarTarget: { id: "footer" },
     suspended: false,
     snapshot: null,
     onToggleMute() {},
@@ -244,71 +244,34 @@ test("voice presentation moves between reserved lobby region and toolbar without
   const lobby = exports.TeamVoicePresentation(props);
   assert.equal(lobby.target, props.lobbyTarget);
   assert.equal(lobby.node, props.children);
-  const workspace = exports.TeamVoicePresentation({ ...props, compact: true });
-  assert.equal(workspace.target, props.toolbarTarget);
-  assert.equal(workspace.node.props.children[0], false);
-  const trigger = (view) => view.node.props.children.at(-1).props.children;
-  assert.equal(trigger(workspace).props.label, "Join voice");
-  for (const status of ["connecting", "reconnecting", "unavailable", "closed", "replaced"]) {
-    const state = exports.TeamVoicePresentation({
-      ...props,
-      compact: true,
-      snapshot: { status, muted: true, peers: [] },
-    });
-    assert.equal(
-      trigger(state).props.label,
-      status === "connecting"
-        ? "Connecting…"
-        : status === "reconnecting"
-          ? "Reconnecting…"
-          : "Join voice"
-    );
-  }
-  for (const notice of [null, "Team status is reconnecting. Your work is safe."]) {
-    const state = exports.TeamVoicePresentation({
-      ...props,
-      compact: true,
-      notice,
-      snapshot: {
-        status: "connected",
-        error: "Allow audio playback to hear your team.",
-        peers: [],
-      },
-    });
-    assert.equal(trigger(state).props.label, "Audio issue");
-    // The tooltip carries the candidate-facing advice, not the engine's string.
-    assert.equal(
-      trigger(state).props.tooltip,
-      notice ?? "Audio playback is blocked. Choose Retry audio playback to hear your team."
-    );
-  }
-  for (const muted of [true, false]) {
+  const cameraTarget = { id: "camera" };
+  for (const [status, muted, color] of [
+    ["connected", false, "green"],
+    ["connected", true, "red"],
+    ["reconnecting", false, "yellow"],
+    ["unavailable", false, "yellow"],
+  ]) {
     let toggles = 0;
-    const joined = exports.TeamVoicePresentation({
+    const view = exports.TeamVoicePresentation({
       ...props,
       compact: true,
-      snapshot: { status: "connected", muted, peers: [] },
+      cameraTarget,
+      snapshot: { status, muted, peers: [] },
       onToggleMute() {
         toggles += 1;
       },
     });
-    const mic = joined.node.props.children[0];
-    assert.equal(mic.props.label, muted ? "Muted" : "Live");
-    assert.ok(mic.props["aria-label"].includes(mic.props.label));
-    assert.equal(mic.props["aria-keyshortcuts"], "Control+Shift+M");
-    assert.match(mic.props.tooltip, /Ctrl\+Shift\+M/);
-    assert.equal(mic.props.isDisabled, false);
-    if (!muted) assert.equal(mic.props.style.color, "var(--color-text-green)");
+    const portal = view.props.children[1];
+    assert.equal(portal.target, cameraTarget);
+    const controls = portal.node.props.children;
+    const mic = controls[0];
+    assert.equal(mic.props.isIconOnly, true);
+    assert.equal(mic.props.icon.props.style.color, `var(--color-text-${color})`);
     mic.props.onClick();
-    assert.equal(toggles, 1);
+    assert.equal(toggles, ["connected", "reconnecting"].includes(status) ? 1 : 0);
+    assert.equal(controls[1].props.children.props.label, "Team voice settings");
+    assert.equal(view.props.children[0].target, props.toolbarTarget);
   }
-
-  assert.equal(workspace.node.props.children.at(-1).props.content, props.children);
-  assert.equal(
-    exports.TeamVoicePresentation({ ...props, lobbyTarget: null }),
-    null,
-    "waiting for the reserved region never inserts a full-width voice strip above content"
-  );
 });
 
 function renderVoiceSettings({
@@ -416,10 +379,11 @@ test("connected voice uses the mic control for state and shortcut without redund
         (node) => node?.props?.label === (muted ? "Muted" : "Live")
       );
       if (compact) {
-        assert.equal(mic, undefined, "workspace uses only the persistent toolbar microphone");
+        assert.equal(mic, undefined, "workspace uses only the persistent footer microphone");
         continue;
       }
       assert.equal(mic.props["aria-pressed"], !muted);
+      assert.equal(mic.props.variant, "secondary");
       assert.equal(mic.props["aria-keyshortcuts"], "Control+Shift+M");
       assert.match(mic.props.tooltip, /Ctrl\+Shift\+M/);
       assert.equal(
@@ -428,8 +392,7 @@ test("connected voice uses the mic control for state and shortcut without redund
         "connected status is conveyed by the mic button"
       );
       if (!muted) {
-        assert.equal(mic.props.style.color, "var(--color-text-green)");
-        assert.equal(mic.props.style.background, "var(--color-success-muted)");
+        assert.equal(mic.props.style, undefined);
       }
       const rendered = JSON.stringify(settings);
       assert.doesNotMatch(
@@ -674,13 +637,16 @@ test("assignment roster renders once in its own rail with authoritative member a
     snapshot,
     onVolume: (...change) => changes.push(change),
   }).props.children.props.children;
-  const presence = (row) => row.props.endContent.props.children[0].props.children;
-  assert.equal(presence(liveRows[0]).props["aria-label"], "Same name: muted");
-  assert.equal(presence(liveRows[1]).props["aria-label"], "Same name: speaking");
-  assert.equal(presence(liveRows[2]).props["aria-label"], "Waiting member: not in voice");
+  const presence = (row) => {
+    const { name, status } = row.props.endContent.props.children[0].props;
+    return `${name}: ${status}`;
+  };
+  assert.equal(presence(liveRows[0]), "Same name: muted");
+  assert.equal(presence(liveRows[1]), "Same name: speaking");
+  assert.equal(presence(liveRows[2]), "Waiting member: not in voice");
   liveRows[1].props.endContent.props.children[1].props.onChange(35);
   assert.deepEqual(changes, [["peer", 0.35]]);
-  assert.equal(presence(rows[1]).props["aria-label"], "Same name: join voice to see");
+  assert.equal(presence(rows[1]), "Same name: join voice to see");
   const main = exports.TeamLobby({
     state,
     contestUid: "contest",
