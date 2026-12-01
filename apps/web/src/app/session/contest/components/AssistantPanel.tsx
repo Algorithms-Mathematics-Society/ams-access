@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { Code } from "@astryxdesign/core/Code";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
@@ -13,6 +14,7 @@ import {
   ProctorApiError,
   type DocsMessage,
 } from "../../../../lib/proctor-api";
+import { splitAnswer, splitInline } from "@/lib/assistant-answer";
 import { acquireOrdinaryEscape } from "../escape-ownership";
 import {
   MAX_QUESTION_CHARS,
@@ -280,12 +282,14 @@ function Exchange({ message }: { message: DocsMessage }) {
         <Text>{message.question}</Text>
       </div>
       <VStack gap={2} style={{ minWidth: 0 }}>
-        <Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-          {message.text ??
+        <Answer
+          text={
+            message.text ??
             (message.outcome === "error"
               ? "The assistant could not answer this question."
-              : "No answer.")}
-        </Text>
+              : "No answer.")
+          }
+        />
         {message.reference && (
           <VStack gap={0} style={{ minWidth: 0 }}>
             <Text type="label">
@@ -309,6 +313,38 @@ function Exchange({ message }: { message: DocsMessage }) {
           />
         )}
       </VStack>
+    </VStack>
+  );
+}
+
+/** Code in an answer is set as code, not as another sentence.
+ *
+ *  Nothing here is interpreted beyond the two constructs that carry code; the
+ *  answer is text the candidate reads, never markup the panel executes.
+ */
+function Answer({ text }: { text: string }) {
+  return (
+    <VStack gap={2} style={{ minWidth: 0 }}>
+      {splitAnswer(text).map((segment, index) =>
+        segment.kind === "code" ? (
+          <CodeBlock
+            key={index}
+            code={segment.value}
+            language={segment.language}
+            isWrapped
+            hasCopyButton={false}
+            width="100%"
+            size="sm"
+            container="section"
+          />
+        ) : (
+          <Text key={index} style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+            {splitInline(segment.value).map((part, inner) =>
+              part.code ? <Code key={inner}>{part.value}</Code> : part.value
+            )}
+          </Text>
+        )
+      )}
     </VStack>
   );
 }

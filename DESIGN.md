@@ -170,6 +170,11 @@ this setup gate, with a visible note. Windows and Linux have no Location step.
 
 Network-helper warnings use explicit retry or policy-aware warning continuation. Recovery feedback reports verified state: fulfilled commands without a successful pending-state query are insufficient to declare everything restored. Keep desktop and network recovery claims separate when their outcomes differ.
 
+The documentation assistant sets code as code: an answer is split into prose and
+fenced blocks, and an inline span is set in the code face. Only those two
+constructs are recognised — the answer is text a candidate reads, never markup
+the panel interprets, so a stray asterisk or angle bracket stays literal.
+
 Published contest references use an ordinary in-app overlay, below mandatory
 security/network and expiry flows. Keep the workspace mounted and background
 controls inert, with focus restored only on ordinary dismissal. Reference content
