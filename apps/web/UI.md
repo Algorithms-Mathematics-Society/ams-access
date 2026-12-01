@@ -579,6 +579,14 @@ revisions cannot mutate. Deadline submission stays server-owned, with no client
 submission request at zero. No new polling is introduced; staging must still
 verify the existing lobby rate and five-member consensus under concurrency.
 
+A teammate claiming a part, letting one go, finishing one, being marked absent,
+and the team's work being sent or coming back judged are announced in the
+workspace as transient notices. They are `role="status"` announcements, not
+controls: they take no focus, carry no action, pass clicks through to the
+editor, cap at three at once and clear under a mandatory overlay. Own actions
+are never announced back, and a server without per-member approvals produces no
+approval notices rather than false ones.
+
 Benchmarks show one selected run — status, median, IQR, repetitions,
 instructions, a share bar and its legend — with the trend chart and a paged list
 of earlier runs as the ways to select another. Folded stacks are not offered as
