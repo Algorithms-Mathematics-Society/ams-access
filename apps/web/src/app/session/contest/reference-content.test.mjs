@@ -34,6 +34,20 @@ test("reference image URLs reject network, traversal, query and malformed source
   }
 });
 
+test("only bounded bundled raster data images are allowed for verified library pages", () => {
+  const image = "data:image/png;base64,aGVsbG8=";
+  assert.equal(resolveReferenceAsset(image, "boost/nlohmann/api/basic_json/index.html"), image);
+  assert.equal(resolveReferenceAsset(image, "reference/en/cpp.html"), null);
+  assert.equal(
+    resolveReferenceAsset("data:image/svg+xml;base64,PHN2Zz4=", "boost/nlohmann/index.html"),
+    null
+  );
+  assert.equal(
+    resolveReferenceAsset(`data:image/png;base64,${"A".repeat(1_400_000)}`, "boost/index.html"),
+    null
+  );
+});
+
 test("sanitizer fails closed when called without a browser DOM", () => {
   assert.equal(referenceContent("<p>offline</p>", "/cppref/reference/en/cpp.html"), "");
 });
