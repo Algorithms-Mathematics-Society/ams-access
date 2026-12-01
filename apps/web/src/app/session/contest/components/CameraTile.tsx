@@ -8,6 +8,7 @@ import { StatusDot } from "@astryxdesign/core/StatusDot";
 export interface CameraTileProps {
   inLobby?: boolean;
   teamVoice?: boolean;
+  voiceTargetRef?: (element: HTMLDivElement | null) => void;
   cameraVideoRef: RefObject<HTMLVideoElement | null>;
   cameraStream: MediaStream | null;
   cameraError: string | null;
@@ -48,6 +49,7 @@ const PRESENCE_BORDER: Record<string, string> = {
 export function CameraTile({
   inLobby = false,
   teamVoice = false,
+  voiceTargetRef,
   presenceStatus = "presence_ok",
   onPickCamera,
   cameraVideoRef,
@@ -105,7 +107,8 @@ export function CameraTile({
         gridArea: inLobby ? "preview" : undefined,
         alignSelf: inLobby ? "start" : undefined,
         display:
-          (cameraStream ?? cameraError) && (inLobby || !sidebarCollapsed || !cameraCollapsed)
+          (teamVoice || cameraStream || cameraError) &&
+          (inLobby || !sidebarCollapsed || !cameraCollapsed)
             ? "flex"
             : "none",
         background: "var(--color-background-card)",
@@ -169,6 +172,7 @@ export function CameraTile({
             onClick={() => setPickerOpen((open) => !open)}
           />
         )}
+        {teamVoice && <div ref={voiceTargetRef} />}
         {!teamVoice && (
           <Button
             type="button"

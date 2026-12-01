@@ -42,6 +42,7 @@ export function TeamVoiceControls({
   projection,
   compact = false,
   toolbarTarget = null,
+  cameraTarget = null,
   lobbyTarget = null,
   membersTarget = null,
   renderMembers,
@@ -55,6 +56,7 @@ export function TeamVoiceControls({
   ) => ReactNode;
   compact?: boolean;
   toolbarTarget?: HTMLElement | null;
+  cameraTarget?: HTMLElement | null;
   lobbyTarget?: HTMLElement | null;
   contestUid: string;
   enabled: boolean;
@@ -372,6 +374,7 @@ export function TeamVoiceControls({
       <TeamVoicePresentation
         compact={compact}
         toolbarTarget={toolbarTarget}
+        cameraTarget={cameraTarget}
         lobbyTarget={lobbyTarget}
         suspended={suspended}
         snapshot={snapshot}

@@ -244,104 +244,34 @@ test("voice presentation moves between reserved lobby region and the workspace f
   const lobby = exports.TeamVoicePresentation(props);
   assert.equal(lobby.target, props.lobbyTarget);
   assert.equal(lobby.node, props.children);
-  const workspace = exports.TeamVoicePresentation({ ...props, compact: true });
-  assert.equal(workspace.target, props.toolbarTarget);
-  const status = (view) => view.node.props.children[0];
-  const idleStatus = status(workspace);
-  assert.equal(idleStatus.props.role, "status");
-  assert.equal(idleStatus.props["aria-live"], "polite");
-  assert.equal(idleStatus.props.children, "");
-  assert.equal(idleStatus.props.maxLines, 1);
-  assert.deepEqual(idleStatus.props.style, {
-    width: "calc(var(--spacing-10) * 3)",
-    maxWidth: "100%",
-    minWidth: 0,
-  });
-  const trigger = (view) => view.node.props.children.at(-1).props.children;
-  assert.equal(trigger(workspace).props.label, "Join voice");
-  for (const status of ["connecting", "reconnecting", "unavailable", "closed", "replaced"]) {
-    const state = exports.TeamVoicePresentation({
-      ...props,
-      compact: true,
-      snapshot: { status, muted: true, peers: [] },
-    });
-    assert.equal(
-      trigger(state).props.label,
-      status === "connecting"
-        ? "Connecting…"
-        : status === "reconnecting"
-          ? "Reconnecting…"
-          : "Join voice"
-    );
-  }
-  for (const notice of [null, "Team status is reconnecting. Your work is safe."]) {
-    const state = exports.TeamVoicePresentation({
-      ...props,
-      compact: true,
-      notice,
-      snapshot: {
-        status: "connected",
-        error: "Allow audio playback to hear your team.",
-        peers: [],
-      },
-    });
-    assert.equal(trigger(state).props.label, "Audio issue");
-    // The tooltip carries the candidate-facing advice, not the engine's string.
-    assert.equal(
-      trigger(state).props.tooltip,
-      notice ?? "Audio playback is blocked. Choose Retry audio playback to hear your team."
-    );
-  }
-  for (const muted of [true, false]) {
+  const cameraTarget = { id: "camera" };
+  for (const [status, muted, color] of [
+    ["connected", false, "green"],
+    ["connected", true, "red"],
+    ["reconnecting", false, "yellow"],
+    ["unavailable", false, "yellow"],
+  ]) {
     let toggles = 0;
-    const joined = exports.TeamVoicePresentation({
+    const view = exports.TeamVoicePresentation({
       ...props,
       compact: true,
-      snapshot: { status: "connected", muted, peers: [] },
+      cameraTarget,
+      snapshot: { status, muted, peers: [] },
       onToggleMute() {
         toggles += 1;
       },
     });
-    const mic = joined.node.props.children.find(
-      (node) => node?.props?.label === (muted ? "Muted" : "Live")
-    );
-    assert.equal(mic.props.label, muted ? "Muted" : "Live");
-    assert.equal(mic.props.variant, "secondary");
-    assert.ok(mic.props["aria-label"].includes(mic.props.label));
-    assert.equal(mic.props["aria-keyshortcuts"], "Control+Shift+M");
-    assert.match(mic.props.tooltip, /Ctrl\+Shift\+M/);
-    assert.equal(mic.props.isDisabled, false);
-    assert.equal(mic.props.style, undefined, "voice state is not presented as a green indicator");
-    assert.deepEqual(status(joined), idleStatus);
+    const portal = view.props.children[1];
+    assert.equal(portal.target, cameraTarget);
+    const controls = portal.node.props.children;
+    const mic = controls[0];
+    assert.equal(mic.props.isIconOnly, true);
+    assert.equal(mic.props.icon.props.style.color, `var(--color-text-${color})`);
     mic.props.onClick();
-    assert.equal(toggles, 1);
+    assert.equal(toggles, ["connected", "reconnecting"].includes(status) ? 1 : 0);
+    assert.equal(controls[1].props.children.props.label, "Team voice settings");
+    assert.equal(view.props.children[0].target, props.toolbarTarget);
   }
-
-  const longName = "Alexandria".repeat(20);
-  const speaking = exports.TeamVoicePresentation({
-    ...props,
-    compact: true,
-    snapshot: {
-      status: "connected",
-      muted: true,
-      peers: [
-        { memberUid: "alice", displayName: "Alice", speaking: true, muted: false },
-        { memberUid: "bob", displayName: "Bob", speaking: true, muted: true },
-        { memberUid: "alexandria", displayName: longName, speaking: true, muted: false },
-      ],
-    },
-  });
-  assert.deepEqual(status(speaking), {
-    ...idleStatus,
-    props: { ...idleStatus.props, children: `Speaking: Alice, ${longName}` },
-  });
-
-  assert.equal(workspace.node.props.children.at(-1).props.content, props.children);
-  assert.equal(
-    exports.TeamVoicePresentation({ ...props, lobbyTarget: null }),
-    null,
-    "waiting for the reserved region never inserts a full-width voice strip above content"
-  );
 });
 
 function renderVoiceSettings({

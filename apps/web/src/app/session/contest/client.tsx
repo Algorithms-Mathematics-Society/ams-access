@@ -432,6 +432,7 @@ export default function ContestPageClient() {
     sampledAt: 0,
   });
   const lobbyController = useRef<ReturnType<typeof createTeamLobbyController> | null>(null);
+  const [cameraVoiceTarget, setCameraVoiceTarget] = useState<HTMLDivElement | null>(null);
   const [voiceFooterTarget, setVoiceFooterTarget] = useState<HTMLDivElement | null>(null);
   const [lobbyVoiceTarget, setLobbyVoiceTarget] = useState<HTMLElement | null>(null);
   const [lobbyMembersTarget, setLobbyMembersTarget] = useState<HTMLElement | null>(null);
@@ -5198,6 +5199,7 @@ export default function ContestPageClient() {
 
   const cameraTile = (
     <CameraTile
+      voiceTargetRef={setCameraVoiceTarget}
       inLobby={renderTeamLobby}
       teamVoice={desktopTeamRoom && lobbyState.status !== "solo"}
       presenceStatus={presenceStatus}
@@ -5369,7 +5371,8 @@ export default function ContestPageClient() {
             navigator.userAgent
           ) && (
             <TeamVoiceControls
-              compact={!renderTeamLobby}
+              compact={true}
+              cameraTarget={cameraVoiceTarget}
               toolbarTarget={voiceFooterTarget}
               lobbyTarget={lobbyVoiceTarget}
               membersTarget={renderTeamLobby ? lobbyMembersTarget : null}
