@@ -176,6 +176,12 @@ controls inert, with focus restored only on ordinary dismissal. Reference conten
 is bounded plain text from the existing authenticated contest payload, with a
 fast, reduced-motion-aware opening transition and no network work on open.
 
+The contest documentation panel defaults to the bundled C++ reference. When the
+verified optional library pack is installed, JSON and Boost are separate choices
+with independent article roots; search results identify their documentation
+sections. Keep article navigation inside the offline pack and preserve its
+integrity-checked download and cache behavior.
+
 Logged-out login support is a one-shot issue form with email, phone, name and
 message, followed by confirmation; it does not expose conversation access. Signed-in
 Help uses the larger shared conversation dialog on home and ContestOverlay

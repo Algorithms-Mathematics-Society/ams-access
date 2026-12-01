@@ -396,6 +396,10 @@ Installed apps read the embedded index and bounded Brotli blocks through native
 `read_cppref_asset` IPC; development servers use the existing Brotli response headers.
 Missing bundles fail preparation rather than producing a broken installer. Reference
 load errors offer Retry, and rejected index/block loads remain retryable.
+The panel opens C++ by default and exposes JSON (nlohmann/json) and Boost as
+separate libraries when the verified optional libraries pack is installed. JSON
+and Boost have independent article roots and search results identify their
+documentation sections. Opening and navigating installed articles stays offline.
 Reference HTML is sanitized before rendering: scripts, forms, frames, inline styles,
 event handlers and external image sources are removed. Article anchors carry only
 controlled navigation metadata, so clicks, keyboard activation and middle-clicks
