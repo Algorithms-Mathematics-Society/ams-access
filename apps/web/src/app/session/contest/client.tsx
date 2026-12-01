@@ -143,6 +143,10 @@ const TeamLobbyMembers = dynamic(
   { ssr: false }
 );
 const TeamWorkspacePanel = dynamic(() => import("./components/TeamWorkspacePanel"), { ssr: false });
+const TeamActivityNotices = dynamic(
+  () => import("./components/TeamActivityNotices").then((m) => m.TeamActivityNotices),
+  { ssr: false }
+);
 const TeamVoiceControls = dynamic(
   () => import("./components/TeamVoiceControls").then((module) => module.TeamVoiceControls),
   { ssr: false }
@@ -5261,6 +5265,21 @@ export default function ContestPageClient() {
         style={{ height: "100%", minHeight: 0, overflow: "hidden", paddingTop: topSafeInset }}
       >
         <KioskBanner />
+        {inTeamWorkspace && teamWorkspaceReady && (
+          <TeamActivityNotices
+            board={lobbyState.board}
+            suspended={
+              leaveConfirm ||
+              criticalOverlayActive ||
+              networkOverlayActive ||
+              submitConfirm ||
+              showSupportModal ||
+              showSupportChat ||
+              showMediaToggleWarning ||
+              timeUpState !== "idle"
+            }
+          />
+        )}
 
         {lockGraceActive && lockGraceCountdown > 0 && (
           <LockGraceToast lockGraceCountdown={lockGraceCountdown} />
