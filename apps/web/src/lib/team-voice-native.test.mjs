@@ -418,3 +418,26 @@ test("probe turns helper device reasons into known voice errors", async () => {
     globalThis.window = previous;
   }
 });
+
+test("a machine missing the GStreamer plugins is told so, not told its app is wrong", async () => {
+  const previous = globalThis.window;
+  const reply = { value: {} };
+  globalThis.window = {
+    __TAURI__: {
+      core: { async invoke() { return reply.value; } },
+      event: { async listen() { return () => {}; } },
+    },
+  };
+  try {
+    reply.value = { available: false, backend: "gstreamer", reason: "missing-plugins" };
+    assert.equal(
+      await probeLinuxVoice(),
+      "This machine is missing the audio components voice needs."
+    );
+    // An unknown reason is still not a claim about the machine.
+    reply.value = { available: false, backend: "gstreamer", reason: "something-new" };
+    assert.equal(await probeLinuxVoice(), false);
+  } finally {
+    globalThis.window = previous;
+  }
+});

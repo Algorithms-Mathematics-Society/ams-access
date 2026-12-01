@@ -820,11 +820,22 @@ impl Worker {
                     "srtpdec",
                     "rtpbin",
                 ];
-                if required
+                // Say that a plugin is missing. Erroring with "media
+                // unavailable" told a candidate nothing and an organiser
+                // nothing either, when the cause is almost always one
+                // GStreamer package that was never installed on the machine.
+                let missing: Vec<&str> = required
                     .iter()
-                    .any(|n| gst::ElementFactory::find(n).is_none())
-                {
-                    return Err("media unavailable");
+                    .copied()
+                    .filter(|n| gst::ElementFactory::find(n).is_none())
+                    .collect();
+                if !missing.is_empty() {
+                    return Ok(json!({
+                        "available": false,
+                        "backend": "gstreamer",
+                        "reason": "missing-plugins",
+                        "missing": missing,
+                    }));
                 }
                 let rtc = factory("webrtcbin")?;
                 rtc.set_property_from_str("ice-transport-policy", "relay");
