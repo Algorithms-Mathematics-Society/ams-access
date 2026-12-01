@@ -1065,3 +1065,67 @@ test("remote ICE restart can exchange fresh candidates after the first 24, with 
   assert.equal(pc.candidates.length, 96);
   h.session.stop();
 });
+
+test("native helper refusals and peer media failures stay scoped to one teammate", async () => {
+  const calls = [];
+  let onEvent;
+  let stops = 0;
+  const h = harness({
+    acquireMicrophone: async () => {
+      throw new Error("browser capture used");
+    },
+    nativeVoice: () => ({
+      async start(listener) {
+        onEvent = listener;
+        return "native-scoped";
+      },
+      stop() {
+        stops++;
+      },
+      async call(request) {
+        calls.push(request);
+        if (request.op === "local_description" && request.peer === "peer0")
+          throw new Error("description limit");
+        if (request.op === "local_description")
+          return { type: request.type, sdp: "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" };
+        return {};
+      },
+      async stats() {
+        return null;
+      },
+    }),
+  });
+  await h.welcome("z", 2);
+  onEvent({ v: 1, event: "negotiation", session: "native-scoped", peer: "peer0" });
+  await h.flush();
+  assert.ok(calls.some((call) => call.op === "peer_close" && call.peer === "peer0"));
+  assert.equal(h.session.getSnapshot().status, "connected");
+  assert.equal(h.session.getSnapshot().error, "A teammate audio connection failed.");
+  onEvent({
+    v: 1,
+    event: "ended",
+    session: "native-scoped",
+    peer: "peer1",
+    state: "media-failed",
+    reason: "sink",
+  });
+  await h.flush();
+  assert.ok(calls.some((call) => call.op === "peer_close" && call.peer === "peer1"));
+  assert.equal(h.session.getSnapshot().status, "connected");
+  assert.equal(h.session.getSnapshot().error, "Audio output is unavailable.");
+  assert.equal(stops, 0);
+  onEvent({ v: 1, event: "level", session: "native-scoped", level: 0.4 });
+  assert.equal(h.session.getSnapshot().inputLevel, 0.4);
+  onEvent({ v: 1, event: "level", session: "native-scoped", level: 7 });
+  assert.equal(h.session.getSnapshot().inputLevel, 1);
+  onEvent({
+    v: 1,
+    event: "ended",
+    session: "native-scoped",
+    state: "media-failed",
+    reason: "no-source",
+  });
+  assert.equal(h.session.getSnapshot().status, "unavailable");
+  assert.equal(h.session.getSnapshot().error, "Microphone disconnected.");
+  assert.equal(stops, 1);
+});

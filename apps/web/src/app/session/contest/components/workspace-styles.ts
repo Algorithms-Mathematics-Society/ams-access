@@ -116,7 +116,6 @@ export const CONTEST_STYLES = `
  [data-contest-page] .contest-body[data-editor-focus="true"] .contest-problem-pane { display:none; }
  [data-contest-page] .contest-topbar { flex-wrap:wrap; gap:var(--spacing-3); padding:var(--spacing-3) var(--spacing-4); }
  [data-contest-page] .contest-topbar-actions { flex:none !important; flex-wrap:wrap !important; }
- [data-contest-page] .contest-topbar-voice { flex-wrap:wrap !important; }
  [data-contest-page] .contest-footer { flex-wrap:wrap; gap:var(--spacing-2); padding:var(--spacing-3) var(--spacing-4); }
  [data-contest-page] .contest-footer-statuses { flex-wrap:wrap; gap:var(--spacing-2) var(--spacing-3); }
  [data-contest-page] .contest-footer-summary { white-space:normal; }

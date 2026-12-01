@@ -26,11 +26,15 @@ import { HOME_PAGE, type Hit, labelOf, readPage, resolveHref, search } from "../
 import {
   boostPackSize,
   clearBoostCache,
-  labelBoost,
+  libraryPageLabel,
   loadBoostIndex,
+  availableLibraries,
+  LIBRARY_REGISTRY,
   readBoostPage,
   resolveBoostHref,
   searchBoost,
+  type AvailableLibrary,
+  type LibraryReference,
 } from "../boostref";
 import { invoke } from "@ams/api-client";
 import { resolveApiBase } from "@/lib/api-base";
@@ -235,8 +239,8 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
   const escapeRef = useRef({ query: "", onClose });
 
   const [path, setPath] = useState(HOME_PAGE);
-  const [book, setBook] = useState<"cpp" | "boost">("cpp");
-  const [boostReady, setBoostReady] = useState(false);
+  const [book, setBook] = useState<"cpp" | LibraryReference>("cpp");
+  const [libraries, setLibraries] = useState<AvailableLibrary[]>([]);
   // Download size of a published pack that is missing or newer than this device's.
   const [boostOffer, setBoostOffer] = useState<number | null>(null);
   const [boostDownloading, setBoostDownloading] = useState(false);
@@ -249,6 +253,9 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
   const [cursor, setCursor] = useState(0);
   const [blocked, setBlocked] = useState<string | null>(null);
   const { theme } = useTheme();
+  const selectedLibrary = libraries.find((library) => library.id === book);
+  const libraryHomePath = selectedLibrary?.home ?? null;
+  const showingLibraryIndex = libraryHomePath !== null && path === libraryHomePath;
 
   const go = useCallback((next: string, remember = true) => {
     setPath((current) => {
@@ -270,12 +277,24 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
     });
   }, []);
 
-  // Render the requested page into the shadow root.
+  // Render articles into the shadow root and library indexes from verified metadata.
   useEffect(() => {
     let cancelled = false;
-    setStatus({ kind: "loading" });
-    (book === "boost" ? readBoostPage(path) : readPage(path))
-      .then(({ path: landed, html }) => {
+    const open = async () => {
+      setStatus({ kind: "loading" });
+      try {
+        if (book !== "cpp") {
+          const index = await loadBoostIndex();
+          if (cancelled) return;
+          if (path === selectedLibrary?.home) {
+            shadowRef.current?.replaceChildren();
+            setStatus({ kind: "idle" });
+            scrollRef.current?.scrollTo({ top: 0 });
+            return;
+          }
+        }
+        const { path: landed, html } =
+          book === "cpp" ? await readPage(path) : await readBoostPage(path, book);
         if (cancelled) return;
         // A redirect stub landed elsewhere; relative links need the real path.
         if (landed !== path) {
@@ -296,22 +315,23 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
           `<div class="cppref-page" data-theme="${theme}">${referenceContent(html, path)}</div>`;
         setStatus({ kind: "idle" });
         scrollRef.current?.scrollTo({ top: 0 });
-      })
-      .catch((error: unknown) => {
+      } catch (error: unknown) {
         if (!cancelled) {
           setStatus({
             kind: "error",
             message: error instanceof Error ? error.message : "could not open that page",
           });
         }
-      });
+      }
+    };
+    void open();
     return () => {
       cancelled = true;
     };
     // `theme` is deliberately absent: flipping it must not refetch and
     // re-scroll the page, so the effect below just re-labels the wrapper.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, reload, book]);
+  }, [path, reload, book, selectedLibrary?.home]);
 
   useEffect(() => {
     shadowRef.current?.querySelector(".cppref-page")?.setAttribute("data-theme", theme);
@@ -340,7 +360,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
         }
         return;
       }
-      const target = book === "boost" ? resolveBoostHref(href, path) : resolveHref(href, path);
+      const target = book === "cpp" ? resolveHref(href, path) : resolveBoostHref(href, path, book);
       if (target) {
         setBlocked(null);
         go(target);
@@ -366,7 +386,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      void (book === "boost" ? searchBoost(query) : search(query))
+      void (book === "cpp" ? search(query) : searchBoost(query, book))
         .then((found) => {
           if (!cancelled) {
             setHits(found);
@@ -390,14 +410,29 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
 
   // The C++ home page would only repeat the C++ button beside it.
   const crumb = useMemo(
-    () => (book === "boost" ? labelBoost(path) : path === HOME_PAGE ? "" : labelOf(path)),
-    [path, book]
+    () =>
+      book === "cpp"
+        ? path === HOME_PAGE
+          ? ""
+          : labelOf(path)
+        : showingLibraryIndex
+          ? ""
+          : `${selectedLibrary?.label ?? "Reference"} · ${libraryPageLabel(path, book)}`,
+    [path, book, showingLibraryIndex, selectedLibrary?.label]
   );
 
   useEffect(() => {
     void invoke<{ installed: boolean }>("boost_reference_local_status")
       .then(async (local) => {
-        setBoostReady(local.installed);
+        if (local.installed) {
+          void loadBoostIndex()
+            .then((index) => {
+              setLibraries(availableLibraries(index));
+            })
+            .catch(() => setLibraries([]));
+        } else {
+          setLibraries([]);
+        }
         const published = await invoke<{
           available: boolean;
           installed: boolean;
@@ -409,23 +444,28 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
   }, []);
 
   const chooseBook = useCallback(
-    async (next: "cpp" | "boost", reopen = false) => {
+    async (next: "cpp" | LibraryReference, reopen = false) => {
       if (next === book && !reopen) return;
       setHistory([]);
       setQuery("");
       setHits([]);
       setBlocked(null);
-      if (next === "boost") {
-        try {
-          const index = await loadBoostIndex();
-          setBook("boost");
-          setPath(index.home);
-        } catch (error) {
-          setSearchError(error instanceof Error ? error.message : "Boost reference unavailable.");
-        }
-      } else {
+      setSearchError("");
+      if (next === "cpp") {
         setBook("cpp");
         setPath(HOME_PAGE);
+      } else {
+        try {
+          const index = await loadBoostIndex();
+          const options = availableLibraries(index);
+          const chosen = options.find((library) => library.id === next);
+          if (!chosen) throw new Error("That library is not included in this pack.");
+          setLibraries(options);
+          setBook(next);
+          setPath(chosen.home);
+        } catch (error) {
+          setSearchError(error instanceof Error ? error.message : "Library reference unavailable.");
+        }
       }
     },
     [book]
@@ -438,8 +478,8 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
       await invoke("install_boost_reference", { apiUrl: resolveApiBase() });
       clearBoostCache();
       setBoostOffer(null);
-      setBoostReady(true);
-      await chooseBook("boost", true);
+      const defaultLibrary = LIBRARY_REGISTRY.find((library) => library.downloadDefault);
+      if (defaultLibrary) await chooseBook(defaultLibrary.id, true);
     } catch (error) {
       setSearchError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -550,32 +590,40 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
           icon={<CornerUpLeft size={15} aria-hidden />}
         />
         <BookOpen size={15} aria-hidden style={{ flexShrink: 0 }} />
-        <HStack gap={2} align="center" wrap="wrap" style={{ minWidth: 0 }}>
+        <HStack
+          role="group"
+          aria-label="Reference libraries"
+          gap={2}
+          align="center"
+          wrap="wrap"
+          style={{ minWidth: 0 }}
+        >
           <Button
             type="button"
-            label="C++"
+            label="C++ reference"
             size="sm"
             variant={book === "cpp" ? "primary" : "ghost"}
+            aria-pressed={book === "cpp"}
             onClick={() => void chooseBook("cpp")}
           />
-          {boostReady ? (
+          {libraries.map((library) => (
             <Button
+              key={library.id}
               type="button"
-              // The pack carries nlohmann/json as well as Boost, so the tab is
-              // named for what it holds rather than for one of its libraries.
-              label="Libraries"
+              label={library.label}
               size="sm"
-              variant={book === "boost" ? "primary" : "ghost"}
-              onClick={() => void chooseBook("boost")}
+              variant={book === library.id ? "primary" : "ghost"}
+              aria-pressed={book === library.id}
+              onClick={() => void chooseBook(library.id)}
             />
-          ) : null}
+          ))}
           {boostOffer !== null ? (
             <Button
               type="button"
               label={
                 boostDownloading
-                  ? "Downloading Boost…"
-                  : `${boostReady ? "Update" : "Download"} Boost${boostOffer ? ` (${boostPackSize(boostOffer)})` : ""}`
+                  ? "Downloading libraries…"
+                  : `${libraries.length ? "Update" : "Download"} libraries${boostOffer ? ` (${boostPackSize(boostOffer)})` : ""}`
               }
               size="sm"
               variant="ghost"
@@ -597,12 +645,14 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={onSearchKey}
             placeholder={
-              book === "boost"
-                ? "Search Boost articles"
-                : "Search, e.g. std::string or vector::push_back"
+              book === "cpp"
+                ? "Search, e.g. std::string or vector::push_back"
+                : `Search ${selectedLibrary?.label ?? "library"} documentation`
             }
             aria-label={
-              book === "boost" ? "Search the Boost reference" : "Search the C++ reference"
+              book === "cpp"
+                ? "Search the C++ reference"
+                : `Search the ${selectedLibrary?.label ?? "library"} reference`
             }
             spellCheck={false}
             autoComplete="off"
@@ -684,7 +734,9 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
           role="status"
           style={{ padding: "var(--spacing-2) var(--spacing-3)", flexShrink: 0 }}
         >
-          <Text size="xsm">{`No pages match "${query.trim()}". Try a shorter name, such as vector.`}</Text>
+          <Text size="xsm">
+            {`No pages match "${query.trim()}" in ${book === "cpp" ? "C++" : (selectedLibrary?.label ?? "library")} documentation.`}
+          </Text>
         </HStack>
       ) : null}
 
@@ -754,12 +806,38 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
       <VStack
         ref={scrollRef}
         role="region"
-        aria-label={book === "boost" ? "Boost reference article" : "C++ reference article"}
+        aria-label={
+          book === "cpp"
+            ? "C++ reference article"
+            : (selectedLibrary?.articleLabel ?? "Reference article")
+        }
         tabIndex={0}
         gap={0}
         paddingInline={3}
         style={{ flex: 1, minHeight: 0, overflow: "auto", overscrollBehavior: "contain" }}
       >
+        {showingLibraryIndex ? (
+          <VStack gap={1} style={{ paddingBlock: "var(--spacing-3)" }}>
+            <Text size="sm" weight="semibold">
+              Modules
+            </Text>
+            {selectedLibrary?.sections.length ? (
+              selectedLibrary.sections.map((section) => (
+                <Button
+                  key={section.label}
+                  label={section.label}
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => go(section.path)}
+                />
+              ))
+            ) : (
+              <Text role="status" size="sm">
+                {`No ${selectedLibrary?.label ?? "library"} modules are available in this pack.`}
+              </Text>
+            )}
+          </VStack>
+        ) : null}
         {status.kind === "error" ? (
           <VStack gap={4} style={{ padding: "var(--spacing-6)" }}>
             <Text size="sm" style={{ fontWeight: 600 }}>
@@ -774,7 +852,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
             />
           </VStack>
         ) : null}
-        <div ref={hostRef} />
+        <div ref={hostRef} style={{ display: showingLibraryIndex ? "none" : undefined }} />
       </VStack>
     </VStack>
   );

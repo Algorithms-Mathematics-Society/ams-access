@@ -19,8 +19,7 @@ type Status = {
   bytes: number | null;
 };
 
-/** Home-bar control to download, update or delete the optional Boost pack.
- *  Nothing is bundled: the pack lives in app data only after a download. */
+/** Home-bar control for the optional Boost and nlohmann/json documentation pack. */
 export function BoostReferenceManager({ iconOnly }: { iconOnly: boolean }) {
   const [native, setNative] = useState(false);
   const [open, setOpen] = useState(false);
@@ -103,7 +102,7 @@ export function BoostReferenceManager({ iconOnly }: { iconOnly: boolean }) {
             The C++ standard library reference is built in.
           </Text>
           <VStack gap={1}>
-            <Text type="label">Boost libraries</Text>
+            <Text type="label">Boost and JSON libraries</Text>
             <Text role="status">{summary}</Text>
           </VStack>
           {error && <Text role="alert">{error}</Text>}

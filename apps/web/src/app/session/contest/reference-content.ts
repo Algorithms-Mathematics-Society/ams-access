@@ -11,6 +11,8 @@ type PurifierInstance = {
 const OFFLINE_ORIGIN = "https://offline.invalid";
 const ASSET_PREFIX = "/cppref/assets/reference/";
 const BOOK_PREFIX = "/reference/";
+const MAX_PACKED_RASTER_URL_LENGTH = 1_400_000;
+const PACKED_RASTER_DATA_URL = /^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/i;
 
 // Kept intentionally small: the reference is documentation, so it needs text,
 // tables and code, not active browser controls or embedded documents.
@@ -95,6 +97,14 @@ export const REFERENCE_CHROME_SELECTOR = ".t-navbar, #siteSub, #contentSub";
 export function resolveReferenceAsset(source: string, from: string): string | null {
   const raw = source.trim();
   if (!raw || raw.startsWith("//") || /[\\\u0000-\u001f]/.test(raw)) return null;
+  const packedRaster = PACKED_RASTER_DATA_URL.exec(raw);
+  if (
+    from.startsWith("boost/") &&
+    raw.length <= MAX_PACKED_RASTER_URL_LENGTH &&
+    packedRaster &&
+    packedRaster[1].length % 4 === 0
+  )
+    return raw;
   let decoded: string;
   try {
     decoded = decodeURIComponent(raw);

@@ -176,6 +176,12 @@ controls inert, with focus restored only on ordinary dismissal. Reference conten
 is bounded plain text from the existing authenticated contest payload, with a
 fast, reduced-motion-aware opening transition and no network work on open.
 
+The contest documentation panel defaults to the bundled C++ reference. When the
+verified optional library pack is installed, JSON and Boost are separate choices
+with independent article roots; search results identify their documentation
+sections. Keep article navigation inside the offline pack and preserve its
+integrity-checked download and cache behavior.
+
 Logged-out login support is a one-shot issue form with email, phone, name and
 message, followed by confirmation; it does not expose conversation access. Signed-in
 Help uses the larger shared conversation dialog on home and ContestOverlay
@@ -205,9 +211,10 @@ browser contact handoff. Keep the URL/address selectable, diagnostics explicitly
 reviewable, and copy/open feedback distinct from message delivery. It must remain
 usable without participant authentication or network-dependent initialization.
 
-Windows and Linux team voice stays expanded in the lobby. In the workspace a
-compact mic toggle and speaking indicators occupy the existing contest top bar;
-Voice opens a keyboard-accessible popover for member volume and output settings.
+Windows and Linux team voice stays expanded in the lobby. In the workspace the
+compact mic toggle and Voice settings sit in the bottom status strip; active
+speaker names appear beside the keyboard indicator. Voice opens a
+keyboard-accessible popover for member volume and output settings.
 Leaving voice requires a separate confirmation. Join and permission retry are explicit; connection and mute
 states have readable text, peer volume has accessible labels, and supported
 output selection uses Selector. Mandatory contest overlays make these controls
@@ -217,9 +224,9 @@ the separate team lobby. See the candidate UI guide for lifecycle and load gates
 
 The contest camera preview stays mounted in the content region above the status
 footer. The expanded question rail always shows the available preview inside it,
-with space reserved below the question list and no preview-toggle button. Only
-the minimized rail shows the camera button, which toggles the pop-out preview
-beside the rail without changing capture or microphone ownership.
+with space reserved below the question list and no preview-toggle button. The
+status footer owns the camera button, which toggles the pop-out preview beside
+the rail without changing capture or microphone ownership.
 
 The capability-gated multi-file editor uses a compact file row inside the existing
 editor region. Editable C++ source and header tabs share one Run and Submit action;

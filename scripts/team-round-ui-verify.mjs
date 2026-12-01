@@ -652,7 +652,8 @@ function teamFixture(board, mutations = {}) {
 }
 /** Runs page timers far enough for at least one ordinary board poll (3 to 5 s). */
 const nextPoll = (page) => page.clock.runFor(5_500);
-const shown = (page, text) => page.getByText(text, { exact: true }).first().waitFor();
+const shown = (page, text) =>
+  page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
 const absent = async (page, text) =>
   assert.equal(await page.getByText(text, { exact: true }).count(), 0, `unexpected: ${text}`);
 const isDisabled = (page, name) =>
@@ -718,20 +719,23 @@ export const SCENES = {
   TeamVoiceControls: [
     [
       "unbroken-name-narrow",
-      voiceScene(["Join voice"], {
+      voiceScene(["Team voice settings", "Join voice"], {
         team: workspaceBoard({ names: ["X".repeat(200), "Ben", "Chen", "Dinah"] }),
         resize: { width: 390, height: 640 },
       }),
     ],
 
-    ["join-confirmation", voiceScene(["Join voice"])],
-    ["connected-settings", voiceScene(["Join voice", "Confirm join voice"])],
-    ["cancel-light", voiceScene(["Join voice", "Cancel"], { theme: "light" })],
+    ["join-confirmation", voiceScene(["Team voice settings", "Join voice"])],
+    ["connected-settings", voiceScene(["Team voice settings", "Join voice", "Confirm join voice"])],
+    [
+      "cancel-light",
+      voiceScene(["Team voice settings", "Join voice", "Cancel"], { theme: "light" }),
+    ],
   ],
   TeamVoicePresentation: [
     [
       "escape-join-confirmation",
-      voiceScene(["Join voice"], {
+      voiceScene(["Team voice settings", "Join voice"], {
         after: async ({ page }) => {
           await page.keyboard.press("Escape");
           assert.equal(
@@ -740,7 +744,7 @@ export const SCENES = {
           );
           assert(
             await page
-              .getByRole("button", { name: "Join voice", exact: true })
+              .getByRole("button", { name: "Team voice settings", exact: true })
               .first()
               .evaluate((el) => el === document.activeElement)
           );
@@ -748,23 +752,44 @@ export const SCENES = {
       }),
     ],
 
-    ["unavailable", { team: workspaceBoard({ names: LONG }), enter: true, click: ["Audio issue"] }],
-    ["connected-toolbar", voiceScene(["Join voice", "Confirm join voice", "Voice"])],
+    [
+      "unavailable",
+      { team: workspaceBoard({ names: LONG }), enter: true, click: ["Team voice settings"] },
+    ],
+    ["connected-toolbar", voiceScene(["Team voice settings", "Join voice", "Confirm join voice"])],
   ],
   LeaveTeamVoice: [
     [
       "confirmation-narrow-light",
-      voiceScene(["Join voice", "Confirm join voice", "Leave voice"], {
+      voiceScene(["Team voice settings", "Join voice", "Confirm join voice", "Leave voice"], {
         theme: "light",
         resize: { width: 390, height: 640 },
       }),
     ],
 
-    ["confirmation", voiceScene(["Join voice", "Confirm join voice", "Leave voice"])],
-    ["stay", voiceScene(["Join voice", "Confirm join voice", "Leave voice", "Stay in voice"])],
+    [
+      "confirmation",
+      voiceScene(["Team voice settings", "Join voice", "Confirm join voice", "Leave voice"]),
+    ],
+    [
+      "stay",
+      voiceScene([
+        "Team voice settings",
+        "Join voice",
+        "Confirm join voice",
+        "Leave voice",
+        "Stay in voice",
+      ]),
+    ],
     [
       "leave",
-      voiceScene(["Join voice", "Confirm join voice", "Leave voice", "Confirm leave voice"]),
+      voiceScene([
+        "Team voice settings",
+        "Join voice",
+        "Confirm join voice",
+        "Leave voice",
+        "Confirm leave voice",
+      ]),
     ],
   ],
 
