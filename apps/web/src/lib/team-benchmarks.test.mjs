@@ -4,6 +4,7 @@ import {
   benchmarkStatus,
   benchmarkTrend,
   readBoundedResponse,
+  rememberProfile,
 } from "./team-benchmarks.ts";
 const run = {
   uid: "11111111-1111-1111-1111-111111111111",
@@ -134,9 +135,9 @@ new Function(
   () => {},
   { createObjectURL: () => "blob:test", revokeObjectURL: (url) => revoked.push(url) }
 );
-const render = (visible) => {
+const render = (visible, contestUid = "contest") => {
   cursor = 0;
-  const result = ex.TeamBenchmarks({ contestUid: "contest", visible });
+  const result = ex.TeamBenchmarks({ contestUid, visible });
   while (pending.length) pending.shift()();
   return result;
 };
@@ -284,3 +285,35 @@ const workerShape = parseBenchmarks([
   },
 ]);
 assert.deepEqual(workerShape[0].parts[0].symbols, [["ingest(int)", 594]]);
+
+// Profiles are immutable per run: bounded, newest kept, and reused across close/open.
+let cache = new Map();
+for (const id of ["a", "b", "c", "a", "d"]) cache = rememberProfile(cache, id, id, 3);
+assert.deepEqual([...cache.keys()], ["c", "a", "d"], "bounded; oldest evicted, reuse refreshes");
+
+const stacksCount = () => requests.filter((r) => r.url.endsWith("/stacks")).length;
+token = "cache-session";
+epoch++;
+authListener();
+render(true);
+resolveRequest(json([run]));
+await new Promise((r) => setImmediate(r));
+render(true);
+const beforeReopen = stacksCount();
+resolveRequest(new Response("main;foo 100\n", { headers: { "content-type": "text/plain" } }));
+await new Promise((r) => setImmediate(r));
+assert.ok(detail(render(true)).props.profile, "profile cached");
+render(false);
+render(true);
+resolveRequest(json([run]));
+await new Promise((r) => setImmediate(r));
+const reopened = detail(render(true));
+assert.equal(stacksCount(), beforeReopen, "reopening does not refetch the cached profile");
+assert.ok(reopened.props.profile, "cached profile is shown after reopen");
+assert.equal(reopened.props.profiling, false, "no stale loading state");
+render(true, "other-contest");
+resolveRequest(json([{ ...run, uid: "22222222-2222-2222-2222-222222222222" }]));
+await new Promise((r) => setImmediate(r));
+assert.equal(detail(render(true, "other-contest")).props.profile, null, "team change clears");
+assert.equal(stacksCount(), beforeReopen + 1, "other team fetches its own profile");
+console.log("benchmark profile cache passes");

@@ -178,3 +178,17 @@ export async function readBoundedResponse(
   }
   return bytes;
 }
+
+/** Returns a copy of `cache` with `uid` as the newest entry, dropping the oldest beyond `max`. */
+export function rememberProfile<T>(
+  cache: ReadonlyMap<string, T>,
+  uid: string,
+  profile: T,
+  max: number
+): Map<string, T> {
+  const next = new Map(cache);
+  next.delete(uid);
+  next.set(uid, profile);
+  while (next.size > max) next.delete(next.keys().next().value as string);
+  return next;
+}
