@@ -49,6 +49,8 @@ import {
   createTeamLobbyController,
   probeTeamRound,
   startTeamRoundProbeLoop,
+  TEAM_CHOOSING_DETAIL,
+  TEAM_CHOOSING_MESSAGE,
   TEAM_WRONG_CONTEST_MESSAGE,
   type LobbyState,
   type TeamRoundProbe,
@@ -1955,9 +1957,16 @@ export default function ContestPageClient() {
         return;
       }
       if (error instanceof ProctorApiError && error.status === 409) {
-        // The paper is not open yet — the contest is inside its verification
-        // window. That is a state, not a failure.
-        failRetryable("The contest has not started yet. This page will let you in when it does.");
+        // Two unrelated states both refuse the paper with a 409, and they need
+        // different things from the candidate: the contest window has not opened
+        // yet (wait), or the team has not finished choosing parts (go and pick,
+        // or get an absent teammate marked absent). Flattening both to "has not
+        // started" sent a live round hunting a clock problem that did not exist.
+        failRetryable(
+          TEAM_CHOOSING_DETAIL.test(error.message)
+            ? TEAM_CHOOSING_MESSAGE
+            : "The contest has not started yet. This page will let you in when it does."
+        );
         return;
       }
       if (error instanceof ProctorApiError && error.isPermanent) {

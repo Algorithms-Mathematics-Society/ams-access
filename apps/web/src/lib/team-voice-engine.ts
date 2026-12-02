@@ -867,7 +867,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       });
     }
   }
-  function useCredentials(value: TeamVoiceCredentials) {
+  function applyCredentials(value: TeamVoiceCredentials) {
     if (
       !Array.isArray(value.ice_servers) ||
       value.ice_servers.length > 8 ||
@@ -925,7 +925,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
               : await fetchCredentials();
             if (!valid(g)) return;
             if (next.expires_at < value.expires_at) throw new Error("Voice credentials expired.");
-            if (next.expires_at > value.expires_at) useCredentials(next);
+            if (next.expires_at > value.expires_at) applyCredentials(next);
             // Same expiry: the server capped it at the end of the round.
             else capped = true;
           } catch {
@@ -1143,7 +1143,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
           if (raw.type === "welcome" && !welcomed) {
             if (typeof raw.me !== "string" || !Array.isArray(raw.peers))
               throw new Error("Invalid voice welcome.");
-            useCredentials(raw);
+            applyCredentials(raw);
             me = raw.me;
             welcomed = true;
             unwelcomed = 0;

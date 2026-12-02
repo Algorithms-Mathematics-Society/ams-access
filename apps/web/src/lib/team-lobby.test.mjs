@@ -9,6 +9,8 @@ import {
   startTeamRoundProbeLoop,
   contestStartRemaining,
   watchContestStart,
+  TEAM_CHOOSING_DETAIL,
+  TEAM_CHOOSING_MESSAGE,
 } from "./team-lobby.ts";
 const board = () => ({
   team: { uid: "team", number: 1, name: "Team 1" },
@@ -1464,4 +1466,27 @@ test("a revoked login on 401 is not reported as an expired sign-in", async () =>
   await flush();
   assert.match(state.error, /login was revoked/);
   controller.stop();
+});
+
+// A paper load is refused with 409 for two unrelated reasons, and the contest
+// page picks its message with this regex. The strings below are the API's own
+// (participant.py and teams.py); if either is reworded, this fails rather than
+// the live round quietly going back to "the contest has not started yet".
+test("the team-choosing 409 is told apart from every other paper-load 409", () => {
+  assert.match(
+    "your team is choosing parts; everyone must be ready or wait for the deadline",
+    TEAM_CHOOSING_DETAIL
+  );
+  for (const detail of [
+    "this contest is not open — statements are not available yet",
+    "the contest has ended — drafts are closed",
+    "the teams have changed; reload your team",
+    "part allocation is locked",
+    "this team round is not open",
+    "Request failed (409).",
+  ])
+    assert.doesNotMatch(detail, TEAM_CHOOSING_DETAIL);
+  // It has to name what the candidate can do; "wait" alone is what failed.
+  assert.match(TEAM_CHOOSING_MESSAGE, /choosing parts/);
+  assert.match(TEAM_CHOOSING_MESSAGE, /absent/);
 });

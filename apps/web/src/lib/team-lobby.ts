@@ -586,6 +586,14 @@ export type TeamRoundProbe = "solo" | "team" | "defer" | "wrong-contest" | "erro
 /** Shown when the probe proves the sign-in was issued for another contest. */
 export const TEAM_WRONG_CONTEST_MESSAGE =
   "This sign-in is for a different contest. Sign in again with the details for this contest.";
+/** The server's own words when a team round refuses the paper because the
+ * allocation is still open. Matched, not compared: the detail is prose and may
+ * gain a clause, but "choosing parts" is the claim it is making. */
+export const TEAM_CHOOSING_DETAIL = /choosing parts/i;
+/** Shown instead of "the contest has not started" when that 409 is really the
+ * team allocation. The candidate can act on this one. */
+export const TEAM_CHOOSING_MESSAGE =
+  "Your team is still choosing parts. The paper opens once every teammate has locked in, or when the selection countdown ends. If someone has not arrived, ask an invigilator to mark them absent.";
 /** Only the exact "not a team round" 404 proves a solo contest. A 200, an
  * unpublished-teams 404 and a not-on-a-team 403 all prove a team round. A 403
  * "this token is for another contest" is "wrong-contest": the token names a

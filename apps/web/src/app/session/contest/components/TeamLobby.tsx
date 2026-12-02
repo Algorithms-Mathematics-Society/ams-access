@@ -102,7 +102,10 @@ export function TeamLobby({
           {state.status === "denied"
             ? "Team access unavailable"
             : state.status === "unpublished"
-              ? "Your team will appear here soon."
+              ? // Say who acts and that nobody here has to. An unexplained
+                // "soon" with no retry reads as a broken screen, and a live
+                // round spent it ringing invigilators over a working wait.
+                "Your team has not been published yet. An invigilator does that when the round is set up — this page keeps checking and fills in on its own."
               : state.status === "error"
                 ? `${state.error ?? "Team status unavailable."} Reconnecting…`
                 : "Loading your team…"}
@@ -182,7 +185,7 @@ export function TeamLobby({
                 !own ||
                 state.pending ||
                 !board.readiness?.can_ready ||
-                board.readiness.mine
+                board.readiness?.mine
               }
               onClick={() => {
                 setPendingAction("Locking you in…");

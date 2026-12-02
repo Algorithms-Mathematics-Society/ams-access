@@ -166,6 +166,14 @@ jobs:
       # Every package's tests, not just @ams/web. The policy-parity test lives
       # in @ams/api-client and would otherwise never run — which is exactly
       # how the Rust and TypeScript policy builders were free to drift.
+      - name: Lint (rules of hooks)
+        # A hook below an early return is a crash, not a warning: React throws
+        # "rendered more hooks than during the previous render", and a candidate
+        # sees a blank "Something went wrong". One shipped in 5.2.0 and took the
+        # team lobby down on every machine. This check is the reason it cannot
+        # ship again; it runs over the whole app in well under a second.
+        run: pnpm lint:hooks
+
       - name: Guard tests
         run: pnpm test
 
