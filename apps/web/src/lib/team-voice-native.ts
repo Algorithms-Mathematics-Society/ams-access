@@ -80,6 +80,12 @@ const PROBE_REASONS = new Map([
   ["no-audio-server", "Audio service is unavailable."],
   ["no-input", "No microphone was found."],
   ["no-output", "Audio output is unavailable."],
+  // The probe checks twenty GStreamer element factories and, until now, any
+  // one of them missing fell through to "unavailable in this app" -- which
+  // sends whoever is helping to look at the build and the hardware when the
+  // cause is one package nobody installed (gstreamer1.0-plugins-bad and
+  // gstreamer1.0-nice carry webrtcbin, nicesrc and the DTLS/SRTP elements).
+  ["missing-plugins", "This machine is missing the audio components voice needs."],
 ]);
 
 /** `true` when usable; a device problem as a known voice error; `false` for an unsupported app. */
