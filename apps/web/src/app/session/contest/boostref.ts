@@ -202,6 +202,19 @@ function descriptorForPath(path: string): LibraryDescriptor | null {
     )[0] ?? null
   );
 }
+/** The library that owns a page, from the registry's own roots; null for pages outside it. */
+export function libraryForPath(path: string): LibraryReference | null {
+  return descriptorForPath(path)?.id ?? null;
+}
+/** The module (section) a page belongs to, e.g. Boost.Graph's pages, or null on a library home. */
+export function moduleOfPath(
+  path: string,
+  libraryId: LibraryReference
+): { key: string; label: string } | null {
+  const library = getLibraryDescriptor(libraryId);
+  const key = library ? sectionKey(library, path) : null;
+  return library && key ? { key, label: sectionLabel(library, key) } : null;
+}
 function ruleForPath(library: LibraryDescriptor, path: string): LibrarySectionRule | null {
   return (
     library.sectionRules
@@ -311,32 +324,30 @@ export function resolveBoostHref(
   if (!targetLibrary || (libraryId && targetLibrary.id !== libraryId)) return null;
   return path;
 }
-export async function searchBoost(
+type SearchPage = { path: string; label: string; text: string };
+/** Filter, rank and bound pages for one library, optionally within one module. */
+export function rankPages(
+  pages: readonly SearchPage[],
+  library: LibraryDescriptor,
   query: string,
-  libraryId: LibraryReference,
-  limit = 30
-): Promise<BoostHit[]> {
-  const index = await loadBoostIndex();
-  const library = getLibraryDescriptor(libraryId);
-  if (!library) return [];
+  limit = 30,
+  moduleKey?: string
+): BoostHit[] {
   const parts = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (!parts.length) return [];
-  searchable ??= Object.keys(index.files)
-    .map((path, at) => {
-      const label = index.titles?.[at] || labelBoost(path);
-      return { path, label, text: `${label} ${path}`.toLocaleLowerCase() };
-    })
-    .filter((page) => {
-      const descriptor = descriptorForPath(page.path);
-      return descriptor?.searchRoots.some((root) => page.path.startsWith(root)) ?? false;
-    });
-  const hits = searchable.filter(
-    (page) =>
-      descriptorForPath(page.path)?.id === library.id &&
-      library.searchRoots.some((root) => page.path.startsWith(root)) &&
-      sectionKey(library, page.path) !== null &&
+  const hits = pages.filter((page) => {
+    if (
+      descriptorForPath(page.path)?.id !== library.id ||
+      !library.searchRoots.some((root) => page.path.startsWith(root))
+    )
+      return false;
+    const key = sectionKey(library, page.path);
+    return (
+      key !== null &&
+      (moduleKey === undefined || key === moduleKey) &&
       parts.every((part) => page.text.includes(part))
-  );
+    );
+  });
   // Pages whose title names the query come before pages that merely live near it.
   const titled = (label: string) =>
     parts.every((part) => label.toLocaleLowerCase().includes(part)) ? 0 : 1;
@@ -348,6 +359,26 @@ export async function searchBoost(
       label,
       category: sectionLabel(library, sectionKey(library, path) ?? ""),
     }));
+}
+export async function searchBoost(
+  query: string,
+  libraryId: LibraryReference,
+  limit = 30,
+  moduleKey?: string
+): Promise<BoostHit[]> {
+  const index = await loadBoostIndex();
+  const library = getLibraryDescriptor(libraryId);
+  if (!library) return [];
+  searchable ??= Object.keys(index.files)
+    .map((path, at) => {
+      const label = index.titles?.[at] || labelBoost(path);
+      return { path, label, text: `${label} ${path}`.toLocaleLowerCase() };
+    })
+    .filter((page) => {
+      const descriptor = descriptorForPath(page.path);
+      return descriptor?.searchRoots.some((root) => page.path.startsWith(root)) ?? false;
+    });
+  return rankPages(searchable, library, query, limit, moduleKey);
 }
 export function clearBoostCache() {
   indexPromise = null;

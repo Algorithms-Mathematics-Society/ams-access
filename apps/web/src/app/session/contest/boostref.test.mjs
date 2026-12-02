@@ -194,3 +194,63 @@ test("JSON and Boost articles resolve into separate sections of the verified pac
     null
   );
 });
+
+function loadRef() {
+  const src = readFileSync(new URL("./boostref.ts", import.meta.url), "utf8").replace(
+    /import \{ invoke \} from "@ams\/api-client";/,
+    ""
+  );
+  const out = ts.transpileModule(src, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  new Function("exports", "invoke", out)(exports, async () => {
+    throw new Error("unused");
+  });
+  return exports;
+}
+
+test("the owning library is derived from the registry's path roots", () => {
+  const ref = loadRef();
+  assert.equal(ref.libraryForPath("boost/libs/graph/doc/index.html"), "boost");
+  assert.equal(ref.libraryForPath("boost/doc/html/container.html"), "boost");
+  assert.equal(ref.libraryForPath("boost/index.html"), "boost");
+  // The more specific root wins over the Boost catch-all.
+  assert.equal(ref.libraryForPath("boost/nlohmann/api/basic_json/index.html"), "json");
+  assert.equal(ref.libraryForPath("reference/en/cpp.html"), null);
+  assert.equal(ref.libraryForPath("other/page.html"), null);
+});
+
+test("module-scoped search only returns pages of that module and stays bounded", () => {
+  const ref = loadRef();
+  const boost = ref.getLibraryDescriptor("boost");
+  const page = (path, label) => ({ path, label, text: `${label} ${path}`.toLowerCase() });
+  const pages = [
+    page("boost/libs/graph/doc/index.html", "Graph overview"),
+    page("boost/libs/graph/doc/dijkstra.html", "Dijkstra shortest paths"),
+    page("boost/libs/asio/doc/overview.html", "Asio overview"),
+    page("boost/libs/graphics/doc/x.html", "Graphics overview"),
+  ];
+  assert.deepEqual(ref.moduleOfPath("boost/libs/graph/doc/dijkstra.html", "boost"), {
+    key: "graph",
+    label: "graph",
+  });
+  assert.equal(ref.moduleOfPath("boost/index.html", "boost"), null);
+  const all = ref.rankPages(pages, boost, "overview");
+  assert.equal(all.length, 3);
+  const scoped = ref.rankPages(pages, boost, "overview", 30, "graph");
+  assert.deepEqual(
+    scoped.map((hit) => hit.path),
+    ["boost/libs/graph/doc/index.html"]
+  );
+  assert.equal(ref.rankPages(pages, boost, "overview", 2).length, 2);
+  assert.deepEqual(ref.rankPages(pages, boost, "  ", 30, "graph"), []);
+});
+
+test("the search scope control is rendered only inside a module", () => {
+  const panel = readFileSync(new URL("./components/ReferencePanel.tsx", import.meta.url), "utf8");
+  assert.match(panel, /aria-label="Search scope"/);
+  assert.match(panel, /\{moduleScope \? \(/);
+  assert.match(panel, /label=\{`All of \$\{selectedLibrary\?\.label/);
+  assert.match(panel, /searchBoost\(query, book, 30, searchModule\)/);
+});
