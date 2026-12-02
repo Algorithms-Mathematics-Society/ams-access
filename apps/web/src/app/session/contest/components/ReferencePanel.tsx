@@ -168,19 +168,35 @@ const THEME_CSS = `
 }
 
 /* The book forces links black with !important: invisible on a dark page and
-   indistinguishable from text on a light one. The accent marks them in both
-   themes. Declared last and just as loudly. */
+   indistinguishable from text on a light one. Declared last and just as
+   loudly, in blue -- purple is this product's chrome, and a link in body text
+   is content. */
 .cppref-page a,
 .cppref-page a.external,
 .cppref-page a.stub,
 .cppref-page a:visited {
-  color: var(--color-accent) !important;
+  color: var(--color-reference-link) !important;
 }
-.cppref-page[data-theme="dark"] a.new,
-.cppref-page[data-theme="dark"] a[href*="redlink"] {
+.cppref-page a.new,
+.cppref-page a[href*="redlink"] {
   color: var(--color-error) !important;
 }
-.cppref-page a:hover { text-decoration: underline; }
+/* Colour alone does not carry "this is a link" for every reader, and these
+   pages are read under time pressure. */
+.cppref-page a { text-decoration: underline; text-underline-offset: 0.15em; }
+.cppref-page a:hover { text-decoration-thickness: 2px; }
+/* Navigation and headings link to themselves; underlining those turns a
+   contents list into a wall of rules. */
+.cppref-page .t-navbar a,
+.cppref-page .t-nv a,
+.cppref-page #toc a,
+.cppref-page .toc a,
+.cppref-page h1 a,
+.cppref-page h2 a,
+.cppref-page h3 a,
+.cppref-page h4 a {
+  text-decoration: none;
+}
 
 /* The book's version marks are dark green, which is too dim on a dark page. */
 .cppref-page[data-theme="dark"] .t-mark,
