@@ -339,20 +339,14 @@ test("the roster names the holder, the verdict and who is still not done", () =>
     .map((n) => n.props.label);
   // A verdict carries a word, never colour alone.
   assert.deepEqual(labels, ["Accepted", "Not submitted"]);
-  const ticks = nodes(tree)
-    .filter(
-      (n) => typeof n.props?.["aria-label"] === "string" && /done/i.test(n.props["aria-label"])
-    )
-    .map((n) => n.props["aria-label"]);
-  assert.deepEqual(ticks, ["Done", "Not done yet"]);
+  const ticks = (t) =>
+    nodes(t)
+      .filter((n) => n.type === "VisuallyHidden")
+      .map((n) => n.props.children);
+  assert.deepEqual(ticks(tree), ["Done", "Not done yet"]);
   // A server without per-member approvals shows no tick at all rather than a wrong one.
   const older = { ...board, members: board.members.map(({ approved, ...m }) => m) };
-  assert.equal(
-    nodes(render({ board: older })).some(
-      (n) => typeof n.props?.["aria-label"] === "string" && /done/i.test(n.props["aria-label"])
-    ),
-    false
-  );
+  assert.deepEqual(ticks(render({ board: older })), []);
 });
 
 test("a team short a member is told how the count can ever complete", () => {

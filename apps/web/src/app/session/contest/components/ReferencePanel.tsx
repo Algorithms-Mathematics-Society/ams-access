@@ -27,7 +27,9 @@ import { HOME_PAGE, type Hit, labelOf, readPage, resolveHref, search } from "../
 import {
   boostPackSize,
   clearBoostCache,
+  libraryForPath,
   libraryPageLabel,
+  moduleOfPath,
   loadBoostIndex,
   availableLibraries,
   LIBRARY_REGISTRY,
@@ -270,12 +272,19 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
   const [hits, setHits] = useState<Hit[]>([]);
   const [cursor, setCursor] = useState(0);
   const [blocked, setBlocked] = useState<string | null>(null);
+  // Search defaults to the module on screen; "all" widens it to the whole library.
+  const [scope, setScope] = useState<"module" | "all">("module");
   const { theme } = useTheme();
   const selectedLibrary = libraries.find((library) => library.id === book);
   const libraryHomePath = selectedLibrary?.home ?? null;
   const showingLibraryIndex = libraryHomePath !== null && path === libraryHomePath;
 
+  const moduleScope = book === "cpp" ? null : moduleOfPath(path, book);
+  const searchModule = scope === "module" ? (moduleScope?.key ?? undefined) : undefined;
   const go = useCallback((next: string, remember = true) => {
+    // The selector follows the page: the owning library comes from the registry's roots.
+    const owner = libraryForPath(next) ?? "cpp";
+    setBook(owner);
     setPath((current) => {
       if (remember && current !== next) setHistory((past) => [...past, current]);
       return next;
@@ -290,7 +299,9 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
     scrollRef.current?.focus({ preventScroll: true });
     setHistory((past) => {
       if (past.length === 0) return past;
-      setPath(past[past.length - 1]);
+      const previous = past[past.length - 1];
+      setBook(libraryForPath(previous) ?? "cpp");
+      setPath(previous);
       return past.slice(0, -1);
     });
   }, []);
@@ -378,8 +389,13 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
         }
         return;
       }
-      const target = book === "cpp" ? resolveHref(href, path) : resolveBoostHref(href, path, book);
-      if (target) {
+      // Try the current library first, then any other one that owns the destination.
+      const target =
+        (book === "cpp" ? resolveHref(href, path) : resolveBoostHref(href, path, book)) ??
+        (book === "cpp" ? null : resolveHref(href, path)) ??
+        (book === "cpp" ? resolveBoostHref(href, path) : null);
+      const owner = target ? (libraryForPath(target) ?? "cpp") : null;
+      if (target && (owner === "cpp" || owner === book || libraries.some((l) => l.id === owner))) {
         setBlocked(null);
         go(target);
       } else {
@@ -394,7 +410,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
       host.removeEventListener("auxclick", onActivate);
       host.removeEventListener("keydown", onActivate);
     };
-  }, [go, path, book]);
+  }, [go, path, book, libraries]);
 
   useEffect(() => {
     setSearchError("");
@@ -404,7 +420,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      void (book === "cpp" ? search(query) : searchBoost(query, book))
+      void (book === "cpp" ? search(query) : searchBoost(query, book, 30, searchModule))
         .then((found) => {
           if (!cancelled) {
             setHits(found);
@@ -424,7 +440,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, book]);
+  }, [query, book, searchModule]);
 
   // The C++ home page would only repeat the C++ button beside it.
   const crumb = useMemo(
@@ -469,6 +485,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
       setHits([]);
       setBlocked(null);
       setSearchError("");
+      setScope("module");
       if (next === "cpp") {
         setBook("cpp");
         setPath(HOME_PAGE);
@@ -658,6 +675,26 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
             style={{ marginLeft: "auto", flex: "1 1 20ch", minWidth: 0 }}
           >
             <Search size={14} aria-hidden />
+            {moduleScope ? (
+              <HStack role="group" aria-label="Search scope" gap={1} align="center">
+                <Button
+                  type="button"
+                  label={`In ${moduleScope.label}`}
+                  size="sm"
+                  variant={scope === "module" ? "primary" : "ghost"}
+                  aria-pressed={scope === "module"}
+                  onClick={() => setScope("module")}
+                />
+                <Button
+                  type="button"
+                  label={`All of ${selectedLibrary?.label ?? "library"}`}
+                  size="sm"
+                  variant={scope === "all" ? "primary" : "ghost"}
+                  aria-pressed={scope === "all"}
+                  onClick={() => setScope("all")}
+                />
+              </HStack>
+            ) : null}
             <input
               ref={inputRef}
               value={query}
@@ -724,7 +761,7 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
                 style={{ padding: "var(--spacing-2) var(--spacing-3)", flexShrink: 0 }}
               >
                 <Text size="xsm">
-                  {`No pages match "${query.trim()}" in ${book === "cpp" ? "C++" : (selectedLibrary?.label ?? "library")} documentation.`}
+                  {`No pages match "${query.trim()}" in ${book === "cpp" ? "C++" : searchModule ? (moduleScope?.label ?? "this module") : (selectedLibrary?.label ?? "library")} documentation.`}
                 </Text>
               </HStack>
             ) : null}

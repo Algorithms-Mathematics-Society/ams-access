@@ -36,7 +36,7 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
               ? "info"
               : result.verdict === "AC"
                 ? "success"
-                : result.verdict
+                : result.status === "failed"
                   ? "error"
                   : "warning"
           }

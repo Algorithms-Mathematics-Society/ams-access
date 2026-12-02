@@ -7,6 +7,7 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { TabList, Tab } from "@astryxdesign/core/TabList";
 import { VStack, HStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { AccessDialog } from "@/components/AccessDialog";
 import type { LobbyState, TeamLobbyBoard } from "@/lib/team-lobby";
 import { TeamVotePanel } from "./TeamVotePanel";
@@ -74,19 +75,18 @@ export function Roster({ board }: { board: TeamLobbyBoard }) {
             </Text>
             {verdictBadge(part)}
             {approvalKnown && (
-              <span
-                aria-label={member?.approved ? "Done" : "Not done yet"}
-                title={member?.approved ? "Done" : "Not done yet"}
+              <HStack
+                align="center"
+                justify="center"
                 style={{
-                  width: "16px",
+                  width: "var(--spacing-4)",
                   flexShrink: 0,
-                  display: "inline-flex",
-                  justifyContent: "center",
                   color: member?.approved ? "var(--color-text-green)" : "var(--color-text-faint)",
                 }}
               >
-                {member?.approved ? <Check size={15} aria-hidden /> : "·"}
-              </span>
+                <VisuallyHidden>{member?.approved ? "Done" : "Not done yet"}</VisuallyHidden>
+                {member?.approved ? <Check size={15} aria-hidden /> : <Text aria-hidden>·</Text>}
+              </HStack>
             )}
           </HStack>
         );
@@ -121,6 +121,8 @@ export default function TeamWorkspacePanel({
     const releaseEscape = acquireOrdinaryEscape();
     const key = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || suspendedRef.current) return;
+      // A zoomed flamegraph takes this Escape to zoom out; the next one closes.
+      if ((event.target as Element | null)?.closest?.("[data-owns-escape]")) return;
       event.preventDefault();
       setOpen(false);
     };

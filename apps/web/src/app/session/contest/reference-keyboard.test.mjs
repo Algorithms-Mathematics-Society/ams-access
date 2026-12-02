@@ -60,6 +60,8 @@ test("reference navigation resets search and focuses the article without moving 
     setCursor: (value) => {
       cursor = value;
     },
+    setBook: () => {},
+    libraryForPath: () => null,
     scrollRef: { current: { focus: (options) => focus.push(options) } },
   };
   callback("go", deps)("vector");
