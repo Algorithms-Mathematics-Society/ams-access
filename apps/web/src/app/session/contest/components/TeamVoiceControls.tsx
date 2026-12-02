@@ -87,6 +87,7 @@ export function TeamVoiceControls({
   const [snapshot, setSnapshot] = useState<TeamVoiceSnapshot | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([]);
+  const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const [confirmJoin, setConfirmJoin] = useState(false);
   const suspendedRef = useRef(suspended);
   suspendedRef.current = suspended;
@@ -139,6 +140,7 @@ export function TeamVoiceControls({
     setSnapshot(null);
     setMessage(null);
     setOutputs([]);
+    setInputs([]);
     if (
       !enabled ||
       !supportsTeamDesktopWebView(
@@ -286,14 +288,23 @@ export function TeamVoiceControls({
         active.stop();
         return;
       }
-      if (!linuxNative && "setSinkId" in HTMLMediaElement.prototype) {
+      if (!linuxNative) {
         try {
           const devices = await navigator.mediaDevices.enumerateDevices();
-          if (current.current() && session.current === active)
-            setOutputs(devices.filter((device) => device.kind === "audiooutput"));
+          if (current.current() && session.current === active) {
+            setInputs(devices.filter((device) => device.kind === "audioinput"));
+            setOutputs(
+              "setSinkId" in HTMLMediaElement.prototype
+                ? devices.filter((device) => device.kind === "audiooutput")
+                : []
+            );
+          }
         } catch {
-          // Output selection is optional; system default still plays connected audio.
-          if (current.current() && session.current === active) setOutputs([]);
+          // Device choice is optional; the system default still carries the call.
+          if (current.current() && session.current === active) {
+            setInputs([]);
+            setOutputs([]);
+          }
         }
       }
     } catch {
@@ -371,6 +382,32 @@ export function TeamVoiceControls({
     );
   const connected = snapshot?.status === "connected" || snapshot?.status === "reconnecting";
   const busy = snapshot?.status === "connecting";
+  // Plugging a headset in mid-contest must offer it, and unplugging one must
+  // stop offering it. Enumerating once at connect left a stale list for the
+  // rest of the round.
+  useEffect(() => {
+    if (!connected || linuxNative || !navigator.mediaDevices?.addEventListener) return;
+    let live = true;
+    const refresh = () => {
+      void navigator.mediaDevices
+        .enumerateDevices()
+        .then((devices) => {
+          if (!live) return;
+          setInputs(devices.filter((device) => device.kind === "audioinput"));
+          if ("setSinkId" in HTMLMediaElement.prototype)
+            setOutputs(devices.filter((device) => device.kind === "audiooutput"));
+        })
+        .catch(() => {
+          // A refusal leaves the known list alone rather than emptying the
+          // controls under someone mid-call.
+        });
+    };
+    navigator.mediaDevices.addEventListener("devicechange", refresh);
+    return () => {
+      live = false;
+      navigator.mediaDevices.removeEventListener("devicechange", refresh);
+    };
+  }, [connected, linuxNative]);
   return (
     <>
       {endedNotice}
@@ -569,15 +606,46 @@ export function TeamVoiceControls({
           )}
           {connected && !linuxNative && (
             <HStack gap={4} wrap="wrap" align="start">
-              {outputs.some((device) => !device.label) && (
+              {[...inputs, ...outputs].some((device) => !device.label) && (
                 <Text>
-                  Output names may appear after microphone access is granted. If names remain
-                  hidden, use System default.
+                  Device names appear once microphone access is granted. Until then, use System
+                  default.
                 </Text>
+              )}
+              {inputs.length > 1 && (
+                <Selector
+                  label="Microphone"
+                  isDisabled={suspended}
+                  value={snapshot?.inputDevice || "default"}
+                  options={[
+                    { value: "default", label: "System default" },
+                    ...inputs
+                      .filter((device) => device.deviceId !== "default")
+                      .map((device, index) => ({
+                        value: device.deviceId,
+                        label: device.label || `Microphone ${index + 1}`,
+                      })),
+                  ]}
+                  onChange={(value) =>
+                    void session.current
+                      ?.setInputDevice(value === "default" ? "" : value)
+                      // A device that works clears the complaint about the one
+                      // that did not; otherwise the status line keeps blaming a
+                      // microphone nobody is using any more.
+                      .then(() => setMessage(null))
+                      .catch((error: unknown) =>
+                        setMessage(
+                          error instanceof Error
+                            ? error.message
+                            : "That microphone could not be used."
+                        )
+                      )
+                  }
+                />
               )}
               {outputs.length > 0 && (
                 <Selector
-                  label="Team voice output"
+                  label="Speakers"
                   isDisabled={suspended}
                   value={snapshot?.outputDevice || "default"}
                   options={[
@@ -592,6 +660,7 @@ export function TeamVoiceControls({
                   onChange={(value) =>
                     void session.current
                       ?.setOutputDevice(value === "default" ? "" : value)
+                      .then(() => setMessage(null))
                       .catch(() =>
                         setMessage(
                           "Audio output could not be changed. Choose another output or retry."

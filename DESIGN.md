@@ -223,7 +223,8 @@ speaker names appear beside the keyboard indicator. Voice opens a
 keyboard-accessible popover for member volume and output settings.
 Leaving voice requires a separate confirmation. Join and permission retry are explicit; connection and mute
 states have readable text, peer volume has accessible labels, and supported
-output selection uses Selector. Mandatory contest overlays make these controls
+microphone and speaker selection use Selector and appear only when there is
+more than one device to choose. Mandatory contest overlays make these controls
 inert. The team board owns the voice window; relay unavailability is reported as
 unavailable. This does not establish Windows native certification or delivery of
 the separate team lobby. See the candidate UI guide for lifecycle and load gates.

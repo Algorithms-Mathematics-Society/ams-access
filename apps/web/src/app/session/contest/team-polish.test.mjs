@@ -127,7 +127,11 @@ test("phase boundary, actions, and hidden output names have explicit feedback", 
     "utf8"
   );
   assert.doesNotMatch(voice, /Teams have not been published yet/);
-  assert.match(voice, /Output names may appear after microphone access is granted/);
+  // Device names are blank until permission is granted; the copy covers both
+  // the microphone and the speaker lists, which are now both selectable.
+  assert.match(voice, /Device names appear once microphone access is granted/);
+  assert.match(voice, /label="Microphone"/);
+  assert.match(voice, /label="Speakers"/);
 });
 test("a part card names its part, its holder and its authored summary as text", () => {
   const source = readFileSync(new URL("./components/TeamLobby.tsx", import.meta.url), "utf8");

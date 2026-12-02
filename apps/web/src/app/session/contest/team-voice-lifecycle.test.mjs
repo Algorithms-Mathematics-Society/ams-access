@@ -102,6 +102,7 @@ test("Windows output enumeration failure leaves connected voice usable", async (
     .replaceAll("lifecycle!", "lifecycle");
   const messages = [];
   const outputs = [];
+  const inputs = [];
   const active = {
     async start() {},
     stop() {},
@@ -133,6 +134,7 @@ test("Windows output enumeration failure leaves connected voice usable", async (
     authHeaders() {},
     setSnapshot() {},
     setOutputs: (value) => outputs.push(value),
+    setInputs: (value) => inputs.push(value),
     HTMLMediaElement: { prototype: { setSinkId() {} } },
     navigator: {
       mediaDevices: {
@@ -150,6 +152,9 @@ test("Windows output enumeration failure leaves connected voice usable", async (
   assert.equal(active.getSnapshot().status, "connected");
   assert.deepEqual(messages, [null]);
   assert.deepEqual(outputs, [[]]);
+  // A refused enumeration clears both lists, so neither control offers a device
+  // that was never confirmed; the call itself stays up on the system default.
+  assert.deepEqual(inputs, [[]]);
   assert.equal(scope.connectPending.current, false);
   assert.match(ui, /snapshot\?\.error === "Allow audio playback to hear your team\."/);
   assert.match(ui, /retryPlayback\(\)\s*\.then\(\(\) => setMessage\(null\)\)/);

@@ -40,13 +40,23 @@ function harness(extra = {}) {
       this.configs.push(config);
       pcs.push(this);
     }
-    addTrack() {
-      return {
+    senders = [];
+    addTrack(added) {
+      const sender = {
+        track: added,
+        replaceTrack: async (next) => {
+          sender.track = next;
+        },
         getParameters: () => ({ encodings: [{}] }),
         setParameters: async (p) => {
           this.parameters = p;
         },
       };
+      this.senders.push(sender);
+      return sender;
+    }
+    getSenders() {
+      return this.senders;
     }
     async setLocalDescription() {
       this.localDescription = {
@@ -112,7 +122,11 @@ function harness(extra = {}) {
     contestUid: "contest",
     apiBase: "https://api.test",
     token: "secret",
-    acquireMicrophone: async () => stream([track()]),
+    acquireMicrophone: async (deviceId) => {
+      const t = track();
+      t.deviceId = deviceId ?? null;
+      return stream([t]);
+    },
     deps,
     ...extra,
   });
@@ -1179,5 +1193,60 @@ test("a refused volume leaves the peer on the call, and a drag sends only the la
     "the value that lands is the one the slider stopped at"
   );
   assert.equal(h.session.getSnapshot().peers.find((p) => p.memberUid === "peer0").volume, 0.7);
+  h.session.stop();
+});
+
+test("choosing a microphone swaps the live track and keeps every peer connected", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const first = h.tracks[0];
+  assert.equal(first.deviceId, null);
+  assert.ok(h.pcs.every((pc) => pc.senders.every((s) => s.track === first)));
+
+  h.session.setMuted(false);
+  await h.session.setInputDevice("headset");
+  await h.flush();
+  const swapped = h.tracks.at(-1);
+  assert.equal(swapped.deviceId, "headset");
+  assert.equal(h.session.getSnapshot().inputDevice, "headset");
+  // Every sender carries the new track: nobody reconnects to be heard.
+  assert.ok(h.pcs.every((pc) => pc.senders.every((s) => s.track === swapped)));
+  assert.equal(h.pcs.length, 2, "no peer was rebuilt");
+  assert.ok(h.pcs.every((pc) => !pc.closed));
+  // The old microphone is released, and the mute choice survives the swap.
+  assert.equal(first.stops, 1);
+  assert.equal(swapped.enabled, true);
+
+  h.session.setMuted(true);
+  assert.equal(swapped.enabled, false);
+  h.session.stop();
+  assert.equal(swapped.stops, 1);
+});
+
+test("a microphone that will not open leaves the call on the one that works", async () => {
+  const working = {
+    kind: "audio",
+    enabled: true,
+    stops: 0,
+    stop() {
+      this.stops++;
+    },
+  };
+  const h = harness({
+    acquireMicrophone: async (deviceId) => {
+      if (deviceId === "gone")
+        throw Object.assign(new Error("missing"), { name: "NotFoundError" });
+      return { getTracks: () => [working], getAudioTracks: () => [working] };
+    },
+  });
+  await h.welcome("a", 1);
+  await assert.rejects(
+    h.session.setInputDevice("gone"),
+    /no longer available/,
+    "the failure names the device, not the call"
+  );
+  assert.equal(h.session.getSnapshot().status, "connected", "the call stays up");
+  assert.equal(h.session.getSnapshot().inputDevice, "", "the choice is not recorded");
+  assert.equal(working.stops, 0, "the working microphone is not released");
   h.session.stop();
 });

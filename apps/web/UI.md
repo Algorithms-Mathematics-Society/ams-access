@@ -507,7 +507,14 @@ call, which is how someone vanished while a slider was being dragged. Native
 volume calls are coalesced per peer -- one in flight, newest value next -- so a
 drag sends the value it stopped at rather than one call per frame.
 
-Voice opens member volume, output selection and Leave in a popover; leaving
+Voice opens member volume, microphone and speaker selection and Leave in a
+popover. A microphone choice replaces the track on every sender, so the call
+keeps running and nobody rejoins; the device is asked for exactly, and one
+that will not open leaves the working microphone in place and reports only
+that device's failure. Both device lists refresh on `devicechange`, and a
+refused enumeration leaves the known lists alone rather than emptying the
+controls mid-call. Native Linux voice uses the system settings for both.
+Leaving
 requires confirmation. The expanded lobby presentation and compact workspace
 share a mounted session owner, so changing presentation does not reacquire media
 or add polling or signaling requests.
