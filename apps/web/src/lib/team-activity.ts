@@ -52,9 +52,11 @@ export function teamActivity(
     if (!was.absent && member.absent)
       events.push({ id: `absent:${member.member_uid}`, text: `${who} was marked absent` });
   }
+  // Team-wide news goes first, so a burst of member changes cannot crowd it out.
+  const team: TeamEvent[] = [];
   const sent = next.submission?.submitted_revision;
   if (sent != null && sent !== previous.submission?.submitted_revision)
-    events.push({
+    team.push({
       id: `sent:${sent}`,
       text:
         next.submission?.submitted_by === "deadline"
@@ -63,9 +65,9 @@ export function teamActivity(
     });
   const result = next.submission?.last_result;
   if (result && result.revision !== previous.submission?.last_result?.revision)
-    events.push({
+    team.push({
       id: `judged:${result.revision}`,
       text: `Revision ${result.revision} came back ${result.verdict === "AC" ? "accepted" : (result.verdict ?? "unjudged")}`,
     });
-  return events.slice(0, MAX_EVENTS);
+  return [...team, ...events].slice(0, MAX_EVENTS);
 }

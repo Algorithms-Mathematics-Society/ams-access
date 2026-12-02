@@ -170,6 +170,10 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   let nativeSession = "";
   let pendingNativeEnd: NativeVoiceEvent | null = null;
   let inputMeter: ReturnType<typeof createVoiceInputMeter> | null = null;
+  // Microphone swaps run one at a time, and a queued pick that a newer one
+  // replaced is skipped, so the last choice is the one that lands.
+  let micSwaps: Promise<void> = Promise.resolve();
+  let micPick = 0;
   let me = "",
     credentials: TeamVoiceCredentials | null = null,
     retries = 0,
@@ -222,6 +226,74 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     timers.add(timer);
     return timer;
   }
+  async function swapMicrophone(inputDevice: string): Promise<void> {
+    if (inputDevice === snapshot.inputDevice) return;
+    const g = generation;
+    let owned: MediaStream;
+    try {
+      owned = await options.acquireMicrophone!(inputDevice || undefined);
+    } catch (error) {
+      const name = error instanceof Error ? error.name : "";
+      throw new Error(
+        name === "NotAllowedError" || name === "PermissionDeniedError"
+          ? "Microphone access was denied."
+          : name === "NotFoundError" || name === "OverconstrainedError"
+            ? "That microphone is no longer available."
+            : "That microphone could not be opened."
+      );
+    }
+    const track = owned.getAudioTracks()[0];
+    if (!valid(g) || !track) {
+      owned.getTracks().forEach((t) => t.stop());
+      if (!track) throw new Error("That microphone produced no audio.");
+      return;
+    }
+    track.enabled = !snapshot.muted;
+    const senders = [...peers.values()]
+      .filter((p): p is BrowserPeer => p.kind === "browser")
+      .flatMap((p) => p.pc.getSenders().filter((sender) => sender.track?.kind === "audio"));
+    const before = senders.map((sender) => sender.track);
+    const swapped = await Promise.allSettled(senders.map((sender) => sender.replaceTrack(track)));
+    if (swapped.some((result) => result.status === "rejected")) {
+      // Put the working microphone back on the teammates that already switched,
+      // or they hear a stopped track while the app says nothing changed.
+      await Promise.allSettled(
+        senders.map((sender, i) =>
+          swapped[i].status === "fulfilled" ? sender.replaceTrack(before[i]) : undefined
+        )
+      );
+      owned.getTracks().forEach((t) => t.stop());
+      throw new Error("The call would not take that microphone.");
+    }
+    if (!valid(g)) {
+      owned.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const previous = microphone;
+    microphone = owned;
+    // The meter reads the live track, so it follows the swap or stays silent.
+    try {
+      inputMeter?.stop();
+    } catch {
+      /* a meter that will not stop must not block the swap */
+    }
+    try {
+      inputMeter = d.inputMeter(owned);
+    } catch {
+      inputMeter = null;
+    }
+    track.onended = () => {
+      if (valid(g)) finish("unavailable", "Microphone disconnected.");
+    };
+    previous?.getTracks().forEach((t) => {
+      t.onended = null;
+      t.stop();
+    });
+    // Mute may have been toggled on the old track while the swap was awaited.
+    track.enabled = !snapshot.muted;
+    emit({ inputDevice, error: null });
+  }
+
   function valid(g: number, p?: Peer) {
     return active && g === generation && (!p || peers.get(p.view.memberUid) === p);
   }
@@ -1222,70 +1294,13 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
      *  microphone is still the one in use, so the session stays up and only
      *  the error is reported.
      */
-    async setInputDevice(inputDevice) {
-      if (options.nativeVoice) throw new Error("Use the system microphone setting.");
-      if (inputDevice === snapshot.inputDevice) return;
-      const g = generation;
-      let owned: MediaStream;
-      try {
-        owned = await options.acquireMicrophone!(inputDevice || undefined);
-      } catch (error) {
-        const name = error instanceof Error ? error.name : "";
-        throw new Error(
-          name === "NotAllowedError" || name === "PermissionDeniedError"
-            ? "Microphone access was denied."
-            : name === "NotFoundError" || name === "OverconstrainedError"
-              ? "That microphone is no longer available."
-              : "That microphone could not be opened."
-        );
-      }
-      const track = owned.getAudioTracks()[0];
-      if (!valid(g) || !track) {
-        owned.getTracks().forEach((t) => t.stop());
-        if (!track) throw new Error("That microphone produced no audio.");
-        return;
-      }
-      track.enabled = !snapshot.muted;
-      try {
-        await Promise.all(
-          [...peers.values()]
-            .filter((p): p is BrowserPeer => p.kind === "browser")
-            .flatMap((p) =>
-              p.pc
-                .getSenders()
-                .filter((sender) => sender.track?.kind === "audio")
-                .map((sender) => sender.replaceTrack(track))
-            )
-        );
-      } catch {
-        owned.getTracks().forEach((t) => t.stop());
-        throw new Error("The call would not take that microphone.");
-      }
-      if (!valid(g)) {
-        owned.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      const previous = microphone;
-      microphone = owned;
-      // The meter reads the live track, so it follows the swap or stays silent.
-      try {
-        inputMeter?.stop();
-      } catch {
-        /* a meter that will not stop must not block the swap */
-      }
-      try {
-        inputMeter = d.inputMeter(owned);
-      } catch {
-        inputMeter = null;
-      }
-      track.onended = () => {
-        if (valid(g)) finish("unavailable", "Microphone disconnected.");
-      };
-      previous?.getTracks().forEach((t) => {
-        t.onended = null;
-        t.stop();
-      });
-      emit({ inputDevice, error: null });
+    setInputDevice(inputDevice) {
+      if (options.nativeVoice)
+        return Promise.reject(new Error("Use the system microphone setting."));
+      const pick = ++micPick;
+      const run = micSwaps.then(() => (pick === micPick ? swapMicrophone(inputDevice) : undefined));
+      micSwaps = run.catch(() => {});
+      return run;
     },
     async setOutputDevice(outputDevice) {
       if (options.nativeVoice) throw new Error("Use the system audio output setting.");

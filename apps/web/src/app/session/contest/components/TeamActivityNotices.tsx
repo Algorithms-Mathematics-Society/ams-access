@@ -46,7 +46,8 @@ export function TeamActivityNotices({
   useEffect(() => {
     if (suspended) setShown([]);
   }, [suspended]);
-  if (!shown.length || suspended) return null;
+  // The live region stays mounted while empty: a region created together with
+  // its first message is often not announced.
   return (
     <div
       role="status"
@@ -64,7 +65,7 @@ export function TeamActivityNotices({
         maxWidth: "min(36ch, calc(100vw - var(--spacing-8)))",
       }}
     >
-      {shown.map((event) => (
+      {(suspended ? [] : shown).map((event) => (
         <div
           key={event.id}
           style={{

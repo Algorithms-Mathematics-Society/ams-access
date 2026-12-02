@@ -80,6 +80,8 @@
     background-color: var(--color-background-blue);
     color: var(--color-text-blue);
   }
+  /* The editor draws its own selection and keeps syntax colours under it. */
+  .cm-editor ::selection { color: inherit; }
   input, textarea, [contenteditable] { caret-color: var(--color-text-primary); }
 }
 
