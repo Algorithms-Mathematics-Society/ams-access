@@ -796,6 +796,19 @@ test("a team result, or another identity, starts the defer streak again", async 
   }
 });
 
+test("the paper-load 409 says which of the two states refused it", () => {
+  const flat = source.replace(/\/\/[^\n]*/g, "").replace(/\s+/g, " ");
+  assert.match(
+    flat,
+    /error\.status === 409\) \{ failRetryable\( TEAM_CHOOSING_DETAIL\.test\(error\.message\) \? TEAM_CHOOSING_MESSAGE : "The contest has not started yet\./
+  );
+  // The ended-contest 409 still wins: it is checked before this branch.
+  assert.ok(
+    flat.indexOf('livePhase === "ended"') < flat.indexOf("TEAM_CHOOSING_DETAIL.test"),
+    "the ended-contest 409 must stay ahead of the team-choosing one"
+  );
+});
+
 test("only the wrong-contest load error exits to sign-in; other exits are unchanged", () => {
   const flat = source.replace(/\s+/g, " ");
   assert.match(
