@@ -356,6 +356,42 @@ export function TeamVoiceControls({
     return () => window.removeEventListener("keydown", muteShortcut, true);
   }, [suspended, compact, toolbarTarget, lobbyTarget]);
 
+  const connected = snapshot?.status === "connected" || snapshot?.status === "reconnecting";
+  const busy = snapshot?.status === "connecting";
+  // Plugging a headset in mid-contest must offer it, and unplugging one must
+  // stop offering it. Enumerating once at connect left a stale list for the
+  // rest of the round.
+  //
+  // Above the early return below, and it must stay there. Behind it, this was
+  // the component's only conditional hook: the lobby mounts this component
+  // before the team board has arrived, so the first render returned early with
+  // one hook fewer, and the render that followed the board threw "rendered more
+  // hooks than during the previous render" -- a crash with no message, on every
+  // machine, for the whole of a live round.
+  useEffect(() => {
+    if (!connected || linuxNative || !navigator.mediaDevices?.addEventListener) return;
+    let live = true;
+    const refresh = () => {
+      void navigator.mediaDevices
+        .enumerateDevices()
+        .then((devices) => {
+          if (!live) return;
+          setInputs(devices.filter((device) => device.kind === "audioinput"));
+          if ("setSinkId" in HTMLMediaElement.prototype)
+            setOutputs(devices.filter((device) => device.kind === "audiooutput"));
+        })
+        .catch(() => {
+          // A refusal leaves the known list alone rather than emptying the
+          // controls under someone mid-call.
+        });
+    };
+    navigator.mediaDevices.addEventListener("devicechange", refresh);
+    return () => {
+      live = false;
+      navigator.mediaDevices.removeEventListener("devicechange", refresh);
+    };
+  }, [connected, linuxNative]);
+
   const projectionMessage =
     projection.status === "error"
       ? team
@@ -380,34 +416,6 @@ export function TeamVoiceControls({
         {members}
       </>
     );
-  const connected = snapshot?.status === "connected" || snapshot?.status === "reconnecting";
-  const busy = snapshot?.status === "connecting";
-  // Plugging a headset in mid-contest must offer it, and unplugging one must
-  // stop offering it. Enumerating once at connect left a stale list for the
-  // rest of the round.
-  useEffect(() => {
-    if (!connected || linuxNative || !navigator.mediaDevices?.addEventListener) return;
-    let live = true;
-    const refresh = () => {
-      void navigator.mediaDevices
-        .enumerateDevices()
-        .then((devices) => {
-          if (!live) return;
-          setInputs(devices.filter((device) => device.kind === "audioinput"));
-          if ("setSinkId" in HTMLMediaElement.prototype)
-            setOutputs(devices.filter((device) => device.kind === "audiooutput"));
-        })
-        .catch(() => {
-          // A refusal leaves the known list alone rather than emptying the
-          // controls under someone mid-call.
-        });
-    };
-    navigator.mediaDevices.addEventListener("devicechange", refresh);
-    return () => {
-      live = false;
-      navigator.mediaDevices.removeEventListener("devicechange", refresh);
-    };
-  }, [connected, linuxNative]);
   return (
     <>
       {endedNotice}
