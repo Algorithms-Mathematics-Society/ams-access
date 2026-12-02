@@ -354,3 +354,45 @@ test("the roster names the holder, the verdict and who is still not done", () =>
     false
   );
 });
+
+test("a team short a member is told how the count can ever complete", () => {
+  const render = harness("TeamVotePanel", "TeamVotePanel");
+  const s = state();
+  // Two of four locked in: the count cannot complete on its own.
+  s.board.submission.votes = 2;
+  s.board.submission.needed = 4;
+  const waiting = text(render({ state: s })).replaceAll(/\s+/g, " ");
+  assert.match(waiting, /Waiting on 2 teammates/);
+  assert.match(waiting, /mark them absent/);
+
+  // One left to come reads as one, not "1 teammates".
+  const nearly = state();
+  nearly.board.submission.votes = 3;
+  nearly.board.submission.needed = 4;
+  assert.match(text(render({ state: nearly })).replaceAll(/\s+/g, " "), /Waiting on 1 teammate\./);
+
+  // Nobody waiting on anybody yet: no nagging.
+  const fresh = state();
+  fresh.board.submission.votes = 0;
+  fresh.board.submission.needed = 4;
+  assert.doesNotMatch(text(render({ state: fresh })), /Waiting on/);
+
+  // Already handled: the absent line says it instead.
+  const handled = state();
+  handled.board.submission.votes = 2;
+  handled.board.submission.needed = 3;
+  handled.board.members = [
+    { display_name: "Asha", is_me: false, part_label: "1", assigned_by: "claim", absent: true },
+    { display_name: "Me", is_me: true, part_label: "2", assigned_by: "claim" },
+  ];
+  const marked = text(render({ state: handled })).replaceAll(/\s+/g, " ");
+  assert.doesNotMatch(marked, /Waiting on/);
+  assert.match(marked, /Marked absent: Asha/);
+
+  // And nothing once the revision has gone.
+  const sent = state();
+  sent.board.submission.votes = 2;
+  sent.board.submission.needed = 4;
+  sent.board.submission.submitted_revision = sent.board.submission.revision;
+  assert.doesNotMatch(text(render({ state: sent })), /Waiting on/);
+});
