@@ -63,6 +63,16 @@
   ::-webkit-scrollbar { width: var(--spacing-1); }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: var(--color-border-emphasized); border-radius: var(--radius-inner); }
+  /* Selection and the caret are the app's, not the operating system's. Left to
+     the platform, a selection is the OS accent -- a different colour on every
+     machine in the room, and on a dark surface often unreadable. Both colours
+     are set, so the contrast holds over any background text sits on, and
+     light-dark() carries the pair into dark mode. */
+  ::selection {
+    background-color: var(--color-background-blue);
+    color: var(--color-text-blue);
+  }
+  input, textarea, [contenteditable] { caret-color: var(--color-text-primary); }
 }
 
 @layer components {
