@@ -958,7 +958,9 @@ export const SCENES = {
         after: async ({ page }) => {
           await capture(page, "integration-unbroken-reason");
           assert(
-            await page.getByText(/Reason: Y{400}/).evaluate((el) => {
+            // The reason is the Banner's description now, with no "Reason:"
+            // prefix: the banner's own title already says what happened.
+            await page.getByText(/^Y{400}\./).evaluate((el) => {
               const boundary = el.closest("dialog").getBoundingClientRect();
               const range = document.createRange();
               range.selectNodeContents(el);
