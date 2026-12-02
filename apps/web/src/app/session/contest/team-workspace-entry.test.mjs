@@ -217,7 +217,7 @@ async function renderReadyLobby({
 
 test("choosing offers Ready for an assigned part and never enters before the board locks", async () => {
   const selected = await renderReadyLobby();
-  const ready = selected.nodes.find((n) => n.type === "Button" && n.props.label === "Ready");
+  const ready = selected.nodes.find((n) => n.type === "Button" && (n.props.label === "Enter workspace" || n.props.label === "Lock in my part"));
   assert.equal(ready.props.isDisabled, false);
   ready.props.onClick();
   assert.equal(selected.readies, 1);
@@ -229,7 +229,7 @@ test("choosing offers Ready for an assigned part and never enters before the boa
   for (const patch of [{ own: false }, { canEnter: false }]) {
     const lobby = await renderReadyLobby(patch);
     assert.equal(
-      lobby.nodes.find((n) => n.type === "Button" && n.props.label === "Ready").props.isDisabled,
+      lobby.nodes.find((n) => n.type === "Button" && (n.props.label === "Enter workspace" || n.props.label === "Lock in my part")).props.isDisabled,
       true
     );
     assert.equal(lobby.enters, 0);
@@ -241,7 +241,7 @@ test("locked arrival requires an explicit Ready click, including older servers",
   for (const supports of [true, false]) {
     const lobby = await renderReadyLobby({ ...patch, supports });
     assert.equal(lobby.enters, 0);
-    const ready = lobby.nodes.find((n) => n.type === "Button" && n.props.label === "Ready");
+    const ready = lobby.nodes.find((n) => n.type === "Button" && (n.props.label === "Enter workspace" || n.props.label === "Lock in my part"));
     assert.equal(ready.props.isDisabled, false);
     ready.props.onClick();
     assert.equal(lobby.enters, 1);
@@ -257,7 +257,7 @@ test("locked arrival requires an explicit Ready click, including older servers",
     { status: "denied" },
   ]) {
     const lobby = await renderReadyLobby({ ...patch, ...blocked });
-    const ready = lobby.nodes.find((n) => n.type === "Button" && n.props.label === "Ready");
+    const ready = lobby.nodes.find((n) => n.type === "Button" && (n.props.label === "Enter workspace" || n.props.label === "Lock in my part"));
     assert.equal(ready.props.isDisabled, true);
     ready.props.onClick();
     assert.equal(lobby.enters, 0, "entry handler also enforces disabled gates");
@@ -272,7 +272,7 @@ test("allocation lock and contest start transitions leave entry waiting for Read
   assert.equal(lobby.enters, 0);
   lobby.start();
   assert.equal(lobby.enters, 0);
-  const ready = lobby.nodes.find((n) => n.type === "Button" && n.props.label === "Ready");
+  const ready = lobby.nodes.find((n) => n.type === "Button" && (n.props.label === "Enter workspace" || n.props.label === "Lock in my part"));
   assert.equal(ready.props.isDisabled, false);
   ready.props.onClick();
   assert.equal(lobby.enters, 1);
