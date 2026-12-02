@@ -1,19 +1,99 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Check } from "lucide-react";
 import { acquireOrdinaryEscape } from "../escape-ownership";
 import { Button } from "@astryxdesign/core/Button";
-import { List, ListItem } from "@astryxdesign/core/List";
+import { Badge } from "@astryxdesign/core/Badge";
+import { TabList, Tab } from "@astryxdesign/core/TabList";
 import { VStack, HStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { AccessDialog } from "@/components/AccessDialog";
-import { integrationPartStatus } from "@/lib/team-vote";
-import type { LobbyState } from "@/lib/team-lobby";
+import type { LobbyState, TeamLobbyBoard } from "@/lib/team-lobby";
 import { TeamVotePanel } from "./TeamVotePanel";
 
 const TeamResultsView = dynamic(() => import("./TeamResultsView"), {
   ssr: false,
-  loading: () => <Text role="status">Opening team results…</Text>,
+  loading: () => <Text role="status">Opening…</Text>,
 });
+type Section = "progress" | "integration" | "live" | "benchmarks";
+const SECTIONS: { value: Section; label: string }[] = [
+  { value: "progress", label: "Progress" },
+  { value: "integration", label: "Integration" },
+  { value: "live", label: "Standings" },
+  { value: "benchmarks", label: "Benchmarks" },
+];
+/** A verdict is a judgement, so it carries a word as well as a colour. */
+function verdictBadge(part: TeamLobbyBoard["parts"][number]) {
+  if (!part.submission_status) return <Badge variant="neutral" label="Not submitted" />;
+  if (part.verdict === "AC") return <Badge variant="success" label="Accepted" />;
+  if (part.verdict) return <Badge variant="error" label={part.verdict} />;
+  return <Badge variant="info" label="Judging" />;
+}
+/** Who holds each part, where it stands, and who has finished. One row per
+ *  part; everything else about a part lives in its own tab. */
+export function Roster({ board }: { board: TeamLobbyBoard }) {
+  const members = board.members ?? [];
+  const approvalKnown = members.some((m) => m.approved !== undefined);
+  return (
+    <VStack gap={0}>
+      {board.parts.map((part) => {
+        const member = members.find((m) => m.part_label === part.label);
+        return (
+          <HStack
+            key={part.label}
+            gap={3}
+            align="center"
+            style={{
+              padding: "var(--spacing-2) var(--spacing-3)",
+              borderBottom: "1px solid var(--color-border)",
+            }}
+          >
+            <Text style={{ width: "4ch", flexShrink: 0 }}>{part.problem_label || part.label}</Text>
+            <Text
+              style={{
+                flex: "2 1 0",
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {part.title ?? "—"}
+            </Text>
+            <Text
+              type="supporting"
+              style={{
+                flex: "1 1 0",
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {part.holder_is_me ? "You" : (part.holder ?? "Unclaimed")}
+            </Text>
+            {verdictBadge(part)}
+            {approvalKnown && (
+              <span
+                aria-label={member?.approved ? "Done" : "Not done yet"}
+                title={member?.approved ? "Done" : "Not done yet"}
+                style={{
+                  width: "16px",
+                  flexShrink: 0,
+                  display: "inline-flex",
+                  justifyContent: "center",
+                  color: member?.approved ? "var(--color-text-green)" : "var(--color-text-faint)",
+                }}
+              >
+                {member?.approved ? <Check size={15} aria-hidden /> : "·"}
+              </span>
+            )}
+          </HStack>
+        );
+      })}
+    </VStack>
+  );
+}
 /** Reuses the owner's polled board; opening the panel performs no requests. */
 export default function TeamWorkspacePanel({
   state,
@@ -29,9 +109,7 @@ export default function TeamWorkspacePanel({
   suspended: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [section, setSection] = useState<"progress" | "integration" | "live" | "benchmarks">(
-    "progress"
-  );
+  const [section, setSection] = useState<Section>("progress");
   useEffect(() => {
     if (suspended || !state.board) setOpen(false);
   }, [suspended, state.board]);
@@ -58,7 +136,7 @@ export default function TeamWorkspacePanel({
   return (
     <>
       <Button
-        label="Team progress"
+        label="Team"
         size="sm"
         variant="secondary"
         isDisabled={suspended}
@@ -68,79 +146,57 @@ export default function TeamWorkspacePanel({
         <AccessDialog
           open
           onClose={() => setOpen(false)}
-          title="Team progress"
-          width="min(calc(100vw - var(--spacing-8)), calc(var(--spacing-10) * 16))"
+          title={board.team.name}
+          // A view, not a prompt: the roster, the result, the standings and a
+          // flamegraph do not fit a centred box, and a team reads them together.
+          width="calc(100vw - var(--spacing-6))"
+          height="calc(100dvh - var(--spacing-6))"
           labelId="team-workspace-dialog"
           shouldRestoreFocus={shouldRestoreFocus}
         >
           <VStack gap={4}>
             {state.status === "error" && (
-              <Text role="status">Reconnecting. Showing the last confirmed team progress.</Text>
+              <Text role="status" type="supporting">
+                Reconnecting. Showing the last confirmed state.
+              </Text>
             )}
-            <HStack gap={2} wrap="wrap" aria-label="Team sections">
-              {(["progress", "integration", "live", "benchmarks"] as const).map((value) => (
-                <Button
-                  key={value}
-                  label={
-                    {
-                      progress: "Progress",
-                      integration: "Integration",
-                      live: "Live board",
-                      benchmarks: "Benchmarks",
-                    }[value]
-                  }
-                  variant={section === value ? "primary" : "secondary"}
-                  aria-pressed={section === value}
-                  onClick={() => setSection(value)}
-                />
+            <TabList
+              value={section}
+              onChange={(value) => setSection(value as Section)}
+              size="sm"
+              layout="fill"
+              hasDivider
+              aria-label="Team sections"
+            >
+              {SECTIONS.map(({ value, label }) => (
+                <Tab key={value} value={value} label={label} />
               ))}
-            </HStack>
-            {section !== "progress" ? (
-              <TeamResultsView contestUid={contestUid} board={board} section={section} />
-            ) : (
-              <>
-                <List aria-label="Team part progress">
-                  {board.parts.map((part) => (
-                    <ListItem
-                      key={part.label}
-                      // A node label wraps; a plain string would truncate long holder names.
-                      label={
-                        <Text
-                          style={{ overflowWrap: "anywhere" }}
-                        >{`${part.problem_label} · ${part.holder_is_me ? "Your part" : part.holder ? `Held by ${part.holder}` : "Unassigned"}`}</Text>
-                      }
-                      description={
-                        <VStack gap={1}>
-                          <Text type="supporting">
-                            {part.revision === null
-                              ? "No submitted version"
-                              : `Version ${part.revision}`}
-                            {part.submission_status
-                              ? ` · ${part.submission_status.replaceAll("_", " ")}`
-                              : ""}
-                            {part.verdict ? ` · ${part.verdict}` : ""}
-                          </Text>
-                          <Text type="supporting">
-                            {board.submission?.last_result
-                              ? `Integration (revision ${board.submission.last_result.revision}): `
-                              : "Integration: "}
-                            {integrationPartStatus(board.submission?.last_result, part.label)}
-                          </Text>
-                        </VStack>
-                      }
-                    />
-                  ))}
-                </List>
-                <TeamVotePanel
-                  state={state}
-                  onApprove={onApprove}
-                  onWithdraw={onWithdraw}
-                  suspended={suspended}
-                  onResults={() => setSection("integration")}
-                />
-                <Text type="supporting">Your submissions: open Attempts below the editor.</Text>
-              </>
-            )}
+            </TabList>
+            {/* The panel is the tab list's next stop. A tab list gives one
+                tabbable tab, so without this Tab from the selected tab leaves
+                the dialog entirely on a section whose content has no controls
+                of its own -- Integration being exactly that. */}
+            <div
+              role="tabpanel"
+              tabIndex={0}
+              aria-label={SECTIONS.find((item) => item.value === section)?.label}
+              style={{ outlineOffset: 2 }}
+            >
+              {section === "progress" ? (
+                <VStack gap={4}>
+                  <Roster board={board} />
+                  <TeamVotePanel
+                    state={state}
+                    onApprove={onApprove}
+                    onWithdraw={onWithdraw}
+                    suspended={suspended}
+                    onResults={() => setSection("integration")}
+                  />
+                </VStack>
+              ) : (
+                <TeamResultsView contestUid={contestUid} board={board} section={section} />
+              )}
+            </div>
           </VStack>
         </AccessDialog>
       )}

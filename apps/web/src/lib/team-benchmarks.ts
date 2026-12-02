@@ -124,6 +124,20 @@ export function partLabel(owner: string): string {
   if (owner === "entry") return "Benchmark driver";
   return `Part ${owner}`;
 }
+/** One colour per part, shared by the share bar, its legend and the flamegraph,
+ *  so a colour means the same thing wherever a team sees it. Parts beyond the
+ *  palette, and anything the profile does not attribute, stay neutral: a wrong
+ *  owner is worse than an unclaimed frame. */
+const HUES = ["blue", "teal", "purple", "orange", "pink", "cyan"] as const;
+function hue(owner: string | null): string | null {
+  if (!owner) return null;
+  const index = Number(owner) - 1;
+  return Number.isInteger(index) && index >= 0 && index < HUES.length ? HUES[index] : null;
+}
+export const partFill = (owner: string | null) =>
+  `var(--color-background-${hue(owner) ?? "muted"})`;
+export const partInk = (owner: string | null) =>
+  hue(owner) ? `var(--color-text-${hue(owner)})` : "var(--color-text-secondary)";
 export function benchmarkTrend(runs: BenchmarkRun[]) {
   return runs
     .filter((r) => r.status === "ok" && !r.pending && !r.superseded && r.median !== null)

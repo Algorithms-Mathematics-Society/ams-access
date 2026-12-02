@@ -520,7 +520,7 @@ const submittedParts = {
 const liveScene = (body, status = 200, options = {}) => ({
   team: workspaceBoard(),
   enter: true,
-  click: ["Team progress", "Live board"],
+  click: ["Team", "Standings"],
   extra: { [`/contests/${CONTEST}/team/board`]: (route, json) => json(body, status) },
   ...options,
 });
@@ -538,14 +538,15 @@ const benchmarkRun = {
 const benchmarkScene = (body, status = 200, options = {}) => ({
   team: workspaceBoard(),
   enter: true,
-  click: ["Team progress", "Benchmarks"],
+  click: ["Team", "Benchmarks"],
   extra: {
     [`/contests/${CONTEST}/team/benchmarks`]: (route, json) => json(body, status),
-    [`/contests/${CONTEST}/team/benchmarks/${benchmarkRun.uid}/flamegraph`]: (route) =>
+    // The profile is folded stacks the app parses and draws, not an image.
+    [`/contests/${CONTEST}/team/benchmarks/${benchmarkRun.uid}/stacks`]: (route) =>
       route.fulfill({
         status: 200,
-        contentType: "image/svg+xml",
-        body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="80"><rect width="600" height="80" fill="orange"/><text x="12" y="40">solve (fixture)</text></svg>',
+        contentType: "text/plain",
+        body: "main;solve 70\nmain;[external] 30\n",
       }),
   },
   ...options,
@@ -587,45 +588,47 @@ const largeStandings = {
   })),
 };
 async function verifyBenchmarkPaging({ page }) {
-  const pager = page.getByRole("navigation", { name: "Benchmark history pages" });
+  const pager = page.getByRole("navigation", { name: "Measurement pages" });
   const next = pager.getByRole("button", { name: "Go to next page", exact: true });
-  const rows = page.getByText(/^Revision \d+ · Measured$/, { exact: true });
+  // One row per earlier run: its revision, its median, its status.
+  const rows = page.getByText(/^r\d+$/, { exact: true });
   await pager.waitFor();
-  assert.equal(await rows.count(), 25);
-  assert.equal(await page.getByText("Revision 61 · Measured", { exact: true }).count(), 1);
+  assert.equal(await rows.count(), 10);
+  assert.equal(await page.getByText("r61", { exact: true }).count(), 1);
   await keyboardActivate(page, next);
-  await page.getByText("Revision 36 · Measured", { exact: true }).waitFor();
-  assert.equal(await rows.count(), 25);
-  await keyboardActivate(page, next);
-  await page.getByText("Revision 11 · Measured", { exact: true }).waitFor();
-  assert.equal(await rows.count(), 11);
+  await page.getByText("r51", { exact: true }).waitFor();
+  assert.equal(await rows.count(), 10);
+  for (let page_ = 2; page_ < 7; page_++) await keyboardActivate(page, next);
+  await page.getByText("r1", { exact: true }).waitFor();
+  assert.equal(await rows.count(), 1, "the last page holds the remainder");
   await next.and(page.locator(":disabled, [aria-disabled=true]")).waitFor();
   await keyboardActivate(
     page,
     pager.getByRole("button", { name: "Go to previous page", exact: true })
   );
-  await page.getByText("Revision 36 · Measured", { exact: true }).waitFor();
-  assert.equal(await rows.count(), 25);
+  await page.getByText("r11", { exact: true }).waitFor();
+  assert.equal(await rows.count(), 10);
   await pager.scrollIntoViewIfNeeded();
 }
 async function verifyLiveBoardPaging({ page }) {
   const pager = page.getByRole("navigation", { name: "Live team standings pages" });
   const next = pager.getByRole("button", { name: "Go to next page", exact: true });
-  const rows = page.getByText(/^\d+\. Pagination team \d+( · Your team)?$/, { exact: true });
+  // The standings are a table now: a row per team, the name in its own cell.
+  const rows = page.getByText(/^Pagination team \d+$/, { exact: true });
   await pager.waitFor();
   assert.equal(await rows.count(), 50);
   await keyboardActivate(page, next);
-  await page.getByText("51. Pagination team 51", { exact: true }).waitFor();
+  await page.getByText("Pagination team 51", { exact: true }).waitFor();
   assert.equal(await rows.count(), 50);
   await keyboardActivate(page, page.getByRole("button", { name: "Show your team", exact: true }));
-  await page.getByText("111. Pagination team 111 · Your team", { exact: true }).waitFor();
+  await page.getByText("Pagination team 111", { exact: true }).waitFor();
   assert.equal(await rows.count(), 21);
   await next.and(page.locator(":disabled, [aria-disabled=true]")).waitFor();
   await keyboardActivate(
     page,
     pager.getByRole("button", { name: "Go to previous page", exact: true })
   );
-  await page.getByText("51. Pagination team 51", { exact: true }).waitFor();
+  await page.getByText("Pagination team 51", { exact: true }).waitFor();
   assert.equal(await rows.count(), 50);
   await pager.scrollIntoViewIfNeeded();
 }
@@ -711,7 +714,7 @@ export const SCENES = {
       {
         team: workspaceBoard({ last_result: completedResult(2) }),
         enter: true,
-        click: ["Team progress", "Integration", "Progress", "Integration"],
+        click: ["Team", "Integration", "Progress", "Integration"],
       },
     ],
   ],
@@ -853,10 +856,22 @@ export const SCENES = {
       }),
     ],
     [
+      // The profile belongs to the selected run, so it is on screen without a
+      // button to press, and its frames are drawn rather than downloaded.
       "flamegraph",
       benchmarkScene([benchmarkRun], 200, {
-        click: ["Team progress", "Benchmarks", "View flamegraph for revision 2"],
-        expectText: "Flamegraph · revision 2",
+        expectText: "Select a frame to narrow to it",
+        after: async ({ page }) => {
+          await page
+            .getByRole("button", { name: /^solve,/ })
+            .first()
+            .waitFor();
+          assert.equal(
+            await page.getByRole("button", { name: /folded stacks/i }).count(),
+            0,
+            "folded stacks are read by the app, never handed over as a file"
+          );
+        },
       }),
     ],
 
@@ -877,8 +892,8 @@ export const SCENES = {
       {
         team: workspaceBoard({ submitted_revision: 2 }),
         enter: true,
-        click: ["Team progress"],
-        expectText: "Revision 2 submitted.",
+        click: ["Team"],
+        expectText: "Revision 2 sent",
       },
     ],
     [
@@ -890,12 +905,12 @@ export const SCENES = {
           vote: { deadline: iso(T0) },
         }),
         enter: true,
-        click: ["Team progress"],
-        expectText: "Revision 2 submitted at the deadline.",
+        click: ["Team"],
+        expectText: "Revision 2 sent at the deadline",
         after: async ({ page }) => {
           assert.equal(
             await page
-              .getByText("Deadline reached. Waiting for server confirmation.", { exact: true })
+              .getByText("Deadline reached. Waiting for the server.", { exact: true })
               .count(),
             0
           );
@@ -903,14 +918,14 @@ export const SCENES = {
       },
     ],
 
-    ["hours", { team: workspaceBoard(), enter: true, click: ["Team progress"] }],
+    ["hours", { team: workspaceBoard(), enter: true, click: ["Team"] }],
     [
       "approved-light",
       {
         team: workspaceBoard({ vote: { mine: true } }),
         theme: "light",
         enter: true,
-        click: ["Team progress"],
+        click: ["Team"],
       },
     ],
     [
@@ -918,13 +933,10 @@ export const SCENES = {
       {
         team: workspaceBoard({ vote: { deadline: iso(T0) } }),
         enter: true,
-        click: ["Team progress"],
+        click: ["Team"],
       },
     ],
-    [
-      "revision-zero",
-      { team: workspaceBoard({ revision: 0 }), enter: true, click: ["Team progress"] },
-    ],
+    ["revision-zero", { team: workspaceBoard({ revision: 0 }), enter: true, click: ["Team"] }],
   ],
   TeamIntegrationResult: [
     [
@@ -936,7 +948,7 @@ export const SCENES = {
           }),
         }),
         enter: true,
-        click: ["Team progress", "Integration"],
+        click: ["Team", "Integration"],
         resize: { width: 390, height: 480 },
         after: async ({ page }) => {
           await capture(page, "integration-unbroken-reason");
@@ -955,13 +967,13 @@ export const SCENES = {
       },
     ],
 
-    ["empty", { team: workspaceBoard(), enter: true, click: ["Team progress", "Integration"] }],
+    ["empty", { team: workspaceBoard(), enter: true, click: ["Team", "Integration"] }],
     [
       "substituted",
       {
         team: workspaceBoard({ last_result: completedResult(2) }),
         enter: true,
-        click: ["Team progress", "Integration"],
+        click: ["Team", "Integration"],
       },
     ],
     [
@@ -973,7 +985,7 @@ export const SCENES = {
         }),
         theme: "light",
         enter: true,
-        click: ["Team progress", "Integration"],
+        click: ["Team", "Integration"],
       },
     ],
     [
@@ -981,7 +993,7 @@ export const SCENES = {
       {
         team: workspaceBoard({ last_result: { revision: 2, status: "completed", verdict: "AC" } }),
         enter: true,
-        click: ["Team progress", "Integration"],
+        click: ["Team", "Integration"],
       },
     ],
   ],
@@ -992,32 +1004,28 @@ export const SCENES = {
       {
         team: workspaceBoard({ names: ["Asha", "X".repeat(200), "Chen", "Dinah"] }),
         enter: true,
-        click: ["Team progress"],
+        click: ["Team"],
         resize: { width: 390, height: 480 },
         after: async ({ page }) => {
           await capture(page, "workspace-unbroken-holder");
-          const fits = await page
-            .getByText("P2 · Held by " + "X".repeat(200), { exact: true })
-            .evaluate((el) => {
-              const boundary = el.closest("dialog").getBoundingClientRect();
-              const range = document.createRange();
-              range.selectNodeContents(el);
-              return [...range.getClientRects()].every(
-                (r) => r.left >= boundary.left && r.right <= boundary.right
-              );
-            });
-          assert(fits, "Unbroken holder name extends outside Team progress");
-          const footer = page.getByText("Your submissions: open Attempts below the editor.", {
-            exact: true,
+          // The roster truncates a name that cannot wrap rather than pushing
+          // the verdict and the done mark off the edge of the view.
+          const fits = await page.getByText("X".repeat(200), { exact: true }).evaluate((el) => {
+            const boundary = el.closest("dialog").getBoundingClientRect();
+            return el.getBoundingClientRect().right <= boundary.right + 1;
           });
-          await footer.scrollIntoViewIfNeeded();
+          assert(fits, "Unbroken holder name extends outside the team view");
+          // The approval control is the point of this view and must stay
+          // reachable in a short window.
+          const action = page.getByRole("button", { name: /my part is done|i'm not done/i }).last();
+          await action.scrollIntoViewIfNeeded();
           assert(
-            await footer.evaluate((el) => {
+            await action.evaluate((el) => {
               const r = el.getBoundingClientRect(),
                 d = el.closest("dialog").getBoundingClientRect();
-              return r.top >= d.top && r.bottom <= d.bottom;
+              return r.top >= d.top && r.bottom <= d.bottom + 1;
             }),
-            "Short dialog cannot scroll to its footer"
+            "Short window cannot scroll to the approval control"
           );
         },
       },
@@ -1028,13 +1036,13 @@ export const SCENES = {
       {
         team: workspaceBoard({ names: LONG }),
         enter: true,
-        click: ["Team progress"],
+        click: ["Team"],
         theme: "light",
         resize: { width: 390, height: 640 },
       },
     ],
 
-    ["fresh", { team: workspaceBoard(), enter: true, click: ["Team progress"] }],
+    ["fresh", { team: workspaceBoard(), enter: true, click: ["Team"] }],
     [
       "submitted-and-judged",
       {
@@ -1045,7 +1053,7 @@ export const SCENES = {
           last_result: completedResult(2),
         }),
         enter: true,
-        click: ["Team progress"],
+        click: ["Team"],
       },
     ],
     [
@@ -1057,7 +1065,7 @@ export const SCENES = {
           last_result: completedResult(1),
         }),
         enter: true,
-        click: ["Team progress"],
+        click: ["Team"],
       },
     ],
     [
@@ -1065,7 +1073,7 @@ export const SCENES = {
       {
         team: workspaceBoard({ parts: submittedParts }),
         enter: true,
-        click: ["Team progress"],
+        click: ["Team"],
         viewport: { width: 1280, height: 720 },
       },
     ],
@@ -1400,7 +1408,7 @@ export const SCENES = {
             await shown(page, "Parts are locked");
             assert.deepEqual(fx.posts, ["claim", "ready"]);
             await keyboardActivate(page, page.getByRole("button", { name: "Ready", exact: true }));
-            await page.getByRole("button", { name: "Team progress" }).waitFor({ timeout: 30_000 });
+            await page.getByRole("button", { name: "Team" }).waitFor({ timeout: 30_000 });
           },
         },
       ];
@@ -1505,7 +1513,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       if (options.enter) {
         // Same path as a candidate: the post-lock Ready opens the part workspace.
         await page.getByRole("button", { name: "Ready", exact: true }).click();
-        await page.getByRole("button", { name: "Team progress" }).waitFor({ timeout: 30_000 });
+        await page.getByRole("button", { name: "Team" }).waitFor({ timeout: 30_000 });
         await page.waitForTimeout(800);
       }
       for (const label of options.click ?? []) {
@@ -1534,7 +1542,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         await dialog.waitFor({ state: "hidden" });
         assert(
           await page
-            .getByRole("button", { name: "Team progress", exact: true })
+            .getByRole("button", { name: "Team", exact: true })
             .evaluate((el) => el === document.activeElement),
           "Dialog did not restore focus"
         );

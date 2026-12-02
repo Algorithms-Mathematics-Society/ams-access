@@ -209,6 +209,7 @@ new Function(
         },
       };
     if (name.includes("api-base")) return { resolveApiBase: () => "/api" };
+    if (name.endsWith("/Table")) return { Table: "Table", pixel: (n) => n, proportional: (n) => n };
     return new Proxy({}, { get: (_, key) => String(key) });
   },
   output,
@@ -234,7 +235,8 @@ function nodes(node) {
 function inspectBoard() {
   const tree = nodes(renderBoard());
   return {
-    rows: tree.filter((node) => node.type === "ListItem"),
+    // Standings are tabular, so they are a Table: the rows are its data.
+    rows: tree.find((node) => node.type === "Table")?.props.data ?? [],
     pagination: tree.find((node) => node.type === "Pagination"),
     jump: tree.find((node) => node.type === "Button" && node.props.label === "Show your team"),
   };
@@ -265,7 +267,7 @@ assert.notEqual(slots[0], currentState, "status changes still render against unc
 shown.jump.props.onClick();
 shown = inspectBoard();
 assert.equal(shown.pagination.props.page, 55);
-assert.ok(shown.rows[0].props.label.props.children.includes("Your team"));
+assert.equal(shown.rows[0].uid, "team-2700", "the own-team page starts at its own rank");
 assert.ok(shown.jump, "jump control stays mounted on the own-team page");
 assert.equal(pollers.length, 1, "local page changes must not restart polling");
 shown.pagination.props.onChange(60);

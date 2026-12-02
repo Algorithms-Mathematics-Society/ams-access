@@ -5,11 +5,11 @@ import type { TeamLobbyBoard } from "@/lib/team-lobby";
 import { TeamIntegrationResult } from "./TeamIntegrationResult";
 const TeamLiveBoard = dynamic(() => import("./TeamLiveBoard"), {
   ssr: false,
-  loading: () => <Text role="status">Opening live board…</Text>,
+  loading: () => <Text role="status">Opening…</Text>,
 });
 const TeamBenchmarks = dynamic(() => import("./TeamBenchmarks").then((m) => m.TeamBenchmarks), {
   ssr: false,
-  loading: () => <Text role="status">Opening benchmarks…</Text>,
+  loading: () => <Text role="status">Opening…</Text>,
 });
 export default function TeamResultsView({
   contestUid,
@@ -26,10 +26,6 @@ export default function TeamResultsView({
     <VStack gap={4}>
       {section === "integration" && (
         <>
-          <Text>
-            Current integration and the last finished result are shown here. Earlier integration
-            revisions are not available in this view.
-          </Text>
           <TeamIntegrationResult result={current ?? previous} />
           {current && previous && current.revision !== previous.revision && (
             <TeamIntegrationResult result={previous} />

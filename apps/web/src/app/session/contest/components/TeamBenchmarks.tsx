@@ -1,12 +1,16 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RotateCw } from "lucide-react";
 import { VStack, HStack } from "@astryxdesign/core/Stack";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Text } from "@astryxdesign/core/Text";
-import { Button } from "@astryxdesign/core/Button";
-import { List, ListItem } from "@astryxdesign/core/List";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Banner } from "@astryxdesign/core/Banner";
+import { IconButton } from "@astryxdesign/core/IconButton";
+import { Spinner } from "@astryxdesign/core/Spinner";
 import { Pagination } from "@astryxdesign/core/Pagination";
-import { CodeBlock } from "@astryxdesign/core/CodeBlock";
+import { ProgressBar } from "@astryxdesign/core/ProgressBar";
+import { Tooltip } from "@astryxdesign/core/Tooltip";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { authGeneration, subscribeAuthChanges } from "@/lib/proctor-api";
 import { resolveApiBase } from "@/lib/api-base";
@@ -15,19 +19,38 @@ import {
   benchmarkStatus,
   benchmarkTrend,
   formatDuration,
+  partFill,
+  partInk,
   partLabel,
   readBoundedResponse,
   BENCHMARK_HISTORY_LIMIT,
   type BenchmarkRun,
 } from "@/lib/team-benchmarks";
-const ns = (n: number | null) => (n === null ? "unavailable" : formatDuration(n));
-// WKWebView sends <a download href="blob:"> through the navigation guard,
-// which refuses it, so on macOS the folded stacks are shown in the app instead.
-const PAGE_SIZE = 25;
-const STACKS_PREVIEW_BYTES = 256 * 1024;
-// navigator.platform, not the user agent: the desktop app sets its own user agent.
-const inAppStacks = () => typeof navigator !== "undefined" && /^Mac/.test(navigator.platform);
-/** Only own-team endpoints; history loads on open/manual refresh, artifacts on demand. */
+import { parseFoldedStacks, symbolOwners, type FlameProfile } from "@/lib/flamegraph";
+import { Flamegraph } from "./Flamegraph";
+
+const HISTORY_BYTES = 8 * 1024 * 1024;
+const STACKS_BYTES = 8 * 1024 * 1024;
+const TIMEOUT = 10_000;
+/** Enough rows to scan at once; the rest are a page away rather than hidden. */
+const PAGE_SIZE = 10;
+const tone = (run: BenchmarkRun) =>
+  run.status === "ok" && !run.pending && !run.superseded
+    ? "success"
+    : run.status === "failed_verify"
+      ? "error"
+      : run.pending || run.status === "waiting" || run.status === "queued"
+        ? "info"
+        : "warning";
+/** A run that has no numbers yet, and will have them without anyone acting. */
+const WAITING = new Set(["queued", "waiting"]);
+const describe = (e: unknown, fallback: string) =>
+  e instanceof Error && /sign-in|unavailable|format|too large/i.test(e.message)
+    ? e.message
+    : fallback;
+
+/** Own-team measurements only. History loads on open; a run's profile loads
+ *  when it is the one being looked at. */
 export function TeamBenchmarks({
   contestUid,
   visible,
@@ -37,380 +60,492 @@ export function TeamBenchmarks({
   visible: boolean;
   apiBase?: string;
 }) {
-  const [runs, setRuns] = useState<BenchmarkRun[]>([]),
-    [loaded, setLoaded] = useState(false),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState<string | null>(null),
-    [profile, setProfile] = useState<{ url: string; revision: number } | null>(null),
-    [stacks, setStacks] = useState<{ text: string; revision: number; truncated: boolean } | null>(
-      null
-    ),
-    [truncated, setTruncated] = useState(false);
+  const [runs, setRuns] = useState<BenchmarkRun[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [profiles, setProfiles] = useState<Record<string, FlameProfile>>({});
+  const [profiling, setProfiling] = useState(false);
   const [page, setPage] = useState(1);
-  const flight = useRef<AbortController | null>(null),
-    objectUrl = useRef<string | null>(null),
-    epoch = useRef(0),
-    downloads = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const clearDownloads = () => {
-    for (const [url, timer] of downloads.current) {
-      clearTimeout(timer);
-      URL.revokeObjectURL(url);
-    }
-    downloads.current.clear();
-  };
-  const clearProfile = () => {
-    if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
-    objectUrl.current = null;
-    setProfile(null);
-  };
-  async function request(run?: BenchmarkRun, artifact?: "flamegraph" | "stacks") {
-    if (!visible || flight.current || !participantToken()) return;
-    const generation = authGeneration(),
-      token = participantToken(),
-      currentEpoch = epoch.current;
+  const epoch = useRef(0);
+  const flight = useRef<AbortController | null>(null);
+  const base = apiBase.replace(/\/$/, "");
+  const team = `${base}/participant/contests/${encodeURIComponent(contestUid)}/team/benchmarks`;
+
+  /** Identity is read per call and rechecked after the await: a sign-out
+   *  mid-flight must not land someone else's measurements on screen. */
+  const fetchArtifact = useCallback(async (url: string, expected: string | null, limit: number) => {
+    const generation = authGeneration();
+    const token = participantToken();
+    const currentEpoch = epoch.current;
     const controller = new AbortController();
     flight.current = controller;
-    setBusy(true);
-    setError(null);
-    const timer = setTimeout(() => controller.abort(), 10000);
-    const current = () =>
-      !controller.signal.aborted &&
-      epoch.current === currentEpoch &&
-      generation === authGeneration() &&
-      token === participantToken();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT);
     try {
-      const suffix = run && artifact ? `/${encodeURIComponent(run.uid)}/${artifact}` : "";
-      const response = await fetch(
-        `${apiBase.replace(/\/$/, "")}/participant/contests/${encodeURIComponent(contestUid)}/team/benchmarks${suffix}`,
-        { headers: authHeaders(), signal: controller.signal, cache: "no-store" }
-      );
+      const response = await fetch(url, {
+        headers: authHeaders(),
+        signal: controller.signal,
+        cache: "no-store",
+      });
       if (!response.ok)
         throw new Error(
           response.status === 401 || response.status === 403
-            ? "Your sign-in cannot access these team measurements."
-            : "Benchmark data is unavailable. Try again."
+            ? "Your sign-in cannot read these measurements."
+            : "Measurements are unavailable right now."
         );
-      const bytes = await readBoundedResponse(
-        response,
-        artifact ? 32 * 1024 * 1024 : 8 * 1024 * 1024
-      );
-      if (!current()) return;
-      if (!artifact) {
-        const history: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        setRuns(parseBenchmarks(history));
-        setTruncated(Array.isArray(history) && history.length > BENCHMARK_HISTORY_LIMIT);
-        setLoaded(true);
-      } else {
-        const expected = artifact === "flamegraph" ? "image/svg+xml" : "text/plain";
-        if (!response.headers.get("content-type")?.toLowerCase().startsWith(expected))
-          throw new Error("The profile has an unexpected format.");
-        if (artifact === "stacks" && inAppStacks()) {
-          const truncated = bytes.length > STACKS_PREVIEW_BYTES;
-          let text = new TextDecoder().decode(bytes.subarray(0, STACKS_PREVIEW_BYTES));
-          if (truncated) text = text.slice(0, Math.max(0, text.lastIndexOf("\n")));
-          setStacks({ text, revision: run!.revision, truncated });
-          return;
-        }
-        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: expected });
-        const url = URL.createObjectURL(blob);
-        if (artifact === "flamegraph") {
-          clearProfile();
-          objectUrl.current = url;
-          setProfile({ url, revision: run!.revision });
-        } else {
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = `team-revision-${run!.revision}.folded.txt`;
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
-          downloads.current.set(
-            url,
-            setTimeout(() => {
-              URL.revokeObjectURL(url);
-              downloads.current.delete(url);
-            }, 30000)
-          );
-        }
-      }
-    } catch (e) {
-      if (
+      // Only the artifacts: an artifact served as something else is a sign the
+      // response is not what it claims, and both are rendered, not just read.
+      if (expected && !response.headers.get("content-type")?.toLowerCase().startsWith(expected))
+        throw new Error("The measurement came back in an unexpected format.");
+      const bytes = await readBoundedResponse(response, limit);
+      const current =
+        !controller.signal.aborted &&
         epoch.current === currentEpoch &&
         generation === authGeneration() &&
-        token === participantToken()
-      )
-        setError(
-          controller.signal.aborted
-            ? "The request timed out. Try again."
-            : e instanceof Error && /sign-in|unavailable|format/.test(e.message)
-              ? e.message
-              : "Benchmark data could not be read. Try again."
-        );
+        token === participantToken();
+      return current ? bytes : null;
     } finally {
       clearTimeout(timer);
       controller.abort();
-      if (flight.current === controller) {
-        flight.current = null;
-        setBusy(false);
-      }
+      if (flight.current === controller) flight.current = null;
     }
-  }
+  }, []);
+
+  const loadHistory = useCallback(async () => {
+    if (!visible || !participantToken()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const bytes = await fetchArtifact(team, null, HISTORY_BYTES);
+      if (!bytes) return;
+      const history: unknown = JSON.parse(new TextDecoder().decode(bytes));
+      const parsed = parseBenchmarks(history);
+      setRuns(parsed);
+      setTruncated(Array.isArray(history) && history.length > BENCHMARK_HISTORY_LIMIT);
+      setLoaded(true);
+      setPage(1);
+      setSelected((previous) =>
+        previous && parsed.some((r) => r.uid === previous) ? previous : (parsed[0]?.uid ?? null)
+      );
+    } catch (e) {
+      setError(describe(e, "Measurements could not be read. Try again."));
+    } finally {
+      setBusy(false);
+    }
+  }, [team, visible, fetchArtifact]);
+
+  // Held in a ref, not a dependency: re-running the loader because a render
+  // produced a new closure is how a panel ends up refetching on every frame.
+  const reload = useRef(loadHistory);
+  reload.current = loadHistory;
+  const run = useMemo(() => runs.find((r) => r.uid === selected) ?? null, [runs, selected]);
+  const owners = useMemo(() => (run ? symbolOwners(run.parts) : new Map()), [run]);
+
+  // The profile belongs to the run on screen, so it loads with the selection
+  // rather than behind a button that only promises there is more.
+  useEffect(() => {
+    if (!visible || !run?.hasProfile || profiles[run.uid]) return;
+    let cancelled = false;
+    setProfiling(true);
+    void (async () => {
+      try {
+        const bytes = await fetchArtifact(
+          `${team}/${encodeURIComponent(run.uid)}/stacks`,
+          "text/plain",
+          STACKS_BYTES
+        );
+        if (!bytes || cancelled) return;
+        const profile = parseFoldedStacks(new TextDecoder().decode(bytes), owners);
+        if (profile.total > 0) setProfiles((p) => ({ ...p, [run.uid]: profile }));
+      } catch (e) {
+        if (!cancelled) setError(describe(e, "The profile could not be read."));
+      } finally {
+        if (!cancelled) setProfiling(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // `owners` follows `run`; `profiles` is read as a cache, never depended on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run?.uid, run?.hasProfile, visible, team]);
+
   useEffect(() => {
     epoch.current++;
     setRuns([]);
-    setPage(1);
     setLoaded(false);
     setError(null);
-    clearProfile();
-    setStacks(null);
     setTruncated(false);
-    if (visible) void request();
-    const stop = () => {
+    setSelected(null);
+    setProfiles({});
+    setPage(1);
+    if (visible) void reload.current();
+    const unsubscribe = subscribeAuthChanges(() => {
       epoch.current++;
       flight.current?.abort();
       flight.current = null;
       setBusy(false);
+      setProfiling(false);
       setError(null);
       setRuns([]);
-      setPage(1);
       setLoaded(false);
       setTruncated(false);
-      clearProfile();
-      setStacks(null);
-      clearDownloads();
-    };
-    const unsubscribe = subscribeAuthChanges(() => {
-      stop();
-      // A new sign-in reloads once; request() does nothing when signed out.
-      if (visible) void request();
+      setSelected(null);
+      setProfiles({});
+      setPage(1);
+      if (visible) void reload.current();
     });
     return () => {
       unsubscribe();
       epoch.current++;
       flight.current?.abort();
       flight.current = null;
-      if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
-      objectUrl.current = null;
-      clearDownloads();
     };
-    // The effect owns the contest/visibility lifecycle; actions read the current identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contestUid, visible, apiBase]);
-  const { trend, max } = useMemo(() => {
-    const trend = benchmarkTrend(runs).slice(-30);
-    // Leave room for the IQR whiskers above the slowest median.
-    return { trend, max: Math.max(1, ...trend.map((r) => r.median! + (r.iqr ?? 0) / 2)) };
-  }, [runs]);
+
   const pageCount = Math.max(1, Math.ceil(runs.length / PAGE_SIZE));
   const shownPage = Math.min(page, pageCount);
-  useEffect(() => {
-    setPage((previous) => Math.min(previous, pageCount));
-  }, [pageCount]);
+  const { trend, ceiling } = useMemo(() => {
+    const trend = benchmarkTrend(runs).slice(-30);
+    return { trend, ceiling: Math.max(1, ...trend.map((r) => r.median! + (r.iqr ?? 0) / 2)) };
+  }, [runs]);
   if (!visible) return null;
   return (
-    <VStack gap={3}>
-      <HStack gap={2} align="center" wrap="wrap">
-        <Heading level={3}>Benchmark history</Heading>
-        <Button
-          label={busy ? "Loading…" : "Refresh benchmarks"}
+    <VStack gap={4}>
+      <HStack gap={2} align="center">
+        <Heading level={3} style={{ flex: "1 1 auto" }}>
+          Benchmarks
+        </Heading>
+        {busy && <Spinner size="sm" />}
+        <IconButton
+          type="button"
+          label="Refresh measurements"
+          variant="secondary"
+          size="sm"
           isDisabled={busy}
-          onClick={() => void request()}
+          onClick={() => void loadHistory()}
+          icon={<RotateCw size={15} aria-hidden />}
         />
       </HStack>
-      <Text>
-        Measurements are for your team only. Lower median is faster; compare the IQR and repetition
-        count before treating a difference as an improvement.
-      </Text>
-      {error && <Text role="alert">{error}</Text>}
-      {truncated && (
-        <Text>Showing the newest {BENCHMARK_HISTORY_LIMIT.toLocaleString()} measurements.</Text>
-      )}
+      {error && <Banner status="error" title={error} />}
       {loaded && !runs.length && (
-        <Text>
-          No benchmark measurements yet. They appear when benchmarking is enabled and your team has
-          an eligible integration result.
+        <Text type="supporting">
+          Nothing measured yet. A run appears once an integration passes with every part your own.
         </Text>
       )}
-      {!!trend.length && (
-        <svg
-          viewBox="0 0 600 160"
-          role="img"
-          aria-label="Measured median runtime by revision; lower is faster. Exact values and IQR follow in the history."
-          style={{ width: "100%", height: "auto", color: "var(--color-text-primary)" }}
-        >
-          <title>Median runtime by revision</title>
-          <polyline
-            fill="none"
-            stroke="currentColor"
-            points={trend
-              .map(
-                (r, i) =>
-                  `${30 + (i * 540) / Math.max(1, trend.length - 1)},${125 - (r.median! / max) * 100}`
-              )
-              .join(" ")}
-          />
-          {trend.map((r, i) => (
-            <g key={r.uid}>
-              {r.iqr !== null && r.iqr > 0 && (
-                <g stroke="currentColor" strokeOpacity={0.55} strokeWidth={1.5}>
-                  {/* End caps reach past the dot, so a short IQR stays visible. */}
-                  <line
-                    x1={30 + (i * 540) / Math.max(1, trend.length - 1)}
-                    x2={30 + (i * 540) / Math.max(1, trend.length - 1)}
-                    y1={125 - (Math.max(0, r.median! - r.iqr / 2) / max) * 100}
-                    y2={125 - ((r.median! + r.iqr / 2) / max) * 100}
-                  />
-                  {[r.median! - r.iqr / 2, r.median! + r.iqr / 2].map((edge, k) => (
-                    <line
-                      key={k}
-                      x1={30 + (i * 540) / Math.max(1, trend.length - 1) - 6}
-                      x2={30 + (i * 540) / Math.max(1, trend.length - 1) + 6}
-                      y1={125 - (Math.max(0, edge) / max) * 100}
-                      y2={125 - (Math.max(0, edge) / max) * 100}
-                    />
-                  ))}
-                </g>
-              )}
-              <circle
-                cx={30 + (i * 540) / Math.max(1, trend.length - 1)}
-                cy={125 - (r.median! / max) * 100}
-                r="3"
-                fill="currentColor"
-              />
-              <text
-                x={30 + (i * 540) / Math.max(1, trend.length - 1)}
-                y="150"
-                fill="currentColor"
-                textAnchor="middle"
-              >
-                {r.revision}
-              </text>
-            </g>
-          ))}
-        </svg>
+      {trend.length > 1 && (
+        <Trend trend={trend} ceiling={ceiling} selected={selected} onSelect={setSelected} />
       )}
-      {!!trend.length && (
-        <Text>
-          Horizontal axis: revision. Vertical axis: median runtime, from 0 to {formatDuration(max)};
-          each bar is the run&apos;s IQR. Pending and superseded measurements are excluded.
-        </Text>
-      )}
-      <List>
-        {runs.slice((shownPage - 1) * PAGE_SIZE, shownPage * PAGE_SIZE).map((run) => (
-          <ListItem
-            key={run.uid}
-            label={`Revision ${run.revision} · ${benchmarkStatus(run)}`}
-            description={
-              <VStack gap={2}>
-                <Text>
-                  {run.pending ? "Provisional median" : "Median"}: {ns(run.median)} · IQR:{" "}
-                  {ns(run.iqr)} · Repetitions: {run.repetitions ?? "unavailable"} · Instructions:{" "}
-                  {run.instructions?.toLocaleString() ?? "unavailable"}
-                </Text>
-                {run.error && <Text style={{ overflowWrap: "anywhere" }}>{run.error}</Text>}
-                {!!run.parts.length && (
-                  <>
-                    <HStack
-                      gap={0}
-                      aria-label={`Runtime shares for revision ${run.revision}`}
-                      style={{ width: "100%" }}
-                    >
-                      {run.parts.map((part, i) => (
-                        <Text
-                          key={`${part.owner}-${i}`}
-                          aria-label={`${partLabel(part.owner)}: ${(part.share * 100).toFixed(1)}%`}
-                          style={{
-                            width: `${part.share * 100}%`,
-                            minWidth: 0,
-                            overflow: "hidden",
-                            backgroundColor:
-                              i % 2 ? "var(--color-bg-secondary)" : "var(--color-bg-tertiary)",
-                            borderInlineEnd:
-                              "var(--border-width-1) solid var(--color-border-primary)",
-                          }}
-                        >
-                          ▰
-                        </Text>
-                      ))}
-                    </HStack>
-                    {run.parts.map((part, i) => (
-                      <Text key={`${part.owner}-${i}`} style={{ overflowWrap: "anywhere" }}>
-                        {partLabel(part.owner)}: {(part.share * 100).toFixed(1)}%
-                        {run.median !== null
-                          ? ` (about ${formatDuration(part.share * run.median)})`
-                          : ""}{" "}
-                        · Hottest symbols:{" "}
-                        {part.symbols.length
-                          ? part.symbols
-                              .map(([name, count]) => `${name} (${count} samples)`)
-                              .join(", ")
-                          : "unavailable"}
-                      </Text>
-                    ))}
-                  </>
-                )}
-                {run.hasProfile && (
-                  <HStack gap={2} wrap="wrap">
-                    <Button
-                      label={`View flamegraph for revision ${run.revision}`}
-                      isDisabled={busy}
-                      onClick={() => void request(run, "flamegraph")}
-                    />
-                    <Button
-                      label={`${inAppStacks() ? "View" : "Download"} folded stacks for revision ${run.revision}`}
-                      isDisabled={busy}
-                      onClick={() => void request(run, "stacks")}
-                    />
-                  </HStack>
-                )}
-              </VStack>
-            }
-          />
-        ))}
-      </List>
-      {pageCount > 1 && (
-        <Pagination
-          label="Benchmark history pages"
-          page={shownPage}
-          onChange={setPage}
-          totalItems={runs.length}
-          pageSize={PAGE_SIZE}
-          variant="count"
-          size="sm"
+      {run && (
+        <RunDetail
+          run={run}
+          profile={profiles[run.uid] ?? null}
+          profiling={profiling && !profiles[run.uid]}
         />
       )}
-      {profile && (
+      {runs.length > 1 && (
         <VStack gap={2}>
-          <Heading level={4}>Flamegraph · revision {profile.revision}</Heading>
-          <Button label="Close flamegraph" onClick={clearProfile} />
-          <img
-            src={profile.url}
-            alt={`Runtime flamegraph for your team's revision ${profile.revision}`}
-            style={{ maxWidth: "100%", height: "auto" }}
-            onError={() => {
-              clearProfile();
-              setError("The flamegraph could not be displayed.");
-            }}
-          />
-        </VStack>
-      )}
-      {stacks && (
-        <VStack gap={2}>
-          <Heading level={4}>Folded stacks · revision {stacks.revision}</Heading>
-          <Button label="Close folded stacks" onClick={() => setStacks(null)} />
-          {stacks.truncated && (
-            <Text>Showing the first {STACKS_PREVIEW_BYTES / 1024} KB of the folded stacks.</Text>
+          <Text type="supporting">Earlier runs</Text>
+          <VStack gap={0}>
+            {runs.slice((shownPage - 1) * PAGE_SIZE, shownPage * PAGE_SIZE).map((item) => (
+              <button
+                key={item.uid}
+                type="button"
+                aria-current={item.uid === selected}
+                onClick={() => setSelected(item.uid)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "var(--spacing-3)",
+                  width: "100%",
+                  padding: "var(--spacing-2) var(--spacing-3)",
+                  border: 0,
+                  borderRadius: "var(--radius-element)",
+                  textAlign: "start",
+                  cursor: "pointer",
+                  font: "inherit",
+                  color: "inherit",
+                  background:
+                    item.uid === selected ? "var(--color-background-surface)" : "transparent",
+                }}
+              >
+                <Text style={{ width: "6ch", flexShrink: 0 }}>r{item.revision}</Text>
+                <Text
+                  style={{
+                    flex: "1 1 auto",
+                    fontFamily: "var(--font-family-code)",
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  {item.median === null ? "—" : formatDuration(item.median)}
+                </Text>
+                <Badge variant={tone(item)} label={benchmarkStatus(item)} />
+              </button>
+            ))}
+          </VStack>
+          {pageCount > 1 && (
+            <Pagination
+              label="Measurement pages"
+              page={shownPage}
+              onChange={setPage}
+              totalItems={runs.length}
+              pageSize={PAGE_SIZE}
+              variant="compact"
+              size="sm"
+            />
           )}
-          <CodeBlock
-            code={stacks.text}
-            title={`team-revision-${stacks.revision}.folded.txt`}
-            hasCopyButton={false}
-            maxHeight="60vh"
-            width="100%"
-            size="sm"
-          />
+          {truncated && (
+            <Text type="supporting">
+              Newest {BENCHMARK_HISTORY_LIMIT.toLocaleString()} measurements only.
+            </Text>
+          )}
         </VStack>
       )}
+    </VStack>
+  );
+}
+
+/** Median per revision. The whiskers are each run's IQR: a difference smaller
+ *  than them is the machine, not the code. */
+function Trend({
+  trend,
+  ceiling,
+  selected,
+  onSelect,
+}: {
+  trend: BenchmarkRun[];
+  ceiling: number;
+  selected: string | null;
+  onSelect: (uid: string) => void;
+}) {
+  const W = 600;
+  const H = 150;
+  const top = 12;
+  const floor = H - 28;
+  const x = (i: number) => 44 + (i * (W - 64)) / Math.max(1, trend.length - 1);
+  const y = (value: number) => floor - (Math.max(0, value) / ceiling) * (floor - top);
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      role="img"
+      aria-label={`Median runtime by revision. ${trend
+        .map((r) => `Revision ${r.revision}, ${formatDuration(r.median!)}`)
+        .join(". ")}`}
+      style={{ width: "100%", height: "auto", color: "var(--color-text-secondary)" }}
+    >
+      {[0, ceiling / 2, ceiling].map((value, i) => (
+        <g key={i}>
+          <line
+            x1={44}
+            x2={W - 20}
+            y1={y(value)}
+            y2={y(value)}
+            stroke="var(--color-border)"
+            strokeWidth={1}
+          />
+          <text x={38} y={y(value) + 3} textAnchor="end" fill="currentColor" fontSize={10}>
+            {value === 0 ? "0" : formatDuration(value)}
+          </text>
+        </g>
+      ))}
+      <polyline
+        fill="none"
+        stroke="var(--color-text-accent)"
+        strokeWidth={1.5}
+        points={trend.map((r, i) => `${x(i)},${y(r.median!)}`).join(" ")}
+      />
+      {trend.map((r, i) => (
+        <g
+          key={r.uid}
+          role="button"
+          tabIndex={0}
+          aria-label={`Revision ${r.revision}, ${formatDuration(r.median!)}`}
+          style={{ cursor: "pointer" }}
+          onClick={() => onSelect(r.uid)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              onSelect(r.uid);
+            }
+          }}
+        >
+          {r.iqr !== null && r.iqr > 0 && (
+            <line
+              x1={x(i)}
+              x2={x(i)}
+              y1={y(r.median! - r.iqr / 2)}
+              y2={y(r.median! + r.iqr / 2)}
+              stroke="var(--color-text-accent)"
+              strokeOpacity={0.45}
+              strokeWidth={6}
+              strokeLinecap="round"
+            />
+          )}
+          <circle
+            cx={x(i)}
+            cy={y(r.median!)}
+            r={r.uid === selected ? 5 : 3}
+            fill={r.uid === selected ? "var(--color-text-accent)" : "var(--color-background-card)"}
+            stroke="var(--color-text-accent)"
+            strokeWidth={1.5}
+          />
+          <text x={x(i)} y={H - 6} textAnchor="middle" fill="currentColor" fontSize={10}>
+            r{r.revision}
+          </text>
+        </g>
+      ))}
+    </svg>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <VStack gap={0} style={{ minWidth: 0 }}>
+      <Text
+        style={{
+          fontFamily: "var(--font-family-code)",
+          fontVariantNumeric: "tabular-nums",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {value}
+      </Text>
+      <Text type="supporting">{label}</Text>
+    </VStack>
+  );
+}
+
+function RunDetail({
+  run,
+  profile,
+  profiling,
+}: {
+  run: BenchmarkRun;
+  profile: FlameProfile | null;
+  profiling: boolean;
+}) {
+  const parts = run.parts.filter((p) => p.share > 0);
+  return (
+    <VStack
+      gap={3}
+      style={{
+        padding: "var(--spacing-4)",
+        borderRadius: "var(--radius-container)",
+        background: "var(--color-background-surface)",
+      }}
+    >
+      <HStack gap={2} align="center" wrap="wrap">
+        <Heading level={4} style={{ flex: "1 1 auto" }}>
+          Revision {run.revision}
+        </Heading>
+        <Badge variant={tone(run)} label={benchmarkStatus(run)} />
+      </HStack>
+      {run.error && <Banner status="warning" title={run.error} />}
+      {WAITING.has(run.status) && (
+        <VStack gap={2}>
+          <ProgressBar label="Measuring" isIndeterminate isLabelHidden />
+          <Text type="supporting">
+            {run.status === "queued"
+              ? "Waiting for a measurement machine. Timings only compare when they come off the same quiet host, so runs queue rather than share one."
+              : "Measuring. The harness discards a warm-up, then takes the median of several runs."}
+          </Text>
+        </VStack>
+      )}
+      <HStack gap={6} wrap="wrap">
+        <Stat
+          label={run.pending ? "provisional median" : "median"}
+          value={run.median === null ? "—" : formatDuration(run.median)}
+        />
+        <Stat label="IQR" value={run.iqr === null ? "—" : formatDuration(run.iqr)} />
+        <Stat label="repetitions" value={run.repetitions?.toString() ?? "—"} />
+        <Stat label="instructions" value={run.instructions?.toLocaleString() ?? "—"} />
+      </HStack>
+      {!!parts.length && (
+        <VStack gap={2}>
+          <HStack
+            gap={0}
+            aria-hidden
+            style={{
+              width: "100%",
+              height: "10px",
+              borderRadius: "var(--radius-full)",
+              overflow: "hidden",
+            }}
+          >
+            {parts.map((part, i) => (
+              <div
+                key={`${part.owner}-${i}`}
+                style={{
+                  width: `${part.share * 100}%`,
+                  background: partFill(part.owner),
+                  borderInlineEnd: "1px solid var(--color-background-surface)",
+                }}
+              />
+            ))}
+          </HStack>
+          <VStack gap={1}>
+            {parts.map((part, i) => (
+              <HStack key={`${part.owner}-${i}`} gap={3} align="center">
+                <span
+                  aria-hidden
+                  style={{
+                    width: "10px",
+                    height: "10px",
+                    flexShrink: 0,
+                    borderRadius: "var(--radius-inner)",
+                    background: partFill(part.owner),
+                  }}
+                />
+                <Text style={{ width: "13ch", flexShrink: 0 }}>{partLabel(part.owner)}</Text>
+                <Text
+                  style={{
+                    width: "7ch",
+                    flexShrink: 0,
+                    fontFamily: "var(--font-family-code)",
+                    fontVariantNumeric: "tabular-nums",
+                    color: partInk(part.owner),
+                  }}
+                >
+                  {(part.share * 100).toFixed(1)}%
+                </Text>
+                <Text
+                  type="supporting"
+                  style={{
+                    width: "9ch",
+                    flexShrink: 0,
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  {run.median === null ? "" : formatDuration(part.share * run.median)}
+                </Text>
+                {part.symbols[0] && (
+                  <Tooltip content={part.symbols[0][0]}>
+                    <Text
+                      tabIndex={0}
+                      type="supporting"
+                      style={{
+                        flex: "1 1 auto",
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        fontFamily: "var(--font-family-code)",
+                      }}
+                    >
+                      {part.symbols[0][0]}
+                    </Text>
+                  </Tooltip>
+                )}
+              </HStack>
+            ))}
+          </VStack>
+        </VStack>
+      )}
+      {profiling && <Text type="supporting">Reading the profile…</Text>}
+      {profile && <Flamegraph profile={profile} title="Select a frame to narrow to it" />}
     </VStack>
   );
 }

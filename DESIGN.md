@@ -242,6 +242,27 @@ readable, keyboard reachable and independently scrollable without resizing the
 problem or output regions. This capability remains off until the companion API
 and judge rollout is complete.
 
+### The team view
+
+Opened from the workspace top bar, it fills the window rather than sitting in a
+centred box: a roster, an integration result, standings and a flamegraph are
+things a team reads together, not a prompt. Progress, Integration, Standings and
+Benchmarks are tabs, not a row of buttons.
+
+Dense content is aligned rows, not stacked label-and-paragraph list items: one
+row per part, per standing, per earlier measurement. A verdict or a status
+always carries a word as well as a colour. No sentence restates the control
+beside it, and nothing explains what a chart's axes are when the chart can be
+labelled instead.
+
+A benchmark run is shown once — status, median, IQR, repetitions, instructions,
+a share bar and its legend — with the trend chart and the run list as the ways
+to choose which one. The flamegraph is drawn by the app from the profile data,
+not shown as an image and never as injected markup: a frame can be selected to
+narrow to it, hovering gives the symbol and its share, and frames carry the
+colour of the part that owns them, the same colour the share bar and legend use.
+Artifacts are not offered as downloads when the app can show what they contain.
+
 ### Team lobby layout
 
 The team lobby fills the window with a flexible phase, voice, and part-selection

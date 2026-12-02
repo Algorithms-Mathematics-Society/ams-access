@@ -113,26 +113,26 @@ const state = () => ({
   },
 });
 
-test("Team progress opens one section row, keeps revision inside, and preserves section access", () => {
+test("the team view opens full page, lists the parts, and keeps every section reachable", () => {
   const render = harness("TeamWorkspacePanel", "default");
   const props = { state: state(), contestUid: "contest", suspended: false };
   let tree = render(props);
   const toolbar = nodes(tree).find((n) => n.type === "Button");
-  assert.equal(toolbar.props.label, "Team progress");
+  assert.equal(toolbar.props.label, "Team");
   toolbar.props.onClick();
   tree = render(props);
+  // A view, not a centred prompt.
+  const dialog = nodes(tree).find((n) => n.type === "AccessDialog");
+  assert.match(dialog.props.width, /100vw/);
+  assert.match(dialog.props.height, /100dvh/);
   const sections = nodes(tree).find((n) => n.props?.["aria-label"] === "Team sections");
   assert.deepEqual(
     sections.props.children.map((n) => n.props.label),
-    ["Progress", "Integration", "Live board", "Benchmarks"]
+    ["Progress", "Integration", "Standings", "Benchmarks"]
   );
-  assert.match(text(tree), /Your submissions: open Attempts below the editor/);
-  for (const [index, section] of [
-    [1, "integration"],
-    [2, "live"],
-    [3, "benchmarks"],
-  ]) {
-    sections.props.children[index].props.onClick();
+  assert.doesNotMatch(text(tree), /open Attempts below the editor/);
+  for (const section of ["integration", "live", "benchmarks"]) {
+    sections.props.onChange(section);
     tree = render(props);
     assert.equal(nodes(tree).find((n) => n.type === "TeamResultsView").props.section, section);
   }
@@ -152,8 +152,11 @@ test("approvals use the displayed revision and expose own state without individu
     onWithdraw: (r) => calls.push(["withdraw", r]),
   };
   let tree = render(props);
-  assert.match(text(tree).replaceAll(/\s+/g, " "), /Revision 4 · 2 \/ 3 approvals/);
-  assert.equal(nodes(tree).find((n) => n.type === "Button").props.label, "Approve revision 4");
+  const progress = nodes(tree).find((n) => n.type === "ProgressBar");
+  assert.equal(progress.props.label, "2 of 3 done");
+  assert.equal(progress.props.value, 2);
+  assert.equal(progress.props.max, 3);
+  assert.equal(nodes(tree).find((n) => n.type === "Button").props.label, "My part is done");
   assert.doesNotMatch(text(tree), /You have not approved this revision/);
   nodes(tree)
     .find((n) => n.type === "Button")
@@ -162,14 +165,16 @@ test("approvals use the displayed revision and expose own state without individu
   tree = render(props);
   assert.doesNotMatch(text(tree), /You approved this revision/);
   const withdraw = nodes(tree).find((n) => n.type === "Button");
-  assert.equal(withdraw.props.label, "Withdraw approval");
+  assert.equal(withdraw.props.label, "I'm not done");
   withdraw.props.onClick();
   assert.deepEqual(calls, [
     ["approve", 4],
     ["withdraw", 4],
   ]);
+  // An approval now carries to the next revision, so a teammate's save must
+  // not be announced as having thrown everyone's away.
   s.board.submission.revision = 5;
-  assert.match(text(render(props)), /approvals on the previous revision no longer count/);
+  assert.doesNotMatch(text(render(props)), /no longer count/);
 });
 
 test("unsafe vote states stay disabled and expiry waits for server confirmation", () => {
@@ -199,17 +204,20 @@ test("unsafe vote states stay disabled and expiry waits for server confirmation"
     patch(s);
     const tree = render({ state: s });
     assert.equal(nodes(tree).find((n) => n.type === "Button").props.isDisabled, true);
-    if (s.board.submission.revision === 0) {
-      assert.doesNotMatch(text(tree), /Nothing to submit yet/);
+    if (s.board.submission.revision === 0)
       assert.equal(
-        nodes(tree).find((n) => n.type === "Button").props.tooltip,
-        "Submit your part before approving a team revision."
+        nodes(tree).find((n) => n.type === "Button").props.label,
+        "Submit your part first"
       );
-    }
     if (s.error)
-      assert.ok(nodes(tree).some((n) => n.props?.role === "alert" && text(n) === s.error));
+      // Banner carries role="alert" itself for an error.
+      assert.ok(
+        nodes(tree).some(
+          (n) => n.type === "Banner" && n.props.status === "error" && n.props.title === s.error
+        )
+      );
     if (s.board.submission.deadline === s.board.server_time)
-      assert.match(text(tree), /Deadline reached. Waiting for server confirmation/);
+      assert.match(text(tree), /Deadline reached. Waiting for the server/);
   }
   assert.equal(
     nodes(render({ state: state(), suspended: true })).find((n) => n.type === "Button").props
@@ -262,24 +270,24 @@ test("approval deadlines distinguish hours from minutes at the hour boundary", (
       Date.parse(s.board.server_time) + seconds * 1000
     ).toISOString();
     const render = harness("TeamVotePanel", "TeamVotePanel");
-    assert.ok(text(render({ state: s })).includes(`Deadline in ${expected}`));
+    assert.ok(text(render({ state: s })).includes(`or in ${expected}`));
   }
 });
 
-test("submitted revisions do not invent a reason when the server omits it", () => {
+test("a sent revision names the deadline only when the deadline sent it", () => {
   for (const [reason, expected] of [
-    [null, "Revision 4 submitted ."],
-    ["vote", "Revision 4 submitted by vote ."],
-    ["deadline", "Revision 4 submitted at the deadline ."],
+    [null, "Revision 4 sent"],
+    ["vote", "Revision 4 sent"],
+    ["deadline", "Revision 4 sent at the deadline"],
   ]) {
     const s = state();
     s.board.submission.submitted_revision = 4;
     s.board.submission.submitted_by = reason;
     const render = harness("TeamVotePanel", "TeamVotePanel");
-    const status = nodes(render({ state: s })).find(
-      (n) => n.props?.role === "status" && text(n).includes("submitted")
+    const badge = nodes(render({ state: s })).find(
+      (n) => n.type === "Badge" && String(n.props.label).includes("sent")
     );
-    assert.equal(text(status).replaceAll(/\s+/g, " ").trim(), expected);
+    assert.equal(badge.props.label, expected);
   }
 });
 
@@ -289,7 +297,60 @@ test("server-confirmed current submission stops showing a pending deadline", () 
   s.board.submission.submitted_revision = 4;
   s.board.submission.submitted_by = "deadline";
   const render = harness("TeamVotePanel", "TeamVotePanel");
-  assert.doesNotMatch(text(render({ state: s })), /Waiting for server confirmation|Deadline in/);
+  assert.doesNotMatch(text(render({ state: s })), /Waiting for the server|or in /);
   s.board.submission.revision = 5;
-  assert.match(text(render({ state: s })), /Waiting for server confirmation/);
+  assert.match(text(render({ state: s })), /Waiting for the server/);
+});
+
+test("the roster names the holder, the verdict and who is still not done", () => {
+  const render = harness("TeamWorkspacePanel", "Roster");
+  const board = {
+    parts: [
+      {
+        label: "A",
+        problem_label: "P1",
+        title: "parse",
+        holder_is_me: true,
+        holder: "Me",
+        submission_status: "completed",
+        verdict: "AC",
+      },
+      {
+        label: "B",
+        problem_label: "P2",
+        title: "clamp",
+        holder_is_me: false,
+        holder: "Asha",
+        submission_status: null,
+        verdict: null,
+      },
+    ],
+    members: [
+      { part_label: "A", is_me: true, display_name: "Me", approved: true },
+      { part_label: "B", is_me: false, display_name: "Asha", approved: false },
+    ],
+  };
+  const tree = render({ board });
+  const flat = text(tree).replaceAll(/\s+/g, " ");
+  assert.match(flat, /P1 parse You/);
+  assert.match(flat, /P2 clamp Asha/);
+  const labels = nodes(tree)
+    .filter((n) => n.type === "Badge")
+    .map((n) => n.props.label);
+  // A verdict carries a word, never colour alone.
+  assert.deepEqual(labels, ["Accepted", "Not submitted"]);
+  const ticks = nodes(tree)
+    .filter(
+      (n) => typeof n.props?.["aria-label"] === "string" && /done/i.test(n.props["aria-label"])
+    )
+    .map((n) => n.props["aria-label"]);
+  assert.deepEqual(ticks, ["Done", "Not done yet"]);
+  // A server without per-member approvals shows no tick at all rather than a wrong one.
+  const older = { ...board, members: board.members.map(({ approved, ...m }) => m) };
+  assert.equal(
+    nodes(render({ board: older })).some(
+      (n) => typeof n.props?.["aria-label"] === "string" && /done/i.test(n.props["aria-label"])
+    ),
+    false
+  );
 });

@@ -17,6 +17,9 @@ export type TeamLobbyBoard = {
     absent?: boolean;
     ready?: boolean;
     ready_at?: string | null;
+    /** Said their part is done on the revision the team is on. Absent on a
+     *  server that predates per-member approvals; the count still shows. */
+    approved?: boolean;
   }[];
   parts: {
     label: string;
@@ -107,6 +110,7 @@ export function parseTeamLobby(v: unknown): TeamLobbyBoard {
         string(m.display_name, 200) &&
         (m.member_uid === undefined || string(m.member_uid, 64)) &&
         typeof m.is_me === "boolean" &&
+        (m.approved === undefined || typeof m.approved === "boolean") &&
         nullable(m.part_label, 64) &&
         nullable(m.assigned_by, 64)
     ) ||
@@ -151,13 +155,24 @@ export function parseTeamLobby(v: unknown): TeamLobbyBoard {
   return {
     team: { uid: source.team.uid, name: source.team.name, number: source.team.number },
     members: source.members.map(
-      ({ member_uid, display_name, is_me, part_label, assigned_by, absent, ready, ready_at }) => ({
+      ({
+        member_uid,
+        display_name,
+        is_me,
+        part_label,
+        assigned_by,
+        absent,
+        ready,
+        ready_at,
+        approved,
+      }) => ({
         ...(member_uid ? { member_uid } : {}),
         display_name,
         is_me,
         part_label,
         assigned_by,
         ...(absent === true ? { absent: true } : {}),
+        ...(typeof approved === "boolean" ? { approved } : {}),
         ...(source.readiness_supported === true ? { ready, ready_at } : {}),
       })
     ),
