@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
+import { IconButton } from "@astryxdesign/core/IconButton";
 import { Card } from "@astryxdesign/core/Card";
 import { VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
@@ -54,9 +55,10 @@ export function WorkspaceControls({
   };
   return (
     <VStack ref={root} gap={0} style={{ position: "relative" }}>
-      <Button
+      <IconButton
         ref={trigger}
         label="Workspace"
+        tooltip="Workspace"
         variant="secondary"
         icon={<PanelsTopLeft size={16} />}
         aria-expanded={open}

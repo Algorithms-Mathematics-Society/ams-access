@@ -674,7 +674,7 @@ try {
 
   // A rejected or non-2xx report cannot become a receipt. The API contract
   // acknowledges any 2xx response; it does not require a made-up body flag.
-  await click("Request support");
+  await click("Help");
   await fill("textarea", "Synthetic browser audit incident; no real candidate data.");
   for (const failure of ["reject", "non2xx"]) {
     await evaluate(`window.__confidence.support=${JSON.stringify(failure)}`);

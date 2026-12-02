@@ -170,22 +170,21 @@ test("camera keeps a stable workspace anchor above the independently sized foote
   assert.match(region.parent.getText(ast), /<FooterTrustStrip/);
 });
 
-test("workspace camera toggle and voice controls share the bottom status area", () => {
+test("camera toggle sits at the foot of the collapsed rail; voice keeps the status row", () => {
   const footer = readFileSync(
     new URL("./components/FooterTrustStrip.tsx", import.meta.url),
     "utf8"
   );
   const rail = readFileSync(new URL("./components/QuestionRail.tsx", import.meta.url), "utf8");
+  const tile = readFileSync(new URL("./components/CameraTile.tsx", import.meta.url), "utf8");
   assert.match(footer, /ref=\{voiceTargetRef\}/);
-  assert.match(footer, /sidebarCollapsed && \(/);
-  assert.match(
-    footer,
-    /label=\{cameraPreviewVisible \? "Hide camera preview" : "Show camera preview"\}/
-  );
-  assert.doesNotMatch(rail, /cameraPreviewVisible|onToggleCameraPreview/);
+  assert.doesNotMatch(footer, /camera preview/i);
+  assert.match(rail, /\{sidebarCollapsed && \(\s*<HStack[\s\S]*?onClick=\{onToggleCameraPreview\}/);
+  // The open rail always docks the preview; only the collapsed pop-out can be hidden.
+  assert.match(tile, /\(inLobby \|\| !sidebarCollapsed \|\| !cameraCollapsed\)/);
   assert.match(source, /toolbarTarget=\{voiceFooterTarget\}/);
   assert.match(source, /voiceTargetRef=\{setVoiceFooterTarget\}/);
-  assert.match(source, /sidebarCollapsed=\{sidebarCollapsed\}/);
+  assert.match(source, /onToggleCameraPreview=\{\(\) => setCameraCollapsed/);
 });
 
 test("lobby camera occupies its own region even after the workspace preview was collapsed", () => {

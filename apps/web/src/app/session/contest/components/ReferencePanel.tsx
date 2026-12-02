@@ -17,7 +17,8 @@
  */
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, BookOpen, CornerUpLeft, Download, Search, X } from "lucide-react";
+import { ArrowLeft, BookOpen, ChevronRight, CornerUpLeft, Download, Search, X } from "lucide-react";
+import { List, ListItem } from "@astryxdesign/core/List";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Button } from "@astryxdesign/core/Button";
@@ -166,19 +167,20 @@ const THEME_CSS = `
   border-color: var(--color-border) !important;
 }
 
-/* The book forces links black with !important, which on a dark page is an
-   invisible link. Declared last and just as loudly. */
-.cppref-page[data-theme="dark"] a,
-.cppref-page[data-theme="dark"] a.external,
-.cppref-page[data-theme="dark"] a.stub,
-.cppref-page[data-theme="dark"] a:visited {
-  color: var(--color-info) !important;
+/* The book forces links black with !important: invisible on a dark page and
+   indistinguishable from text on a light one. The accent marks them in both
+   themes. Declared last and just as loudly. */
+.cppref-page a,
+.cppref-page a.external,
+.cppref-page a.stub,
+.cppref-page a:visited {
+  color: var(--color-accent) !important;
 }
 .cppref-page[data-theme="dark"] a.new,
 .cppref-page[data-theme="dark"] a[href*="redlink"] {
   color: var(--color-error) !important;
 }
-.cppref-page[data-theme="dark"] a:hover { text-decoration: underline; }
+.cppref-page a:hover { text-decoration: underline; }
 
 /* The book's version marks are dark green, which is too dim on a dark page. */
 .cppref-page[data-theme="dark"] .t-mark,
@@ -549,140 +551,230 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
 
   return (
     <VStack gap={0} style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden" }}>
-      <HStack
-        gap={2}
-        align="center"
-        wrap="wrap"
-        style={{
-          padding: "var(--spacing-2) var(--spacing-3)",
-          borderBottom: "var(--border-width) solid var(--color-border)",
-          flexShrink: 0,
-        }}
-      >
-        {/* Leaving is the commonest thing anyone does here, so it is the
-            leftmost control and it says where it goes. Moving back through
-            pages is the rarer action and sits with the page name it acts on. */}
-        <Button
-          type="button"
-          label="Back to contest"
-          variant="secondary"
-          size="sm"
-          icon={<ArrowLeft size={16} aria-hidden />}
-          onClick={onClose}
-        />
-
-        <span
-          aria-hidden
-          style={{
-            width: "var(--border-width)",
-            alignSelf: "stretch",
-            background: "var(--color-border)",
-          }}
-        />
-
-        <IconButton
-          type="button"
-          onClick={back}
-          label="Previous reference page"
-          variant="secondary"
-          size="sm"
-          isDisabled={history.length === 0}
-          icon={<CornerUpLeft size={15} aria-hidden />}
-        />
-        <BookOpen size={15} aria-hidden style={{ flexShrink: 0 }} />
+      <VStack gap={0} style={{ position: "relative", flexShrink: 0, zIndex: 5 }}>
         <HStack
-          role="group"
-          aria-label="Reference libraries"
           gap={2}
           align="center"
           wrap="wrap"
-          style={{ minWidth: 0 }}
+          style={{
+            padding: "var(--spacing-2) var(--spacing-3)",
+            borderBottom: "var(--border-width) solid var(--color-border)",
+            flexShrink: 0,
+          }}
         >
+          {/* Leaving is the commonest thing anyone does here, so it is the
+              leftmost control and it says where it goes. Moving back through
+              pages is the rarer action and sits with the page name it acts on. */}
           <Button
             type="button"
-            label="C++ reference"
+            label="Back to contest"
+            variant="secondary"
             size="sm"
-            variant={book === "cpp" ? "primary" : "ghost"}
-            aria-pressed={book === "cpp"}
-            onClick={() => void chooseBook("cpp")}
+            icon={<ArrowLeft size={16} aria-hidden />}
+            onClick={onClose}
           />
-          {libraries.map((library) => (
-            <Button
-              key={library.id}
-              type="button"
-              label={library.label}
-              size="sm"
-              variant={book === library.id ? "primary" : "ghost"}
-              aria-pressed={book === library.id}
-              onClick={() => void chooseBook(library.id)}
-            />
-          ))}
-          {boostOffer !== null ? (
-            <Button
-              type="button"
-              label={
-                boostDownloading
-                  ? "Downloading libraries…"
-                  : `${libraries.length ? "Update" : "Download"} libraries${boostOffer ? ` (${boostPackSize(boostOffer)})` : ""}`
-              }
-              size="sm"
-              variant="ghost"
-              icon={<Download size={15} aria-hidden />}
-              isDisabled={boostDownloading}
-              onClick={() => void downloadBoost()}
-            />
-          ) : null}
-        </HStack>
-        <HStack
-          gap={2}
-          align="center"
-          style={{ marginLeft: "auto", flex: "1 1 20ch", minWidth: 0 }}
-        >
-          <Search size={14} aria-hidden />
-          <input
-            ref={inputRef}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={onSearchKey}
-            placeholder={
-              book === "cpp"
-                ? "Search, e.g. std::string or vector::push_back"
-                : `Search ${selectedLibrary?.label ?? "library"} documentation`
-            }
-            aria-label={
-              book === "cpp"
-                ? "Search the C++ reference"
-                : `Search the ${selectedLibrary?.label ?? "library"} reference`
-            }
-            spellCheck={false}
-            autoComplete="off"
+
+          <span
+            aria-hidden
             style={{
-              font: "inherit",
-              padding: "var(--spacing-1) var(--spacing-2)",
-              minWidth: 0,
-              flex: 1,
-              border: "var(--border-width) solid var(--color-border)",
-              borderRadius: "var(--radius-element)",
-              background: "transparent",
-              color: "inherit",
+              width: "var(--border-width)",
+              alignSelf: "stretch",
+              background: "var(--color-border)",
             }}
           />
-          {query ? (
-            <IconButton
+
+          <IconButton
+            type="button"
+            onClick={back}
+            label="Previous reference page"
+            variant="secondary"
+            size="sm"
+            isDisabled={history.length === 0}
+            icon={<CornerUpLeft size={15} aria-hidden />}
+          />
+          <BookOpen size={15} aria-hidden style={{ flexShrink: 0 }} />
+          <HStack
+            role="group"
+            aria-label="Reference libraries"
+            gap={2}
+            align="center"
+            wrap="wrap"
+            style={{ minWidth: 0 }}
+          >
+            <Button
               type="button"
-              label="Clear search"
-              variant="secondary"
+              label="C++ reference"
               size="sm"
-              icon={<X size={15} aria-hidden />}
-              onClick={() => {
-                setQuery("");
-                setHits([]);
-                inputRef.current?.focus();
+              variant={book === "cpp" ? "primary" : "ghost"}
+              aria-pressed={book === "cpp"}
+              onClick={() => void chooseBook("cpp")}
+            />
+            {libraries.map((library) => (
+              <Button
+                key={library.id}
+                type="button"
+                label={library.label}
+                size="sm"
+                variant={book === library.id ? "primary" : "ghost"}
+                aria-pressed={book === library.id}
+                onClick={() => void chooseBook(library.id)}
+              />
+            ))}
+            {boostOffer !== null ? (
+              <Button
+                type="button"
+                label={
+                  boostDownloading
+                    ? "Downloading libraries…"
+                    : `${libraries.length ? "Update" : "Download"} libraries${boostOffer ? ` (${boostPackSize(boostOffer)})` : ""}`
+                }
+                size="sm"
+                variant="ghost"
+                icon={<Download size={15} aria-hidden />}
+                isDisabled={boostDownloading}
+                onClick={() => void downloadBoost()}
+              />
+            ) : null}
+          </HStack>
+          <HStack
+            gap={2}
+            align="center"
+            style={{ marginLeft: "auto", flex: "1 1 20ch", minWidth: 0 }}
+          >
+            <Search size={14} aria-hidden />
+            <input
+              ref={inputRef}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={onSearchKey}
+              placeholder={
+                book === "cpp"
+                  ? "Search, e.g. std::string or vector::push_back"
+                  : `Search ${selectedLibrary?.label ?? "library"} documentation`
+              }
+              aria-label={
+                book === "cpp"
+                  ? "Search the C++ reference"
+                  : `Search the ${selectedLibrary?.label ?? "library"} reference`
+              }
+              spellCheck={false}
+              autoComplete="off"
+              style={{
+                font: "inherit",
+                padding: "var(--spacing-1) var(--spacing-2)",
+                minWidth: 0,
+                flex: 1,
+                border: "var(--border-width) solid var(--color-border)",
+                borderRadius: "var(--radius-element)",
+                background: "transparent",
+                color: "inherit",
               }}
             />
-          ) : null}
+            {query ? (
+              <IconButton
+                type="button"
+                label="Clear search"
+                variant="secondary"
+                size="sm"
+                icon={<X size={15} aria-hidden />}
+                onClick={() => {
+                  setQuery("");
+                  setHits([]);
+                  inputRef.current?.focus();
+                }}
+              />
+            ) : null}
+          </HStack>
         </HStack>
-      </HStack>
+        {/* Results float over the article, so the page below never moves while typing. */}
+        {query.trim() && !searchError ? (
+          <VStack
+            gap={0}
+            style={{
+              position: "absolute",
+              top: "100%",
+              insetInline: 0,
+              zIndex: 5,
+              maxHeight: "min(60vh, calc(var(--spacing-10) * 12))",
+              overflow: "hidden",
+              background: "var(--color-background-popover, var(--color-background-card))",
+              borderBottom: "var(--border-width) solid var(--color-border)",
+              boxShadow: "var(--shadow-med)",
+            }}
+          >
+            {query.trim() && hits.length === 0 && !searchError ? (
+              <HStack
+                role="status"
+                style={{ padding: "var(--spacing-2) var(--spacing-3)", flexShrink: 0 }}
+              >
+                <Text size="xsm">
+                  {`No pages match "${query.trim()}" in ${book === "cpp" ? "C++" : (selectedLibrary?.label ?? "library")} documentation.`}
+                </Text>
+              </HStack>
+            ) : null}
+
+            {hits.length > 0 ? (
+              <Text
+                size="xsm"
+                role="status"
+                style={{
+                  padding: "var(--spacing-1) var(--spacing-3)",
+                  opacity: 0.7,
+                  flexShrink: 0,
+                  borderBottom: "var(--border-width) solid var(--color-border)",
+                }}
+              >
+                {`${hits.length} ${hits.length === 1 ? "result" : "results"} · ↑ ↓ to move, Enter to open, Esc to clear`}
+              </Text>
+            ) : null}
+
+            {hits.length > 0 ? (
+              <VStack
+                gap={0}
+                role="listbox"
+                aria-label="Search results"
+                style={{ minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}
+              >
+                {hits.map((hit, at) => (
+                  <button
+                    key={hit.path}
+                    ref={at === cursor ? selectedHitRef : undefined}
+                    type="button"
+                    role="option"
+                    aria-selected={at === cursor}
+                    // Scrolling beneath a stationary pointer must not replace keyboard selection.
+                    onMouseMove={() => setCursor(at)}
+                    onClick={() => go(hit.path)}
+                    style={{
+                      display: "flex",
+                      alignItems: "baseline",
+                      justifyContent: "space-between",
+                      gap: "var(--spacing-3)",
+                      textAlign: "left",
+                      padding: "var(--spacing-2) var(--spacing-3)",
+                      background:
+                        at === cursor
+                          ? "var(--color-background-subtle, var(--color-border))"
+                          : "none",
+                      border: "none",
+                      cursor: "pointer",
+                      font: "inherit",
+                      color: "inherit",
+                    }}
+                  >
+                    <Text size="sm" style={{ fontWeight: at === cursor ? 600 : 500, minWidth: 0 }}>
+                      {highlight(hit.label, query)}
+                    </Text>
+                    <Text size="xsm" style={{ opacity: 0.65, flexShrink: 0 }}>
+                      {hit.category}
+                    </Text>
+                  </button>
+                ))}
+              </VStack>
+            ) : null}
+          </VStack>
+        ) : null}
+      </VStack>
 
       {crumb && (
         <Text
@@ -729,80 +821,6 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
         </Text>
       )}
 
-      {query.trim() && hits.length === 0 && !searchError ? (
-        <HStack
-          role="status"
-          style={{ padding: "var(--spacing-2) var(--spacing-3)", flexShrink: 0 }}
-        >
-          <Text size="xsm">
-            {`No pages match "${query.trim()}" in ${book === "cpp" ? "C++" : (selectedLibrary?.label ?? "library")} documentation.`}
-          </Text>
-        </HStack>
-      ) : null}
-
-      {hits.length > 0 ? (
-        <Text
-          size="xsm"
-          role="status"
-          style={{
-            padding: "var(--spacing-1) var(--spacing-3)",
-            opacity: 0.7,
-            flexShrink: 0,
-            borderBottom: "var(--border-width) solid var(--color-border)",
-          }}
-        >
-          {`${hits.length} ${hits.length === 1 ? "result" : "results"} · ↑ ↓ to move, Enter to open, Esc to clear`}
-        </Text>
-      ) : null}
-
-      {hits.length > 0 ? (
-        <VStack
-          gap={0}
-          role="listbox"
-          aria-label="Search results"
-          style={{
-            maxHeight: "46%",
-            overflowY: "auto",
-            borderBottom: "var(--border-width) solid var(--color-border)",
-            flexShrink: 0,
-          }}
-        >
-          {hits.map((hit, at) => (
-            <button
-              key={hit.path}
-              ref={at === cursor ? selectedHitRef : undefined}
-              type="button"
-              role="option"
-              aria-selected={at === cursor}
-              // Scrolling beneath a stationary pointer must not replace keyboard selection.
-              onMouseMove={() => setCursor(at)}
-              onClick={() => go(hit.path)}
-              style={{
-                display: "flex",
-                alignItems: "baseline",
-                justifyContent: "space-between",
-                gap: "var(--spacing-3)",
-                textAlign: "left",
-                padding: "var(--spacing-2) var(--spacing-3)",
-                background:
-                  at === cursor ? "var(--color-background-subtle, var(--color-border))" : "none",
-                border: "none",
-                cursor: "pointer",
-                font: "inherit",
-                color: "inherit",
-              }}
-            >
-              <Text size="sm" style={{ fontWeight: at === cursor ? 600 : 500, minWidth: 0 }}>
-                {highlight(hit.label, query)}
-              </Text>
-              <Text size="xsm" style={{ opacity: 0.65, flexShrink: 0 }}>
-                {hit.category}
-              </Text>
-            </button>
-          ))}
-        </VStack>
-      ) : null}
-
       <VStack
         ref={scrollRef}
         role="region"
@@ -817,20 +835,27 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
         style={{ flex: 1, minHeight: 0, overflow: "auto", overscrollBehavior: "contain" }}
       >
         {showingLibraryIndex ? (
-          <VStack gap={1} style={{ paddingBlock: "var(--spacing-3)" }}>
-            <Text size="sm" weight="semibold">
-              Modules
-            </Text>
+          // The same reading column as an article, one row per module.
+          <VStack
+            gap={0}
+            style={{
+              width: "100%",
+              maxWidth: "72ch",
+              marginInline: "auto",
+              paddingBlock: "var(--spacing-4)",
+            }}
+          >
             {selectedLibrary?.sections.length ? (
-              selectedLibrary.sections.map((section) => (
-                <Button
-                  key={section.label}
-                  label={section.label}
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => go(section.path)}
-                />
-              ))
+              <List header={`${selectedLibrary.label} modules`} density="compact" hasDividers>
+                {selectedLibrary.sections.map((section) => (
+                  <ListItem
+                    key={section.label}
+                    label={section.label}
+                    endContent={<ChevronRight size={16} aria-hidden />}
+                    onClick={() => go(section.path)}
+                  />
+                ))}
+              </List>
             ) : (
               <Text role="status" size="sm">
                 {`No ${selectedLibrary?.label ?? "library"} modules are available in this pack.`}

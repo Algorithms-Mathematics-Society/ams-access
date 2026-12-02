@@ -150,6 +150,8 @@ export function TeamVoicePresentation({
           />
           <Popover
             label="Team voice settings"
+            // Escape and a click outside close it; no extra "Close popover" control.
+            hasCloseButton={false}
             alignment="end"
             width="min(calc(100vw - var(--spacing-8)), calc(var(--spacing-10) * 10))"
             isOpen={expanded && !suspended}

@@ -1,5 +1,5 @@
 import { memo, type Dispatch, type SetStateAction } from "react";
-import { BookOpen, Bookmark, ChevronLeft, ChevronRight, MessageCircle } from "lucide-react";
+import { BookOpen, Bookmark, Camera, ChevronLeft, ChevronRight, MessageCircle } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
@@ -27,6 +27,8 @@ export interface QuestionRailProps {
   acceptedQuestionCount: number;
   markedQuestionIds: string[];
   cameraPreviewAvailable: boolean;
+  cameraPreviewVisible: boolean;
+  onToggleCameraPreview: () => void;
   /** Whether the full-screen C++ reference is showing instead of the split view. */
   referenceOpen: boolean;
   onToggleReference: () => void;
@@ -46,6 +48,8 @@ export const QuestionRail = memo(function QuestionRail({
   acceptedQuestionCount,
   markedQuestionIds,
   cameraPreviewAvailable,
+  cameraPreviewVisible,
+  onToggleCameraPreview,
   referenceOpen,
   onToggleReference,
   assistantOpen = false,
@@ -127,7 +131,8 @@ export const QuestionRail = memo(function QuestionRail({
           </>
         );
         return sidebarCollapsed ? (
-          <VStack gap={1} style={{ flexShrink: 0 }}>
+          // Same padding as the question list below, so both columns line up.
+          <VStack gap={1} padding={2} style={{ flexShrink: 0, paddingBottom: 0 }}>
             {toggles}
           </VStack>
         ) : (
@@ -266,6 +271,39 @@ export const QuestionRail = memo(function QuestionRail({
           );
         })}
       </VStack>
+      {sidebarCollapsed && (
+        <HStack
+          padding={2}
+          style={{
+            flexShrink: 0,
+            borderTop: "var(--border-width) solid var(--color-border)",
+          }}
+        >
+          <IconButton
+            label={cameraPreviewVisible ? "Hide camera preview" : "Show camera preview"}
+            tooltip={
+              cameraPreviewAvailable
+                ? cameraPreviewVisible
+                  ? "Hide camera preview"
+                  : "Show camera preview"
+                : "Camera preview is not available yet"
+            }
+            icon={<Camera size={16} />}
+            variant="secondary"
+            size="sm"
+            aria-expanded={cameraPreviewVisible}
+            aria-controls="contest-camera-preview"
+            isDisabled={!cameraPreviewAvailable}
+            onClick={onToggleCameraPreview}
+            style={{
+              width: "100%",
+              height: "var(--spacing-8)",
+              aspectRatio: "auto",
+              border: "var(--border-width) solid var(--color-border)",
+            }}
+          />
+        </HStack>
+      )}
     </VStack>
   );
 });
