@@ -590,23 +590,28 @@ const largeStandings = {
 async function verifyBenchmarkPaging({ page }) {
   const pager = page.getByRole("navigation", { name: "Measurement pages" });
   const next = pager.getByRole("button", { name: "Go to next page", exact: true });
-  // One row per earlier run: its revision, its median, its status.
-  const rows = page.getByText(/^r\d+$/, { exact: true });
+  // One row per earlier run. Scoped to the list: the trend chart labels its
+  // points "r12" too, and counting those as rows made 10 look like 40.
+  const list = page
+    .getByRole("group", { name: "Earlier runs" })
+    .or(page.locator('[aria-labelledby="earlier-runs"]'));
+  const rows = list.getByText(/^r\d+$/, { exact: true });
+  const row = (label) => list.getByText(label, { exact: true });
   await pager.waitFor();
   assert.equal(await rows.count(), 10);
-  assert.equal(await page.getByText("r61", { exact: true }).count(), 1);
+  assert.equal(await row("r61").count(), 1);
   await keyboardActivate(page, next);
-  await page.getByText("r51", { exact: true }).waitFor();
+  await row("r51").waitFor();
   assert.equal(await rows.count(), 10);
   for (let page_ = 2; page_ < 7; page_++) await keyboardActivate(page, next);
-  await page.getByText("r1", { exact: true }).waitFor();
+  await row("r1").waitFor();
   assert.equal(await rows.count(), 1, "the last page holds the remainder");
   await next.and(page.locator(":disabled, [aria-disabled=true]")).waitFor();
   await keyboardActivate(
     page,
     pager.getByRole("button", { name: "Go to previous page", exact: true })
   );
-  await page.getByText("r11", { exact: true }).waitFor();
+  await row("r11").waitFor();
   assert.equal(await rows.count(), 10);
   await pager.scrollIntoViewIfNeeded();
 }
@@ -953,7 +958,9 @@ export const SCENES = {
         after: async ({ page }) => {
           await capture(page, "integration-unbroken-reason");
           assert(
-            await page.getByText(/Reason: Y{400}/).evaluate((el) => {
+            // The reason is the Banner's description now, with no "Reason:"
+            // prefix: the banner's own title already says what happened.
+            await page.getByText(/^Y{400}\./).evaluate((el) => {
               const boundary = el.closest("dialog").getBoundingClientRect();
               const range = document.createRange();
               range.selectNodeContents(el);
@@ -1010,7 +1017,12 @@ export const SCENES = {
           await capture(page, "workspace-unbroken-holder");
           // The roster truncates a name that cannot wrap rather than pushing
           // the verdict and the done mark off the edge of the view.
-          const fits = await page.getByText("X".repeat(200), { exact: true }).evaluate((el) => {
+          // The voice roster shows the same name; the team roster is in the tab panel.
+          const holder = page
+            .getByRole("tabpanel")
+            .getByText("X".repeat(200), { exact: true })
+            .first();
+          const fits = await holder.evaluate((el) => {
             const boundary = el.closest("dialog").getBoundingClientRect();
             return el.getBoundingClientRect().right <= boundary.right + 1;
           });
