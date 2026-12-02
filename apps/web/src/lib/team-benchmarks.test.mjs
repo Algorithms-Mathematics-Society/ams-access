@@ -180,6 +180,11 @@ assert.equal(requests[2].signal.aborted, true, "hidden view aborts request");
 assert.doesNotMatch(source, /dangerouslySetInnerHTML|innerHTML\s*=/);
 // Folded stacks are not offered as a file; they are read and drawn.
 assert.doesNotMatch(source, /download/i);
+// The run, with its flamegraph, is ahead of the trend chart (the browser harness checks the layout).
+assert.ok(
+  source.indexOf("<RunDetail") < source.indexOf("<Trend trend"),
+  "run detail precedes the trend"
+);
 assert.match(source, /parseFoldedStacks/);
 
 render(true);
@@ -241,7 +246,9 @@ const history = Array.from({ length: 61 }, (_, i) => ({
 resolveRequest(json(history));
 await new Promise((r) => setImmediate(r));
 const runRows = () =>
-  nodes(render(true)).filter((n) => n.type === "button" && n.props?.["aria-current"] !== undefined);
+  nodes(render(true)).filter(
+    (n) => n.type === "ListItem" && n.props?.["aria-current"] !== undefined
+  );
 const pager = () => nodes(render(true)).find((n) => n.type === "Pagination");
 assert.equal(runRows().length, 10);
 // After the newly selected run has asked for its profile: paging itself must

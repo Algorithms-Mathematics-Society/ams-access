@@ -587,6 +587,67 @@ const largeStandings = {
     integration_passed: true,
   })),
 };
+/** Pixel layout, zoom and order, checked in the browser at two widths. */
+async function verifyFlamegraph(page) {
+  const frame = (name) => page.getByRole("button", { name: new RegExp(`^${name},`) }).first();
+  const fontOf = () =>
+    page
+      .locator("svg[role=group] text")
+      .first()
+      .evaluate((el) => getComputedStyle(el).fontSize);
+  const box = (name) =>
+    frame(name)
+      .locator("rect")
+      .evaluate((r) => r.getBoundingClientRect());
+  const svgWidth = () =>
+    page
+      .locator("svg[role=group]")
+      .first()
+      .evaluate((el) => el.getBoundingClientRect().width);
+
+  const chart = await page.locator("svg[role=group]").first().boundingBox();
+  const trend = page.locator("svg[role=img]").first();
+  if (await trend.count())
+    assert((await trend.boundingBox()).y > chart.y, "the flamegraph sits above the trend chart");
+
+  const wide = await fontOf();
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.waitForFunction(
+    (w) => document.querySelector("svg[role=group]")?.getBoundingClientRect().width < w,
+    600
+  );
+  assert.equal(await fontOf(), wide, "label size does not change with the window width");
+  await page.setViewportSize({ width: 1366, height: 800 });
+  await page.waitForFunction(
+    (w) => document.querySelector("svg[role=group]")?.getBoundingClientRect().width > w,
+    600
+  );
+
+  const full = await svgWidth();
+  assert(
+    (await box("solve")).width < full * 0.8,
+    "a child frame is narrower than the whole graph before zooming"
+  );
+  await frame("solve").focus();
+  await page.keyboard.press("Enter");
+  const reset = page.getByRole("button", { name: "Reset zoom", exact: true });
+  await reset.waitFor();
+  assert((await box("solve")).width > full - 4, "the zoomed frame fills the width");
+  assert(
+    await frame("solve").evaluate((el) => el === document.activeElement),
+    "focus stays on the zoomed frame"
+  );
+  await page.keyboard.press("Escape");
+  await reset.waitFor({ state: "detached" });
+  assert((await box("solve")).width < full * 0.8, "Escape restores the full view");
+  await frame("solve").click();
+  await reset.click();
+  await reset.waitFor({ state: "detached" });
+  assert(
+    await frame("solve").evaluate((el) => el === document.activeElement),
+    "Reset zoom returns focus to the frame that was zoomed"
+  );
+}
 async function verifyBenchmarkPaging({ page }) {
   const pager = page.getByRole("navigation", { name: "Measurement pages" });
   const next = pager.getByRole("button", { name: "Go to next page", exact: true });
@@ -864,22 +925,51 @@ export const SCENES = {
       // The profile belongs to the selected run, so it is on screen without a
       // button to press, and its frames are drawn rather than downloaded.
       "flamegraph",
+      benchmarkScene(
+        [
+          benchmarkRun,
+          {
+            ...benchmarkRun,
+            uid: "22222222-2222-2222-2222-222222222222",
+            revision: 1,
+            has_profile: false,
+          },
+        ],
+        200,
+        {
+          expectText: "Select a frame to zoom to it",
+          after: async ({ page }) => {
+            await page
+              .getByRole("button", { name: /^solve,/ })
+              .first()
+              .waitFor();
+            assert.equal(
+              await page.getByRole("button", { name: /folded stacks/i }).count(),
+              0,
+              "folded stacks are read by the app, never handed over as a file"
+            );
+            await verifyFlamegraph(page);
+          },
+        }
+      ),
+    ],
+
+    [
+      // Narrow and light: labels keep their size and truncate to the pixels
+      // there are, and the trend labels thin out.
+      "flamegraph-narrow-light",
       benchmarkScene([benchmarkRun], 200, {
-        expectText: "Select a frame to narrow to it",
+        theme: "light",
+        resize: { width: 390, height: 640 },
+        expectText: "Select a frame to zoom to it",
         after: async ({ page }) => {
           await page
             .getByRole("button", { name: /^solve,/ })
             .first()
             .waitFor();
-          assert.equal(
-            await page.getByRole("button", { name: /folded stacks/i }).count(),
-            0,
-            "folded stacks are read by the app, never handed over as a file"
-          );
         },
       }),
     ],
-
     ["empty", benchmarkScene([])],
     ["measured", benchmarkScene([benchmarkRun])],
     [

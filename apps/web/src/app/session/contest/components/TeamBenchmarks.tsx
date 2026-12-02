@@ -8,9 +8,12 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Spinner } from "@astryxdesign/core/Spinner";
+import { List, ListItem } from "@astryxdesign/core/List";
 import { Pagination } from "@astryxdesign/core/Pagination";
 import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { Tooltip } from "@astryxdesign/core/Tooltip";
+import { showTick, tickStep } from "@/lib/flame-layout";
+import { useElementWidth } from "@/lib/use-element-width";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { authGeneration, subscribeAuthChanges } from "@/lib/proctor-api";
 import { resolveApiBase } from "@/lib/api-base";
@@ -236,9 +239,6 @@ export function TeamBenchmarks({
           Nothing measured yet. A run appears once an integration passes with every part your own.
         </Text>
       )}
-      {trend.length > 1 && (
-        <Trend trend={trend} ceiling={ceiling} selected={selected} onSelect={setSelected} />
-      )}
       {run && (
         <RunDetail
           run={run}
@@ -246,49 +246,39 @@ export function TeamBenchmarks({
           profiling={profiling && !profiles[run.uid]}
         />
       )}
+      {trend.length > 1 && (
+        <Trend trend={trend} ceiling={ceiling} selected={selected} onSelect={setSelected} />
+      )}
       {runs.length > 1 && (
         <VStack gap={2}>
           <Text type="supporting" id="earlier-runs">
             Earlier runs
           </Text>
-          {/* Named, because the trend chart above labels its points the same
-              way and "every r12 on the page" is not this list. */}
-          <VStack gap={0} aria-labelledby="earlier-runs">
-            {runs.slice((shownPage - 1) * PAGE_SIZE, shownPage * PAGE_SIZE).map((item) => (
-              <button
-                key={item.uid}
-                type="button"
-                aria-current={item.uid === selected}
-                onClick={() => setSelected(item.uid)}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "var(--spacing-3)",
-                  width: "100%",
-                  padding: "var(--spacing-2) var(--spacing-3)",
-                  border: 0,
-                  borderRadius: "var(--radius-element)",
-                  textAlign: "start",
-                  cursor: "pointer",
-                  font: "inherit",
-                  color: "inherit",
-                  background:
-                    item.uid === selected ? "var(--color-background-surface)" : "transparent",
-                }}
-              >
-                <Text style={{ width: "6ch", flexShrink: 0 }}>r{item.revision}</Text>
-                <Text
-                  style={{
-                    flex: "1 1 auto",
-                    fontFamily: "var(--font-family-code)",
-                    fontVariantNumeric: "tabular-nums",
-                  }}
-                >
-                  {item.median === null ? "—" : formatDuration(item.median)}
-                </Text>
-                <Badge variant={tone(item)} label={benchmarkStatus(item)} />
-              </button>
-            ))}
+          {/* Named group: the trend chart labels its points "r12" too, and "every r12
+              on the page" is not this list. */}
+          <VStack gap={0} role="group" aria-labelledby="earlier-runs">
+            <List density="compact">
+              {runs.slice((shownPage - 1) * PAGE_SIZE, shownPage * PAGE_SIZE).map((item) => (
+                <ListItem
+                  key={item.uid}
+                  label={`r${item.revision}`}
+                  isSelected={item.uid === selected}
+                  aria-current={item.uid === selected}
+                  onClick={() => setSelected(item.uid)}
+                  description={
+                    <Text
+                      style={{
+                        fontFamily: "var(--font-family-code)",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {item.median === null ? "—" : formatDuration(item.median)}
+                    </Text>
+                  }
+                  endContent={<Badge variant={tone(item)} label={benchmarkStatus(item)} />}
+                />
+              ))}
+            </List>
           </VStack>
           {pageCount > 1 && (
             <Pagination
@@ -325,83 +315,99 @@ function Trend({
   selected: string | null;
   onSelect: (uid: string) => void;
 }) {
-  const W = 600;
+  const box = useRef<HTMLDivElement>(null);
+  const W = useElementWidth(box);
   const H = 150;
   const top = 12;
   const floor = H - 28;
   const x = (i: number) => 44 + (i * (W - 64)) / Math.max(1, trend.length - 1);
+  // Real pixels: a label is never scaled, so thin them to what fits.
+  const step = tickStep(trend.length, W - 64, 36);
   const y = (value: number) => floor - (Math.max(0, value) / ceiling) * (floor - top);
   return (
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      role="img"
-      aria-label={`Median runtime by revision. ${trend
-        .map((r) => `Revision ${r.revision}, ${formatDuration(r.median!)}`)
-        .join(". ")}`}
-      style={{ width: "100%", height: "auto", color: "var(--color-text-secondary)" }}
-    >
-      {[0, ceiling / 2, ceiling].map((value, i) => (
-        <g key={i}>
-          <line
-            x1={44}
-            x2={W - 20}
-            y1={y(value)}
-            y2={y(value)}
-            stroke="var(--color-border)"
-            strokeWidth={1}
-          />
-          <text x={38} y={y(value) + 3} textAnchor="end" fill="currentColor" fontSize={10}>
-            {value === 0 ? "0" : formatDuration(value)}
-          </text>
-        </g>
-      ))}
-      <polyline
-        fill="none"
-        stroke="var(--color-text-accent)"
-        strokeWidth={1.5}
-        points={trend.map((r, i) => `${x(i)},${y(r.median!)}`).join(" ")}
-      />
-      {trend.map((r, i) => (
-        <g
-          key={r.uid}
-          role="button"
-          tabIndex={0}
-          aria-label={`Revision ${r.revision}, ${formatDuration(r.median!)}`}
-          style={{ cursor: "pointer" }}
-          onClick={() => onSelect(r.uid)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              onSelect(r.uid);
-            }
+    <div ref={box} style={{ width: "100%" }}>
+      {W > 0 && (
+        <svg
+          width={W}
+          height={H}
+          role="img"
+          aria-label={`Median runtime by revision. ${trend
+            .map((r) => `Revision ${r.revision}, ${formatDuration(r.median!)}`)
+            .join(". ")}`}
+          style={{
+            display: "block",
+            color: "var(--color-text-secondary)",
+            fontSize: "var(--font-size-xs)",
           }}
         >
-          {r.iqr !== null && r.iqr > 0 && (
-            <line
-              x1={x(i)}
-              x2={x(i)}
-              y1={y(r.median! - r.iqr / 2)}
-              y2={y(r.median! + r.iqr / 2)}
-              stroke="var(--color-text-accent)"
-              strokeOpacity={0.45}
-              strokeWidth={6}
-              strokeLinecap="round"
-            />
-          )}
-          <circle
-            cx={x(i)}
-            cy={y(r.median!)}
-            r={r.uid === selected ? 5 : 3}
-            fill={r.uid === selected ? "var(--color-text-accent)" : "var(--color-background-card)"}
+          {[0, ceiling / 2, ceiling].map((value, i) => (
+            <g key={i}>
+              <line
+                x1={44}
+                x2={W - 20}
+                y1={y(value)}
+                y2={y(value)}
+                stroke="var(--color-border)"
+                strokeWidth={1}
+              />
+              <text x={38} y={y(value) + 3} textAnchor="end" fill="currentColor">
+                {value === 0 ? "0" : formatDuration(value)}
+              </text>
+            </g>
+          ))}
+          <polyline
+            fill="none"
             stroke="var(--color-text-accent)"
             strokeWidth={1.5}
+            points={trend.map((r, i) => `${x(i)},${y(r.median!)}`).join(" ")}
           />
-          <text x={x(i)} y={H - 6} textAnchor="middle" fill="currentColor" fontSize={10}>
-            r{r.revision}
-          </text>
-        </g>
-      ))}
-    </svg>
+          {trend.map((r, i) => (
+            <g
+              key={r.uid}
+              role="button"
+              tabIndex={0}
+              aria-label={`Revision ${r.revision}, ${formatDuration(r.median!)}`}
+              style={{ cursor: "pointer" }}
+              onClick={() => onSelect(r.uid)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onSelect(r.uid);
+                }
+              }}
+            >
+              {r.iqr !== null && r.iqr > 0 && (
+                <line
+                  x1={x(i)}
+                  x2={x(i)}
+                  y1={y(r.median! - r.iqr / 2)}
+                  y2={y(r.median! + r.iqr / 2)}
+                  stroke="var(--color-text-accent)"
+                  strokeOpacity={0.45}
+                  strokeWidth={6}
+                  strokeLinecap="round"
+                />
+              )}
+              <circle
+                cx={x(i)}
+                cy={y(r.median!)}
+                r={r.uid === selected ? 5 : 3}
+                fill={
+                  r.uid === selected ? "var(--color-text-accent)" : "var(--color-background-card)"
+                }
+                stroke="var(--color-text-accent)"
+                strokeWidth={1.5}
+              />
+              {showTick(i, trend.length, step) && (
+                <text x={x(i)} y={H - 6} textAnchor="middle" fill="currentColor">
+                  r{r.revision}
+                </text>
+              )}
+            </g>
+          ))}
+        </svg>
+      )}
+    </div>
   );
 }
 
@@ -447,6 +453,8 @@ function RunDetail({
         </Heading>
         <Badge variant={tone(run)} label={benchmarkStatus(run)} />
       </HStack>
+      {profiling && <Text type="supporting">Reading the profile…</Text>}
+      {profile && <Flamegraph profile={profile} title="Select a frame to zoom to it" />}
       {run.error && <Banner status="warning" title={run.error} />}
       {WAITING.has(run.status) && (
         <VStack gap={2}>
@@ -548,8 +556,6 @@ function RunDetail({
           </VStack>
         </VStack>
       )}
-      {profiling && <Text type="supporting">Reading the profile…</Text>}
-      {profile && <Flamegraph profile={profile} title="Select a frame to narrow to it" />}
     </VStack>
   );
 }

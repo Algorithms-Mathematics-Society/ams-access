@@ -109,16 +109,8 @@ export default function TeamLiveBoard({
               width: proportional(1),
               renderCell: (team) => (
                 <HStack gap={2} align="center" style={{ minWidth: 0 }}>
-                  <Text
-                    style={{
-                      minWidth: 0,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {team.name}
-                  </Text>
+                  {/* Wraps rather than truncates: the full name stays readable. */}
+                  <Text style={{ minWidth: 0, overflowWrap: "anywhere" }}>{team.name}</Text>
                   {team.uid === ownTeamUid && <Badge variant="info" label="You" />}
                   {team.integrationPassed && <Badge variant="success" label="Integrated" />}
                 </HStack>
