@@ -1296,7 +1296,7 @@ export const SCENES = {
           await nextPoll(page);
           const left = await countdownSeconds(page, "Contest starts in");
           assert(left > 890 && left <= 900, `device clock moved the start countdown: ${left}s`);
-          assert(await isDisabled(page, "Ready"));
+          assert(await isDisabled(page, "Enter workspace"));
         },
       },
     ],
@@ -1308,7 +1308,7 @@ export const SCENES = {
           // The device believes the contest started 10 minutes ago; the server does not.
           await page.clock.setSystemTime(T0 + 30 * 60_000);
           await nextPoll(page);
-          assert(await isDisabled(page, "Ready"), "entered before the server start");
+          assert(await isDisabled(page, "Enter workspace"), "entered before the server start");
           await page.getByText(/^Contest starts in 1\d:\d\d$/).waitFor();
         },
       },
@@ -1324,7 +1324,7 @@ export const SCENES = {
           after: async ({ page }) => {
             await shown(page, "Waiting for your server-confirmed assignment.");
             await shown(page, "No part selected");
-            assert(await isDisabled(page, "Ready"), "no assignment must not enter");
+            assert(await isDisabled(page, "Enter workspace"), "no assignment must not enter");
             await capture(page, "TeamLobby-locked-unassigned");
             const assigned = lockedBoard({}, iso(T0));
             assigned.members[0].assigned_by = "auto";
@@ -1332,7 +1332,7 @@ export const SCENES = {
             await nextPoll(page);
             await shown(page, "Your assigned part is 1 (P1).");
             await shown(page, "Auto-assigned");
-            assert.equal(await isDisabled(page, "Ready"), false);
+            assert.equal(await isDisabled(page, "Enter workspace"), false);
           },
         },
       ];
@@ -1367,12 +1367,12 @@ export const SCENES = {
           after: async ({ page }) => {
             await page.clock.runFor(20_000);
             await shown(page, "Contest start time unavailable. Retry or use Help.");
-            assert(await isDisabled(page, "Ready"), "unknown start must not enter");
+            assert(await isDisabled(page, "Enter workspace"), "unknown start must not enter");
             await capture(page, "TeamLobby-start-unavailable");
             contestFails = false;
             await page.getByRole("button", { name: "Retry start time", exact: true }).click();
             await page
-              .getByRole("button", { name: "Ready", exact: true })
+              .getByRole("button", { name: "Enter workspace", exact: true })
               .and(page.locator(":enabled"))
               .waitFor({ timeout: 20_000 });
             await absent(page, "Contest start time unavailable. Retry or use Help.");
@@ -1403,11 +1403,14 @@ export const SCENES = {
             assert.deepEqual(fx.posts, ["claim"]);
             await keyboardActivate(
               page,
-              page.locator(".team-lobby-readiness").getByRole("button", { name: "Ready" })
+              page.locator(".team-lobby-readiness").getByRole("button", { name: "Lock in my part" })
             );
             await shown(page, "Parts are locked");
             assert.deepEqual(fx.posts, ["claim", "ready"]);
-            await keyboardActivate(page, page.getByRole("button", { name: "Ready", exact: true }));
+            await keyboardActivate(
+              page,
+              page.getByRole("button", { name: "Enter workspace", exact: true })
+            );
             await page.getByRole("button", { name: "Team" }).waitFor({ timeout: 30_000 });
           },
         },
@@ -1433,7 +1436,7 @@ export const SCENES = {
             await nextPoll(page);
             await shown(page, "Eli Mensah");
             await absent(page, "Chen Li");
-            await shown(page, "2 of 4 members ready");
+            await shown(page, "2 of 4 locked in");
             assert.equal(await isDisabled(page, "Claim part 3"), false);
           },
         },
@@ -1511,8 +1514,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         .waitFor({ timeout: 30_000 });
       await page.waitForTimeout(1500);
       if (options.enter) {
-        // Same path as a candidate: the post-lock Ready opens the part workspace.
-        await page.getByRole("button", { name: "Ready", exact: true }).click();
+        // Same path as a candidate: the post-lock action opens the part workspace.
+        await page.getByRole("button", { name: "Enter workspace", exact: true }).click();
         await page.getByRole("button", { name: "Team" }).waitFor({ timeout: 30_000 });
         await page.waitForTimeout(800);
       }
