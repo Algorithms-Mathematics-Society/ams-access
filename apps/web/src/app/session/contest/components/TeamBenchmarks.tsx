@@ -26,6 +26,7 @@ import {
   partInk,
   partLabel,
   readBoundedResponse,
+  rememberProfile,
   BENCHMARK_HISTORY_LIMIT,
   type BenchmarkRun,
 } from "@/lib/team-benchmarks";
@@ -34,6 +35,8 @@ import { Flamegraph } from "./Flamegraph";
 
 const HISTORY_BYTES = 8 * 1024 * 1024;
 const STACKS_BYTES = 8 * 1024 * 1024;
+/** Profiles kept per team, newest last; older ones are re-fetched on demand. */
+const PROFILE_CACHE = 3;
 const TIMEOUT = 10_000;
 /** Enough rows to scan at once; the rest are a page away rather than hidden. */
 const PAGE_SIZE = 10;
@@ -69,7 +72,7 @@ export function TeamBenchmarks({
   const [error, setError] = useState<string | null>(null);
   const [truncated, setTruncated] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  const [profiles, setProfiles] = useState<Record<string, FlameProfile>>({});
+  const [profiles, setProfiles] = useState<Map<string, FlameProfile>>(new Map());
   const [profiling, setProfiling] = useState(false);
   const [page, setPage] = useState(1);
   const epoch = useRef(0);
@@ -149,7 +152,7 @@ export function TeamBenchmarks({
   // The profile belongs to the run on screen, so it loads with the selection
   // rather than behind a button that only promises there is more.
   useEffect(() => {
-    if (!visible || !run?.hasProfile || profiles[run.uid]) return;
+    if (!visible || !run?.hasProfile || profiles.has(run.uid)) return;
     let cancelled = false;
     setProfiling(true);
     void (async () => {
@@ -161,7 +164,8 @@ export function TeamBenchmarks({
         );
         if (!bytes || cancelled) return;
         const profile = parseFoldedStacks(new TextDecoder().decode(bytes), owners);
-        if (profile.total > 0) setProfiles((p) => ({ ...p, [run.uid]: profile }));
+        if (profile.total > 0)
+          setProfiles((p) => rememberProfile(p, run.uid, profile, PROFILE_CACHE));
       } catch (e) {
         if (!cancelled) setError(describe(e, "The profile could not be read."));
       } finally {
@@ -184,7 +188,6 @@ export function TeamBenchmarks({
     setError(null);
     setTruncated(false);
     setSelected(null);
-    setProfiles({});
     setPage(1);
     if (visible) void reload.current();
     const unsubscribe = subscribeAuthChanges(() => {
@@ -198,7 +201,7 @@ export function TeamBenchmarks({
       setLoaded(false);
       setTruncated(false);
       setSelected(null);
-      setProfiles({});
+      setProfiles(new Map());
       setPage(1);
       if (visible) void reload.current();
     });
@@ -210,6 +213,12 @@ export function TeamBenchmarks({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contestUid, visible, apiBase]);
+
+  // A run's profile never changes, so it outlives close/open; a different team
+  // (or sign-in, above) drops it.
+  useEffect(() => {
+    setProfiles(new Map());
+  }, [team]);
 
   const pageCount = Math.max(1, Math.ceil(runs.length / PAGE_SIZE));
   const shownPage = Math.min(page, pageCount);
@@ -244,8 +253,8 @@ export function TeamBenchmarks({
       {run && (
         <RunDetail
           run={run}
-          profile={profiles[run.uid] ?? null}
-          profiling={profiling && !profiles[run.uid]}
+          profile={profiles.get(run.uid) ?? null}
+          profiling={profiling && !profiles.has(run.uid)}
         />
       )}
       {trend.length > 1 && (
