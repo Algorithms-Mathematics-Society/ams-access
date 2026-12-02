@@ -1,15 +1,5 @@
 import { type ReactElement } from "react";
-import {
-  Camera,
-  ShieldCheck,
-  Shield,
-  Wifi,
-  WifiOff,
-  Save,
-  UserRound,
-  Keyboard,
-} from "lucide-react";
-import { IconButton } from "@astryxdesign/core/IconButton";
+import { ShieldCheck, Shield, Wifi, WifiOff, Save, UserRound, Keyboard } from "lucide-react";
 import { HStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { footerSaveView, type SaveIndicator } from "../save-indicator";
@@ -31,9 +21,6 @@ export interface FooterTrustStripProps {
   attemptedQuestionCount: number;
   acceptedQuestionCount: number;
   remainingQuestionCount: number;
-  cameraPreviewAvailable: boolean;
-  cameraPreviewVisible: boolean;
-  onToggleCameraPreview: () => void;
   voiceTargetRef: (node: HTMLDivElement | null) => void;
 }
 
@@ -50,9 +37,6 @@ export function FooterTrustStrip({
   attemptedQuestionCount,
   acceptedQuestionCount,
   remainingQuestionCount,
-  cameraPreviewAvailable,
-  cameraPreviewVisible,
-  onToggleCameraPreview,
   voiceTargetRef,
 }: FooterTrustStripProps) {
   // Camera *health*, not presence.
@@ -187,23 +171,6 @@ export function FooterTrustStrip({
           align="center"
           wrap="wrap"
           style={{ minWidth: 0, maxWidth: "100%" }}
-        />
-        <IconButton
-          label={cameraPreviewVisible ? "Hide camera preview" : "Show camera preview"}
-          tooltip={
-            cameraPreviewAvailable
-              ? cameraPreviewVisible
-                ? "Hide camera preview"
-                : "Show camera preview"
-              : "Camera preview is not available yet"
-          }
-          icon={<Camera size={16} />}
-          variant="secondary"
-          size="sm"
-          aria-expanded={cameraPreviewVisible}
-          aria-controls="contest-camera-preview"
-          isDisabled={!cameraPreviewAvailable}
-          onClick={onToggleCameraPreview}
         />
       </HStack>
       <Text type="supporting" hasTabularNumbers className="contest-footer-summary">

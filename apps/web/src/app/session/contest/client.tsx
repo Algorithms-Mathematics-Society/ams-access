@@ -5482,7 +5482,9 @@ export default function ContestPageClient() {
                   setSidebarCollapsed={setSidebarCollapsed}
                   questionStatusMap={questionStatusMap}
                   acceptedQuestionCount={acceptedQuestionCount}
+                  cameraPreviewAvailable={Boolean(cameraStream ?? cameraError)}
                   cameraPreviewVisible={!cameraCollapsed && Boolean(cameraStream ?? cameraError)}
+                  onToggleCameraPreview={() => setCameraCollapsed((collapsed) => !collapsed)}
                   referenceOpen={referenceOpen}
                   onToggleReference={() => {
                     // The reference overlay covers the assistant, so only one is open.
@@ -5740,9 +5742,6 @@ export default function ContestPageClient() {
             attemptedQuestionCount={attemptedQuestionCount}
             acceptedQuestionCount={acceptedQuestionCount}
             remainingQuestionCount={remainingQuestionCount}
-            cameraPreviewAvailable={Boolean(cameraStream ?? cameraError)}
-            cameraPreviewVisible={!cameraCollapsed && Boolean(cameraStream ?? cameraError)}
-            onToggleCameraPreview={() => setCameraCollapsed((collapsed) => !collapsed)}
             voiceTargetRef={setVoiceFooterTarget}
           />
         )}

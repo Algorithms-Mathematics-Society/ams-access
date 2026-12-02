@@ -1,6 +1,7 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction, type ReactNode } from "react";
 import { Bookmark, Headset } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
+import { IconButton } from "@astryxdesign/core/IconButton";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { CountdownBadge } from "./CountdownBadge";
@@ -203,9 +204,9 @@ export function TopBar({
             suspended={finishReviewSuspended || submitConfirm || timeUpState !== "idle"}
           />
         )}
-        <Button
+        <IconButton
           label="Help"
-          aria-label="Request support"
+          tooltip="Help"
           variant="secondary"
           icon={<Headset size={16} />}
           onClick={() => setShowSupportModal(true)}

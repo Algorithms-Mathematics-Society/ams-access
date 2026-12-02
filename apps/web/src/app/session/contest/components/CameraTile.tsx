@@ -107,7 +107,8 @@ export function CameraTile({
         gridArea: inLobby ? "preview" : undefined,
         alignSelf: inLobby ? "start" : undefined,
         display:
-          (teamVoice || cameraStream || cameraError) && (inLobby || !cameraCollapsed)
+          (teamVoice || cameraStream || cameraError) &&
+          (inLobby || !sidebarCollapsed || !cameraCollapsed)
             ? "flex"
             : "none",
         background: "var(--color-background-card)",
