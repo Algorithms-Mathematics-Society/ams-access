@@ -1,11 +1,15 @@
 /** Linux audio stays in the private helper. No browser media objects cross this boundary. */
 export type NativeVoiceEvent = {
   v: 1;
-  event: "ice" | "negotiation" | "state" | "ended";
+  event: "ice" | "negotiation" | "state" | "ended" | "level";
   session: string;
   peer?: string;
   candidate?: { candidate: string; sdpMLineIndex: number; sdpMid?: string | null };
   state?: string;
+  /** Why media failed: "no-source", "sink" or "element". */
+  reason?: string;
+  /** Local microphone level, 0..1, measured before the mute. */
+  level?: number;
 };
 
 type NativeRequest =
@@ -72,14 +76,25 @@ function bridge(): Bridge | null {
   return native as Bridge;
 }
 
-export async function probeLinuxVoice(): Promise<boolean> {
+const PROBE_REASONS = new Map([
+  ["no-audio-server", "Audio service is unavailable."],
+  ["no-input", "No microphone was found."],
+  ["no-output", "Audio output is unavailable."],
+]);
+
+/** `true` when usable; a device problem as a known voice error; `false` for an unsupported app. */
+export async function probeLinuxVoice(): Promise<boolean | string> {
   const native = bridge();
   if (!native) return false;
   try {
-    const capability = await native.core.invoke<{ available?: boolean; backend?: string }>(
-      "linux_voice_probe"
-    );
-    return capability.available === true && capability.backend === "gstreamer";
+    const capability = await native.core.invoke<{
+      available?: boolean;
+      backend?: string;
+      reason?: string;
+    }>("linux_voice_probe");
+    if (capability.backend !== "gstreamer") return false;
+    if (capability.available === true) return true;
+    return PROBE_REASONS.get(String(capability.reason)) ?? false;
   } catch {
     return false;
   }

@@ -396,6 +396,10 @@ Installed apps read the embedded index and bounded Brotli blocks through native
 `read_cppref_asset` IPC; development servers use the existing Brotli response headers.
 Missing bundles fail preparation rather than producing a broken installer. Reference
 load errors offer Retry, and rejected index/block loads remain retryable.
+The panel opens C++ by default and exposes JSON (nlohmann/json) and Boost as
+separate libraries when the verified optional libraries pack is installed. JSON
+and Boost have independent article roots and search results identify their
+documentation sections. Opening and navigating installed articles stays offline.
 Reference HTML is sanitized before rendering: scripts, forms, frames, inline styles,
 event handlers and external image sources are removed. Article anchors carry only
 controlled navigation metadata, so clicks, keyboard activation and middle-clicks
@@ -495,7 +499,8 @@ from signaling member IDs; roster display names never establish presence.
 Authentication changes, page exit, unmount, local session end, and the server
 voice window closing stop the session and abort its requests. Mandatory overlays
 make the controls inert and dismiss the voice popover. The workspace shows a
-compact mic toggle and peer speaking indicators inside the existing TopBar.
+compact mic toggle and Voice settings in the bottom status strip; active speaker
+names appear beside the keyboard indicator.
 Changing a peer's volume never removes that peer. Volume says nothing about
 whether media is flowing, and a refused call used to drop the teammate from the
 call, which is how someone vanished while a slider was being dragged. Native
@@ -520,9 +525,9 @@ and 3,000 contest participants. This slice does not roll out macOS, mobile or br
 
 The contest camera preview stays mounted in the content region above the status
 footer. The expanded question rail always shows the available preview inside it,
-with space reserved below the question list and no preview-toggle button. Only
-the minimized rail shows the camera button, which toggles the pop-out preview
-beside the rail without changing capture or microphone ownership.
+with space reserved below the question list and no preview-toggle button. The
+status footer owns the camera button, which toggles the pop-out preview beside
+the rail without changing capture or microphone ownership.
 
 Voice status uses candidate-facing sentences. Microphone denial, missing devices,
 relay failures and lost connections have distinct recovery advice. A replaced
@@ -614,7 +619,7 @@ participant automatically. Once the server has locked their assignment and the
 contest start/security gates permit entry, the participant clicks Ready to open
 their part. Choosing-phase Ready still records team readiness; it does not grant
 workspace entry. Audio stays owned by the same session across this handoff, with
-the microphone and Voice controls in the workspace toolbar. Reconnection and audio
+the microphone and Voice controls in the workspace footer. Reconnection and audio
 errors use concise button states with details inside Voice settings or tooltips.
 The compact toolbar keeps controls on one row at desktop widths, with a wrapping
 fallback for small windows. Buttons have subtly contrasting filled surfaces without visible borders, with hover, pressed and focus states.

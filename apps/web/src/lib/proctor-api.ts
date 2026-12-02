@@ -1154,6 +1154,9 @@ export type DocsAnswer = {
   outcome: DocsOutcome;
   text: string | null;
   reference: DocsReference | null;
+
+  /** Present on new API responses; legacy exchanges do not carry image proof. */
+  images?: string[] | null;
   example: string | null;
   exchange_uid: string;
 };

@@ -30,6 +30,7 @@ enum Message {
 
 struct Peer {
     rtc: gst::Element,
+    level: f64,
     branch: Vec<gst::Element>,
     tee_pad: gst::Pad,
     sink: Vec<gst::Element>,
@@ -45,6 +46,9 @@ struct Peer {
 struct Session {
     id: String,
     pipeline: gst::Pipeline,
+    source: gst::Element,
+    meter: gst::Element,
+    input_level: f64,
     tee: gst::Element,
     microphone_volume: gst::Element,
     muted: bool,
@@ -192,7 +196,8 @@ fn turn_servers(v: &Value) -> Result<(Vec<String>, u64), &'static str> {
         .get("ice_servers")
         .and_then(Value::as_array)
         .ok_or("invalid credentials")?;
-    if entries.is_empty() || entries.len() > 4 {
+    // Same bounds as the desktop parent: 8 servers with up to 8 URLs each.
+    if entries.is_empty() || entries.len() > 8 {
         return Err("invalid credentials");
     }
     let mut urls = Vec::new();
@@ -201,7 +206,7 @@ fn turn_servers(v: &Value) -> Result<(Vec<String>, u64), &'static str> {
         let credential = text(item, "credential", 256)?;
         let inputs: Vec<&str> = match item.get("urls") {
             Some(Value::String(s)) => vec![s],
-            Some(Value::Array(a)) if !a.is_empty() && a.len() <= 4 => a
+            Some(Value::Array(a)) if !a.is_empty() && a.len() <= 8 => a
                 .iter()
                 .map(|x| x.as_str().ok_or("invalid credentials"))
                 .collect::<Result<_, _>>()?,
@@ -248,15 +253,78 @@ fn turn_servers(v: &Value) -> Result<(Vec<String>, u64), &'static str> {
             urls.push(auth.to_string());
         }
     }
-    if urls.len() > 8 {
-        return Err("invalid credentials");
-    }
     Ok((urls, expiry))
 }
 fn factory(name: &str) -> Result<gst::Element, &'static str> {
     gst::ElementFactory::make(name)
         .build()
         .map_err(|_| "media unavailable")
+}
+/// A stalled peer drops its own oldest audio instead of blocking `tee` and the microphone.
+fn leaky_queue() -> Result<gst::Element, &'static str> {
+    let queue = factory("queue")?;
+    queue.set_property_from_str("leaky", "downstream");
+    queue.set_property("max-size-buffers", 10u32);
+    queue.set_property("max-size-time", 0u64);
+    queue.set_property("max-size-bytes", 0u32);
+    // Serialized queries wait for the queue to drain, so a branch blocked in an
+    // unnegotiated webrtcbin would hold tee's ALLOCATION query and stall the
+    // microphone. tee ignores a branch whose allocation query fails.
+    queue
+        .static_pad("sink")
+        .ok_or("media unavailable")?
+        .add_probe(gst::PadProbeType::QUERY_DOWNSTREAM, |_, info| {
+            match info.query().map(|q| q.type_()) {
+                Some(gst::QueryType::Allocation) => gst::PadProbeReturn::Drop,
+                _ => gst::PadProbeReturn::Ok,
+            }
+        });
+    Ok(queue)
+}
+fn meter() -> Result<gst::Element, &'static str> {
+    let level = factory("level")?;
+    level.set_property("interval", 250_000_000u64);
+    Ok(level)
+}
+/// Loudest channel RMS of a `level` message as a 0..1 amplitude, like WebRTC `audioLevel`.
+fn level_value(s: &gst::StructureRef) -> Option<f64> {
+    if s.name() != "level" {
+        return None;
+    }
+    s.get::<gst::glib::ValueArray>("rms")
+        .ok()?
+        .iter()
+        .filter_map(|v| v.get::<f64>().ok())
+        .map(|db| 10f64.powf(db / 20.0))
+        .filter(|x| x.is_finite())
+        .reduce(f64::max)
+        .map(|x| x.clamp(0.0, 1.0))
+}
+/// Opens the default device (a live source only at PAUSED); failures become typed reasons.
+fn open_default(name: &str, state: gst::State, missing: &'static str) -> Result<(), &'static str> {
+    let element = factory(name)?;
+    let result = if element.set_state(gst::State::Ready).is_err() {
+        Err("no-audio-server")
+    } else if element.set_state(state).is_err() {
+        Err(missing)
+    } else {
+        // pulsesrc connects its stream asynchronously; the device name appears once it has.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if element
+                .property::<Option<String>>("device-name")
+                .is_some_and(|n| !n.is_empty())
+            {
+                break Ok(());
+            }
+            if Instant::now() >= deadline {
+                break Err(missing);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let _ = element.set_state(gst::State::Null);
+    result
 }
 fn promise(
     rtc: &gst::Element,
@@ -367,6 +435,15 @@ fn safe_write(v: &Value) -> io::Result<()> {
     stdout.write_all(b"\n")?;
     stdout.flush()
 }
+impl Peer {
+    fn owns(&self, src: &gst::Object) -> bool {
+        self.branch
+            .iter()
+            .chain(self.sink.iter())
+            .chain(std::iter::once(&self.rtc))
+            .any(|e| src == e.upcast_ref::<gst::Object>() || src.has_as_ancestor(e))
+    }
+}
 impl Worker {
     fn session(&mut self, v: &Value) -> Result<&mut Session, &'static str> {
         let id = identifier(v, "session")?;
@@ -404,15 +481,17 @@ impl Worker {
         }
         let convert = factory("audioconvert")?;
         let resample = factory("audioresample")?;
+        // Metered before the mute volume so a muted speaker still sees their input.
+        let level = meter()?;
         let volume = factory("volume")?;
         let tee = factory("tee")?;
         volume.set_property("volume", if synthetic { 1.0f64 } else { 0.0f64 });
         tee.set_property("allow-not-linked", true);
-        for e in [&source, &convert, &resample, &volume, &tee] {
+        let chain = [&source, &convert, &resample, &level, &volume, &tee];
+        for e in chain {
             pipeline.add(e).map_err(|_| "media unavailable")?;
         }
-        gst::Element::link_many([&source, &convert, &resample, &volume, &tee])
-            .map_err(|_| "media unavailable")?;
+        gst::Element::link_many(chain).map_err(|_| "media unavailable")?;
         if pipeline.set_state(gst::State::Playing).is_err() {
             let _ = pipeline.set_state(gst::State::Null);
             return Err("media unavailable");
@@ -420,6 +499,9 @@ impl Worker {
         self.session = Some(Session {
             id,
             pipeline,
+            source,
+            meter: level,
+            input_level: 0.0,
             tee,
             microphone_volume: volume,
             muted: !synthetic,
@@ -461,7 +543,7 @@ impl Worker {
                 return Err("invalid credentials");
             }
         }
-        let queue = factory("queue")?;
+        let queue = leaky_queue()?;
         let convert = factory("audioconvert")?;
         let resample = factory("audioresample")?;
         let enc = factory("opusenc")?;
@@ -495,7 +577,7 @@ impl Worker {
             .ok_or("media unavailable")?;
         let queue_pad = branch[0].static_pad("sink").ok_or("media unavailable")?;
         tee_pad.link(&queue_pad).map_err(|_| "media unavailable")?;
-        let sink_queue = factory("queue")?;
+        let sink_queue = leaky_queue()?;
         let incoming_caps = factory("capsfilter")?;
         incoming_caps.set_property(
             "caps",
@@ -508,6 +590,7 @@ impl Worker {
         let depay = factory("rtpopusdepay")?;
         let dec = factory("opusdec")?;
         let sink_convert = factory("audioconvert")?;
+        let sink_meter = meter()?;
         let sink_volume = factory("volume")?;
         let sink = factory(if synthetic { "fakesink" } else { "pulsesink" })?;
         sink.set_property("async", false);
@@ -521,6 +604,7 @@ impl Worker {
             depay,
             dec,
             sink_convert,
+            sink_meter.clone(),
             sink_volume.clone(),
             sink,
         ];
@@ -582,6 +666,7 @@ impl Worker {
             peer_id,
             Peer {
                 rtc,
+                level: 0.0,
                 branch,
                 tee_pad,
                 sink: output,
@@ -743,6 +828,11 @@ impl Worker {
                 }
                 let rtc = factory("webrtcbin")?;
                 rtc.set_property_from_str("ice-transport-policy", "relay");
+                if let Err(reason) = open_default("pulsesrc", gst::State::Paused, "no-input")
+                    .and_then(|_| open_default("pulsesink", gst::State::Ready, "no-output"))
+                {
+                    return Ok(json!({"available":false,"backend":"gstreamer","reason":reason}));
+                }
                 Ok(
                     json!({"available":true,"backend":"gstreamer","version":gst::version_string().to_string()}),
                 )
@@ -756,23 +846,29 @@ impl Worker {
             "peer_create" => {
                 let result = self.create_peer(v);
                 if matches!(result, Err("media unavailable")) {
+                    // A half-built branch may remain in the shared pipeline.
+                    if let Some(s) = self.session.as_ref() {
+                        let _ = self.tx.try_send(Message::Event(
+                            json!({"v":1,"event":"ended","session":s.id,"state":"media-failed","reason":"element"}),
+                        ));
+                    }
                     self.stop();
                 }
                 result
             }
             "peer_close" => self.close_peer(v),
-            "local_description" | "remote_description" => {
-                let result = self.description(
-                    v,
-                    v.get("op").and_then(Value::as_str) == Some("local_description"),
-                );
-                if matches!(result, Err("media negotiation failed")) {
+            op @ ("local_description" | "remote_description" | "ice" | "configure") => {
+                let result = match op {
+                    "ice" => self.ice(v),
+                    "configure" => self.configure(v),
+                    _ => self.description(v, op == "local_description"),
+                };
+                // Every failure here belongs to one teammate: close only that link.
+                if result.is_err() {
                     let _ = self.close_peer(v);
                 }
                 result
             }
-            "ice" => self.ice(v),
-            "configure" => self.configure(v),
             "mute" => {
                 let muted = bool_field(v, "muted")?;
                 let s = self.session(v)?;
@@ -793,12 +889,75 @@ impl Worker {
                 p.volume.set_property("volume", level);
                 Ok(json!({}))
             }
-            "stats" => {
-                self.peer(v)?;
-                Ok(json!({"audioLevel":null}))
-            }
+            "stats" => Ok(json!({"audioLevel":self.peer(v)?.level})),
             _ => Err("invalid operation"),
         }
+    }
+    /// Pipeline bus: levels update meters; a teammate's branch error closes only that peer.
+    fn drain_bus(&mut self) -> Vec<Value> {
+        let mut events = Vec::new();
+        while let Some(msg) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.pipeline.bus())
+            .and_then(|bus| {
+                bus.pop_filtered(&[
+                    gst::MessageType::Error,
+                    gst::MessageType::Eos,
+                    gst::MessageType::Element,
+                ])
+            })
+        {
+            let Some(s) = self.session.as_mut() else {
+                break;
+            };
+            let src = msg.src();
+            let owner = src.and_then(|src| {
+                s.peers
+                    .iter()
+                    .find(|(_, p)| p.owns(src))
+                    .map(|(id, p)| (id.clone(), p))
+            });
+            if let gst::MessageView::Element(element) = msg.view() {
+                let Some(level) = element.structure().and_then(level_value) else {
+                    continue;
+                };
+                if src == Some(s.meter.upcast_ref()) {
+                    let rounded = (level * 100.0).round() / 100.0;
+                    if rounded != s.input_level {
+                        s.input_level = rounded;
+                        events.push(json!({"v":1,"event":"level","session":s.id,"level":rounded}));
+                    }
+                } else if let Some((id, _)) = owner {
+                    if let Some(p) = s.peers.get_mut(&id) {
+                        p.level = level;
+                    }
+                }
+                continue;
+            }
+            if let (gst::MessageView::Error(_), Some((peer, p))) = (msg.view(), owner) {
+                let sink = p.sink.last().map(|e| e.upcast_ref::<gst::Object>());
+                let reason = if src == sink { "sink" } else { "element" };
+                events.push(json!({"v":1,"event":"ended","session":s.id,"peer":peer,"state":"media-failed","reason":reason}));
+                let fake = json!({"session":s.id,"peer":peer});
+                let _ = self.close_peer(&fake);
+                continue;
+            }
+            // A late message from an already closed teammate's branch is not ours.
+            if !src.is_some_and(|src| {
+                src == s.pipeline.upcast_ref::<gst::Object>() || src.has_as_ancestor(&s.pipeline)
+            }) {
+                continue;
+            }
+            let reason = if src == Some(s.source.upcast_ref()) {
+                "no-source"
+            } else {
+                "element"
+            };
+            events.push(json!({"v":1,"event":"ended","session":s.id,"state":"media-failed","reason":reason}));
+            self.stop();
+        }
+        events
     }
     fn expire(&mut self) -> Vec<Value> {
         let mut events = Vec::new();
@@ -870,17 +1029,8 @@ fn run(rx: Receiver<Message>, tx: SyncSender<Message>) -> io::Result<()> {
         next_generation: 0,
     };
     loop {
-        let failed = worker
-            .session
-            .as_ref()
-            .and_then(|s| s.pipeline.bus())
-            .and_then(|bus| bus.pop_filtered(&[gst::MessageType::Error, gst::MessageType::Eos]))
-            .is_some();
-        if failed {
-            if let Some(s) = worker.session.as_ref() {
-                safe_write(&json!({"v":1,"event":"ended","session":s.id,"state":"media-failed"}))?;
-            }
-            worker.stop();
+        for event in worker.drain_bus() {
+            safe_write(&event)?;
         }
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(Message::Event(mut event)) => {
@@ -896,6 +1046,13 @@ fn run(rx: Receiver<Message>, tx: SyncSender<Message>) -> io::Result<()> {
                         .unwrap_or(false);
                     if !valid {
                         continue;
+                    }
+                    // A connected link starts a fresh renegotiation budget.
+                    if event.get("state").and_then(Value::as_str) == Some("connected") {
+                        if let Some(p) = worker.session.as_mut().and_then(|s| s.peers.get_mut(peer))
+                        {
+                            p.descriptions = 0;
+                        }
                     }
                 }
                 if let Some(obj) = event.as_object_mut() {
@@ -1265,5 +1422,117 @@ mod tests {
         offerer.stop();
         answerer.stop();
         result.unwrap();
+    }
+    fn synthetic_worker(peers: &[&str]) -> Worker {
+        gst::init().unwrap();
+        let (tx, _rx) = mpsc::sync_channel(128);
+        let mut w = Worker {
+            session: None,
+            tx,
+            next_generation: 0,
+        };
+        w.start_inner(&json!({"session":"s"}), true).unwrap();
+        for peer in peers {
+            w.handle(&json!({"v":1,"op":"peer_create","session":"s","peer":peer}))
+                .unwrap();
+        }
+        w
+    }
+    #[test]
+    fn peer_queues_are_leaky_and_bounded() {
+        let mut w = synthetic_worker(&["p"]);
+        let p = &w.session.as_ref().unwrap().peers["p"];
+        for queue in [&p.branch[0], &p.sink[0]] {
+            let leaky = queue.property_value("leaky");
+            let (_, value) = gst::glib::EnumValue::from_value(&leaky).unwrap();
+            assert_eq!(value.nick(), "downstream");
+            assert_eq!(queue.property::<u32>("max-size-buffers"), 10);
+            assert_eq!(queue.property::<u64>("max-size-time"), 0);
+            assert_eq!(queue.property::<u32>("max-size-bytes"), 0);
+        }
+        assert_eq!(
+            p.sink[5].factory().unwrap().name(),
+            "level",
+            "receive branch is metered before the teammate volume"
+        );
+        w.stop();
+    }
+    #[test]
+    fn ice_server_limits_match_desktop_parent() {
+        let expires_at = now() + 120;
+        let server = |urls: usize| json!({"urls":vec!["turn:turn.amsaccess.com:3478"; urls],"username":"u","credential":"p"});
+        let ok = json!({"ice_servers":vec![server(8); 8],"expires_at":expires_at});
+        assert_eq!(turn_servers(&ok).unwrap().0.len(), 64);
+        for bad in [vec![server(8); 9], vec![server(9)]] {
+            assert!(turn_servers(&json!({"ice_servers":bad,"expires_at":expires_at})).is_err());
+        }
+    }
+    #[test]
+    fn peer_errors_close_only_that_peer() {
+        let mut w = synthetic_worker(&["a", "b"]);
+        let bad = json!({"v":1,"op":"remote_description","session":"s","peer":"a","description":{"type":"offer","sdp":"v=0\r\nm=video 9 RTP/AVP 96\r\n"}});
+        assert_eq!(w.handle(&bad), Err("invalid description"));
+        let peers = &w.session.as_ref().unwrap().peers;
+        assert!(!peers.contains_key("a") && peers.contains_key("b"));
+        // A teammate's output failing closes that link with a typed reason.
+        let sink = peers["b"].sink.last().unwrap().clone();
+        let bus = w.session.as_ref().unwrap().pipeline.bus().unwrap();
+        bus.post(
+            gst::message::Error::builder(gst::ResourceError::OpenWrite, "gone")
+                .src(&sink)
+                .build(),
+        )
+        .unwrap();
+        let events = w.drain_bus();
+        assert!(events
+            .iter()
+            .any(|e| e["peer"] == "b" && e["reason"] == "sink"));
+        assert!(w.session.as_ref().unwrap().peers.is_empty());
+        bus.post(
+            gst::message::Error::builder(gst::ResourceError::OpenWrite, "late")
+                .src(&sink)
+                .build(),
+        )
+        .unwrap();
+        assert!(w.drain_bus().is_empty());
+        assert!(w.session.is_some());
+        // Only the shared microphone chain ends the session.
+        let source = w.session.as_ref().unwrap().source.clone();
+        bus.post(
+            gst::message::Error::builder(gst::ResourceError::Read, "unplugged")
+                .src(&source)
+                .build(),
+        )
+        .unwrap();
+        let events = w.drain_bus();
+        assert!(events
+            .iter()
+            .any(|e| e["state"] == "media-failed" && e["reason"] == "no-source"));
+        assert!(w.session.is_none());
+    }
+    #[test]
+    fn level_messages_become_linear_audio_levels() {
+        let mut w = synthetic_worker(&["p"]);
+        assert_eq!(level_value(&gst::Structure::new_empty("other")), None);
+        assert_eq!(
+            w.handle(&json!({"v":1,"op":"stats","session":"s","peer":"p"}))
+                .unwrap()["audioLevel"],
+            0.0
+        );
+        // The synthetic sine source is loud; its real `level` messages must parse,
+        // and must keep flowing while peer "p" never negotiates (no tee stall).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut input = None;
+        while input.is_none() && Instant::now() < deadline {
+            input = w
+                .drain_bus()
+                .into_iter()
+                .find(|e| e["event"] == "level")
+                .and_then(|e| e["level"].as_f64());
+            thread::sleep(Duration::from_millis(50));
+        }
+        w.stop();
+        let input = input.expect("no input level event");
+        assert!(input > 0.1 && input <= 1.0, "{input}");
     }
 }

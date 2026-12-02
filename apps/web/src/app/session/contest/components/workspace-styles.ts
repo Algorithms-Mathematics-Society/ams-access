@@ -95,6 +95,7 @@ export const CONTEST_STYLES = `
 [data-contest-page] .pb-body code { font-family:var(--font-family-mono); font-size:var(--font-size-sm); background:var(--color-background-muted); color:var(--color-text-primary); padding:var(--spacing-0-5) var(--spacing-1); border-radius:var(--radius-element); }
 [data-contest-page] .pb-body pre { background:var(--color-background-card); border:var(--border-width) solid var(--color-border); border-radius:var(--radius-container); padding:var(--spacing-4); overflow:auto; margin:var(--spacing-3) 0; }
 [data-contest-page] .pb-body pre code { background:none; border:none; padding:0; color:var(--color-text-primary); }
+[data-contest-page] .contest-assistant-panel .pb-body pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 [data-contest-page] .pb-sample-block { position:relative; margin:var(--spacing-4) 0; }
 [data-contest-page] .pb-sample-block pre { margin:0; padding-top:var(--spacing-10); }
 [data-contest-page] .pb-copy-button { position:absolute; top:var(--spacing-2); right:var(--spacing-2); min-height:var(--spacing-6); padding:var(--spacing-1) var(--spacing-2); border-radius:var(--radius-element); border:var(--border-width) solid transparent; background:var(--color-background-muted); color:var(--color-text-primary); font-family:var(--font-family-body); font-size:var(--font-size-xs); cursor:pointer; }
@@ -116,7 +117,6 @@ export const CONTEST_STYLES = `
  [data-contest-page] .contest-body[data-editor-focus="true"] .contest-problem-pane { display:none; }
  [data-contest-page] .contest-topbar { flex-wrap:wrap; gap:var(--spacing-3); padding:var(--spacing-3) var(--spacing-4); }
  [data-contest-page] .contest-topbar-actions { flex:none !important; flex-wrap:wrap !important; }
- [data-contest-page] .contest-topbar-voice { flex-wrap:wrap !important; }
  [data-contest-page] .contest-footer { flex-wrap:wrap; gap:var(--spacing-2); padding:var(--spacing-3) var(--spacing-4); }
  [data-contest-page] .contest-footer-statuses { flex-wrap:wrap; gap:var(--spacing-2) var(--spacing-3); }
  [data-contest-page] .contest-footer-summary { white-space:normal; }

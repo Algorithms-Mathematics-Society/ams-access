@@ -131,7 +131,8 @@ export const QuestionRail = memo(function QuestionRail({
           </>
         );
         return sidebarCollapsed ? (
-          <VStack gap={1} style={{ flexShrink: 0 }}>
+          // Same padding as the question list below, so both columns line up.
+          <VStack gap={1} padding={2} style={{ flexShrink: 0, paddingBottom: 0 }}>
             {toggles}
           </VStack>
         ) : (

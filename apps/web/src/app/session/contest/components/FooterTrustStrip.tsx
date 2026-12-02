@@ -21,6 +21,7 @@ export interface FooterTrustStripProps {
   attemptedQuestionCount: number;
   acceptedQuestionCount: number;
   remainingQuestionCount: number;
+  voiceTargetRef: (node: HTMLDivElement | null) => void;
 }
 
 export function FooterTrustStrip({
@@ -36,6 +37,7 @@ export function FooterTrustStrip({
   attemptedQuestionCount,
   acceptedQuestionCount,
   remainingQuestionCount,
+  voiceTargetRef,
 }: FooterTrustStripProps) {
   // Camera *health*, not presence.
   //
@@ -162,6 +164,14 @@ export function FooterTrustStrip({
           <Keyboard size={15} aria-hidden="true" />
           {footerStatusDot("var(--color-text-green)")}
         </HStack>
+        <HStack
+          ref={voiceTargetRef}
+          className="contest-footer-voice"
+          gap={2}
+          align="center"
+          wrap="wrap"
+          style={{ minWidth: 0, maxWidth: "100%" }}
+        />
       </HStack>
       <Text type="supporting" hasTabularNumbers className="contest-footer-summary">
         Q{activeQ + 1}/{questions.length} · {attemptedQuestionCount} attempted ·{" "}
