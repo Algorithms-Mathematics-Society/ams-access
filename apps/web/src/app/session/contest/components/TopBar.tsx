@@ -180,15 +180,16 @@ export function TopBar({
         </Text>
       </HStack>
       <CountdownBadge clock={clock} onExpiry={handleContestExpiry} />
-      <BatteryStatus />
       <HStack
         gap={2}
         align="center"
         justify="end"
         wrap="nowrap"
         className="contest-topbar-actions"
-        style={{ flex: "0 0 auto", minWidth: 0, maxWidth: "100%", marginInlineStart: "auto" }}
+        // Grows like the left group, so the timer between them sits centred.
+        style={{ flex: "1 1 0", minWidth: 0, maxWidth: "100%", marginInlineStart: "auto" }}
       >
+        <BatteryStatus />
         <ThemeToggle />
         <ContestInformation
           contest={contest}
