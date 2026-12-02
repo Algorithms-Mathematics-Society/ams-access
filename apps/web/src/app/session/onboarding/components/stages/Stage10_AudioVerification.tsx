@@ -101,7 +101,9 @@ export function Stage10_AudioVerification({
         // source and produces silence for the whole contest. Passing on that
         // is the one outcome this check must never produce.
         const input = stream.getAudioTracks()[0];
-        if (!input || input.readyState === "ended" || input.muted) {
+        // A track can report muted for a moment right after capture starts, so
+        // a mute is judged at the deadline below, not here.
+        if (!input || input.readyState === "ended") {
           stopMediaStream(stream);
           throw new DOMException("no usable microphone", "NotFoundError");
         }
@@ -146,14 +148,17 @@ export function Stage10_AudioVerification({
           if (cancelled || completedRef.current) return;
           if (passTimer) clearTimeout(passTimer);
           cancelAttempt();
+          // Let "Try microphone again" start a fresh attempt after a loss.
+          retryQueuedRef.current = false;
+          setLevel(0);
           setMissing(true);
           setPhase("fail");
         };
+        // Webviews fire "mute" for brief capture interruptions, so only an ended
+        // track fails at once; a mute that lasts to the deadline fails there.
         input.addEventListener("ended", lost);
-        input.addEventListener("mute", lost);
         passTimer = setTimeout(() => {
           input.removeEventListener("ended", lost);
-          input.removeEventListener("mute", lost);
           if (cancelled || completedRef.current) return;
           if (input.readyState !== "live" || input.muted) return lost();
           completedRef.current = true;
