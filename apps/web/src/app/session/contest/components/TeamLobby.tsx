@@ -165,9 +165,7 @@ export function TeamLobby({
               `${board.readiness?.ready ?? 0} of ${board.readiness?.needed ?? 0} locked in`
             }
             variant={
-              (board.readiness?.ready ?? 0) >= (board.readiness?.needed ?? 1)
-                ? "success"
-                : "accent"
+              (board.readiness?.ready ?? 0) >= (board.readiness?.needed ?? 1) ? "success" : "accent"
             }
           />
           <HStack gap={3} align="center" wrap="wrap">
@@ -251,7 +249,7 @@ export function TeamLobby({
         {/* A part is a choice, so each one is the control that takes it --
             not a row with the action parked at its far edge and the thing you
             need to read in order to choose hidden behind "Details". */}
-        <div className="team-lobby-parts" role="list">
+        <div className="team-lobby-parts" role="group" aria-label="Parts">
           {board.parts.map((part) => {
             const mine = part.holder_is_me;
             const taken = part.holder !== null && !mine;
@@ -269,7 +267,6 @@ export function TeamLobby({
               <button
                 key={part.label}
                 type="button"
-                role="listitem"
                 aria-pressed={mine}
                 aria-label={
                   mine
