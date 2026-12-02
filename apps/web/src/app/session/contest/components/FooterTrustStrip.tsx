@@ -31,7 +31,6 @@ export interface FooterTrustStripProps {
   attemptedQuestionCount: number;
   acceptedQuestionCount: number;
   remainingQuestionCount: number;
-  sidebarCollapsed: boolean;
   cameraPreviewAvailable: boolean;
   cameraPreviewVisible: boolean;
   onToggleCameraPreview: () => void;
@@ -51,7 +50,6 @@ export function FooterTrustStrip({
   attemptedQuestionCount,
   acceptedQuestionCount,
   remainingQuestionCount,
-  sidebarCollapsed,
   cameraPreviewAvailable,
   cameraPreviewVisible,
   onToggleCameraPreview,
@@ -190,25 +188,23 @@ export function FooterTrustStrip({
           wrap="wrap"
           style={{ minWidth: 0, maxWidth: "100%" }}
         />
-        {sidebarCollapsed && (
-          <IconButton
-            label={cameraPreviewVisible ? "Hide camera preview" : "Show camera preview"}
-            tooltip={
-              cameraPreviewAvailable
-                ? cameraPreviewVisible
-                  ? "Hide camera preview"
-                  : "Show camera preview"
-                : "Camera preview is not available yet"
-            }
-            icon={<Camera size={16} />}
-            variant="secondary"
-            size="sm"
-            aria-expanded={cameraPreviewVisible}
-            aria-controls="contest-camera-preview"
-            isDisabled={!cameraPreviewAvailable}
-            onClick={onToggleCameraPreview}
-          />
-        )}
+        <IconButton
+          label={cameraPreviewVisible ? "Hide camera preview" : "Show camera preview"}
+          tooltip={
+            cameraPreviewAvailable
+              ? cameraPreviewVisible
+                ? "Hide camera preview"
+                : "Show camera preview"
+              : "Camera preview is not available yet"
+          }
+          icon={<Camera size={16} />}
+          variant="secondary"
+          size="sm"
+          aria-expanded={cameraPreviewVisible}
+          aria-controls="contest-camera-preview"
+          isDisabled={!cameraPreviewAvailable}
+          onClick={onToggleCameraPreview}
+        />
       </HStack>
       <Text type="supporting" hasTabularNumbers className="contest-footer-summary">
         Q{activeQ + 1}/{questions.length} · {attemptedQuestionCount} attempted ·{" "}

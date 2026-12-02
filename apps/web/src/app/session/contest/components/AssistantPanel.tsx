@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { Grip, Move, X } from "lucide-react";
+import { X } from "lucide-react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
@@ -13,17 +13,8 @@ import {
   ProctorApiError,
   type DocsMessage,
 } from "../../../../lib/proctor-api";
-import { assistantMarkdownToHtml } from "./assistant-markdown";
 import { acquireOrdinaryEscape } from "../escape-ownership";
-import {
-  ASSISTANT_PANEL_LAYOUT_KEY,
-  ASSISTANT_PANEL_LAYOUT_RESET_EVENT,
-  clampAssistantPanelLayout,
-  defaultAssistantPanelLayout,
-  readAssistantPanelLayout,
-  resizeAssistantPanelLayout,
-  type AssistantPanelLayout,
-} from "../assistant-panel-layout";
+import { assistantMarkdownToHtml } from "./assistant-markdown";
 import {
   MAX_QUESTION_CHARS,
   MAX_QUESTION_WORDS,
@@ -48,6 +39,8 @@ const NO_CLIPBOARD = {
 export interface AssistantPanelProps {
   contestUid: string;
   onClose: () => void;
+  /** Percent of the contest body. */
+  width: number;
 }
 
 /** The documentation assistant: one chat per contest on the left of the
@@ -63,35 +56,12 @@ export const AssistantPanel = memo(function AssistantPanel(props: AssistantPanel
 const sendShortcut = () =>
   typeof navigator !== "undefined" && /^Mac/.test(navigator.platform) ? "⌘+Enter" : "Ctrl+Enter";
 
-function ContestAssistantPanel({ contestUid, onClose }: AssistantPanelProps) {
+function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelProps) {
   const [messages, setMessages] = useState<DocsMessage[]>([]);
   const [question, setQuestion] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
-  const [layout, setLayout] = useState<AssistantPanelLayout>({
-    left: 0,
-    top: 16,
-    width: 600,
-    height: 720,
-  });
-  const [layoutReady, setLayoutReady] = useState(false);
-  const [bounds, setBounds] = useState({ width: 0, height: 0 });
-  const displayLayout = clampAssistantPanelLayout(layout, bounds);
-  const layoutRef = useRef(layout);
-  layoutRef.current = layout;
-  const layoutReadyRef = useRef(false);
-  layoutReadyRef.current = layoutReady;
-  const interaction = useRef<{
-    kind: "move" | "resize";
-    pointerId: number;
-    x: number;
-    y: number;
-    layout: AssistantPanelLayout;
-    preferred: AssistantPanelLayout;
-  } | null>(null);
-  const skipHandleClick = useRef(false);
-  const panel = useRef<HTMLElement | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement | null>(null);
   const refocus = useRef(false);
@@ -123,197 +93,6 @@ function ContestAssistantPanel({ contestUid, onClose }: AssistantPanelProps) {
 
   const words = countWords(question);
   const tooLong = words > MAX_QUESTION_WORDS || question.length > MAX_QUESTION_CHARS;
-
-  useEffect(() => {
-    const body = panel.current?.parentElement;
-    if (!body) return;
-    const measure = () => {
-      const rect = body.getBoundingClientRect();
-      const bounds = { width: rect.width, height: rect.height };
-      setBounds((current) =>
-        current.width === bounds.width && current.height === bounds.height ? current : bounds
-      );
-      if (!layoutReady) {
-        let saved: string | null = null;
-        try {
-          saved = localStorage.getItem(ASSISTANT_PANEL_LAYOUT_KEY);
-        } catch {
-          // The contest remains usable when layout preferences cannot be read.
-        }
-        const next = readAssistantPanelLayout(saved, bounds);
-        layoutRef.current = next;
-        setLayout(next);
-        setLayoutReady(true);
-      }
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(body);
-    return () => observer.disconnect();
-  }, [layoutReady]);
-
-  useEffect(() => {
-    if (!layoutReady) return;
-    const timer = window.setTimeout(() => {
-      try {
-        localStorage.setItem(ASSISTANT_PANEL_LAYOUT_KEY, JSON.stringify(layout));
-      } catch {
-        // Layout is a convenience; storage failure must not block chat.
-      }
-    }, 200);
-    return () => window.clearTimeout(timer);
-  }, [layout, layoutReady]);
-
-  useEffect(() => {
-    const reset = () => {
-      const body = panel.current?.parentElement;
-      if (!body) return;
-      interaction.current = null;
-      skipHandleClick.current = false;
-      const rect = body.getBoundingClientRect();
-      const next = defaultAssistantPanelLayout({ width: rect.width, height: rect.height });
-      layoutRef.current = next;
-      setLayout(next);
-      try {
-        localStorage.setItem(ASSISTANT_PANEL_LAYOUT_KEY, JSON.stringify(next));
-      } catch {
-        // Resetting the workspace still works if storage is unavailable.
-      }
-    };
-    window.addEventListener(ASSISTANT_PANEL_LAYOUT_RESET_EVENT, reset);
-    return () => window.removeEventListener(ASSISTANT_PANEL_LAYOUT_RESET_EVENT, reset);
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (!layoutReadyRef.current) return;
-      try {
-        localStorage.setItem(ASSISTANT_PANEL_LAYOUT_KEY, JSON.stringify(layoutRef.current));
-      } catch {
-        // Closing the panel must not fail if layout storage is unavailable.
-      }
-    },
-    []
-  );
-
-  function beginInteraction(kind: "move" | "resize", event: React.PointerEvent<HTMLButtonElement>) {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    skipHandleClick.current = true;
-    interaction.current = {
-      kind,
-      pointerId: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      layout:
-        kind === "move"
-          ? { ...layout, left: displayLayout.left, top: displayLayout.top }
-          : displayLayout,
-      preferred: layout,
-    };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  }
-
-  function updateInteraction(event: React.PointerEvent<HTMLButtonElement>) {
-    const active = interaction.current;
-    const body = panel.current?.parentElement;
-    if (!active || active.pointerId !== event.pointerId || !body) return;
-    const dx = event.clientX - active.x;
-    const dy = event.clientY - active.y;
-    const rect = body.getBoundingClientRect();
-    const preferred =
-      active.kind === "move"
-        ? {
-            ...clampAssistantPanelLayout(
-              { ...active.layout, left: active.layout.left + dx, top: active.layout.top + dy },
-              { width: rect.width, height: rect.height }
-            ),
-            width: active.preferred.width,
-            height: active.preferred.height,
-          }
-        : resizeAssistantPanelLayout(
-            active.preferred,
-            active.layout,
-            { x: dx, y: dy },
-            { width: rect.width, height: rect.height }
-          );
-    layoutRef.current = preferred;
-    setLayout(preferred);
-  }
-
-  function finishInteraction() {
-    try {
-      localStorage.setItem(ASSISTANT_PANEL_LAYOUT_KEY, JSON.stringify(layoutRef.current));
-    } catch {
-      // Layout persistence is best-effort.
-    }
-    interaction.current = null;
-    window.setTimeout(() => {
-      skipHandleClick.current = false;
-    }, 0);
-  }
-
-  function adjustWithKeyboard(
-    kind: "move" | "resize",
-    event: React.KeyboardEvent<HTMLButtonElement>
-  ) {
-    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
-    const body = panel.current?.parentElement;
-    if (!body) return;
-    event.preventDefault();
-    const step = event.shiftKey ? 40 : 16;
-    const delta = {
-      x: event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0,
-      y: event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0,
-    };
-    const rect = body.getBoundingClientRect();
-    const current = layoutRef.current;
-    const preferred =
-      kind === "move"
-        ? {
-            ...clampAssistantPanelLayout(
-              { ...current, left: displayLayout.left + delta.x, top: displayLayout.top + delta.y },
-              { width: rect.width, height: rect.height }
-            ),
-            width: current.width,
-            height: current.height,
-          }
-        : resizeAssistantPanelLayout(current, displayLayout, delta, {
-            width: rect.width,
-            height: rect.height,
-          });
-    layoutRef.current = preferred;
-    setLayout(preferred);
-  }
-
-  function nudgeFromClick(kind: "move" | "resize") {
-    if (skipHandleClick.current) return;
-    const body = panel.current?.parentElement;
-    if (!body) return;
-    const rect = body.getBoundingClientRect();
-    const current = layoutRef.current;
-    const preferred =
-      kind === "move"
-        ? {
-            ...clampAssistantPanelLayout(
-              { ...current, left: displayLayout.left + 16 },
-              { width: rect.width, height: rect.height }
-            ),
-            width: current.width,
-            height: current.height,
-          }
-        : resizeAssistantPanelLayout(
-            current,
-            displayLayout,
-            { x: 16, y: 0 },
-            {
-              width: rect.width,
-              height: rect.height,
-            }
-          );
-    layoutRef.current = preferred;
-    setLayout(preferred);
-  }
 
   // Native lockdown swallows Escape at window capture; own it while focus is
   // in this panel, the way ReferencePanel does.
@@ -370,24 +149,15 @@ function ContestAssistantPanel({ contestUid, onClose }: AssistantPanelProps) {
       gap={0}
       className="contest-assistant-panel"
       aria-label="Documentation assistant"
+      width={`${width}%`}
       {...NO_CLIPBOARD}
-      ref={(el: HTMLElement | null) => {
-        panel.current = el;
-      }}
       style={{
-        position: "absolute",
-        left: displayLayout.left,
-        top: displayLayout.top,
-        width: displayLayout.width,
-        height: displayLayout.height,
-        minWidth: 0,
+        flexShrink: 0,
         minHeight: 0,
+        minWidth: 0,
         overflow: "hidden",
-        border: "var(--border-width) solid var(--color-border)",
-        borderRadius: "var(--radius-container)",
+        borderRight: "var(--border-width) solid var(--color-border)",
         background: "var(--color-background-body)",
-        boxShadow: "var(--shadow-high)",
-        zIndex: 5,
       }}
     >
       <HStack
@@ -400,42 +170,6 @@ function ContestAssistantPanel({ contestUid, onClose }: AssistantPanelProps) {
         <VStack gap={1} style={{ minWidth: 0 }}>
           <Text type="label">Docs assistant</Text>
         </VStack>
-        <HStack gap={1} align="center">
-          <IconButton
-            label="Move docs assistant"
-            tooltip="Drag to move; use arrow keys to nudge"
-            variant="ghost"
-            size="sm"
-            icon={<Move size={16} />}
-            onClick={() => nudgeFromClick("move")}
-            onPointerDown={(event: React.PointerEvent<HTMLButtonElement>) =>
-              beginInteraction("move", event)
-            }
-            onPointerMove={updateInteraction}
-            onPointerUp={finishInteraction}
-            onPointerCancel={finishInteraction}
-            onKeyDown={(event: React.KeyboardEvent<HTMLButtonElement>) =>
-              adjustWithKeyboard("move", event)
-            }
-          />
-          <IconButton
-            label="Resize docs assistant"
-            tooltip="Drag to resize; use arrow keys to adjust"
-            variant="ghost"
-            size="sm"
-            icon={<Grip size={16} />}
-            onClick={() => nudgeFromClick("resize")}
-            onPointerDown={(event: React.PointerEvent<HTMLButtonElement>) =>
-              beginInteraction("resize", event)
-            }
-            onPointerMove={updateInteraction}
-            onPointerUp={finishInteraction}
-            onPointerCancel={finishInteraction}
-            onKeyDown={(event: React.KeyboardEvent<HTMLButtonElement>) =>
-              adjustWithKeyboard("resize", event)
-            }
-          />
-        </HStack>
         <IconButton
           label="Close docs assistant"
           tooltip="Close"

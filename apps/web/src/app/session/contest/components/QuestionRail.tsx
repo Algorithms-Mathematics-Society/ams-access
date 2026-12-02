@@ -26,7 +26,8 @@ export interface QuestionRailProps {
   questionStatusMap: Record<string, QuestionStatus>;
   acceptedQuestionCount: number;
   markedQuestionIds: string[];
-  cameraPreviewAvailable: boolean;
+  /** The camera preview is showing and docks at the bottom of the open rail. */
+  cameraPreviewVisible: boolean;
   /** Whether the full-screen C++ reference is showing instead of the split view. */
   referenceOpen: boolean;
   onToggleReference: () => void;
@@ -45,7 +46,7 @@ export const QuestionRail = memo(function QuestionRail({
   questionStatusMap,
   acceptedQuestionCount,
   markedQuestionIds,
-  cameraPreviewAvailable,
+  cameraPreviewVisible,
   referenceOpen,
   onToggleReference,
   assistantOpen = false,
@@ -63,7 +64,7 @@ export const QuestionRail = memo(function QuestionRail({
       style={{
         flexShrink: 0,
         paddingBottom:
-          !sidebarCollapsed && cameraPreviewAvailable ? "calc(var(--spacing-10) * 4)" : 0,
+          !sidebarCollapsed && cameraPreviewVisible ? "calc(var(--spacing-10) * 4)" : 0,
         minHeight: 0,
         minWidth: 0,
         overflow: "hidden",
@@ -127,7 +128,8 @@ export const QuestionRail = memo(function QuestionRail({
           </>
         );
         return sidebarCollapsed ? (
-          <VStack gap={1} style={{ flexShrink: 0 }}>
+          // Same padding as the question list below, so both columns line up.
+          <VStack gap={1} padding={2} style={{ flexShrink: 0, paddingBottom: 0 }}>
             {toggles}
           </VStack>
         ) : (

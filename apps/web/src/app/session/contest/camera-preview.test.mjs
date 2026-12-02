@@ -176,16 +176,24 @@ test("workspace camera toggle and voice controls share the bottom status area", 
     "utf8"
   );
   const rail = readFileSync(new URL("./components/QuestionRail.tsx", import.meta.url), "utf8");
+  const tile = readFileSync(new URL("./components/CameraTile.tsx", import.meta.url), "utf8");
   assert.match(footer, /ref=\{voiceTargetRef\}/);
-  assert.match(footer, /sidebarCollapsed && \(/);
+  // The toggle is always in the status row and hides the preview in either rail state.
+  assert.doesNotMatch(footer, /sidebarCollapsed/);
+  assert.match(tile, /\(inLobby \|\| !cameraCollapsed\)/);
   assert.match(
     footer,
     /label=\{cameraPreviewVisible \? "Hide camera preview" : "Show camera preview"\}/
   );
-  assert.doesNotMatch(rail, /cameraPreviewVisible|onToggleCameraPreview/);
+  // The open rail reserves room for the preview only while it is showing.
+  assert.match(rail, /!sidebarCollapsed && cameraPreviewVisible/);
+  assert.doesNotMatch(rail, /onToggleCameraPreview/);
   assert.match(source, /toolbarTarget=\{voiceFooterTarget\}/);
   assert.match(source, /voiceTargetRef=\{setVoiceFooterTarget\}/);
-  assert.match(source, /sidebarCollapsed=\{sidebarCollapsed\}/);
+  assert.match(
+    source,
+    /cameraPreviewVisible=\{!cameraCollapsed && Boolean\(cameraStream \?\? cameraError\)\}/
+  );
 });
 
 test("lobby camera occupies its own region even after the workspace preview was collapsed", () => {
