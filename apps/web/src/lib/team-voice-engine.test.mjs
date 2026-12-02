@@ -1234,8 +1234,7 @@ test("a microphone that will not open leaves the call on the one that works", as
   };
   const h = harness({
     acquireMicrophone: async (deviceId) => {
-      if (deviceId === "gone")
-        throw Object.assign(new Error("missing"), { name: "NotFoundError" });
+      if (deviceId === "gone") throw Object.assign(new Error("missing"), { name: "NotFoundError" });
       return { getTracks: () => [working], getAudioTracks: () => [working] };
     },
   });
@@ -1248,5 +1247,65 @@ test("a microphone that will not open leaves the call on the one that works", as
   assert.equal(h.session.getSnapshot().status, "connected", "the call stays up");
   assert.equal(h.session.getSnapshot().inputDevice, "", "the choice is not recorded");
   assert.equal(working.stops, 0, "the working microphone is not released");
+  h.session.stop();
+});
+
+test("a call that refuses the new microphone on one peer puts the old one back on the rest", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const first = h.tracks[0];
+  const [ok, bad] = h.pcs.map((pc) => pc.senders[0]);
+  const realReplace = bad.replaceTrack;
+  bad.replaceTrack = async (next) => {
+    if (next !== first) throw new Error("renegotiation failed");
+    return realReplace(next);
+  };
+  await assert.rejects(h.session.setInputDevice("headset"), /would not take that microphone/);
+  assert.equal(ok.track, first, "the sender that switched got the old track back");
+  assert.equal(bad.track, first);
+  assert.equal(first.stops, 0, "the working microphone is kept");
+  assert.equal(h.tracks.at(-1).stops, 1, "the refused microphone is released");
+  assert.equal(h.session.getSnapshot().inputDevice, "");
+  h.session.stop();
+});
+
+test("two quick microphone picks end on the second and never use the first", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  const one = h.session.setInputDevice("usb");
+  const two = h.session.setInputDevice("headset");
+  await Promise.all([one, two]);
+  await h.flush();
+  const used = h.tracks.filter((t) => t.deviceId === "usb");
+  assert.ok(
+    used.every((t) => t.stops > 0),
+    "a skipped pick is never left open"
+  );
+  assert.equal(h.session.getSnapshot().inputDevice, "headset");
+  const live = h.tracks.find((t) => t.deviceId === "headset");
+  assert.ok(h.pcs.every((pc) => pc.senders.every((s) => s.track === live)));
+  h.session.stop();
+});
+
+test("muting while the swap is pending leaves the new track matching the final mute state", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  h.session.setMuted(false);
+  let release;
+  const sender = h.pcs[0].senders[0];
+  const realReplace = sender.replaceTrack;
+  sender.replaceTrack = (next) =>
+    new Promise((resolve) => {
+      release = () => resolve(realReplace(next));
+    });
+  const pending = h.session.setInputDevice("headset");
+  await h.flush();
+  h.session.setMuted(true);
+  release();
+  await pending;
+  const swapped = h.tracks.at(-1);
+  assert.equal(swapped.deviceId, "headset");
+  assert.equal(h.session.getSnapshot().muted, true);
+  assert.equal(swapped.enabled, false);
   h.session.stop();
 });

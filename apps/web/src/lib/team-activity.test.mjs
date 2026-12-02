@@ -133,3 +133,16 @@ test("a display name cannot grow the notice without bound", () => {
     "A teammate took part 1",
   ]);
 });
+
+test("a burst of member changes cannot crowd out a revision sent for judging", () => {
+  const before = board(
+    ["a", "b", "c", "d"].map((id) => member({ member_uid: id, display_name: id }))
+  );
+  const after = board(
+    ["a", "b", "c", "d"].map((id) => member({ member_uid: id, display_name: id, part_label: "1" })),
+    { submitted_revision: 5, submitted_by: "vote" }
+  );
+  const out = texts(before, after);
+  assert.equal(out.length, 3);
+  assert.ok(out.includes("Revision 5 sent for judging"));
+});

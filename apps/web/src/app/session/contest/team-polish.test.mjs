@@ -730,3 +730,25 @@ test("voice owner portals the rail even when disabled and suspends its controls"
     assert.equal(seen[0]?.status ?? null, enabled ? "connected" : null);
   }
 });
+
+test("the team activity live region is mounted even with nothing to announce", () => {
+  const source = readFileSync(
+    new URL("./components/TeamActivityNotices.tsx", import.meta.url),
+    "utf8"
+  );
+  const exports = {};
+  const js = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  new Function("require", "exports", js)((name) => {
+    if (name === "react")
+      return { useState: (v) => [v, () => {}], useRef: (v) => ({ current: v }), useEffect() {} };
+    if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }) };
+    return { teamActivity: () => [] };
+  }, exports);
+  for (const suspended of [false, true]) {
+    const tree = exports.TeamActivityNotices({ board: null, suspended });
+    assert.equal(tree.props.role, "status");
+    assert.deepEqual(tree.props.children, []);
+  }
+});

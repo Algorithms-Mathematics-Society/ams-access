@@ -167,6 +167,8 @@ export function TeamBenchmarks({
     })();
     return () => {
       cancelled = true;
+      // A load cut short by a new selection must not leave "Reading the profile…" up.
+      setProfiling(false);
     };
     // `owners` follows `run`; `profiles` is read as a cache, never depended on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
