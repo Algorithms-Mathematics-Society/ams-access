@@ -15,6 +15,7 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { List, ListItem } from "@astryxdesign/core/List";
 import { voiceMemberRows } from "@/lib/team-voice-members";
+import { VoiceMemberStatus } from "./VoiceMemberStatus";
 import { Slider } from "@astryxdesign/core/Slider";
 import { Selector } from "@astryxdesign/core/Selector";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
@@ -42,6 +43,7 @@ export function TeamVoiceControls({
   projection,
   compact = false,
   toolbarTarget = null,
+  cameraTarget = null,
   lobbyTarget = null,
   membersTarget = null,
   renderMembers,
@@ -55,6 +57,7 @@ export function TeamVoiceControls({
   ) => ReactNode;
   compact?: boolean;
   toolbarTarget?: HTMLElement | null;
+  cameraTarget?: HTMLElement | null;
   lobbyTarget?: HTMLElement | null;
   contestUid: string;
   enabled: boolean;
@@ -78,7 +81,7 @@ export function TeamVoiceControls({
   });
   const linuxNative = typeof navigator !== "undefined" && navigator.platform === "Linux x86_64";
   const [nativeSupported, setNativeSupported] = useState(false);
-  const nativeProbe = useRef<Promise<boolean> | null>(null);
+  const nativeProbe = useRef<Promise<boolean | string> | null>(null);
   const connectPending = useRef(false);
   const supportsRtc = linuxNative ? nativeSupported : typeof RTCPeerConnection === "function";
   const [snapshot, setSnapshot] = useState<TeamVoiceSnapshot | null>(null);
@@ -121,7 +124,9 @@ export function TeamVoiceControls({
     const probe = probeLinuxVoice();
     nativeProbe.current = probe;
     void probe.then((available) => {
-      if (alive) setNativeSupported(available);
+      // Only success is cached: a missing device or busy helper is probed again on Join.
+      if (available !== true && nativeProbe.current === probe) nativeProbe.current = null;
+      if (alive) setNativeSupported(available !== false);
     });
     return () => {
       alive = false;
@@ -219,10 +224,11 @@ export function TeamVoiceControls({
       connectPending.current = false;
       return;
     }
-    if (!available) {
+    if (available !== true) {
       connectPending.current = false;
       setMessage(
-        "Team voice is unavailable in this app. Ask your organizer for a supported app build or device."
+        (typeof available === "string" && voiceErrorAdvice(available)) ||
+          "Team voice is unavailable in this app. Ask your organizer for a supported app build or device."
       );
       return;
     }
@@ -372,6 +378,7 @@ export function TeamVoiceControls({
       <TeamVoicePresentation
         compact={compact}
         toolbarTarget={toolbarTarget}
+        cameraTarget={cameraTarget}
         lobbyTarget={lobbyTarget}
         suspended={suspended}
         snapshot={snapshot}
@@ -432,6 +439,7 @@ export function TeamVoiceControls({
             {connected && !compact && (
               <Button
                 label={snapshot?.muted ? "Muted" : "Live"}
+                variant="secondary"
                 aria-label={
                   snapshot?.muted ? "Muted: unmute team microphone" : "Live: mute team microphone"
                 }
@@ -439,13 +447,6 @@ export function TeamVoiceControls({
                 aria-keyshortcuts="Control+Shift+M"
                 tooltip={`${snapshot?.muted ? "Unmute" : "Mute"} team microphone (Ctrl+Shift+M)`}
                 icon={snapshot?.muted ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
-                style={{
-                  background: snapshot?.muted ? undefined : "var(--color-success-muted)",
-                  borderColor: snapshot?.muted ? undefined : "var(--color-border-green)",
-                  color: snapshot?.muted
-                    ? "var(--color-text-secondary)"
-                    : "var(--color-text-green)",
-                }}
                 isDisabled={suspended}
                 onClick={toggleMute}
               />
@@ -512,7 +513,7 @@ export function TeamVoiceControls({
           )}
           {connected && (
             <VStack gap={1}>
-              {!linuxNative && (
+              {(!linuxNative || snapshot?.inputLevel != null) && (
                 <Text aria-label="Microphone input level">
                   {snapshot?.inputLevel == null
                     ? "Input level unavailable. Enable the local meter to check your microphone."
@@ -538,10 +539,14 @@ export function TeamVoiceControls({
                 {voiceMemberRows(team, snapshot).map(({ key, member, peer, status }) => (
                   <ListItem
                     key={key}
-                    label={<Text>{`${member.display_name}${member.is_me ? " (you)" : ""}`}</Text>}
+                    label={
+                      <HStack gap={2} align="center">
+                        <VoiceMemberStatus name={member.display_name} status={status} />
+                        <Text>{`${member.display_name}${member.is_me ? " (you)" : ""}`}</Text>
+                      </HStack>
+                    }
                     description={
                       <VStack gap={1}>
-                        <Text>{status}</Text>
                         {peer && (
                           <Slider
                             label={`${member.display_name} volume`}

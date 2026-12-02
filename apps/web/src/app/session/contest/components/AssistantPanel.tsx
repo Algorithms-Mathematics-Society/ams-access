@@ -14,6 +14,7 @@ import {
   type DocsMessage,
 } from "../../../../lib/proctor-api";
 import { acquireOrdinaryEscape } from "../escape-ownership";
+import { assistantMarkdownToHtml } from "./assistant-markdown";
 import {
   MAX_QUESTION_CHARS,
   MAX_QUESTION_WORDS,
@@ -264,6 +265,9 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
 }
 
 function Exchange({ message }: { message: DocsMessage }) {
+  const answer =
+    message.text ??
+    (message.outcome === "error" ? "The assistant could not answer this question." : "No answer.");
   return (
     <VStack gap={2}>
       <div
@@ -280,12 +284,19 @@ function Exchange({ message }: { message: DocsMessage }) {
         <Text>{message.question}</Text>
       </div>
       <VStack gap={2} style={{ minWidth: 0 }}>
-        <Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-          {message.text ??
-            (message.outcome === "error"
-              ? "The assistant could not answer this question."
-              : "No answer.")}
-        </Text>
+        <div
+          className="pb-body"
+          style={{ overflowWrap: "anywhere" }}
+          dangerouslySetInnerHTML={{
+            __html: assistantMarkdownToHtml(
+              answer,
+              message.reference?.url ?? null,
+              Array.isArray(message.images)
+                ? message.images.filter((url): url is string => typeof url === "string")
+                : []
+            ),
+          }}
+        />
         {message.reference && (
           <VStack gap={0} style={{ minWidth: 0 }}>
             <Text type="label">

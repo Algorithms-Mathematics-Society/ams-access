@@ -12,6 +12,75 @@ type Index = {
   titles?: string[];
 };
 export type BoostHit = { path: string; label: string; category: string };
+export type LibrarySection = { label: string; path: string };
+type LibraryRoute = {
+  hosts: readonly string[];
+  packRoot: string;
+  pathPattern?: RegExp;
+};
+type LibrarySectionRule = {
+  root: string;
+  depth: number;
+  canonicalChapter?: boolean;
+};
+type LibraryDescriptor = {
+  id: string;
+  label: string;
+  articleLabel: string;
+  downloadDefault?: boolean;
+  roots: readonly string[];
+  home: { kind: "pack" } | { kind: "root-index"; path: string };
+  searchRoots: readonly string[];
+  routes: readonly LibraryRoute[];
+  sectionRules: readonly LibrarySectionRule[];
+  sectionLabelPrefixes?: Readonly<Record<string, string>>;
+};
+export const LIBRARY_REGISTRY: readonly LibraryDescriptor[] = [
+  {
+    id: "boost",
+    label: "Boost",
+    articleLabel: "Boost reference article",
+    downloadDefault: true,
+    roots: ["boost/doc/html/", "boost/libs/", "boost/"],
+    home: { kind: "pack" },
+    searchRoots: ["boost/doc/html/", "boost/libs/", "boost/"],
+    routes: [
+      {
+        hosts: ["boost.org", "www.boost.org"],
+        packRoot: "boost/",
+        pathPattern: /^\/(?:doc\/libs\/[^/]+\/)?((?:libs|doc|more|tools)\/.*)$/,
+      },
+    ],
+    sectionRules: [
+      { root: "boost/doc/html/", depth: 1, canonicalChapter: true },
+      { root: "boost/libs/", depth: 1 },
+      { root: "boost/", depth: 1 },
+    ],
+  },
+  {
+    id: "json",
+    label: "JSON",
+    articleLabel: "JSON reference article",
+    roots: ["boost/nlohmann/"],
+    home: { kind: "root-index", path: "boost/nlohmann/index.html" },
+    searchRoots: ["boost/nlohmann/"],
+    routes: [{ hosts: ["json.nlohmann.me"], packRoot: "boost/nlohmann/" }],
+    sectionRules: [{ root: "boost/nlohmann/", depth: 2 }],
+    sectionLabelPrefixes: {
+      "features/": "Features",
+      "home/": "Home",
+      "integration/": "Integration",
+    },
+  },
+];
+export type LibraryReference = string;
+export type AvailableLibrary = {
+  id: LibraryReference;
+  label: string;
+  articleLabel: string;
+  home: string;
+  sections: LibrarySection[];
+};
 let indexPromise: Promise<Index> | null = null;
 let searchable: { path: string; label: string; text: string }[] | null = null;
 const blocks = new Map<string, Promise<Uint8Array>>();
@@ -77,20 +146,23 @@ async function readEntry(index: Index, path: string): Promise<string> {
   return decoder.decode(bytes.subarray(offset, offset + length));
 }
 /** The target of a `<meta http-equiv="refresh">` stub, if it stays in the book. */
-function redirectOf(html: string, from: string): string | null {
+function redirectOf(html: string, from: string, library?: LibraryReference): string | null {
   for (const [tag] of html.slice(0, 4096).matchAll(/<meta\b[^>]*>/gi)) {
     if (!/http-equiv\s*=\s*["']?refresh/i.test(tag)) continue;
     const url = /content\s*=\s*["'][^"']*?url\s*=\s*([^"'\s>]+)/i.exec(tag)?.[1];
-    return url ? resolveBoostHref(url, from) : null;
+    return url ? resolveBoostHref(url, from, library) : null;
   }
   return null;
 }
 /** Read a page, following Boost's redirect stubs. `path` is where it landed. */
-export async function readBoostPage(path: string): Promise<{ path: string; html: string }> {
+export async function readBoostPage(
+  path: string,
+  library?: LibraryReference
+): Promise<{ path: string; html: string }> {
   const index = await loadBoostIndex();
   let html = await readEntry(index, path);
   for (let hop = 0; hop < 3; hop++) {
-    const next = redirectOf(html, path);
+    const next = redirectOf(html, path, library);
     if (!next || !Object.hasOwn(index.files, next)) break;
     path = next;
     html = await readEntry(index, path);
@@ -103,8 +175,109 @@ export function labelBoost(path: string): string {
     .replace(/\.html?$/, "")
     .replace(/\//g, " · ");
 }
-const BOOST_SITE = /^(?:www\.)?boost\.org$/i;
-export function resolveBoostHref(href: string, from: string): string | null {
+export function getLibraryDescriptor(id: string): LibraryDescriptor | null {
+  return LIBRARY_REGISTRY.find((library) => library.id === id) ?? null;
+}
+export function libraryPageLabel(path: string, libraryId: LibraryReference): string {
+  const library = getLibraryDescriptor(libraryId);
+  const root = library?.roots
+    .filter((candidate) => path.startsWith(candidate))
+    .sort((a, b) => b.length - a.length)[0];
+  return root
+    ? path
+        .slice(root.length)
+        .replace(/\.html?$/, "")
+        .replace(/\//g, " · ")
+    : path;
+}
+function descriptorForPath(path: string): LibraryDescriptor | null {
+  const specificity = (library: LibraryDescriptor) =>
+    Math.max(
+      0,
+      ...library.roots.filter((root) => path.startsWith(root)).map((root) => root.length)
+    );
+  return (
+    LIBRARY_REGISTRY.filter((library) => specificity(library) > 0).sort(
+      (a, b) => specificity(b) - specificity(a)
+    )[0] ?? null
+  );
+}
+function ruleForPath(library: LibraryDescriptor, path: string): LibrarySectionRule | null {
+  return (
+    library.sectionRules
+      .filter((rule) => path.startsWith(rule.root))
+      .sort((a, b) => b.root.length - a.root.length)[0] ?? null
+  );
+}
+function sectionKey(library: LibraryDescriptor, path: string): string | null {
+  if (descriptorForPath(path)?.id !== library.id) return null;
+  const rule = ruleForPath(library, path);
+  if (!rule) return null;
+  const parts = path.slice(rule.root.length).split("/").slice(0, rule.depth);
+  const section = parts
+    .map((part) => part.replace(/\.html?$/, ""))
+    .filter((part) => part && part !== "index");
+  return section.length ? section.join("/") : null;
+}
+function sectionLabel(library: LibraryDescriptor, key: string): string {
+  for (const [prefix, label] of Object.entries(library.sectionLabelPrefixes ?? {})) {
+    if (key === prefix.slice(0, -1)) return label;
+    if (key.startsWith(prefix)) {
+      const detail = key.slice(prefix.length).replace(/_/g, " ");
+      return detail ? `${label} · ${detail.replace(/^./, (first) => first.toUpperCase())}` : label;
+    }
+  }
+  return key;
+}
+function libraryHome(index: Index, library: LibraryDescriptor): string | null {
+  if (library.home.kind === "pack") return index.home;
+  return Object.hasOwn(index.files, library.home.path) ? library.home.path : null;
+}
+export function librarySections(index: Index, libraryId: LibraryReference): LibrarySection[] {
+  const library = getLibraryDescriptor(libraryId);
+  if (!library) return [];
+  const paths = Object.keys(index.files);
+  const modules = new Map<string, string[]>();
+  for (const path of paths) {
+    if (path === libraryHome(index, library)) continue;
+    const key = sectionKey(library, path);
+    if (!key) continue;
+    modules.set(key, [...(modules.get(key) ?? []), path]);
+  }
+  return [...modules].map(([key, pages]) => {
+    const rule = ruleForPath(library, pages[0]);
+    const canonicalChapter =
+      rule?.canonicalChapter && pages.includes(`${rule.root}${key}.html`)
+        ? `${rule.root}${key}.html`
+        : null;
+    return {
+      label: sectionLabel(library, key),
+      path: canonicalChapter ?? pages.find((path) => path.endsWith("/index.html")) ?? pages[0],
+    };
+  });
+}
+export function availableLibraries(index: Index): AvailableLibrary[] {
+  return LIBRARY_REGISTRY.flatMap((library) => {
+    const home = libraryHome(index, library);
+    const sections = librarySections(index, library.id);
+    return home && sections.length
+      ? [
+          {
+            id: library.id,
+            label: library.label,
+            articleLabel: library.articleLabel,
+            home,
+            sections,
+          },
+        ]
+      : [];
+  });
+}
+export function resolveBoostHref(
+  href: string,
+  from: string,
+  libraryId?: LibraryReference
+): string | null {
   const raw = href.trim();
   if (!raw || raw.startsWith("#") || /[\\\u0000-\u001f\u007f]/.test(raw)) return null;
   let url: URL;
@@ -114,12 +287,16 @@ export function resolveBoostHref(href: string, from: string): string | null {
     return null;
   }
   if (url.search) return null;
+  if (url.port || url.username || url.password) return null;
   let pathname = url.pathname;
-  // Pages link to boost.org for other libraries; those pages are in the pack.
-  if (BOOST_SITE.test(url.hostname) && (url.protocol === "https:" || url.protocol === "http:")) {
-    const site = /^\/(?:doc\/libs\/[^/]+\/)?((?:libs|doc|more|tools)\/.*)$/.exec(pathname);
-    if (!site) return null;
-    pathname = `/boost/${site[1]}`;
+  const route = LIBRARY_REGISTRY.flatMap((library) => library.routes).find((candidate) =>
+    candidate.hosts.includes(url.hostname)
+  );
+  if (route && (url.protocol === "https:" || url.protocol === "http:")) {
+    const match = route.pathPattern?.exec(pathname);
+    if (route.pathPattern && !match) return null;
+    const routePath = match?.[1] ?? (pathname.replace(/^\/+/, "") || "index.html");
+    pathname = `/${route.packRoot}${routePath}`;
   } else if (url.origin !== "https://offline.invalid") return null;
   let path: string;
   try {
@@ -128,30 +305,49 @@ export function resolveBoostHref(href: string, from: string): string | null {
     return null;
   }
   if (path.endsWith("/")) path += "index.html";
-  if (
-    !path.startsWith("boost/") ||
-    !/\.html?$/.test(path) ||
-    path.split("/").some((part) => part === ".." || part === ".")
-  )
+  if (!/\.html?$/.test(path) || path.split("/").some((part) => part === ".." || part === "."))
     return null;
+  const targetLibrary = descriptorForPath(path);
+  if (!targetLibrary || (libraryId && targetLibrary.id !== libraryId)) return null;
   return path;
 }
-export async function searchBoost(query: string, limit = 30): Promise<BoostHit[]> {
+export async function searchBoost(
+  query: string,
+  libraryId: LibraryReference,
+  limit = 30
+): Promise<BoostHit[]> {
   const index = await loadBoostIndex();
+  const library = getLibraryDescriptor(libraryId);
+  if (!library) return [];
   const parts = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (!parts.length) return [];
-  searchable ??= Object.keys(index.files).map((path, at) => {
-    const label = index.titles?.[at] || labelBoost(path);
-    return { path, label, text: `${label} ${path}`.toLocaleLowerCase() };
-  });
-  const hits = searchable.filter((page) => parts.every((part) => page.text.includes(part)));
+  searchable ??= Object.keys(index.files)
+    .map((path, at) => {
+      const label = index.titles?.[at] || labelBoost(path);
+      return { path, label, text: `${label} ${path}`.toLocaleLowerCase() };
+    })
+    .filter((page) => {
+      const descriptor = descriptorForPath(page.path);
+      return descriptor?.searchRoots.some((root) => page.path.startsWith(root)) ?? false;
+    });
+  const hits = searchable.filter(
+    (page) =>
+      descriptorForPath(page.path)?.id === library.id &&
+      library.searchRoots.some((root) => page.path.startsWith(root)) &&
+      sectionKey(library, page.path) !== null &&
+      parts.every((part) => page.text.includes(part))
+  );
   // Pages whose title names the query come before pages that merely live near it.
   const titled = (label: string) =>
     parts.every((part) => label.toLocaleLowerCase().includes(part)) ? 0 : 1;
   return hits
     .sort((a, b) => titled(a.label) - titled(b.label) || a.label.length - b.label.length)
     .slice(0, limit)
-    .map(({ path, label }) => ({ path, label, category: "Boost" }));
+    .map(({ path, label }) => ({
+      path,
+      label,
+      category: sectionLabel(library, sectionKey(library, path) ?? ""),
+    }));
 }
 export function clearBoostCache() {
   indexPromise = null;

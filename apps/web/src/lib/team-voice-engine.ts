@@ -448,10 +448,26 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       return;
     }
     if (event.session !== nativeSession) return;
-    if (event.event === "ended") return finish("unavailable", "Native audio stopped.");
+    if (event.event === "level") {
+      const inputLevel =
+        typeof event.level === "number" && event.level >= 0 ? Math.min(event.level, 1) : null;
+      if (snapshot.inputLevel !== inputLevel) emit({ inputLevel });
+      return;
+    }
+    if (event.event === "ended" && !event.peer)
+      return finish(
+        "unavailable",
+        event.reason === "no-source" ? "Microphone disconnected." : "Native audio stopped."
+      );
     if (!event.peer) return;
     const p = peers.get(event.peer);
     if (!p || p.kind !== "native") return;
+    if (event.event === "ended") {
+      // One teammate's helper link closed; the rest of the session keeps its audio.
+      failPeer(p);
+      if (event.reason === "sink") emit({ error: "Audio output is unavailable." });
+      return;
+    }
     if (event.event === "ice" && event.candidate) {
       if (event.candidate.candidate.length <= 4096 && p.sent++ < MAX_ICE)
         signal(p, "ice", event.candidate);
@@ -462,6 +478,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     } else if (event.event === "state") {
       p.connectionState = event.state ?? "unknown";
       if (event.state === "connected") {
+        // The helper resets its renegotiation budget on connect; mirror it.
+        p.descriptions = 0;
+        if (error === "Audio output is unavailable.") emit({ error: null });
         p.restarts = 0;
         rebuilds.delete(p.view.memberUid);
         p.watching = false;

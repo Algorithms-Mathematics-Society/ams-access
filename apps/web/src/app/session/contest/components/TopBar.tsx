@@ -1,6 +1,7 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction, type ReactNode } from "react";
 import { Bookmark, Headset } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
+import { IconButton } from "@astryxdesign/core/IconButton";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { CountdownBadge } from "./CountdownBadge";
@@ -41,7 +42,6 @@ export interface TopBarProps {
   onReviewQuestion: (index: number) => void;
   markedQuestionIds: string[];
   workspaceControls?: ReactNode;
-  voiceToolbarRef?: (node: HTMLDivElement | null) => void;
   /** Connectivity state used by the Finish review. */
   online?: boolean;
 }
@@ -67,7 +67,6 @@ export function TopBar({
   markedQuestionIds,
   online = true,
   workspaceControls,
-  voiceToolbarRef,
 }: TopBarProps) {
   const reviewRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -181,23 +180,16 @@ export function TopBar({
         </Text>
       </HStack>
       <CountdownBadge clock={clock} onExpiry={handleContestExpiry} />
-      <BatteryStatus />
       <HStack
         gap={2}
         align="center"
         justify="end"
         wrap="nowrap"
         className="contest-topbar-actions"
-        style={{ flex: "0 0 auto", minWidth: 0, maxWidth: "100%", marginInlineStart: "auto" }}
+        // Grows like the left group, so the timer between them sits centred.
+        style={{ flex: "1 1 0", minWidth: 0, maxWidth: "100%", marginInlineStart: "auto" }}
       >
-        <HStack
-          ref={voiceToolbarRef}
-          className="contest-topbar-voice"
-          gap={2}
-          align="center"
-          wrap="nowrap"
-          style={{ flexShrink: 0, maxWidth: "100%" }}
-        />
+        <BatteryStatus />
         <ThemeToggle />
         <ContestInformation
           contest={contest}
@@ -213,9 +205,9 @@ export function TopBar({
             suspended={finishReviewSuspended || submitConfirm || timeUpState !== "idle"}
           />
         )}
-        <Button
+        <IconButton
           label="Help"
-          aria-label="Request support"
+          tooltip="Help"
           variant="secondary"
           icon={<Headset size={16} />}
           onClick={() => setShowSupportModal(true)}

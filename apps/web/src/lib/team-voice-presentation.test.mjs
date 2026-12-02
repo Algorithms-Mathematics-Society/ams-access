@@ -30,3 +30,17 @@ test("only denied microphones get permission advice; unknown engine details stay
   }
   assert.match(voiceErrorAdvice("No microphone was found."), /Connect a microphone/);
 });
+
+test("native device problems get specific advice, not the network message", () => {
+  const network = voiceErrorAdvice("private backend detail");
+  for (const [reason, advice] of [
+    ["No microphone was found.", /Connect a microphone/],
+    ["Microphone disconnected.", /Connect a microphone/],
+    ["Audio output is unavailable.", /speakers or a headset/],
+    ["Audio service is unavailable.", /sound service/],
+    ["Native audio stopped.", /microphone and speakers/],
+  ]) {
+    assert.match(voiceErrorAdvice(reason), advice);
+    assert.notEqual(voiceErrorAdvice(reason), network);
+  }
+});

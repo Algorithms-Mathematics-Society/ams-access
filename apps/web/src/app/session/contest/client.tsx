@@ -259,6 +259,8 @@ const ACTIVE_SESSION_KEY = STORAGE_KEYS.ACTIVE_SESSION;
 const MOVED_SESSION_HOME = "/home?handoff=complete";
 const EDITOR_THEME_KEY = "ams_contest_editor_theme";
 const ASSISTANT_WIDTH_KEY = "ams_contest_assistant_width";
+// Wide enough to read answers and code side by side with the editor.
+const ASSISTANT_MAX_WIDTH = 60;
 const PROBLEM_SPLIT_WIDTH_KEY = "ams_contest_problem_split_width";
 const DEFAULT_EDITOR_THEME: ContestEditorThemeId = "ams-terminal";
 
@@ -432,7 +434,8 @@ export default function ContestPageClient() {
     sampledAt: 0,
   });
   const lobbyController = useRef<ReturnType<typeof createTeamLobbyController> | null>(null);
-  const [voiceToolbarTarget, setVoiceToolbarTarget] = useState<HTMLDivElement | null>(null);
+  const [cameraVoiceTarget, setCameraVoiceTarget] = useState<HTMLDivElement | null>(null);
+  const [voiceFooterTarget, setVoiceFooterTarget] = useState<HTMLDivElement | null>(null);
   const [lobbyVoiceTarget, setLobbyVoiceTarget] = useState<HTMLElement | null>(null);
   const [lobbyMembersTarget, setLobbyMembersTarget] = useState<HTMLElement | null>(null);
   const [voiceMembersReady, setVoiceMembersReady] = useState(false);
@@ -1308,7 +1311,9 @@ export default function ContestPageClient() {
           52
         )
       );
-      setAssistantWidth(boundedPercent(localStorage.getItem(ASSISTANT_WIDTH_KEY), 24, 18, 36));
+      setAssistantWidth(
+        boundedPercent(localStorage.getItem(ASSISTANT_WIDTH_KEY), 24, 18, ASSISTANT_MAX_WIDTH)
+      );
       setOutputHeightPercent(
         boundedPercent(localStorage.getItem(`ams_contest_output_height:${contestId}`), 34, 18, 55)
       );
@@ -5198,6 +5203,7 @@ export default function ContestPageClient() {
 
   const cameraTile = (
     <CameraTile
+      voiceTargetRef={setCameraVoiceTarget}
       inLobby={renderTeamLobby}
       teamVoice={desktopTeamRoom && lobbyState.status !== "solo"}
       presenceStatus={presenceStatus}
@@ -5274,7 +5280,6 @@ export default function ContestPageClient() {
         )}
         {!renderTeamLobby && (
           <TopBar
-            voiceToolbarRef={setVoiceToolbarTarget}
             online={!networkDisconnected}
             markedQuestionIds={markedQuestionIds}
             workspaceControls={
@@ -5370,8 +5375,9 @@ export default function ContestPageClient() {
             navigator.userAgent
           ) && (
             <TeamVoiceControls
-              compact={!renderTeamLobby}
-              toolbarTarget={voiceToolbarTarget}
+              compact={true}
+              cameraTarget={cameraVoiceTarget}
+              toolbarTarget={voiceFooterTarget}
               lobbyTarget={lobbyVoiceTarget}
               membersTarget={renderTeamLobby ? lobbyMembersTarget : null}
               onMembersReady={setVoiceMembersReady}
@@ -5503,7 +5509,7 @@ export default function ContestPageClient() {
                       direction="horizontal"
                       value={assistantWidth}
                       min={18}
-                      max={36}
+                      max={ASSISTANT_MAX_WIDTH}
                       onChange={setAssistantWidth}
                       containerSelector=".contest-body"
                       label="Resize docs assistant panel"
@@ -5736,6 +5742,7 @@ export default function ContestPageClient() {
             attemptedQuestionCount={attemptedQuestionCount}
             acceptedQuestionCount={acceptedQuestionCount}
             remainingQuestionCount={remainingQuestionCount}
+            voiceTargetRef={setVoiceFooterTarget}
           />
         )}
       </VStack>
