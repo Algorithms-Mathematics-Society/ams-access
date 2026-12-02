@@ -38,8 +38,15 @@ const routeJsBudgetsKiB = {
   // for that reviewed feature growth; other route/chunk/asset caps stay fixed.
   "/session/onboarding/": 800,
   "/results/": 640,
-  // Multi-file editor/recovery and offline Boost reader measure 1917.39 KiB.
-  "/session/contest/": 1940,
+  // Multi-file editor/recovery and offline Boost reader measured 1917.39 KiB.
+  // The 5.2 round of team-round work -- the full-page team view with its own
+  // flamegraph renderer, teammate notices, the part picker, and microphone
+  // selection -- took it to the 1940 ceiling exactly, leaving under 10 KiB of
+  // margin. That is not a budget, it is a coin flip on whatever the minifier
+  // does next, and three PRs in a row failed this check for reasons that had
+  // nothing to do with their own size. Raised once, deliberately, with room
+  // for the round to finish; it is not an invitation to spend it.
+  "/session/contest/": 2000,
 };
 
 function dirSize(path) {
