@@ -1017,7 +1017,12 @@ export const SCENES = {
           await capture(page, "workspace-unbroken-holder");
           // The roster truncates a name that cannot wrap rather than pushing
           // the verdict and the done mark off the edge of the view.
-          const fits = await page.getByText("X".repeat(200), { exact: true }).evaluate((el) => {
+          // The voice roster shows the same name; the team roster is in the tab panel.
+          const holder = page
+            .getByRole("tabpanel")
+            .getByText("X".repeat(200), { exact: true })
+            .first();
+          const fits = await holder.evaluate((el) => {
             const boundary = el.closest("dialog").getBoundingClientRect();
             return el.getBoundingClientRect().right <= boundary.right + 1;
           });

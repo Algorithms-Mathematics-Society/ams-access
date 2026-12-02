@@ -55,7 +55,12 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
               key={`${sub.label}-${index}`}
               status="warning"
               title={`Part ${sub.label} came from ${sub.reference ? "the setter" : "a stand-in"}`}
-              description={`${sub.reason}. It scores nothing, and the team does not pass integration until every part is your own.`}
+              description={
+                // An unbroken reason must wrap inside the dialog, not run out of it.
+                <Text color="inherit" style={{ overflowWrap: "anywhere" }}>
+                  {`${sub.reason}. It scores nothing, and the team does not pass integration until every part is your own.`}
+                </Text>
+              }
             />
           ))}
           <VStack gap={0}>
