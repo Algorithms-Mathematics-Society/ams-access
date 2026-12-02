@@ -115,6 +115,26 @@ export function TeamVotePanel({
           />
         )}
       </HStack>
+      {/* A team short a member sees a count that cannot complete and, until
+          now, nothing about why or what to do. The app cannot tell "not here"
+          from "still working", so it says the rule rather than guessing: an
+          organizer marks the missing member absent and the count drops to the
+          people who came. Shown only once somebody is waiting on somebody,
+          and never when a member is already marked absent. */}
+      {!submitted &&
+        !nothingYet &&
+        !absent.length &&
+        vote.votes > 0 &&
+        vote.votes < vote.needed && (
+          <Text type="supporting">
+            {/* One string, not JSX text around expressions: the formatter is
+              free to break those onto their own lines, and each break renders
+              as a space -- "1 teammate ." with a gap before the stop. */}
+            {`Waiting on ${vote.needed - vote.votes} ${
+              vote.needed - vote.votes === 1 ? "teammate" : "teammates"
+            }. If someone did not come, ask an invigilator to mark them absent — the count then drops to the people who did.`}
+          </Text>
+        )}
       {meAbsent ? (
         <Banner
           status="warning"

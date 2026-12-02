@@ -1334,7 +1334,9 @@ export const SCENES = {
           team: unassigned,
           extra: fx.extra,
           after: async ({ page }) => {
-            await shown(page, "Waiting for your server-confirmed assignment.");
+            // The locked lobby states the assignment plainly now; "server-confirmed"
+            // was internal wording that told a candidate nothing.
+            await shown(page, "Waiting for your assignment.");
             await shown(page, "No part selected");
             assert(await isDisabled(page, "Enter workspace"), "no assignment must not enter");
             await capture(page, "TeamLobby-locked-unassigned");
@@ -1342,7 +1344,9 @@ export const SCENES = {
             assigned.members[0].assigned_by = "auto";
             fx.board = assigned;
             await nextPoll(page);
-            await shown(page, "Your assigned part is 1 (P1).");
+            // Reads as a sentence about the part, with its title where there is
+            // one; this fixture declares no titles, so it falls back to P1.
+            await shown(page, "You have part 1, P1.");
             await shown(page, "Auto-assigned");
             assert.equal(await isDisabled(page, "Enter workspace"), false);
           },
