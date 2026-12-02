@@ -248,8 +248,12 @@ export function TeamBenchmarks({
       )}
       {runs.length > 1 && (
         <VStack gap={2}>
-          <Text type="supporting">Earlier runs</Text>
-          <VStack gap={0}>
+          <Text type="supporting" id="earlier-runs">
+            Earlier runs
+          </Text>
+          {/* Named, because the trend chart above labels its points the same
+              way and "every r12 on the page" is not this list. */}
+          <VStack gap={0} aria-labelledby="earlier-runs">
             {runs.slice((shownPage - 1) * PAGE_SIZE, shownPage * PAGE_SIZE).map((item) => (
               <button
                 key={item.uid}

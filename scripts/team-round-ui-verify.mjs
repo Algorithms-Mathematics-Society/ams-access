@@ -590,8 +590,12 @@ const largeStandings = {
 async function verifyBenchmarkPaging({ page }) {
   const pager = page.getByRole("navigation", { name: "Measurement pages" });
   const next = pager.getByRole("button", { name: "Go to next page", exact: true });
-  // One row per earlier run: its revision, its median, its status.
-  const rows = page.getByText(/^r\d+$/, { exact: true });
+  // One row per earlier run. Scoped to the list: the trend chart labels its
+  // points "r12" too, and counting those as rows made 10 look like 40.
+  const list = page.getByRole("group", { name: "Earlier runs" }).or(
+    page.locator('[aria-labelledby="earlier-runs"]')
+  );
+  const rows = list.getByText(/^r\d+$/, { exact: true });
   await pager.waitFor();
   assert.equal(await rows.count(), 10);
   assert.equal(await page.getByText("r61", { exact: true }).count(), 1);
