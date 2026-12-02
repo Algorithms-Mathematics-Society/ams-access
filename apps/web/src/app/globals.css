@@ -40,6 +40,14 @@
   --color-indicator-warn: var(--color-warning);
   --color-indicator-info: var(--color-text-blue);
   --color-info: var(--color-text-blue);
+  /* A link inside a reference page. The books ship their own link colour with
+     !important, so this is the one the app forces over it. Blue, not the UI
+     accent: purple is this product's chrome -- focus rings, active markers,
+     Submit -- and a link in body text is content, not chrome. Both sides are
+     tokens: --color-text-blue is the right ink on a light page, and on a dark
+     one it is close enough to lavender to read as purple again, so the dark
+     side takes the stronger blue of the same family. */
+  --color-reference-link: light-dark(var(--color-text-blue), var(--color-border-blue));
   --font-mono: var(--font-family-code);
   --font-sans: var(--font-family-body);
 }
