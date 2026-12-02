@@ -10,6 +10,8 @@ import { voiceMemberRows } from "@/lib/team-voice-members";
 import type { TeamVoiceSnapshot } from "@/lib/team-voice-engine";
 import { List, ListItem } from "@astryxdesign/core/List";
 import { Button } from "@astryxdesign/core/Button";
+import { Badge } from "@astryxdesign/core/Badge";
+import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { countdownMs, type LobbyState } from "@/lib/team-lobby";
 import { getContest } from "@/lib/proctor-api";
 import { contestStartRemaining, watchContestStart } from "@/lib/team-lobby";
@@ -153,14 +155,30 @@ export function TeamLobby({
       </VStack>
       <VStack ref={voiceTargetRef} gap={0} className="team-lobby-voice" />
       {phase === "choosing" && supportsReadiness && (
-        <VStack gap={1} className="team-lobby-readiness">
-          <HStack gap={3} align="center" justify="between">
-            <Text role="status">
-              {board.readiness?.ready} of {board.readiness?.needed} members ready
-            </Text>
+        <VStack gap={2} className="team-lobby-readiness">
+          <ProgressBar
+            label={`${board.readiness?.ready ?? 0} of ${board.readiness?.needed ?? 0} locked in`}
+            value={board.readiness?.ready ?? 0}
+            max={Math.max(1, board.readiness?.needed ?? 1)}
+            hasValueLabel
+            formatValueLabel={() =>
+              `${board.readiness?.ready ?? 0} of ${board.readiness?.needed ?? 0} locked in`
+            }
+            variant={
+              (board.readiness?.ready ?? 0) >= (board.readiness?.needed ?? 1)
+                ? "success"
+                : "accent"
+            }
+          />
+          <HStack gap={3} align="center" wrap="wrap">
+            {/* One action, named for what it does. "Ready" meant two
+                different things on two screens, and neither said which. */}
             <Button
               variant="primary"
-              label="Ready"
+              // Fixed text on purpose: a label that changes with state
+              // changes the button's width, and this row sits above a list
+              // people are reading. The bar beside it carries the state.
+              label="Lock in my part"
               isDisabled={
                 !choosing ||
                 !own ||
@@ -169,35 +187,35 @@ export function TeamLobby({
                 board.readiness.mine
               }
               onClick={() => {
-                setPendingAction("Marking you ready…");
+                setPendingAction("Locking you in…");
                 onReady();
               }}
             />
+            <Text type="supporting">
+              {board.allocation.locks_at
+                ? "Changing part unlocks you. Anything still unpicked is handed out when the timer ends."
+                : "Changing part unlocks you."}
+            </Text>
           </HStack>
-          <Text type="supporting">
-            Choose a part, then mark Ready. Changing parts clears readiness.
-            {board.allocation.locks_at
-              ? " Parts lock when everyone is ready or the timer ends; unclaimed parts are assigned."
-              : " Parts lock when everyone is ready."}
-            {" After parts lock, press Ready again to enter your workspace."}
-          </Text>
         </VStack>
       )}
       {phase === "locked" && (
         <VStack gap={2}>
-          <Text>
-            {own
-              ? `Your assigned part is ${own.label} (${own.problem_label}).`
-              : "Waiting for your server-confirmed assignment."}
-          </Text>
-          <Text>Click Ready to enter your workspace when the contest starts.</Text>
+          <HStack gap={2} align="center" wrap="wrap">
+            <Text>
+              {own
+                ? `You have part ${own.label}, ${own.title || own.problem_label}.`
+                : "Waiting for your assignment."}
+            </Text>
+            {own && <Badge variant="success" label="Assigned" />}
+          </HStack>
           <Button
             variant="primary"
             isDisabled={!enterReady}
             onClick={() => {
               if (enterReady) onEnter();
             }}
-            label="Ready"
+            label="Enter workspace"
           />
           {startRemaining !== null && startRemaining > 0 && (
             <Text>Contest starts in {duration(startRemaining)}</Text>
@@ -228,59 +246,82 @@ export function TeamLobby({
         )}
         {state.pending && <Text role="status">{pendingAction ?? "Updating your part…"}</Text>}
       </VStack>
-      <List density="compact" hasDividers header={<Heading level={2}>Parts</Heading>}>
-        {board.parts.map((part) => (
-          <ListItem
-            key={part.label}
-            className="team-lobby-part"
-            label={`Part ${part.label} · ${part.title || part.problem_label}`}
-            description={
-              <HStack
-                gap={2}
-                wrap="wrap"
-                align="start"
-                style={{ minWidth: 0, overflowWrap: "anywhere" }}
+      <VStack gap={2}>
+        <Heading level={2}>Parts</Heading>
+        {/* A part is a choice, so each one is the control that takes it --
+            not a row with the action parked at its far edge and the thing you
+            need to read in order to choose hidden behind "Details". */}
+        <div className="team-lobby-parts" role="list">
+          {board.parts.map((part) => {
+            const mine = part.holder_is_me;
+            const taken = part.holder !== null && !mine;
+            const pick = () => {
+              if (!choosing || state.pending || taken) return;
+              if (mine) {
+                setPendingAction(`Releasing part ${part.label}…`);
+                onRelease();
+              } else {
+                setPendingAction(`Claiming part ${part.label}…`);
+                onClaim(part.label);
+              }
+            };
+            return (
+              <button
+                key={part.label}
+                type="button"
+                role="listitem"
+                aria-pressed={mine}
+                aria-label={
+                  mine
+                    ? `Release part ${part.label}`
+                    : taken
+                      ? `Part ${part.label}, held by ${part.holder}`
+                      : `Claim part ${part.label}`
+                }
+                disabled={!choosing || state.pending || taken}
+                onClick={pick}
+                className="team-lobby-part-card"
+                data-state={mine ? "mine" : taken ? "taken" : "open"}
               >
-                <Text type="supporting">
-                  {part.holder ? `${part.holder}${part.holder_is_me ? " (you)" : ""}` : "Available"}
-                </Text>
-                {(part.summary || (part.title && part.title !== part.problem_label)) && (
-                  <details className="team-lobby-part-summary">
-                    <summary>Details</summary>
-                    {part.title && <Text type="supporting">{part.problem_label}</Text>}
-                    {part.summary && <Text type="supporting">{part.summary}</Text>}
-                  </details>
+                <HStack gap={2} align="center" style={{ width: "100%", minWidth: 0 }}>
+                  <Text type="label" style={{ flexShrink: 0 }}>
+                    {part.problem_label || part.label}
+                  </Text>
+                  <Text
+                    style={{
+                      flex: "1 1 auto",
+                      minWidth: 0,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                      textAlign: "start",
+                    }}
+                  >
+                    {part.title || part.problem_label}
+                  </Text>
+                  {mine ? (
+                    <Badge variant="success" label="Yours" />
+                  ) : taken ? (
+                    <Badge variant="neutral" label={part.holder ?? "Taken"} />
+                  ) : (
+                    <Badge variant="info" label="Open" />
+                  )}
+                </HStack>
+                {part.summary && (
+                  <Text type="supporting" style={{ textAlign: "start" }}>
+                    {part.summary}
+                  </Text>
                 )}
-              </HStack>
-            }
-            endContent={
-              part.holder_is_me ? (
-                <Button
-                  variant="secondary"
-                  isDisabled={!choosing || state.pending}
-                  onClick={() => {
-                    setPendingAction(`Releasing part ${part.label}…`);
-                    onRelease();
-                  }}
-                  aria-label={`Release part ${part.label}`}
-                  label="Release"
-                />
-              ) : (
-                <Button
-                  variant="secondary"
-                  isDisabled={!choosing || state.pending || part.holder !== null}
-                  onClick={() => {
-                    setPendingAction(`Claiming part ${part.label}…`);
-                    onClaim(part.label);
-                  }}
-                  aria-label={`Claim part ${part.label}`}
-                  label="Claim"
-                />
-              )
-            }
-          />
-        ))}
-      </List>
+                {mine && (
+                  <Text type="supporting" style={{ textAlign: "start" }}>
+                    Select again to let it go
+                  </Text>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </VStack>
     </VStack>
   );
 }

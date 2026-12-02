@@ -129,7 +129,7 @@ test("phase boundary, actions, and hidden output names have explicit feedback", 
   assert.doesNotMatch(voice, /Teams have not been published yet/);
   assert.match(voice, /Output names may appear after microphone access is granted/);
 });
-test("part rows render real descriptions as wrapping text and preserve legacy rows", () => {
+test("a part card names its part, its holder and its authored summary as text", () => {
   const source = readFileSync(new URL("./components/TeamLobby.tsx", import.meta.url), "utf8");
   const exports = {};
   const jsx = (type, props) => ({ type, props });
@@ -175,27 +175,44 @@ test("part rows render real descriptions as wrapping text and preserve legacy ro
       },
       contestUid: "contest",
     });
-    return result.props.children.find(
-      (n) => n?.type === "List" && n.props.header.props.children === "Parts"
-    ).props.children[0];
+    const picker = result.props.children.find(
+      (n) => n?.type === "VStack" && n.props.children?.[0]?.props?.children === "Parts"
+    );
+    // VStack > [Heading, comment, <div class="team-lobby-parts">]
+    const grid = picker.props.children.find((n) => n?.props?.className === "team-lobby-parts");
+    return grid.props.children[0];
   };
+  const flat = (node) =>
+    node == null || node === false
+      ? ""
+      : Array.isArray(node)
+        ? node.map(flat).join(" ")
+        : typeof node !== "object"
+          ? String(node)
+          : [node.props?.label, node.props?.children].map(flat).join(" ");
+
   const old = render({});
-  assert.equal(old.props.label, "Part 1 · P1");
-  assert.equal(old.props.description.type, "HStack");
-  assert.equal(old.props.description.props.children[0].props.children, "Alice");
+  assert.equal(old.props["data-state"], "taken", "a teammate's part is not selectable");
+  assert.match(old.props["aria-label"], /^Part 1, held by Alice$/);
+  assert.match(flat(old), /P1/);
+  assert.match(flat(old), /Alice/);
+
   const title = "VeryLongUnbrokenAuthoredTitle".repeat(8);
   const summary = "<b>Authored text, not HTML</b>";
   const next = render({ title, summary });
-  assert.equal(next.props.label, `Part 1 · ${title}`);
-  const description = next.props.description;
-  assert.equal(description.type, "HStack");
-  assert.equal(description.props.style.minWidth, 0);
-  assert.equal(description.props.style.overflowWrap, "anywhere");
-  assert.equal(description.props.children[0].props.children, "Alice");
-  const details = description.props.children[1];
-  assert.equal(details.type, "details");
-  assert.equal(details.props.children[1].props.children, "P1");
-  assert.equal(details.props.children[2].props.children, summary);
+  const shown = flat(next);
+  assert.match(shown, /VeryLongUnbrokenAuthoredTitle/);
+  // The summary is on the card, not behind a disclosure, and is text.
+  assert.ok(shown.includes(summary), "the authored summary is rendered as text");
+
+  // An unheld part is the control that takes it.
+  const open = render({ holder: null });
+  assert.equal(open.props["data-state"], "open");
+  assert.match(open.props["aria-label"], /^Claim part 1$/);
+  const own = render({ holder: "You", holder_is_me: true });
+  assert.equal(own.props["data-state"], "mine");
+  assert.match(own.props["aria-label"], /^Release part 1$/);
+  assert.equal(own.props["aria-pressed"], true);
 });
 
 test("voice presentation moves between reserved lobby region and the workspace footer without a second owner", () => {
@@ -496,11 +513,11 @@ test("recovery actions remain reachable when editing is locked, and locked entry
     });
   const blocked = render();
   assert.equal(blocked.props.children[0].props.children[1], actions);
-  const parts = blocked.props.children.find(
-    (n) => n?.type === "List" && n.props.header.props.children === "Parts"
-  );
+  const grid = blocked.props.children
+    .find((n) => n?.type === "VStack" && n.props.children?.[0]?.props?.children === "Parts")
+    .props.children.find((n) => n?.props?.className === "team-lobby-parts");
   assert.equal(
-    parts.props.children[0].props.endContent.props.isDisabled,
+    grid.props.children[0].props.disabled,
     true,
     "editor lock disables claims without trapping recovery controls"
   );
@@ -521,9 +538,13 @@ test("recovery actions remain reachable when editing is locked, and locked entry
   const entry = locked.props.children.findIndex(
     (n) =>
       n?.type === "VStack" &&
-      n.props.children?.some?.((child) => child?.type === "Button" && child.props.label === "Ready")
+      n.props.children?.some?.(
+        (child) => child?.type === "Button" && child.props.label === "Enter workspace"
+      )
   );
-  const partList = locked.props.children.findIndex((n) => n?.type === "List");
+  const partList = locked.props.children.findIndex(
+    (n) => n?.type === "VStack" && n.props.children?.[0]?.props?.children === "Parts"
+  );
   assert.ok(entry > 0 && entry < partList, "primary workspace entry is adjacent to phase guidance");
 
   const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -654,21 +675,33 @@ test("assignment roster renders once in its own rail with authoritative member a
     onRelease() {},
     onEnter() {},
   });
+  // The roster lives in its own rail; the main column holds the picker only.
   assert.equal(
     main.props.children.filter((node) => node?.type === "List").length,
+    0,
+    "the roster is not duplicated into the main column"
+  );
+  assert.equal(
+    main.props.children.filter(
+      (node) => node?.type === "VStack" && node.props.children?.[0]?.props?.children === "Parts"
+    ).length,
     1,
-    "main content contains only the parts list"
+    "main content carries exactly one part picker"
   );
 });
 
 test("lobby keeps action feedback mounted and readiness guidance stable", () => {
   const source = readFileSync(new URL("./components/TeamLobby.tsx", import.meta.url), "utf8");
   assert.match(source, /<VStack gap=\{0\} className="team-lobby-feedback">/);
+  // The lock-in action keeps one label whatever the state: a label that
+  // changes changes the button's width, above a list people are reading.
   assert.doesNotMatch(source, /board.readiness\?\.mine\s*\?/);
-  assert.match(source, /label="Claim"/);
+  assert.match(source, /label="Lock in my part"/);
   const styles = readFileSync(new URL("./components/workspace-styles.ts", import.meta.url), "utf8");
   assert.match(styles, /team-lobby-feedback \{ min-height:var\(--spacing-6\)/);
-  assert.match(styles, /team-lobby-part > :last-child \{[^}]*min-width:/);
+  // A card keeps its width whatever its state says, so claiming or releasing
+  // does not shuffle the cards under the pointer.
+  assert.match(styles, /team-lobby-part-card \{ min-width:0; \}/);
 });
 
 test("voice owner portals the rail even when disabled and suspends its controls", () => {

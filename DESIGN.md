@@ -241,6 +241,20 @@ and judge rollout is complete.
 
 ### Team lobby layout
 
+Part selection is a picker, not a list with actions parked at the far edge: one
+card per part in an auto-fitting grid, and the card is the control that takes
+it. Each card carries its label, title, authored summary and who holds it, with
+a word as well as a colour for its state — Open, Yours, or the teammate's name.
+A card keeps its width whatever its state says, so claiming or releasing does
+not shuffle the cards under the pointer, and the authored summary is on the
+card rather than behind a disclosure, because it is what the choice is made on.
+
+The lock-in action keeps one fixed label for the same reason: a label that
+changes with state changes the button's width, directly above a list people are
+reading. The progress bar beside it carries the count. The two actions are
+named for what they do — "Lock in my part" while choosing, "Enter workspace"
+once parts are locked — rather than both being "Ready", which said neither.
+
 The team lobby fills the window with a flexible phase, voice, and part-selection
 column beside a 280px right rail. The camera sits at the top right with Members
 immediately below it. One page scroll region reaches the window's right edge;

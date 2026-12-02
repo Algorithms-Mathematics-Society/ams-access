@@ -27,9 +27,37 @@ export const CONTEST_STYLES = `
 [data-contest-page] .team-lobby-members { grid-area:members; }
 [data-contest-page] .team-lobby-content .astryx-list-item { min-width:0; }
 [data-contest-page] .team-lobby-content .astryx-list-item > :first-child { min-width:0; }
-[data-contest-page] .team-lobby-part { flex-wrap:wrap; }
-[data-contest-page] .team-lobby-part > :last-child { flex-shrink:0; min-width:calc(var(--spacing-10) * 2); }
-[data-contest-page] .team-lobby-part > :last-child button { width:100%; }
+/* The part picker: one card per part, the card is the control. Two columns
+   where there is room, one where there is not; a part never becomes a strip
+   so narrow its title has to be read a word at a time. */
+[data-contest-page] .team-lobby-parts {
+  display:grid; gap:var(--spacing-2);
+  grid-template-columns:repeat(auto-fit, minmax(22ch, 1fr));
+}
+/* A card keeps its width whatever its state says, so claiming or releasing
+   never shuffles the cards around under the pointer. */
+[data-contest-page] .team-lobby-part-card { min-width:0; }
+[data-contest-page] .team-lobby-part-card {
+  display:flex; flex-direction:column; gap:var(--spacing-1);
+  width:100%; min-width:0; padding:var(--spacing-3);
+  border:1px solid var(--color-border); border-radius:var(--radius-container);
+  background:var(--color-background-card); color:inherit; font:inherit;
+  text-align:start; cursor:pointer;
+  transition:border-color 120ms ease, background-color 120ms ease;
+}
+[data-contest-page] .team-lobby-part-card:hover:not(:disabled) {
+  border-color:var(--color-border-emphasized);
+  background:var(--color-background-surface);
+}
+/* The one you hold is the one you look for; it is marked, not just coloured. */
+[data-contest-page] .team-lobby-part-card[data-state="mine"] {
+  border-color:var(--color-border-green); background:var(--color-background-green);
+}
+[data-contest-page] .team-lobby-part-card[data-state="taken"] { opacity:0.65; }
+[data-contest-page] .team-lobby-part-card:disabled { cursor:default; }
+/* Disabled only because selection has not opened is still readable; a
+   teammate's part is the only thing that should look unavailable. */
+[data-contest-page] .team-lobby-part-card[data-state="open"]:disabled { opacity:1; }
 [data-contest-page] .team-lobby-feedback { min-height:var(--spacing-6); justify-content:center; }
 [data-contest-page] .team-lobby-readiness { padding-block:var(--spacing-2); }
 [data-contest-page] .team-lobby-part-summary summary { cursor:pointer; color:var(--color-text-secondary); }
