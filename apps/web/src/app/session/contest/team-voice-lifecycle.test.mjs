@@ -490,3 +490,54 @@ test("lobby join confirmation owns Escape only while active and yields when susp
   assert.equal(listener, null);
   assert.equal(released, 1);
 });
+
+test("Linux Join re-probes after a failed probe and explains the device problem", async () => {
+  const body = ui
+    .match(/async function connect\(\) \{([\s\S]*?)\n  \}\n\n  connectCurrent/)[1]
+    .replaceAll("lifecycle!", "lifecycle");
+  const messages = [];
+  let probes = 0;
+  const run = new Function(
+    "suspendedRef",
+    "supportsRtc",
+    "linuxNative",
+    "nativeProbe",
+    "connectPending",
+    "current",
+    "lifecycleAbort",
+    "open",
+    "setMessage",
+    "probeLinuxVoice",
+    "voiceErrorAdvice",
+    `return (async function () { ${body} })();`
+  );
+  await run(
+    { current: false },
+    true,
+    true,
+    { current: null },
+    { current: false },
+    { current: () => true },
+    { current: {} },
+    { current: true },
+    (message) => messages.push(message),
+    async () => {
+      probes += 1;
+      return "No microphone was found.";
+    },
+    (error) => `advice: ${error}`
+  );
+  assert.equal(probes, 1);
+  assert.deepEqual(messages, ["advice: No microphone was found."]);
+  // The mount probe keeps only a successful result; failures leave Join enabled.
+  assert.match(
+    ui,
+    /if \(available !== true && nativeProbe\.current === probe\) nativeProbe\.current = null;/
+  );
+  assert.match(ui, /setNativeSupported\(available !== false\)/);
+  assert.match(
+    ui,
+    /\(!linuxNative \|\| snapshot\?\.inputLevel != null\) && \(\s*<Text aria-label="Microphone input level">/
+  );
+  assert.match(ui, /\{!linuxNative && snapshot\?\.inputLevel == null && \(/);
+});

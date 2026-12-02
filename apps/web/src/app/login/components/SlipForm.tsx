@@ -3,10 +3,12 @@
 /** Credential-slip labels with existing handle and password normalization. */
 
 import { useState, type FormEvent } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Field } from "@astryxdesign/core/Field";
 import { HStack } from "@astryxdesign/core/HStack";
+import { IconButton } from "@astryxdesign/core/IconButton";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 
@@ -127,13 +129,14 @@ export function SlipForm({
               aria-invalid={invalidField === "password" || undefined}
               required
             />
-            <Button
+            <IconButton
               type="button"
-              label={passwordVisible ? "Hide" : "Show"}
-              aria-label={passwordVisible ? "Hide password" : "Show password"}
+              label={passwordVisible ? "Hide password" : "Show password"}
+              tooltip={passwordVisible ? "Hide" : "Show"}
               aria-controls="login-password"
               variant="secondary"
               size="sm"
+              icon={passwordVisible ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
               onClick={() => setPasswordVisible((visible) => !visible)}
               style={{ flexShrink: 0, marginInlineEnd: "var(--spacing-2)" }}
             />

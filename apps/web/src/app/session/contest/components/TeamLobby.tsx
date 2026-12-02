@@ -4,8 +4,7 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Token } from "@astryxdesign/core/Token";
 import { Text } from "@astryxdesign/core/Text";
-import { Mic, MicOff, CircleHelp, AudioLines, UserRoundX } from "lucide-react";
-import { Tooltip } from "@astryxdesign/core/Tooltip";
+import { VoiceMemberStatus } from "./VoiceMemberStatus";
 import { Slider } from "@astryxdesign/core/Slider";
 import { voiceMemberRows } from "@/lib/team-voice-members";
 import type { TeamVoiceSnapshot } from "@/lib/team-voice-engine";
@@ -316,21 +315,7 @@ export function TeamLobbyMembers({
             }
             endContent={
               <HStack gap={2} align="center">
-                <Tooltip content={status} focusTrigger="always">
-                  <Text as="span" role="img" aria-label={`${member.display_name}: ${status}`}>
-                    {status === "muted" ? (
-                      <MicOff size={14} aria-hidden="true" />
-                    ) : status === "speaking" ? (
-                      <AudioLines size={14} aria-hidden="true" />
-                    ) : status === "not in voice" ? (
-                      <UserRoundX size={14} aria-hidden="true" />
-                    ) : status === "voice status unavailable" ? (
-                      <CircleHelp size={14} aria-hidden="true" />
-                    ) : (
-                      <Mic size={14} aria-hidden="true" />
-                    )}
-                  </Text>
-                </Tooltip>
+                <VoiceMemberStatus name={member.display_name} status={status} />
                 {peer && onVolume && (
                   <Slider
                     label={`${member.display_name} volume`}

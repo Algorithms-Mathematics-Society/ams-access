@@ -8,7 +8,7 @@
  * No upstream content is fetched by this tool.
  */
 import { readdir, readFile, mkdir, writeFile, lstat } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { extname, join, relative, resolve, sep } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
 import { createHash } from "node:crypto";
 
@@ -27,6 +27,90 @@ const source = resolve(sourceArg),
 if (output === source || output.startsWith(`${source}${sep}`))
   throw new Error("Output cannot be inside the source tree");
 const pages = [];
+const IMAGE_TYPES = new Map([
+  [".png", "image/png"],
+  [".jpg", "image/jpeg"],
+  [".jpeg", "image/jpeg"],
+  [".gif", "image/gif"],
+  [".webp", "image/webp"],
+]);
+const MAX_INLINE_IMAGE_BYTES = 1024 * 1024;
+
+function localImagePath(src, from) {
+  const raw = src.trim();
+  if (!raw || raw.startsWith("//") || /[\\\u0000-\u001f\u007f?#]/.test(raw)) return null;
+  let url;
+  try {
+    url = new URL(raw, `https://offline.invalid/${from}`);
+  } catch {
+    return null;
+  }
+  if (url.origin !== "https://offline.invalid") return null;
+  let path;
+  try {
+    path = decodeURIComponent(url.pathname.slice(1));
+  } catch {
+    return null;
+  }
+  if (
+    !path.startsWith("boost/") ||
+    path.split("/").some((part) => !part || part === "." || part === ".." || part.includes("\\")) ||
+    !IMAGE_TYPES.has(extname(path).toLowerCase())
+  )
+    return null;
+  return path;
+}
+
+function isRaster(bytes, type) {
+  if (type === "image/png")
+    return bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  if (type === "image/jpeg") return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (type === "image/gif") return /^GIF8[79]a$/.test(bytes.subarray(0, 6).toString("ascii"));
+  return (
+    type === "image/webp" &&
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP"
+  );
+}
+
+async function inlineImages(page) {
+  const html = page.bytes.toString("utf8");
+  const tags = [...html.matchAll(/<img\b[^>]*>/gi)];
+  if (!tags.length) return page;
+  const output = [];
+  let offset = 0;
+  for (const match of tags) {
+    output.push(html.slice(offset, match.index));
+    let tag = match[0];
+    const srcMatch = /(^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(tag);
+    if (srcMatch) {
+      const src = srcMatch[2] ?? srcMatch[3] ?? srcMatch[4];
+      const name = localImagePath(src, page.name);
+      if (name) {
+        const file = join(source, ...name.split("/"));
+        const stat = await lstat(file);
+        const type = IMAGE_TYPES.get(extname(name).toLowerCase());
+        if (stat.isSymbolicLink() || !stat.isFile())
+          throw new Error(`Invalid image asset: ${name}`);
+        if (stat.size > MAX_INLINE_IMAGE_BYTES) throw new Error(`Image asset too large: ${name}`);
+        const bytes = await readFile(file);
+        if (!isRaster(bytes, type)) throw new Error(`Invalid raster image: ${name}`);
+        tag = tag.replace(
+          srcMatch[0],
+          `${srcMatch[1]}src="data:${type};base64,${bytes.toString("base64")}"`
+        );
+      }
+    }
+    output.push(tag);
+    offset = match.index + match[0].length;
+  }
+  output.push(html.slice(offset));
+  const bytes = Buffer.from(output.join(""));
+  if (bytes.length > 8 * 1024 * 1024)
+    throw new Error(`Article too large after images are packed: ${page.name}`);
+  return { ...page, bytes };
+}
+
 async function collect(dir) {
   for (const dirent of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, dirent.name);
@@ -45,6 +129,7 @@ async function collect(dir) {
   }
 }
 await collect(source);
+for (let at = 0; at < pages.length; at++) pages[at] = await inlineImages(pages[at]);
 pages.sort((a, b) => a.name.localeCompare(b.name));
 const home = ["boost/libs/libraries.htm", "boost/index.html"].find((name) =>
   pages.some((page) => page.name === name)
