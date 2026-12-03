@@ -579,6 +579,50 @@ const enterEnd = source.indexOf("\n  async function runIntegrityScan", enterStar
 const enterCode = ts.transpileModule(source.slice(enterStart, enterEnd), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
+// 3 December, 18:00. Candidates armed during the verification window and
+// waited. The card flips from "Begin Verification" to "Enter Contest" at the
+// bell and passes sessionType "resume" -- but openPreflight ignored that
+// argument and asked for a fresh attempt regardless. The server already held
+// their session under the attempt they armed with, so entering read as a
+// second sitting: 409, thrown back to verification, re-arm, enter, 409.
+// Readiness reports every forty seconds, all passing, nobody in the lobby.
+test("entering at the bell resumes the attempt the candidate armed with", () => {
+  const calls = [];
+  const context = {
+    useCallback: (fn) => fn,
+    hasNativeBridge: () => false,
+    entryNavigationRef: { current: false },
+    clearSetupHandoff: () => calls.push("cleared-handoff"),
+    setupAttemptId: (_storage, contestId, uuid, fresh) => {
+      calls.push(["attempt", contestId, Boolean(fresh)]);
+    },
+    sessionStorage: {},
+    crypto: { randomUUID: () => "attempt" },
+    router: { push: (path) => calls.push(path) },
+    setResumeStatus: (message) => calls.push(message),
+  };
+  const enter = new Function(...Object.keys(context), `${enterCode}; return openPreflight;`)(
+    ...Object.values(context)
+  );
+
+  enter("contest", "resume");
+  assert.deepEqual(
+    calls.find((c) => Array.isArray(c) && c[0] === "attempt"),
+    ["attempt", "contest", false],
+    "a live contest must not mint a new attempt over the armed one"
+  );
+  assert.ok(!calls.includes("cleared-handoff"), "nor discard the setup already completed for it");
+
+  calls.length = 0;
+  context.entryNavigationRef.current = false;
+  enter("contest", "new");
+  assert.deepEqual(
+    calls.find((c) => Array.isArray(c) && c[0] === "attempt"),
+    ["attempt", "contest", true],
+    "while a genuine new entry still starts a new attempt"
+  );
+});
+
 test("Enter owns one navigation and cannot reuse an old attempt when fresh persistence fails", () => {
   for (const deny of [false, true]) {
     const calls = [];
