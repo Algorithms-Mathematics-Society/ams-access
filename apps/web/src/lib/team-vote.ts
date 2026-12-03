@@ -12,7 +12,10 @@ export type TeamIntegrationDetails = {
     total_count: number | null;
     substituted: boolean;
   }[];
-  substitutions: { label: string; reason: string; reference: boolean }[];
+  /** `excused` marks a borrowed part whose holder never arrived. It scores
+   *  nothing either way, but it does not cost the team its integration
+   *  credit -- which is the difference the dialog has to make visible. */
+  substitutions: { label: string; reason: string; reference: boolean; excused: boolean }[];
 };
 export type TeamIntegrationSummary = {
   revision: number;
@@ -55,8 +58,13 @@ function details(v: Record<string, unknown>): TeamIntegrationDetails | null {
     Object.keys(v.fallbacks ?? {}).length > 5
   )
     return null;
-  // Labels sent with no source; the server links a stand-in and denies credit.
+  // Labels sent with no source; the server links a stand-in in their place.
   const fallbacks = (v.fallbacks ?? {}) as Record<string, unknown>;
+  // Absent an `excused` list -- an older server -- nothing is excused, which
+  // is the stricter reading and matches how that server actually scored.
+  const excused = new Set(
+    (Array.isArray(v.excused) ? v.excused : []).filter((label) => bounded(label)) as string[]
+  );
   const substitutions: TeamIntegrationDetails["substitutions"] = [];
   for (const sub of v.substitutions) {
     if (!object(sub) || !bounded(sub.label) || !bounded(sub.reason, 400)) return null;
@@ -64,6 +72,7 @@ function details(v: Record<string, unknown>): TeamIntegrationDetails | null {
       label: sub.label,
       reason: sub.reason,
       reference: sub.origin === "reference",
+      excused: sub.excused === true || excused.has(sub.label),
     });
   }
   for (const [label, kind] of Object.entries(fallbacks)) {
@@ -73,6 +82,7 @@ function details(v: Record<string, unknown>): TeamIntegrationDetails | null {
         label,
         reason: "no source was submitted for this part",
         reference: kind === "reference",
+        excused: excused.has(label),
       });
   }
   const parts: TeamIntegrationDetails["parts"] = [];
@@ -87,6 +97,7 @@ function details(v: Record<string, unknown>): TeamIntegrationDetails | null {
         label,
         reason: "not supplied by your team",
         reference: part.origin === "reference" || part.substituted === "reference",
+        excused: excused.has(label),
       });
     parts.push({
       label,

@@ -156,6 +156,21 @@ export function TeamLobby({
           <Text role="status">Checking the next phase…</Text>
         )}
       </VStack>
+      {/* The rule about not turning up, said while it can still change what
+          someone does. On 3 Dec it was real but unwritten, so every team that
+          lost a member learned it by messaging the organizer mid-round, and
+          the organizer spent the first half hour being told names.
+
+          Only before parts are locked: once the team is working, an absence
+          notice is noise on a screen they are reading for other reasons. */}
+      {board.phase.absence_notice && (phase === "waiting" || phase === "discussion") && (
+        <VStack gap={1} className="team-lobby-absence" aria-label="If someone does not arrive">
+          <HStack gap={2} align="center" wrap="wrap">
+            <Badge variant="warning" label="If someone does not arrive" />
+          </HStack>
+          <Text type="supporting">{board.phase.absence_notice}</Text>
+        </VStack>
+      )}
       <VStack ref={voiceTargetRef} gap={0} className="team-lobby-voice" />
       {phase === "choosing" && supportsReadiness && (
         <VStack gap={2} className="team-lobby-readiness">

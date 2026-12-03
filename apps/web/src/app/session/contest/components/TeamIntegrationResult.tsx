@@ -53,12 +53,19 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
           {detail.substitutions.map((sub, index) => (
             <Banner
               key={`${sub.label}-${index}`}
-              status="warning"
+              status={sub.excused ? "info" : "warning"}
               title={`Part ${sub.label} came from ${sub.reference ? "the setter" : "a stand-in"}`}
               description={
                 // An unbroken reason must wrap inside the dialog, not run out of it.
                 <Text color="inherit" style={{ overflowWrap: "anywhere" }}>
-                  {`${sub.reason}. It scores nothing, and the team does not pass integration until every part is your own.`}
+                  {sub.reason}.{" "}
+                  {sub.excused
+                    ? // The old sentence here read "the team does not pass
+                      // integration until every part is your own", under a
+                      // suite that had passed every check. A team short a
+                      // member read that as being blamed for the absence.
+                      "That part scores nothing on its own, but because the member holding it was marked absent it does not cost your team the integration credit."
+                    : "That part scores nothing, and the integration credit needs the parts held by members who are here to be their own work."}
                 </Text>
               }
             />
@@ -94,11 +101,24 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
                 {detail.passed_count}/{detail.total_count} checks
               </Text>
             )}
-            {detail.substitutions.length ? (
-              <Badge variant="warning" label="No credit while a part is substituted" />
-            ) : (
-              verdict(detail.integration_verdict)
-            )}
+            {/* Three outcomes, not two: passing, passing on borrowed work
+                that is excused, and not credited. The middle one used to
+                wear the same badge as the last. */}
+            {(() => {
+              const blocking = detail.substitutions.filter((sub) => !sub.excused);
+              if (blocking.length)
+                return (
+                  <Badge
+                    variant="warning"
+                    label={`No credit while part ${blocking
+                      .map((sub) => sub.label)
+                      .join(", ")} is substituted`}
+                  />
+                );
+              if (detail.substitutions.length && detail.integration_verdict === "AC")
+                return <Badge variant="success" label="Credited \u2014 absences excused" />;
+              return verdict(detail.integration_verdict);
+            })()}
           </HStack>
           {detail.project_failure ? (
             <Banner

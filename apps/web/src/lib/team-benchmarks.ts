@@ -11,6 +11,10 @@ export type BenchmarkRun = {
   instructions: number | null;
   hasProfile: boolean;
   error: string | null;
+  /** Why a measurement was rejected -- for failed_verify, what did not match.
+   *  Sent to candidates as well as staff, and dropped here until now, so a
+   *  team whose benchmark failed saw a red badge and no reason at all. */
+  verifyReason: string | null;
   parts: BenchmarkPart[];
 };
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -69,6 +73,7 @@ export function parseBenchmarks(value: unknown): BenchmarkRun[] {
       instructions: number(v.instructions),
       hasProfile: v.has_profile === true,
       error: text(v.error, 300).trim() || null,
+      verifyReason: text(v.verify_reason, 600).trim() || null,
       parts,
     };
   });

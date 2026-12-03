@@ -40,7 +40,7 @@ const result = () => ({
     total_count: 2,
     project_failure: false,
     failing_parts: [],
-    substitutions: [{ label: "3", reason: "not supplied" }],
+    substitutions: [{ label: "3", reason: "not supplied", excused: false }],
     parts: [{ label: "3", verdict: "AC", passed_count: 2, total_count: 2, substituted: true }],
   },
 });
@@ -48,8 +48,41 @@ test("a substituted AC is never rendered as a pass or credited integration", () 
   const rendered = text(module.exports.TeamIntegrationResult({ result: result() }));
   assert.doesNotMatch(rendered, /\bAC\b/);
   assert.match(rendered, /scores nothing/);
-  assert.match(rendered, /No credit while a part is substituted/);
+  // The badge names the part, so a team with one borrowed part out of four
+  // can see which one to go and sort out.
+  assert.match(rendered, /No credit while part 3 is substituted/);
   assert.match(rendered, /Substituted/);
+});
+
+test("a part borrowed for an absent member is credited, and says so", () => {
+  // The screen behind "agar koi member absent hai toh humari kya galti?":
+  // the suite had passed every check and the dialog still read as a refusal.
+  const r = result();
+  r.details.substitutions = [{ label: "3", reason: "not supplied", excused: true }];
+  const rendered = text(module.exports.TeamIntegrationResult({ result: r })).replaceAll(
+    /\s+/g,
+    " "
+  );
+  assert.match(rendered, /does not cost your team the integration credit/);
+  assert.match(rendered, /absences excused/);
+  assert.doesNotMatch(rendered, /No credit while/);
+  // Still worth nothing on its own: the part is not the member's work.
+  assert.match(rendered, /scores nothing on its own/);
+  assert.match(rendered, /Substituted/);
+});
+
+test("one excused part does not pardon a second that is not", () => {
+  const r = result();
+  r.details.substitutions = [
+    { label: "2", reason: "not supplied", excused: true },
+    { label: "3", reason: "not supplied", excused: false },
+  ];
+  const rendered = text(module.exports.TeamIntegrationResult({ result: r })).replaceAll(
+    /\s+/g,
+    " "
+  );
+  assert.match(rendered, /No credit while part 3 is substituted/);
+  assert.doesNotMatch(rendered, /absences excused/);
 });
 test("part verdicts and suite verdict are separate and project-wide failure avoids blame", () => {
   const r = result();
