@@ -6,6 +6,15 @@ import { Table, pixel, proportional } from "@astryxdesign/core/Table";
 import { VStack, HStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Tooltip } from "@astryxdesign/core/Tooltip";
+
+/** Nanoseconds are unreadable at a glance; the eye wants one unit. */
+function nanos(ns: number): string {
+  if (!Number.isFinite(ns)) return "\u2014";
+  if (ns < 1_000) return `${Math.round(ns)}ns`;
+  if (ns < 1_000_000) return `${(ns / 1_000).toFixed(1)}\u00b5s`;
+  if (ns < 1_000_000_000) return `${(ns / 1_000_000).toFixed(1)}ms`;
+  return `${(ns / 1_000_000_000).toFixed(2)}s`;
+}
 import { authHeaders } from "@/lib/candidate-auth";
 import { authGeneration, subscribeAuthChanges } from "@/lib/proctor-api";
 import { resolveApiBase } from "@/lib/api-base";
@@ -141,35 +150,69 @@ export default function TeamLiveBoard({
                   {
                     key: "speed",
                     header: (
-                      <Tooltip content="The fastest team's median divided by yours. The leader scores 1.000, and another team getting faster can lower yours.">
+                      <Tooltip content="The fastest team's median divided by yours. The leader scores 1.000, and another team getting faster can lower yours. Underneath: your median run time, and the spread between the middle half of your runs.">
                         <span tabIndex={0}>Speed</span>
                       </Tooltip>
                     ),
-                    width: pixel(88),
+                    width: pixel(132),
                     align: "end" as const,
                     renderCell: (team: (typeof teams)[number]) => (
                       <span
                         title={
                           team.performance?.pending
                             ? "Re-measuring; this is the last confirmed score"
-                            : typeof team.performance?.medianNs === "number"
-                              ? `Median ${team.performance.medianNs.toLocaleString()} ns`
-                              : undefined
+                            : undefined
                         }
                       >
-                        <Text
-                          style={{
-                            fontFamily: "var(--font-family-code)",
-                            fontVariantNumeric: "tabular-nums",
-                            color: team.performance?.pending
-                              ? "var(--color-text-secondary)"
-                              : "var(--color-text-primary)",
-                          }}
-                        >
-                          {team.performance?.score == null
-                            ? "\u2014"
-                            : team.performance.score.toFixed(3)}
-                        </Text>
+                        {/* The score decides places, but on its own it does
+                            not say what to chase. The median underneath is
+                            the number you are actually trying to lower, and
+                            the spread beside it says whether a difference
+                            this small is real. Both were in the payload all
+                            along and reachable only by hovering, which on a
+                            locked-down desktop nobody discovered. */}
+                        <VStack gap={0} style={{ alignItems: "flex-end" }}>
+                          <HStack gap={1} align="center">
+                            <Text
+                              style={{
+                                fontFamily: "var(--font-family-code)",
+                                fontVariantNumeric: "tabular-nums",
+                                color: team.performance?.pending
+                                  ? "var(--color-text-secondary)"
+                                  : "var(--color-text-primary)",
+                              }}
+                            >
+                              {team.performance?.score == null
+                                ? "\u2014"
+                                : team.performance.score.toFixed(3)}
+                            </Text>
+                            {typeof team.performance?.rank === "number" && (
+                              <Text
+                                type="supporting"
+                                style={{ fontVariantNumeric: "tabular-nums" }}
+                              >
+                                #{team.performance.rank}
+                              </Text>
+                            )}
+                          </HStack>
+                          {team.performance?.pending ? (
+                            <Text type="supporting">re-measuring\u2026</Text>
+                          ) : (
+                            typeof team.performance?.medianNs === "number" && (
+                              <Text
+                                type="supporting"
+                                style={{
+                                  fontFamily: "var(--font-family-code)",
+                                  fontVariantNumeric: "tabular-nums",
+                                }}
+                              >
+                                {nanos(team.performance.medianNs)}
+                                {typeof team.performance.iqrNs === "number" &&
+                                  ` \u00b1${nanos(team.performance.iqrNs)}`}
+                              </Text>
+                            )
+                          )}
+                        </VStack>
                       </span>
                     ),
                   },

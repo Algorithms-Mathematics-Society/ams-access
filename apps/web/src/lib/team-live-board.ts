@@ -8,6 +8,8 @@ export type LiveTeam = {
   integrationPassed: boolean;
   performance: null | {
     score: number | null;
+    /** Place on the speed ranking, which is not the place on the board. */
+    rank: number | null;
     medianNs: number | null;
     iqrNs: number | null;
     revision: number | null;
@@ -48,6 +50,7 @@ export function parseLiveBoard(raw: unknown): LiveBoard | null {
       if (
         !object(p) ||
         !nullableNumber(p.score) ||
+        !(p.rank === null || p.rank === undefined || integer(p.rank)) ||
         !nullableNumber(p.median_ns) ||
         !nullableNumber(p.iqr_ns) ||
         !(p.revision === null || integer(p.revision)) ||
@@ -56,6 +59,7 @@ export function parseLiveBoard(raw: unknown): LiveBoard | null {
         return null;
       performance = {
         score: p.score as number | null,
+        rank: (p.rank ?? null) as number | null,
         medianNs: p.median_ns as number | null,
         iqrNs: p.iqr_ns as number | null,
         revision: p.revision as number | null,
