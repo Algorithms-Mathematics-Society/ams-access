@@ -6,6 +6,37 @@ type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 let mustStartFresh = false;
 
+/** A copy that outlives the window, because `sessionStorage` does not.
+ *
+ * The attempt id is what tells the server "this is the same sitting". Kept
+ * only in `sessionStorage`, it died when the proctor was closed, so every
+ * relaunch minted a new id against a session the server still had open. That
+ * reads as a second attempt: the server asks an organizer to approve it, and
+ * the completed-setup handoff never matches, so the contest screen sends the
+ * candidate back to setup — verified, with a healthy session, and looping.
+ * That is what happened to a hall of 128 on 3 December.
+ *
+ * Mirroring into `localStorage` makes a relaunch a replay. It is a mirror and
+ * not the source: the injected storage still wins when it has a value, so
+ * every caller and every test that supplies its own storage is unaffected.
+ */
+function mirror(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readMirror(contestId: string): string | null {
+  try {
+    const saved = JSON.parse(mirror()?.getItem(SETUP_ATTEMPT_KEY) ?? "null");
+    return saved?.contestId === contestId && UUID.test(saved?.id ?? "") ? saved.id : null;
+  } catch {
+    return null;
+  }
+}
+
 export function setupAttemptId(
   storage: Storage,
   contestId: string,
@@ -21,10 +52,25 @@ export function setupAttemptId(
   }
   if (!fresh && !mustStartFresh && saved?.contestId === contestId && UUID.test(saved?.id ?? ""))
     return saved.id;
+  // Nothing in this window, but this machine may already hold an attempt for
+  // this contest from before a restart. Resuming it is the whole fix.
+  if (!fresh && !mustStartFresh) {
+    const carried = readMirror(contestId);
+    if (carried) {
+      storage.setItem(SETUP_ATTEMPT_KEY, JSON.stringify({ contestId, id: carried }));
+      return carried;
+    }
+  }
   const id = uuid();
   if (!UUID.test(id)) throw new Error("Could not identify this setup attempt.");
   // Persist before sending: a timed-out authorization may have reached the server.
-  storage.setItem(SETUP_ATTEMPT_KEY, JSON.stringify({ contestId, id }));
+  const record = JSON.stringify({ contestId, id });
+  storage.setItem(SETUP_ATTEMPT_KEY, record);
+  try {
+    mirror()?.setItem(SETUP_ATTEMPT_KEY, record);
+  } catch {
+    /* The window's own copy is enough to finish this sitting. */
+  }
   mustStartFresh = false;
   return id;
 }
@@ -33,6 +79,11 @@ export function clearSetupAttempt(storage: Storage): void {
   // A failed removal must not let this document reuse the old authorized attempt.
   mustStartFresh = true;
   storage.removeItem(SETUP_ATTEMPT_KEY);
+  try {
+    mirror()?.removeItem(SETUP_ATTEMPT_KEY);
+  } catch {
+    /* Cleared in memory; a stale mirror cannot outlive mustStartFresh here. */
+  }
 }
 
 export type AuthorizedSession = {

@@ -5,6 +5,23 @@ import {
 } from "./setup-authorization.ts";
 
 export const SETUP_HANDOFF_KEY = "ams_completed_setup_handoff";
+
+/** The completed-setup record, kept where closing the window cannot erase it.
+ *
+ * `sessionStorage` dies with the proctor. Without this record a relaunch has
+ * no proof that setup was ever finished, so the candidate is sent back
+ * through the whole verification window — camera, face, display, the lot —
+ * even though their session is alive and their attempt is unchanged. Pairs
+ * with the attempt mirror in setup-authorization.ts: both must survive, or
+ * `matchesAttempt` fails and the record is ignored anyway.
+ */
+function mirror(): Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem"> | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
 export type SetupHandoff = { contestId: string; sessionId: string; entryAttemptId: string };
 const revoked = new WeakSet<Storage>();
@@ -24,7 +41,13 @@ function matchesAttempt(storage: Storage, handoff: SetupHandoff): boolean {
 /** Call only after all setup checks and the final server authorization succeed. */
 export function markSetupHandoff(storage: Storage, handoff: SetupHandoff): void {
   if (!matchesAttempt(storage, handoff)) throw new Error("Setup attempt changed. Repeat setup.");
-  storage.setItem(SETUP_HANDOFF_KEY, JSON.stringify(handoff));
+  const record = JSON.stringify(handoff);
+  storage.setItem(SETUP_HANDOFF_KEY, record);
+  try {
+    mirror()?.setItem(SETUP_HANDOFF_KEY, record);
+  } catch {
+    /* This window can still finish; only a relaunch loses the shortcut. */
+  }
   revoked.delete(storage);
 }
 
@@ -36,7 +59,11 @@ export function readSetupHandoff(
 ): SetupHandoff | null {
   try {
     if (revoked.has(storage)) return null;
-    const saved = JSON.parse(storage.getItem(SETUP_HANDOFF_KEY) ?? "null");
+    // After a relaunch this window has nothing; the machine may still hold the
+    // record from before. matchesAttempt below is what makes trusting it safe.
+    const raw =
+      storage.getItem(SETUP_HANDOFF_KEY) ?? mirror()?.getItem(SETUP_HANDOFF_KEY) ?? "null";
+    const saved = JSON.parse(raw);
     if (
       saved?.contestId !== contestId ||
       saved?.sessionId !== sessionId ||
@@ -54,6 +81,11 @@ export function clearSetupHandoff(storage: Storage): void {
   revoked.add(storage);
   try {
     storage.removeItem(SETUP_HANDOFF_KEY);
+  } catch {
+    /* Already revoked in memory. */
+  }
+  try {
+    mirror()?.removeItem(SETUP_HANDOFF_KEY);
   } catch {
     /* Already revoked in memory. */
   }

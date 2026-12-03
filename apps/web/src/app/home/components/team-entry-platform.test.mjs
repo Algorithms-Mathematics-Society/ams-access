@@ -7,7 +7,7 @@ import ts from "typescript";
 const source = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
 const callback = source
   .slice(
-    source.indexOf("    async (contestId: string) => {", source.indexOf("const openPreflight")),
+    source.indexOf("    async (contestId: string, type:", source.indexOf("const openPreflight")),
     source.indexOf("\n    [router]", source.indexOf("const openPreflight"))
   )
   .trim()

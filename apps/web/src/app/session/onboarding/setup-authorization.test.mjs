@@ -482,3 +482,78 @@ test("manual approval status checks never consume or start setup, even when appr
   assert.equal(h.gate().kind, "ready");
   assert.deepEqual(probes(h.gate()), ["stage1", "platform"]);
 });
+
+// The 3 December rehearsal: 128 candidates, every one of them verified, and
+// none of them able to reach the team lobby. Closing the proctor emptied
+// sessionStorage, so the relaunch had no attempt id and minted a new one
+// against a session the server still held open. That reads as a second
+// sitting -- organizer approval, and a handoff that never matches -- so the
+// contest screen sent them back through the whole verification window, every
+// single time.
+test("an attempt survives the proctor being closed and reopened", () => {
+  const mirror = storage();
+  const saved = globalThis.localStorage;
+  globalThis.localStorage = mirror;
+  try {
+    const before = storage();
+    const id = setupAttemptId(before, "contest", () => first);
+    assert.equal(id, first);
+    assert.ok(mirror.getItem(SETUP_ATTEMPT_KEY), "the machine keeps a copy");
+
+    // Relaunch: a brand new window, with nothing carried over in memory.
+    const after = storage();
+    assert.equal(
+      setupAttemptId(after, "contest", () => second),
+      first,
+      "reopening resumes the same attempt rather than starting a second one"
+    );
+    assert.equal(
+      JSON.parse(after.getItem(SETUP_ATTEMPT_KEY)).id,
+      first,
+      "and the window adopts it, so the handoff can match"
+    );
+  } finally {
+    globalThis.localStorage = saved;
+  }
+});
+
+test("a different contest, and an explicit fresh entry, still start over", () => {
+  const mirror = storage();
+  const saved = globalThis.localStorage;
+  globalThis.localStorage = mirror;
+  try {
+    setupAttemptId(storage(), "contest", () => first);
+    assert.equal(
+      setupAttemptId(storage(), "other-contest", () => second),
+      second,
+      "the carried attempt belongs to one contest only"
+    );
+    // Entering from the home screen asks for `fresh`, which must never be
+    // satisfied by a mirrored attempt: that is a new sitting.
+    assert.equal(
+      setupAttemptId(storage(), "contest", () => second, true),
+      second
+    );
+  } finally {
+    globalThis.localStorage = saved;
+  }
+});
+
+test("finishing a sitting clears the machine's copy, not just the window's", () => {
+  const mirror = storage();
+  const saved = globalThis.localStorage;
+  globalThis.localStorage = mirror;
+  try {
+    const window = storage();
+    setupAttemptId(window, "contest", () => first);
+    clearSetupAttempt(window);
+    assert.equal(mirror.getItem(SETUP_ATTEMPT_KEY), null, "no stale attempt outlives the sitting");
+    assert.equal(
+      setupAttemptId(storage(), "contest", () => second),
+      second,
+      "the next sitting is genuinely new"
+    );
+  } finally {
+    globalThis.localStorage = saved;
+  }
+});

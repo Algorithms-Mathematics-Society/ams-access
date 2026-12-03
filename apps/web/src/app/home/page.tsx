@@ -506,7 +506,8 @@ export default function HomePage() {
     };
   }, []);
   const openPreflight = useCallback(
-    async (contestId: string) => {
+    async (contestId: string, type: "new" | "resume" = "new") => {
+      const resuming = type === "resume";
       if (entryNavigationRef.current) return "ignored" as const;
       entryNavigationRef.current = true;
       if (
@@ -546,10 +547,14 @@ export default function HomePage() {
         }
         setTeamEntryMessage(null);
       }
-      // Persist a fresh attempt before navigation; old recovery cannot authorize a new entry.
+      // Entering starts a new attempt, and a failure to persist it must block
+      // entry rather than fall back on an old one. Resuming is the opposite
+      // case: the server already holds this session under an attempt id, so
+      // minting a new one here is precisely what made every relaunch look
+      // like a second sitting and sent the candidate back through setup.
       try {
-        clearSetupHandoff(sessionStorage);
-        setupAttemptId(sessionStorage, contestId, () => crypto.randomUUID(), true);
+        if (!resuming) clearSetupHandoff(sessionStorage);
+        setupAttemptId(sessionStorage, contestId, () => crypto.randomUUID(), !resuming);
         router.push(`/session/onboarding?contestId=${encodeURIComponent(contestId)}`);
         return "navigating" as const;
       } catch {
@@ -1097,7 +1102,7 @@ export default function HomePage() {
       const requestStatus = String(verifiedSession.resume_request_status ?? "").toUpperCase();
       if (requestStatus === "APPROVED") {
         // Approval is consumed atomically by onboarding's explicit authorization POST.
-        openPreflight(verifiedSession.contest_id);
+        openPreflight(verifiedSession.contest_id, "resume");
         return;
       }
       if (requestStatus === "PENDING") return;
