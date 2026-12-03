@@ -467,6 +467,26 @@ function RunDetail({
       {profiling && <Text type="supporting">Reading the profile…</Text>}
       {profile && <Flamegraph profile={profile} title="Select a frame to zoom to it" />}
       {run.error && <Banner status="warning" title={run.error} />}
+      {/* A rejected measurement without a reason is the worst of both: the
+          team is told their code is wrong and not told where. On 3 Dec one
+          team's benchmark failed verification while the part had already
+          been accepted on the sample tests, and nothing on this screen said
+          that the two run on different data. */}
+      {run.verifyReason && (
+        <Banner
+          status="error"
+          title="This measurement was rejected: the program's output did not match the reference."
+          description={
+            <Text color="inherit" style={{ overflowWrap: "anywhere" }}>
+              {run.verifyReason}
+              {"\n\n"}
+              The benchmark runs on its own hidden input, which is far larger than the sample tests.
+              A part can pass its own tests and still diverge here, usually at a boundary the small
+              cases never reach.
+            </Text>
+          }
+        />
+      )}
       {WAITING.has(run.status) && (
         <VStack gap={2}>
           <ProgressBar label="Measuring" isIndeterminate isLabelHidden />

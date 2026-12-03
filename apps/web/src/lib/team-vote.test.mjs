@@ -271,7 +271,12 @@ test("a part with a non-submission origin is treated as substituted", () => {
     assert.equal(details.parts[0].substituted, expected.substituted, `origin ${origin}`);
     if (expected.substituted) {
       assert.deepEqual(details.substitutions, [
-        { label: "1", reason: "not supplied by your team", reference: expected.reference },
+        {
+          label: "1",
+          reason: "not supplied by your team",
+          reference: expected.reference,
+          excused: false,
+        },
       ]);
       assert.equal(
         integrationPartStatus(parseTeamVote(input).last_result, "1"),
@@ -342,7 +347,7 @@ test("the substituted flag marks a part even when its origin says submission", (
     assert.equal(details.parts[0].substituted, true, name);
     assert.deepEqual(
       details.substitutions,
-      [{ label: "1", reason: "not supplied by your team", reference }],
+      [{ label: "1", reason: "not supplied by your team", reference, excused: false }],
       name
     );
     assert.equal(
@@ -365,8 +370,8 @@ test("a listed substitution is kept once and only a reference origin is marked r
   };
   const { details } = parseTeamVote(input).last_result;
   assert.deepEqual(details.substitutions, [
-    { label: "1", reason: "not submitted", reference: true },
-    { label: "2", reason: "did not compile", reference: false },
+    { label: "1", reason: "not submitted", reference: true, excused: false },
+    { label: "2", reason: "did not compile", reference: false, excused: false },
   ]);
   assert.deepEqual(
     details.parts.map((p) => p.substituted),
@@ -470,7 +475,7 @@ test("part status explains missing results without implying a pass", () => {
     verdict: "AC",
     details: {
       parts: [{ label: "1", substituted: false, verdict: "AC", passed_count: 2, total_count: 2 }],
-      substitutions: [{ label: "1", reason: "not submitted", reference: true }],
+      substitutions: [{ label: "1", reason: "not submitted", reference: true, excused: false }],
       failing_parts: [],
       project_failure: false,
       integration_verdict: "AC",
@@ -483,4 +488,47 @@ test("part status explains missing results without implying a pass", () => {
   contradictory.details.parts[0].substituted = true;
   contradictory.details.substitutions = [];
   assert.equal(integrationPartStatus(contradictory, "1"), "Substituted · no score");
+});
+
+test("a borrowed part is excused only when the server says the holder was absent", () => {
+  // Three routes build a substitution -- the list, the fallbacks map and the
+  // part's own flag -- and the excuse has to reach all three, or the dialog
+  // tells one team it is excused and another with the same absence that it
+  // is not.
+  const listed = board();
+  listed.last_result.substitutions = [{ label: "1", reason: "not submitted", origin: "reference" }];
+  listed.last_result.parts = { 1: { verdict: "AC", origin: "reference" } };
+  listed.last_result.excused = ["1"];
+  assert.equal(parseTeamVote(listed).last_result.details.substitutions[0].excused, true);
+
+  const viaFallback = board();
+  viaFallback.last_result.substitutions = [];
+  viaFallback.last_result.fallbacks = { 1: "reference" };
+  viaFallback.last_result.parts = { 1: { verdict: "AC", origin: "reference" } };
+  viaFallback.last_result.excused = ["1"];
+  assert.equal(parseTeamVote(viaFallback).last_result.details.substitutions[0].excused, true);
+
+  const viaPart = board();
+  viaPart.last_result.substitutions = [];
+  viaPart.last_result.parts = { 1: { verdict: "AC", origin: "reference" } };
+  viaPart.last_result.excused = ["1"];
+  assert.equal(parseTeamVote(viaPart).last_result.details.substitutions[0].excused, true);
+
+  // A member who is present and submitted nothing is not excused.
+  const present = board();
+  present.last_result.substitutions = [
+    { label: "1", reason: "not submitted", origin: "reference" },
+  ];
+  present.last_result.parts = { 1: { verdict: "AC", origin: "reference" } };
+  present.last_result.excused = [];
+  assert.equal(parseTeamVote(present).last_result.details.substitutions[0].excused, false);
+});
+
+test("a server that sends no excused list excuses nothing", () => {
+  // The stricter reading, and the one that matches how such a server scored.
+  const input = board();
+  input.last_result.substitutions = [{ label: "1", reason: "not submitted", origin: "reference" }];
+  input.last_result.parts = { 1: { verdict: "AC", origin: "reference" } };
+  delete input.last_result.excused;
+  assert.equal(parseTeamVote(input).last_result.details.substitutions[0].excused, false);
 });
