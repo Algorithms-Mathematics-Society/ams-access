@@ -40,6 +40,9 @@ export type TeamLobbyBoard = {
     selection_opens_at: string;
     claims_open_at: string;
     prompt: string;
+    /** What happens to someone who does not turn up, from the server.
+     *  Optional: a server that predates it simply says nothing. */
+    absence_notice?: string;
     discussion_seconds: number;
   };
   allocation: {
@@ -95,6 +98,7 @@ export function parseTeamLobby(v: unknown): TeamLobbyBoard {
     !date(v.phase.claims_open_at) ||
     !(v.phase.starts_at === undefined || date(v.phase.starts_at)) ||
     !string(v.phase.prompt, 1000) ||
+    !(v.phase.absence_notice === undefined || string(v.phase.absence_notice, 1000)) ||
     !Number.isFinite(v.phase.discussion_seconds) ||
     !object(v.allocation) ||
     typeof v.allocation.locked !== "boolean" ||
@@ -208,6 +212,9 @@ export function parseTeamLobby(v: unknown): TeamLobbyBoard {
       claims_open_at: source.phase.claims_open_at,
       ...(source.phase.starts_at ? { starts_at: source.phase.starts_at } : {}),
       prompt: source.phase.prompt,
+      ...(string(source.phase.absence_notice, 1000)
+        ? { absence_notice: source.phase.absence_notice }
+        : {}),
       discussion_seconds: source.phase.discussion_seconds,
     },
     allocation: { locked: source.allocation.locked, locks_at: source.allocation.locks_at },

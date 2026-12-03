@@ -1490,3 +1490,28 @@ test("the team-choosing 409 is told apart from every other paper-load 409", () =
   assert.match(TEAM_CHOOSING_MESSAGE, /choosing parts/);
   assert.match(TEAM_CHOOSING_MESSAGE, /absent/);
 });
+
+test("the absence rule is carried through when the server sends it", () => {
+  // Said in the lobby rather than learned by messaging the organizer
+  // mid-round, which is how it worked on 3 Dec.
+  const notice = "Be in the lobby before the contest starts.";
+  const parsed = parseTeamLobby({
+    ...board(),
+    phase: { ...board().phase, absence_notice: notice },
+  });
+  assert.equal(parsed.phase.absence_notice, notice);
+});
+
+test("a server that does not send the absence rule still parses", () => {
+  // The desktop build outlives any one API deploy, so the field is optional.
+  const parsed = parseTeamLobby(board());
+  assert.equal(parsed.phase.absence_notice, undefined);
+});
+
+test("an over-long or non-string absence rule is refused, not rendered", () => {
+  for (const bad of ["x".repeat(1001), 42, {}, null]) {
+    assert.throws(() =>
+      parseTeamLobby({ ...board(), phase: { ...board().phase, absence_notice: bad } })
+    );
+  }
+});
