@@ -820,10 +820,10 @@ test("only the wrong-contest load error exits to sign-in; other exits are unchan
     flat,
     /if \(loadError && !showTeamLobby\) \{ return \( <ContestLoadErrorScreen loadError=\{loadError\} router=\{router\} exitTo=\{loadError === TEAM_WRONG_CONTEST_MESSAGE \? "\/login" : undefined\} onRetry=\{/
   );
-  // Retry keeps the failed redirect target; Exit goes home (or to sign-in).
+  // Retry keeps the failed redirect target; Exit never re-enters setup.
   assert.match(
     flat,
-    /onRetry=\{\(\) => void redirectAfterRelease\(pendingRedirect\)\} exitTo=\{pendingRedirect === "\/login" \? "\/login" : "\/home"\} \/>/
+    /onRetry=\{\(\) => void redirectAfterRelease\(pendingRedirect\)\} exitTo=\{pendingRedirect\.startsWith\("\/session\/"\) \? "\/home" : pendingRedirect\} \/>/
   );
   assert.equal(flat.split("exitTo=").length - 1, 2, "no other screen gained an exit target");
 });

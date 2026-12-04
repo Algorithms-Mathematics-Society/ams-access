@@ -5193,7 +5193,7 @@ export default function ContestPageClient() {
         loadError={loadError}
         router={router}
         onRetry={() => void redirectAfterRelease(pendingRedirect)}
-        exitTo={pendingRedirect === "/login" ? "/login" : "/home"}
+        exitTo={pendingRedirect.startsWith("/session/") ? "/home" : pendingRedirect}
       />
     ) : (
       <BootScreen label="Releasing device controls..." />
