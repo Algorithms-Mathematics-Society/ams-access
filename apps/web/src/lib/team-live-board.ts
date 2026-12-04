@@ -203,3 +203,36 @@ export function startLiveBoardPolling(options: {
     active?.abort();
   };
 }
+
+/** The line under the time: how far off the fastest, and what the place
+ * above would cost. A team that only sees its own number has nothing to aim
+ * at; a team that reads "0.31s to #4" has a target it can hold in its head. */
+export function speedNote(
+  team: Pick<LiveTeam, "performance">,
+  all: readonly Pick<LiveTeam, "performance">[],
+  format: (ns: number) => string
+): string {
+  const mine = team.performance?.medianNs;
+  const rank = team.performance?.rank;
+  if (typeof mine !== "number" || mine <= 0) return "not measured yet";
+
+  const measured: { medianNs: number; rank: number | null }[] = [];
+  for (const other of all) {
+    const p = other.performance;
+    if (p && typeof p.medianNs === "number" && p.medianNs > 0)
+      measured.push({ medianNs: p.medianNs, rank: p.rank });
+  }
+  measured.sort((a, b) => a.medianNs - b.medianNs);
+  const best = measured[0]?.medianNs;
+  if (typeof best !== "number") return format(mine);
+  if (rank === 1 || mine <= best) return `fastest of ${measured.length}`;
+
+  const multiple = mine / best;
+  const ahead = [...measured].reverse().find((p) => p.medianNs < mine);
+  const gap = ahead ? mine - ahead.medianNs : null;
+  const chase =
+    gap !== null && typeof ahead?.rank === "number"
+      ? ` \u00b7 ${format(gap)} to #${ahead.rank}`
+      : "";
+  return `${multiple.toFixed(2)}\u00d7 the fastest${chase}`;
+}

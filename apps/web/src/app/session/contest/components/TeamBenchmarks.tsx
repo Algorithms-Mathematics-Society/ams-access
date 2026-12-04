@@ -57,6 +57,11 @@ const describe = (e: unknown, fallback: string) =>
 
 /** Own-team measurements only. History loads on open; a run's profile loads
  *  when it is the one being looked at. */
+/** How often an unsettled measurement is asked about again. A run takes
+ * tens of seconds, so this is responsive without being chatty. */
+const BENCHMARK_POLL_MS = 5000;
+const OPEN_STATUSES = new Set(["waiting", "queued", "running"]);
+
 export function TeamBenchmarks({
   contestUid,
   visible,
@@ -146,6 +151,19 @@ export function TeamBenchmarks({
   // produced a new closure is how a panel ends up refetching on every frame.
   const reload = useRef(loadHistory);
   reload.current = loadHistory;
+
+  // A run that has not settled will settle without anyone touching the page,
+  // and until 4 December nothing asked again: a team that opened the panel
+  // while their measurement was queued read "Queued" for the rest of the
+  // round, and wrote to the organisers to say the queue was stuck. It had
+  // finished fifty seconds in. Poll only while something is actually open,
+  // so a settled panel costs nothing.
+  const waiting = runs.some((r) => OPEN_STATUSES.has(r.status));
+  useEffect(() => {
+    if (!visible || !waiting) return;
+    const timer = setInterval(() => void reload.current(), BENCHMARK_POLL_MS);
+    return () => clearInterval(timer);
+  }, [visible, waiting]);
   const run = useMemo(() => runs.find((r) => r.uid === selected) ?? null, [runs, selected]);
   const owners = useMemo(() => (run ? symbolOwners(run.parts) : new Map()), [run]);
 

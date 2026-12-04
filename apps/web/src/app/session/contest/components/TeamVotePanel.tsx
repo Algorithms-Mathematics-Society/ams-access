@@ -64,6 +64,22 @@ export function TeamVotePanel({
     nothingYet ||
     submitted ||
     remaining <= 0;
+  // A greyed button says only that it cannot be pressed, never why, and on
+  // 4 December a team read that as the app being broken. Every reason is
+  // already known here, so say it. Ordered by what a member can act on.
+  // Only the reasons nothing else already shows: the deadline has its own
+  // line, an empty revision its own button label, and a sent revision its
+  // own badge. These four said nothing at all.
+  const blockedBecause = meAbsent
+    ? "You are marked absent, so your approval is not counted. Ask an invigilator to mark you present."
+    : !board.allocation.locked
+      ? "Parts are not locked yet. This opens once your team has chosen."
+      : suspended
+        ? "Your session is paused."
+        : state.status !== "team"
+          ? "Reconnecting to your team\u2026"
+          : null;
+
   const result = shownIntegration(vote);
   const running =
     vote.integration && vote.integration.revision !== result?.revision ? vote.integration : null;
@@ -99,12 +115,17 @@ export function TeamVotePanel({
           isDisabled={disabled}
           onClick={() => (vote.mine ? onWithdraw(vote.revision) : onApprove(vote.revision))}
         />
-        {!submitted && !nothingYet && (
-          <Text type="supporting">
-            {remaining > 0
-              ? `Sent when everyone is done, or in ${clock(remaining)}`
-              : "Deadline reached. Waiting for the server."}
-          </Text>
+        {blockedBecause ? (
+          <Text type="supporting">{blockedBecause}</Text>
+        ) : (
+          !submitted &&
+          !nothingYet && (
+            <Text type="supporting">
+              {remaining > 0
+                ? `Sent when everyone is done, or in ${clock(remaining)}`
+                : "Deadline reached. Waiting for the server."}
+            </Text>
+          )
         )}
         {submitted && (
           <Badge
