@@ -19,8 +19,15 @@ export type TeamVoicePeer = {
 };
 export type TeamVoiceSnapshot = {
   status:
-    "idle" | "connecting" | "connected" | "reconnecting" | "unavailable" | "closed" | "replaced";
+    | "idle"
+    | "connecting"
+    | "connected"
+    | "reconnecting"
+    | "unavailable"
+    | "closed"
+    | "replaced";
   muted: boolean;
+  mutePending: boolean;
   inputLevel?: number | null;
   volume: number;
   inputDevice: string;
@@ -145,6 +152,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   let snapshot: TeamVoiceSnapshot = {
     status: "idle",
     muted: true,
+    mutePending: false,
     volume: 1,
     inputDevice: "",
     outputDevice: "",
@@ -157,6 +165,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     rebuilds = new Map<string, { attempt: number; info: Record<string, unknown> }>(),
     timers = new Set<ReturnType<typeof setTimeout>>();
   let error: string | null = null;
+  let microphoneError: string | null = null;
   let generation = 0,
     socket: WebSocket | null = null,
     microphone: MediaStream | null = null;
@@ -176,8 +185,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     welcomed = false;
   let pongs = 0,
     muteSent = true,
-    muteTimer = false,
-    muteIntent = 0;
+    muteTimer = false;
   const outgoing: { raw: string; peer?: Peer }[] = [];
   let sending = false;
   function drain() {
@@ -200,7 +208,10 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     snapshot = {
       ...snapshot,
       ...patch,
-      error: error ?? (failedPeers.size ? "A teammate audio connection failed." : null),
+      error:
+        microphoneError ??
+        error ??
+        (failedPeers.size ? "A teammate audio connection failed." : null),
       peers: [...peers.values()].map((p) => ({ ...p.view })).concat([...failedPeers.values()]),
     };
     for (const listener of listeners) {
@@ -394,7 +405,13 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       old.close();
     }
     if (!keepMicrophone) releaseMicrophone();
-    snapshot = { ...snapshot, inputLevel: null };
+    microphoneError = null;
+    snapshot = {
+      ...snapshot,
+      inputLevel: null,
+      mutePending: false,
+      ...(options.nativeVoice ? { muted: true } : {}),
+    };
     nativeSession = "";
     pendingNativeEnd = null;
     nativeBackend?.stop();
@@ -405,16 +422,17 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     active = false;
     generation++;
     cleanup();
-    emit({ status, error, ...(options.nativeVoice ? { muted: true } : {}) });
+    emit({ status, error });
   }
   /** `atLeast` honours a server back-off, e.g. the admission limiter's 10 s refill. */
   function disconnected(atLeast = 0) {
     if (!active) return;
+    const restoreNativeMic = !snapshot.muted && !snapshot.mutePending;
     generation++;
     cleanup(true);
     if (retries >= MAX_RETRIES)
       return finish("unavailable", "Voice connection could not be restored.");
-    emit({ status: "reconnecting", error: null });
+    emit({ status: "reconnecting", error: null, mutePending: Boolean(options.nativeVoice) });
     // Full jitter after a 2 s floor: a server restart closes every socket at
     // once, and heartbeats and draft saves should land before voice returns.
     const delay = jitteredDelayMs(retries++, {
@@ -424,7 +442,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       random: d.random,
     });
     later(() => {
-      void connect();
+      void connect(restoreNativeMic);
     }, delay);
   }
   function signal(p: Peer, kind: string, data: unknown) {
@@ -1016,7 +1034,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       levels();
     }, 1000);
   }
-  async function connect() {
+  async function connect(restoreNativeMic = false) {
     const g = generation;
     try {
       const token = (await options.getToken?.()) ?? options.token ?? "";
@@ -1035,8 +1053,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
           return;
         }
         pendingNativeEnd = null;
-        if (!snapshot.muted) await backend.call({ op: "mute", session, muted: false });
+        if (restoreNativeMic) await backend.call({ op: "mute", session, muted: false });
         if (!valid(g) || nativeBackend !== backend) return;
+        emit({ muted: !restoreNativeMic, mutePending: false });
       } else {
         if (microphone?.getAudioTracks().some((t) => t.readyState === "ended")) releaseMicrophone();
         if (!microphone) {
@@ -1230,29 +1249,27 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     },
     setMuted(muted) {
       inputMeter?.resume();
-      const intent = ++muteIntent;
-      if (nativeSession) {
-        const session = nativeSession;
+      if (options.nativeVoice) {
+        if (!nativeBackend || !nativeSession || snapshot.mutePending || snapshot.muted === muted)
+          return;
         const g = generation;
-        const wasMuted = snapshot.muted;
-        if (muted) emit({ muted: true });
-        void nativeBackend
-          ?.call({ op: "mute", session, muted })
-          .then(() => {
-            if (valid(g) && nativeSession === session && intent === muteIntent && !muted) {
-              emit({ muted: false, error: null });
-              announceMute();
-            }
-          })
-          .catch(() => {
-            if (!valid(g) || nativeSession !== session || intent !== muteIntent) return;
-            emit({
-              muted: muted ? wasMuted : true,
-              error: "Native microphone could not be changed.",
-            });
-            if (muted && !wasMuted) announceMute();
-          });
-        if (!muted) return;
+        const session = nativeSession;
+        const backend = nativeBackend;
+        emit({ mutePending: true });
+        void backend.call({ op: "mute", session, muted }).then(
+          () => {
+            if (!valid(g) || nativeSession !== session) return;
+            microphoneError = null;
+            emit({ muted, mutePending: false });
+            announceMute();
+          },
+          () => {
+            if (!valid(g) || nativeSession !== session) return;
+            microphoneError = "Native microphone could not be changed.";
+            emit({ mutePending: false });
+          }
+        );
+        return;
       }
       microphone?.getAudioTracks().forEach((t) => {
         t.enabled = !muted;

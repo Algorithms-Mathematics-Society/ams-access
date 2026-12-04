@@ -320,7 +320,12 @@ export function TeamVoiceControls({
   function toggleMute() {
     const active = session.current;
     const live = active?.getSnapshot();
-    if (!suspended && live && (live.status === "connected" || live.status === "reconnecting"))
+    if (
+      !suspended &&
+      live &&
+      !live.mutePending &&
+      (live.status === "connected" || live.status === "reconnecting")
+    )
       active?.setMuted(!live.muted);
   }
 
@@ -346,8 +351,8 @@ export function TeamVoiceControls({
         event.preventDefault();
         event.stopPropagation();
         // Never unmute before the Live/Muted control is visible.
-        const { status, muted } = active.getSnapshot();
-        if (!event.repeat && (status === "connected" || status === "reconnecting"))
+        const { status, muted, mutePending } = active.getSnapshot();
+        if (!event.repeat && !mutePending && (status === "connected" || status === "reconnecting"))
           active.setMuted(!muted);
       }
     }
@@ -483,16 +488,23 @@ export function TeamVoiceControls({
               )}
             {connected && !compact && (
               <Button
-                label={snapshot?.muted ? "Muted" : "Live"}
+                label={
+                  snapshot?.mutePending ? "Updating microphone" : snapshot?.muted ? "Muted" : "Live"
+                }
                 variant="secondary"
                 aria-label={
-                  snapshot?.muted ? "Muted: unmute team microphone" : "Live: mute team microphone"
+                  snapshot?.mutePending
+                    ? "Updating microphone"
+                    : snapshot?.muted
+                      ? "Muted: unmute team microphone"
+                      : "Live: mute team microphone"
                 }
                 aria-pressed={!snapshot?.muted}
                 aria-keyshortcuts="Control+Shift+M"
                 tooltip={`${snapshot?.muted ? "Unmute" : "Mute"} team microphone (Ctrl+Shift+M)`}
                 icon={snapshot?.muted ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
-                isDisabled={suspended}
+                isLoading={snapshot?.mutePending}
+                isDisabled={suspended || snapshot?.mutePending}
                 onClick={toggleMute}
               />
             )}

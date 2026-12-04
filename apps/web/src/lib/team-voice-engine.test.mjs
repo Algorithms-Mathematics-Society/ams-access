@@ -242,64 +242,72 @@ test("native session uses helper media and the same bounded signaling engine", a
   assert.equal(stops, 1);
 });
 
-test("native unmute waits for helper acknowledgement and failure keeps voice connected muted", async () => {
-  let resolveMute;
-  let rejectMute;
+test("native mic changes serialize and only announce acknowledged state", async () => {
+  const calls = [];
+  let resolveMute, rejectMute, onEvent;
   const h = harness({
-    acquireMicrophone: async () => {
-      throw new Error("browser capture used");
-    },
     nativeVoice: () => ({
-      async start() {
+      async start(listener) {
+        onEvent = listener;
         return "native-mute";
       },
       stop() {},
       async call(request) {
-        if (request.op === "mute" && request.muted === false)
-          return new Promise((resolve, reject) => {
-            resolveMute = resolve;
-            rejectMute = reject;
-          });
-        return {};
+        if (request.op !== "mute") return {};
+        calls.push(request.muted);
+        return new Promise((resolve, reject) => {
+          resolveMute = resolve;
+          rejectMute = reject;
+        });
       },
       async stats() {
         return null;
       },
     }),
   });
-  await h.welcome("z", 0);
+  await h.welcome("z", 1);
+  const state = () => h.session.getSnapshot();
+  const signals = () =>
+    h.sockets[0].sent.map((m) => m.type).filter((type) => ["mute", "unmute"].includes(type));
+  for (const target of [false, true]) {
+    const previous = !target;
+    h.session.setMuted(target);
+    h.session.setMuted(target);
+    h.session.setMuted(previous);
+    assert.deepEqual(calls.splice(0), [target]);
+    assert.equal(state().mutePending, true);
+    assert.equal(state().muted, previous);
+    const sent = signals();
+    await h.tick(500);
+    assert.deepEqual(signals(), sent);
+    rejectMute(new Error("queue full"));
+    await h.flush();
+    assert.equal(state().status, "connected");
+    assert.equal(state().mutePending, false);
+    assert.equal(state().muted, previous);
+    assert.equal(state().error, "Native microphone could not be changed.");
+    await h.tick(500);
+    assert.deepEqual(signals(), sent);
+    h.session.setMuted(target);
+    assert.deepEqual(calls.splice(0), [target]);
+    resolveMute({});
+    await h.flush();
+    assert.equal(state().mutePending, false);
+    assert.equal(state().muted, target);
+    assert.equal(state().error, null);
+    await h.tick(500);
+    assert.deepEqual(signals(), [...sent, target ? "mute" : "unmute"]);
+  }
+  onEvent({ v: 1, session: "native-mute", event: "ended", peer: "peer0", reason: "sink" });
+  assert.equal(state().error, "Audio output is unavailable.");
   h.session.setMuted(false);
+  rejectMute(new Error("queue full"));
   await h.flush();
-  assert.equal(h.session.getSnapshot().muted, true);
-  assert.equal(
-    h.sockets[0].sent.some((message) => message.type === "unmute"),
-    false
-  );
+  assert.equal(state().error, "Native microphone could not be changed.");
+  h.session.setMuted(false);
   resolveMute({});
   await h.flush();
-  assert.equal(h.session.getSnapshot().muted, false);
-  await h.tick(500);
-  assert.equal(
-    h.sockets[0].sent.some((message) => message.type === "unmute"),
-    true
-  );
-  h.session.setMuted(true);
-  h.session.setMuted(false);
-  await h.flush();
-  rejectMute(new Error("helper failed"));
-  await h.flush();
-  assert.equal(h.session.getSnapshot().status, "connected");
-  assert.equal(h.session.getSnapshot().muted, true);
-  assert.equal(h.session.getSnapshot().error, "Native microphone could not be changed.");
-  assert.equal(h.sockets[0].readyState, 1);
-  assert.equal(h.sockets[0].closed, undefined);
-  h.session.setMuted(false);
-  await h.flush();
-  resolveMute({});
-  await h.flush();
-  assert.equal(h.session.getSnapshot().status, "connected");
-  assert.equal(h.session.getSnapshot().muted, false);
-  assert.equal(h.session.getSnapshot().error, null);
+  assert.equal(state().error, "Audio output is unavailable.");
 });
 
 test("native lower UID answers browser offers and stale peer events are ignored", async () => {
@@ -574,6 +582,47 @@ test("native reconnect creates a new helper session and restores explicit mute c
   events[0]({ v: 1, event: "ended", session: "native-1" });
   assert.equal(h.session.getSnapshot().status, "reconnecting");
   assert.equal(h.pcs.length, 0);
+});
+test("a disconnect during mute cannot reopen the mic on the replacement helper", async () => {
+  const calls = [];
+  let acknowledge;
+  let starts = 0;
+  const h = harness({
+    nativeVoice: () => ({
+      async start() {
+        return `native-${++starts}`;
+      },
+      stop() {},
+      async call(request) {
+        if (request.op !== "mute") return {};
+        calls.push([request.session, request.muted]);
+        if (request.muted)
+          return new Promise((resolve) => {
+            acknowledge = resolve;
+          });
+        return {};
+      },
+      async stats() {
+        return null;
+      },
+    }),
+  });
+  await h.welcome("z", 0);
+  h.session.setMuted(false);
+  await h.flush();
+  h.session.setMuted(true);
+  h.sockets[0].onclose({ code: 1006 });
+  h.session.setMuted(false);
+  await h.tick(2000);
+  acknowledge({});
+  await h.flush();
+  assert.equal(starts, 2);
+  assert.deepEqual(calls, [
+    ["native-1", false],
+    ["native-1", true],
+  ]);
+  assert.equal(h.session.getSnapshot().muted, true);
+  assert.equal(h.session.getSnapshot().mutePending, false);
 });
 test("missing TURN cannot silently enable direct traffic", async () => {
   const h = harness();

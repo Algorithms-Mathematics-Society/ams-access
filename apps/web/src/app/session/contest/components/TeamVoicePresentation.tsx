@@ -87,6 +87,11 @@ export function TeamVoicePresentation({
     snapshot?.peers.some((peer) => peer.link === "reconnecting");
   const attention = Boolean(notice || snapshot?.error);
   const micReady = snapshot?.status === "connected" && !attention;
+  const micAction = snapshot?.mutePending
+    ? "Updating microphone"
+    : snapshot?.muted
+      ? "Unmute microphone"
+      : "Mute microphone";
   const micColor = !micReady
     ? "var(--color-text-yellow)"
     : snapshot?.muted
@@ -119,22 +124,11 @@ export function TeamVoicePresentation({
             size="sm"
             variant="secondary"
             isIconOnly
-            label={
-              connected
-                ? snapshot?.muted
-                  ? "Unmute microphone"
-                  : "Mute microphone"
-                : "Voice disconnected"
-            }
+            label={connected ? micAction : "Voice disconnected"}
             aria-keyshortcuts="Control+Shift+M"
-            aria-pressed={micReady && !snapshot?.muted}
-            tooltip={
-              connected
-                ? snapshot?.muted
-                  ? "Unmute microphone"
-                  : "Mute microphone"
-                : "Open voice menu to connect"
-            }
+            aria-pressed={connected && !snapshot?.muted}
+            tooltip={connected ? micAction : "Open voice menu to connect"}
+            isLoading={snapshot?.mutePending}
             icon={
               connected && !snapshot?.muted ? (
                 <Mic style={{ color: micColor }} />
@@ -146,7 +140,7 @@ export function TeamVoicePresentation({
               if (connected) onToggleMute();
               else setExpanded(true);
             }}
-            isDisabled={suspended}
+            isDisabled={suspended || snapshot?.mutePending}
           />
           <Popover
             label="Team voice settings"
