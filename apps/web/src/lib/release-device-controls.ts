@@ -75,8 +75,13 @@ export function createDeviceRelease(getBridge: () => NativeBridge | undefined, s
         () => bridge.core.invoke("unlock_desktop"),
         stepMs * 5
       );
-      await attempt("keyboard", "Keyboard controls", () =>
-        bridge.core.invoke("disable_keyboard_intercept")
+      // Native restore holds a 20 s budget (several gsettings calls per key on
+      // GNOME), so wait slightly longer; a shorter limit mislabels a slow success.
+      await attempt(
+        "keyboard",
+        "Keyboard controls",
+        () => bridge.core.invoke("disable_keyboard_intercept"),
+        stepMs * 22
       );
       await attempt("network", "Network restrictions", () =>
         bridge.core.invoke("disable_network_lockdown")
