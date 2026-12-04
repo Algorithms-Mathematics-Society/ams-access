@@ -19,13 +19,7 @@ export type TeamVoicePeer = {
 };
 export type TeamVoiceSnapshot = {
   status:
-    | "idle"
-    | "connecting"
-    | "connected"
-    | "reconnecting"
-    | "unavailable"
-    | "closed"
-    | "replaced";
+    "idle" | "connecting" | "connected" | "reconnecting" | "unavailable" | "closed" | "replaced";
   muted: boolean;
   inputLevel?: number | null;
   volume: number;
@@ -1240,18 +1234,23 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       if (nativeSession) {
         const session = nativeSession;
         const g = generation;
+        const wasMuted = snapshot.muted;
         if (muted) emit({ muted: true });
         void nativeBackend
           ?.call({ op: "mute", session, muted })
           .then(() => {
             if (valid(g) && nativeSession === session && intent === muteIntent && !muted) {
-              emit({ muted: false });
+              emit({ muted: false, error: null });
               announceMute();
             }
           })
           .catch(() => {
-            if (valid(g) && nativeSession === session)
-              finish("unavailable", "Native microphone could not be changed.");
+            if (!valid(g) || nativeSession !== session || intent !== muteIntent) return;
+            emit({
+              muted: muted ? wasMuted : true,
+              error: "Native microphone could not be changed.",
+            });
+            if (muted && !wasMuted) announceMute();
           });
         if (!muted) return;
       }

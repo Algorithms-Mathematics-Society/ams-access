@@ -38,6 +38,7 @@ test("native device problems get specific advice, not the network message", () =
     ["Microphone disconnected.", /Connect a microphone/],
     ["Audio output is unavailable.", /speakers or a headset/],
     ["Audio service is unavailable.", /sound service/],
+    ["Native microphone could not be changed.", /microphone setting could not be changed/],
     ["Native audio stopped.", /microphone and speakers/],
   ]) {
     assert.match(voiceErrorAdvice(reason), advice);

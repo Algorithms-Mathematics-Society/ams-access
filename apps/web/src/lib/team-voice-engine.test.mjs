@@ -242,7 +242,7 @@ test("native session uses helper media and the same bounded signaling engine", a
   assert.equal(stops, 1);
 });
 
-test("native unmute waits for helper acknowledgement and failure closes muted", async () => {
+test("native unmute waits for helper acknowledgement and failure keeps voice connected muted", async () => {
   let resolveMute;
   let rejectMute;
   const h = harness({
@@ -288,8 +288,18 @@ test("native unmute waits for helper acknowledgement and failure closes muted", 
   await h.flush();
   rejectMute(new Error("helper failed"));
   await h.flush();
-  assert.equal(h.session.getSnapshot().status, "unavailable");
+  assert.equal(h.session.getSnapshot().status, "connected");
   assert.equal(h.session.getSnapshot().muted, true);
+  assert.equal(h.session.getSnapshot().error, "Native microphone could not be changed.");
+  assert.equal(h.sockets[0].readyState, 1);
+  assert.equal(h.sockets[0].closed, undefined);
+  h.session.setMuted(false);
+  await h.flush();
+  resolveMute({});
+  await h.flush();
+  assert.equal(h.session.getSnapshot().status, "connected");
+  assert.equal(h.session.getSnapshot().muted, false);
+  assert.equal(h.session.getSnapshot().error, null);
 });
 
 test("native lower UID answers browser offers and stale peer events are ignored", async () => {
