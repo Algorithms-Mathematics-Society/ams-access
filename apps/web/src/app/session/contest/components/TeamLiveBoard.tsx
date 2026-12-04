@@ -18,7 +18,7 @@ function nanos(ns: number): string {
 import { authHeaders } from "@/lib/candidate-auth";
 import { authGeneration, subscribeAuthChanges } from "@/lib/proctor-api";
 import { resolveApiBase } from "@/lib/api-base";
-import { startLiveBoardPolling, type LiveBoardState } from "@/lib/team-live-board";
+import { speedNote, startLiveBoardPolling, type LiveBoardState } from "@/lib/team-live-board";
 
 const PAGE_SIZE = 50;
 
@@ -150,11 +150,11 @@ export default function TeamLiveBoard({
                   {
                     key: "speed",
                     header: (
-                      <Tooltip content="The fastest team's median divided by yours. The leader scores 1.000, and another team getting faster can lower yours. Underneath: your median run time, and the spread between the middle half of your runs.">
-                        <span tabIndex={0}>Speed</span>
+                      <Tooltip content="Your median run time, and your place on it. Underneath: how many times the fastest team's median you are, and the time you would have to save to take the place above. Places are decided by the speed score, the fastest median divided by yours, which the leader scores 1.000 on.">
+                        <span tabIndex={0}>Time</span>
                       </Tooltip>
                     ),
-                    width: pixel(132),
+                    width: pixel(188),
                     align: "end" as const,
                     renderCell: (team: (typeof teams)[number]) => (
                       <span
@@ -172,6 +172,11 @@ export default function TeamLiveBoard({
                             along and reachable only by hovering, which on a
                             locked-down desktop nobody discovered. */}
                         <VStack gap={0} style={{ alignItems: "flex-end" }}>
+                          {/* A bare ratio ("0.412") says nothing you can act
+                              on: not how long you take, not who is ahead, not
+                              what catching them costs. The time is the number
+                              a team actually lowers, so it leads; the score
+                              still decides places and lives in the header. */}
                           <HStack gap={1} align="center">
                             <Text
                               style={{
@@ -182,9 +187,9 @@ export default function TeamLiveBoard({
                                   : "var(--color-text-primary)",
                               }}
                             >
-                              {team.performance?.score == null
-                                ? "\u2014"
-                                : team.performance.score.toFixed(3)}
+                              {typeof team.performance?.medianNs === "number"
+                                ? nanos(team.performance.medianNs)
+                                : "\u2014"}
                             </Text>
                             {typeof team.performance?.rank === "number" && (
                               <Text
@@ -198,19 +203,9 @@ export default function TeamLiveBoard({
                           {team.performance?.pending ? (
                             <Text type="supporting">re-measuring…</Text>
                           ) : (
-                            typeof team.performance?.medianNs === "number" && (
-                              <Text
-                                type="supporting"
-                                style={{
-                                  fontFamily: "var(--font-family-code)",
-                                  fontVariantNumeric: "tabular-nums",
-                                }}
-                              >
-                                {nanos(team.performance.medianNs)}
-                                {typeof team.performance.iqrNs === "number" &&
-                                  ` \u00b1${nanos(team.performance.iqrNs)}`}
-                              </Text>
-                            )
+                            <Text type="supporting" style={{ fontVariantNumeric: "tabular-nums" }}>
+                              {speedNote(team, teams, nanos)}
+                            </Text>
                           )}
                         </VStack>
                       </span>

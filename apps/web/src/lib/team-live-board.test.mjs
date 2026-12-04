@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { parseLiveBoard, startLiveBoardPolling } from "./team-live-board.ts";
+import { parseLiveBoard, speedNote, startLiveBoardPolling } from "./team-live-board.ts";
 const row = {
   uid: "team-a",
   name: "Alpha",
@@ -303,4 +303,30 @@ assert.equal(pollers[1].isCurrent(), false);
 props = { ...props, visible: false };
 assert.equal(renderBoard(), null);
 assert.equal(pollers.length, 2, "hidden board does not start another request owner");
+
+// ── the speed line ───────────────────────────────────────────────────────
+// A bare score ("0.412") told a team nothing they could act on. The line
+// under their time now says how far off the fastest they are and what the
+// place above costs, both computed from the board they already hold.
+{
+  const ns = (n) => `${(n / 1_000_000_000).toFixed(2)}s`;
+  const team = (medianNs, rank) => ({ performance: { medianNs, rank, iqrNs: null } });
+  const board = [team(1e9, 1), team(2e9, 2), team(4e9, 3)];
+
+  assert.equal(speedNote(board[0], board, ns), "fastest of 3");
+  assert.equal(speedNote(board[1], board, ns), "2.00\u00d7 the fastest \u00b7 1.00s to #1");
+  assert.equal(speedNote(board[2], board, ns), "4.00\u00d7 the fastest \u00b7 2.00s to #2");
+  assert.equal(
+    speedNote(team(null, null), board, ns),
+    "not measured yet",
+    "a team without a measurement is not given a fabricated gap"
+  );
+  assert.equal(
+    speedNote(team(3e9, 3), [team(3e9, 3)], ns),
+    "fastest of 1",
+    "the only measured team is the fastest, not infinitely behind itself"
+  );
+  console.log("Speed line reports the gap to the place above pass");
+}
+
 console.log("Live board bounded rendering, own-team jump, identity bailout and auth reset pass");
