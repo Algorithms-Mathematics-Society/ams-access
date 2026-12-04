@@ -226,6 +226,7 @@ function gateFixture({ marked = true, dry = false, start, native = true } = {}) 
     setSessionId() {},
     setQuestions() {},
     redirectAfterRelease: async (route) => calls.push(route),
+    getOrCreateDeviceId: () => "device-1",
     startSession: async (input) => {
       calls.push(input);
       return start ? start() : echo;
@@ -282,7 +283,11 @@ test("approval denial redirects before native; valid refresh POST precedes nativ
     assert.equal(valid.calls.filter((call) => typeof call === "object").length, 1);
     assert.deepEqual(
       valid.calls.find((call) => typeof call === "object"),
-      { contestUid: "contest", entryAttemptId: handoff.entryAttemptId }
+      {
+        contestUid: "contest",
+        entryAttemptId: handoff.entryAttemptId,
+        deviceFingerprint: "device-1",
+      }
     );
     assert.equal(valid.calls.at(-1), "ok");
     assert.ok(valid.context.current.isCurrent());
