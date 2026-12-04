@@ -2986,7 +2986,6 @@ export default function ContestPageClient() {
       if (released && revoked) {
         router.replace(destination);
       } else {
-        leavingWorkspaceRef.current = false; // Let Retry and the page work again.
         setLoadError(
           "Device cleanup could not be confirmed. Session recovery is kept, but a local draft is not a submitted solution. Retry restoration; ask an invigilator if device controls remain restricted."
         );
