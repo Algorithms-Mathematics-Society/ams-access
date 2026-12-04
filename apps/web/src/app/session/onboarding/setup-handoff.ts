@@ -109,7 +109,7 @@ export function createSetupHandoffValidator() {
     ]);
     if (result && key === nextKey) return result;
     key = nextKey;
-    result = Promise.resolve().then(async () => {
+    const attempt = (result = Promise.resolve().then(async () => {
       if (!isCurrent()) throw new Error("Setup context changed.");
       const session = await start();
       if (!isCurrent()) throw new Error("Setup context changed.");
@@ -119,7 +119,11 @@ export function createSetupHandoffValidator() {
         handoff.entryAttemptId,
         handoff.sessionId
       );
+    }));
+    // Cache only success: a failed check must re-run on Retry.
+    attempt.catch(() => {
+      if (result === attempt) result = null;
     });
-    return result;
+    return attempt;
   };
 }

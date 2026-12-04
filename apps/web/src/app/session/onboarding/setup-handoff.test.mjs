@@ -125,7 +125,7 @@ test("failed, malformed, terminal and mismatched POST echoes never authorize or 
     };
     await assert.rejects(validate(handoff, 1, start, () => true));
     await assert.rejects(validate(handoff, 1, start, () => true));
-    assert.equal(calls, 1);
+    assert.equal(calls, 2, "a failure is not cached: the second call re-runs the check");
   }
   await assert.rejects(
     createSetupHandoffValidator()(
@@ -226,6 +226,7 @@ function gateFixture({ marked = true, dry = false, start, native = true } = {}) 
     setSessionId() {},
     setQuestions() {},
     redirectAfterRelease: async (route) => calls.push(route),
+    getOrCreateDeviceId: () => "device-1",
     startSession: async (input) => {
       calls.push(input);
       return start ? start() : echo;
@@ -282,7 +283,11 @@ test("approval denial redirects before native; valid refresh POST precedes nativ
     assert.equal(valid.calls.filter((call) => typeof call === "object").length, 1);
     assert.deepEqual(
       valid.calls.find((call) => typeof call === "object"),
-      { contestUid: "contest", entryAttemptId: handoff.entryAttemptId }
+      {
+        contestUid: "contest",
+        entryAttemptId: handoff.entryAttemptId,
+        deviceFingerprint: "device-1",
+      }
     );
     assert.equal(valid.calls.at(-1), "ok");
     assert.ok(valid.context.current.isCurrent());
@@ -815,10 +820,10 @@ test("only the wrong-contest load error exits to sign-in; other exits are unchan
     flat,
     /if \(loadError && !showTeamLobby\) \{ return \( <ContestLoadErrorScreen loadError=\{loadError\} router=\{router\} exitTo=\{loadError === TEAM_WRONG_CONTEST_MESSAGE \? "\/login" : undefined\} onRetry=\{/
   );
-  // A failed release keeps its own redirect target, as before.
+  // Retry keeps the failed redirect target; Exit never re-enters setup.
   assert.match(
     flat,
-    /onRetry=\{\(\) => void redirectAfterRelease\(pendingRedirect\)\} exitTo=\{pendingRedirect\} \/>/
+    /onRetry=\{\(\) => void redirectAfterRelease\(pendingRedirect\)\} exitTo=\{pendingRedirect\.startsWith\("\/session\/"\) \? "\/home" : pendingRedirect\} \/>/
   );
   assert.equal(flat.split("exitTo=").length - 1, 2, "no other screen gained an exit target");
 });

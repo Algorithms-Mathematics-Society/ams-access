@@ -196,7 +196,7 @@ export default function TeamLiveBoard({
                             )}
                           </HStack>
                           {team.performance?.pending ? (
-                            <Text type="supporting">re-measuring\u2026</Text>
+                            <Text type="supporting">re-measuring…</Text>
                           ) : (
                             typeof team.performance?.medianNs === "number" && (
                               <Text

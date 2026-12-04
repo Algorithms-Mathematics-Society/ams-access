@@ -176,6 +176,7 @@ import {
   createSetupHandoffValidator,
   readSetupHandoff,
 } from "../onboarding/setup-handoff";
+import { getOrCreateDeviceId } from "../onboarding/support";
 import {
   type Announcement,
   nextToShow,
@@ -1036,6 +1037,7 @@ export default function ContestPageClient() {
             startSession({
               contestUid: contestId,
               entryAttemptId: handoff.entryAttemptId,
+              deviceFingerprint: getOrCreateDeviceId(),
             }),
           current
         );
@@ -5191,7 +5193,7 @@ export default function ContestPageClient() {
         loadError={loadError}
         router={router}
         onRetry={() => void redirectAfterRelease(pendingRedirect)}
-        exitTo={pendingRedirect}
+        exitTo={pendingRedirect.startsWith("/session/") ? "/home" : pendingRedirect}
       />
     ) : (
       <BootScreen label="Releasing device controls..." />

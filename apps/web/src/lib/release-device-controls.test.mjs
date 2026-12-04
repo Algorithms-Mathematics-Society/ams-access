@@ -2,11 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createDeviceRelease, releaseRestoreStatus } from "./release-device-controls.ts";
 
-function fixture({ fail, hang, status = { pending: false, items: [] }, os = "macos" } = {}) {
+function fixture({
+  fail,
+  hang,
+  status = { pending: false, items: [] },
+  os = "macos",
+  slow,
+  stepMs = 5,
+} = {}) {
   const calls = [];
   let resolveHang;
   const call = async (id) => {
     calls.push(id);
+    if (id === slow) await new Promise((resolve) => setTimeout(resolve, 150));
     if (id === fail) throw Error("failed");
     if (id === hang)
       return new Promise((resolve) => {
@@ -27,7 +35,11 @@ function fixture({ fail, hang, status = { pending: false, items: [] }, os = "mac
         ),
     },
   };
-  return { calls, release: createDeviceRelease(() => bridge, 5), settle: () => resolveHang?.() };
+  return {
+    calls,
+    release: createDeviceRelease(() => bridge, stepMs),
+    settle: () => resolveHang?.(),
+  };
 }
 
 test("release verifies desktop and all independent commands", async () => {
@@ -46,6 +58,15 @@ test("release verifies desktop and all independent commands", async () => {
     "get_lockdown_restore_status",
   ]);
   assert.equal(releaseRestoreStatus(result), null);
+});
+
+test("slow keyboard restore beyond the base step limit still confirms", async () => {
+  // Base limit 20 ms, keyboard takes 150 ms (scaled stand-in for 1.5 s vs 1 s).
+  const f = fixture({ slow: "disable_keyboard_intercept", stepMs: 20 });
+  assert.equal((await f.release()).outcome, "confirmed");
+  // Other steps keep the base limit and still report unknown.
+  const g = fixture({ slow: "disable_network_lockdown", stepMs: 20 });
+  assert.equal((await g.release()).outcome, "unknown");
 });
 
 test("every failure preserves independent release and identifies uncertainty", async () => {
