@@ -281,11 +281,12 @@ test("mute shortcut captures before editor, consumes repeats and respects lifecy
   assert.match(ui, /addEventListener\("keydown", muteShortcut, true\)/);
   assert.match(ui, /removeEventListener\("keydown", muteShortcut, true\)/);
   let muted = true;
+  let mutePending = false;
   let toggles = 0;
   let status = "connected";
   const session = {
     current: {
-      getSnapshot: () => ({ muted, status }),
+      getSnapshot: () => ({ muted, status, mutePending }),
       setMuted: (value) => {
         muted = value;
         toggles++;
@@ -331,6 +332,10 @@ test("mute shortcut captures before editor, consumes repeats and respects lifecy
     editorCommands: 0,
   });
   assert.equal(toggles, 1);
+  mutePending = true;
+  assert.deepEqual(dispatch(), { prevented: true, stopped: true, editorCommands: 0 });
+  assert.equal(toggles, 1);
+  mutePending = false;
   // Layout-aware: AZERTY types M on the Semicolon key; non-Latin layouts fall back to KeyM.
   assert.equal(dispatch({ key: "M", code: "Semicolon" }).prevented, true);
   assert.equal(dispatch({ key: "Ь", code: "KeyM" }).prevented, true);

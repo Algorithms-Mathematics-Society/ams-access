@@ -266,9 +266,10 @@ test("voice presentation moves between reserved lobby region and the workspace f
   assert.equal(lobby.target, props.lobbyTarget);
   assert.equal(lobby.node, props.children);
   const cameraTarget = { id: "camera" };
-  for (const [status, muted, color] of [
+  for (const [status, muted, color, mutePending = false] of [
     ["connected", false, "green"],
     ["connected", true, "red"],
+    ["connected", true, "red", true],
     ["reconnecting", false, "yellow"],
     ["unavailable", false, "yellow"],
   ]) {
@@ -277,7 +278,7 @@ test("voice presentation moves between reserved lobby region and the workspace f
       ...props,
       compact: true,
       cameraTarget,
-      snapshot: { status, muted, peers: [] },
+      snapshot: { status, muted, mutePending, peers: [] },
       onToggleMute() {
         toggles += 1;
       },
@@ -288,6 +289,12 @@ test("voice presentation moves between reserved lobby region and the workspace f
     const mic = controls[0];
     assert.equal(mic.props.isIconOnly, true);
     assert.equal(mic.props.icon.props.style.color, `var(--color-text-${color})`);
+    if (mutePending) {
+      assert.equal(mic.props.isDisabled, true);
+      assert.equal(mic.props.isLoading, true);
+      assert.equal(mic.props.label, "Updating microphone");
+      continue;
+    }
     mic.props.onClick();
     assert.equal(toggles, ["connected", "reconnecting"].includes(status) ? 1 : 0);
     assert.equal(controls[1].props.children.props.label, "Team voice settings");
@@ -299,6 +306,7 @@ function renderVoiceSettings({
   compact = false,
   connected = false,
   muted = true,
+  mutePending = false,
   status = "connected",
   enabled = true,
   membersTarget = null,
@@ -311,7 +319,9 @@ function renderVoiceSettings({
   );
   const exports = {};
   let snapshotUsed = false;
-  const snapshot = connected ? { status, muted, inputLevel: 0, peers: [], error: null } : null;
+  const snapshot = connected
+    ? { status, muted, mutePending, inputLevel: 0, peers: [], error: null }
+    : null;
   const jsx = (type, props) => ({ type, props });
   new Function(
     "require",
@@ -422,6 +432,12 @@ test("connected voice uses the mic control for state and shortcut without redund
       );
     }
   }
+  const pending = renderVoiceSettings({ connected: true, mutePending: true });
+  const mic = pending.settings.props.children[0].props.children.find(
+    (node) => node?.props?.label === "Updating microphone"
+  );
+  assert.equal(mic.props.isLoading, true);
+  assert.equal(mic.props.isDisabled, true);
   const reconnecting = renderVoiceSettings({ connected: true, status: "reconnecting" });
   assert.equal(reconnecting.settings.props.children[0].props.children[1].props.role, "status");
 });
