@@ -125,7 +125,7 @@ test("failed, malformed, terminal and mismatched POST echoes never authorize or 
     };
     await assert.rejects(validate(handoff, 1, start, () => true));
     await assert.rejects(validate(handoff, 1, start, () => true));
-    assert.equal(calls, 1);
+    assert.equal(calls, 2, "a failure is not cached: the second call re-runs the check");
   }
   await assert.rejects(
     createSetupHandoffValidator()(
@@ -818,7 +818,11 @@ test("only the wrong-contest load error exits to sign-in; other exits are unchan
   // A failed release keeps its own redirect target, as before.
   assert.match(
     flat,
-    /onRetry=\{\(\) => void redirectAfterRelease\(pendingRedirect\)\} exitTo=\{pendingRedirect\} \/>/
+    /onRetry=\{\(\) => void redirectAfterRelease\(pendingRedirect\)\} exitTo=\{pendingRedirect === "\/login" \? "\/login" : "\/home"\} \/>/
+  );
+  assert.match(
+    flat,
+    /\} else \{ leavingWorkspaceRef\.current = false;[^]*?Device cleanup could not be confirmed/
   );
   assert.equal(flat.split("exitTo=").length - 1, 2, "no other screen gained an exit target");
 });
