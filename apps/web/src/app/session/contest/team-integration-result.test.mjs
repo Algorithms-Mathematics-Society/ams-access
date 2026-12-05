@@ -96,9 +96,54 @@ test("part verdicts and suite verdict are separate and project-wide failure avoi
     " "
   );
   assert.match(rendered, /Part 3 2 \/ 2 Accepted/);
-  assert.match(rendered, /Integration suite 2 \/ 2 checks WA/);
+  // The row's 2/2 is the sum over the PARTS. It must not be printed beside
+  // the suite's verdict: a full count next to a WA is the screen that sent a
+  // team hunting for a platform bug instead of their own failing check.
+  assert.doesNotMatch(rendered, /Integration suite 2 \/ 2 checks/);
   assert.match(rendered, /no single part/);
   assert.doesNotMatch(rendered, /Look at part/);
+});
+test("the integration row counts the suite's own checks, not the parts'", () => {
+  const r = result();
+  r.details.substitutions = [];
+  r.details.parts[0].substituted = false;
+  r.details.integration_verdict = "WA";
+  r.details.project_failure = true;
+  r.details.failing_parts = [];
+  r.details.integration_passed_count = 9;
+  r.details.integration_total_count = 10;
+  r.details.integration_tests = [
+    { name: "Pipeline.TheLoopIsFoundAsABackEdge", passed: true, message: null },
+    {
+      name: "Pipeline.WhatIsLiveMatchesWhatTheLoopActuallyNeeds",
+      passed: false,
+      message: 'integration_gtest.cpp:162: Failure\nValue of: p.live_in[done].contains("s")',
+    },
+  ];
+  const rendered = text(module.exports.TeamIntegrationResult({ result: r })).replaceAll(
+    /\s+/g,
+    " "
+  );
+  assert.match(rendered, /Integration suite 9 \/ 10 checks WA/);
+  // The roster, and the assertion that failed: the one question a team has
+  // when the suite goes red, which until now never left the server.
+  assert.match(rendered, /1 of 2 checks failed/);
+  assert.match(rendered, /Pipeline\.WhatIsLiveMatchesWhatTheLoopActuallyNeeds/);
+  assert.match(rendered, /integration_gtest\.cpp:162/);
+  assert.match(rendered, /Pipeline\.TheLoopIsFoundAsABackEdge/);
+  // Named in the banner too, because the failure spans the parts.
+  assert.match(rendered, /The project fails as a whole: Pipeline\.WhatIsLive/);
+});
+test("a suite with no test list still renders its verdict", () => {
+  const r = result();
+  r.details.integration_verdict = "WA";
+  delete r.details.integration_tests;
+  const rendered = text(module.exports.TeamIntegrationResult({ result: r })).replaceAll(
+    /\s+/g,
+    " "
+  );
+  assert.match(rendered, /Integration suite/);
+  assert.doesNotMatch(rendered, /checks failed/);
 });
 test("missing detail does not advertise a passing summary", () => {
   const r = result();

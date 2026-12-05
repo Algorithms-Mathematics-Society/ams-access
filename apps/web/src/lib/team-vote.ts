@@ -1,6 +1,15 @@
 /** Small allowlisted submission projection; never keep history or judge payloads. */
 export type TeamIntegrationDetails = {
   integration_verdict: string | null;
+  /** The integration SUITE's own counts. `passed_count` below is the sum over
+   *  the parts, and showing that beside the suite's verdict once read
+   *  "83/83 checks" next to a WA. Null from a server too old to send them. */
+  integration_passed_count: number | null;
+  integration_total_count: number | null;
+  /** Every check the suite ran, so a team that fails it can see which one.
+   *  Empty from a server too old to send them, which the dialog treats as
+   *  "no list available" rather than "no tests ran". */
+  integration_tests: { name: string; passed: boolean; message: string | null }[];
   passed_count: number | null;
   total_count: number | null;
   project_failure: boolean;
@@ -43,6 +52,21 @@ const count = (v: unknown): number | null => (integer(v) ? v : null);
 /** Python truthiness, to match the server's bool() checks in team_board.substituted. */
 const truthy = (v: unknown) =>
   Array.isArray(v) ? v.length > 0 : object(v) ? Object.keys(v).length > 0 : !!v;
+/** The suite's checks, dropped rather than rejected when malformed: a list
+ *  the dialog cannot render is not a reason to withhold the verdict. */
+function tests(v: unknown): TeamIntegrationDetails["integration_tests"] {
+  if (!Array.isArray(v)) return [];
+  const out: TeamIntegrationDetails["integration_tests"] = [];
+  for (const entry of v.slice(0, 200)) {
+    if (!object(entry) || !bounded(entry.name, 200) || typeof entry.passed !== "boolean") continue;
+    out.push({
+      name: entry.name,
+      passed: entry.passed,
+      message: bounded(entry.message, 600) ? entry.message : null,
+    });
+  }
+  return out;
+}
 /** Fail closed on incomplete substitution metadata, never reinterpret a reference as a pass. */
 function details(v: Record<string, unknown>): TeamIntegrationDetails | null {
   if (
@@ -113,6 +137,9 @@ function details(v: Record<string, unknown>): TeamIntegrationDetails | null {
     failing_parts: v.failing_parts as string[],
     project_failure: v.project_failure,
     integration_verdict: bounded(v.integration_verdict) ? v.integration_verdict : null,
+    integration_passed_count: count(v.integration_passed_count),
+    integration_total_count: count(v.integration_total_count),
+    integration_tests: tests(v.integration_tests),
     passed_count: count(v.passed_count),
     total_count: count(v.total_count),
   };
