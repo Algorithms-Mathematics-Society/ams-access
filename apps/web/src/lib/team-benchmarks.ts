@@ -73,7 +73,9 @@ export function parseBenchmarks(value: unknown): BenchmarkRun[] {
       instructions: number(v.instructions),
       hasProfile: v.has_profile === true,
       error: text(v.error, 300).trim() || null,
-      verifyReason: text(v.verify_reason, 600).trim() || null,
+      // 1200, not 600: the reason now names which part diverged and where in
+      // the output, and a 600-char cut landed in the middle of that.
+      verifyReason: text(v.verify_reason, 1200).trim() || null,
       parts,
     };
   });

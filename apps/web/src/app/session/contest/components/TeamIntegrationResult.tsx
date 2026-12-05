@@ -23,6 +23,11 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
   if (!result) return <Text type="supporting">Nothing integrated yet.</Text>;
   const detail = result.details;
   const pending = PENDING.has(result.status);
+  // `?? []` and not `detail.integration_tests`: a server too old to send the
+  // list must still render the verdict, and so must a caller that builds the
+  // detail by hand. A missing list is "no list", never "no tests ran".
+  const checks = detail?.integration_tests ?? [];
+  const failed = checks.filter((test) => !test.passed);
   return (
     <VStack gap={3}>
       <HStack gap={2} align="center" wrap="wrap">
@@ -96,11 +101,16 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
           </VStack>
           <HStack gap={3} align="center" wrap="wrap">
             <Text style={{ flex: "1 1 auto" }}>Integration suite</Text>
-            {detail.passed_count !== null && detail.total_count !== null && (
-              <Text type="supporting" style={{ fontVariantNumeric: "tabular-nums" }}>
-                {detail.passed_count}/{detail.total_count} checks
-              </Text>
-            )}
+            {/* The SUITE's own counts. Falling back to detail.passed_count
+                here is what printed the sum over the parts beside this
+                verdict -- "83/83 checks" next to a WA, which is a screen a
+                team stops believing. No counts is better than wrong ones. */}
+            {detail.integration_passed_count !== null &&
+              detail.integration_total_count !== null && (
+                <Text type="supporting" style={{ fontVariantNumeric: "tabular-nums" }}>
+                  {detail.integration_passed_count}/{detail.integration_total_count} checks
+                </Text>
+              )}
             {/* Three outcomes, not two: passing, passing on borrowed work
                 that is excused, and not credited. The middle one used to
                 wear the same badge as the last. */}
@@ -120,10 +130,69 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
               return verdict(detail.integration_verdict);
             })()}
           </HStack>
+          {checks.length > 0 && (
+            <details style={{ marginTop: "0.25rem" }}>
+              <summary style={{ cursor: "pointer" }}>
+                <Text type="supporting" as="span">
+                  {failed.length === 0
+                    ? `All ${checks.length} checks passed`
+                    : `${failed.length} of ${checks.length} checks failed`}
+                </Text>
+              </summary>
+              <VStack gap={2} style={{ marginTop: "0.5rem" }}>
+                {checks.map((test) => (
+                  <VStack key={test.name} gap={1}>
+                    <HStack gap={2} align="center" wrap="wrap">
+                      <Text
+                        type="supporting"
+                        style={{ flex: "1 1 auto", overflowWrap: "anywhere" }}
+                      >
+                        {test.name}
+                      </Text>
+                      <Badge
+                        variant={test.passed ? "success" : "error"}
+                        label={test.passed ? "Passed" : "Failed"}
+                      />
+                    </HStack>
+                    {/* The assertion as the suite printed it. This is the
+                        answer to the only question a failing team has, and
+                        until now it never left the server. */}
+                    {test.message && (
+                      <Text
+                        type="supporting"
+                        as="div"
+                        style={{
+                          whiteSpace: "pre-wrap",
+                          overflowWrap: "anywhere",
+                          fontFamily: "var(--font-mono, monospace)",
+                          margin: 0,
+                          opacity: 0.85,
+                        }}
+                      >
+                        {test.message}
+                      </Text>
+                    )}
+                  </VStack>
+                ))}
+              </VStack>
+            </details>
+          )}
           {detail.project_failure ? (
             <Banner
               status="error"
-              title="The project fails as a whole; no single part is named as the cause."
+              title={
+                failed.length > 0
+                  ? `The project fails as a whole: ${failed.map((t) => t.name).join(", ")}.`
+                  : "The project fails as a whole; no single part is named as the cause."
+              }
+              description={
+                failed.length > 0 ? (
+                  <Text color="inherit">
+                    This check spans the parts, so no one part is blamed for it. Open the list above
+                    for what it expected.
+                  </Text>
+                ) : undefined
+              }
             />
           ) : (
             detail.failing_parts.length > 0 && (

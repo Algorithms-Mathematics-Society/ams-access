@@ -1283,9 +1283,17 @@ export default function OnboardingPage() {
           9000,
           "team lobby availability timed out"
         );
+        // `unchanged` is a 304, and this client only sends an ETag once it
+        // has already read a team, so it means "you have one" just as much as
+        // `team` does. Counting it as no team parked people on the countdown:
+        // teams are published hours ahead, so the lobby is perfectly still in
+        // the one window this runs in, and on 5 December 272 of 288 pre-start
+        // reads were 304s and 93 of 96 candidates never reached selection.
         teamRoom =
           membership.status === "completed" &&
-          (membership.value.kind === "team" || membership.value.kind === "unpublished");
+          (membership.value.kind === "team" ||
+            membership.value.kind === "unpublished" ||
+            membership.value.kind === "unchanged");
       }
       if (
         windowMeta &&

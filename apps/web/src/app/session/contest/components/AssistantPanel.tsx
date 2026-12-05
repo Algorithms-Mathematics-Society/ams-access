@@ -41,6 +41,12 @@ export interface AssistantPanelProps {
   onClose: () => void;
   /** Percent of the contest body. */
   width: number;
+  /** Mounted but not on screen. The panel stays alive across trips to the
+   *  editor so a half-written question, the scroll position and the loaded
+   *  history survive; unmounting it threw the draft away and refetched the
+   *  conversation on every open. While hidden it must not own Escape or
+   *  take focus. */
+  hidden?: boolean;
 }
 
 /** The documentation assistant: one chat per contest on the left of the
@@ -56,7 +62,12 @@ export const AssistantPanel = memo(function AssistantPanel(props: AssistantPanel
 const sendShortcut = () =>
   typeof navigator !== "undefined" && /^Mac/.test(navigator.platform) ? "⌘+Enter" : "Ctrl+Enter";
 
-function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelProps) {
+function ContestAssistantPanel({
+  contestUid,
+  onClose,
+  width,
+  hidden = false,
+}: AssistantPanelProps) {
   const [messages, setMessages] = useState<DocsMessage[]>([]);
   const [question, setQuestion] = useState("");
   const [sending, setSending] = useState(false);
@@ -68,10 +79,10 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
   // The textarea is disabled while sending, which drops focus to <body>. Put
   // it back once it is enabled again, so the shortcut works without a click.
   useEffect(() => {
-    if (sending || !refocus.current) return;
+    if (hidden || sending || !refocus.current) return;
     refocus.current = false;
     input.current?.focus();
-  }, [sending]);
+  }, [hidden, sending]);
 
   useEffect(() => {
     let cancelled = false;
@@ -99,6 +110,9 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {
+    // Hidden means gone: owning Escape from an offscreen panel would swallow
+    // it while the candidate is typing code.
+    if (hidden) return;
     const releaseEscape = acquireOrdinaryEscape();
     const key = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -151,6 +165,7 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
       aria-label="Documentation assistant"
       width={`${width}%`}
       {...NO_CLIPBOARD}
+      aria-hidden={hidden}
       style={{
         flexShrink: 0,
         minHeight: 0,
@@ -158,6 +173,8 @@ function ContestAssistantPanel({ contestUid, onClose, width }: AssistantPanelPro
         overflow: "hidden",
         borderRight: "var(--border-width) solid var(--color-border)",
         background: "var(--color-background-body)",
+        // Not unmounted: the DOM is what preserves the draft and the scroll.
+        display: hidden ? "none" : undefined,
       }}
     >
       <HStack

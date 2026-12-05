@@ -759,6 +759,12 @@ export default function ContestPageClient() {
   // unreachable -- a captive portal, or a network joined seconds ago.
   const retryBeatRef = useRef<() => void>(() => {});
   const referenceRevisionRef = useRef(0);
+  // What the paper on screen was built from. Zero until the first load
+  // records one, so an opening heartbeat never counts as a correction.
+  const statementRevisionRef = useRef(0);
+  // The newest value any heartbeat has reported, whether or not the paper has
+  // caught up to it yet. The load above adopts this as its baseline.
+  const lastStatementRevisionRef = useRef(0);
   const referenceFetchInFlightRef = useRef(false);
   // Set when the *server* says this session is over — terminated by an
   // invigilator, or finished elsewhere. Distinct from the bell.
@@ -815,7 +821,24 @@ export default function ContestPageClient() {
   // CodeMirror is unsaved code waiting to be lost.
   const [referenceOpen, setReferenceOpen] = useState(false);
   const closeReference = useCallback(() => setReferenceOpen(false), []);
+  // Once the reference has been opened it stays mounted, hidden, for the
+  // rest of the session. Unmounting it threw away the book, the page, the
+  // search, the result you were on and the scroll position, so every trip
+  // back to the editor cost a contestant their whole lookup and they
+  // started again from the home page. Mounting is still lazy: somebody who
+  // never opens it never pays for it.
+  const [referenceMounted, setReferenceMounted] = useState(false);
+  useEffect(() => {
+    if (referenceOpen) setReferenceMounted(true);
+  }, [referenceOpen]);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  // Same for the assistant: its history reloads from the server, but the
+  // half-written question did not survive a trip to the editor, and every
+  // open refetched the conversation.
+  const [assistantMounted, setAssistantMounted] = useState(false);
+  useEffect(() => {
+    if (assistantOpen) setAssistantMounted(true);
+  }, [assistantOpen]);
   const closeAssistant = useCallback(() => setAssistantOpen(false), []);
   const [lockGraceActive, setLockGraceActive] = useState(false);
   const [lockGraceCountdown, setLockGraceCountdown] = useState(3);
@@ -1811,6 +1834,9 @@ export default function ContestPageClient() {
 
       const initialReferenceSheet = readReferenceSheet(index.reference_sheet);
       referenceRevisionRef.current = initialReferenceSheet?.revision ?? 0;
+      // The paper on screen is now current as of whatever the last heartbeat
+      // reported; a reload triggered by a correction must not retrigger.
+      statementRevisionRef.current = lastStatementRevisionRef.current;
       setContest({
         id: index.uid,
         reference_sheet: initialReferenceSheet,
@@ -3353,6 +3379,7 @@ export default function ContestPageClient() {
     let requestedReferenceRevision = 0;
     let referenceTimer: ReturnType<typeof setTimeout> | null = null;
     let announcementTimer: ReturnType<typeof setTimeout> | null = null;
+    let statementTimer: ReturnType<typeof setTimeout> | null = null;
     let requestedAnnouncementRevision = seenRevisionRef.current;
 
     // Same shape as refreshReference below, for the same reasons: guarded
@@ -3493,6 +3520,29 @@ export default function ContestPageClient() {
             );
           }
         }
+        // A statement changed under us. Reuse the ordinary paper load rather
+        // than patching markdown in place, so assets and saved answers travel
+        // the same tested path; drafts are autosaved server-side, so the
+        // editor comes back with the candidate's own code. Staggered like the
+        // announcement fetch above: a correction must not have every client
+        // reload on the same tick.
+        if (typeof live.statement_revision === "number") {
+          lastStatementRevisionRef.current = live.statement_revision;
+          if (statementRevisionRef.current === 0) {
+            // First report of the round. The paper on screen was loaded from
+            // this same server moments ago, so adopt it rather than treating
+            // it as a change and reloading the instant anyone opens the room.
+            statementRevisionRef.current = live.statement_revision;
+          } else if (live.statement_revision > statementRevisionRef.current) {
+            statementRevisionRef.current = live.statement_revision;
+            if (statementTimer === null) {
+              statementTimer = setTimeout(
+                () => setLoadAttempt((n) => n + 1),
+                Math.floor(Math.random() * 10_001)
+              );
+            }
+          }
+        }
         if (live.ends_at) setContest((prev) => (prev ? { ...prev, end_at: live.ends_at! } : prev));
         if (
           isBell(
@@ -3579,6 +3629,7 @@ export default function ContestPageClient() {
       cancelled = true;
       if (referenceTimer !== null) clearTimeout(referenceTimer);
       if (announcementTimer !== null) clearTimeout(announcementTimer);
+      if (statementTimer !== null) clearTimeout(statementTimer);
       if (retryBeatRef.current === retry) retryBeatRef.current = () => {};
       clearInterval(id);
       if (recheckTimer) clearTimeout(recheckTimer);
@@ -5527,13 +5578,16 @@ export default function ContestPageClient() {
                     setAssistantOpen((open) => !open);
                   }}
                 />
+                {assistantMounted && (
+                  <AssistantPanel
+                    contestUid={contestId}
+                    onClose={closeAssistant}
+                    width={assistantWidth}
+                    hidden={!assistantOpen}
+                  />
+                )}
                 {assistantOpen && (
                   <>
-                    <AssistantPanel
-                      contestUid={contestId}
-                      onClose={closeAssistant}
-                      width={assistantWidth}
-                    />
                     <WorkspaceResizeHandle
                       className="contest-splitter"
                       direction="horizontal"
@@ -5732,7 +5786,7 @@ export default function ContestPageClient() {
                     terminalUnread={terminalUnread}
                   />
                 </VStack>
-                {referenceOpen && (
+                {referenceMounted && (
                   <VStack
                     gap={0}
                     style={{
@@ -5742,9 +5796,14 @@ export default function ContestPageClient() {
                       background: "var(--color-background-body)",
                       minHeight: 0,
                       minWidth: 0,
+                      // display:none and not unmounting: the DOM, and with it
+                      // the scroll position of the page being read, is what
+                      // makes coming back free.
+                      display: referenceOpen ? undefined : "none",
                     }}
+                    aria-hidden={!referenceOpen}
                   >
-                    <ReferencePanel onClose={closeReference} />
+                    <ReferencePanel onClose={closeReference} hidden={!referenceOpen} />
                   </VStack>
                 )}
               </HStack>

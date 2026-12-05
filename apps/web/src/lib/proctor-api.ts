@@ -490,6 +490,11 @@ export type ProctorSession = {
    *  predates the feature simply never reports one, rather than breaking
    *  the heartbeat the whole exam depends on. */
   announcement_revision?: number;
+  /** Bumped whenever a statement bound to this contest changes. The workspace
+   * reads a paper once and would otherwise never see a correction: a fix
+   * published mid-round reached nobody, and the only way to pick it up was to
+   * exit, which ends the session and needs an invigilator to reopen it. */
+  statement_revision?: number;
   /** Absent until the reference-revision API is deployed; 0 means unpublished. */
   reference_revision?: number;
 };

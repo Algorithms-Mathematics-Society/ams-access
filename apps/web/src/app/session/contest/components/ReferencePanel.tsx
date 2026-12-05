@@ -250,7 +250,18 @@ function highlight(label: string, query: string) {
 
 type Status = { kind: "idle" } | { kind: "loading" } | { kind: "error"; message: string };
 
-export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClose: () => void }) {
+export const ReferencePanel = memo(function ReferencePanel({
+  onClose,
+  hidden = false,
+}: {
+  onClose: () => void;
+  /** Mounted but not on screen. The panel is kept alive across trips to the
+   *  editor so a search, a page and a scroll position survive: closing it
+   *  used to unmount it, and every lookup started again from the home page.
+   *  While hidden it must behave as if it were not there, so the global key
+   *  handler and the focus grab below are both gated on this. */
+  hidden?: boolean;
+}) {
   const hostRef = useRef<HTMLDivElement>(null);
   const shadowRef = useRef<ShadowRoot | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -557,6 +568,10 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
   // React handler never sees it; own it here the way ReferenceSheet does.
   escapeRef.current = { query, onClose };
   useEffect(() => {
+    // Hidden means gone. Holding Escape while someone is typing code would
+    // swallow their Escape, and owning it from an offscreen panel is worse
+    // than the bug this panel is being kept alive to fix.
+    if (hidden) return;
     const releaseEscape = acquireOrdinaryEscape();
     const key = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -575,12 +590,16 @@ export const ReferencePanel = memo(function ReferencePanel({ onClose }: { onClos
       window.removeEventListener("keydown", key, true);
       releaseEscape();
     };
-  }, []);
+  }, [hidden]);
 
-  // The search box is the point of arriving here, so it takes focus.
+  // The search box is the point of arriving here, so it takes focus. It runs
+  // on every return rather than once per mount, because the panel is no
+  // longer remounted; it must not fire while hidden, or it would pull focus
+  // out of the editor.
   useEffect(() => {
+    if (hidden) return;
     inputRef.current?.focus();
-  }, []);
+  }, [hidden]);
 
   return (
     <VStack gap={0} style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden" }}>
