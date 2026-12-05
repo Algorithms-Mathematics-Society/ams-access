@@ -821,7 +821,24 @@ export default function ContestPageClient() {
   // CodeMirror is unsaved code waiting to be lost.
   const [referenceOpen, setReferenceOpen] = useState(false);
   const closeReference = useCallback(() => setReferenceOpen(false), []);
+  // Once the reference has been opened it stays mounted, hidden, for the
+  // rest of the session. Unmounting it threw away the book, the page, the
+  // search, the result you were on and the scroll position, so every trip
+  // back to the editor cost a contestant their whole lookup and they
+  // started again from the home page. Mounting is still lazy: somebody who
+  // never opens it never pays for it.
+  const [referenceMounted, setReferenceMounted] = useState(false);
+  useEffect(() => {
+    if (referenceOpen) setReferenceMounted(true);
+  }, [referenceOpen]);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  // Same for the assistant: its history reloads from the server, but the
+  // half-written question did not survive a trip to the editor, and every
+  // open refetched the conversation.
+  const [assistantMounted, setAssistantMounted] = useState(false);
+  useEffect(() => {
+    if (assistantOpen) setAssistantMounted(true);
+  }, [assistantOpen]);
   const closeAssistant = useCallback(() => setAssistantOpen(false), []);
   const [lockGraceActive, setLockGraceActive] = useState(false);
   const [lockGraceCountdown, setLockGraceCountdown] = useState(3);
@@ -5561,13 +5578,16 @@ export default function ContestPageClient() {
                     setAssistantOpen((open) => !open);
                   }}
                 />
+                {assistantMounted && (
+                  <AssistantPanel
+                    contestUid={contestId}
+                    onClose={closeAssistant}
+                    width={assistantWidth}
+                    hidden={!assistantOpen}
+                  />
+                )}
                 {assistantOpen && (
                   <>
-                    <AssistantPanel
-                      contestUid={contestId}
-                      onClose={closeAssistant}
-                      width={assistantWidth}
-                    />
                     <WorkspaceResizeHandle
                       className="contest-splitter"
                       direction="horizontal"
@@ -5766,7 +5786,7 @@ export default function ContestPageClient() {
                     terminalUnread={terminalUnread}
                   />
                 </VStack>
-                {referenceOpen && (
+                {referenceMounted && (
                   <VStack
                     gap={0}
                     style={{
@@ -5776,9 +5796,14 @@ export default function ContestPageClient() {
                       background: "var(--color-background-body)",
                       minHeight: 0,
                       minWidth: 0,
+                      // display:none and not unmounting: the DOM, and with it
+                      // the scroll position of the page being read, is what
+                      // makes coming back free.
+                      display: referenceOpen ? undefined : "none",
                     }}
+                    aria-hidden={!referenceOpen}
                   >
-                    <ReferencePanel onClose={closeReference} />
+                    <ReferencePanel onClose={closeReference} hidden={!referenceOpen} />
                   </VStack>
                 )}
               </HStack>
