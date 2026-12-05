@@ -78,6 +78,13 @@ test("a realistic board projects to exactly the allowlisted vote fields", () => 
         failing_parts: ["2"],
         project_failure: false,
         integration_verdict: "WA",
+        // The suite's own counts, separate from the part totals below. A
+        // board that does not send them projects to null rather than
+        // borrowing the part sum, which is what once printed a full count
+        // beside a failing verdict.
+        integration_passed_count: null,
+        integration_total_count: null,
+        integration_tests: [],
         passed_count: 3,
         total_count: 5,
       },
