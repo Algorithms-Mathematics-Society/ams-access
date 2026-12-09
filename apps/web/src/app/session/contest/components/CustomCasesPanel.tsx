@@ -26,6 +26,7 @@ export function CustomCasesPanel({
   isRunning,
   readOnly,
   runDisabledReason,
+  interactive = false,
 }: {
   cases: CustomCase[];
   onChange: (next: (previous: CustomCase[]) => CustomCase[]) => void;
@@ -33,6 +34,8 @@ export function CustomCasesPanel({
   isRunning: boolean;
   readOnly: boolean;
   runDisabledReason: string | null;
+  /** An interactive problem: the input goes to the judge's interactor. */
+  interactive?: boolean;
 }) {
   const full = cases.length >= MAX_CUSTOM_CASES;
   const runnable = canRun(cases) && !isRunning && !readOnly && !runDisabledReason;
@@ -74,6 +77,14 @@ export function CustomCasesPanel({
           />
         </HStack>
       </HStack>
+
+      {interactive && (
+        <Text type="supporting" color="secondary">
+          This problem is interactive. A case&rsquo;s input is given to the judge&rsquo;s
+          interactor, in the format the interactor reads (often the hidden answer), not typed into
+          your program.
+        </Text>
+      )}
 
       {cases.length === 0 ? (
         <Text type="supporting" color="secondary">

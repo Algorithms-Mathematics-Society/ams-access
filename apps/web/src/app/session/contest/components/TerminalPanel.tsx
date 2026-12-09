@@ -132,6 +132,7 @@ export interface TerminalPanelProps {
   sampleExamples?: { label?: string; input: string; output: string }[];
   /** A Polygon (cp-judge) problem: name the failing test, show IOI points. */
   cpScoring?: "icpc" | "ioi" | null;
+  cpInteractive?: boolean;
   runError: string | null;
   isEditorEmpty: boolean;
   submissionsList: SubmissionAttemptRecord[];
@@ -203,6 +204,7 @@ export function TerminalPanel({
   runSampleTests,
   sampleExamples,
   cpScoring = null,
+  cpInteractive = false,
   runError,
   isEditorEmpty,
   submissionsList,
@@ -406,6 +408,7 @@ export function TerminalPanel({
             cases={customCases}
             onChange={onCustomCasesChange}
             onRun={onRunCustom}
+            interactive={cpInteractive}
             isRunning={isRunning}
             readOnly={readOnly}
             runDisabledReason={

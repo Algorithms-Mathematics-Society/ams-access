@@ -5796,6 +5796,7 @@ export default function ContestPageClient() {
                  sends no input or expected output for a sample and does not
                  need to -- the candidate is reading both a few inches up. */
                     sampleExamples={questions[activeQ]?.samples}
+                    cpInteractive={Boolean(questions[activeQ]?.cp?.interactive)}
                     cpScoring={
                       questions[activeQ]?.judge_engine === "cp"
                         ? questions[activeQ]?.cp?.scoring === "ioi"
