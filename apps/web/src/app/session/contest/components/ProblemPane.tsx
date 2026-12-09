@@ -13,6 +13,7 @@ import { Bookmark } from "lucide-react";
 import { type ProblemSectionKey } from "./markdown";
 import { type Question } from "./questions";
 import { Restrictions } from "./Restrictions";
+import { CpDetails } from "./CpDetails";
 
 export interface ProblemPaneProps {
   problemPaneWidth: number;
@@ -112,7 +113,7 @@ export const ProblemPane = memo(function ProblemPane({
                 />
               )}
             </HStack>
-            {(hasPoints || hasTimeLimit || hasMemoryLimit) && (
+            {(hasPoints || hasTimeLimit || hasMemoryLimit || Boolean(question?.cp)) && (
               <MetadataList
                 columns={3}
                 label={{ position: "top" }}
@@ -130,10 +131,17 @@ export const ProblemPane = memo(function ProblemPane({
                     </Text>
                   </MetadataListItem>
                 )}
-                {hasTimeLimit && (
+                {hasTimeLimit && question.judge_engine !== "cp" && (
                   <MetadataListItem label="Time limit">
                     <Text weight="medium" hasTabularNumbers>
                       {question.time_limit_ms! / 1000} s
+                    </Text>
+                  </MetadataListItem>
+                )}
+                {question?.judge_engine === "cp" && question.cp && (
+                  <MetadataListItem label="Time limit">
+                    <Text weight="medium" hasTabularNumbers>
+                      {question.cp.time_limit_ms / 1000} s
                     </Text>
                   </MetadataListItem>
                 )}
@@ -177,9 +185,13 @@ export const ProblemPane = memo(function ProblemPane({
             onClick={handleProblemBodyClick}
             dangerouslySetInnerHTML={{ __html: problemBodyHtml }}
           />
-          {activeProblemTab === "statement" && questions[activeQ] && (
-            <Restrictions question={questions[activeQ]} />
-          )}
+          {activeProblemTab === "statement" &&
+            questions[activeQ] &&
+            (questions[activeQ].judge_engine === "cp" ? (
+              <CpDetails question={questions[activeQ]} />
+            ) : (
+              <Restrictions question={questions[activeQ]} />
+            ))}
         </VStack>
       </StackItem>
     </VStack>

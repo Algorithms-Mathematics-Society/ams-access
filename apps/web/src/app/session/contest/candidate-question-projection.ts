@@ -74,7 +74,9 @@ export type CandidateQuestion = {
   order_index: number;
   question_type: string;
   points: number;
-  judge_engine: "legacy" | "cxxprobe";
+  judge_engine: "legacy" | "cxxprobe" | "cp";
+  /** Polygon problems: languages, per-language limits, subtasks, interaction. */
+  cp?: import("./components/questions").CpQuestionInfo | null;
   time_limit_ms: number | null;
   memory_limit_mb: number | null;
   cxxprobe: CXXProbeQuestionProjection | null;

@@ -114,6 +114,8 @@ import {
   defaultStarterFor,
   isPristineStarter,
   questionFileName,
+  cpLanguageLabels,
+  cpLanguageLabel,
 } from "./components/language";
 import { type Question, type ContestMeta } from "./components/questions";
 import { useFocusTrap } from "./components/hooks";
@@ -2030,10 +2032,20 @@ export default function ContestPageClient() {
     language: string
   ) {
     const cxxprobeQuestion = q.judge_engine === "cxxprobe";
+    const cpAllowed = q.judge_engine === "cp" ? cpLanguageLabels(q.cp?.languages) : null;
     const candidateSaved = answersMap[q.id];
     const saved =
       !cxxprobeQuestion || candidateSaved?.language === "cpp" ? candidateSaved : undefined;
-    let lang = cxxprobeQuestion ? "C++23" : language;
+    // A Polygon problem keeps the candidate's current language when the
+    // contest allows it, so moving between problems does not flip C++ to
+    // whatever happens to be listed first.
+    let lang = cxxprobeQuestion
+      ? "C++23"
+      : cpAllowed
+        ? cpAllowed.includes(language)
+          ? language
+          : cpAllowed[0]
+        : language;
     let content: string;
 
     if (saved) {
@@ -2042,6 +2054,7 @@ export default function ContestPageClient() {
         Object.entries(LANGUAGE_ID_MAP).find(([, id]) => id === saved.language)?.[0] ??
         saved.language;
       lang = normalizeLanguageLabel(displayLang);
+      if (cpAllowed && !cpAllowed.includes(lang)) lang = cpAllowed[0];
       content = saved.content;
       setSelectedLanguage(lang);
     } else {
@@ -2054,7 +2067,7 @@ export default function ContestPageClient() {
         q.starter_code ?? defaultStarterFor(lang),
         resolveLanguageBundle(lang)
       );
-      if (cxxprobeQuestion) setSelectedLanguage("C++23");
+      if (cxxprobeQuestion || cpAllowed) setSelectedLanguage(lang);
     }
 
     setQuestionFiles((prev) => {
@@ -2139,6 +2152,12 @@ export default function ContestPageClient() {
     if (teamPartReadOnly) return;
     const normalizedLanguage = normalizeLanguageLabel(newLanguage);
     if (questions[activeQ]?.judge_engine === "cxxprobe" && normalizedLanguage !== "C++23") {
+      return;
+    }
+    if (
+      questions[activeQ]?.judge_engine === "cp" &&
+      !cpLanguageLabels(questions[activeQ]?.cp?.languages).includes(normalizedLanguage)
+    ) {
       return;
     }
     setSelectedLanguage(normalizedLanguage);
@@ -4720,8 +4739,20 @@ export default function ContestPageClient() {
     () =>
       currentQuestion?.judge_engine === "cxxprobe" && contest
         ? { ...contest, allowed_languages: ["C++23"] }
-        : contest,
-    [contest, currentQuestion?.judge_engine]
+        : currentQuestion?.judge_engine === "cp" && contest
+          ? { ...contest, allowed_languages: cpLanguageLabels(currentQuestion.cp?.languages) }
+          : contest,
+    [contest, currentQuestion?.judge_engine, currentQuestion?.cp]
+  );
+  const cpLanguageOptions = useMemo(
+    () =>
+      currentQuestion?.judge_engine === "cp"
+        ? (currentQuestion.cp?.languages ?? []).map((l) => ({
+            value: cpLanguageLabel(l.id),
+            label: `${l.name} · ${l.time_limit_ms / 1000} s`,
+          }))
+        : undefined,
+    [currentQuestion?.judge_engine, currentQuestion?.cp]
   );
   // Why Run and Submit are unavailable, if they are. This used to hold
   // "C++23 judging is not available in this release" for every cxxprobe
@@ -5686,6 +5717,7 @@ export default function ContestPageClient() {
                     selectedLanguage={selectedLanguage}
                     handleLanguageChange={handleLanguageChange}
                     contest={editorContest}
+                    languageOptions={cpLanguageOptions}
                     themeMenuOpen={themeMenuOpen}
                     setThemeMenuOpen={setThemeMenuOpen}
                     editorTheme={editorTheme}
@@ -5764,6 +5796,13 @@ export default function ContestPageClient() {
                  sends no input or expected output for a sample and does not
                  need to -- the candidate is reading both a few inches up. */
                     sampleExamples={questions[activeQ]?.samples}
+                    cpScoring={
+                      questions[activeQ]?.judge_engine === "cp"
+                        ? questions[activeQ]?.cp?.scoring === "ioi"
+                          ? "ioi"
+                          : "icpc"
+                        : null
+                    }
                     runError={runError}
                     isEditorEmpty={isEditorEmpty}
                     submissionsList={submissionsList}

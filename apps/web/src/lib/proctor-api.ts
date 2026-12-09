@@ -540,6 +540,9 @@ export type ProblemProjection = {
   /** True when the projection was reconstructed from the old columns rather
    * than extracted from the pack — the families are unknown, not empty. */
   backfilled?: boolean;
+  /** "cp" for a Polygon problem judged by cp-judge; absent for cxxprobe. */
+  judge?: string;
+  cp?: import("@/app/session/contest/components/questions").CpQuestionInfo;
 };
 
 export type StatementAsset = {

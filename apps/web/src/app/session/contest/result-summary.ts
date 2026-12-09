@@ -8,6 +8,7 @@ const WORDS: Record<string, string> = {
   MLE: "Memory limit exceeded",
   OLE: "Output limit exceeded",
   PE: "Presentation error",
+  ILE: "Idleness limit exceeded",
 };
 export function resultSummary(verdict: string | null | undefined, compileFailed = false) {
   const code = String(verdict ?? "")
@@ -52,7 +53,7 @@ export function resultSummary(verdict: string | null | undefined, compileFailed 
 }
 
 export function candidateCheckFailed(verdict: string | null | undefined): boolean {
-  return ["WA", "RE", "CE", "TLE", "MLE", "OLE", "PE", "FAIL"].includes(
+  return ["WA", "RE", "CE", "TLE", "MLE", "OLE", "PE", "ILE", "FAIL"].includes(
     String(verdict ?? "")
       .trim()
       .toUpperCase()

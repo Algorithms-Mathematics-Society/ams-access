@@ -34,6 +34,7 @@ export function verdictColor(v: VerdictCode): string {
       return "var(--verdict-tle)";
     case "MLE":
     case "OLE":
+    case "ILE":
       return "var(--verdict-mle)";
     case "RE":
       return "var(--verdict-re)";
@@ -70,6 +71,8 @@ export function verdictLabel(v: VerdictCode): string {
       return "Compilation Error";
     case "OLE":
       return "Output Limit Exceeded";
+    case "ILE":
+      return "Idleness Limit Exceeded";
     case "SE":
     case "IE":
       return "Internal Error";
@@ -101,6 +104,7 @@ export function isTerminalVerdict(v: VerdictCode): boolean {
     case "RE":
     case "CE":
     case "OLE":
+    case "ILE":
     case "SE":
     case "IE":
       return true;
