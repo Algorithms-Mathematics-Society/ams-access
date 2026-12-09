@@ -397,8 +397,13 @@ const preferencesCompartment = new Compartment();
 /** The language extensions a document gets, shared so a starter file can
  *  be indented by the same rules before it reaches the pane. */
 export function resolveLanguageBundle(language: string): Extension[] {
-  if (language === "Python3") {
+  if (language === "Python3" || language === "PyPy3") {
     return [python(), autocompletion({ activateOnTyping: true, maxRenderedOptions: 14 })];
+  }
+  if (language === "Java21") {
+    // C-family highlighting is close enough for Java, and the C++ standard
+    // library completions would only mislead, so they are left out.
+    return [cpp(), autocompletion({ activateOnTyping: true, maxRenderedOptions: 14 })];
   }
   // Default: C++ (covers C++17, C++20, and any unknown language)
   return [

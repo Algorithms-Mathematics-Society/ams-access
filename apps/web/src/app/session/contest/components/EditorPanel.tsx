@@ -61,6 +61,8 @@ export interface EditorPanelProps {
   selectedLanguage: string;
   handleLanguageChange: (newLanguage: string) => void;
   contest: ContestMeta | null;
+  /** Named options with their effective limits (Polygon problems). */
+  languageOptions?: { value: string; label: string }[];
   themeMenuOpen: boolean;
   setThemeMenuOpen: Dispatch<SetStateAction<boolean>>;
   editorTheme: ContestEditorThemeId;
@@ -100,6 +102,7 @@ export function EditorPanel({
   selectedLanguage,
   handleLanguageChange,
   contest,
+  languageOptions,
   themeMenuOpen,
   setThemeMenuOpen,
   editorTheme,
@@ -288,13 +291,16 @@ export function EditorPanel({
               fontSize: "var(--font-size-sm)",
             }}
           >
-            {(contest?.allowed_languages?.length ? contest.allowed_languages : ["C++17"]).map(
-              (lang) => (
-                <option key={lang} value={lang}>
-                  {lang}
-                </option>
-              )
-            )}
+            {(languageOptions?.length
+              ? languageOptions
+              : (contest?.allowed_languages?.length ? contest.allowed_languages : ["C++17"]).map(
+                  (lang) => ({ value: lang, label: lang })
+                )
+            ).map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
           </select>
         </HStack>
         <HStack gap={2} align="center" wrap="wrap">

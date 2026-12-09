@@ -1,6 +1,35 @@
 import { looksLikeCpp } from "./language";
 import type { CXXProbeQuestionProjection } from "../candidate-question-projection";
 
+/** One language a Polygon (cp) problem accepts, with its effective limit. */
+export type CpLanguageInfo = {
+  id: string;
+  name: string;
+  editor: string;
+  time_limit_ms: number;
+  tl_multiplier: number;
+};
+
+/** What a competitive-programming problem adds beyond the statement. */
+export type CpQuestionInfo = {
+  interactive: boolean;
+  input_file: string;
+  output_file: string;
+  test_count: number;
+  sample_count: number;
+  subtasks: {
+    name: string;
+    points: number | null;
+    tests: number[] | number;
+    dependencies?: string[];
+  }[];
+  max_score: number;
+  time_limit_ms: number;
+  memory_limit_mb: number;
+  languages: CpLanguageInfo[];
+  scoring: "icpc" | "ioi" | string;
+};
+
 export type Question = {
   id: string;
   title: string;
@@ -15,7 +44,9 @@ export type Question = {
   entrypoint?: string;
   compilation_units?: string[];
   points?: number;
-  judge_engine?: "legacy" | "cxxprobe";
+  judge_engine?: "legacy" | "cxxprobe" | "cp";
+  /** Present when judge_engine is "cp". */
+  cp?: CpQuestionInfo | null;
   time_limit_ms?: number | null;
   memory_limit_mb?: number | null;
   cxxprobe?: CXXProbeQuestionProjection | null;

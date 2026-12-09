@@ -6,6 +6,9 @@ import type { Question } from "./questions";
  * The worker matches by substring so "cpp17" satisfies both the `c++` and `cpp` checks.
  */
 export const LANGUAGE_ID_MAP: Record<string, string> = {
+  Java21: "java21",
+  java: "java21",
+  java21: "java21",
   C: "c",
   "C++17": "cpp17",
   "C++20": "cpp20",
@@ -40,7 +43,29 @@ export const WORKER_SUPPORTED_LANGUAGES = new Set([
   "C++23",
   "Python3",
   "PyPy3",
+  "Java21",
 ]);
+
+/** cp-judge language ids, as the picker labels them. */
+const CP_LABELS: Record<string, string> = {
+  cpp17: "C++17",
+  cpp20: "C++20",
+  cpp23: "C++23",
+  c: "C",
+  python3: "Python3",
+  pypy3: "PyPy3",
+  java21: "Java21",
+};
+
+export function cpLanguageLabel(id: string): string {
+  return CP_LABELS[id] ?? id;
+}
+
+/** The picker labels a Polygon problem offers, in the organiser's order. */
+export function cpLanguageLabels(languages: { id: string }[] | undefined | null): string[] {
+  const labels = (languages ?? []).map((l) => cpLanguageLabel(l.id));
+  return labels.length > 0 ? labels : ["C++17"];
+}
 
 export function toLanguageId(displayLabel: string): string {
   return LANGUAGE_ID_MAP[displayLabel] ?? displayLabel.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -67,6 +92,9 @@ export function normalizeLanguageLabel(label: string): string {
     case "pypy":
     case "pypy3":
       return "PyPy3";
+    case "java":
+    case "java21":
+      return "Java21";
     case "go":
       return "Go";
     case "rust":
@@ -115,8 +143,26 @@ export function defaultPythonStarter(): string {
   ].join("\n");
 }
 
+export function defaultJavaStarter(): string {
+  return [
+    "import java.io.*;",
+    "import java.util.*;",
+    "",
+    "public class Main {",
+    "    public static void main(String[] args) throws IOException {",
+    "        BufferedReader in = new BufferedReader(new InputStreamReader(System.in));",
+    "        PrintWriter out = new PrintWriter(new BufferedWriter(new OutputStreamWriter(System.out)));",
+    "",
+    "        out.flush();",
+    "    }",
+    "}",
+    "",
+  ].join("\n");
+}
+
 export function defaultStarterFor(language: string): string {
   if (language === "Python3" || language === "PyPy3") return defaultPythonStarter();
+  if (language === "Java21") return defaultJavaStarter();
   if (language === "C") return "#include <stdio.h>\n\nint main(void) {\n    return 0;\n}\n";
   return defaultCppStarter();
 }
@@ -131,7 +177,8 @@ export function isPristineStarter(content: string): boolean {
     content === "" ||
     content === defaultCppStarter() ||
     content === defaultStarterFor("C") ||
-    content === defaultPythonStarter()
+    content === defaultPythonStarter() ||
+    content === defaultJavaStarter()
   );
 }
 
@@ -142,6 +189,7 @@ export const LANGUAGE_EXTENSIONS: Record<string, string> = {
   "C++23": "cpp",
   Python3: "py",
   PyPy3: "py",
+  Java21: "java",
   Go: "go",
   Rust: "rs",
 };

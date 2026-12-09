@@ -130,6 +130,9 @@ export interface TerminalPanelProps {
   runSampleTests: any[] | null;
   /** The active problem's worked examples, for pairing with judged samples. */
   sampleExamples?: { label?: string; input: string; output: string }[];
+  /** A Polygon (cp-judge) problem: name the failing test, show IOI points. */
+  cpScoring?: "icpc" | "ioi" | null;
+  cpInteractive?: boolean;
   runError: string | null;
   isEditorEmpty: boolean;
   submissionsList: SubmissionAttemptRecord[];
@@ -200,6 +203,8 @@ export function TerminalPanel({
   runResultAttemptId,
   runSampleTests,
   sampleExamples,
+  cpScoring = null,
+  cpInteractive = false,
   runError,
   isEditorEmpty,
   submissionsList,
@@ -403,6 +408,7 @@ export function TerminalPanel({
             cases={customCases}
             onChange={onCustomCasesChange}
             onRun={onRunCustom}
+            interactive={cpInteractive}
             isRunning={isRunning}
             readOnly={readOnly}
             runDisabledReason={
@@ -524,6 +530,8 @@ export function TerminalPanel({
                   showRun && activeTab === runMode ? onJumpToCompilerError : undefined
                 }
                 examples={custom ? customExamples : sampleExamples}
+                cpScoring={cpScoring}
+                points={!showRun && cpScoring === "ioi" ? (latestAttempt?.score ?? null) : null}
                 stale={showRun && Boolean(view.sourceChanged)}
                 emptyHint={
                   custom

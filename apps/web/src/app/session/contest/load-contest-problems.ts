@@ -58,7 +58,11 @@ export function toCandidateQuestion(
     order_index: orderIndex,
     question_type: "coding",
     points: projection.score,
-    judge_engine: "cxxprobe",
+    // A Polygon problem keeps the cxxprobe block below, because that is what
+    // the statement renderer and the image resolver read; `cp` adds what is
+    // different about it (languages, per-language limits, subtasks).
+    judge_engine: projection.judge === "cp" ? "cp" : "cxxprobe",
+    cp: projection.judge === "cp" && projection.cp ? projection.cp : null,
     time_limit_ms: projection.limits.cpu_time_ms || null,
     memory_limit_mb: projection.limits.memory_mb || null,
     samples: projection.samples,

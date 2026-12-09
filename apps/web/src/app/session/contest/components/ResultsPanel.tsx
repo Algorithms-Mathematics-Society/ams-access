@@ -110,6 +110,14 @@ function familyOf(row: TestRow): keyof typeof FAMILY {
   return kind in FAMILY ? kind : "io";
 }
 
+/** "Wrong answer" -> "Wrong answer on test 7", from the first failing row. */
+export function withFailedTest(title: string, rows: TestRow[]): string {
+  const failed = rows.find(
+    (row) => typeof row.testcase_no === "number" && candidateCheckFailed(row.verdict)
+  );
+  return failed ? `${title} on test ${failed.testcase_no}` : title;
+}
+
 export function ResultsPanel({
   tests,
   verdict,
@@ -128,6 +136,8 @@ export function ResultsPanel({
   examples,
   emptyHint,
   onRunAsCustom,
+  cpScoring = null,
+  points = null,
 }: {
   tests: TestRow[] | null | undefined;
   /** The overall verdict. Null while judging. */
@@ -154,6 +164,10 @@ export function ResultsPanel({
    *  the candidate already has both. */
   examples?: WorkedExample[];
   emptyHint: string;
+  /** A Polygon problem's scoring: names the first failing test like a
+   *  Codeforces verdict, and (IOI) shows the points this attempt earned. */
+  cpScoring?: "icpc" | "ioi" | null;
+  points?: number | null;
 }) {
   const rows = useMemo(() => tests ?? [], [tests]);
   const ordinals = useMemo(() => sampleOrdinals(rows), [rows]);
@@ -232,7 +246,10 @@ export function ResultsPanel({
       }
     : resultSummary(verdict, Boolean(compileFailed));
   const judgedCount = customRun ? rows.filter((row) => row.verdict).length : rows.length;
-  const headline = summary.title;
+  const headline =
+    cpScoring && submitted && summary.tone === "failure"
+      ? withFailedTest(summary.title, rows)
+      : summary.title;
   const good = summary.tone === "success";
 
   // A broken rule is reported first and loudest, because partial credit is
@@ -266,6 +283,11 @@ export function ResultsPanel({
         >
           {headline}
         </Text>
+        {cpScoring === "ioi" && submitted && typeof points === "number" && (
+          <Text weight="semibold" hasTabularNumbers>
+            {points} points
+          </Text>
+        )}
         {typeof runtimeMs === "number" && (
           <Text type="supporting" color="secondary">
             Runtime: {runtimeMs} ms
