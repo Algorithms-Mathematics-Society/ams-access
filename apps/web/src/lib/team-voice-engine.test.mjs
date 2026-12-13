@@ -1861,3 +1861,91 @@ test("rollback failure from a departed peer cannot pause restored teammates", as
   assert.equal(h.audios[1].sinkId, "old");
   h.session.stop();
 });
+
+test("output choices serialize and coalesce to the latest choice", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const calls = [];
+  let finish;
+  h.audios.forEach((audio, index) => {
+    audio.sinkId = "";
+    audio.setSinkId = (id) => {
+      calls.push([index, id]);
+      if (index === 0 && id === "A")
+        return new Promise((resolve) => {
+          finish = () => {
+            audio.sinkId = id;
+            resolve();
+          };
+        });
+      audio.sinkId = id;
+      return Promise.resolve();
+    };
+  });
+  const first = h.session.setOutputDevice("A");
+  const skipped = h.session.setOutputDevice("B");
+  const latest = h.session.setOutputDevice("");
+  await h.flush();
+  assert.deepEqual(calls, [
+    [0, "A"],
+    [1, "A"],
+  ]);
+  finish();
+  await Promise.all([first, skipped, latest]);
+  assert.deepEqual(
+    h.audios.map((audio) => audio.sinkId),
+    ["", ""]
+  );
+  assert.equal(h.session.getSnapshot().outputDevice, "");
+  assert.ok(!calls.some(([, id]) => id === "B"));
+  h.session.stop();
+});
+
+test("output queued latest failure restores the preceding successful choice", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  let finish;
+  h.audios.forEach((audio, index) => {
+    audio.sinkId = "";
+    audio.setSinkId = (id) => {
+      if (id === "B" && index === 1) return Promise.reject(new Error("gone"));
+      if (id === "A" && index === 0 && !finish)
+        return new Promise((resolve) => {
+          finish = () => {
+            audio.sinkId = id;
+            resolve();
+          };
+        });
+      audio.sinkId = id;
+      return Promise.resolve();
+    };
+  });
+  const first = h.session.setOutputDevice("A");
+  const latest = assert.rejects(h.session.setOutputDevice("B"));
+  finish();
+  await Promise.all([first, latest]);
+  assert.equal(h.session.getSnapshot().outputDevice, "A");
+  assert.deepEqual(
+    h.audios.map((audio) => audio.sinkId),
+    ["A", "A"]
+  );
+  h.session.stop();
+});
+
+test("output completion after stop and restart cannot mutate the new session", async () => {
+  const h = harness();
+  await h.welcome();
+  let finish;
+  h.audios[0].setSinkId = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  const old = h.session.setOutputDevice("stale");
+  h.session.stop();
+  await h.welcome();
+  await h.session.setOutputDevice("current");
+  finish();
+  await old;
+  assert.equal(h.session.getSnapshot().outputDevice, "current");
+  h.session.stop();
+});

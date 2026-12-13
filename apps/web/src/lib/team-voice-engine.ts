@@ -185,6 +185,14 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   // replaced is skipped, so the last choice is the one that lands.
   let micSwaps: Promise<void> = Promise.resolve();
   let micPick = 0;
+  type OutputChoice = {
+    device: string;
+    resolve: () => void;
+    reject: (error: Error) => void;
+  };
+  let outputEpoch = 0;
+  let outputBusy = false;
+  let outputQueued: OutputChoice | null = null;
   let me = "",
     credentials: TeamVoiceCredentials | null = null,
     retries = 0,
@@ -423,7 +431,14 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       old.onopen = old.onmessage = old.onclose = old.onerror = null;
       old.close();
     }
-    if (!keepMicrophone) releaseMicrophone();
+    if (!keepMicrophone) {
+      releaseMicrophone();
+      outputEpoch++;
+      outputQueued?.resolve();
+      outputQueued = null;
+      outputBusy = false;
+      outputError = null;
+    }
     microphoneError = null;
     snapshot = {
       ...snapshot,
@@ -1261,6 +1276,59 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     send();
   }
 
+  async function changeOutput(outputDevice: string, epoch: number) {
+    const targets = [...peers.values()]
+      .filter((p): p is BrowserPeer => p.kind === "browser")
+      .map((peer) => ({ peer, sink: peer.audio.sinkId ?? "" }));
+    const results = await Promise.allSettled(
+      targets.map(async ({ peer }) => {
+        if (!peer.audio.setSinkId) throw new Error("Output selection is unavailable.");
+        await peer.audio.setSinkId(outputDevice);
+      })
+    );
+    if (results.some((result) => result.status === "rejected")) {
+      const restored = await Promise.allSettled(
+        targets.map(async ({ peer, sink }, index) => {
+          if (results[index].status === "fulfilled" && peers.get(peer.view.memberUid) === peer)
+            await peer.audio.setSinkId(sink);
+        })
+      );
+      const rollbackFailed = restored.some(
+        (result, index) =>
+          result.status === "rejected" &&
+          peers.get(targets[index].peer.view.memberUid) === targets[index].peer
+      );
+      const message = rollbackFailed
+        ? "Audio output could not be restored. Playback is paused; choose an output to retry."
+        : "Audio output could not be changed. Choose an available output to retry.";
+      if (active && epoch === outputEpoch) {
+        if (rollbackFailed) for (const { peer } of targets) peer.audio.pause();
+        outputError = message;
+        emit();
+      }
+      throw new Error(message);
+    }
+    // Reconnect rebuilds peers; leaving or ending voice discards late results.
+    if (active && epoch === outputEpoch) {
+      outputError = null;
+      emit({ outputDevice });
+    }
+  }
+  function drainOutput() {
+    if (outputBusy || !outputQueued) return;
+    const choice = outputQueued;
+    outputQueued = null;
+    outputBusy = true;
+    const epoch = outputEpoch;
+    void changeOutput(choice.device, epoch)
+      .then(choice.resolve, choice.reject)
+      .finally(() => {
+        if (epoch !== outputEpoch) return;
+        outputBusy = false;
+        drainOutput();
+      });
+  }
+
   return {
     async start() {
       if (active || snapshot.status === "replaced" || snapshot.status === "closed") return;
@@ -1361,44 +1429,16 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       micSwaps = run.catch(() => {});
       return run;
     },
-    async setOutputDevice(outputDevice) {
-      if (options.nativeVoice) throw new Error("Use the system audio output setting.");
-      const targets = [...peers.values()]
-        .filter((p): p is BrowserPeer => p.kind === "browser")
-        .map((peer) => ({ peer, sink: peer.audio.sinkId ?? "" }));
-      const results = await Promise.allSettled(
-        targets.map(async ({ peer }) => {
-          if (!peer.audio.setSinkId) throw new Error("Output selection is unavailable.");
-          await peer.audio.setSinkId(outputDevice);
-        })
-      );
-      if (results.some((result) => result.status === "rejected")) {
-        const restored = await Promise.allSettled(
-          targets.map(async ({ peer, sink }, index) => {
-            if (results[index].status === "fulfilled" && peers.get(peer.view.memberUid) === peer)
-              await peer.audio.setSinkId(sink);
-          })
-        );
-        const rollbackFailed = restored.some(
-          (result, index) =>
-            result.status === "rejected" &&
-            peers.get(targets[index].peer.view.memberUid) === targets[index].peer
-        );
-        const message = rollbackFailed
-          ? "Audio output could not be restored. Playback is paused; choose an output to retry."
-          : "Audio output could not be changed. Choose an available output to retry.";
-        if (active) {
-          if (rollbackFailed) for (const { peer } of targets) peer.audio.pause();
-          outputError = message;
-          emit();
-        }
-        throw new Error(message);
-      }
-      // Reconnect rebuilds peers; leaving or ending voice discards late results.
-      if (active) {
-        outputError = null;
-        emit({ outputDevice });
-      }
+    setOutputDevice(device) {
+      if (options.nativeVoice)
+        return Promise.reject(new Error("Use the system audio output setting."));
+      if (!active) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        // At most one live transaction and one newest waiting choice.
+        outputQueued?.resolve();
+        outputQueued = { device, resolve, reject };
+        drainOutput();
+      });
     },
     subscribe(listener) {
       listeners.add(listener);
