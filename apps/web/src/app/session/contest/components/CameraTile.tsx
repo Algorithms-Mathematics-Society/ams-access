@@ -41,8 +41,10 @@ const PRESENCE_BORDER: Record<string, string> = {
   multiple_faces: "var(--color-border-warning)",
 };
 
-// Replaces the "click to turn on" tooltip after a failed or lost microphone.
-const MIC_UNAVAILABLE_TIP = "Microphone unavailable. Reconnect it or allow access, then try again.";
+// After a failed or lost microphone the control reads off, so a click can
+// only mean "try again". The name and tooltip say what the click does.
+const MIC_UNAVAILABLE_TIP =
+  "Microphone unavailable. Reconnect it or allow access, then click to try again.";
 
 // The words live on the main screen, not in here.
 //
@@ -71,8 +73,8 @@ export function CameraTile({
 }: CameraTileProps) {
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const micTip: { tooltip?: string } =
-    micUnavailable && !micEnabled ? { tooltip: MIC_UNAVAILABLE_TIP } : {};
+  const micLost = micUnavailable && !micEnabled;
+  const micTip: { tooltip?: string } = micLost ? { tooltip: MIC_UNAVAILABLE_TIP } : {};
 
   // Re-read when the menu is opened or the camera is toggled, not once on
   // mount: labels stay empty until permission is granted, and a webcam
@@ -184,7 +186,13 @@ export function CameraTile({
         {!teamVoice && (
           <Button
             type="button"
-            label={micEnabled ? "Turn microphone off" : "Turn microphone on"}
+            label={
+              micEnabled
+                ? "Turn microphone off"
+                : micLost
+                  ? "Retry microphone"
+                  : "Turn microphone on"
+            }
             tooltip={
               micEnabled ? "Microphone on — click to turn off" : "Microphone off — click to turn on"
             }

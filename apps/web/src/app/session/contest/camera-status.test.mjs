@@ -189,6 +189,59 @@ test("losing the microphone while on turns it off with an audit entry and restor
   assert.equal(h.context.micEnabledRef.current, false);
   assert.equal(h.logs.length, 4);
 });
+test("a retry that fails while the device is still gone keeps the restore armed", async () => {
+  const h = mediaHarness("X11; Linux x86_64");
+  h.context.handleToggleMedia("mic", true);
+  h.audio.readyState = "ended";
+  h.context.sync(null);
+  // In the lost state the control reads off, so a click can only mean "try again".
+  h.context.handleToggleMedia("mic", true);
+  h.reopens[0](null);
+  await settleMedia();
+  assert.equal(h.context.micEnabledRef.current, false);
+  assert.equal(h.notices.at(-1), true, "still unavailable");
+  assert.equal(h.logs.length, 2, "a failed retry is not a transition");
+  const replacement = { enabled: false, readyState: "live" };
+  h.context.sync(replacement);
+  assert.equal(h.context.micEnabledRef.current, true, "it was on when it was lost");
+  assert.equal(replacement.enabled, true);
+  assert.equal(h.logs.length, 3);
+  assert.match(h.logs[2][2], /reconnected/);
+  assert.equal(h.notices.at(-1), false);
+});
+test("a retry that succeeds in the lost state audits the return exactly once", async () => {
+  const h = mediaHarness("Windows NT 10.0");
+  h.context.handleToggleMedia("mic", true);
+  h.audio.readyState = "ended";
+  h.context.sync(null);
+  h.context.handleToggleMedia("mic", true);
+  const replacement = { enabled: false, readyState: "live" };
+  // The session announces the adopted track before the request resolves.
+  h.context.sync(replacement);
+  h.reopens[0](replacement);
+  await settleMedia();
+  assert.equal(h.context.micEnabledRef.current, true);
+  assert.deepEqual(
+    h.logs.map(([, enabled]) => enabled),
+    [true, false, true]
+  );
+});
+test("a turn-off confirmed after the device was lost cancels the restore", () => {
+  const h = mediaHarness("Mac");
+  h.context.handleToggleMedia("mic", true);
+  h.context.handleToggleMedia("mic", false);
+  assert.ok(h.context.pendingMediaToggleRef.current, "the first turn-off asks for confirmation");
+  h.audio.readyState = "ended";
+  h.context.sync(null);
+  h.context.confirmMediaToggle();
+  assert.equal(h.logs.length, 2, "already off: the deliberate choice adds no second entry");
+  const replacement = { enabled: true, readyState: "live" };
+  h.context.sync(replacement);
+  assert.equal(h.context.micEnabledRef.current, false, "the contestant chose off");
+  assert.equal(replacement.enabled, false);
+  assert.equal(h.logs.length, 2);
+  assert.equal(h.notices.at(-1), false, "the microphone is back, and off");
+});
 test("a microphone that was off stays off, unaudited, through a disconnect and reconnect", () => {
   const h = mediaHarness("Mac");
   h.audio.readyState = "ended";
@@ -306,6 +359,9 @@ test("the tile says when the microphone is unavailable, and only while it is off
   const lost = render({ micEnabled: false, micUnavailable: true });
   assert.equal(notice(lost), true);
   assert.match(tip(lost), /^Microphone unavailable\. .*try again\.$/);
+  // The click retries, so the accessible name must not promise "on".
+  assert.ok(lost.some((n) => n.props?.label === "Retry microphone"));
+  assert.match(tip(lost), /click to try again\.$/);
   const off = render({ micEnabled: false });
   assert.equal(notice(off), false);
   assert.match(tip(off), /^Microphone off/);
