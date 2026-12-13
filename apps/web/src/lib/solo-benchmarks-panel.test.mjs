@@ -185,6 +185,45 @@ tree = render();
 tree = render();
 assert.equal(pager(tree).props.page, 1, "Refresh returns to the newest measurements");
 
+// A read abandoned by a sign-in change answers late. It must not hand the
+// Refresh button back while the new identity's read is still out: a press
+// there starts a second read beside it.
+ticks.at(-1)();
+assert.equal(requests.length, 5);
+generation++;
+authListener();
+assert.equal(requests.length, 6, "the new sign-in reloads");
+requests[4].resolve(json(history));
+await settle();
+tree = render();
+assert.equal(refresh(tree).props.isDisabled, true, "still reading for the new sign-in");
+const slower = history.map((run) => ({ ...run, speedup: 0.5 }));
+requests[5].resolve(json(slower));
+await settle();
+tree = render();
+tree = render();
+assert.equal(refresh(tree).props.isDisabled, false);
+// Slower than the starter is a warning, not a success.
+assert.equal(best(tree).props.status, "warning");
+assert.match(best(tree).props.title, /2\u00d7 slower than the starter/);
+
+// A read abandoned and never answered must not hold the poll back for the
+// rest of the round: the guard belongs to the request epoch, not to a count
+// that only a finished read can lower.
+ticks.at(-1)();
+assert.equal(requests.length, 7);
+generation++;
+authListener();
+assert.equal(requests.length, 8);
+requests[7].resolve(json(history));
+await settle();
+render();
+render();
+ticks.at(-1)();
+assert.equal(requests.length, 9, "the poll runs although an abandoned read never settled");
+requests[8].resolve(json(history.map((run) => ({ ...run, status: "ok" }))));
+await settle();
+
 console.log(
   "solo benchmarks panel: single-flight poll, page, Refresh, summary and abandoned reads pass"
 );
