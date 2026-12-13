@@ -1606,3 +1606,85 @@ test("a teammate who joins while the microphone is being swapped ends on the new
   assert.equal(h.session.getSnapshot().peers.length, 2);
   h.session.stop();
 });
+
+function nativeVolumeHarness(answer = () => Promise.resolve({})) {
+  const calls = [];
+  const events = [];
+  let starts = 0;
+  const h = harness({
+    nativeVoice: () => {
+      const session = `native-${++starts}`;
+      return {
+        async start(listener) {
+          events.push(listener);
+          return session;
+        },
+        stop() {},
+        call(request) {
+          calls.push(request);
+          return request.op === "volume" ? answer(request) : Promise.resolve({});
+        },
+        async stats() {
+          return null;
+        },
+      };
+    },
+  });
+  const volumes = () => calls.filter((call) => call.op === "volume");
+  return { h, calls, events, volumes };
+}
+
+test("a refused first native volume is sent again once the peer connects, and only once", async () => {
+  let refuse = false;
+  const { h, calls, events, volumes } = nativeVolumeHarness(() =>
+    refuse ? Promise.reject(new Error("queue full")) : Promise.resolve({})
+  );
+  await h.welcome("z", 1);
+  h.session.setMemberVolume("peer0", 0);
+  await h.flush();
+
+  // The teammate rejoins while the helper is refusing: the remembered 0 does not land.
+  refuse = true;
+  calls.length = 0;
+  h.message({ type: "peer-joined", member_uid: "peer0", display_name: "Peer" });
+  await h.flush();
+  assert.deepEqual(
+    volumes().map((call) => call.volume),
+    [0]
+  );
+  assert.equal(volumeOf(h, "peer0"), 0);
+  assert.equal(h.session.getSnapshot().peers[0].link, undefined);
+
+  // Connecting is the next natural moment: the level the slider shows is sent again.
+  refuse = false;
+  const connected = {
+    v: 1,
+    event: "state",
+    session: "native-1",
+    peer: "peer0",
+    state: "connected",
+  };
+  events[0](connected);
+  await h.flush();
+  assert.deepEqual(
+    volumes().map((call) => call.volume),
+    [0, 0],
+    "the helper was left at its default while the slider showed the remembered level"
+  );
+  // Confirmed: later connects send nothing.
+  events[0](connected);
+  await h.flush();
+  assert.equal(volumes().length, 2);
+
+  // A refusal is repeated once per connect, never in a loop.
+  refuse = true;
+  h.session.setMemberVolume("peer0", 0.3);
+  await h.flush();
+  assert.equal(volumes().length, 3);
+  events[0](connected);
+  await h.tick(5000);
+  assert.equal(volumes().length, 4);
+  assert.ok(!calls.some((call) => call.op === "peer_close" && call !== calls[0]));
+  assert.equal(h.session.getSnapshot().peers[0].link, undefined);
+  h.session.stop();
+});
