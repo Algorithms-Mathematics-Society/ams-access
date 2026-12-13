@@ -1546,3 +1546,35 @@ test("native volume: a refused first level keeps the peer, a slider touches one 
   );
   h.session.stop();
 });
+
+test("a speaker choice that lands during a reconnect is kept, and one that lands after leaving is not", async () => {
+  const h = harness();
+  await h.welcome();
+  let landed;
+  h.audios[0].setSinkId = () =>
+    new Promise((resolve) => {
+      landed = resolve;
+    });
+  const choice = h.session.setOutputDevice("headset");
+  h.sockets[0].onclose({ code: 1006 });
+  assert.equal(h.session.getSnapshot().status, "reconnecting");
+  landed();
+  await choice;
+  assert.equal(h.session.getSnapshot().outputDevice, "headset", "the reconnect dropped the choice");
+  await h.tick(2000);
+  h.message({ type: "welcome", me: "a", peers: [{ member_uid: "peer0" }], ...turn });
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.deepEqual(h.audios.at(-1).sinks, ["headset"]);
+
+  h.audios.at(-1).setSinkId = () =>
+    new Promise((resolve) => {
+      landed = resolve;
+    });
+  const late = h.session.setOutputDevice("speakers");
+  h.session.stop();
+  landed();
+  await late;
+  assert.equal(h.session.getSnapshot().outputDevice, "headset");
+  assert.equal(h.session.getSnapshot().status, "idle");
+});
