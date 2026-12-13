@@ -7,9 +7,18 @@
 //
 // `tauri.conf.json` no longer declares a version at all — Tauri falls back to
 // the crate — and this checks that everything else agrees with it.
+//
+// Cargo.lock is checked too. 5.9.0 bumped Cargo.toml but left the workspace
+// crates at 5.8.0 in the lockfile, so every local build rewrote Cargo.lock and
+// nothing here noticed.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import {
+  cargoLockProblems,
+  inheritingCrateName,
+  workspaceMembers,
+} from "./cargo-lock-versions.mjs";
 
 const root = new URL("../", import.meta.url);
 const read = (path) => readFileSync(fileURLToPath(new URL(path, root)), "utf8");
@@ -52,6 +61,13 @@ for (const path of manifests) {
     problems.push(`${path} is ${found}, expected ${expected} (from Cargo.toml)`);
   }
 }
+
+// Edit these entries by hand when bumping. Never `cargo update`: the lockfile
+// is pinned on purpose (see RELEASE.md).
+const workspaceCrates = workspaceMembers(read("Cargo.toml"))
+  .map((member) => inheritingCrateName(read(`${member}/Cargo.toml`)))
+  .filter((name) => name !== null);
+problems.push(...cargoLockProblems(read("Cargo.lock"), workspaceCrates, expected));
 
 // The one that must NOT be set: if it comes back, it silently wins over the
 // crate version again and the drift becomes invisible again.

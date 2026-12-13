@@ -183,6 +183,9 @@ jobs:
       - name: TURN DNS gate regression tests
         run: node --test scripts/check-turn-dns.test.mjs
 
+      - name: Version check regression tests
+        run: node --test scripts/check-versions.test.mjs
+
       - name: Versions agree
         run: pnpm check:versions
 
