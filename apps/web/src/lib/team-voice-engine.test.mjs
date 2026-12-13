@@ -2649,3 +2649,51 @@ test("a speaker choice that was applied resolves even when playback is refused",
   assert.match(h.session.getSnapshot().error, /Allow audio playback/);
   h.session.stop();
 });
+
+test("a play() answered after its teammate left neither plays again nor reports", async () => {
+  const h = harness();
+  await h.welcome();
+  let plays = 0,
+    refusePlay;
+  h.audios[0].play = () => {
+    plays++;
+    return new Promise((_, reject) => {
+      refusePlay = reject;
+    });
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(plays, 1);
+  // A second start while the first play() is unanswered asks to play again.
+  await h.session.retryPlayback();
+  h.message({ type: "peer-left", member_uid: "peer0" });
+  refusePlay(new Error("NotAllowedError"));
+  await h.flush();
+  assert.equal(plays, 1, "a teammate who left was played again");
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("without setSinkId only the system default is accepted, and it still plays", async () => {
+  const h = harness();
+  await h.welcome();
+  let plays = 0;
+  h.audios[0].setSinkId = undefined;
+  h.audios[0].play = async () => {
+    plays++;
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(plays, 1);
+  await assert.rejects(h.session.setOutputDevice("headset"), /could not be changed/);
+  assert.equal(
+    h.session.getSnapshot().outputDevice,
+    "",
+    "an output that cannot be selected was shown"
+  );
+  await h.flush();
+  assert.equal(plays, 2, "the call did not resume on the system default");
+  await h.session.setOutputDevice("");
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
