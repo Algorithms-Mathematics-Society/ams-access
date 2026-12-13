@@ -95,3 +95,15 @@ export function formatSpeedup(speedup: number | null): string {
     maximumFractionDigits: slower < 10 ? 2 : 1,
   })}× slower`;
 }
+
+/** The line above the measurements. Slower than the starter is a warning,
+ *  not a success, and a history that names no problem does not print one. */
+export function bestSummary(
+  problem: string | null,
+  best: number
+): { status: "success" | "warning"; title: string } {
+  return {
+    status: best >= 1 ? "success" : "warning",
+    title: `Your best${problem ? ` on problem ${problem}` : ""}: ${formatSpeedup(best)} than the starter.`,
+  };
+}

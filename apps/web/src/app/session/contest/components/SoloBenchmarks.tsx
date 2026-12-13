@@ -26,6 +26,7 @@ import {
 } from "@/lib/team-benchmarks";
 import {
   bestSpeedup,
+  bestSummary,
   formatSpeedup,
   parseSoloBenchmarks,
   problemsOf,
@@ -283,12 +284,7 @@ export function SoloBenchmarks({
           ))}
         </HStack>
       )}
-      {best !== null && (
-        <Banner
-          status="success"
-          title={`Your best on problem ${problem}: ${formatSpeedup(best)} than the starter.`}
-        />
-      )}
+      {best !== null && <Banner {...bestSummary(problem, best)} />}
       {run && (
         <RunDetail
           run={run}
