@@ -222,6 +222,19 @@ export async function openScene(
         core: {
           invoke: (command, args) => {
             window.__invokes.push(command);
+            if (voiceFault?.startsWith("probe") && command === "linux_voice_probe") {
+              if (voiceFault === "probe-unsupported")
+                return Promise.resolve({ available: false, backend: "unsupported" });
+              // Tauri rejects a command with its Rust error string.
+              if (voiceFault === "probe-missing-worker")
+                return Promise.reject("Native voice worker is not installed");
+              const calls = window.__invokes.filter((value) => value === command).length;
+              if (calls === 1) return Promise.reject(new Error("Fixture helper busy"));
+              return new Promise((resolve) => {
+                window.__finishVoiceProbe = () =>
+                  resolve({ available: true, backend: "gstreamer" });
+              });
+            }
             if (voiceFault?.startsWith("gain") && command === "linux_voice_call") {
               const request = args.request;
               if (request.op === "volume" && request.volume !== 1) {
@@ -832,6 +845,114 @@ export const SCENES = {
   ],
 
   TeamVoiceControls: [
+    ...[false, true].map((connected) => [
+      connected ? "linux-routing-in-call" : "linux-routing-lobby",
+      voiceScene(
+        connected
+          ? ["Team voice settings", "Join voice", "Confirm join voice"]
+          : ["Team voice settings"],
+        {
+          team: connected ? workspaceBoard() : lobbyBoard(),
+          enter: connected,
+          platform: "Linux x86_64",
+          voiceFault: "gain-refused",
+          after: async ({ page }) => {
+            await shown(
+              page,
+              "Linux voice uses the system microphone and speakers. In-app device selection is unavailable."
+            );
+            assert.equal(
+              await page.getByRole("combobox", { name: "Microphone", exact: true }).count(),
+              0
+            );
+            assert.equal(
+              await page.getByRole("combobox", { name: "Speakers", exact: true }).count(),
+              0
+            );
+            if (connected)
+              assert(
+                await page.getByRole("button", { name: "Leave voice", exact: true }).isEnabled()
+              );
+          },
+        }
+      ),
+    ]),
+    ...[false, true].map((checking) => [
+      checking ? "linux-probe-checking" : "linux-probe-failed",
+      voiceScene(["Team voice settings"], {
+        team: workspaceBoard(),
+        platform: "Linux x86_64",
+        voiceFault: "probe-retry",
+        after: async ({ page }) => {
+          const retry = page.getByRole("button", { name: "Retry voice check", exact: true });
+          assert(await retry.isEnabled());
+          if (checking) {
+            await retry.click();
+            assert(await retry.isDisabled());
+            await shown(page, "Checking voice…");
+          } else await shown(page, "Voice check could not finish. Try again.");
+          // The check result is the announced header status, printed once.
+          const status = checking ? "Checking voice…" : "Voice check could not finish. Try again.";
+          assert.equal(
+            await page.getByText(status, { exact: true }).filter({ visible: true }).count(),
+            1
+          );
+          assert(await page.getByRole("button", { name: "Join voice", exact: true }).isDisabled());
+          assert.equal(
+            await page.evaluate(() => window.__invokes.includes("linux_voice_start")),
+            false
+          );
+        },
+      }),
+    ]),
+    [
+      "linux-probe-retry",
+      voiceScene(["Team voice settings"], {
+        team: workspaceBoard(),
+        platform: "Linux x86_64",
+        voiceFault: "probe-retry",
+        after: async ({ page }) => {
+          const retry = page.getByRole("button", { name: "Retry voice check", exact: true });
+          assert(await retry.isEnabled());
+          assert(await page.getByRole("button", { name: "Join voice", exact: true }).isDisabled());
+          await retry.click();
+          assert(await retry.isDisabled());
+          assert.equal(
+            await page.evaluate(
+              () => window.__invokes.filter((value) => value === "linux_voice_probe").length
+            ),
+            2
+          );
+          assert.equal(
+            await page.evaluate(() => window.__invokes.includes("linux_voice_start")),
+            false
+          );
+          await page.evaluate(() => window.__finishVoiceProbe());
+          await retry.waitFor({ state: "hidden" });
+          assert(await page.getByRole("button", { name: "Join voice", exact: true }).isEnabled());
+        },
+      }),
+    ],
+    // A missing worker cannot be fixed by retrying, so it reads as unsupported.
+    ...["probe-unsupported", "probe-missing-worker"].map((voiceFault) => [
+      voiceFault.replace("probe", "linux-probe"),
+      voiceScene(["Team voice settings"], {
+        team: workspaceBoard(),
+        platform: "Linux x86_64",
+        voiceFault,
+        after: async ({ page }) => {
+          assert.equal(
+            await page.getByRole("button", { name: "Retry voice check", exact: true }).count(),
+            0
+          );
+          assert(await page.getByRole("button", { name: "Join voice", exact: true }).isDisabled());
+          await shown(
+            page,
+            "Ask your organizer for a supported app build or device. You can continue with team parts."
+          );
+        },
+      }),
+    ]),
     ...["output-partial", "output-rollback"].map((voiceFault) => [
       voiceFault,
       voiceScene(["Team voice settings", "Join voice", "Confirm join voice"], {
@@ -906,6 +1027,20 @@ export const SCENES = {
 
     ["join-confirmation", voiceScene(["Team voice settings", "Join voice"])],
     ["connected-settings", voiceScene(["Team voice settings", "Join voice", "Confirm join voice"])],
+    // macOS offers only the default voice microphone until a real Mac shows a
+    // named device leaves the proctoring microphone alone; Windows still lists them.
+    ...["MacIntel", "Win32"].map((platform) => [
+      platform === "MacIntel" ? "mac-default-microphone-only" : "windows-named-microphones",
+      voiceScene(["Team voice settings", "Join voice", "Confirm join voice"], {
+        platform,
+        after: async ({ page }) => {
+          await page.getByRole("combobox", { name: "Microphone", exact: true }).click();
+          const options = await page.getByRole("listbox").getByRole("option").allTextContents();
+          if (platform === "MacIntel") assert.deepEqual(options, ["System default"]);
+          else assert(options.length > 1 && options[0] === "System default", String(options));
+        },
+      }),
+    ]),
     [
       "cancel-light",
       voiceScene(["Team voice settings", "Join voice", "Cancel"], { theme: "light" }),

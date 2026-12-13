@@ -24,6 +24,7 @@ import { cameraSession } from "@/lib/camera-session";
 import { resolveApiBase } from "@/lib/api-base";
 import {
   acquireVoiceMicrophone,
+  namedVoiceInputSupported,
   readVoiceCredentials,
   voiceProjectionDecision,
   type VoiceTeam,
@@ -82,8 +83,14 @@ export function TeamVoiceControls({
   const linuxNative = typeof navigator !== "undefined" && navigator.platform === "Linux x86_64";
   const [nativeSupported, setNativeSupported] = useState(false);
   const nativeProbe = useRef<Promise<boolean | string> | null>(null);
+  const [nativeCheck, setNativeCheck] = useState<string | false | null>("Checking voice…");
+  const retryVoiceCheck = useRef<() => void>(() => {});
+  // Bumped by every sign-in change so the voice check re-runs for the new token.
+  const [authRevision, setAuthRevision] = useState(0);
   const connectPending = useRef(false);
   const supportsRtc = linuxNative ? nativeSupported : typeof RTCPeerConnection === "function";
+  const capabilityNotice =
+    linuxNative && typeof nativeCheck === "string" ? nativeCheck : "Voice unavailable in this app";
   const [snapshot, setSnapshot] = useState<TeamVoiceSnapshot | null>(null);
   // The last action result, with the engine error showing when it was set, so
   // the status line can tell which of the two is newer.
@@ -129,20 +136,39 @@ export function TeamVoiceControls({
   const connectCurrent = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
-    if (!linuxNative || !window.__TAURI__) return;
+    if (!linuxNative || !enabled) return;
     let alive = true;
-    const probe = probeLinuxVoice();
-    nativeProbe.current = probe;
-    void probe.then((available) => {
-      // Only success is cached: a missing device or busy helper is probed again on Join.
-      if (available !== true && nativeProbe.current === probe) nativeProbe.current = null;
-      if (alive) setNativeSupported(available !== false);
-    });
+    const generation = authGeneration();
+    const token = participantToken();
+    const authorized = () =>
+      alive && generation === authGeneration() && token === participantToken();
+    let pending = false;
+    const check = (initial = false) => {
+      if (!authorized() || !token || pending || (!initial && suspendedRef.current)) return;
+      pending = true;
+      setNativeSupported(false);
+      setNativeCheck("Checking voice…");
+      const probe = nativeProbe.current ?? probeLinuxVoice();
+      nativeProbe.current = probe;
+      void probe.then((available) => {
+        pending = false;
+        if (available !== true && nativeProbe.current === probe) nativeProbe.current = null;
+        if (!authorized()) return;
+        setNativeSupported(available === true);
+        setNativeCheck(available === true ? null : available);
+      });
+    };
+    retryVoiceCheck.current = check;
+    // A check that began without a token, or whose result an auth change
+    // discarded, otherwise stayed on "Checking voice…" with Retry disabled.
+    const unsubscribeAuth = subscribeAuthChanges(() => setAuthRevision((value) => value + 1));
+    check(true);
     return () => {
       alive = false;
-      nativeProbe.current = null;
+      unsubscribeAuth();
+      retryVoiceCheck.current = () => {};
     };
-  }, [linuxNative]);
+  }, [linuxNative, contestUid, enabled, authRevision]);
 
   useEffect(() => {
     setConfirmJoin(false);
@@ -260,7 +286,7 @@ export function TeamVoiceControls({
       },
       acquireMicrophone: linuxNative
         ? undefined
-        : () => acquireVoiceMicrophone(cameraSession.current()),
+        : (deviceId) => acquireVoiceMicrophone(cameraSession.current(), undefined, deviceId),
       nativeVoice: linuxNative ? createLinuxVoiceBackend : undefined,
       refreshCredentials: async () => {
         if (!authorized()) throw new Error("Voice session ended");
@@ -431,6 +457,13 @@ export function TeamVoiceControls({
         ? "Team status is reconnecting. Your work is safe."
         : "Team status is unavailable."
       : null;
+  // A Linux voice check result is already the header status; repeating it
+  // here printed the same sentence twice.
+  const footerNotice = !supportsRtc
+    ? linuxNative && typeof nativeCheck === "string"
+      ? null
+      : "Ask your organizer for a supported app build or device. You can continue with team parts."
+    : voiceNoticeText(snapshot?.error ?? null, messageState, projectionMessage);
   const members =
     membersTarget && renderMembers
       ? createPortal(
@@ -460,7 +493,7 @@ export function TeamVoiceControls({
         lobbyTarget={lobbyTarget}
         suspended={suspended}
         snapshot={snapshot}
-        notice={!supportsRtc ? "Voice unavailable in this app" : projectionMessage || message}
+        notice={!supportsRtc ? capabilityNotice : projectionMessage || message}
         onRequestJoin={() => setConfirmJoin(true)}
         onDismiss={() => setConfirmJoin(false)}
         canJoin={Boolean(team?.phase.voice_open && voiceOpen && supportsRtc)}
@@ -488,7 +521,7 @@ export function TeamVoiceControls({
             {snapshot?.status !== "connected" && (
               <Text role="status" aria-live="polite">
                 {!supportsRtc
-                  ? "Voice unavailable in this app"
+                  ? capabilityNotice
                   : snapshot
                     ? voiceStatusText(snapshot.status)
                     : team?.phase.voice_open
@@ -514,6 +547,18 @@ export function TeamVoiceControls({
                   onClick={() => setConfirmJoin(true)}
                 />
               )}
+            {linuxNative && typeof nativeCheck === "string" && (
+              <Button
+                label="Retry voice check"
+                variant="secondary"
+                isDisabled={suspended || nativeCheck === "Checking voice…"}
+                onClick={() => {
+                  // Like Confirm join: refuse here too, not only through isDisabled.
+                  if (suspendedRef.current) return;
+                  retryVoiceCheck.current();
+                }}
+              />
+            )}
             {connected && !compact && (
               <Button
                 label={
@@ -600,11 +645,11 @@ export function TeamVoiceControls({
               </HStack>
             </VStack>
           )}
-          {(!supportsRtc || message || projectionMessage || snapshot?.error) && (
-            <Text role="status">
-              {!supportsRtc
-                ? "Ask your organizer for a supported app build or device. You can continue with team parts."
-                : voiceNoticeText(snapshot?.error ?? null, messageState, projectionMessage)}
+          {footerNotice && <Text role="status">{footerNotice}</Text>}
+          {linuxNative && (
+            <Text>
+              Linux voice uses the system microphone and speakers. In-app device selection is
+              unavailable.
             </Text>
           )}
           {connected && (
@@ -678,7 +723,7 @@ export function TeamVoiceControls({
                   value={snapshot?.inputDevice || "default"}
                   options={[
                     { value: "default", label: "System default" },
-                    ...inputs
+                    ...(namedVoiceInputSupported() ? inputs : [])
                       .filter((device) => device.deviceId !== "default")
                       .map((device, index) => ({
                         value: device.deviceId,

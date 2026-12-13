@@ -6,6 +6,7 @@ import {
   voicePollDelay,
   pollVoiceTeam,
   acquireVoiceMicrophone,
+  namedVoiceInputSupported,
   TeamVoiceApiError,
   resumeVoiceAfterPollFailure,
   voiceProjectionDecision,
@@ -222,6 +223,77 @@ test("shared microphone is cloned; fallback explicitly requests audio without ca
     },
   });
   assert.equal(await acquireVoiceMicrophone(null), "owned audio");
+});
+
+test("named voice microphones are gated off on macOS only", () => {
+  assert.equal(namedVoiceInputSupported("MacIntel"), false);
+  for (const platform of ["Win32", "Win64", "Linux x86_64"])
+    assert.equal(namedVoiceInputSupported(platform), true, platform);
+});
+
+test("on macOS a named voice microphone never opens a device and leaves proctoring audio alone", async (t) => {
+  const originalMediaStream = globalThis.MediaStream;
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => {
+    globalThis.MediaStream = originalMediaStream;
+    if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+    else delete globalThis.navigator;
+  });
+  const requests = [];
+  const install = (platform) =>
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        platform,
+        mediaDevices: {
+          getUserMedia: async (constraints) => {
+            requests.push(constraints);
+            return "opened";
+          },
+        },
+      },
+    });
+  globalThis.MediaStream = class {
+    constructor(tracks) {
+      this.tracks = tracks;
+    }
+  };
+  let stops = 0,
+    cloned = 0;
+  const proctor = {
+    readyState: "live",
+    enabled: true,
+    muted: false,
+    stop: () => stops++,
+    clone: () => {
+      cloned++;
+      return { stop() {} };
+    },
+  };
+  const shared = { getAudioTracks: () => [proctor] };
+  const allow = async () => {};
+
+  install("MacIntel");
+  const owned = await acquireVoiceMicrophone(shared, allow, "usb-headset");
+  owned.tracks[0].stop();
+  assert.equal(cloned, 1, "macOS keeps to the default clone");
+  assert.deepEqual(requests, [], "no named getUserMedia on macOS");
+  assert.equal(stops, 0);
+  assert.equal(proctor.readyState, "live");
+  assert.equal(proctor.enabled, true);
+  // Without a live proctoring track the fallback still asks for the default only.
+  assert.equal(await acquireVoiceMicrophone(null, allow, "usb-headset"), "opened");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].audio.deviceId, undefined);
+  assert.equal(requests[0].video, false);
+
+  for (const platform of ["Win32", "Linux x86_64"]) {
+    requests.length = 0;
+    install(platform);
+    assert.equal(await acquireVoiceMicrophone(shared, allow, "usb-headset"), "opened");
+    assert.deepEqual(requests[0].audio.deviceId, { exact: "usb-headset" }, platform);
+  }
+  assert.equal(stops, 0);
 });
 
 test("poll failures preserve only a previously active connection intent and auth failures are terminal", async (t) => {

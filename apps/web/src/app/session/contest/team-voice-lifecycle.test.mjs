@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { voiceNoticeText } from "../../../lib/team-voice-presentation.ts";
 const ui = readFileSync(
   new URL("./components/TeamVoiceControls.tsx", import.meta.url),
   "utf8"
@@ -82,12 +83,9 @@ test("missing WebRTC blocks connection before session creation or microphone cap
     ui,
     /linuxNative \? await \(nativeProbe\.current \?\? probeLinuxVoice\(\)\) : supportsRtc/
   );
-  assert.match(
-    ui.replace(/\s+/g, " "),
-    /acquireMicrophone: linuxNative \? undefined : \(\) => acquireVoiceMicrophone/
-  );
+
   assert.match(ui, /nativeVoice: linuxNative \? createLinuxVoiceBackend : undefined/);
-  assert.match(ui, /!supportsRtc\s*\? "Voice unavailable in this app"/);
+  assert.match(ui, /!supportsRtc\s*\? capabilityNotice/);
   assert.match(ui, /isDisabled=\{!supportsRtc \|\| busy \|\| !voiceOpen \|\| suspended\}/);
   assert.match(
     ui,
@@ -539,12 +537,12 @@ test("Linux Join re-probes after a failed probe and explains the device problem"
   );
   assert.equal(probes, 1);
   assert.deepEqual(messages, ["advice: No microphone was found."]);
-  // The mount probe keeps only a successful result; failures leave Join enabled.
+  // Only a successful check enables Join; failures expose the explicit retry.
   assert.match(
     ui,
     /if \(available !== true && nativeProbe\.current === probe\) nativeProbe\.current = null;/
   );
-  assert.match(ui, /setNativeSupported\(available !== false\)/);
+  assert.match(ui, /setNativeSupported\(available === true\)/);
   assert.match(
     ui,
     /\(!linuxNative \|\| snapshot\?\.inputLevel != null\) && \(\s*<Text aria-label="Microphone input level">/
@@ -631,4 +629,336 @@ test("a device action that settles after Leave or a rejoin cannot rewrite the no
   assert.doesNotMatch(ui, /\.then\(\(\) => setMessage\(null\)\)/);
   for (const action of ["retryPlayback()", "setInputDevice(", "setOutputDevice("])
     assert.ok(ui.includes(`(voice) => voice.${action}`), action);
+});
+
+test("the actual acquisition adapter requests the selected device and preserves shared proctor audio", async () => {
+  const { acquireVoiceMicrophone } = await import("../../../lib/team-voice-api.ts");
+  const expression = ui.match(/acquireMicrophone: ([\s\S]*?),\n      nativeVoice:/)[1];
+  const navigatorBefore = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const streamBefore = globalThis.MediaStream;
+  let stopped = 0,
+    cloned = 0;
+  const shared = {
+    getAudioTracks: () => [
+      {
+        readyState: "live",
+        stop: () => stopped++,
+        clone: () => {
+          cloned++;
+          return { stop() {} };
+        },
+      },
+    ],
+  };
+  const requests = [];
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      platform: "Win32",
+      mediaDevices: {
+        getUserMedia: async (constraints) => {
+          requests.push(constraints);
+          return "selected";
+        },
+      },
+    },
+  });
+  globalThis.MediaStream = class {
+    constructor(tracks) {
+      this.tracks = tracks;
+    }
+  };
+  try {
+    const acquire = new Function(
+      "linuxNative",
+      "acquireVoiceMicrophone",
+      "cameraSession",
+      `return (${expression});`
+    )(false, acquireVoiceMicrophone, { current: () => shared });
+    assert.equal(await acquire("usb-input-2"), "selected");
+    assert.deepEqual(requests[0].audio.deviceId, { exact: "usb-input-2" });
+    assert.equal(requests[0].video, false);
+    assert.equal(cloned, 0);
+    const ownedDefault = await acquire(undefined);
+    ownedDefault.tracks[0].stop();
+    assert.equal(cloned, 1);
+    assert.equal(stopped, 0);
+  } finally {
+    if (navigatorBefore) Object.defineProperty(globalThis, "navigator", navigatorBefore);
+    else delete globalThis.navigator;
+    globalThis.MediaStream = streamBefore;
+  }
+});
+
+function probeEffectHarness({ initialToken = "first" } = {}) {
+  const body = ui.match(/useEffect\(\(\) => \{\n    if \(!linuxNative[^]*?\n  \}, \[[^]*?\]\);/)[0];
+  const pending = [],
+    states = [];
+  let cleanup,
+    effect,
+    generation = 1,
+    token = initialToken;
+  const authListeners = new Set();
+  const scope = {
+    useEffect: (value) => {
+      effect = value;
+      cleanup = effect();
+    },
+    linuxNative: true,
+    enabled: true,
+    contestUid: "contest",
+    window: { __TAURI__: {} },
+    authGeneration: () => generation,
+    participantToken: () => token,
+    nativeProbe: { current: null },
+    retryVoiceCheck: { current: () => {} },
+    suspendedRef: { current: false },
+    setNativeSupported: (value) => states.push(["supported", value]),
+    setNativeCheck: (value) => states.push(["check", value]),
+    probeLinuxVoice: () => new Promise((resolve) => pending.push(resolve)),
+    subscribeAuthChanges: (listener) => {
+      authListeners.add(listener);
+      return () => authListeners.delete(listener);
+    },
+    authRevision: 0,
+    // React re-renders on the state change and re-runs the effect for the new deps.
+    setAuthRevision: () => {
+      cleanup();
+      cleanup = effect();
+    },
+  };
+  new Function(...Object.keys(scope), body)(...Object.values(scope));
+  return {
+    scope,
+    pending,
+    states,
+    authListeners,
+    cleanup: () => cleanup(),
+    signIn: () => {
+      generation++;
+      token = "signed-in";
+      for (const listener of [...authListeners]) listener();
+    },
+    remount: () => {
+      cleanup();
+      cleanup = effect();
+    },
+    invalidate: () => {
+      generation++;
+      token = "second";
+    },
+    flush: async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    },
+  };
+}
+test("Linux probe failure can be retried once at a time without joining or remounting", async () => {
+  const h = probeEffectHarness();
+  h.pending[0]("Audio service is unavailable.");
+  await h.flush();
+  assert.deepEqual(h.states.at(-1), ["check", "Audio service is unavailable."]);
+  h.scope.retryVoiceCheck.current();
+  h.scope.retryVoiceCheck.current();
+  assert.equal(h.pending.length, 2);
+  h.pending[1](true);
+  await h.flush();
+  assert.ok(h.states.some(([kind, value]) => kind === "supported" && value === true));
+  assert.deepEqual(h.states.at(-1), ["check", null]);
+  h.cleanup();
+});
+for (const invalidate of ["unmount", "auth", "suspend"])
+  test(`Linux probe ignores ${invalidate} lifecycle`, async () => {
+    const h = probeEffectHarness();
+    if (invalidate === "unmount") h.cleanup();
+    else if (invalidate === "auth") h.invalidate();
+    else h.scope.suspendedRef.current = true;
+    const count = h.states.length;
+    h.scope.retryVoiceCheck.current();
+    assert.equal(h.pending.length, 1);
+    h.pending[0](true);
+    await h.flush();
+    if (invalidate !== "suspend") assert.equal(h.states.length, count);
+    h.cleanup();
+  });
+test("Linux unsupported remains distinct from retryable failure", async () => {
+  const h = probeEffectHarness();
+  h.pending[0](false);
+  await h.flush();
+  assert.deepEqual(h.states.at(-1), ["check", false]);
+  h.cleanup();
+});
+
+test("changing contest while a capability check is pending reuses one native request", async () => {
+  const h = probeEffectHarness();
+  h.remount();
+  assert.equal(h.pending.length, 1);
+  h.pending[0](true);
+  await h.flush();
+  assert.equal(
+    h.states.filter(([kind, value]) => kind === "supported" && value === true).length,
+    1
+  );
+  h.cleanup();
+});
+
+test("system audio routing guidance renders for Linux only without adding an action", async () => {
+  const ts = await import("typescript");
+  const expression = ui.match(
+    /\{(linuxNative && \(\s*<Text>\s*Linux voice uses[^]*?<\/Text>\s*\))\}/
+  )?.[1];
+  assert.ok(
+    expression,
+    "Linux routing guidance must exist in the shared lobby and in-call controls"
+  );
+  const javascript = ts.transpileModule(`const render = () => (${expression});`, {
+    compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const render = (linuxNative) =>
+    new Function("linuxNative", "Text", "React", `${javascript}; return render();`)(
+      linuxNative,
+      "Text",
+      { createElement: (type, props, ...children) => ({ type, props, children }) }
+    );
+  assert.equal(render(false), false);
+  const node = render(true);
+  assert.equal(node.type, "Text");
+  assert.equal(node.props, null);
+  assert.match(node.children.join(""), /system microphone and speakers/);
+  assert.match(node.children.join(""), /In-app device selection is unavailable/);
+  assert.doesNotMatch(node.children.join(""), /leave|exit|open settings/i);
+});
+
+test("the voice microphone picker offers only System default where named input is gated", () => {
+  const expression = ui.match(/label="Microphone"[^]*?options=\{(\[[^]*?\])\}\n\s*onChange/)?.[1];
+  assert.ok(expression, "Microphone selector options must exist");
+  const inputs = [
+    { deviceId: "default", label: "Default" },
+    { deviceId: "built-in", label: "Built-in" },
+    { deviceId: "usb-headset", label: "USB headset" },
+  ];
+  const options = (named) =>
+    new Function("inputs", "namedVoiceInputSupported", `return (${expression});`)(
+      inputs,
+      () => named
+    ).map((option) => option.value);
+  assert.deepEqual(options(false), ["default"]);
+  assert.deepEqual(options(true), ["default", "built-in", "usb-headset"]);
+});
+
+test("a Linux voice check status is shown once, in the announced header status", () => {
+  const header = ui.match(/<Text role="status" aria-live="polite">\s*\{([^]*?)\}\s*<\/Text>/)?.[1];
+  const footer = ui.match(/const footerNotice =([^]*?);\n/)?.[1];
+  assert.ok(header, "header status must stay a polite live region");
+  assert.ok(footer, "footer notice must be computed once");
+  assert.match(ui, /\{footerNotice && <Text role="status">\{footerNotice\}<\/Text>\}/);
+  const run = (expression, scope) =>
+    new Function(...Object.keys(scope), `return (${expression});`)(...Object.values(scope));
+  const base = {
+    linuxNative: true,
+    supportsRtc: false,
+    snapshot: null,
+    team: { phase: { voice_open: true } },
+    message: null,
+    messageState: { text: null, seen: null },
+    projectionMessage: null,
+    voiceStatusText: (status) => status,
+    voiceErrorAdvice: (error) => (error ? `advice: ${error}` : null),
+    voiceNoticeText,
+  };
+  for (const check of [
+    "Voice check could not finish. Try again.",
+    "Checking voice…",
+    "No microphone was found.",
+  ]) {
+    const scope = { ...base, nativeCheck: check, capabilityNotice: check };
+    assert.equal(run(header, scope), check);
+    assert.equal(run(footer, scope), null, check);
+  }
+  const unsupported = {
+    ...base,
+    nativeCheck: false,
+    capabilityNotice: "Voice unavailable in this app",
+  };
+  assert.match(run(footer, unsupported), /Ask your organizer/);
+  const windows = { ...base, linuxNative: false, nativeCheck: false, capabilityNotice: "x" };
+  assert.match(run(footer, windows), /Ask your organizer/);
+  const supported = {
+    ...base,
+    supportsRtc: true,
+    nativeCheck: null,
+    message: "You left team voice.",
+    messageState: { text: "You left team voice.", seen: null },
+  };
+  assert.equal(run(footer, supported), "You left team voice.");
+  assert.equal(
+    run(footer, { ...supported, message: null, messageState: { text: null, seen: null } }),
+    null
+  );
+  // The newest relevant line wins: an engine error that appeared after the
+  // action message replaces it; the one already showing when it was set does not.
+  const output = "Audio output did not respond. Playback is paused; choose Retry audio output.";
+  assert.equal(run(footer, { ...supported, snapshot: { error: output } }), output);
+  assert.equal(
+    run(footer, {
+      ...supported,
+      snapshot: { error: output },
+      messageState: { text: "You left team voice.", seen: output },
+    }),
+    "You left team voice."
+  );
+});
+
+test("a Linux voice check that started without a token runs when the token arrives", async () => {
+  const h = probeEffectHarness({ initialToken: null });
+  assert.equal(h.pending.length, 0);
+  h.signIn();
+  assert.equal(h.pending.length, 1, "the arriving token re-runs the check");
+  h.pending[0](true);
+  await h.flush();
+  assert.deepEqual(h.states.at(-1), ["check", null]);
+  assert.ok(h.states.some(([kind, value]) => kind === "supported" && value === true));
+  h.cleanup();
+  assert.equal(h.authListeners.size, 0, "unmount stops listening for auth changes");
+});
+
+test("an auth change mid-check cannot strand the check on Checking voice", async () => {
+  const h = probeEffectHarness();
+  h.signIn();
+  // The in-flight native request is reused, not doubled.
+  assert.equal(h.pending.length, 1);
+  h.pending[0]("Voice check could not finish. Try again.");
+  await h.flush();
+  assert.deepEqual(h.states.at(-1), ["check", "Voice check could not finish. Try again."]);
+  h.cleanup();
+});
+
+test("a voice check retry is refused while voice is suspended, in the handler too", async () => {
+  const h = probeEffectHarness();
+  h.pending[0]("Voice check could not finish. Try again.");
+  await h.flush();
+  const settled = h.states.length;
+  h.scope.suspendedRef.current = true;
+  h.scope.retryVoiceCheck.current();
+  assert.equal(h.pending.length, 1, "no probe while suspended");
+  assert.equal(h.states.length, settled, "the failed state stays put");
+  h.scope.suspendedRef.current = false;
+  h.scope.retryVoiceCheck.current();
+  assert.equal(h.pending.length, 2, "retry works again once resumed");
+  h.cleanup();
+
+  const handler = ui.match(
+    /label="Retry voice check"[^]*?onClick=\{(\(\) => [^]*?)\}\n\s*\/>/
+  )?.[1];
+  assert.ok(handler, "Retry voice check needs an onClick handler");
+  let retries = 0;
+  const suspendedRef = { current: true };
+  const click = new Function("suspendedRef", "retryVoiceCheck", `return (${handler});`)(
+    suspendedRef,
+    { current: () => retries++ }
+  );
+  click();
+  assert.equal(retries, 0, "the button handler refuses while suspended");
+  suspendedRef.current = false;
+  click();
+  assert.equal(retries, 1);
 });

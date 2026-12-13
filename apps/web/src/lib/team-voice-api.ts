@@ -126,17 +126,35 @@ async function requestMacMicrophonePermission(): Promise<void> {
   }
 }
 
+/**
+ * Whether team voice may open a named microphone (not the system default).
+ *
+ * False on macOS for now. WKWebView captures through one shared CoreAudio unit
+ * and has historically allowed one microphone device at a time, so opening a
+ * second device for voice could mute or retarget the proctoring microphone.
+ * Lift this gate only after a real Mac shows, mid-contest, that picking a
+ * non-default voice microphone leaves the proctoring audio track `live`,
+ * unmuted and still delivering a level.
+ */
+export function namedVoiceInputSupported(
+  platform = typeof navigator === "undefined" ? "" : navigator.platform
+): boolean {
+  return platform !== "MacIntel";
+}
+
 /** Clone shared proctoring audio; release of the returned stream cannot stop it.
  *
  * `deviceId` names a microphone the candidate picked. The shared proctoring
  * clone is whatever the system calls default, so a named device never reuses
  * it -- otherwise choosing a headset would silently keep the built-in mic.
+ * Where named input is gated off (macOS), the request falls back to the default.
  */
 export async function acquireVoiceMicrophone(
   shared: MediaStream | null,
   requestPermission: () => Promise<void> = requestMacMicrophonePermission,
-  deviceId?: string
+  requestedDeviceId?: string
 ): Promise<MediaStream> {
+  const deviceId = namedVoiceInputSupported() ? requestedDeviceId : undefined;
   if (!deviceId) {
     const track = shared?.getAudioTracks().find((item) => item.readyState === "live");
     if (track) return new MediaStream([track.clone()]);

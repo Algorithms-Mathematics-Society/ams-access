@@ -107,3 +107,10 @@ test("gain advice distinguishes requested sliders from actual playback", () => {
   ])
     assert.equal(voiceErrorAdvice(message), message);
 });
+
+test("temporary native probe failures retain retry-check guidance", () => {
+  assert.equal(
+    voiceErrorAdvice("Voice check could not finish. Try again."),
+    "Voice check could not finish. Try again."
+  );
+});
