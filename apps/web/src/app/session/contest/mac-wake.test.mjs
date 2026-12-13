@@ -124,7 +124,9 @@ function harness(options = {}) {
     advance: async (ms) => {
       await flush();
       const until = now + ms;
+      let iterations = 0;
       while (true) {
+        assert.ok(++iterations <= 1000, "timer work must remain bounded, including expiry");
         const next = [...timers]
           .filter(([, t]) => t.at <= until)
           .sort((a, b) => a[1].at - b[1].at)[0];
@@ -486,4 +488,68 @@ test("a network returning after 60 seconds can deliver the original wake", async
   assert.equal(h.calls[3].at, 65000);
   assert.equal(h.calls[3].body, h.calls[0].body);
   assert.equal(h.timers.size, 0);
+});
+
+test("jitter on the final retry never adds more than five seconds", async () => {
+  const h = harness({ random: 0.999999, send: async () => response(503) });
+  h.wake();
+  await h.advance(120000);
+  assert.equal(h.calls.length, 4);
+  const lastDelay = h.calls[3].at - h.calls[2].at;
+  assert.ok(lastDelay >= 30000 && lastDelay <= 35000);
+});
+test("expiry purges every retained occurrence without zero-delay timer churn", async () => {
+  const h = harness({ send: async () => response(429, "60") });
+  for (let i = 0; i < 8; i++) h.wake(i);
+  await h.advance(120000);
+  assert.equal(h.calls.length, 2);
+  assert.equal(
+    h.warnings.filter(([message]) => message === "Wake incident delivery expired").length,
+    8
+  );
+  assert.equal(h.timers.size, 0);
+  await h.advance(120000);
+  assert.equal(h.calls.length, 2);
+});
+test("a new wake after pacing elapses cannot overlap the owned ten-second request", async () => {
+  const h = harness({ send: () => new Promise(() => {}) });
+  h.wake();
+  await h.advance(5000);
+  h.wake();
+  await h.advance(0);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].init.signal.aborted, false);
+  await h.advance(4999);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].init.signal.aborted, false);
+  await h.advance(1);
+  assert.equal(h.calls[0].init.signal.aborted, true);
+  assert.equal(h.calls.length, 1);
+  h.stop();
+  await h.advance(120000);
+  assert.equal(h.timers.size, 0);
+});
+
+test("an active wake request survives session end and pending restoration rerenders", async () => {
+  let resolve;
+  const h = harness({
+    send: () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  });
+  h.wake();
+  await h.advance(0);
+  const signal = h.calls[0].init.signal;
+  h.heartbeatEnded("terminated");
+  h.context.redirectInFlightRef.current = true;
+  h.rerender({ pendingRedirect: "/home" });
+  await h.advance(5000);
+  assert.equal(signal.aborted, false);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.unlistened(), 0);
+  resolve(response(200));
+  await h.advance(0);
+  assert.equal(h.timers.size, 0);
+  h.stop();
 });
