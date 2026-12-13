@@ -3017,11 +3017,213 @@ test("Retry audio output re-routes a teammate whose rollback failed and clears t
   // The teammate whose rollback worked is back on the confirmed output and playing.
   assert.equal(plays[1], 2);
   assert.equal(plays[0], 1);
+  assert.equal(h.session.getSnapshot().outputPaused, true);
   stuck = false;
   await h.session.retryPlayback();
+  assert.equal(h.session.getSnapshot().outputPaused, false);
   assert.equal(h.audios[0].sinkId, "");
   assert.equal(plays[0], 2);
   assert.doesNotMatch(h.session.getSnapshot().error, /paused/);
   assert.match(h.session.getSnapshot().error, /could not be changed/);
   h.session.stop();
+});
+
+test("a rollback the reconnect let go of cannot report a failure over a newer choice that landed", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  playingPair(h);
+  await h.flush();
+  // The first teammate takes "Y" but its rollback hangs; the second refuses "Y".
+  h.audios.forEach((audio, index) => {
+    audio.setSinkId = (id) => {
+      if (id === "" && index === 0) return new Promise(() => {});
+      if (id === "Y" && index === 1) return Promise.reject(new Error("gone"));
+      audio.sinkId = id;
+      return Promise.resolve();
+    };
+  });
+  let old;
+  void h.session.setOutputDevice("Y").then(
+    () => (old = "resolved"),
+    (error) => (old = error.message)
+  );
+  await h.flush();
+  // A reconnect while the rollback hangs, then a newer choice that lands.
+  h.sockets.at(-1).onclose({ code: 1006 });
+  await h.tick(2000);
+  h.message({ type: "welcome", me: "a", peers: [{ member_uid: "peer0" }], ...turn });
+  await h.flush();
+  const rebuilt = countingAudio(h.audios.at(-1));
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  await h.session.setOutputDevice("Z");
+  assert.equal(h.session.getSnapshot().outputDevice, "Z");
+  assert.equal(h.session.getSnapshot().error, null);
+  // The old rollback gives up after its timeout.
+  await h.tick(5000);
+  const snapshot = h.session.getSnapshot();
+  assert.equal(snapshot.outputDevice, "Z");
+  assert.equal(snapshot.error, null, "a stale rollback reported a failure over the newer choice");
+  assert.equal(old, "resolved", "a superseded choice was rejected into the newer state");
+  assert.deepEqual(rebuilt.sinks, ["", "Z"]);
+  h.session.stop();
+  assert.equal(h.timers.size, 0);
+});
+
+test("Retry audio output reports a paused output over a refused play(), whichever settles first", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  playingPair(h);
+  await h.flush();
+  // The first teammate refuses the switch and stays routed, but its play() is
+  // refused; the second takes it, cannot be put back, and stays paused.
+  h.audios[0].setSinkId = (id) =>
+    id === "headset" ? Promise.reject(new Error("gone")) : Promise.resolve();
+  let answer;
+  h.audios[1].setSinkId = (id) =>
+    id === "headset"
+      ? Promise.resolve()
+      : new Promise((resolve, reject) => {
+          answer = reject;
+        });
+  const choice = assert.rejects(h.session.setOutputDevice("headset"), /paused/);
+  await h.flush();
+  answer(new Error("rollback gone"));
+  await choice;
+  await h.flush();
+  assert.equal(h.session.getSnapshot().outputPaused, true);
+  h.audios[0].play = () => Promise.reject(new Error("NotAllowedError"));
+  const retry = h.session.retryPlayback();
+  await h.flush();
+  answer(new Error("still gone"));
+  await assert.rejects(retry, { message: /Audio output did not respond/ });
+  h.session.stop();
+});
+
+test("repeated Retry audio output clicks on a hung output share one route, so the next switch is not held behind them", async () => {
+  const h = harness();
+  await h.welcome();
+  // The confirmed output never answers; another one does.
+  const calls = [];
+  h.audios[0].setSinkId = (id) => {
+    calls.push(id);
+    if (id === "") return new Promise(() => {});
+    h.audios[0].sinkId = id;
+    return Promise.resolve();
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.tick(5000);
+  assert.equal(h.session.getSnapshot().outputPaused, true);
+  calls.length = 0;
+  const retries = Array.from({ length: 5 }, () =>
+    h.session.retryPlayback().then(
+      () => "resolved",
+      (error) => error.message
+    )
+  );
+  await h.flush();
+  assert.deepEqual(calls, [""], "each click queued another route on the hung element");
+  let done = false;
+  void h.session.setOutputDevice("Z").then(() => (done = true));
+  await h.tick(5000);
+  assert.equal(done, true, "the switch waited behind one route per click");
+  assert.deepEqual(calls, ["", "Z"]);
+  // The user's switch superseded the shared route: every click settles, quietly.
+  assert.deepEqual(await Promise.all(retries), Array(5).fill("resolved"));
+  assert.equal(h.session.getSnapshot().outputDevice, "Z");
+  h.session.stop();
+  assert.equal(h.timers.size, 0);
+});
+
+test("a speaker choice still waiting on a hung output settles at Leave, like a queued one", async () => {
+  const h = harness();
+  await h.welcome();
+  h.audios[0].setSinkId = () => new Promise(() => {});
+  let live = "pending",
+    queued = "pending";
+  void h.session.setOutputDevice("hung").then(
+    () => (live = "resolved"),
+    (error) => (live = error.message)
+  );
+  await h.flush();
+  void h.session.setOutputDevice("next").then(
+    () => (queued = "resolved"),
+    (error) => (queued = error.message)
+  );
+  await h.flush();
+  h.session.stop();
+  await h.flush();
+  assert.equal(queued, "resolved");
+  assert.equal(live, "resolved", "the in-flight choice never settled after Leave");
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.session.getSnapshot().error, null);
+});
+
+test("a call queued behind a hung route on the same element never starts after Leave", async () => {
+  const h = harness();
+  await h.welcome();
+  const calls = [];
+  h.audios[0].setSinkId = (id) => {
+    calls.push(id);
+    return new Promise(() => {});
+  };
+  // The teammate's own route hangs; a speaker switch queues behind it.
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  let live = "pending";
+  void h.session.setOutputDevice("hung").then(
+    () => (live = "resolved"),
+    (error) => (live = error.message)
+  );
+  await h.flush();
+  assert.deepEqual(calls, [""]);
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    h.session.stop();
+    await h.flush();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, [""], "the queued call reached the removed element");
+    assert.equal(h.timers.size, 0, "a timer was armed after Leave");
+    assert.equal(live, "resolved", "the switch stayed pending after Leave");
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("a Retry audio output click after a newer route does not reuse the superseded retry", async () => {
+  const h = harness();
+  await h.welcome();
+  // The link is up, so only the output is failing for the whole test.
+  h.pcs[0].connectionState = "connected";
+  h.pcs[0].onconnectionstatechange();
+  const calls = [];
+  h.audios[0].setSinkId = (id) => {
+    calls.push(id);
+    return new Promise(() => {});
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.tick(5000);
+  assert.equal(h.session.getSnapshot().outputPaused, true);
+  const outcome = (promise) =>
+    promise.then(
+      () => "resolved",
+      (error) => error.message
+    );
+  const first = outcome(h.session.retryPlayback());
+  await h.flush();
+  // A newer route on the same element (the teammate's media restarts).
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  const second = outcome(h.session.retryPlayback());
+  await h.tick(30000);
+  // The superseded retry ends quietly; the later click is its own route and
+  // reports that the output still did not respond.
+  assert.equal(await first, "resolved");
+  assert.match(await second, /did not respond/, "the click reused a superseded retry");
+  assert.equal(h.session.getSnapshot().outputPaused, true);
+  h.session.stop();
+  assert.equal(h.timers.size, 0);
 });

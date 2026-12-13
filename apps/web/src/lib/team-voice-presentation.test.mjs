@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { voiceErrorAdvice, voiceNoticeText, voiceStatusText } from "./team-voice-presentation.ts";
+import {
+  PLAYBACK_STILL_BLOCKED,
+  outputRetryFailure,
+  voiceErrorAdvice,
+  voiceNoticeText,
+  voiceStatusText,
+} from "./team-voice-presentation.ts";
 
 test("voice statuses explain terminal and connected states", () => {
   for (const status of [
@@ -113,4 +119,24 @@ test("temporary native probe failures retain retry-check guidance", () => {
     voiceErrorAdvice("Voice check could not finish. Try again."),
     "Voice check could not finish. Try again."
   );
+});
+
+test("a refused play() during Retry audio output is reported as playback, with the playback advice", () => {
+  assert.equal(
+    outputRetryFailure(new Error("Allow audio playback to hear your team.")),
+    PLAYBACK_STILL_BLOCKED
+  );
+  assert.equal(
+    PLAYBACK_STILL_BLOCKED,
+    "Playback is still blocked. Check system audio output and retry."
+  );
+  const output =
+    "Audio output still did not respond. Check your speakers or headset, or choose another output.";
+  assert.equal(
+    outputRetryFailure(
+      new Error("Audio output did not respond. Playback is paused; choose Retry audio output.")
+    ),
+    output
+  );
+  assert.equal(outputRetryFailure(undefined), output);
 });

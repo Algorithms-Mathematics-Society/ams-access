@@ -32,6 +32,10 @@ export type TeamVoiceSnapshot = {
   volume: number;
   inputDevice: string;
   outputDevice: string;
+  /** A teammate's output did not respond and is paused until Retry audio
+   *  output routes it. Kept apart from `error`, which a higher-ranked message
+   *  can take over. */
+  outputPaused?: boolean;
   error: string | null;
   peers: TeamVoicePeer[];
 };
@@ -100,6 +104,9 @@ type BrowserPeer = PeerBase & {
   held: boolean;
   /** This element alone could not be routed and stays paused. */
   routeFailed?: boolean;
+  /** The Retry audio output route still pending on this element, shared by
+   *  further clicks while it is the element's latest route. */
+  retryRoute?: { route: number; run: Promise<void> };
   playPending?: Promise<void>;
   playAgain?: boolean;
   playbackRefused?: boolean;
@@ -227,7 +234,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   // free at once, and the detached one may only land while nothing newer started.
   let outputHeld: { detached: boolean } | null = null;
   let outputStarted = 0;
-  const outputTimers = new Set<ReturnType<typeof setTimeout>>();
+  // Each pending setSinkId's timer, with how to give it up at Leave.
+  const outputTimers = new Map<ReturnType<typeof setTimeout>, () => void>();
   let outputPick = 0;
   let outputQueued: OutputChoice | null = null;
   let me = "",
@@ -271,14 +279,16 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   }
   function emit(patch: Partial<TeamVoiceSnapshot> = {}) {
     if (patch.error !== undefined) error = patch.error;
+    const outputPaused = [...peers.values()].some(
+      (peer) => peer.kind === "browser" && peer.routeFailed
+    );
     snapshot = {
       ...snapshot,
       ...patch,
+      outputPaused,
       error:
         microphoneError ??
-        ([...peers.values()].some((peer) => peer.kind === "browser" && peer.routeFailed)
-          ? OUTPUT_PAUSED
-          : null) ??
+        (outputPaused ? OUTPUT_PAUSED : null) ??
         outputError ??
         ([...peers.values()].some((peer) => peer.kind === "browser" && peer.playbackRefused)
           ? "Allow audio playback to hear your team."
@@ -510,8 +520,14 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       outputQueued = null;
       outputBusy = false;
       outputHeld = null;
-      for (const timer of outputTimers) d.clearTimeout(timer);
+      // A switch still waiting on its output is given up, so its choice
+      // settles (resolved, as the epoch bump resolves a queued one).
+      const pending = [...outputTimers];
       outputTimers.clear();
+      for (const [timer, giveUp] of pending) {
+        d.clearTimeout(timer);
+        giveUp();
+      }
       outputError = null;
     } else if (outputHeld) {
       // Every peer it was switching is gone: a switch that never answers must
@@ -1391,12 +1407,15 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     const start = () =>
       new Promise<void>((resolve, reject) => {
         let late = false;
+        const giveUp = (reason: string) => {
+          late = true;
+          reject(new Error(reason));
+        };
         const timer = d.timeout(() => {
           outputTimers.delete(timer);
-          late = true;
-          reject(new Error("Output selection timed out."));
+          giveUp("Output selection timed out.");
         }, OUTPUT_SWITCH_MS);
-        outputTimers.add(timer);
+        outputTimers.set(timer, () => giveUp("Output selection stopped."));
         const done = () => {
           d.clearTimeout(timer);
           outputTimers.delete(timer);
@@ -1425,7 +1444,12 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         );
       });
     // An idle element is switched at once; a busy one after its last call settles.
-    const run = peer.sinkTail ? peer.sinkTail.then(start) : start();
+    // A call queued behind one that Leave gave up never starts on the removed element.
+    const run = peer.sinkTail
+      ? peer.sinkTail.then(() =>
+          valid(g, peer) ? start() : Promise.reject(new Error("Output selection stopped."))
+        )
+      : start();
     const tail = run.catch(() => {});
     peer.sinkTail = tail;
     void tail.then(() => {
@@ -1473,6 +1497,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
           peer.outputReady = ready;
         })
       );
+      // The rollback can outlast a reconnect and a newer choice that landed:
+      // a stale transaction writes no error over it and is simply superseded.
+      if (tx.detached && id !== outputStarted) return;
       const stranded = targets.filter(
         ({ peer }, index) => restored[index].status === "rejected" && isCurrent(peer)
       );
@@ -1536,6 +1563,21 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         throw new Error(OUTPUT_PAUSED);
       }
     );
+  }
+  /** Retry audio output on one teammate. Clicks while its route is pending
+   *  reuse it: each click queuing its own call on a hung element held the next
+   *  switch for one timeout per click. */
+  function retryRoute(peer: BrowserPeer): Promise<void> {
+    const pending = peer.retryRoute;
+    if (pending && pending.route === peer.route) return pending.run;
+    const run = routePeer(peer);
+    const entry = { route: peer.route, run };
+    peer.retryRoute = entry;
+    const clear = () => {
+      if (peer.retryRoute === entry) peer.retryRoute = undefined;
+    };
+    run.then(clear, clear);
+    return run;
   }
   /** A new remote track: play it where this element is already routed, or route it alone. */
   function startPeer(peer: BrowserPeer) {
@@ -1715,15 +1757,26 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       // Start what is routed; route alone, to the confirmed output, what is not.
       // A teammate a user's switch is moving is left to that switch.
       const epoch = outputEpoch;
-      await Promise.all(
+      const results = await Promise.allSettled(
         [...peers.values()].map((peer) => {
           if (peer.kind !== "browser" || peer.held) return undefined;
           if (peer.outputReady) return playPeer(peer, epoch);
           // A paused teammate is routed even before its media arrives, so the
           // advice clears once its output answers.
-          return peer.view.stream || peer.routeFailed ? routePeer(peer) : undefined;
+          return peer.view.stream || peer.routeFailed ? retryRoute(peer) : undefined;
         })
       );
+      // An output that still does not respond is the cause to report; a
+      // refused play() alone is a playback problem.
+      const failures = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : []
+      );
+      if (failures.length)
+        throw (
+          failures.find(
+            (failure) => failure instanceof Error && failure.message === OUTPUT_PAUSED
+          ) ?? failures[0]
+        );
     },
     /** Swap the microphone on a live call without dropping it.
      *

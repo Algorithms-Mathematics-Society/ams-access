@@ -5,7 +5,12 @@ import { useVoiceEndedNotice } from "./VoiceEndedNotice";
 import { LeaveTeamVoice } from "./LeaveTeamVoice";
 import { TeamVoicePresentation } from "./TeamVoicePresentation";
 import { acquireOrdinaryEscape } from "../escape-ownership";
-import { voiceStatusText, voiceErrorAdvice, voiceNoticeText } from "@/lib/team-voice-presentation";
+import {
+  outputRetryFailure,
+  voiceStatusText,
+  voiceErrorAdvice,
+  voiceNoticeText,
+} from "@/lib/team-voice-presentation";
 import { supportsTeamDesktopWebView } from "@/lib/team-platform";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -87,6 +92,10 @@ export function TeamVoiceControls({
   const retryVoiceCheck = useRef<() => void>(() => {});
   // Bumped by every sign-in change so the voice check re-runs for the new token.
   const [authRevision, setAuthRevision] = useState(0);
+  // The revision the voice check last ran for, and whether a sign-in change
+  // during an overlay is waiting for it to close.
+  const voiceCheckRevision = useRef(0);
+  const voiceCheckDeferred = useRef(false);
   const connectPending = useRef(false);
   const supportsRtc = linuxNative ? nativeSupported : typeof RTCPeerConnection === "function";
   const capabilityNotice =
@@ -162,13 +171,23 @@ export function TeamVoiceControls({
     // A check that began without a token, or whose result an auth change
     // discarded, otherwise stayed on "Checking voice…" with Retry disabled.
     const unsubscribeAuth = subscribeAuthChanges(() => setAuthRevision((value) => value + 1));
-    check(true);
+    // A sign-in change is not a mount: like Retry, it waits for the overlay.
+    const authChanged = authRevision !== voiceCheckRevision.current;
+    voiceCheckRevision.current = authRevision;
+    voiceCheckDeferred.current = authChanged && suspendedRef.current;
+    if (!voiceCheckDeferred.current) check(true);
     return () => {
       alive = false;
       unsubscribeAuth();
       retryVoiceCheck.current = () => {};
     };
   }, [linuxNative, contestUid, enabled, authRevision]);
+
+  useEffect(() => {
+    if (suspended || !voiceCheckDeferred.current) return;
+    voiceCheckDeferred.current = false;
+    retryVoiceCheck.current();
+  }, [suspended]);
 
   useEffect(() => {
     setConfirmJoin(false);
@@ -596,36 +615,24 @@ export function TeamVoiceControls({
                 }}
               />
             )}
+            {/* Both retries also route a paused teammate: the failure says which part failed. */}
             {connected &&
               snapshot?.error === "Allow audio playback to hear your team." &&
               !linuxNative && (
                 <Button
                   label="Retry audio playback"
                   isDisabled={suspended}
-                  onClick={() =>
-                    report(
-                      (voice) => voice.retryPlayback(),
-                      () => "Playback is still blocked. Check system audio output and retry."
-                    )
-                  }
+                  onClick={() => report((voice) => voice.retryPlayback(), outputRetryFailure)}
                 />
               )}
-            {connected &&
-              snapshot?.error ===
-                "Audio output did not respond. Playback is paused; choose Retry audio output." &&
-              !linuxNative && (
-                <Button
-                  label="Retry audio output"
-                  isDisabled={suspended}
-                  onClick={() =>
-                    report(
-                      (voice) => voice.retryPlayback(),
-                      () =>
-                        "Audio output still did not respond. Check your speakers or headset, or choose another output."
-                    )
-                  }
-                />
-              )}
+            {/* Shown while output is paused, whichever message won the status line. */}
+            {connected && snapshot?.outputPaused && !linuxNative && (
+              <Button
+                label="Retry audio output"
+                isDisabled={suspended}
+                onClick={() => report((voice) => voice.retryPlayback(), outputRetryFailure)}
+              />
+            )}
           </HStack>
           {confirmJoin && !connected && !busy && (
             <VStack gap={2}>

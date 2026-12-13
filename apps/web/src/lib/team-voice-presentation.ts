@@ -69,3 +69,16 @@ export function voiceNoticeText(
   if (error && error !== message.seen) return advice;
   return message.text ?? advice ?? projectionMessage;
 }
+
+/** What Retry audio playback says when play() is still refused. */
+export const PLAYBACK_STILL_BLOCKED =
+  "Playback is still blocked. Check system audio output and retry.";
+
+/** Why Retry audio output or Retry audio playback failed: both route a paused
+ *  teammate and start the rest. A refused play() is a playback problem and
+ *  gets the playback advice; anything else is the output not responding. */
+export function outputRetryFailure(error: unknown): string {
+  return error instanceof Error && error.message === "Allow audio playback to hear your team."
+    ? PLAYBACK_STILL_BLOCKED
+    : "Audio output still did not respond. Check your speakers or headset, or choose another output.";
+}
