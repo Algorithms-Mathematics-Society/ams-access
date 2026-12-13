@@ -122,30 +122,36 @@ export function SoloBenchmarks({
   // The epoch a history read is out for, or null. Compared with the live
   // epoch, so a read abandoned by a sign-out or a close never blocks the poll.
   const reading = useRef<number | null>(null);
-  const loadHistory = useCallback(async () => {
-    if (!visible || !participantToken()) return;
-    setBusy(true);
-    setError(null);
-    const readEpoch = (reading.current = epoch.current);
-    try {
-      const bytes = await fetchArtifact(endpoint, null, HISTORY_BYTES);
-      if (!bytes) return;
-      const history: unknown = JSON.parse(new TextDecoder().decode(bytes));
-      const parsed = parseSoloBenchmarks(history);
-      setRuns(parsed);
-      setTruncated(Array.isArray(history) && history.length > BENCHMARK_HISTORY_LIMIT);
-      setLoaded(true);
-      setProblem((previous) => {
-        const labels = problemsOf(parsed);
-        return previous && labels.includes(previous) ? previous : (labels[0] ?? null);
-      });
-    } catch (e) {
-      setError(describe(e, "Measurements could not be read. Try again."));
-    } finally {
-      if (reading.current === readEpoch) reading.current = null;
-      setBusy(false);
-    }
-  }, [endpoint, visible, fetchArtifact]);
+  const loadHistory = useCallback(
+    async (polled = false) => {
+      if (!visible || !participantToken()) return;
+      setBusy(true);
+      setError(null);
+      const readEpoch = (reading.current = epoch.current);
+      try {
+        const bytes = await fetchArtifact(endpoint, null, HISTORY_BYTES);
+        if (!bytes) return;
+        const history: unknown = JSON.parse(new TextDecoder().decode(bytes));
+        const parsed = parseSoloBenchmarks(history);
+        setRuns(parsed);
+        setTruncated(Array.isArray(history) && history.length > BENCHMARK_HISTORY_LIMIT);
+        setLoaded(true);
+        // Refresh returns to the newest measurements, as in the team panel; a
+        // poll is not the contestant asking, and leaves the page alone.
+        if (!polled) setPage(1);
+        setProblem((previous) => {
+          const labels = problemsOf(parsed);
+          return previous && labels.includes(previous) ? previous : (labels[0] ?? null);
+        });
+      } catch (e) {
+        setError(describe(e, "Measurements could not be read. Try again."));
+      } finally {
+        if (reading.current === readEpoch) reading.current = null;
+        setBusy(false);
+      }
+    },
+    [endpoint, visible, fetchArtifact]
+  );
 
   const reload = useRef(loadHistory);
   reload.current = loadHistory;
@@ -159,7 +165,7 @@ export function SoloBenchmarks({
     // One read at a time: a read can outlast the interval, and two answers
     // out of order would put "Queued" back over a finished measurement.
     const timer = setInterval(() => {
-      if (reading.current !== epoch.current) void reload.current();
+      if (reading.current !== epoch.current) void reload.current(true);
     }, BENCHMARK_POLL_MS);
     return () => clearInterval(timer);
   }, [visible, waiting]);

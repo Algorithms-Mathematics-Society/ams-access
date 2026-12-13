@@ -16,7 +16,9 @@ const slots = [],
   pending = [],
   requests = [],
   ticks = [];
-let cursor = 0;
+let cursor = 0,
+  generation = 1,
+  authListener;
 const changed = (deps, previous) => !previous || deps.some((v, j) => !Object.is(v, previous[j]));
 const react = {
   useState(initial) {
@@ -73,7 +75,13 @@ new Function(
     if (name.includes("candidate-auth"))
       return { authHeaders: () => ({ Authorization: "Bearer test" }), participantToken: () => "t" };
     if (name.includes("proctor-api"))
-      return { authGeneration: () => 1, subscribeAuthChanges: () => () => {} };
+      return {
+        authGeneration: () => generation,
+        subscribeAuthChanges: (fn) => {
+          authListener = fn;
+          return () => {};
+        },
+      };
     if (name.includes("api-base")) return { resolveApiBase: () => "/api" };
     return new Proxy({}, { get: (_, key) => String(key) });
   },
@@ -157,4 +165,26 @@ assert.equal(pager(tree).props.page, 2, "a poll keeps the page being read");
 ticks[0]();
 assert.equal(requests.length, 3, "the poll resumes once the read has finished");
 
-console.log("solo benchmarks panel: single-flight poll and page kept across polls pass");
+// The line above the measurements is the summary, tone included.
+const best = (tree) => nodes(tree).find((n) => /^Your best/.test(n.props?.title ?? ""));
+assert.equal(best(tree).props.status, "success");
+assert.equal(best(tree).props.title, "Your best on problem B: 2\u00d7 faster than the starter.");
+
+// Refresh is the contestant asking for the newest measurements, as in the
+// team panel: it returns to page 1. Only the poll leaves the page alone.
+const refresh = (tree) => nodes(tree).find((n) => n.props?.label === "Refresh measurements");
+requests[2].resolve(json(history));
+await settle();
+tree = render();
+assert.equal(pager(tree).props.page, 2);
+refresh(tree).props.onClick();
+assert.equal(requests.length, 4);
+requests[3].resolve(json(history));
+await settle();
+tree = render();
+tree = render();
+assert.equal(pager(tree).props.page, 1, "Refresh returns to the newest measurements");
+
+console.log(
+  "solo benchmarks panel: single-flight poll, page, Refresh, summary and abandoned reads pass"
+);
