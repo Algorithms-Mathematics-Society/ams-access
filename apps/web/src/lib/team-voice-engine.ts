@@ -66,6 +66,8 @@ export type TeamVoiceSession = {
   setVolume(volume: number, memberUid?: string): void;
   setMemberVolume(memberUid: string, volume: number): void;
   retryPlayback(): Promise<void>;
+  /** Start the local microphone meter after a user gesture. Never touches playback. */
+  resumeInputMeter(): void;
   setInputDevice(deviceId: string): Promise<void>;
   setOutputDevice(deviceId: string): Promise<void>;
   subscribe(listener: () => void): () => void;
@@ -87,6 +89,20 @@ type BrowserPeer = PeerBase & {
   kind: "browser";
   pc: RTCPeerConnection;
   audio: HTMLAudioElement;
+  outputReady: boolean;
+  /** setSinkId calls on one element run in order, each bounded by OUTPUT_SWITCH_MS. */
+  sinkTail?: Promise<void>;
+  /** The device this element is meant to end on; a late answer to another is undone. */
+  sinkWanted?: string;
+  /** Bumped by every route of this element: an older route's answer is ignored. */
+  route: number;
+  /** A user's speaker switch is moving this element; it plays when that settles. */
+  held: boolean;
+  /** This element alone could not be routed and stays paused. */
+  routeFailed?: boolean;
+  playPending?: Promise<void>;
+  playAgain?: boolean;
+  playbackRefused?: boolean;
   deadline?: ReturnType<typeof setTimeout>;
 };
 type NativePeer = PeerBase & {
@@ -99,6 +115,9 @@ type NativePeer = PeerBase & {
   connectionState: string;
   volumeBusy: boolean;
   volumeWanted?: number;
+  volumeAcknowledged?: number;
+  /** A level the user chose, now or remembered: only that is reported as pending or refused. */
+  volumeTouched: boolean;
   /** The helper refused the last level: it is sent again when the peer connects. */
   volumeRefused: boolean;
 };
@@ -114,7 +133,18 @@ const MAX_PEERS = 4,
   // A link that used up its ICE restarts is rebuilt from scratch while the
   // teammate is still in voice: a long relay outage ends without a rejoin.
   REBUILD_FIRST_MS = 15_000,
-  REBUILD_MAX_MS = 120_000;
+  REBUILD_MAX_MS = 120_000,
+  // A speaker switch that never answers must not hold the call. Chromium
+  // answers in well under a second for a present device; 5 s also covers a
+  // Bluetooth headset waking up. Past it the call counts as failed, whether it
+  // was the switch or its rollback.
+  OUTPUT_SWITCH_MS = 5_000;
+// The selector already shows the confirmed output and choosing it again does
+// nothing, so a paused output names the button that retries it.
+const OUTPUT_PAUSED =
+  "Audio output did not respond. Playback is paused; choose Retry audio output.";
+const OUTPUT_CHANGE_FAILED =
+  "Audio output could not be changed. The previous output is still in use; choose another output to try again.";
 function nativeTurnServers(servers: RTCIceServer[]): RTCIceServer[] {
   return servers.flatMap((server) => {
     if (
@@ -173,6 +203,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   const memberVolumes = new Map<string, number>();
   let error: string | null = null;
   let microphoneError: string | null = null;
+  let outputError: string | null = null;
   let generation = 0,
     socket: WebSocket | null = null,
     microphone: MediaStream | null = null;
@@ -184,6 +215,20 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   // replaced is skipped, so the last choice is the one that lands.
   let micSwaps: Promise<void> = Promise.resolve();
   let micPick = 0;
+  type OutputChoice = {
+    device: string;
+    resolve: () => void;
+    reject: (error: Error) => void;
+  };
+  let outputEpoch = 0;
+  let outputBusy = false;
+  // The transaction holding the queue. A reconnect detaches it: the queue is
+  // free at once, and the detached one may only land while nothing newer started.
+  let outputHeld: { detached: boolean } | null = null;
+  let outputStarted = 0;
+  const outputTimers = new Set<ReturnType<typeof setTimeout>>();
+  let outputPick = 0;
+  let outputQueued: OutputChoice | null = null;
   let me = "",
     credentials: TeamVoiceCredentials | null = null,
     retries = 0,
@@ -210,6 +255,19 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       socket.send(entry.raw);
     later(drain, 100);
   }
+  function nativeVolumeAdvice(): string | null {
+    let pending = false;
+    for (const peer of peers.values()) {
+      if (peer.kind !== "native" || !peer.volumeTouched) continue;
+      if (peer.volumeBusy) pending = true;
+      else if (peer.volumeRefused)
+        return "Volume change was refused. Sliders show requested levels; playback is not yet confirmed. Adjust volume to retry.";
+      else if (peer.volumeAcknowledged !== snapshot.volume * peer.view.volume) pending = true;
+    }
+    return pending
+      ? "Volume change is pending. Sliders show requested levels; playback is not yet confirmed."
+      : null;
+  }
   function emit(patch: Partial<TeamVoiceSnapshot> = {}) {
     if (patch.error !== undefined) error = patch.error;
     snapshot = {
@@ -217,8 +275,17 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       ...patch,
       error:
         microphoneError ??
+        ([...peers.values()].some((peer) => peer.kind === "browser" && peer.routeFailed)
+          ? OUTPUT_PAUSED
+          : null) ??
+        outputError ??
+        ([...peers.values()].some((peer) => peer.kind === "browser" && peer.playbackRefused)
+          ? "Allow audio playback to hear your team."
+          : null) ??
         error ??
-        (failedPeers.size ? "A teammate audio connection failed." : null),
+        (failedPeers.size ? "A teammate audio connection failed." : null) ??
+        // Last: an unavailable output or a dropped teammate is the more useful advice.
+        nativeVolumeAdvice(),
       peers: [...peers.values()].map((p) => ({ ...p.view })).concat([...failedPeers.values()]),
     };
     for (const listener of listeners) {
@@ -421,7 +488,23 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       old.onopen = old.onmessage = old.onclose = old.onerror = null;
       old.close();
     }
-    if (!keepMicrophone) releaseMicrophone();
+    if (!keepMicrophone) {
+      releaseMicrophone();
+      outputEpoch++;
+      outputQueued?.resolve();
+      outputQueued = null;
+      outputBusy = false;
+      outputHeld = null;
+      for (const timer of outputTimers) d.clearTimeout(timer);
+      outputTimers.clear();
+      outputError = null;
+    } else if (outputHeld) {
+      // Every peer it was switching is gone: a switch that never answers must
+      // not hold the rebuilt call, nor the next choice.
+      outputHeld.detached = true;
+      outputHeld = null;
+      outputBusy = false;
+    }
     microphoneError = null;
     snapshot = {
       ...snapshot,
@@ -504,6 +587,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       connectionState: "new",
       volumeBusy: false,
       volumeRefused: false,
+      // The default level is not a choice; a remembered or master level is.
+      volumeTouched: snapshot.volume * (memberVolumes.get(uid) ?? 1) !== 1,
     };
     peers.set(uid, p);
     const session = nativeSession;
@@ -723,13 +808,17 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     if (!mic) return;
     const pc = d.rtc({ iceServers: credentials.ice_servers, iceTransportPolicy: "relay" });
     const audio = d.audio();
-    audio.autoplay = true;
+    // No remote track may autoplay before its selected output is confirmed.
+    audio.autoplay = false;
     const volume = memberVolumes.get(uid) ?? 1;
     audio.volume = snapshot.volume * volume;
     const p: BrowserPeer = {
       kind: "browser",
       pc,
       audio,
+      outputReady: false,
+      route: 0,
+      held: false,
       view: {
         memberUid: uid,
         displayName: String(raw.display_name ?? "").slice(0, 160),
@@ -774,11 +863,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       const stream = event.streams[0] ?? d.stream([event.track]);
       p.view.stream = stream;
       audio.srcObject = stream;
-      if (snapshot.outputDevice && audio.setSinkId)
-        void audio.setSinkId(snapshot.outputDevice).catch(() => {});
-      void audio.play().catch(() => {
-        if (valid(g, p)) emit({ error: "Allow audio playback to hear your team." });
-      });
+      startPeer(p);
       emit();
     };
     let restarts = 0;
@@ -1232,23 +1317,30 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     peer.volumeBusy = true;
     const g = generation;
     const uid = peer.view.memberUid;
+    const session = nativeSession;
+    const current = () => valid(g, peer) && nativeSession === session;
     const send = (): void => {
       const next = peer.volumeWanted;
       peer.volumeWanted = undefined;
       // The pending value lives on the peer: a replaced peer or an ended
       // helper session drops it, and a call the old helper never answered
       // cannot hold back the peer that took its place.
-      if (next === undefined || !valid(g, peer) || !nativeBackend || !nativeSession) {
+      if (next === undefined || !current() || !nativeBackend || !session) {
         peer.volumeBusy = false;
+        if (current()) emit();
         return;
       }
+      emit();
       void nativeBackend
-        .call({ op: "volume", session: nativeSession, peer: uid, volume: next })
+        .call({ op: "volume", session, peer: uid, volume: next })
         .then(
           () => {
+            if (!current()) return;
+            peer.volumeAcknowledged = next;
             peer.volumeRefused = false;
           },
           () => {
+            if (!current()) return;
             // The peer stays connected. A newer change carries the value that
             // matters; failing that, the next connect sends the level again.
             peer.volumeRefused = true;
@@ -1257,6 +1349,258 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         .finally(send);
     };
     send();
+  }
+
+  /** Point one element at a device. Calls on an element run in order; each
+   *  one gives up after OUTPUT_SWITCH_MS. One that answers after it was given
+   *  up on is not trusted: if the element is meant to be elsewhere by then, it
+   *  is put back once. */
+  function setPeerSink(peer: BrowserPeer, device: string): Promise<void> {
+    peer.sinkWanted = device;
+    const audio = peer.audio;
+    if (!audio.setSinkId)
+      return device
+        ? Promise.reject(new Error("Output selection is unavailable."))
+        : Promise.resolve();
+    const g = generation;
+    const start = () =>
+      new Promise<void>((resolve, reject) => {
+        let late = false;
+        const timer = d.timeout(() => {
+          outputTimers.delete(timer);
+          late = true;
+          reject(new Error("Output selection timed out."));
+        }, OUTPUT_SWITCH_MS);
+        outputTimers.add(timer);
+        const done = () => {
+          d.clearTimeout(timer);
+          outputTimers.delete(timer);
+        };
+        audio.setSinkId!(device).then(
+          () => {
+            if (!late) {
+              done();
+              return resolve();
+            }
+            const wanted = peer.sinkWanted;
+            if (valid(g, peer) && wanted !== undefined && wanted !== device)
+              void setPeerSink(peer, wanted).catch(() => {
+                if (!valid(g, peer)) return;
+                peer.outputReady = false;
+                peer.routeFailed = true;
+                peer.audio.pause();
+                emit();
+              });
+          },
+          (failure) => {
+            if (late) return;
+            done();
+            reject(failure);
+          }
+        );
+      });
+    // An idle element is switched at once; a busy one after its last call settles.
+    const run = peer.sinkTail ? peer.sinkTail.then(start) : start();
+    const tail = run.catch(() => {});
+    peer.sinkTail = tail;
+    void tail.then(() => {
+      if (peer.sinkTail === tail) peer.sinkTail = undefined;
+    });
+    return run;
+  }
+  async function changeOutput(outputDevice: string, epoch: number, tx: { detached: boolean }) {
+    const id = outputStarted;
+    const targets = [...peers.values()]
+      .filter((p): p is BrowserPeer => p.kind === "browser")
+      .map((peer) => ({ peer, sink: peer.audio.sinkId ?? "", ready: peer.outputReady }));
+    for (const { peer } of targets) {
+      peer.audio.pause();
+      peer.outputReady = false;
+      peer.held = true;
+      peer.route++;
+    }
+    const results = await Promise.allSettled(
+      targets.map(({ peer }) => setPeerSink(peer, outputDevice))
+    );
+    // Leaving or ending voice discards late results.
+    if (!active || epoch !== outputEpoch) return;
+    const isCurrent = (peer: BrowserPeer) => peers.get(peer.view.memberUid) === peer;
+    // A switch the reconnect let go of lands only if nothing newer started,
+    // and only on evidence: a device that answered no peer at all is not kept.
+    if (tx.detached && id !== outputStarted) return;
+    if (
+      targets.length &&
+      !results.some((result) => result.status === "fulfilled") &&
+      !targets.some(({ peer }) => isCurrent(peer))
+    )
+      return;
+    if (
+      results.some(
+        (result, index) => result.status === "rejected" && isCurrent(targets[index].peer)
+      )
+    ) {
+      const restored = await Promise.allSettled(
+        targets.map(async ({ peer, sink, ready }, index) => {
+          if (epoch !== outputEpoch || !isCurrent(peer)) return;
+          // A peer whose switch was refused or timed out is still on its old device.
+          if (results[index].status === "fulfilled") await setPeerSink(peer, sink);
+          else peer.sinkWanted = sink;
+          peer.outputReady = ready;
+        })
+      );
+      const stranded = targets.filter(
+        ({ peer }, index) => restored[index].status === "rejected" && isCurrent(peer)
+      );
+      for (const { peer } of targets) peer.held = false;
+      if (active && epoch === outputEpoch) {
+        // A teammate that could not be put back stays paused, alone, until
+        // Retry audio output routes it; the rest play on the confirmed output.
+        for (const { peer } of stranded) {
+          peer.outputReady = false;
+          peer.routeFailed = true;
+        }
+        // A teammate that was still being routed when the switch began goes
+        // on to the output that is still confirmed.
+        for (const { peer, ready } of targets)
+          if (!ready && !peer.routeFailed && isCurrent(peer) && peer.view.stream)
+            void routePeer(peer).catch(() => {});
+        outputError = OUTPUT_CHANGE_FAILED;
+        emit();
+      }
+      throw new Error(stranded.length ? OUTPUT_PAUSED : OUTPUT_CHANGE_FAILED);
+    }
+    // A reconnect rebuilds peers; the choice is kept for them.
+    for (const { peer } of targets) {
+      peer.held = false;
+      if (isCurrent(peer)) {
+        peer.outputReady = true;
+        peer.routeFailed = false;
+      }
+    }
+    outputError = null;
+    emit({ outputDevice });
+    // Teammates who joined during the switch were routed to the old device.
+    const moved = new Set(targets.map(({ peer }) => peer));
+    for (const peer of peers.values())
+      if (peer.kind === "browser" && !moved.has(peer) && peer.view.stream)
+        void routePeer(peer).catch(() => {});
+  }
+  /** Route one teammate to the confirmed output and start it, touching no one
+   *  else. The confirmed output is snapshot.outputDevice, which only a switch
+   *  that landed changes: what the selector shows is where joiners go. */
+  function routePeer(peer: BrowserPeer): Promise<void> {
+    const token = ++peer.route;
+    const device = snapshot.outputDevice;
+    const g = generation;
+    const epoch = outputEpoch;
+    const current = () => valid(g, peer) && epoch === outputEpoch && peer.route === token;
+    return setPeerSink(peer, device).then(
+      () => {
+        if (!current()) return;
+        peer.routeFailed = false;
+        peer.outputReady = true;
+        emit();
+        return playPeer(peer, epoch);
+      },
+      () => {
+        if (!current()) return;
+        peer.outputReady = false;
+        peer.routeFailed = true;
+        peer.audio.pause();
+        emit();
+        throw new Error(OUTPUT_PAUSED);
+      }
+    );
+  }
+  /** A new remote track: play it where this element is already routed, or route it alone. */
+  function startPeer(peer: BrowserPeer) {
+    // A user's switch is moving this element; it plays when that settles.
+    if (peer.held) return;
+    if (peer.outputReady && peer.sinkWanted === snapshot.outputDevice)
+      void playPeer(peer, outputEpoch).catch(() => {});
+    else void routePeer(peer).catch(() => {});
+  }
+  async function playPeer(peer: BrowserPeer, epoch: number) {
+    if (!peer.outputReady || !peer.view.stream) return;
+    if (peer.playPending) {
+      peer.playAgain = true;
+      return;
+    }
+    const g = generation;
+    const pick = outputPick;
+    let refused = false;
+    peer.playPending = (async () => {
+      try {
+        await peer.audio.play();
+      } catch {
+        refused = true;
+      }
+    })();
+    await peer.playPending;
+    peer.playPending = undefined;
+    const current = valid(g, peer) && epoch === outputEpoch;
+    if (current && pick === outputPick) {
+      peer.playbackRefused = refused;
+      emit();
+    }
+    if (peer.playAgain) {
+      peer.playAgain = false;
+      if (current && !outputBusy && !outputQueued) void playPeer(peer, epoch).catch(() => {});
+    }
+    if (current && pick === outputPick && refused)
+      throw new Error("Allow audio playback to hear your team.");
+  }
+  async function playRouted(epoch: number) {
+    await Promise.all(
+      [...peers.values()].map((peer) =>
+        peer.kind === "browser" ? playPeer(peer, epoch) : undefined
+      )
+    );
+  }
+  function queueOutput(device: string): Promise<void> {
+    if (!active) return Promise.resolve();
+    outputPick++;
+    for (const peer of peers.values()) if (peer.kind === "browser") peer.audio.pause();
+    return new Promise<void>((resolve, reject) => {
+      // At most one live transaction and one newest waiting choice.
+      outputQueued?.resolve();
+      outputQueued = { device, resolve, reject };
+      drainOutput();
+    });
+  }
+  function drainOutput() {
+    if (outputBusy || !outputQueued) return;
+    const choice = outputQueued;
+    outputQueued = null;
+    outputBusy = true;
+    outputStarted++;
+    const tx = { detached: false };
+    outputHeld = tx;
+    const epoch = outputEpoch;
+    const settle = (failure?: Error) => {
+      if (epoch !== outputEpoch) {
+        choice.resolve();
+        return;
+      }
+      if (!tx.detached) {
+        outputBusy = false;
+        outputHeld = null;
+      }
+      if (outputQueued) {
+        if (failure) choice.reject(failure);
+        else choice.resolve();
+        drainOutput();
+      } else if (failure) {
+        choice.reject(failure);
+        void playRouted(epoch).catch(() => {});
+      } else {
+        // The route is applied: the choice succeeded. A refused play() is
+        // reported by the snapshot and its Retry audio playback button.
+        choice.resolve();
+        void playRouted(epoch).catch(() => {});
+      }
+    };
+    void changeOutput(choice.device, epoch, tx).then(() => settle(), settle);
   }
 
   return {
@@ -1327,22 +1671,34 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         if (!p) continue;
         const output = snapshot.volume * p.view.volume;
         if (p.kind === "browser") p.audio.volume = output;
-        else if (nativeSession) applyNativeVolume(p, output);
+        else {
+          p.volumeTouched = true;
+          if (nativeSession) applyNativeVolume(p, output);
+        }
       }
       emit();
     },
     setMemberVolume(uid, volume) {
       this.setVolume(volume, uid);
     },
+    resumeInputMeter() {
+      inputMeter?.resume();
+    },
     async retryPlayback() {
       inputMeter?.resume();
-      const g = generation;
+      if (options.nativeVoice) return;
+      // Start what is routed; route alone, to the confirmed output, what is not.
+      // A teammate a user's switch is moving is left to that switch.
+      const epoch = outputEpoch;
       await Promise.all(
-        [...peers.values()]
-          .filter((p): p is BrowserPeer => p.kind === "browser")
-          .map((p) => p.audio.play())
+        [...peers.values()].map((peer) => {
+          if (peer.kind !== "browser" || peer.held) return undefined;
+          if (peer.outputReady) return playPeer(peer, epoch);
+          // A paused teammate is routed even before its media arrives, so the
+          // advice clears once its output answers.
+          return peer.view.stream || peer.routeFailed ? routePeer(peer) : undefined;
+        })
       );
-      if (valid(g)) emit({ error: null });
     },
     /** Swap the microphone on a live call without dropping it.
      *
@@ -1359,19 +1715,10 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       micSwaps = run.catch(() => {});
       return run;
     },
-    async setOutputDevice(outputDevice) {
-      if (options.nativeVoice) throw new Error("Use the system audio output setting.");
-      await Promise.all(
-        [...peers.values()]
-          .filter((p): p is BrowserPeer => p.kind === "browser")
-          .map((p) => {
-            if (!p.audio.setSinkId) throw new Error("Output selection is unavailable.");
-            return p.audio.setSinkId(outputDevice);
-          })
-      );
-      // A reconnect in between rebuilds every peer, and they read the choice
-      // from the snapshot: only leaving or ending voice discards it.
-      if (active) emit({ outputDevice });
+    setOutputDevice(device) {
+      if (options.nativeVoice)
+        return Promise.reject(new Error("Use the system audio output setting."));
+      return queueOutput(device);
     },
     subscribe(listener) {
       listeners.add(listener);

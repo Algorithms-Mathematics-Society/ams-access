@@ -143,6 +143,7 @@ export async function openScene(
     theme = "dark",
     platform,
     voice = false,
+    voiceFault,
     extra = {},
   }
 ) {
@@ -154,7 +155,7 @@ export async function openScene(
     (m) => m.type() === "error" && report.errors.push(`${name}: console ${m.text().slice(0, 300)}`)
   );
   await page.addInitScript(
-    ({ CONTEST, SESSION, ATTEMPT, theme, platform }) => {
+    ({ CONTEST, SESSION, ATTEMPT, theme, platform, voiceFault }) => {
       if (platform) Object.defineProperty(navigator, "platform", { value: platform });
       localStorage.setItem("ams_theme", theme);
       localStorage.setItem("ams_participant_token_v5", "team-ui-fixture-not-a-real-token");
@@ -175,10 +176,41 @@ export async function openScene(
         "ams_completed_setup_handoff",
         JSON.stringify({ contestId: CONTEST, sessionId: SESSION, entryAttemptId: ATTEMPT })
       );
+      if (voiceFault?.startsWith("output")) {
+        navigator.mediaDevices.enumerateDevices = async () => [
+          { kind: "audiooutput", deviceId: "default", label: "System default" },
+          { kind: "audiooutput", deviceId: "fixture-headset", label: "Fixture headset" },
+        ];
+        const sinks = new Map();
+        Object.defineProperty(HTMLMediaElement.prototype, "sinkId", {
+          get() {
+            return sinks.get(this)?.sink ?? "";
+          },
+        });
+        window.__sinkCalls = 0;
+        HTMLMediaElement.prototype.setSinkId = async function (sink) {
+          window.__sinkCalls++;
+          if (!sinks.has(this)) sinks.set(this, { index: sinks.size, sink: "" });
+          const state = sinks.get(this);
+          if (
+            (sink && state.index === 1) ||
+            (!sink && state.sink && voiceFault === "output-rollback")
+          )
+            throw new DOMException("Fixture output unavailable", "NotFoundError");
+          state.sink = sink;
+        };
+      }
       window.__invokes = [];
       const answers = {
         is_lockdown_engaged: true,
         set_escape_blocked: null,
+        ...(voiceFault?.startsWith("gain")
+          ? {
+              linux_voice_probe: { available: true, backend: "gstreamer" },
+              linux_voice_start: { session: "fixture-native" },
+              linux_voice_stop: null,
+            }
+          : {}),
         ...(window.__fixtureInvokes ?? {}),
       };
       window.__TAURI_INTERNALS__ = {
@@ -190,6 +222,14 @@ export async function openScene(
         core: {
           invoke: (command, args) => {
             window.__invokes.push(command);
+            if (voiceFault?.startsWith("gain") && command === "linux_voice_call") {
+              const request = args.request;
+              if (request.op === "volume" && request.volume !== 1) {
+                if (voiceFault === "gain-pending") return new Promise(() => {});
+                return Promise.reject(new Error("Fixture volume refused"));
+              }
+              return Promise.resolve({});
+            }
             if (command in answers) return Promise.resolve(answers[command]);
             (window.__unknownInvokes ??= []).push(command);
             return new Promise(() => {});
@@ -198,7 +238,7 @@ export async function openScene(
         event: { listen: () => Promise.resolve(() => {}) },
       };
     },
-    { CONTEST, SESSION, ATTEMPT, theme, platform }
+    { CONTEST, SESSION, ATTEMPT, theme, platform, voiceFault }
   );
   const now = team?.server_time ? Date.parse(team.server_time) : T0;
   await page.route("**/*", async (route) => {
@@ -328,7 +368,12 @@ export async function openScene(
           JSON.stringify({
             type: "welcome",
             me: "m0",
-            peers: [],
+            peers: voiceFault
+              ? [
+                  { member_uid: "m1", display_name: "Ben Okafor" },
+                  { member_uid: "m2", display_name: "Chen Li" },
+                ]
+              : [],
             ice_servers: [{ urls: "turn:127.0.0.1:9", username: "fixture", credential: "fixture" }],
             expires_at: now / 1000 + 3600,
           })
@@ -787,6 +832,70 @@ export const SCENES = {
   ],
 
   TeamVoiceControls: [
+    ...["output-partial", "output-rollback"].map((voiceFault) => [
+      voiceFault,
+      voiceScene(["Team voice settings", "Join voice", "Confirm join voice"], {
+        team: workspaceBoard(),
+        voiceFault,
+        after: async ({ page }) => {
+          await page.getByRole("combobox", { name: "Speakers", exact: true }).click();
+          await page.getByRole("option", { name: "Fixture headset", exact: true }).click();
+          const retry = page.getByRole("button", { name: "Retry audio output", exact: true });
+          if (voiceFault === "output-rollback") {
+            await shown(
+              page,
+              "Audio output did not respond. Playback is paused; choose Retry audio output."
+            );
+            // The selector already shows System default; the retry is a button.
+            await retry.click();
+            // The newer action result replaces the engine advice it was set over.
+            await shown(
+              page,
+              "Audio output still did not respond. Check your speakers or headset, or choose another output."
+            );
+          } else {
+            await shown(
+              page,
+              "Audio output could not be changed. The previous output is still in use; choose another output to try again."
+            );
+            assert.equal(await retry.count(), 0);
+            // The microphone meter never re-routes audio.
+            const meter = page.getByRole("button", {
+              name: "Enable microphone meter",
+              exact: true,
+            });
+            if (await meter.isVisible()) {
+              const before = await page.evaluate(() => window.__sinkCalls);
+              await meter.click();
+              await page.waitForTimeout(200);
+              assert.equal(await page.evaluate(() => window.__sinkCalls), before);
+            }
+          }
+          assert(await page.getByRole("button", { name: "Leave voice", exact: true }).isEnabled());
+        },
+      }),
+    ]),
+    ...["gain-pending", "gain-refused"].map((voiceFault) => [
+      voiceFault,
+      voiceScene(["Team voice settings", "Join voice", "Confirm join voice"], {
+        team: workspaceBoard(),
+        platform: "Linux x86_64",
+        voiceFault,
+        after: async ({ page }) => {
+          const slider = page.getByRole("slider", { name: "Ben Okafor volume", exact: true });
+          await slider.focus();
+          await slider.press("Home");
+          await shown(
+            page,
+            voiceFault === "gain-pending"
+              ? "Volume change is pending. Sliders show requested levels; playback is not yet confirmed."
+              : "Volume change was refused. Sliders show requested levels; playback is not yet confirmed. Adjust volume to retry."
+          );
+          assert.equal(await slider.getAttribute("aria-valuenow"), "0");
+          assert(await page.getByRole("button", { name: "Leave voice", exact: true }).isEnabled());
+        },
+      }),
+    ]),
     [
       "unbroken-name-narrow",
       voiceScene(["Team voice settings", "Join voice"], {

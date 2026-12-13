@@ -5,7 +5,7 @@ import { useVoiceEndedNotice } from "./VoiceEndedNotice";
 import { LeaveTeamVoice } from "./LeaveTeamVoice";
 import { TeamVoicePresentation } from "./TeamVoicePresentation";
 import { acquireOrdinaryEscape } from "../escape-ownership";
-import { voiceStatusText, voiceErrorAdvice } from "@/lib/team-voice-presentation";
+import { voiceStatusText, voiceErrorAdvice, voiceNoticeText } from "@/lib/team-voice-presentation";
 import { supportsTeamDesktopWebView } from "@/lib/team-platform";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -85,7 +85,13 @@ export function TeamVoiceControls({
   const connectPending = useRef(false);
   const supportsRtc = linuxNative ? nativeSupported : typeof RTCPeerConnection === "function";
   const [snapshot, setSnapshot] = useState<TeamVoiceSnapshot | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  // The last action result, with the engine error showing when it was set, so
+  // the status line can tell which of the two is newer.
+  const [messageState, setMessageState] = useState<{ text: string | null; seen: string | null }>({
+    text: null,
+    seen: null,
+  });
+  const message = messageState.text;
   const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([]);
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const [confirmJoin, setConfirmJoin] = useState(false);
@@ -109,6 +115,9 @@ export function TeamVoiceControls({
     };
   }, [confirmJoin, compact, suspended]);
   const session = useRef<TeamVoiceSession | null>(null);
+  function setMessage(text: string | null) {
+    setMessageState({ text, seen: session.current?.getSnapshot().error ?? null });
+  }
   const current = useRef<() => boolean>(() => false);
   const unsubscribeSession = useRef<(() => void) | null>(null);
   const open = useRef(false);
@@ -556,6 +565,22 @@ export function TeamVoiceControls({
                   }
                 />
               )}
+            {connected &&
+              snapshot?.error ===
+                "Audio output did not respond. Playback is paused; choose Retry audio output." &&
+              !linuxNative && (
+                <Button
+                  label="Retry audio output"
+                  isDisabled={suspended}
+                  onClick={() =>
+                    report(
+                      (voice) => voice.retryPlayback(),
+                      () =>
+                        "Audio output still did not respond. Check your speakers or headset, or choose another output."
+                    )
+                  }
+                />
+              )}
           </HStack>
           {confirmJoin && !connected && !busy && (
             <VStack gap={2}>
@@ -579,8 +604,7 @@ export function TeamVoiceControls({
             <Text role="status">
               {!supportsRtc
                 ? "Ask your organizer for a supported app build or device. You can continue with team parts."
-                : (message ??
-                  (snapshot?.error ? voiceErrorAdvice(snapshot.error) : projectionMessage))}
+                : voiceNoticeText(snapshot?.error ?? null, messageState, projectionMessage)}
             </Text>
           )}
           {connected && (
@@ -597,7 +621,7 @@ export function TeamVoiceControls({
                   label="Enable microphone meter"
                   variant="secondary"
                   isDisabled={suspended}
-                  onClick={() => void session.current?.retryPlayback().catch(() => {})}
+                  onClick={() => session.current?.resumeInputMeter()}
                 />
               )}
               {snapshot?.muted && (snapshot.inputLevel ?? 0) > 0.02 && (
@@ -692,7 +716,11 @@ export function TeamVoiceControls({
                   onChange={(value) =>
                     report(
                       (voice) => voice.setOutputDevice(value === "default" ? "" : value),
-                      () => "Audio output could not be changed. Choose another output or retry."
+                      // The engine's own text says whether playback continues or is paused.
+                      (error) =>
+                        error instanceof Error && error.message.startsWith("Audio output")
+                          ? error.message
+                          : "Audio output could not be changed. Choose another output or retry."
                     )
                   }
                 />

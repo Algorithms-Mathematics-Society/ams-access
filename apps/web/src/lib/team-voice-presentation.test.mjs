@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { voiceErrorAdvice, voiceStatusText } from "./team-voice-presentation.ts";
+import { voiceErrorAdvice, voiceNoticeText, voiceStatusText } from "./team-voice-presentation.ts";
 
 test("voice statuses explain terminal and connected states", () => {
   for (const status of [
@@ -44,4 +44,66 @@ test("native device problems get specific advice, not the network message", () =
     assert.match(voiceErrorAdvice(reason), advice);
     assert.notEqual(voiceErrorAdvice(reason), network);
   }
+});
+
+test("routing failures explain the preserved or paused output without network advice", () => {
+  for (const message of [
+    "Audio output did not respond. Playback is paused; choose Retry audio output.",
+    "Audio output could not be changed. The previous output is still in use; choose another output to try again.",
+  ])
+    assert.equal(voiceErrorAdvice(message), message);
+  // The selector already shows the confirmed output, and choosing it again
+  // does nothing: the advice must not send the user there.
+  assert.doesNotMatch(
+    voiceErrorAdvice(
+      "Audio output did not respond. Playback is paused; choose Retry audio output."
+    ),
+    /choose an output/i
+  );
+});
+
+test("gain advice distinguishes requested sliders from actual playback", () => {
+  for (const message of [
+    "Volume change was refused. Sliders show requested levels; playback is not yet confirmed. Adjust volume to retry.",
+    "Volume change is pending. Sliders show requested levels; playback is not yet confirmed.",
+  ])
+    assert.equal(voiceErrorAdvice(message), message);
+});
+
+test("the newest relevant line wins between an engine error and an action message", () => {
+  const failed = "A teammate audio connection failed.";
+  const output = "Audio output did not respond. Playback is paused; choose Retry audio output.";
+  // No action message: the engine advice, then the projection.
+  assert.equal(voiceNoticeText(null, { text: null, seen: null }, "Team status"), "Team status");
+  assert.equal(
+    voiceNoticeText(output, { text: null, seen: null }, "Team status"),
+    voiceErrorAdvice(output)
+  );
+  // An action result after a lasting engine error is newer: it shows.
+  assert.equal(
+    voiceNoticeText(failed, { text: "That microphone could not be used.", seen: failed }, null),
+    "That microphone could not be used."
+  );
+  // An engine error that appeared after the action message is newer: it shows.
+  assert.equal(
+    voiceNoticeText(output, { text: "That microphone could not be used.", seen: failed }, null),
+    voiceErrorAdvice(output)
+  );
+  assert.equal(
+    voiceNoticeText(output, { text: "That microphone could not be used.", seen: null }, null),
+    voiceErrorAdvice(output)
+  );
+  // Once that engine error clears, the action message is still the newest.
+  assert.equal(
+    voiceNoticeText(null, { text: "That microphone could not be used.", seen: failed }, null),
+    "That microphone could not be used."
+  );
+});
+
+test("gain advice distinguishes requested sliders from actual playback", () => {
+  for (const message of [
+    "Volume change was refused. Sliders show requested levels; playback is not yet confirmed. Adjust volume to retry.",
+    "Volume change is pending. Sliders show requested levels; playback is not yet confirmed.",
+  ])
+    assert.equal(voiceErrorAdvice(message), message);
 });

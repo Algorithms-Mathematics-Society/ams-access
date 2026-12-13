@@ -1515,6 +1515,7 @@ test("native volume: a refused first level keeps the peer, a slider touches one 
     [undefined, undefined],
     "a refused first volume failed the teammate link"
   );
+  // The default level is not a user change: its refusal is not advice (#525).
   assert.equal(h.session.getSnapshot().error, null);
   assert.ok(!calls.some((call) => call.op === "peer_close"));
 
@@ -1782,5 +1783,1046 @@ test("a native volume answered after the teammate was replaced never reaches the
     "a level queued for the replaced peer was sent to the new one"
   );
   assert.equal(volumeOf(h, "peer0"), 0.2);
+  h.session.stop();
+});
+
+for (const failed of [0, 1, 2])
+  test(`output transaction restores actual prior sinks when peer ${failed} refuses`, async () => {
+    const h = harness();
+    await h.welcome("a", 3);
+    const prior = ["first", "second", "third"];
+    h.audios.forEach((audio, index) => {
+      audio.sinkId = prior[index];
+      audio.setSinkId = async (id) => {
+        if (id === "headset" && index === failed) throw new Error("gone");
+        audio.sinkId = id;
+      };
+    });
+    await assert.rejects(h.session.setOutputDevice("headset"));
+    assert.deepEqual(
+      h.audios.map((audio) => audio.sinkId),
+      prior
+    );
+    assert.equal(h.session.getSnapshot().outputDevice, "");
+    assert.match(h.session.getSnapshot().error, /output/i);
+    h.session.stop();
+  });
+
+test("output rollback waits for every forward change and reports rollback failure", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  let finish;
+  h.audios[0].sinkId = "old";
+  h.audios[0].setSinkId = (id) => {
+    if (id === "old") return Promise.reject(new Error("old device also gone"));
+    return new Promise((resolve) => {
+      finish = () => {
+        h.audios[0].sinkId = id;
+        resolve();
+      };
+    });
+  };
+  h.audios[1].setSinkId = async () => {
+    throw new Error("gone");
+  };
+  let settled = false;
+  const choice = h.session.setOutputDevice("headset").finally(() => {
+    settled = true;
+  });
+  const rejected = assert.rejects(choice, /restore|paused/i);
+  await h.flush();
+  assert.equal(settled, false, "returned before a delayed sink settled");
+  finish();
+  await rejected;
+  assert.match(h.session.getSnapshot().error, /restore|paused/i);
+  h.session.stop();
+});
+
+test("rollback failure from a departed peer cannot pause restored teammates", async () => {
+  const h = harness();
+  await h.welcome("a", 3);
+  let rejectRollback;
+  h.audios.forEach((audio, index) => {
+    audio.sinkId = "old";
+    audio.setSinkId = async (id) => {
+      if (id === "headset" && index === 2) throw new Error("unavailable");
+      if (id === "old" && index === 0)
+        return new Promise((_, reject) => {
+          rejectRollback = reject;
+        });
+      audio.sinkId = id;
+    };
+  });
+  const choice = assert.rejects(h.session.setOutputDevice("headset"), /could not be changed/);
+  await h.flush();
+  h.message({ type: "peer-left", member_uid: "peer0" });
+  rejectRollback(new Error("departed"));
+  await choice;
+  assert.doesNotMatch(h.session.getSnapshot().error, /paused/);
+  assert.equal(h.audios[1].sinkId, "old");
+  h.session.stop();
+});
+
+test("output choices serialize and coalesce to the latest choice", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const calls = [];
+  let finish;
+  h.audios.forEach((audio, index) => {
+    audio.sinkId = "";
+    audio.setSinkId = (id) => {
+      calls.push([index, id]);
+      if (index === 0 && id === "A")
+        return new Promise((resolve) => {
+          finish = () => {
+            audio.sinkId = id;
+            resolve();
+          };
+        });
+      audio.sinkId = id;
+      return Promise.resolve();
+    };
+  });
+  const first = h.session.setOutputDevice("A");
+  const skipped = h.session.setOutputDevice("B");
+  const latest = h.session.setOutputDevice("");
+  await h.flush();
+  assert.deepEqual(calls, [
+    [0, "A"],
+    [1, "A"],
+  ]);
+  finish();
+  await Promise.all([first, skipped, latest]);
+  assert.deepEqual(
+    h.audios.map((audio) => audio.sinkId),
+    ["", ""]
+  );
+  assert.equal(h.session.getSnapshot().outputDevice, "");
+  assert.ok(!calls.some(([, id]) => id === "B"));
+  h.session.stop();
+});
+
+test("output queued latest failure restores the preceding successful choice", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  let finish;
+  h.audios.forEach((audio, index) => {
+    audio.sinkId = "";
+    audio.setSinkId = (id) => {
+      if (id === "B" && index === 1) return Promise.reject(new Error("gone"));
+      if (id === "A" && index === 0 && !finish)
+        return new Promise((resolve) => {
+          finish = () => {
+            audio.sinkId = id;
+            resolve();
+          };
+        });
+      audio.sinkId = id;
+      return Promise.resolve();
+    };
+  });
+  const first = h.session.setOutputDevice("A");
+  const latest = assert.rejects(h.session.setOutputDevice("B"));
+  finish();
+  await Promise.all([first, latest]);
+  assert.equal(h.session.getSnapshot().outputDevice, "A");
+  assert.deepEqual(
+    h.audios.map((audio) => audio.sinkId),
+    ["A", "A"]
+  );
+  h.session.stop();
+});
+
+test("output completion after stop and restart cannot mutate the new session", async () => {
+  const h = harness();
+  await h.welcome();
+  let finish;
+  h.audios[0].setSinkId = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  const old = h.session.setOutputDevice("stale");
+  h.session.stop();
+  await h.welcome();
+  await h.session.setOutputDevice("current");
+  finish();
+  await old;
+  assert.equal(h.session.getSnapshot().outputDevice, "current");
+  h.session.stop();
+});
+
+test("remote audio waits for routing, and a new choice blocks playback on the older route", async () => {
+  const h = harness();
+  await h.welcome();
+  await h.session.setOutputDevice("headset");
+  h.message({ type: "peer-joined", member_uid: "late" });
+  const audio = h.audios.at(-1);
+  let routed;
+  const played = [];
+  audio.sinkId = "";
+  audio.setSinkId = (id) =>
+    new Promise((resolve) => {
+      routed = () => {
+        audio.sinkId = id;
+        resolve();
+      };
+    });
+  audio.play = async () => {
+    played.push(audio.sinkId);
+  };
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(audio.autoplay, false);
+  assert.deepEqual(played, []);
+  const next = h.session.setOutputDevice("speakers");
+  routed();
+  await h.flush();
+  assert.deepEqual(played, []);
+  routed();
+  await next;
+  assert.deepEqual(played, ["speakers"]);
+  h.session.stop();
+});
+
+test("new peer route failure never plays default, including playback retry, and recovers explicitly", async () => {
+  const h = harness();
+  await h.welcome();
+  await h.session.setOutputDevice("headset");
+  h.message({ type: "peer-joined", member_uid: "late" });
+  const audio = h.audios.at(-1);
+  let plays = 0,
+    refused = true;
+  audio.play = async () => {
+    plays++;
+  };
+  audio.setSinkId = async (id) => {
+    if (refused) throw new Error("unplugged");
+    audio.sinkId = id;
+  };
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(plays, 0);
+  assert.match(h.session.getSnapshot().error, /output/i);
+  await assert.rejects(h.session.retryPlayback());
+  assert.equal(plays, 0);
+  refused = false;
+  await h.session.retryPlayback();
+  assert.equal(plays, 1);
+  assert.equal(audio.sinkId, "headset");
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("removed peer never plays after pending routing, while unsupported default output still plays", async () => {
+  const h = harness();
+  await h.welcome();
+  let routed,
+    plays = 0;
+  h.audios[0].play = async () => {
+    plays++;
+  };
+  h.audios[0].setSinkId = () =>
+    new Promise((resolve) => {
+      routed = resolve;
+    });
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  h.message({ type: "peer-left", member_uid: "peer0" });
+  routed();
+  await h.flush();
+  assert.equal(plays, 0);
+  h.message({ type: "peer-joined", member_uid: "fresh" });
+  h.audios[1].setSinkId = undefined;
+  h.audios[1].play = async () => {
+    plays++;
+  };
+  h.pcs[1].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(plays, 1);
+  h.session.stop();
+});
+
+test("routed playback rejection stays visible and successful retry clears it", async () => {
+  const h = harness();
+  await h.welcome();
+  let refuse = true;
+  h.audios[0].play = async () => {
+    if (refuse) throw new Error("gesture");
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /playback/i);
+  await assert.rejects(h.session.retryPlayback(), /playback/i);
+  refuse = false;
+  await h.session.retryPlayback();
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("an unanswered play promise cannot block a newer output route", async () => {
+  const h = harness();
+  await h.welcome();
+  let finishPlay;
+  h.audios[0].play = () =>
+    new Promise((resolve) => {
+      finishPlay = resolve;
+    });
+  h.audios[0].setSinkId = async (id) => {
+    h.audios[0].sinkId = id;
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  const next = h.session.setOutputDevice("new-headset");
+  await h.flush();
+  assert.equal(h.audios[0].sinkId, "new-headset");
+  finishPlay();
+  await next;
+  h.session.stop();
+});
+
+test("a departed peer's delayed routing failure does not roll back current peers", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  let refuse;
+  h.audios[0].setSinkId = () =>
+    new Promise((_, reject) => {
+      refuse = reject;
+    });
+  h.audios[1].setSinkId = async (id) => {
+    h.audios[1].sinkId = id;
+  };
+  const choice = h.session.setOutputDevice("headset");
+  h.message({ type: "peer-left", member_uid: "peer0" });
+  refuse(new Error("departed"));
+  await choice;
+  assert.equal(h.audios[1].sinkId, "headset");
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("native requested volume stays explicitly pending and refusal keeps the last acknowledged level", async () => {
+  let answer = () => Promise.resolve({});
+  const { h, calls } = nativeVolumeHarness((request) => answer(request));
+  await h.welcome("a", 2);
+  let refuse;
+  answer = () =>
+    new Promise((_, reject) => {
+      refuse = reject;
+    });
+  h.session.setMemberVolume("peer0", 0);
+  assert.equal(volumeOf(h, "peer0"), 0);
+  assert.match(h.session.getSnapshot().error, /pending.*requested/i);
+  refuse(new Error("busy"));
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /refused.*requested/i);
+  assert.equal(h.session.getSnapshot().peers.length, 2);
+  assert.equal(calls.filter((call) => call.op === "peer_close").length, 0);
+  answer = () => Promise.resolve({});
+  h.session.setMemberVolume("peer1", 0.5);
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /refused/i, "another peer cannot clear the refusal");
+  h.session.setMemberVolume("peer0", 0);
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("native superseded gain failure stays pending until latest effective gain is acknowledged", async () => {
+  let answer = () => Promise.resolve({});
+  const { h, volumes } = nativeVolumeHarness((request) => answer(request));
+  await h.welcome();
+  const pending = [];
+  answer = () =>
+    new Promise((resolve, reject) => {
+      pending.push({ resolve, reject });
+    });
+  h.session.setVolume(0);
+  h.session.setMemberVolume("peer0", 0.2);
+  h.session.setVolume(0.5);
+  assert.equal(pending.length, 1);
+  pending[0].reject(new Error("busy"));
+  await h.flush();
+  assert.equal(pending.length, 2);
+  assert.equal(volumes().at(-1).volume, 0.1);
+  assert.match(h.session.getSnapshot().error, /pending/i);
+  assert.doesNotMatch(h.session.getSnapshot().error, /refused/i);
+  pending[1].resolve({});
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("native stale gain failures cannot affect a replacement peer or a stopped session", async () => {
+  let answer = () => Promise.resolve({});
+  const { h } = nativeVolumeHarness((request) => answer(request));
+  await h.welcome();
+  let refuse;
+  answer = () =>
+    new Promise((_, reject) => {
+      refuse = reject;
+    });
+  h.session.setMemberVolume("peer0", 0);
+  assert.match(h.session.getSnapshot().error, /pending/i);
+  h.message({ type: "peer-left", member_uid: "peer0" });
+  answer = () => Promise.resolve({});
+  h.message({ type: "peer-joined", member_uid: "peer0" });
+  await h.flush();
+  refuse(new Error("old"));
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+  answer = () =>
+    new Promise((_, reject) => {
+      refuse = reject;
+    });
+  h.session.setVolume(0);
+  h.session.stop();
+  refuse(new Error("stopped"));
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+});
+
+test("native return to acknowledged volume stays pending behind an older in-flight change", async () => {
+  let answer = () => Promise.resolve({});
+  const { h, volumes } = nativeVolumeHarness((request) => answer(request));
+  await h.welcome();
+  h.session.setMemberVolume("peer0", 0.2);
+  await h.flush();
+  const pending = [];
+  answer = () =>
+    new Promise((resolve) => {
+      pending.push(resolve);
+    });
+  h.session.setMemberVolume("peer0", 0.8);
+  h.session.setMemberVolume("peer0", 0.2);
+  assert.match(h.session.getSnapshot().error, /pending/i);
+  assert.equal(pending.length, 1);
+  pending[0]({});
+  await h.flush();
+  assert.equal(volumes().at(-1).volume, 0.2);
+  assert.match(h.session.getSnapshot().error, /pending/i);
+  pending[1]({});
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("native refusal remains uncertain when the requested value matches an older acknowledgement", async () => {
+  let answer = () => Promise.resolve({});
+  const { h } = nativeVolumeHarness((request) => answer(request));
+  await h.welcome();
+  h.session.setMemberVolume("peer0", 0.2);
+  await h.flush();
+  const pending = [];
+  answer = () =>
+    new Promise((_, reject) => {
+      pending.push(reject);
+    });
+  h.session.setMemberVolume("peer0", 0.8);
+  h.session.setMemberVolume("peer0", 0.2);
+  pending[0](new Error("response lost"));
+  await h.flush();
+  pending[1](new Error("response lost"));
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /refused.*not yet confirmed/i);
+  h.session.stop();
+});
+
+function playingPair(h) {
+  const plays = h.audios.map(() => 0);
+  h.audios.forEach((audio, index) => {
+    audio.sinkId = "";
+    audio.play = async () => {
+      plays[index]++;
+    };
+  });
+  h.pcs.forEach((pc) => pc.ontrack({ track: { kind: "audio" }, streams: [h.stream([])] }));
+  return plays;
+}
+
+test("a speaker switch that never answers is given up: the call keeps playing and a later choice works", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const plays = playingPair(h);
+  await h.flush();
+  assert.deepEqual(plays, [1, 1]);
+  h.audios.forEach((audio, index) => {
+    audio.setSinkId = (id) => {
+      if (id === "hung" && index === 0) return new Promise(() => {});
+      audio.sinkId = id;
+      return Promise.resolve();
+    };
+  });
+  let outcome;
+  void h.session.setOutputDevice("hung").then(
+    () => (outcome = "resolved"),
+    (error) => (outcome = error.message)
+  );
+  await h.tick(4999);
+  assert.equal(outcome, undefined);
+  await h.tick(1);
+  assert.match(String(outcome), /could not be changed/, "a hung switch never settled");
+  const snapshot = h.session.getSnapshot();
+  assert.match(snapshot.error, /could not be changed/);
+  assert.equal(snapshot.outputDevice, "");
+  assert.deepEqual(
+    h.audios.map((audio) => audio.sinkId),
+    ["", ""]
+  );
+  assert.deepEqual(plays, [2, 2], "the call stayed paused after the switch was given up");
+  await h.session.setOutputDevice("speakers");
+  assert.equal(h.session.getSnapshot().outputDevice, "speakers");
+  assert.equal(h.session.getSnapshot().error, null);
+  assert.deepEqual(
+    h.audios.map((audio) => audio.sinkId),
+    ["speakers", "speakers"]
+  );
+  h.session.stop();
+  assert.equal(h.timers.size, 0);
+});
+
+test("a hung rollback is bounded too and leaves playback paused with its advice", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  playingPair(h);
+  await h.flush();
+  h.audios.forEach((audio, index) => {
+    audio.setSinkId = (id) => {
+      if (id === "headset" && index === 1) return Promise.reject(new Error("gone"));
+      if (id === "" && index === 0) return new Promise(() => {});
+      audio.sinkId = id;
+      return Promise.resolve();
+    };
+  });
+  let outcome;
+  void h.session.setOutputDevice("headset").catch((error) => (outcome = error.message));
+  await h.flush();
+  await h.tick(4999);
+  assert.equal(outcome, undefined);
+  await h.tick(1);
+  assert.match(String(outcome), /paused/);
+  assert.match(h.session.getSnapshot().error, /paused/);
+  h.session.stop();
+});
+
+test("a reconnect lets go of a switch that never answers", async () => {
+  const h = harness();
+  await h.welcome();
+  h.audios[0].setSinkId = () => new Promise(() => {});
+  void h.session.setOutputDevice("hung");
+  await h.flush();
+  h.sockets[0].onclose({ code: 1006 });
+  await h.tick(2000);
+  h.message({ type: "welcome", me: "a", peers: [{ member_uid: "peer0" }], ...turn });
+  await h.flush();
+  let plays = 0;
+  h.audios.at(-1).play = async () => {
+    plays++;
+  };
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(plays, 1, "the rebuilt teammate never played");
+  let settled = false;
+  void h.session.setOutputDevice("").then(() => (settled = true));
+  await h.flush();
+  assert.equal(settled, true, "a choice after the reconnect waited on the dead switch");
+  // The dead switch answering nobody is not a confirmed route.
+  await h.tick(5000);
+  assert.equal(h.session.getSnapshot().outputDevice, "");
+  h.session.stop();
+  assert.equal(h.timers.size, 0);
+});
+
+test("a dead switch the reconnect let go of is not applied by itself after its timeout", async () => {
+  const h = harness();
+  await h.welcome();
+  h.audios[0].setSinkId = () => new Promise(() => {});
+  void h.session.setOutputDevice("hung");
+  await h.flush();
+  h.sockets[0].onclose({ code: 1006 });
+  await h.tick(6000);
+  assert.equal(h.session.getSnapshot().outputDevice, "", "a switch nobody answered was kept");
+  h.session.stop();
+});
+
+test("a switch the reconnect let go of cannot land over a newer choice", async () => {
+  const h = harness();
+  await h.welcome();
+  let landed;
+  h.audios[0].setSinkId = () =>
+    new Promise((resolve) => {
+      landed = resolve;
+    });
+  void h.session.setOutputDevice("old");
+  await h.flush();
+  h.sockets[0].onclose({ code: 1006 });
+  await h.session.setOutputDevice("new");
+  landed();
+  await h.flush();
+  assert.equal(h.session.getSnapshot().outputDevice, "new");
+  h.session.stop();
+});
+
+test("a timed-out switch that answers late is not left over the newer route", async () => {
+  const h = harness();
+  await h.welcome();
+  playingPair(h);
+  await h.flush();
+  let late;
+  const calls = [];
+  h.audios[0].setSinkId = (id) => {
+    calls.push(id);
+    if (id === "hung")
+      return new Promise((resolve) => {
+        late = () => {
+          h.audios[0].sinkId = id;
+          resolve();
+        };
+      });
+    h.audios[0].sinkId = id;
+    return Promise.resolve();
+  };
+  void h.session.setOutputDevice("hung").catch(() => {});
+  await h.tick(5000);
+  await h.session.setOutputDevice("speakers");
+  late();
+  await h.flush();
+  assert.equal(h.session.getSnapshot().outputDevice, "speakers");
+  assert.equal(h.session.getSnapshot().error, null);
+  assert.equal(
+    h.audios[0].sinkId,
+    "speakers",
+    "the late answer moved the teammate off the shown output"
+  );
+  assert.deepEqual(calls, ["hung", "speakers", "speakers"]);
+  h.session.stop();
+});
+
+test("a switch still pending at Leave cannot land in the next session, even without a newer choice", async () => {
+  const h = harness();
+  await h.welcome();
+  let landed;
+  h.audios[0].setSinkId = () =>
+    new Promise((resolve) => {
+      landed = resolve;
+    });
+  void h.session.setOutputDevice("stale");
+  await h.flush();
+  h.session.stop();
+  await h.welcome();
+  landed();
+  await h.flush();
+  assert.equal(h.session.getSnapshot().outputDevice, "");
+  h.session.stop();
+});
+
+test("a switch still pending at Leave cannot free the next session's queue", async () => {
+  const h = harness();
+  await h.welcome();
+  let landed;
+  h.audios[0].setSinkId = () =>
+    new Promise((resolve) => {
+      landed = resolve;
+    });
+  void h.session.setOutputDevice("stale");
+  await h.flush();
+  h.session.stop();
+  await h.welcome("a", 2);
+  const [first, second] = h.audios.slice(-2);
+  const calls = [];
+  let finishA;
+  first.setSinkId = (id) => {
+    calls.push(id);
+    if (id === "A")
+      return new Promise((resolve) => {
+        finishA = () => {
+          first.sinkId = id;
+          resolve();
+        };
+      });
+    first.sinkId = id;
+    return Promise.resolve();
+  };
+  second.setSinkId = async (id) => {
+    if (id === "A") throw new Error("gone");
+    second.sinkId = id;
+  };
+  const a = h.session.setOutputDevice("A").catch(() => {});
+  const b = h.session.setOutputDevice("B");
+  await h.flush();
+  // The old session's switch answers while A is still running.
+  landed();
+  await h.flush();
+  finishA();
+  await Promise.all([a, b]);
+  await h.flush();
+  // One at a time: A fails and is rolled back, then B lands on both.
+  assert.deepEqual(calls, ["A", "", "B"], "two output transactions ran at once");
+  assert.equal(h.session.getSnapshot().outputDevice, "B");
+  assert.equal(first.sinkId, "B");
+  h.session.stop();
+});
+
+function countingAudio(audio) {
+  const log = { plays: 0, pauses: 0, sinks: [] };
+  audio.play = async () => {
+    log.plays++;
+  };
+  audio.pause = () => {
+    log.pauses++;
+  };
+  audio.setSinkId = async (id) => {
+    log.sinks.push(id);
+    audio.sinkId = id;
+  };
+  return log;
+}
+
+test("a teammate who joins is routed and started alone: everyone already playing is left alone", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const logs = h.audios.map(countingAudio);
+  await h.session.setOutputDevice("headset");
+  h.pcs.forEach((pc) => pc.ontrack({ track: { kind: "audio" }, streams: [h.stream([])] }));
+  await h.flush();
+  assert.deepEqual(
+    logs.map((log) => log.plays),
+    [1, 1]
+  );
+  const before = logs.map((log) => ({ pauses: log.pauses, sinks: log.sinks.length }));
+
+  h.message({ type: "peer-joined", member_uid: "late", display_name: "Late" });
+  const late = countingAudio(h.audios.at(-1));
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.deepEqual(late.sinks, ["headset"]);
+  assert.equal(late.plays, 1);
+  assert.deepEqual(
+    logs.map((log) => ({ pauses: log.pauses, sinks: log.sinks.length })),
+    before,
+    "a joiner paused or re-routed teammates who were already playing"
+  );
+
+  // A joiner whose device refuses is paused alone; nobody is rolled back.
+  h.message({ type: "peer-joined", member_uid: "broken", display_name: "Broken" });
+  const broken = h.audios.at(-1);
+  let brokenPlays = 0;
+  broken.play = async () => {
+    brokenPlays++;
+  };
+  broken.setSinkId = async () => {
+    throw new Error("gone");
+  };
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(brokenPlays, 0);
+  assert.match(h.session.getSnapshot().error, /output/i);
+  assert.equal(h.session.getSnapshot().outputDevice, "headset");
+  assert.deepEqual(
+    logs.map((log) => ({ pauses: log.pauses, sinks: log.sinks.length })),
+    before,
+    "one joiner's failed route touched the others"
+  );
+  h.session.stop();
+});
+
+test("a rebuilt teammate link is routed alone", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  h.sockets[0].autoPong = true;
+  const logs = h.audios.map(countingAudio);
+  await h.session.setOutputDevice("headset");
+  h.pcs[1].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  const before = { pauses: logs[1].pauses, sinks: logs[1].sinks.length };
+  // peer0 fails (no restartIce in this runtime) and is rebuilt after the backoff.
+  h.pcs[0].connectionState = "failed";
+  h.pcs[0].onconnectionstatechange();
+  await h.tick(15_000);
+  assert.equal(h.pcs.length, 3);
+  const rebuilt = countingAudio(h.audios.at(-1));
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.deepEqual(rebuilt.sinks, ["headset"]);
+  assert.equal(rebuilt.plays, 1);
+  assert.deepEqual({ pauses: logs[1].pauses, sinks: logs[1].sinks.length }, before);
+  h.session.stop();
+});
+
+test("a teammate who joins during a speaker switch plays at once and then follows the switch", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  let landed;
+  h.audios[0].setSinkId = (id) =>
+    new Promise((resolve) => {
+      landed = () => {
+        h.audios[0].sinkId = id;
+        resolve();
+      };
+    });
+  const choice = h.session.setOutputDevice("speakers");
+  await h.flush();
+  h.message({ type: "peer-joined", member_uid: "late", display_name: "Late" });
+  const late = countingAudio(h.audios.at(-1));
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.deepEqual(late.sinks, [""], "the joiner waited on another teammate's switch");
+  assert.equal(late.plays, 1);
+  landed();
+  await choice;
+  await h.flush();
+  assert.equal(h.session.getSnapshot().outputDevice, "speakers");
+  assert.deepEqual(late.sinks, ["", "speakers"], "the joiner stayed on the old output");
+  h.session.stop();
+});
+
+test("after a refused choice a joiner goes to the output still shown, and plays", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  const first = countingAudio(h.audios[0]);
+  await h.session.setOutputDevice("headset");
+  h.audios[0].setSinkId = async (id) => {
+    first.sinks.push(id);
+    if (id === "broken") throw new Error("gone");
+    h.audios[0].sinkId = id;
+  };
+  await assert.rejects(h.session.setOutputDevice("broken"));
+  assert.equal(h.session.getSnapshot().outputDevice, "headset");
+  h.message({ type: "peer-joined", member_uid: "late", display_name: "Late" });
+  const late = countingAudio(h.audios.at(-1));
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.deepEqual(late.sinks, ["headset"], "the joiner was sent to the refused output");
+  assert.equal(late.plays, 1);
+  assert.doesNotMatch(h.session.getSnapshot().error, /paused/);
+  h.session.stop();
+});
+
+test("retrying playback after a refused choice routes only the stalled teammate, to the shown output", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  const first = countingAudio(h.audios[0]);
+  await h.session.setOutputDevice("headset");
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  h.message({ type: "peer-joined", member_uid: "late", display_name: "Late" });
+  const lateAudio = h.audios.at(-1);
+  const late = countingAudio(lateAudio);
+  let refuse = true;
+  lateAudio.setSinkId = async (id) => {
+    late.sinks.push(id);
+    if (refuse) throw new Error("busy");
+    lateAudio.sinkId = id;
+  };
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(late.plays, 0);
+  h.audios[0].setSinkId = async (id) => {
+    first.sinks.push(id);
+    if (id === "broken") throw new Error("gone");
+    h.audios[0].sinkId = id;
+  };
+  await assert.rejects(h.session.setOutputDevice("broken"));
+  const before = { pauses: first.pauses, sinks: first.sinks.length };
+  refuse = false;
+  late.sinks.length = 0;
+  await h.session.retryPlayback();
+  assert.deepEqual(late.sinks, ["headset"], "the retry used the refused output");
+  assert.equal(late.plays, 1);
+  assert.deepEqual(
+    { pauses: first.pauses, sinks: first.sinks.length },
+    before,
+    "the retry paused or re-routed a teammate who was playing"
+  );
+  h.session.stop();
+});
+
+test("a speaker choice that was applied resolves even when playback is refused", async () => {
+  const h = harness();
+  await h.welcome();
+  h.audios[0].play = async () => {
+    throw new Error("NotAllowedError");
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  await h.session.setOutputDevice("headset");
+  assert.equal(h.session.getSnapshot().outputDevice, "headset");
+  assert.equal(h.audios[0].sinks.at(-1), "headset");
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /Allow audio playback/);
+  h.session.stop();
+});
+
+test("a play() answered after its teammate left neither plays again nor reports", async () => {
+  const h = harness();
+  await h.welcome();
+  let plays = 0,
+    refusePlay;
+  h.audios[0].play = () => {
+    plays++;
+    return new Promise((_, reject) => {
+      refusePlay = reject;
+    });
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(plays, 1);
+  // A second start while the first play() is unanswered asks to play again.
+  await h.session.retryPlayback();
+  h.message({ type: "peer-left", member_uid: "peer0" });
+  refusePlay(new Error("NotAllowedError"));
+  await h.flush();
+  assert.equal(plays, 1, "a teammate who left was played again");
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("without setSinkId only the system default is accepted, and it still plays", async () => {
+  const h = harness();
+  await h.welcome();
+  let plays = 0;
+  h.audios[0].setSinkId = undefined;
+  h.audios[0].play = async () => {
+    plays++;
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(plays, 1);
+  await assert.rejects(h.session.setOutputDevice("headset"), /could not be changed/);
+  assert.equal(
+    h.session.getSnapshot().outputDevice,
+    "",
+    "an output that cannot be selected was shown"
+  );
+  await h.flush();
+  assert.equal(plays, 2, "the call did not resume on the system default");
+  await h.session.setOutputDevice("");
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("audio output unavailable outranks volume advice", async () => {
+  const { h, events } = nativeVolumeHarness(() => new Promise(() => {}));
+  await h.welcome("z", 2);
+  h.session.setMemberVolume("peer0", 0.5);
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /pending/);
+  events[0]({ v: 1, event: "ended", session: "native-1", peer: "peer1", reason: "sink" });
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, "Audio output is unavailable.");
+  h.session.stop();
+});
+
+test("a fresh native join shows no volume advice until the user changes a level", async () => {
+  const { h } = nativeVolumeHarness(() => new Promise(() => {}));
+  await h.welcome("z", 2);
+  assert.equal(h.session.getSnapshot().error, null, "an untouched join said a volume was pending");
+  h.session.setMemberVolume("peer0", 0.4);
+  assert.match(h.session.getSnapshot().error, /pending/);
+  h.session.stop();
+});
+
+test("a remembered level is reported pending until the rebuilt helper peer confirms it", async () => {
+  const calls = [];
+  let stallCreate = false;
+  const h = harness({
+    nativeVoice: () => ({
+      async start() {
+        return "native-1";
+      },
+      stop() {},
+      call(request) {
+        calls.push(request);
+        if (request.op === "peer_create" && stallCreate) return new Promise(() => {});
+        return Promise.resolve({});
+      },
+      async stats() {
+        return null;
+      },
+    }),
+  });
+  await h.welcome("z", 1);
+  h.session.setMemberVolume("peer0", 0);
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+  stallCreate = true;
+  h.message({ type: "peer-joined", member_uid: "peer0", display_name: "Peer" });
+  await h.flush();
+  assert.equal(volumeOf(h, "peer0"), 0);
+  assert.match(
+    h.session.getSnapshot().error,
+    /pending/,
+    "the slider showed 0 while the new helper peer was still at its default"
+  );
+  h.session.stop();
+});
+
+test("enabling the microphone meter never pauses or re-routes audio", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const logs = h.audios.map(countingAudio);
+  await h.session.setOutputDevice("headset");
+  h.pcs.forEach((pc) => pc.ontrack({ track: { kind: "audio" }, streams: [h.stream([])] }));
+  await h.flush();
+  const before = JSON.stringify(logs);
+  h.session.resumeInputMeter();
+  await h.flush();
+  assert.equal(JSON.stringify(logs), before);
+  h.session.stop();
+});
+
+test("output failures use the copy the presentation passes through", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  h.audios.forEach((audio, index) => {
+    audio.sinkId = "";
+    audio.setSinkId = async (id) => {
+      if (id === "headset" && index === 1) throw new Error("gone");
+      if (id === "" && index === 0) throw new Error("also gone");
+      audio.sinkId = id;
+    };
+  });
+  await assert.rejects(h.session.setOutputDevice("headset"));
+  assert.equal(
+    h.session.getSnapshot().error,
+    "Audio output did not respond. Playback is paused; choose Retry audio output."
+  );
+  h.session.stop();
+  const ok = harness();
+  await ok.welcome();
+  ok.audios[0].setSinkId = async () => {
+    throw new Error("gone");
+  };
+  await assert.rejects(ok.session.setOutputDevice("headset"));
+  assert.equal(
+    ok.session.getSnapshot().error,
+    "Audio output could not be changed. The previous output is still in use; choose another output to try again."
+  );
+  ok.session.stop();
+});
+
+test("Retry audio output re-routes a teammate whose rollback failed and clears the paused advice", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const plays = playingPair(h);
+  await h.flush();
+  let stuck = true;
+  h.audios.forEach((audio, index) => {
+    audio.setSinkId = async (id) => {
+      if (id === "headset" && index === 1) throw new Error("gone");
+      if (id === "" && index === 0 && stuck) throw new Error("also gone");
+      audio.sinkId = id;
+    };
+  });
+  await assert.rejects(h.session.setOutputDevice("headset"), /paused/);
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /Retry audio output/);
+  // The teammate whose rollback worked is back on the confirmed output and playing.
+  assert.equal(plays[1], 2);
+  assert.equal(plays[0], 1);
+  stuck = false;
+  await h.session.retryPlayback();
+  assert.equal(h.audios[0].sinkId, "");
+  assert.equal(plays[0], 2);
+  assert.doesNotMatch(h.session.getSnapshot().error, /paused/);
+  assert.match(h.session.getSnapshot().error, /could not be changed/);
   h.session.stop();
 });
