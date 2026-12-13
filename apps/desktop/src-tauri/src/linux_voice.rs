@@ -135,14 +135,13 @@ fn validate_request(request: &Value) -> Result<(), String> {
                 return fail();
             }
         }
-        "local_description" => {
+        "local_description"
             if !matches!(
                 obj.get("type").and_then(Value::as_str),
                 Some("offer" | "answer")
-            ) || obj.get("ice_restart").is_some_and(|v| !v.is_boolean())
-            {
-                return fail();
-            }
+            ) || obj.get("ice_restart").is_some_and(|v| !v.is_boolean()) =>
+        {
+            return fail();
         }
         "remote_description" => {
             let Some(description) = obj.get("description").and_then(Value::as_object) else {
@@ -201,15 +200,13 @@ fn validate_request(request: &Value) -> Result<(), String> {
                 || candidate.get("sdpMLineIndex").and_then(Value::as_u64) != Some(0)
                 || candidate
                     .get("sdpMid")
-                    .is_some_and(|s| !s.is_null() && !s.as_str().is_some_and(|s| s.len() <= 64))
+                    .is_some_and(|s| !s.is_null() && s.as_str().is_none_or(|s| s.len() > 64))
             {
                 return fail();
             }
         }
-        "mute" => {
-            if !obj.get("muted").is_some_and(Value::is_boolean) {
-                return fail();
-            }
+        "mute" if !obj.get("muted").is_some_and(Value::is_boolean) => {
+            return fail();
         }
         "volume"
             if !obj
