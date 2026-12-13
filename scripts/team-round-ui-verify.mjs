@@ -885,6 +885,12 @@ export const SCENES = {
             assert(await retry.isDisabled());
             await shown(page, "Checking voice…");
           } else await shown(page, "Voice check could not finish. Try again.");
+          // The check result is the announced header status, printed once.
+          const status = checking ? "Checking voice…" : "Voice check could not finish. Try again.";
+          assert.equal(
+            await page.getByText(status, { exact: true }).filter({ visible: true }).count(),
+            1
+          );
           assert(await page.getByRole("button", { name: "Join voice", exact: true }).isDisabled());
           assert.equal(
             await page.evaluate(() => window.__invokes.includes("linux_voice_start")),

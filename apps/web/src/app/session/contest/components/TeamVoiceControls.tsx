@@ -442,6 +442,13 @@ export function TeamVoiceControls({
         ? "Team status is reconnecting. Your work is safe."
         : "Team status is unavailable."
       : null;
+  // A Linux voice check result is already the header status; repeating it
+  // here printed the same sentence twice.
+  const footerNotice = !supportsRtc
+    ? linuxNative && typeof nativeCheck === "string"
+      ? null
+      : "Ask your organizer for a supported app build or device. You can continue with team parts."
+    : (voiceErrorAdvice(snapshot?.error ?? null) ?? message ?? projectionMessage);
   const members =
     membersTarget && renderMembers
       ? createPortal(
@@ -603,15 +610,7 @@ export function TeamVoiceControls({
               </HStack>
             </VStack>
           )}
-          {(!supportsRtc || message || projectionMessage || snapshot?.error) && (
-            <Text role="status">
-              {!supportsRtc
-                ? linuxNative && typeof nativeCheck === "string"
-                  ? nativeCheck
-                  : "Ask your organizer for a supported app build or device. You can continue with team parts."
-                : (voiceErrorAdvice(snapshot?.error ?? null) ?? message ?? projectionMessage)}
-            </Text>
-          )}
+          {footerNotice && <Text role="status">{footerNotice}</Text>}
           {linuxNative && (
             <Text>
               Linux voice uses the system microphone and speakers. In-app device selection is

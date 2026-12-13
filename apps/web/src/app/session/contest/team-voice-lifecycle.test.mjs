@@ -826,3 +826,48 @@ test("the voice microphone picker offers only System default where named input i
   assert.deepEqual(options(false), ["default"]);
   assert.deepEqual(options(true), ["default", "built-in", "usb-headset"]);
 });
+
+test("a Linux voice check status is shown once, in the announced header status", () => {
+  const header = ui.match(/<Text role="status" aria-live="polite">\s*\{([^]*?)\}\s*<\/Text>/)?.[1];
+  const footer = ui.match(/const footerNotice =([^]*?);\n/)?.[1];
+  assert.ok(header, "header status must stay a polite live region");
+  assert.ok(footer, "footer notice must be computed once");
+  assert.match(ui, /\{footerNotice && <Text role="status">\{footerNotice\}<\/Text>\}/);
+  const run = (expression, scope) =>
+    new Function(...Object.keys(scope), `return (${expression});`)(...Object.values(scope));
+  const base = {
+    linuxNative: true,
+    supportsRtc: false,
+    snapshot: null,
+    team: { phase: { voice_open: true } },
+    message: null,
+    projectionMessage: null,
+    voiceStatusText: (status) => status,
+    voiceErrorAdvice: (error) => (error ? `advice: ${error}` : null),
+  };
+  for (const check of [
+    "Voice check could not finish. Try again.",
+    "Checking voice…",
+    "No microphone was found.",
+  ]) {
+    const scope = { ...base, nativeCheck: check, capabilityNotice: check };
+    assert.equal(run(header, scope), check);
+    assert.equal(run(footer, scope), null, check);
+  }
+  const unsupported = {
+    ...base,
+    nativeCheck: false,
+    capabilityNotice: "Voice unavailable in this app",
+  };
+  assert.match(run(footer, unsupported), /Ask your organizer/);
+  const windows = { ...base, linuxNative: false, nativeCheck: false, capabilityNotice: "x" };
+  assert.match(run(footer, windows), /Ask your organizer/);
+  const supported = {
+    ...base,
+    supportsRtc: true,
+    nativeCheck: null,
+    message: "You left team voice.",
+  };
+  assert.equal(run(footer, supported), "You left team voice.");
+  assert.equal(run(footer, { ...supported, message: null }), null);
+});
