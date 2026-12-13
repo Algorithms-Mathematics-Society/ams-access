@@ -7,7 +7,7 @@ import { Spinner } from "@astryxdesign/core/Spinner";
 import type { TeamIntegrationSummary } from "@/lib/team-vote";
 import { integrationStatus } from "@/lib/team-vote";
 const PENDING = new Set(["queued", "pending", "running", "judging"]);
-/** Failing checks named in the banner; the list under it has them all. */
+/** Failing checks named in the banner; the collapsed list above it has them all. */
 const NAMED_CHECKS = 3;
 /** A verdict is a judgement: it carries a word as well as a colour. */
 const verdict = (value: string | null, substituted = false) =>

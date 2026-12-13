@@ -137,7 +137,7 @@ test("the integration row counts the suite's own checks, not the parts'", () => 
 test("a suite that fails everywhere names a few checks, not all of them", () => {
   // The parser allows 200 checks of 200 characters. Joined into the banner's
   // title that is a wall of text above the verdict it was meant to explain;
-  // the full list is one click below it.
+  // the full list is one click away, in the collapsed list above the banner.
   const r = result();
   r.details.substitutions = [];
   r.details.integration_verdict = "WA";
