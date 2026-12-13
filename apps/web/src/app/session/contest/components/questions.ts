@@ -93,6 +93,10 @@ export type ContestMeta = {
   end_at: string | null;
   status: string;
   allowed_languages?: string[];
+  /** True in an individual benchmarking round, where submissions are timed
+   *  and the Judge panel replaces the Team one. Absent from an older server,
+   *  which has no such round. */
+  benchmarked?: boolean;
 };
 
 export type QuestionPayload = Partial<Question> & {

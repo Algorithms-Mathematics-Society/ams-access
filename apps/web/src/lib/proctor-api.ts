@@ -581,6 +581,10 @@ export type ContestIndex = {
   remaining_ms: number | null;
   phase: SessionPhase;
   verification_window_minutes: number;
+  /** Whether this contest measures the candidate's code — true in an
+   *  individual benchmarking round, which is what makes the Judge panel
+   *  appear. Absent from older servers, where no such round can exist. */
+  benchmarked?: boolean;
   /** Per-contest desktop lockdown settings. Absent from older servers, in
    *  which case the desktop applies the full default lockdown. */
   lockdown?: LockdownConfig | null;
