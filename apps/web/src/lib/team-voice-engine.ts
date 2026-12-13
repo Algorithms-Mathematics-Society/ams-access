@@ -32,6 +32,10 @@ export type TeamVoiceSnapshot = {
   volume: number;
   inputDevice: string;
   outputDevice: string;
+  /** A teammate's output did not respond and is paused until Retry audio
+   *  output routes it. Kept apart from `error`, which a higher-ranked message
+   *  can take over. */
+  outputPaused?: boolean;
   error: string | null;
   peers: TeamVoicePeer[];
 };
@@ -271,14 +275,16 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   }
   function emit(patch: Partial<TeamVoiceSnapshot> = {}) {
     if (patch.error !== undefined) error = patch.error;
+    const outputPaused = [...peers.values()].some(
+      (peer) => peer.kind === "browser" && peer.routeFailed
+    );
     snapshot = {
       ...snapshot,
       ...patch,
+      outputPaused,
       error:
         microphoneError ??
-        ([...peers.values()].some((peer) => peer.kind === "browser" && peer.routeFailed)
-          ? OUTPUT_PAUSED
-          : null) ??
+        (outputPaused ? OUTPUT_PAUSED : null) ??
         outputError ??
         ([...peers.values()].some((peer) => peer.kind === "browser" && peer.playbackRefused)
           ? "Allow audio playback to hear your team."

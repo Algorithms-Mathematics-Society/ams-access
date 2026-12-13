@@ -313,6 +313,7 @@ function renderVoiceSettings({
   renderMembers,
   suspended = false,
   error = null,
+  outputPaused = false,
   inputLevel = 0,
 } = {}) {
   const source = readFileSync(
@@ -321,7 +322,9 @@ function renderVoiceSettings({
   );
   const exports = {};
   let snapshotUsed = false;
-  const snapshot = connected ? { status, muted, mutePending, inputLevel, peers: [], error } : null;
+  const snapshot = connected
+    ? { status, muted, mutePending, inputLevel, peers: [], error, outputPaused }
+    : null;
   const jsx = (type, props) => ({ type, props });
   new Function(
     "require",
@@ -816,6 +819,7 @@ test("a paused output offers Retry audio output through the session-guarded repo
   const paused = renderVoiceSettings({
     connected: true,
     error: "Audio output did not respond. Playback is paused; choose Retry audio output.",
+    outputPaused: true,
   });
   assert.ok(
     findLabel(paused.settings, "Retry audio output"),
@@ -832,6 +836,32 @@ test("a paused output offers Retry audio output through the session-guarded repo
   const retry = source.match(/label="Retry audio output"[\s\S]*?report\(([\s\S]*?)\n\s*\)/);
   assert.ok(retry, "Retry audio output reports through the session-guarded report()");
   assert.match(retry[1], /\(voice\) => voice\.retryPlayback\(\)/);
+});
+
+test("Retry audio output follows the paused output, not the message that won the status line", (t) => {
+  asWebView(t);
+  // A microphone error outranks the paused output in the status line; the
+  // paused teammate still needs its retry.
+  const behindMicrophone = renderVoiceSettings({
+    connected: true,
+    error: "Native microphone could not be changed.",
+    outputPaused: true,
+  });
+  assert.ok(
+    findLabel(behindMicrophone.settings, "Retry audio output"),
+    "a paused output lost its retry behind a microphone error"
+  );
+  assert.equal(
+    findLabel(
+      renderVoiceSettings({
+        connected: true,
+        error: "Native microphone could not be changed.",
+      }).settings,
+      "Retry audio output"
+    ),
+    null,
+    "Retry audio output shown while output plays"
+  );
 });
 
 test("the voice status line shows the newest relevant message", () => {

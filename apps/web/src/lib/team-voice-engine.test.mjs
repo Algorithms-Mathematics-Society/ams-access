@@ -3017,8 +3017,10 @@ test("Retry audio output re-routes a teammate whose rollback failed and clears t
   // The teammate whose rollback worked is back on the confirmed output and playing.
   assert.equal(plays[1], 2);
   assert.equal(plays[0], 1);
+  assert.equal(h.session.getSnapshot().outputPaused, true);
   stuck = false;
   await h.session.retryPlayback();
+  assert.equal(h.session.getSnapshot().outputPaused, false);
   assert.equal(h.audios[0].sinkId, "");
   assert.equal(plays[0], 2);
   assert.doesNotMatch(h.session.getSnapshot().error, /paused/);
