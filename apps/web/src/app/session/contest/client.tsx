@@ -58,6 +58,7 @@ import {
 import {
   assignedWorkspaceLabel,
   teamWorkspaceAllowed,
+  judgeWorkspaceAllowed,
   teamWorkspaceLabels,
   teamPartAccess,
   teamSubmissionBlock,
@@ -147,6 +148,9 @@ const TeamLobbyMembers = dynamic(
   { ssr: false }
 );
 const TeamWorkspacePanel = dynamic(() => import("./components/TeamWorkspacePanel"), { ssr: false });
+const JudgeWorkspacePanel = dynamic(() => import("./components/JudgeWorkspacePanel"), {
+  ssr: false,
+});
 const TeamActivityNotices = dynamic(
   () => import("./components/TeamActivityNotices").then((m) => m.TeamActivityNotices),
   { ssr: false }
@@ -1849,6 +1853,7 @@ export default function ContestPageClient() {
         // cxxprobe judges C++ only, so there is nothing to negotiate. The old
         // `allowed_languages` came from a contest endpoint v2 does not have.
         allowed_languages: ["C++23"],
+        benchmarked: index.benchmarked === true,
       });
       setSelectedLanguage("C++23");
       setContestPhase(index.phase);
@@ -4611,6 +4616,7 @@ export default function ContestPageClient() {
   const currentQuestion = questions[activeQ];
   const currentQId = currentQuestion?.id ?? "";
   const inTeamWorkspace = desktopTeamRoom && lobbyState.status !== "solo";
+  const inJudgeWorkspace = judgeWorkspaceAllowed(lobbyState, contest?.benchmarked === true);
   const teamPartReadOnly = inTeamWorkspace && !teamPartAccess(lobbyState, currentQId).editable;
   const teamSubmitBlock = inTeamWorkspace ? teamSubmissionBlock(lobbyState, currentQId) : null;
   const teamPartLabels = inTeamWorkspace
@@ -5396,6 +5402,21 @@ export default function ContestPageClient() {
             markedQuestionIds={markedQuestionIds}
             workspaceControls={
               <>
+                {inJudgeWorkspace && (
+                  <JudgeWorkspacePanel
+                    contestUid={contestId}
+                    suspended={
+                      leaveConfirm ||
+                      criticalOverlayActive ||
+                      networkOverlayActive ||
+                      submitConfirm ||
+                      showSupportModal ||
+                      showSupportChat ||
+                      showMediaToggleWarning ||
+                      timeUpState !== "idle"
+                    }
+                  />
+                )}
                 {inTeamWorkspace && teamWorkspaceReady && (
                   <TeamWorkspacePanel
                     contestUid={contestId}

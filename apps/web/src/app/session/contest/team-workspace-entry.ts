@@ -19,6 +19,22 @@ export function teamWorkspaceAllowed(state: LobbyState, entered: boolean): boole
   return state.status === "solo" || (entered && assignedWorkspaceLabel(state) !== null);
 }
 
+/**
+ * Whether to offer the Judge panel: the individual benchmarking round's
+ * counterpart to the Team button.
+ *
+ * Two conditions, and both are load-bearing. The server's flag, because an
+ * individual benchmarking round creates no team round and so probes exactly
+ * like an ordinary contest -- the probe alone cannot tell them apart. And
+ * `solo`, because until the probe settles the status is "loading" or
+ * "error", and a Judge button that appeared then would also appear for a
+ * moment in a team round, next to the Team button, offering a panel whose
+ * endpoint would answer 404.
+ */
+export function judgeWorkspaceAllowed(state: LobbyState, benchmarked: boolean): boolean {
+  return benchmarked && state.status === "solo";
+}
+
 export type WorkspaceIdentity = {
   contestId: string;
   sessionId: string;
