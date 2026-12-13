@@ -22,6 +22,7 @@ mod keyboard_policy;
 mod kiosk_window;
 mod network_path;
 mod power;
+mod power_registration;
 mod remote_access;
 mod system_settings;
 mod watchdog;
