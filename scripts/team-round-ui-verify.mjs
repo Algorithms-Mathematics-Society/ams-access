@@ -142,6 +142,7 @@ export async function openScene(
     theme = "dark",
     platform,
     voice = false,
+    voiceFault,
     extra = {},
   }
 ) {
@@ -153,7 +154,7 @@ export async function openScene(
     (m) => m.type() === "error" && report.errors.push(`${name}: console ${m.text().slice(0, 300)}`)
   );
   await page.addInitScript(
-    ({ CONTEST, SESSION, ATTEMPT, theme, platform }) => {
+    ({ CONTEST, SESSION, ATTEMPT, theme, platform, voiceFault }) => {
       if (platform) Object.defineProperty(navigator, "platform", { value: platform });
       localStorage.setItem("ams_theme", theme);
       localStorage.setItem("ams_participant_token_v5", "team-ui-fixture-not-a-real-token");
@@ -174,6 +175,28 @@ export async function openScene(
         "ams_completed_setup_handoff",
         JSON.stringify({ contestId: CONTEST, sessionId: SESSION, entryAttemptId: ATTEMPT })
       );
+      if (voiceFault?.startsWith("output")) {
+        navigator.mediaDevices.enumerateDevices = async () => [
+          { kind: "audiooutput", deviceId: "default", label: "System default" },
+          { kind: "audiooutput", deviceId: "fixture-headset", label: "Fixture headset" },
+        ];
+        const sinks = new Map();
+        Object.defineProperty(HTMLMediaElement.prototype, "sinkId", {
+          get() {
+            return sinks.get(this)?.sink ?? "";
+          },
+        });
+        HTMLMediaElement.prototype.setSinkId = async function (sink) {
+          if (!sinks.has(this)) sinks.set(this, { index: sinks.size, sink: "" });
+          const state = sinks.get(this);
+          if (
+            (sink && state.index === 1) ||
+            (!sink && state.sink && voiceFault === "output-rollback")
+          )
+            throw new DOMException("Fixture output unavailable", "NotFoundError");
+          state.sink = sink;
+        };
+      }
       window.__invokes = [];
       const answers = {
         is_lockdown_engaged: true,
@@ -197,7 +220,7 @@ export async function openScene(
         event: { listen: () => Promise.resolve(() => {}) },
       };
     },
-    { CONTEST, SESSION, ATTEMPT, theme, platform }
+    { CONTEST, SESSION, ATTEMPT, theme, platform, voiceFault }
   );
   const now = team?.server_time ? Date.parse(team.server_time) : T0;
   await page.route("**/*", async (route) => {
@@ -327,7 +350,12 @@ export async function openScene(
           JSON.stringify({
             type: "welcome",
             me: "m0",
-            peers: [],
+            peers: voiceFault
+              ? [
+                  { member_uid: "m1", display_name: "Ben Okafor" },
+                  { member_uid: "m2", display_name: "Chen Li" },
+                ]
+              : [],
             ice_servers: [{ urls: "turn:127.0.0.1:9", username: "fixture", credential: "fixture" }],
             expires_at: now / 1000 + 3600,
           })
@@ -786,6 +814,24 @@ export const SCENES = {
   ],
 
   TeamVoiceControls: [
+    ...["output-partial", "output-rollback"].map((voiceFault) => [
+      voiceFault,
+      voiceScene(["Team voice settings", "Join voice", "Confirm join voice"], {
+        team: workspaceBoard(),
+        voiceFault,
+        after: async ({ page }) => {
+          await page.getByRole("combobox", { name: "Speakers", exact: true }).click();
+          await page.getByRole("option", { name: "Fixture headset", exact: true }).click();
+          await shown(
+            page,
+            voiceFault === "output-rollback"
+              ? "Audio output could not be restored. Playback is paused; choose an output to retry."
+              : "Audio output could not be changed. Choose an available output to retry."
+          );
+          assert(await page.getByRole("button", { name: "Leave voice", exact: true }).isEnabled());
+        },
+      }),
+    ]),
     [
       "unbroken-name-narrow",
       voiceScene(["Team voice settings", "Join voice"], {

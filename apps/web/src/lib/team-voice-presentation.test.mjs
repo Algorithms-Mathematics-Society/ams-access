@@ -45,3 +45,11 @@ test("native device problems get specific advice, not the network message", () =
     assert.notEqual(voiceErrorAdvice(reason), network);
   }
 });
+
+test("routing failures explain the preserved or paused output without network advice", () => {
+  for (const message of [
+    "Audio output could not be restored. Playback is paused; choose an output to retry.",
+    "Audio output could not be changed. Choose an available output to retry.",
+  ])
+    assert.equal(voiceErrorAdvice(message), message);
+});

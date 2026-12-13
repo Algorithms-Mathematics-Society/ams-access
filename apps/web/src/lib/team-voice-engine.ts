@@ -87,6 +87,10 @@ type BrowserPeer = PeerBase & {
   kind: "browser";
   pc: RTCPeerConnection;
   audio: HTMLAudioElement;
+  outputReady: boolean;
+  playPending?: Promise<void>;
+  playAgain?: boolean;
+  playbackRefused?: boolean;
   deadline?: ReturnType<typeof setTimeout>;
 };
 type NativePeer = PeerBase & {
@@ -192,6 +196,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   };
   let outputEpoch = 0;
   let outputBusy = false;
+  let outputDesired = "";
+  let outputPick = 0;
   let outputQueued: OutputChoice | null = null;
   let me = "",
     credentials: TeamVoiceCredentials | null = null,
@@ -227,6 +233,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       error:
         microphoneError ??
         outputError ??
+        ([...peers.values()].some((peer) => peer.kind === "browser" && peer.playbackRefused)
+          ? "Allow audio playback to hear your team."
+          : null) ??
         error ??
         (failedPeers.size ? "A teammate audio connection failed." : null),
       peers: [...peers.values()].map((p) => ({ ...p.view })).concat([...failedPeers.values()]),
@@ -438,6 +447,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       outputQueued = null;
       outputBusy = false;
       outputError = null;
+      outputDesired = snapshot.outputDevice;
     }
     microphoneError = null;
     snapshot = {
@@ -740,13 +750,15 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     if (!mic) return;
     const pc = d.rtc({ iceServers: credentials.ice_servers, iceTransportPolicy: "relay" });
     const audio = d.audio();
-    audio.autoplay = true;
+    // No remote track may autoplay before its selected output is confirmed.
+    audio.autoplay = false;
     const volume = memberVolumes.get(uid) ?? 1;
     audio.volume = snapshot.volume * volume;
     const p: BrowserPeer = {
       kind: "browser",
       pc,
       audio,
+      outputReady: false,
       view: {
         memberUid: uid,
         displayName: String(raw.display_name ?? "").slice(0, 160),
@@ -791,11 +803,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       const stream = event.streams[0] ?? d.stream([event.track]);
       p.view.stream = stream;
       audio.srcObject = stream;
-      if (snapshot.outputDevice && audio.setSinkId)
-        void audio.setSinkId(snapshot.outputDevice).catch(() => {});
-      void audio.play().catch(() => {
-        if (valid(g, p)) emit({ error: "Allow audio playback to hear your team." });
-      });
+      p.outputReady = false;
+      void queueOutput(outputDesired).catch(() => {});
       emit();
     };
     let restarts = 0;
@@ -1279,18 +1288,31 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   async function changeOutput(outputDevice: string, epoch: number) {
     const targets = [...peers.values()]
       .filter((p): p is BrowserPeer => p.kind === "browser")
-      .map((peer) => ({ peer, sink: peer.audio.sinkId ?? "" }));
+      .map((peer) => ({ peer, sink: peer.audio.sinkId ?? "", ready: peer.outputReady }));
+    for (const { peer } of targets) {
+      peer.audio.pause();
+      peer.outputReady = false;
+    }
     const results = await Promise.allSettled(
       targets.map(async ({ peer }) => {
-        if (!peer.audio.setSinkId) throw new Error("Output selection is unavailable.");
-        await peer.audio.setSinkId(outputDevice);
+        if (!peer.audio.setSinkId) {
+          if (outputDevice) throw new Error("Output selection is unavailable.");
+        } else await peer.audio.setSinkId(outputDevice);
       })
     );
-    if (results.some((result) => result.status === "rejected")) {
+    if (!active || epoch !== outputEpoch) return;
+    if (
+      results.some(
+        (result, index) =>
+          result.status === "rejected" &&
+          peers.get(targets[index].peer.view.memberUid) === targets[index].peer
+      )
+    ) {
       const restored = await Promise.allSettled(
-        targets.map(async ({ peer, sink }, index) => {
-          if (results[index].status === "fulfilled" && peers.get(peer.view.memberUid) === peer)
-            await peer.audio.setSinkId(sink);
+        targets.map(async ({ peer, sink, ready }, index) => {
+          if (epoch !== outputEpoch || peers.get(peer.view.memberUid) !== peer) return;
+          if (results[index].status === "fulfilled") await peer.audio.setSinkId?.(sink);
+          peer.outputReady = ready;
         })
       );
       const rollbackFailed = restored.some(
@@ -1302,7 +1324,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         ? "Audio output could not be restored. Playback is paused; choose an output to retry."
         : "Audio output could not be changed. Choose an available output to retry.";
       if (active && epoch === outputEpoch) {
-        if (rollbackFailed) for (const { peer } of targets) peer.audio.pause();
+        if (rollbackFailed) {
+          for (const { peer } of targets) peer.outputReady = false;
+        }
         outputError = message;
         emit();
       }
@@ -1310,9 +1334,60 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     }
     // Reconnect rebuilds peers; leaving or ending voice discards late results.
     if (active && epoch === outputEpoch) {
+      for (const { peer } of targets)
+        if (peers.get(peer.view.memberUid) === peer) peer.outputReady = true;
       outputError = null;
       emit({ outputDevice });
     }
+  }
+  async function playPeer(peer: BrowserPeer, epoch: number) {
+    if (!peer.outputReady || !peer.view.stream) return;
+    if (peer.playPending) {
+      peer.playAgain = true;
+      return;
+    }
+    const g = generation;
+    const pick = outputPick;
+    let refused = false;
+    peer.playPending = (async () => {
+      try {
+        await peer.audio.play();
+      } catch {
+        refused = true;
+      }
+    })();
+    await peer.playPending;
+    peer.playPending = undefined;
+    const current = valid(g, peer) && epoch === outputEpoch;
+    if (current && pick === outputPick) {
+      peer.playbackRefused = refused;
+      emit();
+    }
+    if (peer.playAgain) {
+      peer.playAgain = false;
+      if (current && !outputBusy && !outputQueued) void playPeer(peer, epoch).catch(() => {});
+    }
+    if (current && pick === outputPick && refused)
+      throw new Error("Allow audio playback to hear your team.");
+  }
+  async function playRouted(epoch: number) {
+    await Promise.all(
+      [...peers.values()].map((peer) =>
+        peer.kind === "browser" ? playPeer(peer, epoch) : undefined
+      )
+    );
+  }
+  function queueOutput(device: string): Promise<void> {
+    if (!active) return Promise.resolve();
+    outputDesired = device;
+    outputPick++;
+    for (const peer of peers.values()) if (peer.kind === "browser") peer.audio.pause();
+    return new Promise<void>((resolve, reject) => {
+      // At most one live transaction and one newest waiting choice.
+      outputQueued?.resolve();
+      outputQueued = { device, resolve, reject };
+      drainOutput();
+    });
   }
   function drainOutput() {
     if (outputBusy || !outputQueued) return;
@@ -1320,13 +1395,24 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     outputQueued = null;
     outputBusy = true;
     const epoch = outputEpoch;
-    void changeOutput(choice.device, epoch)
-      .then(choice.resolve, choice.reject)
-      .finally(() => {
-        if (epoch !== outputEpoch) return;
-        outputBusy = false;
+    const settle = (failure?: Error) => {
+      if (epoch !== outputEpoch) {
+        choice.resolve();
+        return;
+      }
+      outputBusy = false;
+      if (outputQueued) {
+        if (failure) choice.reject(failure);
+        else choice.resolve();
         drainOutput();
-      });
+      } else if (failure) {
+        choice.reject(failure);
+        void playRouted(epoch).catch(() => {});
+      } else {
+        void playRouted(epoch).then(choice.resolve, choice.reject);
+      }
+    };
+    void changeOutput(choice.device, epoch).then(() => settle(), settle);
   }
 
   return {
@@ -1406,13 +1492,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     },
     async retryPlayback() {
       inputMeter?.resume();
-      const g = generation;
-      await Promise.all(
-        [...peers.values()]
-          .filter((p): p is BrowserPeer => p.kind === "browser")
-          .map((p) => p.audio.play())
-      );
-      if (valid(g)) emit({ error: null });
+      if (options.nativeVoice) return;
+      await queueOutput(outputDesired);
     },
     /** Swap the microphone on a live call without dropping it.
      *
@@ -1432,13 +1513,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     setOutputDevice(device) {
       if (options.nativeVoice)
         return Promise.reject(new Error("Use the system audio output setting."));
-      if (!active) return Promise.resolve();
-      return new Promise<void>((resolve, reject) => {
-        // At most one live transaction and one newest waiting choice.
-        outputQueued?.resolve();
-        outputQueued = { device, resolve, reject };
-        drainOutput();
-      });
+      return queueOutput(device);
     },
     subscribe(listener) {
       listeners.add(listener);

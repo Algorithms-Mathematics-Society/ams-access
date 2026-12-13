@@ -27,6 +27,9 @@ export function voiceErrorAdvice(error: string | null): string | null {
       return "Your microphone could not be opened. Check your audio device and try again.";
     case "Audio service is unavailable.":
       return "Your computer’s sound service is not running. Restart it or your computer, then try voice again.";
+    case "Audio output could not be restored. Playback is paused; choose an output to retry.":
+    case "Audio output could not be changed. Choose an available output to retry.":
+      return error;
     case "Audio output is unavailable.":
       return "Audio output is unavailable. Connect speakers or a headset, then try voice again.";
     case "Native microphone could not be changed.":

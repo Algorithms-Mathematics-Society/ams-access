@@ -579,8 +579,7 @@ export function TeamVoiceControls({
             <Text role="status">
               {!supportsRtc
                 ? "Ask your organizer for a supported app build or device. You can continue with team parts."
-                : (message ??
-                  (snapshot?.error ? voiceErrorAdvice(snapshot.error) : projectionMessage))}
+                : (voiceErrorAdvice(snapshot?.error ?? null) ?? message ?? projectionMessage)}
             </Text>
           )}
           {connected && (

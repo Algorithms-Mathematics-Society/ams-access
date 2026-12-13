@@ -1949,3 +1949,151 @@ test("output completion after stop and restart cannot mutate the new session", a
   assert.equal(h.session.getSnapshot().outputDevice, "current");
   h.session.stop();
 });
+
+test("remote audio waits for routing, and a new choice blocks playback on the older route", async () => {
+  const h = harness();
+  await h.welcome();
+  await h.session.setOutputDevice("headset");
+  h.message({ type: "peer-joined", member_uid: "late" });
+  const audio = h.audios.at(-1);
+  let routed;
+  const played = [];
+  audio.sinkId = "";
+  audio.setSinkId = (id) =>
+    new Promise((resolve) => {
+      routed = () => {
+        audio.sinkId = id;
+        resolve();
+      };
+    });
+  audio.play = async () => {
+    played.push(audio.sinkId);
+  };
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(audio.autoplay, false);
+  assert.deepEqual(played, []);
+  const next = h.session.setOutputDevice("speakers");
+  routed();
+  await h.flush();
+  assert.deepEqual(played, []);
+  routed();
+  await next;
+  assert.deepEqual(played, ["speakers"]);
+  h.session.stop();
+});
+
+test("new peer route failure never plays default, including playback retry, and recovers explicitly", async () => {
+  const h = harness();
+  await h.welcome();
+  await h.session.setOutputDevice("headset");
+  h.message({ type: "peer-joined", member_uid: "late" });
+  const audio = h.audios.at(-1);
+  let plays = 0,
+    refused = true;
+  audio.play = async () => {
+    plays++;
+  };
+  audio.setSinkId = async (id) => {
+    if (refused) throw new Error("unplugged");
+    audio.sinkId = id;
+  };
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(plays, 0);
+  assert.match(h.session.getSnapshot().error, /output/i);
+  await assert.rejects(h.session.retryPlayback());
+  assert.equal(plays, 0);
+  refused = false;
+  await h.session.retryPlayback();
+  assert.equal(plays, 1);
+  assert.equal(audio.sinkId, "headset");
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("removed peer never plays after pending routing, while unsupported default output still plays", async () => {
+  const h = harness();
+  await h.welcome();
+  let routed,
+    plays = 0;
+  h.audios[0].play = async () => {
+    plays++;
+  };
+  h.audios[0].setSinkId = () =>
+    new Promise((resolve) => {
+      routed = resolve;
+    });
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  h.message({ type: "peer-left", member_uid: "peer0" });
+  routed();
+  await h.flush();
+  assert.equal(plays, 0);
+  h.message({ type: "peer-joined", member_uid: "fresh" });
+  h.audios[1].setSinkId = undefined;
+  h.audios[1].play = async () => {
+    plays++;
+  };
+  h.pcs[1].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(plays, 1);
+  h.session.stop();
+});
+
+test("routed playback rejection stays visible and successful retry clears it", async () => {
+  const h = harness();
+  await h.welcome();
+  let refuse = true;
+  h.audios[0].play = async () => {
+    if (refuse) throw new Error("gesture");
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /playback/i);
+  await assert.rejects(h.session.retryPlayback(), /playback/i);
+  refuse = false;
+  await h.session.retryPlayback();
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("an unanswered play promise cannot block a newer output route", async () => {
+  const h = harness();
+  await h.welcome();
+  let finishPlay;
+  h.audios[0].play = () =>
+    new Promise((resolve) => {
+      finishPlay = resolve;
+    });
+  h.audios[0].setSinkId = async (id) => {
+    h.audios[0].sinkId = id;
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  const next = h.session.setOutputDevice("new-headset");
+  await h.flush();
+  assert.equal(h.audios[0].sinkId, "new-headset");
+  finishPlay();
+  await next;
+  h.session.stop();
+});
+
+test("a departed peer's delayed routing failure does not roll back current peers", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  let refuse;
+  h.audios[0].setSinkId = () =>
+    new Promise((_, reject) => {
+      refuse = reject;
+    });
+  h.audios[1].setSinkId = async (id) => {
+    h.audios[1].sinkId = id;
+  };
+  const choice = h.session.setOutputDevice("headset");
+  h.message({ type: "peer-left", member_uid: "peer0" });
+  refuse(new Error("departed"));
+  await choice;
+  assert.equal(h.audios[1].sinkId, "headset");
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
