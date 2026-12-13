@@ -543,7 +543,11 @@ export function TeamVoiceControls({
                 label="Retry voice check"
                 variant="secondary"
                 isDisabled={suspended || nativeCheck === "Checking voice…"}
-                onClick={() => retryVoiceCheck.current()}
+                onClick={() => {
+                  // Like Confirm join: refuse here too, not only through isDisabled.
+                  if (suspendedRef.current) return;
+                  retryVoiceCheck.current();
+                }}
               />
             )}
             {connected && !compact && (

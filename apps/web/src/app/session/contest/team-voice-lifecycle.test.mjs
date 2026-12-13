@@ -912,3 +912,34 @@ test("an auth change mid-check cannot strand the check on Checking voice", async
   assert.deepEqual(h.states.at(-1), ["check", "Voice check could not finish. Try again."]);
   h.cleanup();
 });
+
+test("a voice check retry is refused while voice is suspended, in the handler too", async () => {
+  const h = probeEffectHarness();
+  h.pending[0]("Voice check could not finish. Try again.");
+  await h.flush();
+  const settled = h.states.length;
+  h.scope.suspendedRef.current = true;
+  h.scope.retryVoiceCheck.current();
+  assert.equal(h.pending.length, 1, "no probe while suspended");
+  assert.equal(h.states.length, settled, "the failed state stays put");
+  h.scope.suspendedRef.current = false;
+  h.scope.retryVoiceCheck.current();
+  assert.equal(h.pending.length, 2, "retry works again once resumed");
+  h.cleanup();
+
+  const handler = ui.match(
+    /label="Retry voice check"[^]*?onClick=\{(\(\) => [^]*?)\}\n\s*\/>/
+  )?.[1];
+  assert.ok(handler, "Retry voice check needs an onClick handler");
+  let retries = 0;
+  const suspendedRef = { current: true };
+  const click = new Function("suspendedRef", "retryVoiceCheck", `return (${handler});`)(
+    suspendedRef,
+    { current: () => retries++ }
+  );
+  click();
+  assert.equal(retries, 0, "the button handler refuses while suspended");
+  suspendedRef.current = false;
+  click();
+  assert.equal(retries, 1);
+});
