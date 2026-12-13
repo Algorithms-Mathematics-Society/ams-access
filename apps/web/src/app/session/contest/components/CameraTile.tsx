@@ -4,6 +4,7 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Button } from "@astryxdesign/core/Button";
 import { Text } from "@astryxdesign/core/Text";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 
 export interface CameraTileProps {
   inLobby?: boolean;
@@ -18,6 +19,8 @@ export interface CameraTileProps {
   cameraHealthy: boolean;
   cameraEnabled: boolean;
   micEnabled: boolean;
+  /** No microphone could be opened, or the one in use went away. */
+  micUnavailable?: boolean;
   handleToggleMedia: (type: "camera" | "mic", value: boolean) => void;
   /** Switch to another camera, mid-exam. See the picker below. */
   onPickCamera?: (deviceId: string) => void;
@@ -38,6 +41,11 @@ const PRESENCE_BORDER: Record<string, string> = {
   face_missing: "var(--color-border-error)",
   multiple_faces: "var(--color-border-warning)",
 };
+
+// After a failed or lost microphone the control reads off, so a click can
+// only mean "try again". The name and tooltip say what the click does.
+const MIC_UNAVAILABLE_TIP =
+  "Microphone unavailable. Reconnect it or allow access, then click to try again.";
 
 // The words live on the main screen, not in here.
 //
@@ -61,10 +69,13 @@ export function CameraTile({
   cameraHealthy,
   cameraEnabled,
   micEnabled,
+  micUnavailable = false,
   handleToggleMedia,
 }: CameraTileProps) {
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const micLost = micUnavailable && !micEnabled;
+  const micTip: { tooltip?: string } = micLost ? { tooltip: MIC_UNAVAILABLE_TIP } : {};
 
   // Re-read when the menu is opened or the camera is toggled, not once on
   // mount: labels stay empty until permission is granted, and a webcam
@@ -176,10 +187,17 @@ export function CameraTile({
         {!teamVoice && (
           <Button
             type="button"
-            label={micEnabled ? "Turn microphone off" : "Turn microphone on"}
+            label={
+              micEnabled
+                ? "Turn microphone off"
+                : micLost
+                  ? "Retry microphone"
+                  : "Turn microphone on"
+            }
             tooltip={
               micEnabled ? "Microphone on — click to turn off" : "Microphone off — click to turn on"
             }
+            {...micTip}
             variant="secondary"
             size="sm"
             isIconOnly
@@ -261,10 +279,12 @@ export function CameraTile({
         aria-live="polite"
         gap={2}
         align="center"
+        wrap="wrap"
         style={{
           position: "absolute",
           bottom: "var(--spacing-2)",
           left: "var(--spacing-2)",
+          maxWidth: "calc(100% - var(--spacing-4))",
           zIndex: 2,
           pointerEvents: "none",
           padding: "var(--spacing-1) var(--spacing-2)",
@@ -285,6 +305,14 @@ export function CameraTile({
           }
         />
         <Text type="supporting">{cameraStatusLabel}</Text>
+        {/* Short, like "Camera issue": a second line would cover a third of
+            the preview. The mic button's name and tooltip carry the rest. */}
+        {micLost && !teamVoice && (
+          <Text type="supporting" color="secondary">
+            <span aria-hidden="true">Mic issue</span>
+            <VisuallyHidden>Microphone unavailable</VisuallyHidden>
+          </Text>
+        )}
       </HStack>
     </VStack>
   );

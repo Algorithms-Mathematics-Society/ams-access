@@ -68,6 +68,9 @@ export const SettingsPanel = memo(function SettingsPanel({
   const [micLevel, setMicLevel] = useState(0);
   const [micActive, setMicActive] = useState(false);
   const [micPending, setMicPending] = useState(false);
+  // Live but delivering nothing: the system suspended capture, or another
+  // application claimed the device. Not a failure, and not "Listening".
+  const [micMuted, setMicMuted] = useState(false);
   const [micStream, setMicStream] = useState<MediaStream | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
   const micResources = useRef(createMediaRequestOwner());
@@ -294,9 +297,23 @@ export const SettingsPanel = memo(function SettingsPanel({
             "HARDWARE: Microphone disconnected"
           );
         };
-        tracks.forEach((track) => track.addEventListener("ended", onEnded));
+        const onMuteChange = () => {
+          if (!micResources.current.owns(request)) return;
+          const muted = tracks.every((track) => track.muted);
+          setMicMuted(muted);
+          if (muted) setMicLevel(0);
+        };
+        tracks.forEach((track) => {
+          track.addEventListener("ended", onEnded);
+          track.addEventListener("mute", onMuteChange);
+          track.addEventListener("unmute", onMuteChange);
+        });
         micResources.current.setTrackCleanup(() => {
-          tracks.forEach((track) => track.removeEventListener("ended", onEnded));
+          tracks.forEach((track) => {
+            track.removeEventListener("ended", onEnded);
+            track.removeEventListener("mute", onMuteChange);
+            track.removeEventListener("unmute", onMuteChange);
+          });
         });
         if (!tracks.some((track) => track.readyState === "live")) {
           onEnded();
@@ -337,6 +354,7 @@ export const SettingsPanel = memo(function SettingsPanel({
         micResources.current.setFrame(requestAnimationFrame(drawMicStats));
         setMicPending(false);
         setMicActive(true);
+        onMuteChange();
         setReadiness((r) => ({ ...r, mic: "ok" }));
         onSecurityEvent("HARDWARE: Microphone stream verified");
       } catch (err) {
@@ -675,14 +693,16 @@ export const SettingsPanel = memo(function SettingsPanel({
                       <Token
                         label={
                           micActive
-                            ? "Listening"
+                            ? micMuted
+                              ? "Paused"
+                              : "Listening"
                             : micPending
                               ? "Starting"
                               : micError
                                 ? "Needs attention"
                                 : "Off"
                         }
-                        color={micActive ? "green" : "gray"}
+                        color={micActive && !micMuted ? "green" : "gray"}
                         size="sm"
                       />
                     </HStack>
@@ -691,8 +711,14 @@ export const SettingsPanel = memo(function SettingsPanel({
                       value={micLevel}
                       max={100}
                       hasValueLabel
-                      variant={micActive ? "success" : "neutral"}
+                      variant={micActive && !micMuted ? "success" : "neutral"}
                     />
+                    {micActive && micMuted && (
+                      <Text type="supporting" role="status">
+                        No input is arriving from the microphone right now. Listening resumes when
+                        it returns.
+                      </Text>
+                    )}
                     {micError && (
                       <Banner
                         status="error"

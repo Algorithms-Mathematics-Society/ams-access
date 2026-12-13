@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { candidateCheckFailed, resultSummary } from "../result-summary.ts";
+import { candidateCheckFailed, pointsLabel, resultSummary } from "../result-summary.ts";
 import { mergeAttemptTestResults } from "../attempt-adapter.ts";
 
 const { outputText } = ts.transpileModule(
@@ -40,7 +40,7 @@ function harness() {
           },
         };
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
-      if (name === "../result-summary") return { candidateCheckFailed, resultSummary };
+      if (name === "../result-summary") return { candidateCheckFailed, pointsLabel, resultSummary };
       if (name === "../sample-join")
         return { sampleOrdinals: () => [], exampleFor: () => undefined };
       if (name === "../family-summary") return { GATE_KIND: "symbolic" };
@@ -189,4 +189,22 @@ test("unjudged output is excluded from the pass count in a mixed run", () => {
   assert.match(h.visibleText(), /1\/1 passed/);
   h.render([{ verdict: "RE" }], false, { verdict: "RE" });
   assert.match(h.visibleText(), /Runtime error/);
+});
+
+test("an IOI attempt shows the points it earned, cut and never rounded up", () => {
+  const h = harness();
+  const ioi = { cpScoring: "ioi", submitted: true };
+  h.render(rows(), false, { ...ioi, points: 99.995 });
+  assert.match(h.visibleText(), /99\.99 points/);
+  assert.doesNotMatch(h.visibleText(), /100 points/);
+  h.render(rows(), false, { ...ioi, points: 100 / 3 });
+  assert.match(h.visibleText(), /33\.33 points/);
+  assert.doesNotMatch(h.visibleText(), /33\.333/);
+  // Not a score, a sample run, or ICPC scoring: no points line at all.
+  h.render(rows(), false, { ...ioi, points: NaN });
+  assert.doesNotMatch(h.visibleText(), /points/);
+  h.render(rows(), false, { cpScoring: "ioi", submitted: false, points: 40 });
+  assert.doesNotMatch(h.visibleText(), /40 points/);
+  h.render(rows(), false, { cpScoring: "icpc", submitted: true, points: 40 });
+  assert.doesNotMatch(h.visibleText(), /40 points/);
 });

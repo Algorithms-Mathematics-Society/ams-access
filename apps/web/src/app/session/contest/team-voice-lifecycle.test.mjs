@@ -157,7 +157,7 @@ test("Windows output enumeration failure leaves connected voice usable", async (
   assert.deepEqual(inputs, [[]]);
   assert.equal(scope.connectPending.current, false);
   assert.match(ui, /snapshot\?\.error === "Allow audio playback to hear your team\."/);
-  assert.match(ui, /retryPlayback\(\)\s*\.then\(\(\) => setMessage\(null\)\)/);
+  assert.match(ui, /report\(\s*\(voice\) => voice\.retryPlayback\(\)/);
 });
 
 test("team paper load never gates on a team status and fails closed without a label", () => {
@@ -550,4 +550,85 @@ test("Linux Join re-probes after a failed probe and explains the device problem"
     /\(!linuxNative \|\| snapshot\?\.inputLevel != null\) && \(\s*<Text aria-label="Microphone input level">/
   );
   assert.match(ui, /\{!linuxNative && snapshot\?\.inputLevel == null && \(/);
+});
+
+test("a device action that settles after Leave or a rejoin cannot rewrite the notice", async () => {
+  const body = ui.match(/\n  function report\(([\s\S]*?)\n  \}\n/);
+  assert.ok(body, "TeamVoiceControls reports device actions through report()");
+  const source = body[0]
+    .replace(/action: [^,]+,\n/, "action,\n")
+    .replace(/failure: [^\n]+\n/, "failure\n")
+    .replace("(error: unknown)", "(error)");
+  const messages = [];
+  const session = { current: null };
+  const report = new Function("session", "setMessage", `${source}; return report;`)(
+    session,
+    (message) => messages.push(message)
+  );
+  const settle = () => new Promise((resolve) => setTimeout(resolve));
+  const deferred = () => {
+    let resolve, reject;
+    const promise = new Promise((yes, no) => {
+      resolve = yes;
+      reject = no;
+    });
+    return { promise, resolve, reject };
+  };
+
+  // No session: nothing runs and nothing is reported.
+  let ran = 0;
+  report(
+    () => (ran++, Promise.resolve()),
+    () => "failed"
+  );
+  assert.equal(ran, 0);
+
+  // The live session: success clears the complaint, failure states it.
+  const first = {};
+  session.current = first;
+  report(
+    (voice) => (assert.equal(voice, first), Promise.resolve()),
+    () => "failed"
+  );
+  report(
+    () => Promise.reject(new Error("no such device")),
+    (error) => `failed: ${error.message}`
+  );
+  await settle();
+  assert.deepEqual(messages, [null, "failed: no such device"]);
+
+  // Leave while a switch is pending: "You left team voice" must survive both outcomes.
+  messages.length = 0;
+  const success = deferred();
+  const failure = deferred();
+  report(
+    () => success.promise,
+    () => "failed"
+  );
+  report(
+    () => failure.promise,
+    () => "failed"
+  );
+  session.current = null;
+  success.resolve();
+  failure.reject(new Error("late"));
+  await settle();
+  assert.deepEqual(messages, []);
+
+  // A rejoin is a new session: the old session's result is not about it.
+  const stale = deferred();
+  session.current = first;
+  report(
+    () => stale.promise,
+    () => "failed"
+  );
+  session.current = {};
+  stale.reject(new Error("late"));
+  await settle();
+  assert.deepEqual(messages, []);
+
+  // Every device action goes through it; none reports on its own.
+  assert.doesNotMatch(ui, /\.then\(\(\) => setMessage\(null\)\)/);
+  for (const action of ["retryPlayback()", "setInputDevice(", "setOutputDevice("])
+    assert.ok(ui.includes(`(voice) => voice.${action}`), action);
 });

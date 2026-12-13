@@ -7,6 +7,8 @@ import { Spinner } from "@astryxdesign/core/Spinner";
 import type { TeamIntegrationSummary } from "@/lib/team-vote";
 import { integrationStatus } from "@/lib/team-vote";
 const PENDING = new Set(["queued", "pending", "running", "judging"]);
+/** Failing checks named in the banner; the collapsed list above it has them all. */
+const NAMED_CHECKS = 3;
 /** A verdict is a judgement: it carries a word as well as a colour. */
 const verdict = (value: string | null, substituted = false) =>
   substituted ? (
@@ -140,8 +142,9 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
                 </Text>
               </summary>
               <VStack gap={2} style={{ marginTop: "0.5rem" }}>
-                {checks.map((test) => (
-                  <VStack key={test.name} gap={1}>
+                {checks.map((test, index) => (
+                  // Not the name alone: a parameterised suite repeats it.
+                  <VStack key={`${index}-${test.name}`} gap={1}>
                     <HStack gap={2} align="center" wrap="wrap">
                       <Text
                         type="supporting"
@@ -182,7 +185,14 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
               status="error"
               title={
                 failed.length > 0
-                  ? `The project fails as a whole: ${failed.map((t) => t.name).join(", ")}.`
+                  ? `The project fails as a whole: ${failed
+                      .slice(0, NAMED_CHECKS)
+                      .map((t) => t.name)
+                      .join(", ")}${
+                      failed.length > NAMED_CHECKS
+                        ? ` and ${failed.length - NAMED_CHECKS} more`
+                        : ""
+                    }.`
                   : "The project fails as a whole; no single part is named as the cause."
               }
               description={

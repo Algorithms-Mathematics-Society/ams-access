@@ -59,3 +59,15 @@ export function candidateCheckFailed(verdict: string | null | undefined): boolea
       .toUpperCase()
   );
 }
+
+/** The points an IOI attempt earned, or null when the value is not a score.
+ *  Two places at most, cut and never rounded up: a shown score must not
+ *  reach a figure the real one did not (99.995 is not "100 points"). */
+export function pointsLabel(points: unknown): string | null {
+  if (typeof points !== "number" || !Number.isFinite(points) || points < 0) return null;
+  // The epsilon is for scores that are exact in decimal and not in binary:
+  // 0.29 * 100 is 28.999999999999996, and must still read 0.29.
+  const shown = Math.floor(points * 100 + 1e-7) / 100;
+  if (shown === 0 && points > 0) return "less than 0.01 points";
+  return `${shown} ${shown === 1 ? "point" : "points"}`;
+}

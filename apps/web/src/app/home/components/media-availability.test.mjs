@@ -251,6 +251,9 @@ function micHandlerHarness(t, getUserMedia, AudioCtx) {
     setMicPending: (value) => {
       state.pending = value;
     },
+    setMicMuted: (value) => {
+      state.muted = value;
+    },
     setMicError(value) {
       state.error = value;
     },
@@ -604,22 +607,31 @@ test("camera acquisition ignores duplicate activations but allows a later retry"
 
 function microphoneTrack() {
   const listeners = new Set();
+  const muteListeners = new Set();
+  const forType = (type) => {
+    assert.ok(["ended", "mute", "unmute"].includes(type), type);
+    return type === "ended" ? listeners : muteListeners;
+  };
   return {
     kind: "audio",
     readyState: "live",
+    muted: false,
     stopped: 0,
     listeners,
+    muteListeners,
     stop() {
       this.stopped++;
       this.readyState = "ended";
     },
     addEventListener(type, listener) {
-      assert.equal(type, "ended");
-      listeners.add(listener);
+      forType(type).add(listener);
     },
     removeEventListener(type, listener) {
-      assert.equal(type, "ended");
-      listeners.delete(listener);
+      forType(type).delete(listener);
+    },
+    setMuted(muted) {
+      this.muted = muted;
+      for (const listener of [...muteListeners]) listener();
     },
     end() {
       this.readyState = "ended";
@@ -717,4 +729,58 @@ test("actual microphone handler reports a grant with no audio track as no microp
     "No microphone found. Connect one, then start the microphone again."
   );
   assert.equal(video.stopped, 1);
+});
+
+test("a muted microphone is not presented as Listening, keeps its capture, and recovers on unmute", async (t) => {
+  const first = microphoneTrack();
+  const second = microphoneTrack();
+  let calls = 0;
+  const harness = micHandlerHarness(
+    t,
+    async () => {
+      const track = calls++ === 0 ? first : second;
+      return { getTracks: () => [track], getAudioTracks: () => [track] };
+    },
+    fakeAudioContext()
+  );
+  await harness.handler();
+  assert.equal(harness.state.active, true);
+  assert.equal(harness.state.muted, false);
+  harness.state.level = 40;
+  const staleMute = [...first.muteListeners][0];
+  first.setMuted(true);
+  assert.equal(harness.state.muted, true, "the operating system suspended capture");
+  assert.equal(harness.state.level, 0, "the meter does not hold its last value");
+  assert.equal(harness.state.active, true, "a temporary suspension is not a failure");
+  assert.equal(harness.state.error, null);
+  assert.equal(harness.state.readiness.mic, "ok");
+  assert.equal(first.stopped, 0);
+  first.setMuted(false);
+  assert.equal(harness.state.muted, false);
+  await harness.handler();
+  assert.equal(first.muteListeners.size, 0, "stopping removes the mute listeners");
+  await harness.handler();
+  assert.equal(harness.state.muted, false);
+  first.muted = true;
+  staleMute();
+  assert.equal(harness.state.muted, false, "a released track cannot mark its replacement muted");
+});
+
+test("a grant that arrives muted is not presented as Listening", async (t) => {
+  const track = microphoneTrack();
+  track.muted = true;
+  const harness = micHandlerHarness(
+    t,
+    async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }),
+    fakeAudioContext()
+  );
+  await harness.handler();
+  assert.equal(harness.state.active, true);
+  assert.equal(harness.state.muted, true);
+});
+
+test("Settings shows green Listening only for an unmuted microphone", () => {
+  assert.match(componentSource, /micActive\s*\?\s*micMuted\s*\?\s*"Paused"\s*:\s*"Listening"/);
+  assert.match(componentSource, /color=\{micActive && !micMuted \? "green" : "gray"\}/);
+  assert.match(componentSource, /variant=\{micActive && !micMuted \? "success" : "neutral"\}/);
 });

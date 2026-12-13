@@ -97,6 +97,10 @@ type NativePeer = PeerBase & {
   watching: boolean;
   recoveryToken: number;
   connectionState: string;
+  volumeBusy: boolean;
+  volumeWanted?: number;
+  /** The helper refused the last level: it is sent again when the peer connects. */
+  volumeRefused: boolean;
 };
 type Peer = BrowserPeer | NativePeer;
 const MAX_PEERS = 4,
@@ -164,6 +168,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     failedPeers = new Map<string, TeamVoicePeer>(),
     rebuilds = new Map<string, { attempt: number; info: Record<string, unknown> }>(),
     timers = new Set<ReturnType<typeof setTimeout>>();
+  // A teammate's chosen volume belongs to the voice session, not to one link:
+  // a rebuilt link, a rejoin or our own reconnect starts at the level picked.
+  const memberVolumes = new Map<string, number>();
   let error: string | null = null;
   let microphoneError: string | null = null;
   let generation = 0,
@@ -276,6 +283,16 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     }
     const previous = microphone;
     microphone = owned;
+    // A teammate who joined while the swap was awaited was built on the old
+    // track, which stops below: move that link over, or rebuild it alone.
+    for (const p of peers.values()) {
+      if (p.kind !== "browser") continue;
+      for (const sender of p.pc.getSenders())
+        if (sender.track?.kind === "audio" && sender.track !== track)
+          void sender.replaceTrack(track).catch(() => {
+            if (valid(g, p)) failPeer(p);
+          });
+    }
     // The meter reads the live track, so it follows the swap or stays silent.
     try {
       inputMeter?.stop();
@@ -468,7 +485,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         muted: raw.muted === true,
         speaking: false,
         stream: null,
-        volume: 1,
+        volume: memberVolumes.get(uid) ?? 1,
       },
       making: false,
       ignore: false,
@@ -485,6 +502,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       watching: false,
       recoveryToken: 0,
       connectionState: "new",
+      volumeBusy: false,
+      volumeRefused: false,
     };
     peers.set(uid, p);
     const session = nativeSession;
@@ -497,8 +516,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         ice_servers: nativeTurnServers(credential.ice_servers),
         expires_at: credential.expires_at,
       });
-      if (!valid(generation, p)) return;
-      await nativeBackend!.call({ op: "volume", session, peer: uid, volume: snapshot.volume });
+      // Not awaited and never fatal: a refused level must not cost the link.
+      if (valid(generation, p)) applyNativeVolume(p, snapshot.volume * p.view.volume);
     });
     emit();
   }
@@ -573,6 +592,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         rebuilds.delete(p.view.memberUid);
         p.watching = false;
         p.recoveryToken++;
+        // One more send per connect, never a loop: a refusal must not leave the
+        // helper at its default while the slider shows the remembered level.
+        if (p.volumeRefused) applyNativeVolume(p, snapshot.volume * p.view.volume);
       } else if (event.state === "failed" && !p.watching) {
         const token = ++p.recoveryToken;
         const recover = () => {
@@ -702,7 +724,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     const pc = d.rtc({ iceServers: credentials.ice_servers, iceTransportPolicy: "relay" });
     const audio = d.audio();
     audio.autoplay = true;
-    audio.volume = snapshot.volume;
+    const volume = memberVolumes.get(uid) ?? 1;
+    audio.volume = snapshot.volume * volume;
     const p: BrowserPeer = {
       kind: "browser",
       pc,
@@ -713,7 +736,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         muted: raw.muted === true,
         speaking: false,
         stream: null,
-        volume: 1,
+        volume,
         link: "connecting",
       },
       making: false,
@@ -1203,29 +1226,34 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
    *  nothing about whether media is flowing: a refused call leaves the peer
    *  where it was, and the next change supersedes it.
    */
-  const volumeInFlight = new Set<string>();
-  const volumeWanted = new Map<string, number>();
   function applyNativeVolume(peer: NativePeer, volume: number) {
+    peer.volumeWanted = volume;
+    if (peer.volumeBusy) return;
+    peer.volumeBusy = true;
+    const g = generation;
     const uid = peer.view.memberUid;
-    volumeWanted.set(uid, volume);
-    if (volumeInFlight.has(uid)) return;
-    volumeInFlight.add(uid);
     const send = (): void => {
-      const next = volumeWanted.get(uid);
-      const backend = nativeBackend;
-      const current = nativeSession;
-      if (next === undefined || !backend || !current || !peers.has(uid)) {
-        volumeInFlight.delete(uid);
-        volumeWanted.delete(uid);
+      const next = peer.volumeWanted;
+      peer.volumeWanted = undefined;
+      // The pending value lives on the peer: a replaced peer or an ended
+      // helper session drops it, and a call the old helper never answered
+      // cannot hold back the peer that took its place.
+      if (next === undefined || !valid(g, peer) || !nativeBackend || !nativeSession) {
+        peer.volumeBusy = false;
         return;
       }
-      volumeWanted.delete(uid);
-      void backend
-        .call({ op: "volume", session: current, peer: uid, volume: next })
-        .catch(() => {
-          // Deliberately nothing: the peer is still connected, and the next
-          // change carries the value that matters.
-        })
+      void nativeBackend
+        .call({ op: "volume", session: nativeSession, peer: uid, volume: next })
+        .then(
+          () => {
+            peer.volumeRefused = false;
+          },
+          () => {
+            // The peer stays connected. A newer change carries the value that
+            // matters; failing that, the next connect sends the level again.
+            peer.volumeRefused = true;
+          }
+        )
         .finally(send);
     };
     send();
@@ -1280,10 +1308,23 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     setVolume(volume, uid) {
       const safe = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0));
       if (uid) {
-        const p = peers.get(uid);
+        const p = peers.get(uid),
+          failed = failedPeers.get(uid);
+        if (p || failed) {
+          // Only a teammate who is here has a row to remember, so the map
+          // stays as small as the team.
+          memberVolumes.delete(uid);
+          if (safe !== 1) memberVolumes.set(uid, safe);
+          if (memberVolumes.size > 16)
+            memberVolumes.delete(memberVolumes.keys().next().value as string);
+        }
         if (p) p.view.volume = safe;
+        // Snapshots share the failed row, so it is replaced, never mutated.
+        if (failed) failedPeers.set(uid, { ...failed, volume: safe });
       } else snapshot = { ...snapshot, volume: safe };
-      for (const p of peers.values()) {
+      // A teammate's slider changes that teammate only; the master changes all.
+      for (const p of uid ? [peers.get(uid)] : peers.values()) {
+        if (!p) continue;
         const output = snapshot.volume * p.view.volume;
         if (p.kind === "browser") p.audio.volume = output;
         else if (nativeSession) applyNativeVolume(p, output);
@@ -1320,7 +1361,6 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     },
     async setOutputDevice(outputDevice) {
       if (options.nativeVoice) throw new Error("Use the system audio output setting.");
-      const g = generation;
       await Promise.all(
         [...peers.values()]
           .filter((p): p is BrowserPeer => p.kind === "browser")
@@ -1329,7 +1369,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
             return p.audio.setSinkId(outputDevice);
           })
       );
-      if (g === generation) emit({ outputDevice });
+      // A reconnect in between rebuilds every peer, and they read the choice
+      // from the snapshot: only leaving or ending voice discards it.
+      if (active) emit({ outputDevice });
     },
     subscribe(listener) {
       listeners.add(listener);

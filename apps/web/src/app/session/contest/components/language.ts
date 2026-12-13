@@ -67,6 +67,19 @@ export function cpLanguageLabels(languages: { id: string }[] | undefined | null)
   return labels.length > 0 ? labels : ["C++17"];
 }
 
+/** One picker entry for a Polygon language. An unknown limit arrives as 0
+ * (see parseCpQuestionInfo), so the label is then the name alone. */
+export function cpLanguageOption(l: { id: string; name: string; time_limit_ms: number }): {
+  value: string;
+  label: string;
+} {
+  const known = Number.isFinite(l.time_limit_ms) && l.time_limit_ms > 0;
+  return {
+    value: cpLanguageLabel(l.id),
+    label: known ? `${l.name} · ${l.time_limit_ms / 1000} s` : l.name,
+  };
+}
+
 export function toLanguageId(displayLabel: string): string {
   return LANGUAGE_ID_MAP[displayLabel] ?? displayLabel.toLowerCase().replace(/[^a-z0-9]/g, "");
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resultSummary, candidateCheckFailed } from "./result-summary.ts";
+import { resultSummary, candidateCheckFailed, pointsLabel } from "./result-summary.ts";
 import { outputText } from "./execution-output.ts";
 import { contestTimestamp, clockDifferenceMessage } from "./contest-information.ts";
 
@@ -112,4 +112,26 @@ test("actual panel does not blame a broken source rule for an infrastructure err
   });
   assert.match(text, /Judging could not be completed/);
   assert.doesNotMatch(text, /A source rule was broken/);
+});
+
+test("IOI points read as a score, not as a float", () => {
+  assert.equal(pointsLabel(40), "40 points");
+  assert.equal(pointsLabel(0), "0 points");
+  assert.equal(pointsLabel(1), "1 point");
+  // A third of 100, and the sum 0.1 + 0.2: what division and addition leave.
+  assert.equal(pointsLabel(100 / 3), "33.33 points");
+  assert.equal(pointsLabel(0.1 + 0.2), "0.3 points");
+  // Never more than was earned: 99.995 is not 100, and a subtask threshold
+  // the real score missed must not appear reached. Cut, not rounded.
+  assert.equal(pointsLabel(99.995), "99.99 points");
+  assert.equal(pointsLabel(99.999), "99.99 points");
+  assert.equal(pointsLabel(0.999), "0.99 points");
+  // Cutting must not take a cent off a score that is already exact.
+  assert.equal(pointsLabel(0.29), "0.29 points");
+  assert.equal(pointsLabel(1.15), "1.15 points");
+  // Earned something, but under what two places can show: not "0 points".
+  assert.equal(pointsLabel(0.004), "less than 0.01 points");
+  // Not a score: say nothing rather than "NaN points".
+  for (const value of [null, undefined, NaN, Infinity, -5, "40"])
+    assert.equal(pointsLabel(value), null);
 });

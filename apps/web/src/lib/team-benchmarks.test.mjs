@@ -53,7 +53,8 @@ const slots = [],
   effects = [],
   pending = [],
   requests = [],
-  revoked = [];
+  revoked = [],
+  ticks = [];
 let cursor = 0,
   token = "signed-in",
   epoch = 1,
@@ -98,6 +99,8 @@ new Function(
   "setTimeout",
   "clearTimeout",
   "URL",
+  "setInterval",
+  "clearInterval",
   ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
   }).outputText
@@ -133,7 +136,9 @@ new Function(
   },
   () => 1,
   () => {},
-  { createObjectURL: () => "blob:test", revokeObjectURL: (url) => revoked.push(url) }
+  { createObjectURL: () => "blob:test", revokeObjectURL: (url) => revoked.push(url) },
+  (fn) => ticks.push(fn),
+  () => {}
 );
 const render = (visible, contestUid = "contest") => {
   cursor = 0;
@@ -270,6 +275,45 @@ authListener();
 resolveRequest(json(history));
 await new Promise((r) => setImmediate(r));
 assert.equal(pager().props.page, 1, "identity changes reset pagination");
+
+// A queued run is polled for. The poll is not the team pressing Refresh: it
+// must not turn the page they are reading, and it must not overlap itself.
+nodes(render(true))
+  .find((n) => n.props?.label === "Refresh measurements")
+  .props.onClick();
+const queued = [{ ...history[0], status: "queued", has_profile: false }, ...history.slice(1)];
+resolveRequest(json(queued));
+await new Promise((r) => setImmediate(r));
+render(true);
+assert.equal(ticks.length, 1, "an open measurement starts the poll");
+pager().props.onChange(3);
+const beforePoll = requests.length;
+ticks[0]();
+ticks[0]();
+assert.equal(requests.length, beforePoll + 1, "one history read at a time");
+resolveRequest(json(queued));
+await new Promise((r) => setImmediate(r));
+assert.equal(pager().props.page, 3, "a poll keeps the page being read");
+ticks[0]();
+assert.equal(requests.length, beforePoll + 2, "the poll resumes once the read has finished");
+resolveRequest(json(history));
+await new Promise((r) => setImmediate(r));
+
+// A read abandoned by a sign-in change answers late. It must not hand the
+// Refresh button back while the new identity's read is still out: a press
+// there starts a second read beside it.
+const refreshButton = () =>
+  nodes(render(true)).find((n) => n.props?.label === "Refresh measurements");
+refreshButton().props.onClick();
+const answerLate = resolveRequest;
+epoch++;
+authListener();
+answerLate(json(history));
+await new Promise((r) => setImmediate(r));
+assert.equal(refreshButton().props.isDisabled, true, "still reading for the new sign-in");
+resolveRequest(json(history));
+await new Promise((r) => setImmediate(r));
+assert.equal(refreshButton().props.isDisabled, false);
 
 // The worker sends top_symbols as {symbol, samples} objects (tests/fixtures/bench/ok.json).
 const workerShape = parseBenchmarks([

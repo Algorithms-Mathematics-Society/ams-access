@@ -10,7 +10,7 @@ const out = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 const module = { exports: {} };
-const element = (type, props) => ({ type, props });
+const element = (type, props, key) => ({ type, props, key });
 new Function("require", "module", "exports", out)(
   (name) =>
     name === "react/jsx-runtime"
@@ -133,6 +133,39 @@ test("the integration row counts the suite's own checks, not the parts'", () => 
   assert.match(rendered, /Pipeline\.TheLoopIsFoundAsABackEdge/);
   // Named in the banner too, because the failure spans the parts.
   assert.match(rendered, /The project fails as a whole: Pipeline\.WhatIsLive/);
+});
+test("a suite that fails everywhere names a few checks, not all of them", () => {
+  // The parser allows 200 checks of 200 characters. Joined into the banner's
+  // title that is a wall of text above the verdict it was meant to explain;
+  // the full list is one click away, in the collapsed list above the banner.
+  const r = result();
+  r.details.substitutions = [];
+  r.details.integration_verdict = "WA";
+  r.details.project_failure = true;
+  r.details.integration_tests = Array.from({ length: 40 }, (_, i) => ({
+    // Parameterised suites repeat a name.
+    name: i < 2 ? "Pipeline.Repeated" : `Pipeline.Check${i}`,
+    passed: false,
+    message: null,
+  }));
+  const tree = module.exports.TeamIntegrationResult({ result: r });
+  const banners = [];
+  const keys = [];
+  (function walk(n) {
+    if (!n || typeof n !== "object") return;
+    if (Array.isArray(n)) return n.forEach(walk);
+    if (n.type === "Banner") banners.push(n.props.title);
+    if (n.key != null && n.type === "VStack") keys.push(n.key);
+    walk(n.props.children);
+  })(tree);
+  assert.deepEqual(
+    banners.filter((title) => /fails as a whole/.test(title)),
+    [
+      "The project fails as a whole: Pipeline.Repeated, Pipeline.Repeated, Pipeline.Check2 and 37 more.",
+    ]
+  );
+  assert.equal(keys.length, 40);
+  assert.equal(new Set(keys).size, 40, "two checks with one name are still two rows");
 });
 test("a suite with no test list still renders its verdict", () => {
   const r = result();

@@ -36,6 +36,9 @@ export type CameraStatus = "idle" | "live" | "lost";
 
 export type CameraListener = (status: CameraStatus) => void;
 
+/** The microphone track now in use, or null when it has been lost. */
+export type AudioListener = (track: MediaStreamTrack | null) => void;
+
 type MediaDevicesLike = Pick<MediaDevices, "getUserMedia"> & {
   addEventListener?: MediaDevices["addEventListener"];
   removeEventListener?: MediaDevices["removeEventListener"];
@@ -66,6 +69,13 @@ export type CameraSession = {
   releaseVideo(expectedStream?: MediaStream, options?: { preserveRecovery?: boolean }): void;
   /** Notified on loss and on recovery. Returns an unsubscribe function. */
   subscribe(listener: CameraListener): () => void;
+  /**
+   * The live microphone track, reopening it when it has ended. Audio only:
+   * the camera is never touched. Null when no microphone can be opened.
+   */
+  reopenAudio(): Promise<MediaStreamTrack | null>;
+  /** Notified when the microphone is adopted, lost or replaced. */
+  subscribeAudio(listener: AudioListener): () => void;
   /**
    * Stop every track and forget them. This is the *end of the exam*, not a
    * route change — releasing on unmount is exactly the bug this module fixes.
@@ -103,6 +113,14 @@ export const VIDEO_CONSTRAINTS: MediaTrackConstraints = {
   facingMode: "user",
 };
 
+// Automatic microphone reopens are paced. Opening some Bluetooth headsets
+// changes the device list by itself (the profile switches), so an attempt per
+// device change with no pacing can feed itself.
+const AUDIO_REOPEN_COOLDOWN_MS = 2000;
+/** Automatic attempts allowed before the device list must go quiet. */
+const AUDIO_REOPEN_BURST = 5;
+const AUDIO_REOPEN_QUIET_MS = AUDIO_REOPEN_COOLDOWN_MS * AUDIO_REOPEN_BURST;
+
 export function createCameraSession(deps: CameraSessionDeps): CameraSession {
   let videoTrack: MediaStreamTrack | null = null;
   let audioTrack: MediaStreamTrack | null = null;
@@ -120,6 +138,69 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
   // recovery so it can never raise a permission prompt by itself.
   let everOpened = false;
   let pendingAudio: Promise<void> | null = null;
+  const audioListeners = new Set<AudioListener>();
+  // Same guard as `everOpened`: a device change may reopen a microphone the
+  // candidate already granted, never raise the first prompt by itself.
+  let everOpenedAudio = false;
+
+  function announceAudio() {
+    for (const listener of [...audioListeners]) {
+      try {
+        listener(audioTrack);
+      } catch {
+        /* a subscriber's failure is not this module's problem */
+      }
+    }
+  }
+
+  /** One shared microphone open, whoever asks. */
+  function openAudio(opened: number): Promise<void> {
+    if (!pendingAudio) {
+      audioTrack?.stop();
+      audioTrack = null;
+      const pending = openTrack("audio", opened);
+      pendingAudio = pending;
+      const clear = () => {
+        if (pendingAudio === pending) pendingAudio = null;
+      };
+      pending.then(clear, clear);
+    }
+    return pendingAudio;
+  }
+
+  let audioChangeAt = -Infinity;
+  let audioAttemptAt = -Infinity;
+  let audioAttempts = 0;
+  let audioTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** The automatic reopen: at most one per cooldown, and a bounded burst.
+   * A change inside the cooldown is remembered and gets one attempt after it.
+   * A click goes through `reopenAudio` directly and is never held back. */
+  function autoReopenAudio() {
+    if (!everOpenedAudio || isTrackUsable(audioTrack ?? undefined)) return;
+    if (audioAttempts >= AUDIO_REOPEN_BURST) return;
+    const wait = audioAttemptAt + AUDIO_REOPEN_COOLDOWN_MS - Date.now();
+    if (wait > 0) {
+      audioTimer ??= setTimeout(() => {
+        audioTimer = null;
+        autoReopenAudio();
+      }, wait);
+      return;
+    }
+    audioAttempts += 1;
+    audioAttemptAt = Date.now();
+    void reopenAudio();
+  }
+
+  function reopenAudio(): Promise<MediaStreamTrack | null> {
+    if (isTrackUsable(audioTrack ?? undefined)) return Promise.resolve(audioTrack);
+    if (!deps.mediaDevices) return Promise.resolve(null);
+    const opened = generation;
+    return openAudio(opened).then(
+      () => (opened === generation && isTrackUsable(audioTrack ?? undefined) ? audioTrack : null),
+      () => null
+    );
+  }
 
   function announce(next: CameraStatus) {
     if (next === status) return;
@@ -136,6 +217,12 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
   }
 
   function reassess() {
+    // The microphone recovers independently. This used to return below while
+    // the camera was healthy, so an unplugged headset never came back.
+    audioChangeAt = Date.now();
+    // A change after a quiet spell is a new event, not the tail of a storm.
+    if (audioChangeAt - audioAttemptAt > AUDIO_REOPEN_QUIET_MS) audioAttempts = 0;
+    autoReopenAudio();
     if (isTrackDelivering(videoTrack ?? undefined)) {
       announce("live");
       return;
@@ -207,6 +294,19 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       });
     } else {
       audioTrack = track;
+      everOpenedAudio = true;
+      // Nothing watched this, so a pulled microphone stayed in the stream as
+      // an ended track and callers went on believing they had audio.
+      track.addEventListener("ended", () => {
+        if (audioTrack !== track) return;
+        audioTrack = null;
+        announceAudio();
+        // The device list can change before the track ends. That change saw
+        // a live track and did nothing, so it is honoured here instead.
+        if (Date.now() - audioChangeAt <= AUDIO_REOPEN_COOLDOWN_MS) autoReopenAudio();
+      });
+      audioAttempts = 0;
+      announceAudio();
     }
   }
 
@@ -331,22 +431,8 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       // several stages before it asks for the microphone, and merging them
       // would move the microphone permission prompt to the camera stage.
       if (options.audio && !isTrackUsable(audioTrack ?? undefined)) {
-        if (!pendingAudio) {
-          audioTrack?.stop();
-          audioTrack = null;
-          const pending = openTrack("audio", opened);
-          pendingAudio = pending;
-          pending.then(
-            () => {
-              if (pendingAudio === pending) pendingAudio = null;
-            },
-            () => {
-              if (pendingAudio === pending) pendingAudio = null;
-            }
-          );
-        }
         try {
-          await pendingAudio;
+          await openAudio(opened);
           if (opened !== generation) throw new Error("Camera released");
           if (openedVideo !== videoGeneration) throw new Error("Camera selection changed");
         } catch (error) {
@@ -443,6 +529,13 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       return () => listeners.delete(listener);
     },
 
+    reopenAudio,
+
+    subscribeAudio(listener) {
+      audioListeners.add(listener);
+      return () => audioListeners.delete(listener);
+    },
+
     release() {
       generation += 1;
       videoGeneration += 1;
@@ -454,6 +547,11 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       videoTrack = null;
       audioTrack = null;
       everOpened = false;
+      everOpenedAudio = false;
+      if (audioTimer !== null) clearTimeout(audioTimer);
+      audioTimer = null;
+      audioAttempts = 0;
+      audioAttemptAt = audioChangeAt = -Infinity;
       const md = deps.mediaDevices;
       if (deviceListenerAttached && md?.removeEventListener) {
         md.removeEventListener("devicechange", reassess);
