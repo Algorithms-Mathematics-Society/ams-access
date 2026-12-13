@@ -281,6 +281,16 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     }
     const previous = microphone;
     microphone = owned;
+    // A teammate who joined while the swap was awaited was built on the old
+    // track, which stops below: move that link over, or rebuild it alone.
+    for (const p of peers.values()) {
+      if (p.kind !== "browser") continue;
+      for (const sender of p.pc.getSenders())
+        if (sender.track?.kind === "audio" && sender.track !== track)
+          void sender.replaceTrack(track).catch(() => {
+            if (valid(g, p)) failPeer(p);
+          });
+    }
     // The meter reads the live track, so it follows the swap or stays silent.
     try {
       inputMeter?.stop();

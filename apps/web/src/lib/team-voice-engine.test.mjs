@@ -1578,3 +1578,31 @@ test("a speaker choice that lands during a reconnect is kept, and one that lands
   assert.equal(h.session.getSnapshot().outputDevice, "headset");
   assert.equal(h.session.getSnapshot().status, "idle");
 });
+
+test("a teammate who joins while the microphone is being swapped ends on the new microphone", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  let swapped;
+  const sender = h.pcs[0].getSenders()[0];
+  sender.replaceTrack = (next) =>
+    new Promise((resolve) => {
+      swapped = () => {
+        sender.track = next;
+        resolve();
+      };
+    });
+  const pick = h.session.setInputDevice("headset");
+  await h.flush();
+  // The swap is waiting on the first peer when a second teammate arrives.
+  h.message({ type: "peer-joined", member_uid: "late", display_name: "Late" });
+  const joined = h.pcs[1].getSenders()[0];
+  assert.equal(joined.track, h.tracks[0]);
+  swapped();
+  await pick;
+  await h.flush();
+  assert.equal(h.tracks[0].stops, 1);
+  assert.equal(joined.track, h.tracks[1], "the late teammate was left on the stopped microphone");
+  assert.equal(joined.track.deviceId, "headset");
+  assert.equal(h.session.getSnapshot().peers.length, 2);
+  h.session.stop();
+});
