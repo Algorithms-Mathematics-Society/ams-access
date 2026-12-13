@@ -116,7 +116,7 @@ import {
   isPristineStarter,
   questionFileName,
   cpLanguageLabels,
-  cpLanguageLabel,
+  cpLanguageOption,
 } from "./components/language";
 import { type Question, type ContestMeta } from "./components/questions";
 import { useFocusTrap } from "./components/hooks";
@@ -4828,10 +4828,7 @@ export default function ContestPageClient() {
   const cpLanguageOptions = useMemo(
     () =>
       currentQuestion?.judge_engine === "cp"
-        ? (currentQuestion.cp?.languages ?? []).map((l) => ({
-            value: cpLanguageLabel(l.id),
-            label: `${l.name} · ${l.time_limit_ms / 1000} s`,
-          }))
+        ? (currentQuestion.cp?.languages ?? []).map(cpLanguageOption)
         : undefined,
     [currentQuestion?.judge_engine, currentQuestion?.cp]
   );

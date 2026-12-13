@@ -188,3 +188,17 @@ test("seconds never end in a bare point", () => {
   assert.equal(formatSeconds(1001), "1 s");
   assert.equal(formatSeconds(2999), "3 s");
 });
+
+test("the language picker never prints a limit it does not know", async () => {
+  const { cpLanguageOption } = await import("./components/language.ts");
+  assert.deepEqual(cpLanguageOption({ id: "python3", name: "Python 3", time_limit_ms: 2500 }), {
+    value: "Python3",
+    label: "Python 3 · 2.5 s",
+  });
+  // An unknown limit reaches the picker as 0: name only, never "0 s" or "NaN s".
+  for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY])
+    assert.deepEqual(cpLanguageOption({ id: "python3", name: "Python 3", time_limit_ms: bad }), {
+      value: "Python3",
+      label: "Python 3",
+    });
+});
