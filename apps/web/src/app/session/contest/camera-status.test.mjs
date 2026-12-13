@@ -277,6 +277,25 @@ test("a microphone that returns while no stream is bound is restored when the st
   assert.equal(h.notices.at(-1), false);
   assert.equal(h.logs.length, 3, "one entry for the one transition");
 });
+test("a flapping microphone audits each real transition once, however noisy the events", () => {
+  const h = mediaHarness("X11; Linux x86_64");
+  h.context.handleToggleMedia("mic", true);
+  let current = h.audio;
+  for (let flap = 0; flap < 6; flap++) {
+    current.readyState = "ended";
+    // The session may repeat itself; a repeat is not a transition.
+    for (let n = 0; n < 3; n++) h.context.sync(null);
+    current = { enabled: false, readyState: "live" };
+    for (let n = 0; n < 3; n++) h.context.sync(current);
+  }
+  assert.deepEqual(
+    h.logs.map(([, enabled]) => enabled),
+    [true, ...Array.from({ length: 6 }, () => [false, true]).flat()],
+    "nothing dropped, nothing doubled"
+  );
+  assert.equal(h.context.micEnabledRef.current, true);
+  assert.deepEqual(h.audioTracks, [current], "ended tracks do not pile up in the stream");
+});
 test("a microphone that was off stays off, unaudited, through a disconnect and reconnect", () => {
   const h = mediaHarness("Mac");
   h.audio.readyState = "ended";

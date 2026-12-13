@@ -113,6 +113,14 @@ export const VIDEO_CONSTRAINTS: MediaTrackConstraints = {
   facingMode: "user",
 };
 
+// Automatic microphone reopens are paced. Opening some Bluetooth headsets
+// changes the device list by itself (the profile switches), so an attempt per
+// device change with no pacing can feed itself.
+const AUDIO_REOPEN_COOLDOWN_MS = 2000;
+/** Automatic attempts allowed before the device list must go quiet. */
+const AUDIO_REOPEN_BURST = 5;
+const AUDIO_REOPEN_QUIET_MS = AUDIO_REOPEN_COOLDOWN_MS * AUDIO_REOPEN_BURST;
+
 export function createCameraSession(deps: CameraSessionDeps): CameraSession {
   let videoTrack: MediaStreamTrack | null = null;
   let audioTrack: MediaStreamTrack | null = null;
@@ -160,6 +168,30 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
     return pendingAudio;
   }
 
+  let audioChangeAt = -Infinity;
+  let audioAttemptAt = -Infinity;
+  let audioAttempts = 0;
+  let audioTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** The automatic reopen: at most one per cooldown, and a bounded burst.
+   * A change inside the cooldown is remembered and gets one attempt after it.
+   * A click goes through `reopenAudio` directly and is never held back. */
+  function autoReopenAudio() {
+    if (!everOpenedAudio || isTrackUsable(audioTrack ?? undefined)) return;
+    if (audioAttempts >= AUDIO_REOPEN_BURST) return;
+    const wait = audioAttemptAt + AUDIO_REOPEN_COOLDOWN_MS - Date.now();
+    if (wait > 0) {
+      audioTimer ??= setTimeout(() => {
+        audioTimer = null;
+        autoReopenAudio();
+      }, wait);
+      return;
+    }
+    audioAttempts += 1;
+    audioAttemptAt = Date.now();
+    void reopenAudio();
+  }
+
   function reopenAudio(): Promise<MediaStreamTrack | null> {
     if (isTrackUsable(audioTrack ?? undefined)) return Promise.resolve(audioTrack);
     if (!deps.mediaDevices) return Promise.resolve(null);
@@ -186,9 +218,11 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
 
   function reassess() {
     // The microphone recovers independently. This used to return below while
-    // the camera was healthy, so an unplugged headset never came back. One
-    // bounded attempt per device change; a failure waits for the next one.
-    if (everOpenedAudio && !isTrackUsable(audioTrack ?? undefined)) void reopenAudio();
+    // the camera was healthy, so an unplugged headset never came back.
+    audioChangeAt = Date.now();
+    // A change after a quiet spell is a new event, not the tail of a storm.
+    if (audioChangeAt - audioAttemptAt > AUDIO_REOPEN_QUIET_MS) audioAttempts = 0;
+    autoReopenAudio();
     if (isTrackDelivering(videoTrack ?? undefined)) {
       announce("live");
       return;
@@ -267,7 +301,11 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
         if (audioTrack !== track) return;
         audioTrack = null;
         announceAudio();
+        // The device list can change before the track ends. That change saw
+        // a live track and did nothing, so it is honoured here instead.
+        if (Date.now() - audioChangeAt <= AUDIO_REOPEN_COOLDOWN_MS) autoReopenAudio();
       });
+      audioAttempts = 0;
       announceAudio();
     }
   }
@@ -510,6 +548,10 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       audioTrack = null;
       everOpened = false;
       everOpenedAudio = false;
+      if (audioTimer !== null) clearTimeout(audioTimer);
+      audioTimer = null;
+      audioAttempts = 0;
+      audioAttemptAt = audioChangeAt = -Infinity;
       const md = deps.mediaDevices;
       if (deviceListenerAttached && md?.removeEventListener) {
         md.removeEventListener("devicechange", reassess);
