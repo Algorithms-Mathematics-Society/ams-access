@@ -48,10 +48,18 @@ test("native device problems get specific advice, not the network message", () =
 
 test("routing failures explain the preserved or paused output without network advice", () => {
   for (const message of [
-    "Audio output could not be restored. Playback is paused; choose an output to retry.",
-    "Audio output could not be changed. Choose an available output to retry.",
+    "Audio output did not respond. Playback is paused; choose Retry audio output.",
+    "Audio output could not be changed. The previous output is still in use; choose another output to try again.",
   ])
     assert.equal(voiceErrorAdvice(message), message);
+  // The selector already shows the confirmed output, and choosing it again
+  // does nothing: the advice must not send the user there.
+  assert.doesNotMatch(
+    voiceErrorAdvice(
+      "Audio output did not respond. Playback is paused; choose Retry audio output."
+    ),
+    /choose an output/i
+  );
 });
 
 test("gain advice distinguishes requested sliders from actual playback", () => {

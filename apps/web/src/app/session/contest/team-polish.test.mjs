@@ -312,8 +312,8 @@ function renderVoiceSettings({
   membersTarget = null,
   renderMembers,
   suspended = false,
-  inputLevel = 0,
   error = null,
+  inputLevel = 0,
 } = {}) {
   const source = readFileSync(
     new URL("./components/TeamVoiceControls.tsx", import.meta.url),
@@ -357,8 +357,9 @@ function renderVoiceSettings({
       };
     if (name === "@/lib/team-voice-presentation")
       return {
-        voiceStatusText: (status) => `Voice status: ${status}`,
-        voiceErrorAdvice,
+        voiceStatusText: () => "Connected",
+        voiceErrorAdvice: (value) => value,
+        voiceNoticeText: (value, message, projection) => value ?? message.text ?? projection,
       };
     return Object.fromEntries(
       [
@@ -808,6 +809,29 @@ test("the microphone meter button never touches routing or playback", (t) => {
   assert.ok(meter);
   assert.match(meter[1], /resumeInputMeter\(\)/);
   assert.doesNotMatch(meter[1], /retryPlayback|setOutputDevice/);
+});
+
+test("a paused output offers Retry audio output through the session-guarded report()", (t) => {
+  asWebView(t);
+  const paused = renderVoiceSettings({
+    connected: true,
+    error: "Audio output did not respond. Playback is paused; choose Retry audio output.",
+  });
+  assert.ok(
+    findLabel(paused.settings, "Retry audio output"),
+    "no working retry for a paused output"
+  );
+  assert.equal(
+    findLabel(renderVoiceSettings({ connected: true }).settings, "Retry audio output"),
+    null
+  );
+  const source = readFileSync(
+    new URL("./components/TeamVoiceControls.tsx", import.meta.url),
+    "utf8"
+  );
+  const retry = source.match(/label="Retry audio output"[\s\S]*?report\(([\s\S]*?)\n\s*\)/);
+  assert.ok(retry, "Retry audio output reports through the session-guarded report()");
+  assert.match(retry[1], /\(voice\) => voice\.retryPlayback\(\)/);
 });
 
 test("the voice status line shows the newest relevant message", () => {

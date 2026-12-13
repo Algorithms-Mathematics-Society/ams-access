@@ -2768,3 +2768,61 @@ test("enabling the microphone meter never pauses or re-routes audio", async () =
   assert.equal(JSON.stringify(logs), before);
   h.session.stop();
 });
+
+test("output failures use the copy the presentation passes through", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  h.audios.forEach((audio, index) => {
+    audio.sinkId = "";
+    audio.setSinkId = async (id) => {
+      if (id === "headset" && index === 1) throw new Error("gone");
+      if (id === "" && index === 0) throw new Error("also gone");
+      audio.sinkId = id;
+    };
+  });
+  await assert.rejects(h.session.setOutputDevice("headset"));
+  assert.equal(
+    h.session.getSnapshot().error,
+    "Audio output did not respond. Playback is paused; choose Retry audio output."
+  );
+  h.session.stop();
+  const ok = harness();
+  await ok.welcome();
+  ok.audios[0].setSinkId = async () => {
+    throw new Error("gone");
+  };
+  await assert.rejects(ok.session.setOutputDevice("headset"));
+  assert.equal(
+    ok.session.getSnapshot().error,
+    "Audio output could not be changed. The previous output is still in use; choose another output to try again."
+  );
+  ok.session.stop();
+});
+
+test("Retry audio output re-routes a teammate whose rollback failed and clears the paused advice", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const plays = playingPair(h);
+  await h.flush();
+  let stuck = true;
+  h.audios.forEach((audio, index) => {
+    audio.setSinkId = async (id) => {
+      if (id === "headset" && index === 1) throw new Error("gone");
+      if (id === "" && index === 0 && stuck) throw new Error("also gone");
+      audio.sinkId = id;
+    };
+  });
+  await assert.rejects(h.session.setOutputDevice("headset"), /paused/);
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /Retry audio output/);
+  // The teammate whose rollback worked is back on the confirmed output and playing.
+  assert.equal(plays[1], 2);
+  assert.equal(plays[0], 1);
+  stuck = false;
+  await h.session.retryPlayback();
+  assert.equal(h.audios[0].sinkId, "");
+  assert.equal(plays[0], 2);
+  assert.doesNotMatch(h.session.getSnapshot().error, /paused/);
+  assert.match(h.session.getSnapshot().error, /could not be changed/);
+  h.session.stop();
+});

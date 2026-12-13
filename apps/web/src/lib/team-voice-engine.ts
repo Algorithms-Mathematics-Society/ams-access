@@ -139,10 +139,12 @@ const MAX_PEERS = 4,
   // Bluetooth headset waking up. Past it the call counts as failed, whether it
   // was the switch or its rollback.
   OUTPUT_SWITCH_MS = 5_000;
+// The selector already shows the confirmed output and choosing it again does
+// nothing, so a paused output names the button that retries it.
 const OUTPUT_PAUSED =
-  "Audio output could not be restored. Playback is paused; choose an output to retry.";
+  "Audio output did not respond. Playback is paused; choose Retry audio output.";
 const OUTPUT_CHANGE_FAILED =
-  "Audio output could not be changed. Choose an available output to retry.";
+  "Audio output could not be changed. The previous output is still in use; choose another output to try again.";
 function nativeTurnServers(servers: RTCIceServer[]): RTCIceServer[] {
   return servers.flatMap((server) => {
     if (
@@ -273,10 +275,10 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       ...patch,
       error:
         microphoneError ??
-        outputError ??
         ([...peers.values()].some((peer) => peer.kind === "browser" && peer.routeFailed)
           ? OUTPUT_PAUSED
           : null) ??
+        outputError ??
         ([...peers.values()].some((peer) => peer.kind === "browser" && peer.playbackRefused)
           ? "Allow audio playback to hear your team."
           : null) ??
@@ -1446,24 +1448,26 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
           peer.outputReady = ready;
         })
       );
-      const rollbackFailed = restored.some(
-        (result, index) => result.status === "rejected" && isCurrent(targets[index].peer)
+      const stranded = targets.filter(
+        ({ peer }, index) => restored[index].status === "rejected" && isCurrent(peer)
       );
-      const message = rollbackFailed ? OUTPUT_PAUSED : OUTPUT_CHANGE_FAILED;
       for (const { peer } of targets) peer.held = false;
       if (active && epoch === outputEpoch) {
-        if (rollbackFailed) {
-          for (const { peer } of targets) peer.outputReady = false;
-        } else {
-          // A teammate that was still being routed when the switch began
-          // goes on to the device that is still confirmed.
-          for (const { peer, ready } of targets)
-            if (!ready && isCurrent(peer) && peer.view.stream) void routePeer(peer).catch(() => {});
+        // A teammate that could not be put back stays paused, alone, until
+        // Retry audio output routes it; the rest play on the confirmed output.
+        for (const { peer } of stranded) {
+          peer.outputReady = false;
+          peer.routeFailed = true;
         }
-        outputError = message;
+        // A teammate that was still being routed when the switch began goes
+        // on to the output that is still confirmed.
+        for (const { peer, ready } of targets)
+          if (!ready && !peer.routeFailed && isCurrent(peer) && peer.view.stream)
+            void routePeer(peer).catch(() => {});
+        outputError = OUTPUT_CHANGE_FAILED;
         emit();
       }
-      throw new Error(message);
+      throw new Error(stranded.length ? OUTPUT_PAUSED : OUTPUT_CHANGE_FAILED);
     }
     // A reconnect rebuilds peers; the choice is kept for them.
     for (const { peer } of targets) {
@@ -1688,8 +1692,11 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       const epoch = outputEpoch;
       await Promise.all(
         [...peers.values()].map((peer) => {
-          if (peer.kind !== "browser" || peer.held || !peer.view.stream) return undefined;
-          return peer.outputReady ? playPeer(peer, epoch) : routePeer(peer);
+          if (peer.kind !== "browser" || peer.held) return undefined;
+          if (peer.outputReady) return playPeer(peer, epoch);
+          // A paused teammate is routed even before its media arrives, so the
+          // advice clears once its output answers.
+          return peer.view.stream || peer.routeFailed ? routePeer(peer) : undefined;
         })
       );
     },

@@ -565,6 +565,22 @@ export function TeamVoiceControls({
                   }
                 />
               )}
+            {connected &&
+              snapshot?.error ===
+                "Audio output did not respond. Playback is paused; choose Retry audio output." &&
+              !linuxNative && (
+                <Button
+                  label="Retry audio output"
+                  isDisabled={suspended}
+                  onClick={() =>
+                    report(
+                      (voice) => voice.retryPlayback(),
+                      () =>
+                        "Audio output still did not respond. Check your speakers or headset, or choose another output."
+                    )
+                  }
+                />
+              )}
           </HStack>
           {confirmJoin && !connected && !busy && (
             <VStack gap={2}>
