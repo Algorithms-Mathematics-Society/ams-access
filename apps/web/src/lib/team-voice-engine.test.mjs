@@ -3134,3 +3134,27 @@ test("repeated Retry audio output clicks on a hung output share one route, so th
   h.session.stop();
   assert.equal(h.timers.size, 0);
 });
+
+test("a speaker choice still waiting on a hung output settles at Leave, like a queued one", async () => {
+  const h = harness();
+  await h.welcome();
+  h.audios[0].setSinkId = () => new Promise(() => {});
+  let live = "pending",
+    queued = "pending";
+  void h.session.setOutputDevice("hung").then(
+    () => (live = "resolved"),
+    (error) => (live = error.message)
+  );
+  await h.flush();
+  void h.session.setOutputDevice("next").then(
+    () => (queued = "resolved"),
+    (error) => (queued = error.message)
+  );
+  await h.flush();
+  h.session.stop();
+  await h.flush();
+  assert.equal(queued, "resolved");
+  assert.equal(live, "resolved", "the in-flight choice never settled after Leave");
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.session.getSnapshot().error, null);
+});

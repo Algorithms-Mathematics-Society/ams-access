@@ -234,7 +234,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   // free at once, and the detached one may only land while nothing newer started.
   let outputHeld: { detached: boolean } | null = null;
   let outputStarted = 0;
-  const outputTimers = new Set<ReturnType<typeof setTimeout>>();
+  // Each pending setSinkId's timer, with how to give it up at Leave.
+  const outputTimers = new Map<ReturnType<typeof setTimeout>, () => void>();
   let outputPick = 0;
   let outputQueued: OutputChoice | null = null;
   let me = "",
@@ -519,8 +520,14 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       outputQueued = null;
       outputBusy = false;
       outputHeld = null;
-      for (const timer of outputTimers) d.clearTimeout(timer);
+      // A switch still waiting on its output is given up, so its choice
+      // settles (resolved, as the epoch bump resolves a queued one).
+      const pending = [...outputTimers];
       outputTimers.clear();
+      for (const [timer, giveUp] of pending) {
+        d.clearTimeout(timer);
+        giveUp();
+      }
       outputError = null;
     } else if (outputHeld) {
       // Every peer it was switching is gone: a switch that never answers must
@@ -1400,12 +1407,15 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     const start = () =>
       new Promise<void>((resolve, reject) => {
         let late = false;
+        const giveUp = (reason: string) => {
+          late = true;
+          reject(new Error(reason));
+        };
         const timer = d.timeout(() => {
           outputTimers.delete(timer);
-          late = true;
-          reject(new Error("Output selection timed out."));
+          giveUp("Output selection timed out.");
         }, OUTPUT_SWITCH_MS);
-        outputTimers.add(timer);
+        outputTimers.set(timer, () => giveUp("Output selection stopped."));
         const done = () => {
           d.clearTimeout(timer);
           outputTimers.delete(timer);
