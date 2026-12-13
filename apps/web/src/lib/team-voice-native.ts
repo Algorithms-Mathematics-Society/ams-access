@@ -88,6 +88,14 @@ const PROBE_REASONS = new Map([
   ["missing-plugins", "This machine is missing the audio components voice needs."],
 ]);
 
+/** linux_voice.rs errors that no retry can fix: the worker spawn and authorize(). */
+const PERMANENT_PROBE_ERRORS = new Set([
+  "Native voice worker is not installed",
+  "Voice resources unavailable",
+  "Native voice is restricted to the main app",
+  "Voice origin unavailable",
+]);
+
 /** `true` when usable; a device problem as a known voice error; `false` for an unsupported app. */
 export async function probeLinuxVoice(): Promise<boolean | string> {
   const native = bridge();
@@ -103,8 +111,11 @@ export async function probeLinuxVoice(): Promise<boolean | string> {
     return (
       PROBE_REASONS.get(String(capability.reason)) ?? "Voice check could not finish. Try again."
     );
-  } catch {
-    return "Voice check could not finish. Try again.";
+  } catch (error) {
+    // A missing worker or a refused window will fail the same way on every
+    // retry, so it is the unsupported state; anything else may pass next time.
+    const message = error instanceof Error ? error.message : String(error);
+    return PERMANENT_PROBE_ERRORS.has(message) ? false : "Voice check could not finish. Try again.";
   }
 }
 

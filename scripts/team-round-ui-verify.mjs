@@ -222,6 +222,9 @@ export async function openScene(
             if (voiceFault?.startsWith("probe") && command === "linux_voice_probe") {
               if (voiceFault === "probe-unsupported")
                 return Promise.resolve({ available: false, backend: "unsupported" });
+              // Tauri rejects a command with its Rust error string.
+              if (voiceFault === "probe-missing-worker")
+                return Promise.reject("Native voice worker is not installed");
               const calls = window.__invokes.filter((value) => value === command).length;
               if (calls === 1) return Promise.reject(new Error("Fixture helper busy"));
               return new Promise((resolve) => {
@@ -927,21 +930,26 @@ export const SCENES = {
         },
       }),
     ],
-    [
-      "linux-probe-unsupported",
+    // A missing worker cannot be fixed by retrying, so it reads as unsupported.
+    ...["probe-unsupported", "probe-missing-worker"].map((voiceFault) => [
+      voiceFault.replace("probe", "linux-probe"),
       voiceScene(["Team voice settings"], {
         team: workspaceBoard(),
         platform: "Linux x86_64",
-        voiceFault: "probe-unsupported",
+        voiceFault,
         after: async ({ page }) => {
           assert.equal(
             await page.getByRole("button", { name: "Retry voice check", exact: true }).count(),
             0
           );
           assert(await page.getByRole("button", { name: "Join voice", exact: true }).isDisabled());
+          await shown(
+            page,
+            "Ask your organizer for a supported app build or device. You can continue with team parts."
+          );
         },
       }),
-    ],
+    ]),
     ...["output-partial", "output-rollback"].map((voiceFault) => [
       voiceFault,
       voiceScene(["Team voice settings", "Join voice", "Confirm join voice"], {

@@ -419,6 +419,51 @@ test("probe turns helper device reasons into known voice errors", async () => {
   }
 });
 
+test("probe failures that retrying cannot fix are unsupported; transient ones stay retryable", async () => {
+  const previous = globalThis.window;
+  let failure;
+  globalThis.window = {
+    __TAURI__: {
+      core: {
+        async invoke() {
+          throw failure;
+        },
+      },
+      event: { listen: async () => () => {} },
+    },
+  };
+  try {
+    // linux_voice.rs: worker spawn and authorize() errors, rejected as plain strings by Tauri.
+    for (const message of [
+      "Native voice worker is not installed",
+      "Voice resources unavailable",
+      "Native voice is restricted to the main app",
+      "Voice origin unavailable",
+    ])
+      for (const shape of [message, new Error(message)]) {
+        failure = shape;
+        assert.equal(await probeLinuxVoice(), false, message);
+      }
+    for (const message of [
+      "Native voice is busy",
+      "Native voice probe failed",
+      "Native voice is shutting down",
+      "Native voice input unavailable",
+      "Native voice worker stopped",
+    ])
+      for (const shape of [message, new Error(message), undefined]) {
+        failure = shape;
+        assert.equal(
+          await probeLinuxVoice(),
+          "Voice check could not finish. Try again.",
+          String(message)
+        );
+      }
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
 test("a machine missing the GStreamer plugins is told so, not told its app is wrong", async () => {
   const previous = globalThis.window;
   const reply = { value: {} };
