@@ -1343,14 +1343,18 @@ export default function ContestPageClient() {
     // A burst of activations shares the one bounded request.
     if (micOpeningRef.current) return;
     micOpeningRef.current = true;
-    void cameraSession.reopenAudio().then((track) => {
-      micOpeningRef.current = false;
-      if (micEnabledRef.current) return;
-      if (syncMicTrack(track)) return applyMediaToggle("mic", true);
-      // Still no device. A restore armed by a loss stays armed: trying again
-      // too early must not cost the contestant the microphone they had on.
-      setMicUnavailable(true);
-    });
+    // The request can take seconds. Settle through the ref so the audit entry
+    // carries the session id of the render that is current by then.
+    void cameraSession.reopenAudio().then((track) => settleMicRequestRef.current(track));
+  }
+
+  function settleMicRequest(track: MediaStreamTrack | null) {
+    micOpeningRef.current = false;
+    if (micEnabledRef.current) return;
+    if (syncMicTrack(track)) return applyMediaToggle("mic", true);
+    // Still no device. A restore armed by a loss stays armed: trying again
+    // too early must not cost the contestant the microphone they had on.
+    setMicUnavailable(true);
   }
 
   function handleToggleMedia(type: "camera" | "mic", value: boolean) {
@@ -1386,6 +1390,8 @@ export default function ContestPageClient() {
   // current session id.
   const syncMicTrackRef = useRef(syncMicTrack);
   syncMicTrackRef.current = syncMicTrack;
+  const settleMicRequestRef = useRef(settleMicRequest);
+  settleMicRequestRef.current = settleMicRequest;
   useEffect(() => cameraSession.subscribeAudio((track) => syncMicTrackRef.current(track)), []);
 
   useEffect(() => {

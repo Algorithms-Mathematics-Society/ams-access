@@ -74,7 +74,8 @@ function mediaHarness(userAgent = "Mac") {
   vm.runInNewContext(
     ts.transpileModule(clientSource.slice(start, end), {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
-    }).outputText + ";globalThis.cancel = cancelMediaToggle; globalThis.sync = syncMicTrack",
+    }).outputText +
+      ";globalThis.cancel = cancelMediaToggle; globalThis.sync = syncMicTrack; globalThis.settleRef = settleMicRequestRef",
     context
   );
   return { context, logs, audio, video, audioTracks, notices, reopens };
@@ -241,6 +242,19 @@ test("a turn-off confirmed after the device was lost cancels the restore", () =>
   assert.equal(replacement.enabled, false);
   assert.equal(h.logs.length, 2);
   assert.equal(h.notices.at(-1), false, "the microphone is back, and off");
+});
+test("a microphone request settles through the latest render, not the one that was clicked", async () => {
+  const h = mediaHarness("X11; Linux x86_64");
+  h.audio.readyState = "ended";
+  h.context.handleToggleMedia("mic", true);
+  // A later render replaces the handler (new session id, new audit closure).
+  const settled = [];
+  h.context.settleRef.current = (track) => settled.push(track);
+  const replacement = { enabled: false, readyState: "live" };
+  h.reopens[0](replacement);
+  await settleMedia();
+  assert.deepEqual(settled, [replacement]);
+  assert.equal(h.logs.length, 0, "the click-time closure audits nothing");
 });
 test("a microphone that was off stays off, unaudited, through a disconnect and reconnect", () => {
   const h = mediaHarness("Mac");
