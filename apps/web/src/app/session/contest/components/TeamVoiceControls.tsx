@@ -82,8 +82,12 @@ export function TeamVoiceControls({
   const linuxNative = typeof navigator !== "undefined" && navigator.platform === "Linux x86_64";
   const [nativeSupported, setNativeSupported] = useState(false);
   const nativeProbe = useRef<Promise<boolean | string> | null>(null);
+  const [nativeCheck, setNativeCheck] = useState<string | false | null>("Checking voice…");
+  const retryVoiceCheck = useRef<() => void>(() => {});
   const connectPending = useRef(false);
   const supportsRtc = linuxNative ? nativeSupported : typeof RTCPeerConnection === "function";
+  const capabilityNotice =
+    linuxNative && typeof nativeCheck === "string" ? nativeCheck : "Voice unavailable in this app";
   const [snapshot, setSnapshot] = useState<TeamVoiceSnapshot | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([]);
@@ -120,20 +124,35 @@ export function TeamVoiceControls({
   const connectCurrent = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
-    if (!linuxNative || !window.__TAURI__) return;
+    if (!linuxNative || !enabled) return;
     let alive = true;
-    const probe = probeLinuxVoice();
-    nativeProbe.current = probe;
-    void probe.then((available) => {
-      // Only success is cached: a missing device or busy helper is probed again on Join.
-      if (available !== true && nativeProbe.current === probe) nativeProbe.current = null;
-      if (alive) setNativeSupported(available !== false);
-    });
+    const generation = authGeneration();
+    const token = participantToken();
+    const authorized = () =>
+      alive && generation === authGeneration() && token === participantToken();
+    let pending = false;
+    const check = (initial = false) => {
+      if (!authorized() || !token || pending || (!initial && suspendedRef.current)) return;
+      pending = true;
+      setNativeSupported(false);
+      setNativeCheck("Checking voice…");
+      const probe = nativeProbe.current ?? probeLinuxVoice();
+      nativeProbe.current = probe;
+      void probe.then((available) => {
+        pending = false;
+        if (available !== true && nativeProbe.current === probe) nativeProbe.current = null;
+        if (!authorized()) return;
+        setNativeSupported(available === true);
+        setNativeCheck(available === true ? null : available);
+      });
+    };
+    retryVoiceCheck.current = check;
+    check(true);
     return () => {
       alive = false;
-      nativeProbe.current = null;
+      retryVoiceCheck.current = () => {};
     };
-  }, [linuxNative]);
+  }, [linuxNative, contestUid, enabled]);
 
   useEffect(() => {
     setConfirmJoin(false);
@@ -451,7 +470,7 @@ export function TeamVoiceControls({
         lobbyTarget={lobbyTarget}
         suspended={suspended}
         snapshot={snapshot}
-        notice={!supportsRtc ? "Voice unavailable in this app" : projectionMessage || message}
+        notice={!supportsRtc ? capabilityNotice : projectionMessage || message}
         onRequestJoin={() => setConfirmJoin(true)}
         onDismiss={() => setConfirmJoin(false)}
         canJoin={Boolean(team?.phase.voice_open && voiceOpen && supportsRtc)}
@@ -479,7 +498,7 @@ export function TeamVoiceControls({
             {snapshot?.status !== "connected" && (
               <Text role="status" aria-live="polite">
                 {!supportsRtc
-                  ? "Voice unavailable in this app"
+                  ? capabilityNotice
                   : snapshot
                     ? voiceStatusText(snapshot.status)
                     : team?.phase.voice_open
@@ -505,6 +524,14 @@ export function TeamVoiceControls({
                   onClick={() => setConfirmJoin(true)}
                 />
               )}
+            {linuxNative && typeof nativeCheck === "string" && (
+              <Button
+                label="Retry voice check"
+                variant="secondary"
+                isDisabled={suspended || nativeCheck === "Checking voice…"}
+                onClick={() => retryVoiceCheck.current()}
+              />
+            )}
             {connected && !compact && (
               <Button
                 label={
@@ -578,7 +605,9 @@ export function TeamVoiceControls({
           {(!supportsRtc || message || projectionMessage || snapshot?.error) && (
             <Text role="status">
               {!supportsRtc
-                ? "Ask your organizer for a supported app build or device. You can continue with team parts."
+                ? linuxNative && typeof nativeCheck === "string"
+                  ? nativeCheck
+                  : "Ask your organizer for a supported app build or device. You can continue with team parts."
                 : (voiceErrorAdvice(snapshot?.error ?? null) ?? message ?? projectionMessage)}
             </Text>
           )}

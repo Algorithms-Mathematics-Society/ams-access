@@ -100,9 +100,11 @@ export async function probeLinuxVoice(): Promise<boolean | string> {
     }>("linux_voice_probe");
     if (capability.backend !== "gstreamer") return false;
     if (capability.available === true) return true;
-    return PROBE_REASONS.get(String(capability.reason)) ?? false;
+    return (
+      PROBE_REASONS.get(String(capability.reason)) ?? "Voice check could not finish. Try again."
+    );
   } catch {
-    return false;
+    return "Voice check could not finish. Try again.";
   }
 }
 

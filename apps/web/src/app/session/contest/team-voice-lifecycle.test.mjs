@@ -84,7 +84,7 @@ test("missing WebRTC blocks connection before session creation or microphone cap
   );
 
   assert.match(ui, /nativeVoice: linuxNative \? createLinuxVoiceBackend : undefined/);
-  assert.match(ui, /!supportsRtc\s*\? "Voice unavailable in this app"/);
+  assert.match(ui, /!supportsRtc\s*\? capabilityNotice/);
   assert.match(ui, /isDisabled=\{!supportsRtc \|\| busy \|\| !voiceOpen \|\| suspended\}/);
   assert.match(
     ui,
@@ -536,12 +536,12 @@ test("Linux Join re-probes after a failed probe and explains the device problem"
   );
   assert.equal(probes, 1);
   assert.deepEqual(messages, ["advice: No microphone was found."]);
-  // The mount probe keeps only a successful result; failures leave Join enabled.
+  // Only a successful check enables Join; failures expose the explicit retry.
   assert.match(
     ui,
     /if \(available !== true && nativeProbe\.current === probe\) nativeProbe\.current = null;/
   );
-  assert.match(ui, /setNativeSupported\(available !== false\)/);
+  assert.match(ui, /setNativeSupported\(available === true\)/);
   assert.match(
     ui,
     /\(!linuxNative \|\| snapshot\?\.inputLevel != null\) && \(\s*<Text aria-label="Microphone input level">/
@@ -687,4 +687,98 @@ test("the actual acquisition adapter requests the selected device and preserves 
     else delete globalThis.navigator;
     globalThis.MediaStream = streamBefore;
   }
+});
+
+function probeEffectHarness() {
+  const body = ui.match(/useEffect\(\(\) => \{\n    if \(!linuxNative[^]*?\n  \}, \[[^]*?\]\);/)[0];
+  const pending = [],
+    states = [];
+  let cleanup,
+    effect,
+    generation = 1,
+    token = "first";
+  const scope = {
+    useEffect: (value) => {
+      effect = value;
+      cleanup = effect();
+    },
+    linuxNative: true,
+    enabled: true,
+    contestUid: "contest",
+    window: { __TAURI__: {} },
+    authGeneration: () => generation,
+    participantToken: () => token,
+    nativeProbe: { current: null },
+    retryVoiceCheck: { current: () => {} },
+    suspendedRef: { current: false },
+    setNativeSupported: (value) => states.push(["supported", value]),
+    setNativeCheck: (value) => states.push(["check", value]),
+    probeLinuxVoice: () => new Promise((resolve) => pending.push(resolve)),
+  };
+  new Function(...Object.keys(scope), body)(...Object.values(scope));
+  return {
+    scope,
+    pending,
+    states,
+    cleanup,
+    remount: () => {
+      cleanup();
+      cleanup = effect();
+    },
+    invalidate: () => {
+      generation++;
+      token = "second";
+    },
+    flush: async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    },
+  };
+}
+test("Linux probe failure can be retried once at a time without joining or remounting", async () => {
+  const h = probeEffectHarness();
+  h.pending[0]("Audio service is unavailable.");
+  await h.flush();
+  assert.deepEqual(h.states.at(-1), ["check", "Audio service is unavailable."]);
+  h.scope.retryVoiceCheck.current();
+  h.scope.retryVoiceCheck.current();
+  assert.equal(h.pending.length, 2);
+  h.pending[1](true);
+  await h.flush();
+  assert.ok(h.states.some(([kind, value]) => kind === "supported" && value === true));
+  assert.deepEqual(h.states.at(-1), ["check", null]);
+  h.cleanup();
+});
+for (const invalidate of ["unmount", "auth", "suspend"])
+  test(`Linux probe ignores ${invalidate} lifecycle`, async () => {
+    const h = probeEffectHarness();
+    if (invalidate === "unmount") h.cleanup();
+    else if (invalidate === "auth") h.invalidate();
+    else h.scope.suspendedRef.current = true;
+    const count = h.states.length;
+    h.scope.retryVoiceCheck.current();
+    assert.equal(h.pending.length, 1);
+    h.pending[0](true);
+    await h.flush();
+    if (invalidate !== "suspend") assert.equal(h.states.length, count);
+    h.cleanup();
+  });
+test("Linux unsupported remains distinct from retryable failure", async () => {
+  const h = probeEffectHarness();
+  h.pending[0](false);
+  await h.flush();
+  assert.deepEqual(h.states.at(-1), ["check", false]);
+  h.cleanup();
+});
+
+test("changing contest while a capability check is pending reuses one native request", async () => {
+  const h = probeEffectHarness();
+  h.remount();
+  assert.equal(h.pending.length, 1);
+  h.pending[0](true);
+  await h.flush();
+  assert.equal(
+    h.states.filter(([kind, value]) => kind === "supported" && value === true).length,
+    1
+  );
+  h.cleanup();
 });

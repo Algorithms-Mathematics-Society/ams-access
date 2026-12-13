@@ -404,8 +404,8 @@ test("probe turns helper device reasons into known voice errors", async () => {
       ["no-input", "No microphone was found."],
       ["no-output", "Audio output is unavailable."],
       ["no-audio-server", "Audio service is unavailable."],
-      ["constructor", false],
-      [undefined, false],
+      ["constructor", "Voice check could not finish. Try again."],
+      [undefined, "Voice check could not finish. Try again."],
     ]) {
       reply = { available: false, backend: "gstreamer", reason };
       assert.equal(await probeLinuxVoice(), expected);
@@ -413,7 +413,7 @@ test("probe turns helper device reasons into known voice errors", async () => {
     reply = { available: false, reason: "no-input" };
     assert.equal(await probeLinuxVoice(), false);
     reply = new Error("Native voice is busy");
-    assert.equal(await probeLinuxVoice(), false);
+    assert.equal(await probeLinuxVoice(), "Voice check could not finish. Try again.");
   } finally {
     globalThis.window = previous;
   }
@@ -424,8 +424,16 @@ test("a machine missing the GStreamer plugins is told so, not told its app is wr
   const reply = { value: {} };
   globalThis.window = {
     __TAURI__: {
-      core: { async invoke() { return reply.value; } },
-      event: { async listen() { return () => {}; } },
+      core: {
+        async invoke() {
+          return reply.value;
+        },
+      },
+      event: {
+        async listen() {
+          return () => {};
+        },
+      },
     },
   };
   try {
@@ -436,7 +444,7 @@ test("a machine missing the GStreamer plugins is told so, not told its app is wr
     );
     // An unknown reason is still not a claim about the machine.
     reply.value = { available: false, backend: "gstreamer", reason: "something-new" };
-    assert.equal(await probeLinuxVoice(), false);
+    assert.equal(await probeLinuxVoice(), "Voice check could not finish. Try again.");
   } finally {
     globalThis.window = previous;
   }

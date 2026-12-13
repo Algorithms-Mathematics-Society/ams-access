@@ -219,6 +219,16 @@ export async function openScene(
         core: {
           invoke: (command, args) => {
             window.__invokes.push(command);
+            if (voiceFault?.startsWith("probe") && command === "linux_voice_probe") {
+              if (voiceFault === "probe-unsupported")
+                return Promise.resolve({ available: false, backend: "unsupported" });
+              const calls = window.__invokes.filter((value) => value === command).length;
+              if (calls === 1) return Promise.reject(new Error("Fixture helper busy"));
+              return new Promise((resolve) => {
+                window.__finishVoiceProbe = () =>
+                  resolve({ available: true, backend: "gstreamer" });
+              });
+            }
             if (voiceFault?.startsWith("gain") && command === "linux_voice_call") {
               const request = args.request;
               if (request.op === "volume" && request.volume !== 1) {
@@ -829,6 +839,71 @@ export const SCENES = {
   ],
 
   TeamVoiceControls: [
+    ...[false, true].map((checking) => [
+      checking ? "linux-probe-checking" : "linux-probe-failed",
+      voiceScene(["Team voice settings"], {
+        team: workspaceBoard(),
+        platform: "Linux x86_64",
+        voiceFault: "probe-retry",
+        after: async ({ page }) => {
+          const retry = page.getByRole("button", { name: "Retry voice check", exact: true });
+          assert(await retry.isEnabled());
+          if (checking) {
+            await retry.click();
+            assert(await retry.isDisabled());
+            await shown(page, "Checking voice…");
+          } else await shown(page, "Voice check could not finish. Try again.");
+          assert(await page.getByRole("button", { name: "Join voice", exact: true }).isDisabled());
+          assert.equal(
+            await page.evaluate(() => window.__invokes.includes("linux_voice_start")),
+            false
+          );
+        },
+      }),
+    ]),
+    [
+      "linux-probe-retry",
+      voiceScene(["Team voice settings"], {
+        team: workspaceBoard(),
+        platform: "Linux x86_64",
+        voiceFault: "probe-retry",
+        after: async ({ page }) => {
+          const retry = page.getByRole("button", { name: "Retry voice check", exact: true });
+          assert(await retry.isEnabled());
+          assert(await page.getByRole("button", { name: "Join voice", exact: true }).isDisabled());
+          await retry.click();
+          assert(await retry.isDisabled());
+          assert.equal(
+            await page.evaluate(
+              () => window.__invokes.filter((value) => value === "linux_voice_probe").length
+            ),
+            2
+          );
+          assert.equal(
+            await page.evaluate(() => window.__invokes.includes("linux_voice_start")),
+            false
+          );
+          await page.evaluate(() => window.__finishVoiceProbe());
+          await retry.waitFor({ state: "hidden" });
+          assert(await page.getByRole("button", { name: "Join voice", exact: true }).isEnabled());
+        },
+      }),
+    ],
+    [
+      "linux-probe-unsupported",
+      voiceScene(["Team voice settings"], {
+        team: workspaceBoard(),
+        platform: "Linux x86_64",
+        voiceFault: "probe-unsupported",
+        after: async ({ page }) => {
+          assert.equal(
+            await page.getByRole("button", { name: "Retry voice check", exact: true }).count(),
+            0
+          );
+          assert(await page.getByRole("button", { name: "Join voice", exact: true }).isDisabled());
+        },
+      }),
+    ],
     ...["output-partial", "output-rollback"].map((voiceFault) => [
       voiceFault,
       voiceScene(["Team voice settings", "Join voice", "Confirm join voice"], {
