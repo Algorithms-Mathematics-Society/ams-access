@@ -146,8 +146,12 @@ export function SoloBenchmarks({
       } catch (e) {
         setError(describe(e, "Measurements could not be read. Try again."));
       } finally {
-        if (reading.current === readEpoch) reading.current = null;
-        setBusy(false);
+        // Only the read that is still the current one hands Refresh back: an
+        // abandoned read answering late must not re-enable it mid-read.
+        if (reading.current === readEpoch) {
+          reading.current = null;
+          setBusy(false);
+        }
       }
     },
     [endpoint, visible, fetchArtifact]
