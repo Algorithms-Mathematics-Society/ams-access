@@ -4,9 +4,11 @@
  * The block arrives as JSON and was cast straight to its type. The problem
  * pane then calls `languages.some` and maps `subtasks` on every render, and
  * the language picker divides each limit, so one absent or misshapen field
- * was a render error in the middle of a paper. Here a bad field falls back to
- * something that still renders, and a block with no usable time limit is
- * dropped, which leaves the plain statement.
+ * was a render error in the middle of a paper. It degrades field by field: a
+ * bad field falls back to something that still renders, a malformed language
+ * is dropped on its own, and only a block that is not an object is no block.
+ * The language list in particular must survive, because without it the
+ * picker offers C++17 alone, whatever the contest allows.
  */
 import type { CpLanguageInfo, CpQuestionInfo } from "./components/questions";
 
@@ -24,8 +26,9 @@ export function parseCpQuestionInfo(
   fallbackTimeLimitMs: number | null | undefined
 ): CpQuestionInfo | null {
   if (!record(raw)) return null;
-  const timeLimit = positive(raw.time_limit_ms) ?? positive(fallbackTimeLimitMs);
-  if (timeLimit === null) return null;
+  // 0 is the server's own "no limit recorded", and it stays a number: the
+  // language picker divides it. Whoever prints it leaves the line out.
+  const timeLimit = positive(raw.time_limit_ms) ?? positive(fallbackTimeLimitMs) ?? 0;
 
   const languages: CpLanguageInfo[] = [];
   const seen = new Set<string>();
@@ -34,12 +37,16 @@ export function parseCpQuestionInfo(
     const id = text(l.id, 40);
     if (!id || seen.has(id)) continue;
     seen.add(id);
+    const multiplier = positive(l.tl_multiplier) ?? 1;
     languages.push({
       id,
       name: text(l.name, 60) || id,
       editor: text(l.editor, 40),
-      time_limit_ms: positive(l.time_limit_ms) ?? timeLimit,
-      tl_multiplier: positive(l.tl_multiplier) ?? 1,
+      // Its own limit, else the problem's scaled the way the server scales
+      // it (cp_languages.describe), else unknown. Never a reason to drop it:
+      // a language missing from the picker cannot be submitted in.
+      time_limit_ms: positive(l.time_limit_ms) ?? Math.trunc(timeLimit * multiplier),
+      tl_multiplier: multiplier,
     });
   }
 
@@ -82,4 +89,20 @@ export function parseCpQuestionInfo(
 /** A limit in seconds, to at most two places and never ending in a point. */
 export function formatSeconds(ms: number): string {
   return `${Number((ms / 1000).toFixed(2))} s`;
+}
+
+/** The header's time limit, or null when none is known: no line, not "0 s". */
+export function cpTimeLimitLabel(cp: CpQuestionInfo): string | null {
+  return cp.time_limit_ms > 0 ? `${cp.time_limit_ms / 1000} s` : null;
+}
+
+/** The per-language table: only when a language differs from the problem's
+ *  limit, and only the languages whose limit is known. */
+export function cpLanguageLimitRows(
+  cp: CpQuestionInfo
+): { id: string; name: string; limit: string }[] {
+  const known = cp.languages.filter((l) => l.time_limit_ms > 0);
+  return known.some((l) => l.time_limit_ms !== cp.time_limit_ms)
+    ? known.map((l) => ({ id: l.id, name: l.name, limit: formatSeconds(l.time_limit_ms) }))
+    : [];
 }

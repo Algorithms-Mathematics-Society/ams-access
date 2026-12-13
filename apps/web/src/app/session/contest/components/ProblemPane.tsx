@@ -14,6 +14,7 @@ import { type ProblemSectionKey } from "./markdown";
 import { type Question } from "./questions";
 import { Restrictions } from "./Restrictions";
 import { CpDetails } from "./CpDetails";
+import { cpTimeLimitLabel } from "../cp-question";
 
 export interface ProblemPaneProps {
   problemPaneWidth: number;
@@ -50,6 +51,9 @@ export const ProblemPane = memo(function ProblemPane({
     typeof question?.time_limit_ms === "number" &&
     Number.isFinite(question.time_limit_ms) &&
     question.time_limit_ms > 0;
+  // Null when the problem carries no usable limit: no line, never "0 s".
+  const cpTimeLimit =
+    question?.judge_engine === "cp" && question.cp ? cpTimeLimitLabel(question.cp) : null;
   const hasMemoryLimit =
     typeof question?.memory_limit_mb === "number" &&
     Number.isFinite(question.memory_limit_mb) &&
@@ -113,7 +117,7 @@ export const ProblemPane = memo(function ProblemPane({
                 />
               )}
             </HStack>
-            {(hasPoints || hasTimeLimit || hasMemoryLimit || Boolean(question?.cp)) && (
+            {(hasPoints || hasTimeLimit || hasMemoryLimit || Boolean(cpTimeLimit)) && (
               <MetadataList
                 columns={3}
                 label={{ position: "top" }}
@@ -138,10 +142,10 @@ export const ProblemPane = memo(function ProblemPane({
                     </Text>
                   </MetadataListItem>
                 )}
-                {question?.judge_engine === "cp" && question.cp && (
+                {cpTimeLimit && (
                   <MetadataListItem label="Time limit">
                     <Text weight="medium" hasTabularNumbers>
-                      {question.cp.time_limit_ms / 1000} s
+                      {cpTimeLimit}
                     </Text>
                   </MetadataListItem>
                 )}
