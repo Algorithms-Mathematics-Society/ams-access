@@ -3099,3 +3099,38 @@ test("Retry audio output reports a paused output over a refused play(), whicheve
   await assert.rejects(retry, { message: /Audio output did not respond/ });
   h.session.stop();
 });
+
+test("repeated Retry audio output clicks on a hung output share one route, so the next switch is not held behind them", async () => {
+  const h = harness();
+  await h.welcome();
+  // The confirmed output never answers; another one does.
+  const calls = [];
+  h.audios[0].setSinkId = (id) => {
+    calls.push(id);
+    if (id === "") return new Promise(() => {});
+    h.audios[0].sinkId = id;
+    return Promise.resolve();
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.tick(5000);
+  assert.equal(h.session.getSnapshot().outputPaused, true);
+  calls.length = 0;
+  const retries = Array.from({ length: 5 }, () =>
+    h.session.retryPlayback().then(
+      () => "resolved",
+      (error) => error.message
+    )
+  );
+  await h.flush();
+  assert.deepEqual(calls, [""], "each click queued another route on the hung element");
+  let done = false;
+  void h.session.setOutputDevice("Z").then(() => (done = true));
+  await h.tick(5000);
+  assert.equal(done, true, "the switch waited behind one route per click");
+  assert.deepEqual(calls, ["", "Z"]);
+  // The user's switch superseded the shared route: every click settles, quietly.
+  assert.deepEqual(await Promise.all(retries), Array(5).fill("resolved"));
+  assert.equal(h.session.getSnapshot().outputDevice, "Z");
+  h.session.stop();
+  assert.equal(h.timers.size, 0);
+});

@@ -104,6 +104,9 @@ type BrowserPeer = PeerBase & {
   held: boolean;
   /** This element alone could not be routed and stays paused. */
   routeFailed?: boolean;
+  /** The Retry audio output route still pending on this element, shared by
+   *  further clicks while it is the element's latest route. */
+  retryRoute?: { route: number; run: Promise<void> };
   playPending?: Promise<void>;
   playAgain?: boolean;
   playbackRefused?: boolean;
@@ -1546,6 +1549,21 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       }
     );
   }
+  /** Retry audio output on one teammate. Clicks while its route is pending
+   *  reuse it: each click queuing its own call on a hung element held the next
+   *  switch for one timeout per click. */
+  function retryRoute(peer: BrowserPeer): Promise<void> {
+    const pending = peer.retryRoute;
+    if (pending && pending.route === peer.route) return pending.run;
+    const run = routePeer(peer);
+    const entry = { route: peer.route, run };
+    peer.retryRoute = entry;
+    const clear = () => {
+      if (peer.retryRoute === entry) peer.retryRoute = undefined;
+    };
+    run.then(clear, clear);
+    return run;
+  }
   /** A new remote track: play it where this element is already routed, or route it alone. */
   function startPeer(peer: BrowserPeer) {
     // A user's switch is moving this element; it plays when that settles.
@@ -1730,7 +1748,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
           if (peer.outputReady) return playPeer(peer, epoch);
           // A paused teammate is routed even before its media arrives, so the
           // advice clears once its output answers.
-          return peer.view.stream || peer.routeFailed ? routePeer(peer) : undefined;
+          return peer.view.stream || peer.routeFailed ? retryRoute(peer) : undefined;
         })
       );
       // An output that still does not respond is the cause to report; a
