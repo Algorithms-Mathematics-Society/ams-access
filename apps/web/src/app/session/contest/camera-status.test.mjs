@@ -28,33 +28,56 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import vm from "node:vm";
 const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
-function mediaHarness() {
+function mediaHarness(userAgent = "Mac") {
   const start = clientSource.indexOf("  function applyMediaToggle(");
   const end = clientSource.indexOf("\n  useEffect(() => {", start);
   const audio = { enabled: false, readyState: "live" };
   const video = { enabled: true };
   const logs = [];
+  const audioTracks = [audio];
+  const notices = [];
+  const reopens = [];
   const context = {
+    micOpeningRef: { current: false },
+    micResumeRef: { current: false },
+    setMicUnavailable: (value) => notices.push(value),
+    cameraSession: {
+      reopenAudio() {
+        let resolve;
+        const promise = new Promise((done) => (resolve = done));
+        reopens.push(resolve);
+        return promise;
+      },
+    },
     cameraEnabledRef: { current: true },
     micEnabledRef: { current: false },
     pendingMediaToggleRef: { current: null },
     hasToggledMediaRef: { current: false },
-    cameraStreamRef: { current: { getVideoTracks: () => [video], getAudioTracks: () => [audio] } },
-    navigator: { userAgent: "Mac" },
+    cameraStreamRef: {
+      current: {
+        getVideoTracks: () => [video],
+        getAudioTracks: () => [...audioTracks],
+        addTrack: (track) => audioTracks.push(track),
+        removeTrack: (track) => audioTracks.splice(audioTracks.indexOf(track), 1),
+      },
+    },
+    navigator: { userAgent },
     setCameraEnabled() {},
     setMicEnabled() {},
     setPresenceStatus() {},
     setShowMediaToggleWarning() {},
     useCallback: (fn) => fn,
+    useRef: (current) => ({ current }),
+    useEffect() {},
     logMediaToggle: (...args) => logs.push(args),
   };
   vm.runInNewContext(
     ts.transpileModule(clientSource.slice(start, end), {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
-    }).outputText + ";globalThis.cancel = cancelMediaToggle",
+    }).outputText + ";globalThis.cancel = cancelMediaToggle; globalThis.sync = syncMicTrack",
     context
   );
-  return { context, logs, audio, video };
+  return { context, logs, audio, video, audioTracks, notices, reopens };
 }
 test("same-target microphone burst produces one track transition and audit", () => {
   const h = mediaHarness();
@@ -86,14 +109,105 @@ test("pending confirmation cannot be overwritten and cancel cannot later apply i
   assert.equal(h.video.enabled, false);
   assert.equal(h.logs.length, 1);
 });
-test("unavailable macOS microphone does not claim or audit a successful enable", () => {
-  const h = mediaHarness();
-  h.context.handleToggleMedia("mic", false);
-  assert.equal(h.context.pendingMediaToggleRef.current, null, "no warning for an unchanged device");
+const settleMedia = () => new Promise((resolve) => setTimeout(resolve, 0));
+test("an unavailable microphone is never claimed or audited as on, on any platform", async () => {
+  for (const userAgent of ["Mac", "X11; Linux x86_64", "Windows NT 10.0"]) {
+    const h = mediaHarness(userAgent);
+    h.context.handleToggleMedia("mic", false);
+    assert.equal(
+      h.context.pendingMediaToggleRef.current,
+      null,
+      "no warning for an unchanged device"
+    );
+    h.audio.readyState = "ended";
+    h.context.handleToggleMedia("mic", true);
+    assert.equal(h.context.micEnabledRef.current, false, userAgent);
+    assert.equal(h.audio.enabled, false, userAgent);
+    assert.equal(h.reopens.length, 1, "it asks for a working microphone instead");
+    h.reopens[0](null);
+    await settleMedia();
+    assert.equal(h.context.micEnabledRef.current, false, userAgent);
+    assert.equal(h.logs.length, 0, userAgent);
+    assert.equal(h.notices.at(-1), true, "the candidate is told it is unavailable");
+    // Told to try again: the retry is a fresh request, not a dead control.
+    h.context.handleToggleMedia("mic", true);
+    assert.equal(h.reopens.length, 2);
+  }
+});
+test("enabling reacquires a lost microphone and reports on only once it is live", async () => {
+  const h = mediaHarness("X11; Linux x86_64");
   h.audio.readyState = "ended";
+  for (let n = 0; n < 20; n++) h.context.handleToggleMedia("mic", true);
+  assert.equal(h.reopens.length, 1, "a burst shares one request");
+  assert.equal(h.logs.length, 0, "nothing is audited while it is not on");
+  const replacement = { enabled: false, readyState: "live" };
+  h.reopens[0](replacement);
+  await settleMedia();
+  assert.equal(h.context.micEnabledRef.current, true);
+  assert.equal(replacement.enabled, true);
+  assert.deepEqual(h.audioTracks, [replacement], "the ended track leaves the stream");
+  assert.deepEqual(h.logs, [["mic", true]]);
+  assert.equal(h.notices.at(-1), false);
+});
+test("a stream with no microphone at all goes through the same request", async () => {
+  const h = mediaHarness("Windows NT 10.0");
+  h.audioTracks.length = 0;
   h.context.handleToggleMedia("mic", true);
   assert.equal(h.context.micEnabledRef.current, false);
+  h.context.cameraStreamRef.current = null;
+  h.reopens[0]({ enabled: false, readyState: "live" });
+  await settleMedia();
+  assert.equal(h.context.micEnabledRef.current, false, "no bound stream, no claim");
   assert.equal(h.logs.length, 0);
+});
+test("losing the microphone while on turns it off with an audit entry and restores it on reconnect", () => {
+  const h = mediaHarness("X11; Linux x86_64");
+  h.context.handleToggleMedia("mic", true);
+  h.audio.readyState = "ended";
+  h.context.sync(null);
+  assert.equal(h.context.micEnabledRef.current, false, "never on without a live track");
+  assert.equal(h.logs.length, 2);
+  assert.deepEqual(h.logs[1].slice(0, 2), ["mic", false]);
+  assert.match(h.logs[1][2], /disconnected/, "the audit entry does not blame the contestant");
+  assert.equal(h.notices.at(-1), true);
+  const replacement = { enabled: false, readyState: "live" };
+  h.context.sync(replacement);
+  assert.equal(h.context.micEnabledRef.current, true);
+  assert.equal(replacement.enabled, true);
+  assert.deepEqual(h.audioTracks, [replacement]);
+  assert.deepEqual(h.logs[2].slice(0, 2), ["mic", true]);
+  assert.match(h.logs[2][2], /reconnected/);
+  assert.equal(h.notices.at(-1), false);
+  // The restore is spent: a later replacement cannot switch on a muted microphone.
+  h.context.handleToggleMedia("mic", false);
+  h.context.confirmMediaToggle();
+  const third = { enabled: true, readyState: "live" };
+  replacement.readyState = "ended";
+  h.context.sync(null);
+  h.context.sync(third);
+  assert.equal(third.enabled, false);
+  assert.equal(h.context.micEnabledRef.current, false);
+  assert.equal(h.logs.length, 4);
+});
+test("a microphone that was off stays off, unaudited, through a disconnect and reconnect", () => {
+  const h = mediaHarness("Mac");
+  h.audio.readyState = "ended";
+  h.context.sync(null);
+  const replacement = { enabled: true, readyState: "live" };
+  h.context.sync(replacement);
+  assert.equal(replacement.enabled, false, "mute intent survives the new track");
+  assert.equal(h.context.micEnabledRef.current, false);
+  assert.equal(h.logs.length, 0);
+});
+test("the contest room follows the session microphone and keeps both audit sinks", () => {
+  assert.match(clientSource, /cameraSession\.subscribeAudio\(/);
+  assert.doesNotMatch(clientSource, /hasLiveAudio && \/Mac\/i/, "the guard is not macOS only");
+  const log = clientSource.slice(
+    clientSource.indexOf("  function logMediaToggle("),
+    clientSource.indexOf("  function applyMediaToggle(")
+  );
+  assert.match(log, /"media_toggle_on" : "media_toggle_off"/);
+  assert.match(log, /log_proctoring_event/);
 });
 
 const tileCode = ts.transpileModule(
@@ -156,4 +270,46 @@ test("camera and normal mic consume native multiclicks and held activation keys"
       assert.equal(prevented, true);
     }
   }
+});
+
+test("the tile says when the microphone is unavailable, and only while it is off", () => {
+  const jsx = (type, props) => ({ type, props });
+  const context = {
+    exports: {},
+    require(name) {
+      if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
+      if (name === "react") return { useEffect() {}, useState: (value) => [value, () => {}] };
+      return new Proxy({}, { get: (_, key) => key });
+    },
+  };
+  vm.runInNewContext(tileCode, context);
+  const flat = (node, out = []) => {
+    if (Array.isArray(node)) node.forEach((n) => flat(n, out));
+    else if (node && typeof node === "object") {
+      out.push(node);
+      flat(node.props?.children, out);
+    }
+    return out;
+  };
+  const render = (props) =>
+    flat(
+      context.exports.CameraTile({
+        cameraVideoRef: { current: null },
+        cameraEnabled: true,
+        handleToggleMedia() {},
+        ...props,
+      })
+    );
+  const notice = (nodes) => nodes.some((n) => n.props?.children === "Microphone unavailable");
+  const tip = (nodes) => nodes.find((n) => /microphone/.test(n.props?.label ?? "")).props.tooltip;
+
+  const lost = render({ micEnabled: false, micUnavailable: true });
+  assert.equal(notice(lost), true);
+  assert.match(tip(lost), /^Microphone unavailable\. .*try again\.$/);
+  const off = render({ micEnabled: false });
+  assert.equal(notice(off), false);
+  assert.match(tip(off), /^Microphone off/);
+  const on = render({ micEnabled: true, micUnavailable: true });
+  assert.equal(notice(on), false);
+  assert.match(tip(on), /^Microphone on/);
 });

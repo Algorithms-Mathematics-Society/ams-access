@@ -18,6 +18,8 @@ export interface CameraTileProps {
   cameraHealthy: boolean;
   cameraEnabled: boolean;
   micEnabled: boolean;
+  /** No microphone could be opened, or the one in use went away. */
+  micUnavailable?: boolean;
   handleToggleMedia: (type: "camera" | "mic", value: boolean) => void;
   /** Switch to another camera, mid-exam. See the picker below. */
   onPickCamera?: (deviceId: string) => void;
@@ -38,6 +40,9 @@ const PRESENCE_BORDER: Record<string, string> = {
   face_missing: "var(--color-border-error)",
   multiple_faces: "var(--color-border-warning)",
 };
+
+// Replaces the "click to turn on" tooltip after a failed or lost microphone.
+const MIC_UNAVAILABLE_TIP = "Microphone unavailable. Reconnect it or allow access, then try again.";
 
 // The words live on the main screen, not in here.
 //
@@ -61,10 +66,13 @@ export function CameraTile({
   cameraHealthy,
   cameraEnabled,
   micEnabled,
+  micUnavailable = false,
   handleToggleMedia,
 }: CameraTileProps) {
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const micTip: { tooltip?: string } =
+    micUnavailable && !micEnabled ? { tooltip: MIC_UNAVAILABLE_TIP } : {};
 
   // Re-read when the menu is opened or the camera is toggled, not once on
   // mount: labels stay empty until permission is granted, and a webcam
@@ -180,6 +188,7 @@ export function CameraTile({
             tooltip={
               micEnabled ? "Microphone on — click to turn off" : "Microphone off — click to turn on"
             }
+            {...micTip}
             variant="secondary"
             size="sm"
             isIconOnly
@@ -261,10 +270,12 @@ export function CameraTile({
         aria-live="polite"
         gap={2}
         align="center"
+        wrap="wrap"
         style={{
           position: "absolute",
           bottom: "var(--spacing-2)",
           left: "var(--spacing-2)",
+          maxWidth: "calc(100% - var(--spacing-4))",
           zIndex: 2,
           pointerEvents: "none",
           padding: "var(--spacing-1) var(--spacing-2)",
@@ -285,6 +296,11 @@ export function CameraTile({
           }
         />
         <Text type="supporting">{cameraStatusLabel}</Text>
+        {micUnavailable && !micEnabled && !teamVoice && (
+          <Text type="supporting" color="secondary">
+            Microphone unavailable
+          </Text>
+        )}
       </HStack>
     </VStack>
   );
