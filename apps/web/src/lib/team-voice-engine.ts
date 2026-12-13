@@ -103,6 +103,7 @@ type NativePeer = PeerBase & {
   connectionState: string;
   volumeBusy: boolean;
   volumeWanted?: number;
+  volumeAcknowledged?: number;
   /** The helper refused the last level: it is sent again when the peer connects. */
   volumeRefused: boolean;
 };
@@ -225,6 +226,19 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       socket.send(entry.raw);
     later(drain, 100);
   }
+  function nativeVolumeAdvice(): string | null {
+    let pending = false;
+    for (const peer of peers.values()) {
+      if (peer.kind !== "native") continue;
+      if (peer.volumeBusy) pending = true;
+      else if (peer.volumeRefused)
+        return "Volume change was refused. Sliders show requested levels; playback is not yet confirmed. Adjust volume to retry.";
+      else if (peer.volumeAcknowledged !== snapshot.volume * peer.view.volume) pending = true;
+    }
+    return pending
+      ? "Volume change is pending. Sliders show requested levels; playback is not yet confirmed."
+      : null;
+  }
   function emit(patch: Partial<TeamVoiceSnapshot> = {}) {
     if (patch.error !== undefined) error = patch.error;
     snapshot = {
@@ -233,6 +247,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       error:
         microphoneError ??
         outputError ??
+        nativeVolumeAdvice() ??
         ([...peers.values()].some((peer) => peer.kind === "browser" && peer.playbackRefused)
           ? "Allow audio playback to hear your team."
           : null) ??
@@ -1258,23 +1273,30 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     peer.volumeBusy = true;
     const g = generation;
     const uid = peer.view.memberUid;
+    const session = nativeSession;
+    const current = () => valid(g, peer) && nativeSession === session;
     const send = (): void => {
       const next = peer.volumeWanted;
       peer.volumeWanted = undefined;
       // The pending value lives on the peer: a replaced peer or an ended
       // helper session drops it, and a call the old helper never answered
       // cannot hold back the peer that took its place.
-      if (next === undefined || !valid(g, peer) || !nativeBackend || !nativeSession) {
+      if (next === undefined || !current() || !nativeBackend || !session) {
         peer.volumeBusy = false;
+        if (current()) emit();
         return;
       }
+      emit();
       void nativeBackend
-        .call({ op: "volume", session: nativeSession, peer: uid, volume: next })
+        .call({ op: "volume", session, peer: uid, volume: next })
         .then(
           () => {
+            if (!current()) return;
+            peer.volumeAcknowledged = next;
             peer.volumeRefused = false;
           },
           () => {
+            if (!current()) return;
             // The peer stays connected. A newer change carries the value that
             // matters; failing that, the next connect sends the level again.
             peer.volumeRefused = true;

@@ -29,6 +29,8 @@ export function voiceErrorAdvice(error: string | null): string | null {
       return "Your computer’s sound service is not running. Restart it or your computer, then try voice again.";
     case "Audio output could not be restored. Playback is paused; choose an output to retry.":
     case "Audio output could not be changed. Choose an available output to retry.":
+    case "Volume change was refused. Sliders show requested levels; playback is not yet confirmed. Adjust volume to retry.":
+    case "Volume change is pending. Sliders show requested levels; playback is not yet confirmed.":
       return error;
     case "Audio output is unavailable.":
       return "Audio output is unavailable. Connect speakers or a headset, then try voice again.";

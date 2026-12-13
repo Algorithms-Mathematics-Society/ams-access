@@ -1515,7 +1515,7 @@ test("native volume: a refused first level keeps the peer, a slider touches one 
     [undefined, undefined],
     "a refused first volume failed the teammate link"
   );
-  assert.equal(h.session.getSnapshot().error, null);
+  assert.match(h.session.getSnapshot().error, /Volume change was refused/);
   assert.ok(!calls.some((call) => call.op === "peer_close"));
 
   refuse = false;
@@ -2095,5 +2095,132 @@ test("a departed peer's delayed routing failure does not roll back current peers
   await choice;
   assert.equal(h.audios[1].sinkId, "headset");
   assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("native requested volume stays explicitly pending and refusal keeps the last acknowledged level", async () => {
+  let answer = () => Promise.resolve({});
+  const { h, calls } = nativeVolumeHarness((request) => answer(request));
+  await h.welcome("a", 2);
+  let refuse;
+  answer = () =>
+    new Promise((_, reject) => {
+      refuse = reject;
+    });
+  h.session.setMemberVolume("peer0", 0);
+  assert.equal(volumeOf(h, "peer0"), 0);
+  assert.match(h.session.getSnapshot().error, /pending.*requested/i);
+  refuse(new Error("busy"));
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /refused.*requested/i);
+  assert.equal(h.session.getSnapshot().peers.length, 2);
+  assert.equal(calls.filter((call) => call.op === "peer_close").length, 0);
+  answer = () => Promise.resolve({});
+  h.session.setMemberVolume("peer1", 0.5);
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /refused/i, "another peer cannot clear the refusal");
+  h.session.setMemberVolume("peer0", 0);
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("native superseded gain failure stays pending until latest effective gain is acknowledged", async () => {
+  let answer = () => Promise.resolve({});
+  const { h, volumes } = nativeVolumeHarness((request) => answer(request));
+  await h.welcome();
+  const pending = [];
+  answer = () =>
+    new Promise((resolve, reject) => {
+      pending.push({ resolve, reject });
+    });
+  h.session.setVolume(0);
+  h.session.setMemberVolume("peer0", 0.2);
+  h.session.setVolume(0.5);
+  assert.equal(pending.length, 1);
+  pending[0].reject(new Error("busy"));
+  await h.flush();
+  assert.equal(pending.length, 2);
+  assert.equal(volumes().at(-1).volume, 0.1);
+  assert.match(h.session.getSnapshot().error, /pending/i);
+  assert.doesNotMatch(h.session.getSnapshot().error, /refused/i);
+  pending[1].resolve({});
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("native stale gain failures cannot affect a replacement peer or a stopped session", async () => {
+  let answer = () => Promise.resolve({});
+  const { h } = nativeVolumeHarness((request) => answer(request));
+  await h.welcome();
+  let refuse;
+  answer = () =>
+    new Promise((_, reject) => {
+      refuse = reject;
+    });
+  h.session.setMemberVolume("peer0", 0);
+  assert.match(h.session.getSnapshot().error, /pending/i);
+  h.message({ type: "peer-left", member_uid: "peer0" });
+  answer = () => Promise.resolve({});
+  h.message({ type: "peer-joined", member_uid: "peer0" });
+  await h.flush();
+  refuse(new Error("old"));
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+  answer = () =>
+    new Promise((_, reject) => {
+      refuse = reject;
+    });
+  h.session.setVolume(0);
+  h.session.stop();
+  refuse(new Error("stopped"));
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+});
+
+test("native return to acknowledged volume stays pending behind an older in-flight change", async () => {
+  let answer = () => Promise.resolve({});
+  const { h, volumes } = nativeVolumeHarness((request) => answer(request));
+  await h.welcome();
+  h.session.setMemberVolume("peer0", 0.2);
+  await h.flush();
+  const pending = [];
+  answer = () =>
+    new Promise((resolve) => {
+      pending.push(resolve);
+    });
+  h.session.setMemberVolume("peer0", 0.8);
+  h.session.setMemberVolume("peer0", 0.2);
+  assert.match(h.session.getSnapshot().error, /pending/i);
+  assert.equal(pending.length, 1);
+  pending[0]({});
+  await h.flush();
+  assert.equal(volumes().at(-1).volume, 0.2);
+  assert.match(h.session.getSnapshot().error, /pending/i);
+  pending[1]({});
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("native refusal remains uncertain when the requested value matches an older acknowledgement", async () => {
+  let answer = () => Promise.resolve({});
+  const { h } = nativeVolumeHarness((request) => answer(request));
+  await h.welcome();
+  h.session.setMemberVolume("peer0", 0.2);
+  await h.flush();
+  const pending = [];
+  answer = () =>
+    new Promise((_, reject) => {
+      pending.push(reject);
+    });
+  h.session.setMemberVolume("peer0", 0.8);
+  h.session.setMemberVolume("peer0", 0.2);
+  pending[0](new Error("response lost"));
+  await h.flush();
+  pending[1](new Error("response lost"));
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /refused.*not yet confirmed/i);
   h.session.stop();
 });

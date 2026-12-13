@@ -201,6 +201,13 @@ export async function openScene(
       const answers = {
         is_lockdown_engaged: true,
         set_escape_blocked: null,
+        ...(voiceFault?.startsWith("gain")
+          ? {
+              linux_voice_probe: { available: true, backend: "gstreamer" },
+              linux_voice_start: { session: "fixture-native" },
+              linux_voice_stop: null,
+            }
+          : {}),
         ...(window.__fixtureInvokes ?? {}),
       };
       window.__TAURI_INTERNALS__ = {
@@ -212,6 +219,14 @@ export async function openScene(
         core: {
           invoke: (command, args) => {
             window.__invokes.push(command);
+            if (voiceFault?.startsWith("gain") && command === "linux_voice_call") {
+              const request = args.request;
+              if (request.op === "volume" && request.volume !== 1) {
+                if (voiceFault === "gain-pending") return new Promise(() => {});
+                return Promise.reject(new Error("Fixture volume refused"));
+              }
+              return Promise.resolve({});
+            }
             if (command in answers) return Promise.resolve(answers[command]);
             (window.__unknownInvokes ??= []).push(command);
             return new Promise(() => {});
@@ -828,6 +843,27 @@ export const SCENES = {
               ? "Audio output could not be restored. Playback is paused; choose an output to retry."
               : "Audio output could not be changed. Choose an available output to retry."
           );
+          assert(await page.getByRole("button", { name: "Leave voice", exact: true }).isEnabled());
+        },
+      }),
+    ]),
+    ...["gain-pending", "gain-refused"].map((voiceFault) => [
+      voiceFault,
+      voiceScene(["Team voice settings", "Join voice", "Confirm join voice"], {
+        team: workspaceBoard(),
+        platform: "Linux x86_64",
+        voiceFault,
+        after: async ({ page }) => {
+          const slider = page.getByRole("slider", { name: "Ben Okafor volume", exact: true });
+          await slider.focus();
+          await slider.press("Home");
+          await shown(
+            page,
+            voiceFault === "gain-pending"
+              ? "Volume change is pending. Sliders show requested levels; playback is not yet confirmed."
+              : "Volume change was refused. Sliders show requested levels; playback is not yet confirmed. Adjust volume to retry."
+          );
+          assert.equal(await slider.getAttribute("aria-valuenow"), "0");
           assert(await page.getByRole("button", { name: "Leave voice", exact: true }).isEnabled());
         },
       }),

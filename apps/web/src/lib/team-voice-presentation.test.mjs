@@ -53,3 +53,11 @@ test("routing failures explain the preserved or paused output without network ad
   ])
     assert.equal(voiceErrorAdvice(message), message);
 });
+
+test("gain advice distinguishes requested sliders from actual playback", () => {
+  for (const message of [
+    "Volume change was refused. Sliders show requested levels; playback is not yet confirmed. Adjust volume to retry.",
+    "Volume change is pending. Sliders show requested levels; playback is not yet confirmed.",
+  ])
+    assert.equal(voiceErrorAdvice(message), message);
+});
