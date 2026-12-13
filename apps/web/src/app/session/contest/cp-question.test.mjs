@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseCpQuestionInfo } from "./cp-question.ts";
+import { formatSeconds, parseCpQuestionInfo } from "./cp-question.ts";
 
 const language = (over = {}) => ({
   id: "cpp17",
@@ -95,4 +95,13 @@ test("subtasks survive odd shapes", () => {
     { name: "three", points: 30, tests: [3, 4] },
     { name: "", points: 10, tests: [] },
   ]);
+});
+
+test("seconds never end in a bare point", () => {
+  assert.equal(formatSeconds(2000), "2 s");
+  assert.equal(formatSeconds(1500), "1.5 s");
+  assert.equal(formatSeconds(1250), "1.25 s");
+  // 1.001 rounds to "1.00"; stripping its zeros used to leave "1. s".
+  assert.equal(formatSeconds(1001), "1 s");
+  assert.equal(formatSeconds(2999), "3 s");
 });

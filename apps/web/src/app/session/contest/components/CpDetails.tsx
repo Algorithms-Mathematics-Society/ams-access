@@ -8,6 +8,7 @@
  */
 
 import type { Question } from "./questions";
+import { formatSeconds } from "../cp-question";
 import { VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 
@@ -21,11 +22,6 @@ const cellStyle = {
   borderBottom: "var(--border-width) solid var(--color-border)",
   textAlign: "left" as const,
 };
-
-function seconds(ms: number): string {
-  const s = ms / 1000;
-  return `${Number.isInteger(s) ? s : s.toFixed(2).replace(/0+$/, "")} s`;
-}
 
 function testRange(tests: number[] | number): string {
   if (typeof tests === "number") return `${tests} tests`;
@@ -74,7 +70,7 @@ export function CpDetails({ question }: { question: Question }) {
               {cp.languages.map((l) => (
                 <tr key={l.id}>
                   <td style={cellStyle}>{l.name}</td>
-                  <td style={cellStyle}>{seconds(l.time_limit_ms)}</td>
+                  <td style={cellStyle}>{formatSeconds(l.time_limit_ms)}</td>
                 </tr>
               ))}
             </tbody>

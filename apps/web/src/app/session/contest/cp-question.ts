@@ -78,3 +78,8 @@ export function parseCpQuestionInfo(
     scoring: text(raw.scoring, 20) || "icpc",
   };
 }
+
+/** A limit in seconds, to at most two places and never ending in a point. */
+export function formatSeconds(ms: number): string {
+  return `${Number((ms / 1000).toFixed(2))} s`;
+}
