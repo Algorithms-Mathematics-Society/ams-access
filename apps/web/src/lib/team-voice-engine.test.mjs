@@ -3025,3 +3025,45 @@ test("Retry audio output re-routes a teammate whose rollback failed and clears t
   assert.match(h.session.getSnapshot().error, /could not be changed/);
   h.session.stop();
 });
+
+test("a rollback the reconnect let go of cannot report a failure over a newer choice that landed", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  playingPair(h);
+  await h.flush();
+  // The first teammate takes "Y" but its rollback hangs; the second refuses "Y".
+  h.audios.forEach((audio, index) => {
+    audio.setSinkId = (id) => {
+      if (id === "" && index === 0) return new Promise(() => {});
+      if (id === "Y" && index === 1) return Promise.reject(new Error("gone"));
+      audio.sinkId = id;
+      return Promise.resolve();
+    };
+  });
+  let old;
+  void h.session.setOutputDevice("Y").then(
+    () => (old = "resolved"),
+    (error) => (old = error.message)
+  );
+  await h.flush();
+  // A reconnect while the rollback hangs, then a newer choice that lands.
+  h.sockets.at(-1).onclose({ code: 1006 });
+  await h.tick(2000);
+  h.message({ type: "welcome", me: "a", peers: [{ member_uid: "peer0" }], ...turn });
+  await h.flush();
+  const rebuilt = countingAudio(h.audios.at(-1));
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  await h.session.setOutputDevice("Z");
+  assert.equal(h.session.getSnapshot().outputDevice, "Z");
+  assert.equal(h.session.getSnapshot().error, null);
+  // The old rollback gives up after its timeout.
+  await h.tick(5000);
+  const snapshot = h.session.getSnapshot();
+  assert.equal(snapshot.outputDevice, "Z");
+  assert.equal(snapshot.error, null, "a stale rollback reported a failure over the newer choice");
+  assert.equal(old, "resolved", "a superseded choice was rejected into the newer state");
+  assert.deepEqual(rebuilt.sinks, ["", "Z"]);
+  h.session.stop();
+  assert.equal(h.timers.size, 0);
+});

@@ -1473,6 +1473,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
           peer.outputReady = ready;
         })
       );
+      // The rollback can outlast a reconnect and a newer choice that landed:
+      // a stale transaction writes no error over it and is simply superseded.
+      if (tx.detached && id !== outputStarted) return;
       const stranded = targets.filter(
         ({ peer }, index) => restored[index].status === "rejected" && isCurrent(peer)
       );
