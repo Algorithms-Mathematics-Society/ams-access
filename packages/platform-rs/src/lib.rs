@@ -62,3 +62,8 @@ mod macos_deferred_job_tests;
 #[path = "macos/keyboard_policy.rs"]
 #[allow(dead_code)]
 mod macos_keyboard_policy_tests;
+
+// Power observer ownership and rollback use fake handles on non-Mac hosts.
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos/power_registration.rs"]
+mod macos_power_registration_tests;

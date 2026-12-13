@@ -11,6 +11,7 @@
 //! the lock and unlock paths stay untouched. Nothing is reported outside one.
 
 use super::kiosk_window::{guarded, on_main};
+use super::power_registration::{register_pair, Phase, Registration};
 use crate::process_runner::CommandDeadlineExt;
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -18,8 +19,8 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use std::panic::catch_unwind;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[link(name = "AppKit", kind = "framework")]
@@ -32,7 +33,19 @@ extern "C" {
 /// `system_woke` the notice that follows it with the time asleep.
 type PowerEventCallback = Box<dyn Fn(&str, &str, serde_json::Value) + Send + Sync>;
 static POWER_EVENT_CALLBACK: OnceLock<PowerEventCallback> = OnceLock::new();
-static INSTALLED: AtomicBool = AtomicBool::new(false);
+// Raw retained addresses are only used on the AppKit main thread. The state
+// owns them for the process lifetime, including any failed rollback.
+struct ObserverToken {
+    center: usize,
+    observer: usize,
+}
+static REGISTRATION: Mutex<Registration<ObserverToken>> = Mutex::new(Registration::new());
+
+fn registration() -> std::sync::MutexGuard<'static, Registration<ObserverToken>> {
+    REGISTRATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 // Wall-clock seconds at will-sleep; 0 when no exam sleep is outstanding.
 // Wall clock, because the monotonic clock on macOS stops while asleep.
 static SLEPT_AT: AtomicU64 = AtomicU64::new(0);
@@ -113,43 +126,102 @@ fn did_wake() {
     }
 }
 
-/// Observe will-sleep and did-wake for the rest of the process. Idempotent.
-/// The tokens are never removed, so they are simply kept (+1) for good.
-pub fn install_power_observers() {
-    if INSTALLED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let _ = on_main(Duration::from_secs(2), || {
-        let registrations: [(*mut AnyObject, fn()); 2] = unsafe {
-            [
-                (NSWorkspaceWillSleepNotification, will_sleep),
-                (NSWorkspaceDidWakeNotification, did_wake),
-            ]
+/// Register one observer on the main thread and retain its removal handle.
+fn register_observer(index: usize) -> Result<ObserverToken, &'static str> {
+    guarded(|| unsafe {
+        let (name, action): (*mut AnyObject, fn()) = if index == 0 {
+            (NSWorkspaceWillSleepNotification, will_sleep)
+        } else {
+            (NSWorkspaceDidWakeNotification, did_wake)
         };
-        for (name, action) in registrations {
-            // Runs on the main queue as an Objective-C block: contain panics.
-            let block = RcBlock::new(move |_notification: *mut AnyObject| {
-                let _ = catch_unwind(action);
-            });
-            guarded(|| unsafe {
-                let shared: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-                let center: *mut AnyObject = msg_send![shared, notificationCenter];
-                let queue: *mut AnyObject = msg_send![class!(NSOperationQueue), mainQueue];
-                if center.is_null() || queue.is_null() || name.is_null() {
-                    return;
-                }
-                // The center copies the block; the +0 token is retained forever.
-                let token: *mut AnyObject = msg_send![
-                    center,
-                    addObserverForName: name,
-                    object: std::ptr::null_mut::<AnyObject>(),
-                    queue: queue,
-                    usingBlock: &*block
-                ];
-                if let Some(token) = Retained::retain(token) {
-                    std::mem::forget(token);
-                }
-            });
+        let shared: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        if shared.is_null() {
+            return Err("workspace unavailable");
         }
-    });
+        let center: *mut AnyObject = msg_send![shared, notificationCenter];
+        let queue: *mut AnyObject = msg_send![class!(NSOperationQueue), mainQueue];
+        if center.is_null() || queue.is_null() || name.is_null() {
+            return Err("power notification center unavailable");
+        }
+        let center = Retained::retain(center).ok_or("power notification center unavailable")?;
+        // Objective-C invokes this block. No Rust panic may cross that boundary.
+        let block = RcBlock::new(move |_notification: *mut AnyObject| {
+            let _ = catch_unwind(action);
+        });
+        let token: *mut AnyObject = msg_send![
+            &*center,
+            addObserverForName: name,
+            object: std::ptr::null_mut::<AnyObject>(),
+            queue: queue,
+            usingBlock: &*block
+        ];
+        let observer = Retained::retain(token).ok_or("nil power observer token")?;
+        Ok(ObserverToken {
+            center: Retained::into_raw(center) as usize,
+            observer: Retained::into_raw(observer) as usize,
+        })
+    })
+    .unwrap_or(Err("power observer registration raised"))
+}
+
+fn remove_observer(token: &ObserverToken) -> bool {
+    guarded(|| unsafe {
+        let center = token.center as *mut AnyObject;
+        let observer = token.observer as *mut AnyObject;
+        let _: () = msg_send![center, removeObserver: observer];
+        // Release only after confirmed removal. On exception the registration
+        // state keeps the addresses and disables retries rather than duplicating.
+        drop(Retained::from_raw(observer));
+        drop(Retained::from_raw(center));
+    })
+    .is_some()
+}
+
+/// Observe sleep/wake for the process lifetime. At most one retry is permitted.
+/// A timeout while AppKit is running stays pending until that callback finishes.
+pub fn install_power_observers() {
+    // begin is serialized before dispatch; reentrant and concurrent callers do
+    // not queue another registration. Each actual failure consumes one attempt.
+    loop {
+        let Some(ticket) = registration().begin() else {
+            return;
+        };
+        let completed = on_main(Duration::from_secs(2), move || {
+            if !registration().start(ticket) {
+                return;
+            }
+            let result = register_pair(register_observer, remove_observer);
+            registration().complete(ticket, result);
+            // This also handles a failure completed after the caller timed out.
+            // A confirmed failure may retry once; a pending call never may.
+            let failed = registration().phase() == Phase::Failed;
+            if failed {
+                eprintln!(
+                    "AMS Access: power monitoring unavailable: {}",
+                    registration()
+                        .reason()
+                        .unwrap_or("unknown registration failure")
+                );
+                install_power_observers();
+            }
+        });
+        if completed.is_none() {
+            let mut state = registration();
+            state.timed_out(ticket);
+            // Completion may win just after on_main reports its timeout.
+            if state.phase() == Phase::Installed {
+                return;
+            }
+            eprintln!(
+                "AMS Access: power monitoring registration {:?}: {}",
+                state.phase(),
+                state.reason().unwrap_or("AppKit completion pending")
+            );
+            if state.phase() != Phase::Failed {
+                return;
+            }
+        }
+        // A queued timeout can retry, but an already-running callback retains
+        // its ticket and tokens until completion. begin enforces the total cap.
+    }
 }
