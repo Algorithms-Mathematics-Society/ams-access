@@ -8,7 +8,7 @@ protected your PC". Choose **More info**, then **Run anyway**.
 
 This release also carries everything from 5.9.0 and 5.8.0, neither of which
 was published, so upgrading from 5.7.0 brings all of it. What changed since
-5.9.0 comes first; the 5.9.0 notes follow.
+5.9.0 comes first; the 5.9.0 notes follow under "Also in this release: 5.9.0".
 
 ## Microphone during the exam
 
@@ -21,17 +21,21 @@ was published, so upgrading from 5.7.0 brings all of it. What changed since
 - On Windows and Linux, the microphone can no longer be switched on, or
   reported as on, when it is unplugged or access was denied. macOS already
   worked this way.
-- In Settings on the home screen, a muted microphone now reads **Paused**
-  instead of **Listening**.
+- In Settings on the home screen, the microphone reads **Paused** instead of
+  **Listening** while it is connected but no sound is reaching AMS Access, for
+  example when the system has paused capture or another app has taken the
+  microphone.
 
 ## Team voice
 
 - **Choosing a microphone.** On Windows, picking a microphone in team voice
-  now switches the call to it; before, the call kept using the system default. Your choice
-  is kept if the call reconnects. On macOS, choosing a named microphone for
-  team voice is not offered yet: the list shows only **System default**.
-- **Choosing speakers.** On Windows and macOS, changing speakers no longer leaves some teammates on
-  the old device and some on the new one. If the change fails, teammates go
+  now switches the call to it; before, the call kept using the system default.
+  Your choice is kept if the call reconnects. On macOS, choosing a named
+  microphone for team voice is not offered yet: the list shows only **System
+  default**.
+- **Choosing speakers.** Where team voice lets you choose speakers (Windows),
+  changing them no longer leaves some teammates on the old device and some on
+  the new one. If the change fails, teammates go
   back to the speakers they were on. If even that cannot be confirmed,
   playback pauses rather than playing team audio through a device you did not
   choose, and a **Retry audio output** button appears. A teammate who joins or
@@ -66,10 +70,11 @@ was published, so upgrading from 5.7.0 brings all of it. What changed since
 
 ## Sleep and wake on macOS
 
-- When a Mac sleeps during an exam, the report to organisers is sent after it
+- When a Mac sleeps during an exam, the report to organizers is sent after it
   wakes. A stalled connection can no longer hold it up: each try gives up
   after 10 seconds and is tried again, for up to about two minutes while
-  Wi-Fi rejoins, even if the exam ends in the meantime.
+  Wi-Fi rejoins. This continues even if exam time runs out in the meantime,
+  as long as AMS Access stays on the contest screen and you stay signed in.
 - If AMS Access cannot set up sleep and wake detection, it tries once more.
   If that also fails, the proctoring log now records that sleep monitoring is
   unavailable, instead of failing silently.
@@ -93,6 +98,8 @@ was published, so upgrading from 5.7.0 brings all of it. What changed since
 - In team rounds, when the project fails as a whole, the banner names the
   first three failing checks and how many more there are, instead of listing
   every one.
+
+# Also in this release: 5.9.0
 
 ## Benchmarked rounds
 

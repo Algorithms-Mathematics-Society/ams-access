@@ -483,8 +483,8 @@ jobs:
       # shipped with only the Linux hashes, under a note telling people to
       # verify the Windows installer before running it.
       #
-      # Only Linux and Windows runners reach this, and both have sha256sum in
-      # bash. (macOS would need `shasum -a 256`; revisit when it returns.)
+      # Linux, Windows and macOS runners all reach this. Linux and Windows have
+      # sha256sum in bash; macOS has only `shasum -a 256`, handled below.
       #
       # Spaces are translated to dots. The bundles are named "AMS Access_..."
       # but GitHub rewrites spaces when it stores an asset, so a manifest
