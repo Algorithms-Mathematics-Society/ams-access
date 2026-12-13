@@ -59,3 +59,11 @@ export function candidateCheckFailed(verdict: string | null | undefined): boolea
       .toUpperCase()
   );
 }
+
+/** The points an IOI attempt earned, or null when the value is not a score.
+ *  Two places at most: a subtask share arrives as 33.333333333333336. */
+export function pointsLabel(points: unknown): string | null {
+  if (typeof points !== "number" || !Number.isFinite(points) || points < 0) return null;
+  const shown = Number(points.toFixed(2));
+  return `${shown} ${shown === 1 ? "point" : "points"}`;
+}
