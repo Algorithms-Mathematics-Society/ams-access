@@ -1339,7 +1339,6 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     },
     async setOutputDevice(outputDevice) {
       if (options.nativeVoice) throw new Error("Use the system audio output setting.");
-      const g = generation;
       await Promise.all(
         [...peers.values()]
           .filter((p): p is BrowserPeer => p.kind === "browser")
@@ -1348,7 +1347,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
             return p.audio.setSinkId(outputDevice);
           })
       );
-      if (g === generation) emit({ outputDevice });
+      // A reconnect in between rebuilds every peer, and they read the choice
+      // from the snapshot: only leaving or ending voice discards it.
+      if (active) emit({ outputDevice });
     },
     subscribe(listener) {
       listeners.add(listener);
