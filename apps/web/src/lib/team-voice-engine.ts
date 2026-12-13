@@ -99,6 +99,8 @@ type NativePeer = PeerBase & {
   connectionState: string;
   volumeBusy: boolean;
   volumeWanted?: number;
+  /** The helper refused the last level: it is sent again when the peer connects. */
+  volumeRefused: boolean;
 };
 type Peer = BrowserPeer | NativePeer;
 const MAX_PEERS = 4,
@@ -501,6 +503,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       recoveryToken: 0,
       connectionState: "new",
       volumeBusy: false,
+      volumeRefused: false,
     };
     peers.set(uid, p);
     const session = nativeSession;
@@ -589,6 +592,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         rebuilds.delete(p.view.memberUid);
         p.watching = false;
         p.recoveryToken++;
+        // One more send per connect, never a loop: a refusal must not leave the
+        // helper at its default while the slider shows the remembered level.
+        if (p.volumeRefused) applyNativeVolume(p, snapshot.volume * p.view.volume);
       } else if (event.state === "failed" && !p.watching) {
         const token = ++p.recoveryToken;
         const recover = () => {
@@ -1238,10 +1244,16 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       }
       void nativeBackend
         .call({ op: "volume", session: nativeSession, peer: uid, volume: next })
-        .catch(() => {
-          // Deliberately nothing: the peer is still connected, and the next
-          // change carries the value that matters.
-        })
+        .then(
+          () => {
+            peer.volumeRefused = false;
+          },
+          () => {
+            // The peer stays connected. A newer change carries the value that
+            // matters; failing that, the next connect sends the level again.
+            peer.volumeRefused = true;
+          }
+        )
         .finally(send);
     };
     send();
