@@ -3,7 +3,7 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { Button } from "@astryxdesign/core/Button";
-import { resultSummary, candidateCheckFailed } from "../result-summary";
+import { resultSummary, candidateCheckFailed, pointsLabel } from "../result-summary";
 import { outputText } from "../execution-output";
 import { GATE_KIND } from "../family-summary";
 import { behaviourLanguage, ruleLanguage, shortChip } from "../rule-language";
@@ -283,9 +283,9 @@ export function ResultsPanel({
         >
           {headline}
         </Text>
-        {cpScoring === "ioi" && submitted && typeof points === "number" && (
+        {cpScoring === "ioi" && submitted && pointsLabel(points) && (
           <Text weight="semibold" hasTabularNumbers>
-            {points} points
+            {pointsLabel(points)}
           </Text>
         )}
         {typeof runtimeMs === "number" && (
