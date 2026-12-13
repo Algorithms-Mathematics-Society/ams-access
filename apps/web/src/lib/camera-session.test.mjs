@@ -888,6 +888,19 @@ for (const release of ["release", "releaseVideo"]) {
 // Microphone lifecycle. The camera had ended/devicechange recovery; the
 // microphone had neither, so an unplugged headset stayed gone until a reload.
 
+const flush = async () => {
+  for (let i = 0; i < 25; i++) await Promise.resolve();
+};
+/** Fake clock for the reopen cooldown; microtasks still run for real. */
+function clock(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  return async (ms) => {
+    t.mock.timers.tick(ms);
+    await flush();
+  };
+}
+const audioOpens = (deps) => deps.opens.filter((c) => c.audio).length;
+
 async function withAudio() {
   const deps = makeDeps();
   const session = createCameraSession(deps);
@@ -928,28 +941,33 @@ test("a device change never opens a microphone that was not opened before", asyn
   assert.equal(deps.opens.length, 1, "no microphone prompt out of nowhere");
 });
 
-test("a healthy microphone is left alone on device changes, and bursts share one reopen", async () => {
+test("a healthy microphone is left alone on device changes, and bursts share one reopen", async (t) => {
+  const advance = clock(t);
   const { deps } = await withAudio();
   deps.fireDeviceChange();
-  await new Promise((r) => setTimeout(r, 0));
+  await flush();
   assert.equal(deps.opens.length, 2);
   deps.tracks.audio[0].end();
   for (let i = 0; i < 5; i++) deps.fireDeviceChange();
-  await new Promise((r) => setTimeout(r, 0));
+  await flush();
   assert.equal(deps.opens.length, 3);
+  await advance(10_000);
+  assert.equal(deps.opens.length, 3, "recovered: the remembered change has nothing left to do");
 });
 
-test("a failed microphone reopen is quiet and the next device change tries again", async () => {
+test("a failed microphone reopen is quiet and the next device change tries again", async (t) => {
+  const advance = clock(t);
   const { deps, session, heard } = await withAudio();
   deps.tracks.audio[0].end();
   deps.failWith = new DOMException("gone", "NotFoundError");
   deps.fireDeviceChange();
-  await new Promise((r) => setTimeout(r, 0));
+  await flush();
   assert.equal(heard.at(-1), null);
   assert.equal(await session.reopenAudio(), null, "an explicit retry reports the failure as null");
   deps.failWith = null;
+  await advance(2000);
   deps.fireDeviceChange();
-  await new Promise((r) => setTimeout(r, 0));
+  await flush();
   assert.equal(heard.at(-1), deps.tracks.audio.at(-1));
   assert.equal(heard.at(-1).readyState, "live");
 });
@@ -985,4 +1003,90 @@ test("release during a microphone reopen stops the late track and announces noth
   assert.deepEqual(heard, [null]);
   mic.end();
   assert.deepEqual(heard, [null], "a released track's events are ignored");
+});
+
+// Reopen pacing. Opening a Bluetooth headset can itself change the device
+// list, so "one attempt per device change" alone is a loop.
+
+/** A session whose microphone is gone and whose audio opens fail. */
+async function lostAudio(t) {
+  const advance = clock(t);
+  const ctx = await withAudio();
+  ctx.deps.tracks.audio[0].end();
+  const open = ctx.deps.mediaDevices.getUserMedia;
+  ctx.failing = true;
+  ctx.onAudioOpen = () => {};
+  ctx.deps.mediaDevices.getUserMedia = async (constraints) => {
+    if (!constraints.audio || !ctx.failing) return open(constraints);
+    ctx.deps.opens.push(constraints);
+    ctx.onAudioOpen();
+    throw new DOMException("gone", "NotFoundError");
+  };
+  return { ...ctx, ctx, advance, base: audioOpens(ctx.deps) };
+}
+
+test("device changes inside the cooldown share one later attempt", async (t) => {
+  const { deps, ctx, advance, base, heard } = await lostAudio(t);
+  for (let i = 0; i < 10; i++) {
+    deps.fireDeviceChange();
+    await advance(100);
+  }
+  assert.equal(audioOpens(deps) - base, 1, "at most one attempt per two seconds");
+  ctx.failing = false;
+  await advance(1000);
+  assert.equal(audioOpens(deps) - base, 2, "the latest change still gets its attempt");
+  assert.equal(heard.at(-1), deps.tracks.audio.at(-1));
+  assert.equal(heard.at(-1).readyState, "live");
+  await advance(60_000);
+  assert.equal(audioOpens(deps) - base, 2, "and then it stops");
+});
+
+test("an attempt that itself changes the device list cannot loop without bound", async (t) => {
+  const { deps, ctx, advance, base, heard } = await lostAudio(t);
+  ctx.onAudioOpen = () => deps.fireDeviceChange();
+  deps.fireDeviceChange();
+  for (let i = 0; i < 240; i++) await advance(500);
+  const attempts = audioOpens(deps) - base;
+  assert.ok(attempts >= 2, "it does retry");
+  assert.ok(attempts <= 5, `bounded, got ${attempts}`);
+  // Quiet since then: a real replug is a fresh start, not part of the storm.
+  ctx.failing = false;
+  deps.fireDeviceChange();
+  await flush();
+  assert.equal(audioOpens(deps) - base, attempts + 1);
+  assert.equal(heard.at(-1).readyState, "live");
+  assert.equal(deps.tracks.video.length, 1, "the camera was never reopened");
+});
+
+test("a device change that arrives just before the track ends still gets its reopen", async (t) => {
+  const advance = clock(t);
+  const { deps, heard } = await withAudio();
+  const mic = deps.tracks.audio[0];
+  deps.fireDeviceChange();
+  await advance(300);
+  assert.equal(deps.opens.length, 2, "the track still looked live");
+  mic.end();
+  await flush();
+  assert.equal(deps.opens.length, 3);
+  assert.deepEqual(heard, [mic, null, deps.tracks.audio[1]], "lost is announced before the return");
+});
+
+test("a track that ends with no recent device change waits for one", async (t) => {
+  const advance = clock(t);
+  const { deps } = await withAudio();
+  deps.fireDeviceChange();
+  await advance(5000);
+  deps.tracks.audio[0].end();
+  await advance(10_000);
+  assert.equal(deps.opens.length, 2);
+});
+
+test("release cancels a remembered reopen", async (t) => {
+  const { deps, session, advance, base } = await lostAudio(t);
+  deps.fireDeviceChange();
+  await advance(100);
+  deps.fireDeviceChange();
+  session.release();
+  await advance(60_000);
+  assert.equal(audioOpens(deps) - base, 1);
 });
