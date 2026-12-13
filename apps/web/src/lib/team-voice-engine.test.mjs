@@ -1515,7 +1515,8 @@ test("native volume: a refused first level keeps the peer, a slider touches one 
     [undefined, undefined],
     "a refused first volume failed the teammate link"
   );
-  assert.match(h.session.getSnapshot().error, /Volume change was refused/);
+  // The default level is not a user change: its refusal is not advice (#525).
+  assert.equal(h.session.getSnapshot().error, null);
   assert.ok(!calls.some((call) => call.op === "peer_close"));
 
   refuse = false;
@@ -2695,5 +2696,61 @@ test("without setSinkId only the system default is accepted, and it still plays"
   assert.equal(plays, 2, "the call did not resume on the system default");
   await h.session.setOutputDevice("");
   assert.equal(h.session.getSnapshot().error, null);
+  h.session.stop();
+});
+
+test("audio output unavailable outranks volume advice", async () => {
+  const { h, events } = nativeVolumeHarness(() => new Promise(() => {}));
+  await h.welcome("z", 2);
+  h.session.setMemberVolume("peer0", 0.5);
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /pending/);
+  events[0]({ v: 1, event: "ended", session: "native-1", peer: "peer1", reason: "sink" });
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, "Audio output is unavailable.");
+  h.session.stop();
+});
+
+test("a fresh native join shows no volume advice until the user changes a level", async () => {
+  const { h } = nativeVolumeHarness(() => new Promise(() => {}));
+  await h.welcome("z", 2);
+  assert.equal(h.session.getSnapshot().error, null, "an untouched join said a volume was pending");
+  h.session.setMemberVolume("peer0", 0.4);
+  assert.match(h.session.getSnapshot().error, /pending/);
+  h.session.stop();
+});
+
+test("a remembered level is reported pending until the rebuilt helper peer confirms it", async () => {
+  const calls = [];
+  let stallCreate = false;
+  const h = harness({
+    nativeVoice: () => ({
+      async start() {
+        return "native-1";
+      },
+      stop() {},
+      call(request) {
+        calls.push(request);
+        if (request.op === "peer_create" && stallCreate) return new Promise(() => {});
+        return Promise.resolve({});
+      },
+      async stats() {
+        return null;
+      },
+    }),
+  });
+  await h.welcome("z", 1);
+  h.session.setMemberVolume("peer0", 0);
+  await h.flush();
+  assert.equal(h.session.getSnapshot().error, null);
+  stallCreate = true;
+  h.message({ type: "peer-joined", member_uid: "peer0", display_name: "Peer" });
+  await h.flush();
+  assert.equal(volumeOf(h, "peer0"), 0);
+  assert.match(
+    h.session.getSnapshot().error,
+    /pending/,
+    "the slider showed 0 while the new helper peer was still at its default"
+  );
   h.session.stop();
 });

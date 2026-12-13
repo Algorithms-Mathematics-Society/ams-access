@@ -114,6 +114,8 @@ type NativePeer = PeerBase & {
   volumeBusy: boolean;
   volumeWanted?: number;
   volumeAcknowledged?: number;
+  /** A level the user chose, now or remembered: only that is reported as pending or refused. */
+  volumeTouched: boolean;
   /** The helper refused the last level: it is sent again when the peer connects. */
   volumeRefused: boolean;
 };
@@ -252,7 +254,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   function nativeVolumeAdvice(): string | null {
     let pending = false;
     for (const peer of peers.values()) {
-      if (peer.kind !== "native") continue;
+      if (peer.kind !== "native" || !peer.volumeTouched) continue;
       if (peer.volumeBusy) pending = true;
       else if (peer.volumeRefused)
         return "Volume change was refused. Sliders show requested levels; playback is not yet confirmed. Adjust volume to retry.";
@@ -273,12 +275,13 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         ([...peers.values()].some((peer) => peer.kind === "browser" && peer.routeFailed)
           ? OUTPUT_PAUSED
           : null) ??
-        nativeVolumeAdvice() ??
         ([...peers.values()].some((peer) => peer.kind === "browser" && peer.playbackRefused)
           ? "Allow audio playback to hear your team."
           : null) ??
         error ??
-        (failedPeers.size ? "A teammate audio connection failed." : null),
+        (failedPeers.size ? "A teammate audio connection failed." : null) ??
+        // Last: an unavailable output or a dropped teammate is the more useful advice.
+        nativeVolumeAdvice(),
       peers: [...peers.values()].map((p) => ({ ...p.view })).concat([...failedPeers.values()]),
     };
     for (const listener of listeners) {
@@ -580,6 +583,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       connectionState: "new",
       volumeBusy: false,
       volumeRefused: false,
+      // The default level is not a choice; a remembered or master level is.
+      volumeTouched: snapshot.volume * (memberVolumes.get(uid) ?? 1) !== 1,
     };
     peers.set(uid, p);
     const session = nativeSession;
@@ -1660,7 +1665,10 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         if (!p) continue;
         const output = snapshot.volume * p.view.volume;
         if (p.kind === "browser") p.audio.volume = output;
-        else if (nativeSession) applyNativeVolume(p, output);
+        else {
+          p.volumeTouched = true;
+          if (nativeSession) applyNativeVolume(p, output);
+        }
       }
       emit();
     },
