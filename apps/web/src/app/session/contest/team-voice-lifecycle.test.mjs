@@ -809,3 +809,20 @@ test("system audio routing guidance renders for Linux only without adding an act
   assert.match(node.children.join(""), /In-app device selection is unavailable/);
   assert.doesNotMatch(node.children.join(""), /leave|exit|open settings/i);
 });
+
+test("the voice microphone picker offers only System default where named input is gated", () => {
+  const expression = ui.match(/label="Microphone"[^]*?options=\{(\[[^]*?\])\}\n\s*onChange/)?.[1];
+  assert.ok(expression, "Microphone selector options must exist");
+  const inputs = [
+    { deviceId: "default", label: "Default" },
+    { deviceId: "built-in", label: "Built-in" },
+    { deviceId: "usb-headset", label: "USB headset" },
+  ];
+  const options = (named) =>
+    new Function("inputs", "namedVoiceInputSupported", `return (${expression});`)(
+      inputs,
+      () => named
+    ).map((option) => option.value);
+  assert.deepEqual(options(false), ["default"]);
+  assert.deepEqual(options(true), ["default", "built-in", "usb-headset"]);
+});

@@ -24,6 +24,7 @@ import { cameraSession } from "@/lib/camera-session";
 import { resolveApiBase } from "@/lib/api-base";
 import {
   acquireVoiceMicrophone,
+  namedVoiceInputSupported,
   readVoiceCredentials,
   voiceProjectionDecision,
   type VoiceTeam,
@@ -688,7 +689,7 @@ export function TeamVoiceControls({
                   value={snapshot?.inputDevice || "default"}
                   options={[
                     { value: "default", label: "System default" },
-                    ...inputs
+                    ...(namedVoiceInputSupported() ? inputs : [])
                       .filter((device) => device.deviceId !== "default")
                       .map((device, index) => ({
                         value: device.deviceId,

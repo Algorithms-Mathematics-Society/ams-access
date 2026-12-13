@@ -985,6 +985,20 @@ export const SCENES = {
 
     ["join-confirmation", voiceScene(["Team voice settings", "Join voice"])],
     ["connected-settings", voiceScene(["Team voice settings", "Join voice", "Confirm join voice"])],
+    // macOS offers only the default voice microphone until a real Mac shows a
+    // named device leaves the proctoring microphone alone; Windows still lists them.
+    ...["MacIntel", "Win32"].map((platform) => [
+      platform === "MacIntel" ? "mac-default-microphone-only" : "windows-named-microphones",
+      voiceScene(["Team voice settings", "Join voice", "Confirm join voice"], {
+        platform,
+        after: async ({ page }) => {
+          await page.getByRole("combobox", { name: "Microphone", exact: true }).click();
+          const options = await page.getByRole("listbox").getByRole("option").allTextContents();
+          if (platform === "MacIntel") assert.deepEqual(options, ["System default"]);
+          else assert(options.length > 1 && options[0] === "System default", String(options));
+        },
+      }),
+    ]),
     [
       "cancel-light",
       voiceScene(["Team voice settings", "Join voice", "Cancel"], { theme: "light" }),
