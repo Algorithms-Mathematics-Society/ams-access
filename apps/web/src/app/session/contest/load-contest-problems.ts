@@ -22,6 +22,7 @@ import {
   type ProblemProjection,
 } from "@/lib/proctor-api";
 import type { CandidateQuestion } from "./candidate-question-projection";
+import { parseCpQuestionInfo } from "./cp-question";
 
 /** One megabyte, for the limits the editor reports in bytes. */
 const MB = 1024 * 1024;
@@ -62,7 +63,12 @@ export function toCandidateQuestion(
     // the statement renderer and the image resolver read; `cp` adds what is
     // different about it (languages, per-language limits, subtasks).
     judge_engine: projection.judge === "cp" ? "cp" : "cxxprobe",
-    cp: projection.judge === "cp" && projection.cp ? projection.cp : null,
+    // Checked, not cast: the pane and the language picker read this on every
+    // render, and a missing list there is a crash in the middle of a paper.
+    cp:
+      projection.judge === "cp"
+        ? parseCpQuestionInfo(projection.cp, projection.limits.cpu_time_ms)
+        : null,
     time_limit_ms: projection.limits.cpu_time_ms || null,
     memory_limit_mb: projection.limits.memory_mb || null,
     samples: projection.samples,
