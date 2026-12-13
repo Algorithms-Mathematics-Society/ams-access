@@ -119,12 +119,14 @@ export function SoloBenchmarks({
     }
   }, []);
 
-  const reading = useRef(0);
+  // The epoch a history read is out for, or null. Compared with the live
+  // epoch, so a read abandoned by a sign-out or a close never blocks the poll.
+  const reading = useRef<number | null>(null);
   const loadHistory = useCallback(async () => {
     if (!visible || !participantToken()) return;
     setBusy(true);
     setError(null);
-    reading.current++;
+    const readEpoch = (reading.current = epoch.current);
     try {
       const bytes = await fetchArtifact(endpoint, null, HISTORY_BYTES);
       if (!bytes) return;
@@ -140,7 +142,7 @@ export function SoloBenchmarks({
     } catch (e) {
       setError(describe(e, "Measurements could not be read. Try again."));
     } finally {
-      reading.current--;
+      if (reading.current === readEpoch) reading.current = null;
       setBusy(false);
     }
   }, [endpoint, visible, fetchArtifact]);
@@ -157,7 +159,7 @@ export function SoloBenchmarks({
     // One read at a time: a read can outlast the interval, and two answers
     // out of order would put "Queued" back over a finished measurement.
     const timer = setInterval(() => {
-      if (reading.current === 0) void reload.current();
+      if (reading.current !== epoch.current) void reload.current();
     }, BENCHMARK_POLL_MS);
     return () => clearInterval(timer);
   }, [visible, waiting]);

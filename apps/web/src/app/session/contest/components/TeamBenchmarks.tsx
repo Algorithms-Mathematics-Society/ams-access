@@ -124,28 +124,38 @@ export function TeamBenchmarks({
     }
   }, []);
 
-  const loadHistory = useCallback(async () => {
-    if (!visible || !participantToken()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const bytes = await fetchArtifact(team, null, HISTORY_BYTES);
-      if (!bytes) return;
-      const history: unknown = JSON.parse(new TextDecoder().decode(bytes));
-      const parsed = parseBenchmarks(history);
-      setRuns(parsed);
-      setTruncated(Array.isArray(history) && history.length > BENCHMARK_HISTORY_LIMIT);
-      setLoaded(true);
-      setPage(1);
-      setSelected((previous) =>
-        previous && parsed.some((r) => r.uid === previous) ? previous : (parsed[0]?.uid ?? null)
-      );
-    } catch (e) {
-      setError(describe(e, "Measurements could not be read. Try again."));
-    } finally {
-      setBusy(false);
-    }
-  }, [team, visible, fetchArtifact]);
+  // The epoch a history read is out for, or null. Compared with the live
+  // epoch, so a read abandoned by a sign-out or a close never blocks the poll.
+  const reading = useRef<number | null>(null);
+  const loadHistory = useCallback(
+    async (polled = false) => {
+      if (!visible || !participantToken()) return;
+      setBusy(true);
+      setError(null);
+      const readEpoch = (reading.current = epoch.current);
+      try {
+        const bytes = await fetchArtifact(team, null, HISTORY_BYTES);
+        if (!bytes) return;
+        const history: unknown = JSON.parse(new TextDecoder().decode(bytes));
+        const parsed = parseBenchmarks(history);
+        setRuns(parsed);
+        setTruncated(Array.isArray(history) && history.length > BENCHMARK_HISTORY_LIMIT);
+        setLoaded(true);
+        // Refresh returns to the newest measurements; a poll is not the team
+        // asking, and must not turn the page they are reading.
+        if (!polled) setPage(1);
+        setSelected((previous) =>
+          previous && parsed.some((r) => r.uid === previous) ? previous : (parsed[0]?.uid ?? null)
+        );
+      } catch (e) {
+        setError(describe(e, "Measurements could not be read. Try again."));
+      } finally {
+        if (reading.current === readEpoch) reading.current = null;
+        setBusy(false);
+      }
+    },
+    [team, visible, fetchArtifact]
+  );
 
   // Held in a ref, not a dependency: re-running the loader because a render
   // produced a new closure is how a panel ends up refetching on every frame.
@@ -161,7 +171,11 @@ export function TeamBenchmarks({
   const waiting = runs.some((r) => OPEN_STATUSES.has(r.status));
   useEffect(() => {
     if (!visible || !waiting) return;
-    const timer = setInterval(() => void reload.current(), BENCHMARK_POLL_MS);
+    // One read at a time: a read can outlast the interval, and two answers
+    // out of order would put "Queued" back over a finished measurement.
+    const timer = setInterval(() => {
+      if (reading.current !== epoch.current) void reload.current(true);
+    }, BENCHMARK_POLL_MS);
     return () => clearInterval(timer);
   }, [visible, waiting]);
   const run = useMemo(() => runs.find((r) => r.uid === selected) ?? null, [runs, selected]);
