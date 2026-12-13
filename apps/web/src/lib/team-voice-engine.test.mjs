@@ -11,6 +11,7 @@ function harness(extra = {}) {
   const timers = new Map(),
     sockets = [],
     pcs = [],
+    audios = [],
     tracks = [];
   function track() {
     const t = {
@@ -104,7 +105,18 @@ function harness(extra = {}) {
       return s;
     },
     rtc: (config) => new PC(config),
-    audio: () => ({ play: async () => {}, pause() {}, setSinkId: async () => {} }),
+    audio: () => {
+      const audio = {
+        sinks: [],
+        play: async () => {},
+        pause() {},
+        setSinkId: async (id) => {
+          audio.sinks.push(id);
+        },
+      };
+      audios.push(audio);
+      return audio;
+    },
     stream,
     now: () => now,
     random: () => 0,
@@ -162,7 +174,20 @@ function harness(extra = {}) {
     });
     await flush();
   }
-  return { session, timers, sockets, pcs, tracks, stream, track, message, welcome, tick, flush };
+  return {
+    session,
+    timers,
+    sockets,
+    pcs,
+    audios,
+    tracks,
+    stream,
+    track,
+    message,
+    welcome,
+    tick,
+    flush,
+  };
 }
 test("relay only, four peers, audio bitrate and immediate owned mute cleanup", async () => {
   const h = harness();
@@ -1366,5 +1391,93 @@ test("muting while the swap is pending leaves the new track matching the final m
   assert.equal(swapped.deviceId, "headset");
   assert.equal(h.session.getSnapshot().muted, true);
   assert.equal(swapped.enabled, false);
+  h.session.stop();
+});
+
+const volumeOf = (h, uid) => h.session.getSnapshot().peers.find((p) => p.memberUid === uid)?.volume;
+
+test("a teammate's volume survives a rebuilt link, a rejoin and a voice reconnect", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  h.sockets[0].autoPong = true;
+  h.session.setVolume(0.5);
+  h.session.setMemberVolume("peer0", 0.4);
+  assert.equal(h.audios[0].volume, 0.2);
+
+  // The link fails for good and is rebuilt from scratch after the backoff.
+  await h.tick(20_000);
+  assert.equal(
+    h.session.getSnapshot().peers.find((p) => p.memberUid === "peer0").link,
+    "unavailable"
+  );
+  assert.equal(volumeOf(h, "peer0"), 0.4, "the failed row forgot the chosen volume");
+  // The slider on a failed row still records the choice for the rebuilt link.
+  h.session.setMemberVolume("peer0", 0.3);
+  assert.equal(volumeOf(h, "peer0"), 0.3);
+  await h.tick(15_000);
+  assert.equal(h.pcs.length, 4);
+  assert.equal(volumeOf(h, "peer0"), 0.3, "the rebuilt link reset the volume");
+  assert.equal(h.audios.at(-2).volume, 0.15);
+  assert.equal(volumeOf(h, "peer1"), 1);
+
+  // The teammate's app reconnects: the server announces the same member again.
+  h.message({ type: "peer-left", member_uid: "peer0" });
+  h.message({ type: "peer-joined", member_uid: "peer0", display_name: "Peer" });
+  assert.equal(volumeOf(h, "peer0"), 0.3, "a rejoin reset the volume");
+  assert.equal(h.audios.at(-1).volume, 0.15);
+
+  // Our own socket drops and the whole room is welcomed again.
+  h.sockets.at(-1).onclose({ code: 1006 });
+  await h.tick(2000);
+  h.message({
+    type: "welcome",
+    me: "a",
+    peers: [{ member_uid: "peer0" }, { member_uid: "peer1" }],
+    ...turn,
+  });
+  assert.equal(h.session.getSnapshot().status, "connected");
+  assert.equal(volumeOf(h, "peer0"), 0.3, "a voice reconnect reset the volume");
+  assert.equal(volumeOf(h, "peer1"), 1);
+  assert.equal(h.audios.at(-2).volume, 0.15);
+  assert.equal(h.audios.at(-1).volume, 0.5);
+  h.session.stop();
+  assert.equal(h.timers.size, 0);
+});
+
+test("a rebuilt native peer is created at the teammate's chosen volume", async () => {
+  const calls = [];
+  const h = harness({
+    nativeVoice: () => {
+      const session = `native-${calls.filter((call) => call === "start").length + 1}`;
+      return {
+        async start() {
+          calls.push("start");
+          return session;
+        },
+        stop() {},
+        async call(request) {
+          calls.push(request);
+          return {};
+        },
+        async stats() {
+          return null;
+        },
+      };
+    },
+  });
+  await h.welcome("z", 1);
+  h.session.setVolume(0.5);
+  h.session.setMemberVolume("peer0", 0.4);
+  await h.flush();
+  h.sockets[0].onclose({ code: 1006 });
+  await h.tick(2000);
+  h.message({ type: "welcome", me: "z", peers: [{ member_uid: "peer0" }], ...turn });
+  await h.flush();
+  const volumes = calls.filter((call) => call.op === "volume" && call.session === "native-2");
+  assert.deepEqual(
+    volumes.map((call) => [call.peer, call.volume]),
+    [["peer0", 0.2]]
+  );
+  assert.equal(volumeOf(h, "peer0"), 0.4);
   h.session.stop();
 });
