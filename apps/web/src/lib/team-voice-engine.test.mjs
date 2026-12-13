@@ -1784,3 +1784,80 @@ test("a native volume answered after the teammate was replaced never reaches the
   assert.equal(volumeOf(h, "peer0"), 0.2);
   h.session.stop();
 });
+
+for (const failed of [0, 1, 2])
+  test(`output transaction restores actual prior sinks when peer ${failed} refuses`, async () => {
+    const h = harness();
+    await h.welcome("a", 3);
+    const prior = ["first", "second", "third"];
+    h.audios.forEach((audio, index) => {
+      audio.sinkId = prior[index];
+      audio.setSinkId = async (id) => {
+        if (id === "headset" && index === failed) throw new Error("gone");
+        audio.sinkId = id;
+      };
+    });
+    await assert.rejects(h.session.setOutputDevice("headset"));
+    assert.deepEqual(
+      h.audios.map((audio) => audio.sinkId),
+      prior
+    );
+    assert.equal(h.session.getSnapshot().outputDevice, "");
+    assert.match(h.session.getSnapshot().error, /output/i);
+    h.session.stop();
+  });
+
+test("output rollback waits for every forward change and reports rollback failure", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  let finish;
+  h.audios[0].sinkId = "old";
+  h.audios[0].setSinkId = (id) => {
+    if (id === "old") return Promise.reject(new Error("old device also gone"));
+    return new Promise((resolve) => {
+      finish = () => {
+        h.audios[0].sinkId = id;
+        resolve();
+      };
+    });
+  };
+  h.audios[1].setSinkId = async () => {
+    throw new Error("gone");
+  };
+  let settled = false;
+  const choice = h.session.setOutputDevice("headset").finally(() => {
+    settled = true;
+  });
+  const rejected = assert.rejects(choice, /restore|paused/i);
+  await h.flush();
+  assert.equal(settled, false, "returned before a delayed sink settled");
+  finish();
+  await rejected;
+  assert.match(h.session.getSnapshot().error, /restore|paused/i);
+  h.session.stop();
+});
+
+test("rollback failure from a departed peer cannot pause restored teammates", async () => {
+  const h = harness();
+  await h.welcome("a", 3);
+  let rejectRollback;
+  h.audios.forEach((audio, index) => {
+    audio.sinkId = "old";
+    audio.setSinkId = async (id) => {
+      if (id === "headset" && index === 2) throw new Error("unavailable");
+      if (id === "old" && index === 0)
+        return new Promise((_, reject) => {
+          rejectRollback = reject;
+        });
+      audio.sinkId = id;
+    };
+  });
+  const choice = assert.rejects(h.session.setOutputDevice("headset"), /could not be changed/);
+  await h.flush();
+  h.message({ type: "peer-left", member_uid: "peer0" });
+  rejectRollback(new Error("departed"));
+  await choice;
+  assert.doesNotMatch(h.session.getSnapshot().error, /paused/);
+  assert.equal(h.audios[1].sinkId, "old");
+  h.session.stop();
+});

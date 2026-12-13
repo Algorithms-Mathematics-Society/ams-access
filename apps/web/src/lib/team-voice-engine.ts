@@ -173,6 +173,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   const memberVolumes = new Map<string, number>();
   let error: string | null = null;
   let microphoneError: string | null = null;
+  let outputError: string | null = null;
   let generation = 0,
     socket: WebSocket | null = null,
     microphone: MediaStream | null = null;
@@ -217,6 +218,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       ...patch,
       error:
         microphoneError ??
+        outputError ??
         error ??
         (failedPeers.size ? "A teammate audio connection failed." : null),
       peers: [...peers.values()].map((p) => ({ ...p.view })).concat([...failedPeers.values()]),
@@ -1361,17 +1363,42 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     },
     async setOutputDevice(outputDevice) {
       if (options.nativeVoice) throw new Error("Use the system audio output setting.");
-      await Promise.all(
-        [...peers.values()]
-          .filter((p): p is BrowserPeer => p.kind === "browser")
-          .map((p) => {
-            if (!p.audio.setSinkId) throw new Error("Output selection is unavailable.");
-            return p.audio.setSinkId(outputDevice);
-          })
+      const targets = [...peers.values()]
+        .filter((p): p is BrowserPeer => p.kind === "browser")
+        .map((peer) => ({ peer, sink: peer.audio.sinkId ?? "" }));
+      const results = await Promise.allSettled(
+        targets.map(async ({ peer }) => {
+          if (!peer.audio.setSinkId) throw new Error("Output selection is unavailable.");
+          await peer.audio.setSinkId(outputDevice);
+        })
       );
-      // A reconnect in between rebuilds every peer, and they read the choice
-      // from the snapshot: only leaving or ending voice discards it.
-      if (active) emit({ outputDevice });
+      if (results.some((result) => result.status === "rejected")) {
+        const restored = await Promise.allSettled(
+          targets.map(async ({ peer, sink }, index) => {
+            if (results[index].status === "fulfilled" && peers.get(peer.view.memberUid) === peer)
+              await peer.audio.setSinkId(sink);
+          })
+        );
+        const rollbackFailed = restored.some(
+          (result, index) =>
+            result.status === "rejected" &&
+            peers.get(targets[index].peer.view.memberUid) === targets[index].peer
+        );
+        const message = rollbackFailed
+          ? "Audio output could not be restored. Playback is paused; choose an output to retry."
+          : "Audio output could not be changed. Choose an available output to retry.";
+        if (active) {
+          if (rollbackFailed) for (const { peer } of targets) peer.audio.pause();
+          outputError = message;
+          emit();
+        }
+        throw new Error(message);
+      }
+      // Reconnect rebuilds peers; leaving or ending voice discards late results.
+      if (active) {
+        outputError = null;
+        emit({ outputDevice });
+      }
     },
     subscribe(listener) {
       listeners.add(listener);
