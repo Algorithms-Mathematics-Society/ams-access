@@ -1688,3 +1688,99 @@ test("a refused first native volume is sent again once the peer connects, and on
   assert.equal(h.session.getSnapshot().peers[0].link, undefined);
   h.session.stop();
 });
+
+test("a teammate set to exactly 0 is still at 0 after the link is rebuilt", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  h.sockets[0].autoPong = true;
+  h.session.setMemberVolume("peer0", 0);
+  assert.equal(h.audios[0].volume, 0);
+  // No restartIce in this runtime: the link fails, then is rebuilt after the backoff.
+  await h.tick(35_000);
+  assert.equal(h.pcs.length, 2);
+  assert.equal(volumeOf(h, "peer0"), 0, "a muted teammate came back at full volume");
+  assert.equal(h.audios[1].volume, 0);
+  h.session.stop();
+
+  const native = nativeVolumeHarness();
+  await native.h.welcome("z", 1);
+  native.h.session.setMemberVolume("peer0", 0);
+  await native.h.flush();
+  native.calls.length = 0;
+  native.events[0]({ v: 1, event: "ended", session: "native-1", peer: "peer0" });
+  assert.equal(native.h.session.getSnapshot().peers[0].link, "unavailable");
+  await native.h.tick(15_000);
+  assert.equal(native.h.session.getSnapshot().peers[0].link, undefined);
+  assert.equal(volumeOf(native.h, "peer0"), 0);
+  assert.deepEqual(
+    native.volumes().map((call) => call.volume),
+    [0],
+    "a muted native teammate was rebuilt at full volume"
+  );
+  native.h.session.stop();
+});
+
+test("a late joiner that refuses the new microphone is rebuilt, not left on the stopped one", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  h.sockets[0].autoPong = true;
+  let swapped;
+  const sender = h.pcs[0].getSenders()[0];
+  sender.replaceTrack = (next) =>
+    new Promise((resolve) => {
+      swapped = () => {
+        sender.track = next;
+        resolve();
+      };
+    });
+  const pick = h.session.setInputDevice("headset");
+  await h.flush();
+  h.message({ type: "peer-joined", member_uid: "late", display_name: "Late" });
+  const joined = h.pcs[1].getSenders()[0];
+  joined.replaceTrack = async () => {
+    throw new Error("InvalidModificationError");
+  };
+  swapped();
+  await pick;
+  await h.flush();
+  const late = () => h.session.getSnapshot().peers.find((p) => p.memberUid === "late");
+  assert.equal(late().link, "unavailable", "the late joiner kept sending a stopped microphone");
+  assert.equal(h.pcs[1].closed, true);
+  assert.equal(h.session.getSnapshot().inputDevice, "headset");
+  assert.equal(h.pcs[0].closed, false);
+  // The rebuilt link is made from the microphone that is live now.
+  await h.tick(15_000);
+  assert.equal(h.pcs.length, 3);
+  assert.equal(h.pcs[2].getSenders()[0].track, h.tracks[1]);
+  assert.equal(late().link, "connecting");
+  h.session.stop();
+});
+
+test("a native volume answered after the teammate was replaced never reaches the new peer", async () => {
+  const pending = [];
+  const { h, calls, volumes } = nativeVolumeHarness(
+    () => new Promise((resolve) => pending.push(resolve))
+  );
+  await h.welcome("z", 1);
+  pending.shift()();
+  await h.flush();
+  h.session.setMemberVolume("peer0", 0.9);
+  // Still unanswered when a newer level queues behind it on the old peer.
+  h.session.setMemberVolume("peer0", 0.8);
+  h.message({ type: "peer-joined", member_uid: "peer0", display_name: "Peer" });
+  await h.flush();
+  h.session.setMemberVolume("peer0", 0.2);
+  await h.flush();
+  calls.length = 0;
+  // The old peer's call is answered last: its queued 0.8 belongs to nobody now.
+  for (const answer of pending.splice(0)) answer({});
+  await h.flush();
+  for (const answer of pending.splice(0)) answer({});
+  await h.flush();
+  assert.ok(
+    !volumes().some((call) => call.volume === 0.8),
+    "a level queued for the replaced peer was sent to the new one"
+  );
+  assert.equal(volumeOf(h, "peer0"), 0.2);
+  h.session.stop();
+});
