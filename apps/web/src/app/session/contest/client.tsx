@@ -1271,7 +1271,12 @@ export default function ContestPageClient() {
     // Repeated events can retain the previous render’s target value. Only a
     // real transition owns a track update and its audit event.
     const enabled = type === "camera" ? cameraEnabledRef : micEnabledRef;
-    if (enabled.current === value) return;
+    if (enabled.current === value) {
+      // A turn-off confirmed after the device was lost changes nothing now,
+      // but it is the contestant's choice: stay off when the device returns.
+      if (type === "mic" && !value) micResumeRef.current = false;
+      return;
+    }
     if (type === "camera") {
       setCameraEnabled(value);
       cameraEnabledRef.current = value;
@@ -1342,7 +1347,8 @@ export default function ContestPageClient() {
       micOpeningRef.current = false;
       if (micEnabledRef.current) return;
       if (syncMicTrack(track)) return applyMediaToggle("mic", true);
-      micResumeRef.current = false;
+      // Still no device. A restore armed by a loss stays armed: trying again
+      // too early must not cost the contestant the microphone they had on.
       setMicUnavailable(true);
     });
   }
