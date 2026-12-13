@@ -689,14 +689,15 @@ test("the actual acquisition adapter requests the selected device and preserves 
   }
 });
 
-function probeEffectHarness() {
+function probeEffectHarness({ initialToken = "first" } = {}) {
   const body = ui.match(/useEffect\(\(\) => \{\n    if \(!linuxNative[^]*?\n  \}, \[[^]*?\]\);/)[0];
   const pending = [],
     states = [];
   let cleanup,
     effect,
     generation = 1,
-    token = "first";
+    token = initialToken;
+  const authListeners = new Set();
   const scope = {
     useEffect: (value) => {
       effect = value;
@@ -714,13 +715,29 @@ function probeEffectHarness() {
     setNativeSupported: (value) => states.push(["supported", value]),
     setNativeCheck: (value) => states.push(["check", value]),
     probeLinuxVoice: () => new Promise((resolve) => pending.push(resolve)),
+    subscribeAuthChanges: (listener) => {
+      authListeners.add(listener);
+      return () => authListeners.delete(listener);
+    },
+    authRevision: 0,
+    // React re-renders on the state change and re-runs the effect for the new deps.
+    setAuthRevision: () => {
+      cleanup();
+      cleanup = effect();
+    },
   };
   new Function(...Object.keys(scope), body)(...Object.values(scope));
   return {
     scope,
     pending,
     states,
-    cleanup,
+    authListeners,
+    cleanup: () => cleanup(),
+    signIn: () => {
+      generation++;
+      token = "signed-in";
+      for (const listener of [...authListeners]) listener();
+    },
     remount: () => {
       cleanup();
       cleanup = effect();
@@ -870,4 +887,28 @@ test("a Linux voice check status is shown once, in the announced header status",
   };
   assert.equal(run(footer, supported), "You left team voice.");
   assert.equal(run(footer, { ...supported, message: null }), null);
+});
+
+test("a Linux voice check that started without a token runs when the token arrives", async () => {
+  const h = probeEffectHarness({ initialToken: null });
+  assert.equal(h.pending.length, 0);
+  h.signIn();
+  assert.equal(h.pending.length, 1, "the arriving token re-runs the check");
+  h.pending[0](true);
+  await h.flush();
+  assert.deepEqual(h.states.at(-1), ["check", null]);
+  assert.ok(h.states.some(([kind, value]) => kind === "supported" && value === true));
+  h.cleanup();
+  assert.equal(h.authListeners.size, 0, "unmount stops listening for auth changes");
+});
+
+test("an auth change mid-check cannot strand the check on Checking voice", async () => {
+  const h = probeEffectHarness();
+  h.signIn();
+  // The in-flight native request is reused, not doubled.
+  assert.equal(h.pending.length, 1);
+  h.pending[0]("Voice check could not finish. Try again.");
+  await h.flush();
+  assert.deepEqual(h.states.at(-1), ["check", "Voice check could not finish. Try again."]);
+  h.cleanup();
 });

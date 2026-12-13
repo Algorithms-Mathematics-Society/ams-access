@@ -85,6 +85,8 @@ export function TeamVoiceControls({
   const nativeProbe = useRef<Promise<boolean | string> | null>(null);
   const [nativeCheck, setNativeCheck] = useState<string | false | null>("Checking voice…");
   const retryVoiceCheck = useRef<() => void>(() => {});
+  // Bumped by every sign-in change so the voice check re-runs for the new token.
+  const [authRevision, setAuthRevision] = useState(0);
   const connectPending = useRef(false);
   const supportsRtc = linuxNative ? nativeSupported : typeof RTCPeerConnection === "function";
   const capabilityNotice =
@@ -148,12 +150,16 @@ export function TeamVoiceControls({
       });
     };
     retryVoiceCheck.current = check;
+    // A check that began without a token, or whose result an auth change
+    // discarded, otherwise stayed on "Checking voice…" with Retry disabled.
+    const unsubscribeAuth = subscribeAuthChanges(() => setAuthRevision((value) => value + 1));
     check(true);
     return () => {
       alive = false;
+      unsubscribeAuth();
       retryVoiceCheck.current = () => {};
     };
-  }, [linuxNative, contestUid, enabled]);
+  }, [linuxNative, contestUid, enabled, authRevision]);
 
   useEffect(() => {
     setConfirmJoin(false);
