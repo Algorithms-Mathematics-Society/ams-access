@@ -164,6 +164,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     failedPeers = new Map<string, TeamVoicePeer>(),
     rebuilds = new Map<string, { attempt: number; info: Record<string, unknown> }>(),
     timers = new Set<ReturnType<typeof setTimeout>>();
+  // A teammate's chosen volume belongs to the voice session, not to one link:
+  // a rebuilt link, a rejoin or our own reconnect starts at the level picked.
+  const memberVolumes = new Map<string, number>();
   let error: string | null = null;
   let microphoneError: string | null = null;
   let generation = 0,
@@ -468,7 +471,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         muted: raw.muted === true,
         speaking: false,
         stream: null,
-        volume: 1,
+        volume: memberVolumes.get(uid) ?? 1,
       },
       making: false,
       ignore: false,
@@ -498,7 +501,12 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         expires_at: credential.expires_at,
       });
       if (!valid(generation, p)) return;
-      await nativeBackend!.call({ op: "volume", session, peer: uid, volume: snapshot.volume });
+      await nativeBackend!.call({
+        op: "volume",
+        session,
+        peer: uid,
+        volume: snapshot.volume * p.view.volume,
+      });
     });
     emit();
   }
@@ -702,7 +710,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     const pc = d.rtc({ iceServers: credentials.ice_servers, iceTransportPolicy: "relay" });
     const audio = d.audio();
     audio.autoplay = true;
-    audio.volume = snapshot.volume;
+    const volume = memberVolumes.get(uid) ?? 1;
+    audio.volume = snapshot.volume * volume;
     const p: BrowserPeer = {
       kind: "browser",
       pc,
@@ -713,7 +722,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         muted: raw.muted === true,
         speaking: false,
         stream: null,
-        volume: 1,
+        volume,
         link: "connecting",
       },
       making: false,
@@ -1280,8 +1289,19 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     setVolume(volume, uid) {
       const safe = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0));
       if (uid) {
-        const p = peers.get(uid);
+        const p = peers.get(uid),
+          failed = failedPeers.get(uid);
+        if (p || failed) {
+          // Only a teammate who is here has a row to remember, so the map
+          // stays as small as the team.
+          memberVolumes.delete(uid);
+          if (safe !== 1) memberVolumes.set(uid, safe);
+          if (memberVolumes.size > 16)
+            memberVolumes.delete(memberVolumes.keys().next().value as string);
+        }
         if (p) p.view.volume = safe;
+        // Snapshots share the failed row, so it is replaced, never mutated.
+        if (failed) failedPeers.set(uid, { ...failed, volume: safe });
       } else snapshot = { ...snapshot, volume: safe };
       for (const p of peers.values()) {
         const output = snapshot.volume * p.view.volume;
