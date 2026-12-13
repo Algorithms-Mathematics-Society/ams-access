@@ -2224,3 +2224,238 @@ test("native refusal remains uncertain when the requested value matches an older
   assert.match(h.session.getSnapshot().error, /refused.*not yet confirmed/i);
   h.session.stop();
 });
+
+function playingPair(h) {
+  const plays = h.audios.map(() => 0);
+  h.audios.forEach((audio, index) => {
+    audio.sinkId = "";
+    audio.play = async () => {
+      plays[index]++;
+    };
+  });
+  h.pcs.forEach((pc) => pc.ontrack({ track: { kind: "audio" }, streams: [h.stream([])] }));
+  return plays;
+}
+
+test("a speaker switch that never answers is given up: the call keeps playing and a later choice works", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const plays = playingPair(h);
+  await h.flush();
+  assert.deepEqual(plays, [1, 1]);
+  h.audios.forEach((audio, index) => {
+    audio.setSinkId = (id) => {
+      if (id === "hung" && index === 0) return new Promise(() => {});
+      audio.sinkId = id;
+      return Promise.resolve();
+    };
+  });
+  let outcome;
+  void h.session.setOutputDevice("hung").then(
+    () => (outcome = "resolved"),
+    (error) => (outcome = error.message)
+  );
+  await h.tick(4999);
+  assert.equal(outcome, undefined);
+  await h.tick(1);
+  assert.match(String(outcome), /could not be changed/, "a hung switch never settled");
+  const snapshot = h.session.getSnapshot();
+  assert.match(snapshot.error, /could not be changed/);
+  assert.equal(snapshot.outputDevice, "");
+  assert.deepEqual(
+    h.audios.map((audio) => audio.sinkId),
+    ["", ""]
+  );
+  assert.deepEqual(plays, [2, 2], "the call stayed paused after the switch was given up");
+  await h.session.setOutputDevice("speakers");
+  assert.equal(h.session.getSnapshot().outputDevice, "speakers");
+  assert.equal(h.session.getSnapshot().error, null);
+  assert.deepEqual(
+    h.audios.map((audio) => audio.sinkId),
+    ["speakers", "speakers"]
+  );
+  h.session.stop();
+  assert.equal(h.timers.size, 0);
+});
+
+test("a hung rollback is bounded too and leaves playback paused with its advice", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  playingPair(h);
+  await h.flush();
+  h.audios.forEach((audio, index) => {
+    audio.setSinkId = (id) => {
+      if (id === "headset" && index === 1) return Promise.reject(new Error("gone"));
+      if (id === "" && index === 0) return new Promise(() => {});
+      audio.sinkId = id;
+      return Promise.resolve();
+    };
+  });
+  let outcome;
+  void h.session.setOutputDevice("headset").catch((error) => (outcome = error.message));
+  await h.flush();
+  await h.tick(4999);
+  assert.equal(outcome, undefined);
+  await h.tick(1);
+  assert.match(String(outcome), /paused/);
+  assert.match(h.session.getSnapshot().error, /paused/);
+  h.session.stop();
+});
+
+test("a reconnect lets go of a switch that never answers", async () => {
+  const h = harness();
+  await h.welcome();
+  h.audios[0].setSinkId = () => new Promise(() => {});
+  void h.session.setOutputDevice("hung");
+  await h.flush();
+  h.sockets[0].onclose({ code: 1006 });
+  await h.tick(2000);
+  h.message({ type: "welcome", me: "a", peers: [{ member_uid: "peer0" }], ...turn });
+  await h.flush();
+  let plays = 0;
+  h.audios.at(-1).play = async () => {
+    plays++;
+  };
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(plays, 1, "the rebuilt teammate never played");
+  let settled = false;
+  void h.session.setOutputDevice("").then(() => (settled = true));
+  await h.flush();
+  assert.equal(settled, true, "a choice after the reconnect waited on the dead switch");
+  // The dead switch answering nobody is not a confirmed route.
+  await h.tick(5000);
+  assert.equal(h.session.getSnapshot().outputDevice, "");
+  h.session.stop();
+  assert.equal(h.timers.size, 0);
+});
+
+test("a dead switch the reconnect let go of is not applied by itself after its timeout", async () => {
+  const h = harness();
+  await h.welcome();
+  h.audios[0].setSinkId = () => new Promise(() => {});
+  void h.session.setOutputDevice("hung");
+  await h.flush();
+  h.sockets[0].onclose({ code: 1006 });
+  await h.tick(6000);
+  assert.equal(h.session.getSnapshot().outputDevice, "", "a switch nobody answered was kept");
+  h.session.stop();
+});
+
+test("a switch the reconnect let go of cannot land over a newer choice", async () => {
+  const h = harness();
+  await h.welcome();
+  let landed;
+  h.audios[0].setSinkId = () =>
+    new Promise((resolve) => {
+      landed = resolve;
+    });
+  void h.session.setOutputDevice("old");
+  await h.flush();
+  h.sockets[0].onclose({ code: 1006 });
+  await h.session.setOutputDevice("new");
+  landed();
+  await h.flush();
+  assert.equal(h.session.getSnapshot().outputDevice, "new");
+  h.session.stop();
+});
+
+test("a timed-out switch that answers late is not left over the newer route", async () => {
+  const h = harness();
+  await h.welcome();
+  playingPair(h);
+  await h.flush();
+  let late;
+  const calls = [];
+  h.audios[0].setSinkId = (id) => {
+    calls.push(id);
+    if (id === "hung")
+      return new Promise((resolve) => {
+        late = () => {
+          h.audios[0].sinkId = id;
+          resolve();
+        };
+      });
+    h.audios[0].sinkId = id;
+    return Promise.resolve();
+  };
+  void h.session.setOutputDevice("hung").catch(() => {});
+  await h.tick(5000);
+  await h.session.setOutputDevice("speakers");
+  late();
+  await h.flush();
+  assert.equal(h.session.getSnapshot().outputDevice, "speakers");
+  assert.equal(h.session.getSnapshot().error, null);
+  assert.equal(
+    h.audios[0].sinkId,
+    "speakers",
+    "the late answer moved the teammate off the shown output"
+  );
+  assert.deepEqual(calls, ["hung", "speakers", "speakers"]);
+  h.session.stop();
+});
+
+test("a switch still pending at Leave cannot land in the next session, even without a newer choice", async () => {
+  const h = harness();
+  await h.welcome();
+  let landed;
+  h.audios[0].setSinkId = () =>
+    new Promise((resolve) => {
+      landed = resolve;
+    });
+  void h.session.setOutputDevice("stale");
+  await h.flush();
+  h.session.stop();
+  await h.welcome();
+  landed();
+  await h.flush();
+  assert.equal(h.session.getSnapshot().outputDevice, "");
+  h.session.stop();
+});
+
+test("a switch still pending at Leave cannot free the next session's queue", async () => {
+  const h = harness();
+  await h.welcome();
+  let landed;
+  h.audios[0].setSinkId = () =>
+    new Promise((resolve) => {
+      landed = resolve;
+    });
+  void h.session.setOutputDevice("stale");
+  await h.flush();
+  h.session.stop();
+  await h.welcome("a", 2);
+  const [first, second] = h.audios.slice(-2);
+  const calls = [];
+  let finishA;
+  first.setSinkId = (id) => {
+    calls.push(id);
+    if (id === "A")
+      return new Promise((resolve) => {
+        finishA = () => {
+          first.sinkId = id;
+          resolve();
+        };
+      });
+    first.sinkId = id;
+    return Promise.resolve();
+  };
+  second.setSinkId = async (id) => {
+    if (id === "A") throw new Error("gone");
+    second.sinkId = id;
+  };
+  const a = h.session.setOutputDevice("A").catch(() => {});
+  const b = h.session.setOutputDevice("B");
+  await h.flush();
+  // The old session's switch answers while A is still running.
+  landed();
+  await h.flush();
+  finishA();
+  await Promise.all([a, b]);
+  await h.flush();
+  // One at a time: A fails and is rolled back, then B lands on both.
+  assert.deepEqual(calls, ["A", "", "B"], "two output transactions ran at once");
+  assert.equal(h.session.getSnapshot().outputDevice, "B");
+  assert.equal(first.sinkId, "B");
+  h.session.stop();
+});
