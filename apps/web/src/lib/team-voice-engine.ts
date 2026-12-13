@@ -92,6 +92,12 @@ type BrowserPeer = PeerBase & {
   sinkTail?: Promise<void>;
   /** The device this element is meant to end on; a late answer to another is undone. */
   sinkWanted?: string;
+  /** Bumped by every route of this element: an older route's answer is ignored. */
+  route: number;
+  /** A user's speaker switch is moving this element; it plays when that settles. */
+  held: boolean;
+  /** This element alone could not be routed and stays paused. */
+  routeFailed?: boolean;
   playPending?: Promise<void>;
   playAgain?: boolean;
   playbackRefused?: boolean;
@@ -265,6 +271,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       error:
         microphoneError ??
         outputError ??
+        ([...peers.values()].some((peer) => peer.kind === "browser" && peer.routeFailed)
+          ? OUTPUT_PAUSED
+          : null) ??
         nativeVolumeAdvice() ??
         ([...peers.values()].some((peer) => peer.kind === "browser" && peer.playbackRefused)
           ? "Allow audio playback to hear your team."
@@ -801,6 +810,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       pc,
       audio,
       outputReady: false,
+      route: 0,
+      held: false,
       view: {
         memberUid: uid,
         displayName: String(raw.display_name ?? "").slice(0, 160),
@@ -845,8 +856,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       const stream = event.streams[0] ?? d.stream([event.track]);
       p.view.stream = stream;
       audio.srcObject = stream;
-      p.outputReady = false;
-      void queueOutput(outputDesired).catch(() => {});
+      startPeer(p);
       emit();
     };
     let restarts = 0;
@@ -1370,8 +1380,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
               void setPeerSink(peer, wanted).catch(() => {
                 if (!valid(g, peer)) return;
                 peer.outputReady = false;
+                peer.routeFailed = true;
                 peer.audio.pause();
-                outputError = OUTPUT_PAUSED;
                 emit();
               });
           },
@@ -1399,6 +1409,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     for (const { peer } of targets) {
       peer.audio.pause();
       peer.outputReady = false;
+      peer.held = true;
+      peer.route++;
     }
     const results = await Promise.allSettled(
       targets.map(({ peer }) => setPeerSink(peer, outputDevice))
@@ -1433,9 +1445,15 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         (result, index) => result.status === "rejected" && isCurrent(targets[index].peer)
       );
       const message = rollbackFailed ? OUTPUT_PAUSED : OUTPUT_CHANGE_FAILED;
+      for (const { peer } of targets) peer.held = false;
       if (active && epoch === outputEpoch) {
         if (rollbackFailed) {
           for (const { peer } of targets) peer.outputReady = false;
+        } else {
+          // A teammate that was still being routed when the switch began
+          // goes on to the device that is still confirmed.
+          for (const { peer, ready } of targets)
+            if (!ready && isCurrent(peer) && peer.view.stream) void routePeer(peer).catch(() => {});
         }
         outputError = message;
         emit();
@@ -1443,9 +1461,53 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       throw new Error(message);
     }
     // A reconnect rebuilds peers; the choice is kept for them.
-    for (const { peer } of targets) if (isCurrent(peer)) peer.outputReady = true;
+    for (const { peer } of targets) {
+      peer.held = false;
+      if (isCurrent(peer)) {
+        peer.outputReady = true;
+        peer.routeFailed = false;
+      }
+    }
     outputError = null;
     emit({ outputDevice });
+    // Teammates who joined during the switch were routed to the old device.
+    const moved = new Set(targets.map(({ peer }) => peer));
+    for (const peer of peers.values())
+      if (peer.kind === "browser" && !moved.has(peer) && peer.view.stream)
+        void routePeer(peer).catch(() => {});
+  }
+  /** Route one teammate to the output and start it, touching no one else. */
+  function routePeer(peer: BrowserPeer): Promise<void> {
+    const token = ++peer.route;
+    const device = outputDesired;
+    const g = generation;
+    const epoch = outputEpoch;
+    const current = () => valid(g, peer) && epoch === outputEpoch && peer.route === token;
+    return setPeerSink(peer, device).then(
+      () => {
+        if (!current()) return;
+        peer.routeFailed = false;
+        peer.outputReady = true;
+        emit();
+        return playPeer(peer, epoch);
+      },
+      () => {
+        if (!current()) return;
+        peer.outputReady = false;
+        peer.routeFailed = true;
+        peer.audio.pause();
+        emit();
+        throw new Error(OUTPUT_PAUSED);
+      }
+    );
+  }
+  /** A new remote track: play it where this element is already routed, or route it alone. */
+  function startPeer(peer: BrowserPeer) {
+    // A user's switch is moving this element; it plays when that settles.
+    if (peer.held) return;
+    if (peer.outputReady && peer.sinkWanted === outputDesired)
+      void playPeer(peer, outputEpoch).catch(() => {});
+    else void routePeer(peer).catch(() => {});
   }
   async function playPeer(peer: BrowserPeer, epoch: number) {
     if (!peer.outputReady || !peer.view.stream) return;

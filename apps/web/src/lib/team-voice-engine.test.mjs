@@ -2459,3 +2459,116 @@ test("a switch still pending at Leave cannot free the next session's queue", asy
   assert.equal(first.sinkId, "B");
   h.session.stop();
 });
+
+function countingAudio(audio) {
+  const log = { plays: 0, pauses: 0, sinks: [] };
+  audio.play = async () => {
+    log.plays++;
+  };
+  audio.pause = () => {
+    log.pauses++;
+  };
+  audio.setSinkId = async (id) => {
+    log.sinks.push(id);
+    audio.sinkId = id;
+  };
+  return log;
+}
+
+test("a teammate who joins is routed and started alone: everyone already playing is left alone", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const logs = h.audios.map(countingAudio);
+  await h.session.setOutputDevice("headset");
+  h.pcs.forEach((pc) => pc.ontrack({ track: { kind: "audio" }, streams: [h.stream([])] }));
+  await h.flush();
+  assert.deepEqual(
+    logs.map((log) => log.plays),
+    [1, 1]
+  );
+  const before = logs.map((log) => ({ pauses: log.pauses, sinks: log.sinks.length }));
+
+  h.message({ type: "peer-joined", member_uid: "late", display_name: "Late" });
+  const late = countingAudio(h.audios.at(-1));
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.deepEqual(late.sinks, ["headset"]);
+  assert.equal(late.plays, 1);
+  assert.deepEqual(
+    logs.map((log) => ({ pauses: log.pauses, sinks: log.sinks.length })),
+    before,
+    "a joiner paused or re-routed teammates who were already playing"
+  );
+
+  // A joiner whose device refuses is paused alone; nobody is rolled back.
+  h.message({ type: "peer-joined", member_uid: "broken", display_name: "Broken" });
+  const broken = h.audios.at(-1);
+  let brokenPlays = 0;
+  broken.play = async () => {
+    brokenPlays++;
+  };
+  broken.setSinkId = async () => {
+    throw new Error("gone");
+  };
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(brokenPlays, 0);
+  assert.match(h.session.getSnapshot().error, /output/i);
+  assert.equal(h.session.getSnapshot().outputDevice, "headset");
+  assert.deepEqual(
+    logs.map((log) => ({ pauses: log.pauses, sinks: log.sinks.length })),
+    before,
+    "one joiner's failed route touched the others"
+  );
+  h.session.stop();
+});
+
+test("a rebuilt teammate link is routed alone", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  h.sockets[0].autoPong = true;
+  const logs = h.audios.map(countingAudio);
+  await h.session.setOutputDevice("headset");
+  h.pcs[1].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  const before = { pauses: logs[1].pauses, sinks: logs[1].sinks.length };
+  // peer0 fails (no restartIce in this runtime) and is rebuilt after the backoff.
+  h.pcs[0].connectionState = "failed";
+  h.pcs[0].onconnectionstatechange();
+  await h.tick(15_000);
+  assert.equal(h.pcs.length, 3);
+  const rebuilt = countingAudio(h.audios.at(-1));
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.deepEqual(rebuilt.sinks, ["headset"]);
+  assert.equal(rebuilt.plays, 1);
+  assert.deepEqual({ pauses: logs[1].pauses, sinks: logs[1].sinks.length }, before);
+  h.session.stop();
+});
+
+test("a teammate who joins during a speaker switch plays at once and then follows the switch", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  let landed;
+  h.audios[0].setSinkId = (id) =>
+    new Promise((resolve) => {
+      landed = () => {
+        h.audios[0].sinkId = id;
+        resolve();
+      };
+    });
+  const choice = h.session.setOutputDevice("speakers");
+  await h.flush();
+  h.message({ type: "peer-joined", member_uid: "late", display_name: "Late" });
+  const late = countingAudio(h.audios.at(-1));
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.deepEqual(late.sinks, [""], "the joiner waited on another teammate's switch");
+  assert.equal(late.plays, 1);
+  landed();
+  await choice;
+  await h.flush();
+  assert.equal(h.session.getSnapshot().outputDevice, "speakers");
+  assert.deepEqual(late.sinks, ["", "speakers"], "the joiner stayed on the old output");
+  h.session.stop();
+});
