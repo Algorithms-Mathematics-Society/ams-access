@@ -782,3 +782,30 @@ test("changing contest while a capability check is pending reuses one native req
   );
   h.cleanup();
 });
+
+test("system audio routing guidance renders for Linux only without adding an action", async () => {
+  const ts = await import("typescript");
+  const expression = ui.match(
+    /\{(linuxNative && \(\s*<Text>\s*Linux voice uses[^]*?<\/Text>\s*\))\}/
+  )?.[1];
+  assert.ok(
+    expression,
+    "Linux routing guidance must exist in the shared lobby and in-call controls"
+  );
+  const javascript = ts.transpileModule(`const render = () => (${expression});`, {
+    compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const render = (linuxNative) =>
+    new Function("linuxNative", "Text", "React", `${javascript}; return render();`)(
+      linuxNative,
+      "Text",
+      { createElement: (type, props, ...children) => ({ type, props, children }) }
+    );
+  assert.equal(render(false), false);
+  const node = render(true);
+  assert.equal(node.type, "Text");
+  assert.equal(node.props, null);
+  assert.match(node.children.join(""), /system microphone and speakers/);
+  assert.match(node.children.join(""), /In-app device selection is unavailable/);
+  assert.doesNotMatch(node.children.join(""), /leave|exit|open settings/i);
+});

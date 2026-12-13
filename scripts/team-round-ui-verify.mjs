@@ -839,6 +839,38 @@ export const SCENES = {
   ],
 
   TeamVoiceControls: [
+    ...[false, true].map((connected) => [
+      connected ? "linux-routing-in-call" : "linux-routing-lobby",
+      voiceScene(
+        connected
+          ? ["Team voice settings", "Join voice", "Confirm join voice"]
+          : ["Team voice settings"],
+        {
+          team: connected ? workspaceBoard() : lobbyBoard(),
+          enter: connected,
+          platform: "Linux x86_64",
+          voiceFault: "gain-refused",
+          after: async ({ page }) => {
+            await shown(
+              page,
+              "Linux voice uses the system microphone and speakers. In-app device selection is unavailable."
+            );
+            assert.equal(
+              await page.getByRole("combobox", { name: "Microphone", exact: true }).count(),
+              0
+            );
+            assert.equal(
+              await page.getByRole("combobox", { name: "Speakers", exact: true }).count(),
+              0
+            );
+            if (connected)
+              assert(
+                await page.getByRole("button", { name: "Leave voice", exact: true }).isEnabled()
+              );
+          },
+        }
+      ),
+    ]),
     ...[false, true].map((checking) => [
       checking ? "linux-probe-checking" : "linux-probe-failed",
       voiceScene(["Team voice settings"], {

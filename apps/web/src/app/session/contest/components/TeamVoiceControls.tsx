@@ -611,6 +611,12 @@ export function TeamVoiceControls({
                 : (voiceErrorAdvice(snapshot?.error ?? null) ?? message ?? projectionMessage)}
             </Text>
           )}
+          {linuxNative && (
+            <Text>
+              Linux voice uses the system microphone and speakers. In-app device selection is
+              unavailable.
+            </Text>
+          )}
           {connected && (
             <VStack gap={1}>
               {(!linuxNative || snapshot?.inputLevel != null) && (
