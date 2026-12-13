@@ -312,6 +312,7 @@ function renderVoiceSettings({
   membersTarget = null,
   renderMembers,
   suspended = false,
+  inputLevel = 0,
 } = {}) {
   const source = readFileSync(
     new URL("./components/TeamVoiceControls.tsx", import.meta.url),
@@ -320,7 +321,7 @@ function renderVoiceSettings({
   const exports = {};
   let snapshotUsed = false;
   const snapshot = connected
-    ? { status, muted, mutePending, inputLevel: 0, peers: [], error: null }
+    ? { status, muted, mutePending, inputLevel, peers: [], error: null }
     : null;
   const jsx = (type, props) => ({ type, props });
   new Function(
@@ -767,4 +768,41 @@ test("the team activity live region is mounted even with nothing to announce", (
     assert.equal(tree.props.role, "status");
     assert.deepEqual(tree.props.children, []);
   }
+});
+
+function asWebView(t) {
+  // Output routing and the meter are WebView controls; this runner reports Linux.
+  const platform = Object.getOwnPropertyDescriptor(globalThis.navigator, "platform");
+  Object.defineProperty(globalThis.navigator, "platform", {
+    value: "MacIntel",
+    configurable: true,
+  });
+  t.after(() => {
+    if (platform) Object.defineProperty(globalThis.navigator, "platform", platform);
+    else delete globalThis.navigator.platform;
+  });
+}
+function findLabel(node, label) {
+  if (!node || typeof node !== "object") return null;
+  if (node.props?.label === label) return node;
+  for (const child of [node.props?.children].flat())
+    if (child && typeof child === "object") {
+      const hit = findLabel(child, label);
+      if (hit) return hit;
+    }
+  return null;
+}
+
+test("the microphone meter button never touches routing or playback", (t) => {
+  asWebView(t);
+  const metered = renderVoiceSettings({ connected: true, inputLevel: null });
+  assert.ok(findLabel(metered.settings, "Enable microphone meter"));
+  const source = readFileSync(
+    new URL("./components/TeamVoiceControls.tsx", import.meta.url),
+    "utf8"
+  );
+  const meter = source.match(/label="Enable microphone meter"[\s\S]*?onClick=\{([^\n]*)\}/);
+  assert.ok(meter);
+  assert.match(meter[1], /resumeInputMeter\(\)/);
+  assert.doesNotMatch(meter[1], /retryPlayback|setOutputDevice/);
 });

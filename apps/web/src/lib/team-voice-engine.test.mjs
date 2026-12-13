@@ -2754,3 +2754,17 @@ test("a remembered level is reported pending until the rebuilt helper peer confi
   );
   h.session.stop();
 });
+
+test("enabling the microphone meter never pauses or re-routes audio", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  const logs = h.audios.map(countingAudio);
+  await h.session.setOutputDevice("headset");
+  h.pcs.forEach((pc) => pc.ontrack({ track: { kind: "audio" }, streams: [h.stream([])] }));
+  await h.flush();
+  const before = JSON.stringify(logs);
+  h.session.resumeInputMeter();
+  await h.flush();
+  assert.equal(JSON.stringify(logs), before);
+  h.session.stop();
+});

@@ -66,6 +66,8 @@ export type TeamVoiceSession = {
   setVolume(volume: number, memberUid?: string): void;
   setMemberVolume(memberUid: string, volume: number): void;
   retryPlayback(): Promise<void>;
+  /** Start the local microphone meter after a user gesture. Never touches playback. */
+  resumeInputMeter(): void;
   setInputDevice(deviceId: string): Promise<void>;
   setOutputDevice(deviceId: string): Promise<void>;
   subscribe(listener: () => void): () => void;
@@ -1674,6 +1676,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     },
     setMemberVolume(uid, volume) {
       this.setVolume(volume, uid);
+    },
+    resumeInputMeter() {
+      inputMeter?.resume();
     },
     async retryPlayback() {
       inputMeter?.resume();

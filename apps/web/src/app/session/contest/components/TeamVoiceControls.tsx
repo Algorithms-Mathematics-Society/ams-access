@@ -596,7 +596,7 @@ export function TeamVoiceControls({
                   label="Enable microphone meter"
                   variant="secondary"
                   isDisabled={suspended}
-                  onClick={() => void session.current?.retryPlayback().catch(() => {})}
+                  onClick={() => session.current?.resumeInputMeter()}
                 />
               )}
               {snapshot?.muted && (snapshot.inputLevel ?? 0) > 0.02 && (
