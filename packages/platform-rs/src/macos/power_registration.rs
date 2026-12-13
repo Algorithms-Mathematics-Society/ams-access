@@ -141,6 +141,20 @@ mod tests {
     }
 
     #[test]
+    fn installed_phase_alone_rejects_a_second_install() {
+        let mut state = Registration::new();
+        let ticket = state.begin().unwrap();
+        assert!(state.start(ticket));
+        state.complete(ticket, Ok(vec![1, 2]));
+        // Isolate the phase invariant from the independent retained-token guard.
+        let tokens = std::mem::take(&mut state.tokens);
+        assert!(state.begin().is_none());
+        assert_eq!(state.phase(), Phase::Installed);
+        assert_eq!(state.attempts, 1);
+        state.tokens = tokens;
+    }
+
+    #[test]
     fn first_or_second_failure_rolls_back_and_can_retry_once() {
         for failing in 0..2 {
             let active = RefCell::new(Vec::new());
