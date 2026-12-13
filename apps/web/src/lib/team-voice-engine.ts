@@ -97,6 +97,8 @@ type NativePeer = PeerBase & {
   watching: boolean;
   recoveryToken: number;
   connectionState: string;
+  volumeBusy: boolean;
+  volumeWanted?: number;
 };
 type Peer = BrowserPeer | NativePeer;
 const MAX_PEERS = 4,
@@ -488,6 +490,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       watching: false,
       recoveryToken: 0,
       connectionState: "new",
+      volumeBusy: false,
     };
     peers.set(uid, p);
     const session = nativeSession;
@@ -500,13 +503,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         ice_servers: nativeTurnServers(credential.ice_servers),
         expires_at: credential.expires_at,
       });
-      if (!valid(generation, p)) return;
-      await nativeBackend!.call({
-        op: "volume",
-        session,
-        peer: uid,
-        volume: snapshot.volume * p.view.volume,
-      });
+      // Not awaited and never fatal: a refused level must not cost the link.
+      if (valid(generation, p)) applyNativeVolume(p, snapshot.volume * p.view.volume);
     });
     emit();
   }
@@ -1212,25 +1210,24 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
    *  nothing about whether media is flowing: a refused call leaves the peer
    *  where it was, and the next change supersedes it.
    */
-  const volumeInFlight = new Set<string>();
-  const volumeWanted = new Map<string, number>();
   function applyNativeVolume(peer: NativePeer, volume: number) {
+    peer.volumeWanted = volume;
+    if (peer.volumeBusy) return;
+    peer.volumeBusy = true;
+    const g = generation;
     const uid = peer.view.memberUid;
-    volumeWanted.set(uid, volume);
-    if (volumeInFlight.has(uid)) return;
-    volumeInFlight.add(uid);
     const send = (): void => {
-      const next = volumeWanted.get(uid);
-      const backend = nativeBackend;
-      const current = nativeSession;
-      if (next === undefined || !backend || !current || !peers.has(uid)) {
-        volumeInFlight.delete(uid);
-        volumeWanted.delete(uid);
+      const next = peer.volumeWanted;
+      peer.volumeWanted = undefined;
+      // The pending value lives on the peer: a replaced peer or an ended
+      // helper session drops it, and a call the old helper never answered
+      // cannot hold back the peer that took its place.
+      if (next === undefined || !valid(g, peer) || !nativeBackend || !nativeSession) {
+        peer.volumeBusy = false;
         return;
       }
-      volumeWanted.delete(uid);
-      void backend
-        .call({ op: "volume", session: current, peer: uid, volume: next })
+      void nativeBackend
+        .call({ op: "volume", session: nativeSession, peer: uid, volume: next })
         .catch(() => {
           // Deliberately nothing: the peer is still connected, and the next
           // change carries the value that matters.
@@ -1303,7 +1300,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         // Snapshots share the failed row, so it is replaced, never mutated.
         if (failed) failedPeers.set(uid, { ...failed, volume: safe });
       } else snapshot = { ...snapshot, volume: safe };
-      for (const p of peers.values()) {
+      // A teammate's slider changes that teammate only; the master changes all.
+      for (const p of uid ? [peers.get(uid)] : peers.values()) {
+        if (!p) continue;
         const output = snapshot.volume * p.view.volume;
         if (p.kind === "browser") p.audio.volume = output;
         else if (nativeSession) applyNativeVolume(p, output);

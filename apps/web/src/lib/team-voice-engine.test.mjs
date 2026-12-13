@@ -1481,3 +1481,68 @@ test("a rebuilt native peer is created at the teammate's chosen volume", async (
   assert.equal(volumeOf(h, "peer0"), 0.4);
   h.session.stop();
 });
+
+test("native volume: a refused first level keeps the peer, a slider touches one peer, and a stalled call cannot freeze the next session", async () => {
+  const calls = [];
+  let starts = 0;
+  let refuse = true;
+  let stall = false;
+  const h = harness({
+    nativeVoice: () => {
+      const session = `native-${++starts}`;
+      return {
+        async start() {
+          return session;
+        },
+        stop() {},
+        call(request) {
+          calls.push(request);
+          if (request.op === "volume" && refuse) return Promise.reject(new Error("queue full"));
+          // A helper that never answers: the call neither resolves nor rejects.
+          if (request.op === "volume" && stall) return new Promise(() => {});
+          return Promise.resolve({});
+        },
+        async stats() {
+          return null;
+        },
+      };
+    },
+  });
+  await h.welcome("z", 2);
+  assert.equal(calls.filter((call) => call.op === "volume").length, 2);
+  assert.deepEqual(
+    h.session.getSnapshot().peers.map((p) => p.link),
+    [undefined, undefined],
+    "a refused first volume failed the teammate link"
+  );
+  assert.equal(h.session.getSnapshot().error, null);
+  assert.ok(!calls.some((call) => call.op === "peer_close"));
+
+  refuse = false;
+  calls.length = 0;
+  h.session.setMemberVolume("peer0", 0.6);
+  await h.flush();
+  assert.deepEqual(
+    calls.filter((call) => call.op === "volume").map((call) => call.peer),
+    ["peer0"],
+    "one teammate's slider sent volume calls for the others"
+  );
+
+  stall = true;
+  h.session.setMemberVolume("peer0", 0.5);
+  await h.flush();
+  stall = false;
+  h.sockets[0].onclose({ code: 1006 });
+  await h.tick(2000);
+  h.message({ type: "welcome", me: "z", peers: [{ member_uid: "peer0" }], ...turn });
+  await h.flush();
+  calls.length = 0;
+  h.session.setMemberVolume("peer0", 0.25);
+  await h.flush();
+  assert.deepEqual(
+    calls.filter((call) => call.op === "volume").map((call) => [call.session, call.volume]),
+    [["native-2", 0.25]],
+    "a call stalled on the old helper froze this teammate's volume"
+  );
+  h.session.stop();
+});
