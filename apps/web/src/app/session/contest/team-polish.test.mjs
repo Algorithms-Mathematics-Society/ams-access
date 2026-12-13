@@ -313,6 +313,7 @@ function renderVoiceSettings({
   renderMembers,
   suspended = false,
   inputLevel = 0,
+  error = null,
 } = {}) {
   const source = readFileSync(
     new URL("./components/TeamVoiceControls.tsx", import.meta.url),
@@ -320,9 +321,7 @@ function renderVoiceSettings({
   );
   const exports = {};
   let snapshotUsed = false;
-  const snapshot = connected
-    ? { status, muted, mutePending, inputLevel, peers: [], error: null }
-    : null;
+  const snapshot = connected ? { status, muted, mutePending, inputLevel, peers: [], error } : null;
   const jsx = (type, props) => ({ type, props });
   new Function(
     "require",
@@ -356,7 +355,11 @@ function renderVoiceSettings({
           { key: "self", member: { display_name: "Candidate", is_me: true }, status: "muted" },
         ],
       };
-    if (name === "@/lib/team-voice-presentation") return { voiceStatusText: () => "Connected" };
+    if (name === "@/lib/team-voice-presentation")
+      return {
+        voiceStatusText: (status) => `Voice status: ${status}`,
+        voiceErrorAdvice,
+      };
     return Object.fromEntries(
       [
         "TeamVoicePresentation",
@@ -805,4 +808,16 @@ test("the microphone meter button never touches routing or playback", (t) => {
   assert.ok(meter);
   assert.match(meter[1], /resumeInputMeter\(\)/);
   assert.doesNotMatch(meter[1], /retryPlayback|setOutputDevice/);
+});
+
+test("the voice status line shows the newest relevant message", () => {
+  const source = readFileSync(
+    new URL("./components/TeamVoiceControls.tsx", import.meta.url),
+    "utf8"
+  );
+  assert.match(
+    source,
+    /voiceNoticeText\(snapshot\?\.error \?\? null, messageState, projectionMessage\)/
+  );
+  assert.doesNotMatch(source, /voiceErrorAdvice\(snapshot\?\.error \?\? null\) \?\? message/);
 });

@@ -54,3 +54,17 @@ export function voiceErrorAdvice(error: string | null): string | null {
       return "The voice connection failed. Check your connection, then choose Retry voice.";
   }
 }
+
+/** The status line under the voice controls: the newest relevant line wins.
+ *  `message` is the last local action result, with the engine error that was
+ *  showing when it was set. An engine error that appeared since then is newer
+ *  and replaces it; one that was already showing does not hide it. */
+export function voiceNoticeText(
+  error: string | null,
+  message: { text: string | null; seen: string | null },
+  projectionMessage: string | null
+): string | null {
+  const advice = voiceErrorAdvice(error);
+  if (error && error !== message.seen) return advice;
+  return message.text ?? advice ?? projectionMessage;
+}
