@@ -96,6 +96,15 @@ const render = () => {
   while (pending.length) pending.shift()();
   return result;
 };
+function nodes(node) {
+  if (!node || typeof node !== "object") return [];
+  return [
+    node,
+    ...(Array.isArray(node.props?.children) ? node.props.children : [node.props?.children])
+      .flat(Infinity)
+      .flatMap(nodes),
+  ];
+}
 const settle = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 };
@@ -116,13 +125,15 @@ const history = Array.from({ length: 12 }, (_, i) => ({
   speedup: 2,
   baseline_median_ns: 500_000,
 }));
+const pager = (tree) => nodes(tree).find((n) => n.props?.label === "Measurement pages");
 
 render();
 assert.equal(requests.length, 1, "opening the panel loads the history");
 requests[0].resolve(json(history));
 await settle();
-render();
-render();
+let tree = render();
+tree = render();
+assert.equal(pager(tree).props.page, 1);
 assert.equal(ticks.length, 1, "an open measurement starts the poll");
 
 // A poll that lands while an earlier read is still out must not start a
@@ -133,9 +144,17 @@ assert.equal(requests.length, 2);
 ticks[0]();
 assert.equal(requests.length, 2, "one history read at a time");
 
+// Reading the second page while the newest run is still queued: the poll
+// brings the same history back, and that is not a reason to turn the page.
+pager(tree).props.onChange(2);
+tree = render();
+assert.equal(pager(tree).props.page, 2);
 requests[1].resolve(json(history));
 await settle();
+tree = render();
+tree = render();
+assert.equal(pager(tree).props.page, 2, "a poll keeps the page being read");
 ticks[0]();
 assert.equal(requests.length, 3, "the poll resumes once the read has finished");
 
-console.log("solo benchmarks panel: single-flight poll passes");
+console.log("solo benchmarks panel: single-flight poll and page kept across polls pass");
