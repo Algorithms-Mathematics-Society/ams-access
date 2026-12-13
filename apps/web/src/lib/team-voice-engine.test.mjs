@@ -3192,3 +3192,38 @@ test("a call queued behind a hung route on the same element never starts after L
     process.off("unhandledRejection", onUnhandled);
   }
 });
+
+test("a Retry audio output click after a newer route does not reuse the superseded retry", async () => {
+  const h = harness();
+  await h.welcome();
+  // The link is up, so only the output is failing for the whole test.
+  h.pcs[0].connectionState = "connected";
+  h.pcs[0].onconnectionstatechange();
+  const calls = [];
+  h.audios[0].setSinkId = (id) => {
+    calls.push(id);
+    return new Promise(() => {});
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.tick(5000);
+  assert.equal(h.session.getSnapshot().outputPaused, true);
+  const outcome = (promise) =>
+    promise.then(
+      () => "resolved",
+      (error) => error.message
+    );
+  const first = outcome(h.session.retryPlayback());
+  await h.flush();
+  // A newer route on the same element (the teammate's media restarts).
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  const second = outcome(h.session.retryPlayback());
+  await h.tick(30000);
+  // The superseded retry ends quietly; the later click is its own route and
+  // reports that the output still did not respond.
+  assert.equal(await first, "resolved");
+  assert.match(await second, /did not respond/, "the click reused a superseded retry");
+  assert.equal(h.session.getSnapshot().outputPaused, true);
+  h.session.stop();
+  assert.equal(h.timers.size, 0);
+});
