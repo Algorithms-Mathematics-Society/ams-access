@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import {
   bestSpeedup,
+  bestSummary,
   formatSpeedup,
   parseSoloBenchmarks,
   problemsOf,
@@ -137,4 +138,16 @@ assert.equal(
   ]);
   assert.equal(again.pending, true);
 }
+// The banner above the measurements. A best that is slower than the starter
+// is not a success, and a server that names no problem must not print "null".
+assert.deepEqual(bestSummary("B", 3.456), {
+  status: "success",
+  title: "Your best on problem B: 3.46\u00d7 faster than the starter.",
+});
+assert.equal(bestSummary("B", 0.5).status, "warning");
+assert.equal(
+  bestSummary("B", 0.5).title,
+  "Your best on problem B: 2\u00d7 slower than the starter."
+);
+assert.equal(bestSummary(null, 2).title, "Your best: 2\u00d7 faster than the starter.");
 console.log("solo-benchmarks ok");
