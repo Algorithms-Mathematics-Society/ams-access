@@ -65,7 +65,7 @@ for (const path of manifests) {
 // Edit these entries by hand when bumping. Never `cargo update`: the lockfile
 // is pinned on purpose (see RELEASE.md).
 const workspaceCrates = workspaceMembers(read("Cargo.toml"))
-  .map((member) => inheritingCrateName(read(`${member}/Cargo.toml`)))
+  .map((member) => inheritingCrateName(read(`${member}/Cargo.toml`), `${member}/Cargo.toml`))
   .filter((name) => name !== null);
 problems.push(...cargoLockProblems(read("Cargo.lock"), workspaceCrates, expected));
 

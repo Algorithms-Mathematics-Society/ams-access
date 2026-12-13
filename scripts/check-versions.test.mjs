@@ -75,3 +75,66 @@ test("a workspace crate missing from Cargo.lock is a problem", () => {
     "Cargo.lock has no entry for workspace crate network-helper",
   ]);
 });
+
+// Each form below is valid Cargo. A form the reader does not understand must
+// either be checked or stop the check, never be skipped.
+
+test("the inline-table form inherits the workspace version", () => {
+  assert.equal(
+    inheritingCrateName('[package]\nname = "core-rs"\nversion = { workspace = true }\n'),
+    "core-rs"
+  );
+});
+
+test("trailing comments do not hide the package table or its version", () => {
+  const manifest =
+    '[package] # the crate\nname = "core-rs" # name\nversion.workspace = true # from root\n';
+  assert.equal(inheritingCrateName(manifest), "core-rs");
+});
+
+test("single-quoted strings are read", () => {
+  assert.equal(
+    inheritingCrateName("[package]\nname = 'core-rs'\nversion.workspace = true\n"),
+    "core-rs"
+  );
+  assert.equal(inheritingCrateName("[package]\nname = 'own'\nversion = '0.1.0'\n"), null);
+  assert.deepEqual(workspaceMembers("[workspace]\nmembers = ['packages/core-rs']\n"), [
+    "packages/core-rs",
+  ]);
+});
+
+test("a ] inside a comment in the members list does not end it", () => {
+  const toml = '[workspace]\nmembers = [\n    "a", # see [docs]\n    "b",\n]\n';
+  assert.deepEqual(workspaceMembers(toml), ["a", "b"]);
+});
+
+test("CRLF line endings are read like LF", () => {
+  const crlf = (text) => text.replace(/\n/g, "\r\n");
+  assert.deepEqual(workspaceMembers(crlf(workspace)), [
+    "apps/desktop/src-tauri",
+    "packages/core-rs",
+  ]);
+  assert.equal(
+    inheritingCrateName(crlf('[package]\nname = "core-rs"\nversion.workspace = true\n')),
+    "core-rs"
+  );
+  assert.deepEqual(
+    cargoLockProblems(crlf(lock("1.9.0", "2.0.0")), ["ams-access", "core-rs"], "2.0.0"),
+    ["Cargo.lock lists ams-access at 1.9.0, expected 2.0.0 (from Cargo.toml)"]
+  );
+});
+
+test("a member that neither inherits nor pins a version stops the check", () => {
+  assert.throws(
+    () => inheritingCrateName('[package]\nname = "odd"\nversion = 3\n', "packages/odd/Cargo.toml"),
+    /packages\/odd\/Cargo.toml \[package\] neither inherits the workspace version nor pins its own/
+  );
+});
+
+test("an empty members list stops the check", () => {
+  assert.throws(() => workspaceMembers("[workspace]\nmembers = []\n"), /members list is empty/);
+});
+
+test("an empty crate list stops the check instead of passing", () => {
+  assert.throws(() => cargoLockProblems(lock("1.0.0", "1.0.0"), [], "2.0.0"), /nothing to check/);
+});

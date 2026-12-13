@@ -43,6 +43,13 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      # Before anything builds: a later cargo command would quietly rewrite a
+      # stale Cargo.lock. This catches lockfile drift that pnpm check:versions
+      # (web-tests job, no Rust there) does not model, such as a dependency.
+      - name: Cargo.lock is current
+        shell: bash
+        run: cargo metadata --locked --format-version 1 >/dev/null
+
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
         continue-on-error: true
