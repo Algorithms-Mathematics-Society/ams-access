@@ -8,7 +8,7 @@
  */
 
 import type { Question } from "./questions";
-import { formatSeconds } from "../cp-question";
+import { cpLanguageLimitRows } from "../cp-question";
 import { VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 
@@ -38,7 +38,7 @@ export function CpDetails({ question }: { question: Question }) {
 
   const stdin = !cp.input_file || cp.input_file === "stdin";
   const stdout = !cp.output_file || cp.output_file === "stdout";
-  const limitsDiffer = cp.languages.some((l) => l.time_limit_ms !== cp.time_limit_ms);
+  const limitRows = cpLanguageLimitRows(cp);
   const subtasks = cp.subtasks ?? [];
 
   return (
@@ -62,15 +62,15 @@ export function CpDetails({ question }: { question: Question }) {
         </Text>
       )}
 
-      {limitsDiffer && cp.languages.length > 0 && (
+      {limitRows.length > 0 && (
         <VStack gap={2}>
           <Text weight="medium">Time limit by language</Text>
           <table style={{ borderCollapse: "collapse", fontVariantNumeric: "tabular-nums" }}>
             <tbody>
-              {cp.languages.map((l) => (
-                <tr key={l.id}>
-                  <td style={cellStyle}>{l.name}</td>
-                  <td style={cellStyle}>{formatSeconds(l.time_limit_ms)}</td>
+              {limitRows.map((row) => (
+                <tr key={row.id}>
+                  <td style={cellStyle}>{row.name}</td>
+                  <td style={cellStyle}>{row.limit}</td>
                 </tr>
               ))}
             </tbody>
