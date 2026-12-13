@@ -405,7 +405,7 @@ test("a late timed-out response cannot dequeue or reschedule the current occurre
         : Promise.resolve(response(200)),
   });
   h.wake();
-  await h.advance(15000);
+  await h.advance(25000);
   assert.equal(h.calls.length, 2);
   late(response(401));
   await h.advance(0);
@@ -419,12 +419,14 @@ test("the fourth rejected attempt still imposes server cooldown on the next occu
     send: async (_, n) => (n < 4 ? response(503) : n === 4 ? response(429, "60") : response(200)),
   });
   h.wake();
+  await h.advance(60000);
   h.wake();
-  await h.advance(74999);
+  await h.advance(64999);
   assert.equal(h.calls.length, 4);
   await h.advance(1);
   assert.equal(h.calls.length, 5);
 });
+
 test("capped server cooldown expires before a later wake is blocked indefinitely", async () => {
   const h = harness({ send: async () => response(429, "3600") });
   h.wake();
@@ -453,5 +455,35 @@ test("native listener rejection is contained before navigation cleanup", async (
   assert.equal(h.warnings.length, 1);
   h.stop();
   await h.advance(0);
+  assert.equal(h.timers.size, 0);
+});
+
+test("four fast failures cover Wi-Fi rejoin through a final attempt at 65 to 76 seconds", async () => {
+  for (const random of [0, 0.999999]) {
+    const h = harness({
+      random,
+      send: async () => {
+        throw new TypeError("offline");
+      },
+    });
+    h.wake();
+    await h.advance(120000);
+    assert.equal(h.calls.length, 4);
+    assert.ok(h.calls[3].at >= 65000 && h.calls[3].at <= 76000);
+    assert.equal(h.timers.size, 0);
+  }
+});
+test("a network returning after 60 seconds can deliver the original wake", async () => {
+  const h = harness({
+    send: async (call) => {
+      if (call.at < 60000) throw new TypeError("Wi-Fi rejoining");
+      return response(200);
+    },
+  });
+  h.wake();
+  await h.advance(120000);
+  assert.equal(h.calls.length, 4);
+  assert.equal(h.calls[3].at, 65000);
+  assert.equal(h.calls[3].body, h.calls[0].body);
   assert.equal(h.timers.size, 0);
 });

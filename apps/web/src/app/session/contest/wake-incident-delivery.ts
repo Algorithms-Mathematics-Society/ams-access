@@ -7,6 +7,8 @@ const REQUEST_MS = 10_000;
 const MIN_INTERVAL_MS = 5_000;
 const MAX_PENDING = 8;
 const MAX_ATTEMPTS = 4;
+// Four attempts cover slow Wi-Fi rejoin without increasing the request budget.
+const RETRY_DELAYS_MS = [15_000, 20_000, 30_000];
 
 type Pending = { body: unknown; expires: number; attempts: number; ready: number };
 type Send = (body: unknown, signal: AbortSignal) => Promise<Response>;
@@ -107,8 +109,8 @@ export function createWakeIncidentDelivery(send: Send) {
         queue.shift();
         if (!response?.ok) console.warn("Wake incident delivery failed");
       } else {
-        const jitter = Math.random() * Math.min(15_000, 2_000 * 2 ** (item.attempts - 1));
-        item.ready = Date.now() + MIN_INTERVAL_MS + jitter;
+        const jitter = Math.random() * Math.min(5_000, 2_000 * 2 ** (item.attempts - 1));
+        item.ready = Date.now() + RETRY_DELAYS_MS[item.attempts - 1] + jitter;
       }
       pump();
     })();
