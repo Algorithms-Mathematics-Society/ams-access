@@ -20,6 +20,7 @@ function harness(options = {}) {
     id = 0,
     callback,
     cleanup,
+    dependencies,
     authStop,
     beats = 0,
     unlistened = 0;
@@ -54,7 +55,11 @@ function harness(options = {}) {
       return key;
     },
     clearTimeout: (key) => timers.delete(key),
-    useEffect: (f) => {
+    useEffect: (f, next) => {
+      if (dependencies && next.every((value, index) => Object.is(value, dependencies[index])))
+        return;
+      cleanup?.();
+      dependencies = [...next];
       cleanup = f();
     },
     listen: async (_, fn) => {
@@ -90,6 +95,22 @@ function harness(options = {}) {
   }
   vm.runInNewContext(code, context);
   return {
+    rerender: (changes) => {
+      Object.assign(context, changes);
+      vm.runInNewContext(code, context);
+    },
+    heartbeatEnded: (status) => {
+      const from = source.indexOf('        if (live.status === "terminated")');
+      const to = source.indexOf("        if (", from + 12);
+      vm.runInNewContext(source.slice(from, to), {
+        live: { status },
+        terminal: false,
+        setSessionEnded: (value) => {
+          context.sessionEnded = value;
+        },
+      });
+      vm.runInNewContext(code, context);
+    },
     calls,
     warnings,
     timers,
@@ -250,13 +271,56 @@ test("auth changes stop delivery and teardown unregisters the auth listener", as
   h.stop();
   assert.equal(h.timers.size, 0);
 });
-test("ended sessions and pending redirects do not register a wake listener", () => {
-  for (const context of [{ sessionEnded: "submitted" }, { pendingRedirect: "/home" }]) {
-    const h = harness({ context });
-    h.wake();
-    assert.equal(h.beats(), 0);
-    assert.equal(h.calls.length, 0);
+test("sleep past the bell retains an offline wake after the heartbeat ends the session", async () => {
+  for (const status of ["submitted", "terminated"]) {
+    const h = harness({
+      send: async (_, n) => {
+        if (n === 1) throw new TypeError("Wi-Fi has not rejoined");
+        return response(200);
+      },
+    });
+    h.wake(7200);
+    await h.advance(0);
+    h.heartbeatEnded(status);
+    await h.advance(119999);
+    assert.equal(h.calls.length, 2);
+    assert.equal(h.calls[1].body, h.calls[0].body);
+    assert.equal(h.calls[1].body.diagnostics.slept_secs, 7200);
+    assert.equal(h.beats(), 1);
+    assert.equal(h.unlistened(), 0);
+    h.stop();
   }
+});
+test("pending or failed device restoration retains session delivery until actual unmount", async () => {
+  const h = harness({ send: async (_, n) => response(n === 1 ? 503 : 200) });
+  h.wake();
+  await h.advance(0);
+  h.context.redirectInFlightRef.current = true;
+  h.rerender({ pendingRedirect: "/home" });
+  h.wake(180);
+  h.context.redirectInFlightRef.current = false;
+  h.rerender({ loadError: "Restoration could not be confirmed" });
+  await h.advance(119999);
+  assert.equal(h.calls.length, 3);
+  assert.equal(h.calls[1].body, h.calls[0].body);
+  assert.equal(h.calls[2].body.diagnostics.slept_secs, 180);
+  assert.equal(h.beats(), 2);
+  assert.equal(h.unlistened(), 0);
+  h.stop();
+  h.wake();
+  await h.advance(200000);
+  assert.equal(h.calls.length, 3);
+});
+test("session identity change aborts prior delivery even while the page stays mounted", async () => {
+  const h = harness({ send: () => new Promise(() => {}) });
+  h.wake();
+  await h.advance(0);
+  h.rerender({ sessionId: "s2", contestId: "c2" });
+  assert.equal(h.calls[0].init.signal.aborted, true);
+  h.wake();
+  await h.advance(0);
+  assert.equal(h.calls[1].body.diagnostics.session_id, "s2");
+  h.stop();
 });
 
 test("immediate teardown does not start a queued transport microtask", async () => {

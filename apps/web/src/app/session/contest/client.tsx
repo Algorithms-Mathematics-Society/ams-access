@@ -3912,7 +3912,7 @@ export default function ContestPageClient() {
   // list. Sent on wake: at sleep the network is already going. Wi-Fi takes a
   // few seconds to rejoin after wake, so delivery has a bounded retry window.
   useEffect(() => {
-    if (!sessionId || sessionEnded || pendingRedirect || redirectInFlightRef.current) return;
+    if (!sessionId) return;
     const delivery = createWakeIncidentDelivery((body, signal) =>
       postJsonKeepalive(`${API_URL}/participant/sessions/${sessionId}/incidents`, body, {
         headers: authHeaders(),
@@ -3924,7 +3924,7 @@ export default function ContestPageClient() {
     const unlisten = listen<{ kind: string; detail: string; payload?: { slept_secs?: number } }>(
       "lockdown-event",
       (event) => {
-        if (cancelled || redirectInFlightRef.current || event?.kind !== "system_woke") return;
+        if (cancelled || event?.kind !== "system_woke") return;
         // performance.now() can pause during Mac sleep. Refresh the server
         // anchor immediately through the existing single-flight heartbeat.
         retryBeatRef.current?.();
@@ -3954,7 +3954,7 @@ export default function ContestPageClient() {
       unsubscribeAuth();
       void unlisten.then((stop) => stop()).catch(() => {});
     };
-  }, [sessionId, contestId, sessionEnded, pendingRedirect]);
+  }, [sessionId, contestId]);
 
   // A camera-less advisory entry must leave evidence rather than creating a
   // silent hole in the invigilation timeline. This loop only records that a
