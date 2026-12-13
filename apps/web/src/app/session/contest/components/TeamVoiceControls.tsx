@@ -251,7 +251,7 @@ export function TeamVoiceControls({
       },
       acquireMicrophone: linuxNative
         ? undefined
-        : () => acquireVoiceMicrophone(cameraSession.current()),
+        : (deviceId) => acquireVoiceMicrophone(cameraSession.current(), undefined, deviceId),
       nativeVoice: linuxNative ? createLinuxVoiceBackend : undefined,
       refreshCredentials: async () => {
         if (!authorized()) throw new Error("Voice session ended");

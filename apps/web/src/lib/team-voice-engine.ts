@@ -190,6 +190,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   // replaced is skipped, so the last choice is the one that lands.
   let micSwaps: Promise<void> = Promise.resolve();
   let micPick = 0;
+  let micEpoch = 0;
   type OutputChoice = {
     device: string;
     resolve: () => void;
@@ -272,13 +273,14 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     timers.add(timer);
     return timer;
   }
-  async function swapMicrophone(inputDevice: string): Promise<void> {
-    if (inputDevice === snapshot.inputDevice) return;
-    const g = generation;
+  async function swapMicrophone(inputDevice: string, pick: number, epoch: number): Promise<void> {
+    const current = () => active && epoch === micEpoch && pick === micPick;
+    if (!current() || inputDevice === snapshot.inputDevice) return;
     let owned: MediaStream;
     try {
       owned = await options.acquireMicrophone!(inputDevice || undefined);
     } catch (error) {
+      if (!current()) return;
       const name = error instanceof Error ? error.name : "";
       throw new Error(
         name === "NotAllowedError" || name === "PermissionDeniedError"
@@ -289,32 +291,41 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       );
     }
     const track = owned.getAudioTracks()[0];
-    if (!valid(g) || !track) {
+    if (!current() || !track) {
       owned.getTracks().forEach((t) => t.stop());
-      if (!track) throw new Error("That microphone produced no audio.");
+      if (current() && !track) throw new Error("That microphone produced no audio.");
       return;
     }
     track.enabled = !snapshot.muted;
     const senders = [...peers.values()]
       .filter((p): p is BrowserPeer => p.kind === "browser")
-      .flatMap((p) => p.pc.getSenders().filter((sender) => sender.track?.kind === "audio"));
-    const before = senders.map((sender) => sender.track);
-    const swapped = await Promise.allSettled(senders.map((sender) => sender.replaceTrack(track)));
-    if (swapped.some((result) => result.status === "rejected")) {
-      // Put the working microphone back on the teammates that already switched,
-      // or they hear a stopped track while the app says nothing changed.
+      .flatMap((peer) =>
+        peer.pc
+          .getSenders()
+          .filter((sender) => sender.track?.kind === "audio")
+          .map((sender) => ({ peer, sender, before: sender.track }))
+      );
+    const live = (entry: (typeof senders)[number]) =>
+      peers.get(entry.peer.view.memberUid) === entry.peer;
+    const swapped = await Promise.allSettled(
+      senders.map(({ sender }) => sender.replaceTrack(track))
+    );
+    const refused = swapped.some((result, i) => result.status === "rejected" && live(senders[i]));
+    if (!current() || refused) {
+      // Retired peers do not veto a choice made across reconnect. Roll back only
+      // surviving senders, and never touch a new session's replacements.
       await Promise.allSettled(
-        senders.map((sender, i) =>
-          swapped[i].status === "fulfilled" ? sender.replaceTrack(before[i]) : undefined
+        senders.map((entry, i) =>
+          epoch === micEpoch && live(entry) && swapped[i].status === "fulfilled"
+            ? entry.sender.replaceTrack(entry.before)
+            : undefined
         )
       );
       owned.getTracks().forEach((t) => t.stop());
-      throw new Error("The call would not take that microphone.");
-    }
-    if (!valid(g)) {
-      owned.getTracks().forEach((t) => t.stop());
+      if (current()) throw new Error("The call would not take that microphone.");
       return;
     }
+    const g = generation;
     const previous = microphone;
     microphone = owned;
     // A teammate who joined while the swap was awaited was built on the old
@@ -339,7 +350,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       inputMeter = null;
     }
     track.onended = () => {
-      if (valid(g)) finish("unavailable", "Microphone disconnected.");
+      if (active && epoch === micEpoch && microphone === owned)
+        finish("unavailable", "Microphone disconnected.");
     };
     previous?.getTracks().forEach((t) => {
       t.onended = null;
@@ -456,6 +468,9 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       old.close();
     }
     if (!keepMicrophone) {
+      micEpoch++;
+      micPick++;
+      micSwaps = Promise.resolve();
       releaseMicrophone();
       outputEpoch++;
       outputQueued?.resolve();
@@ -1131,34 +1146,44 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
           try {
             owned = await options.acquireMicrophone!(snapshot.inputDevice || undefined);
           } catch (error) {
-            const name = error instanceof Error ? error.name : "";
-            if (valid(g))
-              finish(
-                "unavailable",
-                name === "NotAllowedError" || name === "PermissionDeniedError"
-                  ? "Microphone access was denied."
-                  : name === "NotFoundError" || name === "DevicesNotFoundError"
-                    ? "No microphone was found."
-                    : "Microphone could not be opened."
-              );
-            return;
+            if (valid(g) && microphone) {
+              owned = microphone;
+            } else {
+              const name = error instanceof Error ? error.name : "";
+              if (valid(g))
+                finish(
+                  "unavailable",
+                  name === "NotAllowedError" || name === "PermissionDeniedError"
+                    ? "Microphone access was denied."
+                    : name === "NotFoundError" || name === "DevicesNotFoundError"
+                      ? "No microphone was found."
+                      : "Microphone could not be opened."
+                );
+              return;
+            }
           }
           if (!valid(g)) {
             owned.getTracks().forEach((t) => t.stop());
             return;
           }
-          microphone = owned;
-          if (!owned.getAudioTracks().length) {
-            finish("unavailable", "No microphone was found.");
-            return;
-          }
-          owned.getTracks().forEach((t) => {
-            if (t.kind !== "audio") t.stop();
-          });
-          try {
-            inputMeter = d.inputMeter(owned);
-          } catch {
-            inputMeter = null;
+          // A selected input may finish while initial capture is pending.
+          // Keep that newer stream and release only this late default capture.
+          if (microphone) {
+            if (owned !== microphone) owned.getTracks().forEach((t) => t.stop());
+          } else {
+            microphone = owned;
+            if (!owned.getAudioTracks().length) {
+              finish("unavailable", "No microphone was found.");
+              return;
+            }
+            owned.getTracks().forEach((t) => {
+              if (t.kind !== "audio") t.stop();
+            });
+            try {
+              inputMeter = d.inputMeter(owned);
+            } catch {
+              inputMeter = null;
+            }
           }
         }
         for (const t of microphone.getAudioTracks()) {
@@ -1528,7 +1553,8 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       if (options.nativeVoice)
         return Promise.reject(new Error("Use the system microphone setting."));
       const pick = ++micPick;
-      const run = micSwaps.then(() => (pick === micPick ? swapMicrophone(inputDevice) : undefined));
+      const epoch = micEpoch;
+      const run = micSwaps.then(() => swapMicrophone(inputDevice, pick, epoch));
       micSwaps = run.catch(() => {});
       return run;
     },

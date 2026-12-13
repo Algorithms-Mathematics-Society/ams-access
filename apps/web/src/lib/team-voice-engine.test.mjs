@@ -2224,3 +2224,202 @@ test("native refusal remains uncertain when the requested value matches an older
   assert.match(h.session.getSnapshot().error, /refused.*not yet confirmed/i);
   h.session.stop();
 });
+
+test("microphone acquisition across reconnect keeps selected input on rebuilt peers", async () => {
+  let resolve;
+  let h;
+  h = harness({
+    acquireMicrophone: (id) => {
+      const owned = h.stream([Object.assign(h.track(), { deviceId: id ?? null })]);
+      return id
+        ? new Promise((r) => {
+            resolve = () => r(owned);
+          })
+        : Promise.resolve(owned);
+    },
+  });
+  await h.welcome("a", 1);
+  const old = h.tracks[0];
+  const pick = h.session.setInputDevice("headset");
+  await h.flush();
+  h.sockets[0].onclose({ code: 1006 });
+  await h.tick(2000);
+  h.message({ type: "welcome", me: "a", peers: [{ member_uid: "peer0" }], ...turn });
+  await h.flush();
+  resolve();
+  await pick;
+  await h.flush();
+  assert.equal(h.session.getSnapshot().inputDevice, "headset");
+  assert.equal(h.pcs.at(-1).senders[0].track, h.tracks[1]);
+  assert.equal(old.stops, 1);
+  assert.equal(h.tracks[1].stops, 0);
+  h.session.stop();
+});
+test("microphone replacement across reconnect ignores retired peer failures and updates new peers", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  let reject;
+  h.pcs[0].senders[0].replaceTrack = () =>
+    new Promise((_, r) => {
+      reject = r;
+    });
+  const pick = h.session.setInputDevice("headset");
+  await h.flush();
+  h.sockets[0].onclose({ code: 1006 });
+  await h.tick(2000);
+  h.message({ type: "welcome", me: "a", peers: [{ member_uid: "peer0" }], ...turn });
+  await h.flush();
+  reject(new Error("retired sender"));
+  await pick;
+  await h.flush();
+  assert.equal(h.session.getSnapshot().inputDevice, "headset");
+  assert.equal(h.pcs.at(-1).senders[0].track, h.tracks[1]);
+  assert.equal(h.tracks[1].stops, 0);
+  h.session.stop();
+});
+test("stopped microphone acquisition cannot overwrite a restarted session or block a new pick", async () => {
+  let resolve, h;
+  h = harness({
+    acquireMicrophone: (id) => {
+      const owned = h.stream([Object.assign(h.track(), { deviceId: id ?? null })]);
+      return id === "old"
+        ? new Promise((r) => {
+            resolve = () => r(owned);
+          })
+        : Promise.resolve(owned);
+    },
+  });
+  await h.welcome();
+  const old = h.session.setInputDevice("old");
+  await h.flush();
+  h.session.stop();
+  await h.welcome();
+  const fresh = h.session.setInputDevice("new");
+  await h.flush();
+  assert.equal(
+    h.session.getSnapshot().inputDevice,
+    "new",
+    "old capture must not block fresh lifetime"
+  );
+  resolve();
+  await old;
+  await fresh;
+  assert.equal(h.session.getSnapshot().inputDevice, "new");
+  assert.equal(h.tracks.find((t) => t.deviceId === "old").stops, 1);
+  h.session.stop();
+});
+test("a newer microphone pick supersedes an already pending acquisition", async () => {
+  let resolve, h;
+  h = harness({
+    acquireMicrophone: (id) => {
+      const owned = h.stream([Object.assign(h.track(), { deviceId: id ?? null })]);
+      return id === "old"
+        ? new Promise((r) => {
+            resolve = () => r(owned);
+          })
+        : Promise.resolve(owned);
+    },
+  });
+  await h.welcome();
+  const old = h.session.setInputDevice("old");
+  await h.flush();
+  const seen = [];
+  const off = h.session.subscribe((s) => seen.push(s.inputDevice));
+  const fresh = h.session.setInputDevice("new");
+  resolve();
+  await old;
+  await fresh;
+  assert.equal(seen.includes("old"), false);
+  assert.equal(h.session.getSnapshot().inputDevice, "new");
+  off();
+  h.session.stop();
+});
+test("initial capture resolving after explicit selection cannot overwrite its owned stream", async () => {
+  let resolve, h;
+  h = harness({
+    acquireMicrophone: (id) => {
+      const owned = h.stream([Object.assign(h.track(), { deviceId: id ?? null })]);
+      return !id
+        ? new Promise((r) => {
+            resolve = () => r(owned);
+          })
+        : Promise.resolve(owned);
+    },
+  });
+  const start = h.session.start();
+  await h.flush();
+  await h.session.setInputDevice("headset");
+  resolve();
+  await start;
+  h.message({ type: "welcome", me: "a", peers: [{ member_uid: "peer0" }], ...turn });
+  await h.flush();
+  assert.equal(h.pcs[0].senders[0].track.deviceId, "headset");
+  assert.equal(h.tracks[0].stops, 1);
+  h.session.stop();
+});
+
+test("a superseded microphone acquisition failure does not reject a newer selection", async () => {
+  let reject, h;
+  h = harness({
+    acquireMicrophone: (id) =>
+      id === "old"
+        ? new Promise((_, r) => {
+            reject = r;
+          })
+        : Promise.resolve(h.stream([Object.assign(h.track(), { deviceId: id ?? null })])),
+  });
+  await h.welcome();
+  const old = h.session.setInputDevice("old");
+  await h.flush();
+  const fresh = h.session.setInputDevice("new");
+  reject(new Error("stale device failure"));
+  await old;
+  await fresh;
+  assert.equal(h.session.getSnapshot().inputDevice, "new");
+  h.session.stop();
+});
+test("a stopped sender replacement cannot interfere with a restarted microphone", async () => {
+  const h = harness();
+  await h.welcome();
+  let release;
+  const sender = h.pcs[0].senders[0];
+  sender.replaceTrack = (track) =>
+    new Promise((r) => {
+      release = () => {
+        sender.track = track;
+        r();
+      };
+    });
+  const old = h.session.setInputDevice("old");
+  await h.flush();
+  h.session.stop();
+  await h.welcome();
+  await h.session.setInputDevice("new");
+  release();
+  await old;
+  assert.equal(h.session.getSnapshot().inputDevice, "new");
+  assert.equal(h.pcs.at(-1).senders[0].track.deviceId, "new");
+  assert.equal(h.tracks.find((t) => t.deviceId === "old").stops, 1);
+  h.session.stop();
+});
+
+test("late initial capture rejection does not discard an already selected microphone", async () => {
+  let reject, h;
+  h = harness({
+    acquireMicrophone: (id) =>
+      !id
+        ? new Promise((_, r) => {
+            reject = r;
+          })
+        : Promise.resolve(h.stream([Object.assign(h.track(), { deviceId: id })])),
+  });
+  const start = h.session.start();
+  await h.flush();
+  await h.session.setInputDevice("headset");
+  reject(new Error("default unavailable"));
+  await start;
+  assert.equal(h.session.getSnapshot().status, "connecting");
+  assert.equal(h.sockets.length, 1);
+  assert.equal(h.tracks[0].stops, 0);
+  h.session.stop();
+});

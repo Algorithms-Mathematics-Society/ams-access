@@ -82,10 +82,7 @@ test("missing WebRTC blocks connection before session creation or microphone cap
     ui,
     /linuxNative \? await \(nativeProbe\.current \?\? probeLinuxVoice\(\)\) : supportsRtc/
   );
-  assert.match(
-    ui.replace(/\s+/g, " "),
-    /acquireMicrophone: linuxNative \? undefined : \(\) => acquireVoiceMicrophone/
-  );
+
   assert.match(ui, /nativeVoice: linuxNative \? createLinuxVoiceBackend : undefined/);
   assert.match(ui, /!supportsRtc\s*\? "Voice unavailable in this app"/);
   assert.match(ui, /isDisabled=\{!supportsRtc \|\| busy \|\| !voiceOpen \|\| suspended\}/);
@@ -631,4 +628,63 @@ test("a device action that settles after Leave or a rejoin cannot rewrite the no
   assert.doesNotMatch(ui, /\.then\(\(\) => setMessage\(null\)\)/);
   for (const action of ["retryPlayback()", "setInputDevice(", "setOutputDevice("])
     assert.ok(ui.includes(`(voice) => voice.${action}`), action);
+});
+
+test("the actual acquisition adapter requests the selected device and preserves shared proctor audio", async () => {
+  const { acquireVoiceMicrophone } = await import("../../../lib/team-voice-api.ts");
+  const expression = ui.match(/acquireMicrophone: ([\s\S]*?),\n      nativeVoice:/)[1];
+  const navigatorBefore = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const streamBefore = globalThis.MediaStream;
+  let stopped = 0,
+    cloned = 0;
+  const shared = {
+    getAudioTracks: () => [
+      {
+        readyState: "live",
+        stop: () => stopped++,
+        clone: () => {
+          cloned++;
+          return { stop() {} };
+        },
+      },
+    ],
+  };
+  const requests = [];
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      platform: "Win32",
+      mediaDevices: {
+        getUserMedia: async (constraints) => {
+          requests.push(constraints);
+          return "selected";
+        },
+      },
+    },
+  });
+  globalThis.MediaStream = class {
+    constructor(tracks) {
+      this.tracks = tracks;
+    }
+  };
+  try {
+    const acquire = new Function(
+      "linuxNative",
+      "acquireVoiceMicrophone",
+      "cameraSession",
+      `return (${expression});`
+    )(false, acquireVoiceMicrophone, { current: () => shared });
+    assert.equal(await acquire("usb-input-2"), "selected");
+    assert.deepEqual(requests[0].audio.deviceId, { exact: "usb-input-2" });
+    assert.equal(requests[0].video, false);
+    assert.equal(cloned, 0);
+    const ownedDefault = await acquire(undefined);
+    ownedDefault.tracks[0].stop();
+    assert.equal(cloned, 1);
+    assert.equal(stopped, 0);
+  } finally {
+    if (navigatorBefore) Object.defineProperty(globalThis, "navigator", navigatorBefore);
+    else delete globalThis.navigator;
+    globalThis.MediaStream = streamBefore;
+  }
 });
