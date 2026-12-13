@@ -1724,7 +1724,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       // Start what is routed; route alone, to the confirmed output, what is not.
       // A teammate a user's switch is moving is left to that switch.
       const epoch = outputEpoch;
-      await Promise.all(
+      const results = await Promise.allSettled(
         [...peers.values()].map((peer) => {
           if (peer.kind !== "browser" || peer.held) return undefined;
           if (peer.outputReady) return playPeer(peer, epoch);
@@ -1733,6 +1733,17 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
           return peer.view.stream || peer.routeFailed ? routePeer(peer) : undefined;
         })
       );
+      // An output that still does not respond is the cause to report; a
+      // refused play() alone is a playback problem.
+      const failures = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : []
+      );
+      if (failures.length)
+        throw (
+          failures.find(
+            (failure) => failure instanceof Error && failure.message === OUTPUT_PAUSED
+          ) ?? failures[0]
+        );
     },
     /** Swap the microphone on a live call without dropping it.
      *

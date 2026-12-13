@@ -5,7 +5,13 @@ import { useVoiceEndedNotice } from "./VoiceEndedNotice";
 import { LeaveTeamVoice } from "./LeaveTeamVoice";
 import { TeamVoicePresentation } from "./TeamVoicePresentation";
 import { acquireOrdinaryEscape } from "../escape-ownership";
-import { voiceStatusText, voiceErrorAdvice, voiceNoticeText } from "@/lib/team-voice-presentation";
+import {
+  PLAYBACK_STILL_BLOCKED,
+  outputRetryFailure,
+  voiceStatusText,
+  voiceErrorAdvice,
+  voiceNoticeText,
+} from "@/lib/team-voice-presentation";
 import { supportsTeamDesktopWebView } from "@/lib/team-platform";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -605,7 +611,7 @@ export function TeamVoiceControls({
                   onClick={() =>
                     report(
                       (voice) => voice.retryPlayback(),
-                      () => "Playback is still blocked. Check system audio output and retry."
+                      () => PLAYBACK_STILL_BLOCKED
                     )
                   }
                 />
@@ -615,13 +621,7 @@ export function TeamVoiceControls({
               <Button
                 label="Retry audio output"
                 isDisabled={suspended}
-                onClick={() =>
-                  report(
-                    (voice) => voice.retryPlayback(),
-                    () =>
-                      "Audio output still did not respond. Check your speakers or headset, or choose another output."
-                  )
-                }
+                onClick={() => report((voice) => voice.retryPlayback(), outputRetryFailure)}
               />
             )}
           </HStack>

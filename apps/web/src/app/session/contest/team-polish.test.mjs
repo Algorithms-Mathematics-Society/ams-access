@@ -363,6 +363,8 @@ function renderVoiceSettings({
         voiceStatusText: () => "Connected",
         voiceErrorAdvice: (value) => value,
         voiceNoticeText: (value, message, projection) => value ?? message.text ?? projection,
+        PLAYBACK_STILL_BLOCKED: "Playback is still blocked.",
+        outputRetryFailure: () => "Audio output still did not respond.",
       };
     return Object.fromEntries(
       [
@@ -836,6 +838,10 @@ test("a paused output offers Retry audio output through the session-guarded repo
   const retry = source.match(/label="Retry audio output"[\s\S]*?report\(([\s\S]*?)\n\s*\)/);
   assert.ok(retry, "Retry audio output reports through the session-guarded report()");
   assert.match(retry[1], /\(voice\) => voice\.retryPlayback\(\)/);
+  // A refused play() is a playback problem, not an output one.
+  assert.match(retry[1], /outputRetryFailure/);
+  const playback = source.match(/label="Retry audio playback"[\s\S]*?report\(([\s\S]*?)\n\s*\)/);
+  assert.match(playback[1], /PLAYBACK_STILL_BLOCKED/);
 });
 
 test("Retry audio output follows the paused output, not the message that won the status line", (t) => {

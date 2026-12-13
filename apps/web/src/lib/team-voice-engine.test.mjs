@@ -3069,3 +3069,33 @@ test("a rollback the reconnect let go of cannot report a failure over a newer ch
   h.session.stop();
   assert.equal(h.timers.size, 0);
 });
+
+test("Retry audio output reports a paused output over a refused play(), whichever settles first", async () => {
+  const h = harness();
+  await h.welcome("a", 2);
+  playingPair(h);
+  await h.flush();
+  // The first teammate refuses the switch and stays routed, but its play() is
+  // refused; the second takes it, cannot be put back, and stays paused.
+  h.audios[0].setSinkId = (id) =>
+    id === "headset" ? Promise.reject(new Error("gone")) : Promise.resolve();
+  let answer;
+  h.audios[1].setSinkId = (id) =>
+    id === "headset"
+      ? Promise.resolve()
+      : new Promise((resolve, reject) => {
+          answer = reject;
+        });
+  const choice = assert.rejects(h.session.setOutputDevice("headset"), /paused/);
+  await h.flush();
+  answer(new Error("rollback gone"));
+  await choice;
+  await h.flush();
+  assert.equal(h.session.getSnapshot().outputPaused, true);
+  h.audios[0].play = () => Promise.reject(new Error("NotAllowedError"));
+  const retry = h.session.retryPlayback();
+  await h.flush();
+  answer(new Error("still gone"));
+  await assert.rejects(retry, { message: /Audio output did not respond/ });
+  h.session.stop();
+});
