@@ -1,7 +1,33 @@
-# AMS Access 5.8.0
+# AMS Access 5.9.0
 
 Windows, Linux and macOS. Check the SHA-256 of your installer against the
 `SHA256SUMS-*.txt` file for your platform before running it.
+
+This release also carries everything from 5.8.0, which was never published, so
+upgrading from 5.7.0 brings both sets of changes.
+
+## Benchmarked rounds
+
+Some contests are scored on how fast your program runs, not only on whether it
+is correct. In one of those, a **Judge** button replaces **Team** in the top bar.
+
+- **Run** checks your program against the sample tests. It is never timed, and
+  you can use it as often as you like.
+- **Submit** runs the full hidden tests. If they all pass, your program is then
+  timed on a dedicated machine, on a hidden input much larger than the samples.
+- The Judge panel shows your own measurements: how many times faster than the
+  starter code you are, the starter's own time beside yours, the spread of the
+  measurement, and a flamegraph of where the time actually goes. The trend chart
+  draws the starter as a dashed line.
+- Timings queue rather than share a machine, because two measurements taken at
+  once are not comparable. A measurement takes under a minute; while it is
+  waiting the panel says so.
+- A measurement can be rejected if your output does not match the starter's on
+  the hidden input. This is possible even when every test passed: the benchmark
+  input is far larger, and a shortcut that holds for small cases may not hold
+  there. The panel says where the two diverged.
+
+You only ever see your own measurements.
 
 ## Competitive programming problems
 
