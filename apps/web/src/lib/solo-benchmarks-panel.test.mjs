@@ -1,0 +1,141 @@
+// Runs the Judge panel's real effects and handlers with controlled browser IO,
+// the way team-benchmarks.test.mjs runs the team panel.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+import * as teamHelpers from "./team-benchmarks.ts";
+import * as soloHelpers from "./solo-benchmarks.ts";
+import * as flamegraph from "./flamegraph.ts";
+
+const source = readFileSync(
+  new URL("../app/session/contest/components/SoloBenchmarks.tsx", import.meta.url),
+  "utf8"
+);
+const slots = [],
+  effects = [],
+  pending = [],
+  requests = [],
+  ticks = [];
+let cursor = 0;
+const changed = (deps, previous) => !previous || deps.some((v, j) => !Object.is(v, previous[j]));
+const react = {
+  useState(initial) {
+    const i = cursor++;
+    if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial;
+    return [
+      slots[i],
+      (v) => {
+        slots[i] = typeof v === "function" ? v(slots[i]) : v;
+      },
+    ];
+  },
+  useMemo(fn, deps) {
+    const i = cursor++;
+    if (changed(deps, slots[i]?.deps)) slots[i] = { deps, value: fn() };
+    return slots[i].value;
+  },
+  useCallback(fn) {
+    return fn;
+  },
+  useRef(initial) {
+    const i = cursor++;
+    return (slots[i] ??= { current: initial });
+  },
+  useEffect(fn, deps) {
+    const i = cursor++;
+    if (changed(deps, effects[i]?.deps))
+      pending.push(() => {
+        effects[i]?.cleanup?.();
+        effects[i] = { deps, cleanup: fn() };
+      });
+  },
+};
+const ex = {};
+new Function(
+  "require",
+  "exports",
+  "fetch",
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
+  ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText
+)(
+  (name) => {
+    if (name === "react") return react;
+    if (name === "react/jsx-runtime")
+      return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
+    if (name.includes("team-benchmarks")) return teamHelpers;
+    if (name.includes("solo-benchmarks")) return soloHelpers;
+    if (name.endsWith("lib/flamegraph")) return flamegraph;
+    if (name.includes("candidate-auth"))
+      return { authHeaders: () => ({ Authorization: "Bearer test" }), participantToken: () => "t" };
+    if (name.includes("proctor-api"))
+      return { authGeneration: () => 1, subscribeAuthChanges: () => () => {} };
+    if (name.includes("api-base")) return { resolveApiBase: () => "/api" };
+    return new Proxy({}, { get: (_, key) => String(key) });
+  },
+  ex,
+  (url, options) => {
+    const request = { url, ...options };
+    requests.push(request);
+    return new Promise((resolve) => {
+      request.resolve = resolve;
+    });
+  },
+  () => 1,
+  () => {},
+  (fn) => ticks.push(fn),
+  () => {}
+);
+const render = () => {
+  cursor = 0;
+  const result = ex.SoloBenchmarks({ contestUid: "contest", visible: true });
+  while (pending.length) pending.shift()();
+  return result;
+};
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+};
+const json = (value) =>
+  new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+const uid = (n) => `${String(n).padStart(8, "0")}-1111-1111-1111-111111111111`;
+// Twelve submissions to one problem, the newest still queued: two pages of
+// history, and a panel that polls.
+const history = Array.from({ length: 12 }, (_, i) => ({
+  uid: uid(i),
+  revision: 12 - i,
+  status: i === 0 ? "queued" : "ok",
+  pending_remeasurement: i === 0,
+  median_ns: 250_000,
+  iqr_ns: 500,
+  has_profile: false,
+  problem_label: "B",
+  speedup: 2,
+  baseline_median_ns: 500_000,
+}));
+
+render();
+assert.equal(requests.length, 1, "opening the panel loads the history");
+requests[0].resolve(json(history));
+await settle();
+render();
+render();
+assert.equal(ticks.length, 1, "an open measurement starts the poll");
+
+// A poll that lands while an earlier read is still out must not start a
+// second one: on a slow server the answers can arrive out of order, and the
+// older one would put "Queued" back over a measurement that has finished.
+ticks[0]();
+assert.equal(requests.length, 2);
+ticks[0]();
+assert.equal(requests.length, 2, "one history read at a time");
+
+requests[1].resolve(json(history));
+await settle();
+ticks[0]();
+assert.equal(requests.length, 3, "the poll resumes once the read has finished");
+
+console.log("solo benchmarks panel: single-flight poll passes");

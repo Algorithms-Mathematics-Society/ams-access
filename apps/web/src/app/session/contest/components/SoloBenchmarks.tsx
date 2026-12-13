@@ -119,10 +119,12 @@ export function SoloBenchmarks({
     }
   }, []);
 
+  const reading = useRef(0);
   const loadHistory = useCallback(async () => {
     if (!visible || !participantToken()) return;
     setBusy(true);
     setError(null);
+    reading.current++;
     try {
       const bytes = await fetchArtifact(endpoint, null, HISTORY_BYTES);
       if (!bytes) return;
@@ -138,6 +140,7 @@ export function SoloBenchmarks({
     } catch (e) {
       setError(describe(e, "Measurements could not be read. Try again."));
     } finally {
+      reading.current--;
       setBusy(false);
     }
   }, [endpoint, visible, fetchArtifact]);
@@ -151,7 +154,11 @@ export function SoloBenchmarks({
   const waiting = runs.some((r) => OPEN_STATUSES.has(r.status));
   useEffect(() => {
     if (!visible || !waiting) return;
-    const timer = setInterval(() => void reload.current(), BENCHMARK_POLL_MS);
+    // One read at a time: a read can outlast the interval, and two answers
+    // out of order would put "Queued" back over a finished measurement.
+    const timer = setInterval(() => {
+      if (reading.current === 0) void reload.current();
+    }, BENCHMARK_POLL_MS);
     return () => clearInterval(timer);
   }, [visible, waiting]);
 
