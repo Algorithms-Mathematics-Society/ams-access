@@ -1,6 +1,6 @@
 {
   "name": "@ams/desktop",
-  "version": "5.9.0",
+  "version": "5.10.0",
   "private": true,
   "scripts": {
     "dev": "node src-tauri/scripts/check-linux-dev-rtc.mjs && tauri dev",

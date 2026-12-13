@@ -10,8 +10,10 @@ Everything else follows it:
   workspace sat at `0.1.0` while the installers said `1.1.0` for several
   releases without anyone noticing.
 - the three `package.json` files must match.
+- the workspace crates' entries in `Cargo.lock` must match. Bump them by text
+  edit; never `cargo update`, the lockfile is pinned on purpose.
 
-`pnpm check:versions` enforces both and runs in CI.
+`pnpm check:versions` enforces all of these and runs in CI.
 
 To cut a release: bump `[workspace.package] version`, run
 `node scripts/check-versions.mjs`, fix the manifests it names, commit, then
