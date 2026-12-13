@@ -7,7 +7,12 @@
  *  problem, it is one person's work rather than four people's, and what the
  *  contestant is ranked on is its ratio to the starter they were handed.
  */
-import { BENCHMARK_HISTORY_LIMIT, parseBenchmarks, type BenchmarkRun } from "./team-benchmarks.ts";
+import {
+  BENCHMARK_HISTORY_LIMIT,
+  clearFirstMeasurements,
+  parseBenchmarks,
+  type BenchmarkRun,
+} from "./team-benchmarks.ts";
 
 export type SoloRun = BenchmarkRun & {
   /** The problem this timing belongs to. A contestant's runs span problems
@@ -41,7 +46,7 @@ export function parseSoloBenchmarks(value: unknown): SoloRun[] {
       baseline: positive(v.baseline_median_ns),
     });
   }
-  return base.map((run) => {
+  const runs = base.map((run) => {
     const found = extra.get(run.uid);
     return {
       ...run,
@@ -50,6 +55,11 @@ export function parseSoloBenchmarks(value: unknown): SoloRun[] {
       baselineMedian: found?.baseline ?? null,
     };
   });
+  // The shared parse asked "has anything settled" of the whole history. Ask
+  // it again per problem: a first submission to B is not a re-measurement
+  // because A was measured an hour ago.
+  clearFirstMeasurements(runs, (run) => run.problemLabel);
+  return runs;
 }
 
 /** The problems this contestant has a measurement for, in a stable order. */
