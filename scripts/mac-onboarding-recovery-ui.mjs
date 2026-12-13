@@ -114,7 +114,7 @@ export async function runMacOnboardingRecoveryScenes({ browser, base, capture, a
       await button.click();
       await page
         .getByText(
-          "AMS Access could not safely reopen. Retry Exit setup or use Close app, then open AMS Access again.",
+          "AMS Access could not safely reopen. Use Exit setup or Close app, then open AMS Access again.",
           { exact: true }
         )
         .waitFor();

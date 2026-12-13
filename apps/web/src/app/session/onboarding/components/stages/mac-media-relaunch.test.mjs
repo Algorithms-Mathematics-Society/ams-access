@@ -231,3 +231,14 @@ test("relaunch rejection reports manual recovery rather than silently navigating
   assert(h.errors.some((v) => typeof v === "string" && v.length));
   assert(!h.calls.includes("/home"));
 });
+
+for (const failure of ["failed", "relaunchFailed"]) {
+  test(`failed reopen names safe recovery actions (${failure})`, async () => {
+    const h = harness({ [failure]: true });
+    await h.action();
+    assert.equal(
+      h.errors.at(-1),
+      "AMS Access could not safely reopen. Use Exit setup or Close app, then open AMS Access again."
+    );
+  });
+}

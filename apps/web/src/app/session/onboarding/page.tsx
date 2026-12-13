@@ -1539,7 +1539,7 @@ export default function OnboardingPage() {
       router.push(destination);
     } catch {
       setExitError(
-        "AMS Access could not safely reopen. Retry Exit setup or use Close app, then open AMS Access again."
+        "AMS Access could not safely reopen. Use Exit setup or Close app, then open AMS Access again."
       );
     } finally {
       exitInProgressRef.current = false;
