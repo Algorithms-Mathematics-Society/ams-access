@@ -2572,3 +2572,64 @@ test("a teammate who joins during a speaker switch plays at once and then follow
   assert.deepEqual(late.sinks, ["", "speakers"], "the joiner stayed on the old output");
   h.session.stop();
 });
+
+test("after a refused choice a joiner goes to the output still shown, and plays", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  const first = countingAudio(h.audios[0]);
+  await h.session.setOutputDevice("headset");
+  h.audios[0].setSinkId = async (id) => {
+    first.sinks.push(id);
+    if (id === "broken") throw new Error("gone");
+    h.audios[0].sinkId = id;
+  };
+  await assert.rejects(h.session.setOutputDevice("broken"));
+  assert.equal(h.session.getSnapshot().outputDevice, "headset");
+  h.message({ type: "peer-joined", member_uid: "late", display_name: "Late" });
+  const late = countingAudio(h.audios.at(-1));
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.deepEqual(late.sinks, ["headset"], "the joiner was sent to the refused output");
+  assert.equal(late.plays, 1);
+  assert.doesNotMatch(h.session.getSnapshot().error, /paused/);
+  h.session.stop();
+});
+
+test("retrying playback after a refused choice routes only the stalled teammate, to the shown output", async () => {
+  const h = harness();
+  await h.welcome("a", 1);
+  const first = countingAudio(h.audios[0]);
+  await h.session.setOutputDevice("headset");
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  h.message({ type: "peer-joined", member_uid: "late", display_name: "Late" });
+  const lateAudio = h.audios.at(-1);
+  const late = countingAudio(lateAudio);
+  let refuse = true;
+  lateAudio.setSinkId = async (id) => {
+    late.sinks.push(id);
+    if (refuse) throw new Error("busy");
+    lateAudio.sinkId = id;
+  };
+  h.pcs.at(-1).ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  assert.equal(late.plays, 0);
+  h.audios[0].setSinkId = async (id) => {
+    first.sinks.push(id);
+    if (id === "broken") throw new Error("gone");
+    h.audios[0].sinkId = id;
+  };
+  await assert.rejects(h.session.setOutputDevice("broken"));
+  const before = { pauses: first.pauses, sinks: first.sinks.length };
+  refuse = false;
+  late.sinks.length = 0;
+  await h.session.retryPlayback();
+  assert.deepEqual(late.sinks, ["headset"], "the retry used the refused output");
+  assert.equal(late.plays, 1);
+  assert.deepEqual(
+    { pauses: first.pauses, sinks: first.sinks.length },
+    before,
+    "the retry paused or re-routed a teammate who was playing"
+  );
+  h.session.stop();
+});

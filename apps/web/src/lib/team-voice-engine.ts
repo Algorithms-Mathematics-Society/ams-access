@@ -221,7 +221,6 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   let outputHeld: { detached: boolean } | null = null;
   let outputStarted = 0;
   const outputTimers = new Set<ReturnType<typeof setTimeout>>();
-  let outputDesired = "";
   let outputPick = 0;
   let outputQueued: OutputChoice | null = null;
   let me = "",
@@ -492,7 +491,6 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       for (const timer of outputTimers) d.clearTimeout(timer);
       outputTimers.clear();
       outputError = null;
-      outputDesired = snapshot.outputDevice;
     } else if (outputHeld) {
       // Every peer it was switching is gone: a switch that never answers must
       // not hold the rebuilt call, nor the next choice.
@@ -1476,10 +1474,12 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       if (peer.kind === "browser" && !moved.has(peer) && peer.view.stream)
         void routePeer(peer).catch(() => {});
   }
-  /** Route one teammate to the output and start it, touching no one else. */
+  /** Route one teammate to the confirmed output and start it, touching no one
+   *  else. The confirmed output is snapshot.outputDevice, which only a switch
+   *  that landed changes: what the selector shows is where joiners go. */
   function routePeer(peer: BrowserPeer): Promise<void> {
     const token = ++peer.route;
-    const device = outputDesired;
+    const device = snapshot.outputDevice;
     const g = generation;
     const epoch = outputEpoch;
     const current = () => valid(g, peer) && epoch === outputEpoch && peer.route === token;
@@ -1505,7 +1505,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   function startPeer(peer: BrowserPeer) {
     // A user's switch is moving this element; it plays when that settles.
     if (peer.held) return;
-    if (peer.outputReady && peer.sinkWanted === outputDesired)
+    if (peer.outputReady && peer.sinkWanted === snapshot.outputDevice)
       void playPeer(peer, outputEpoch).catch(() => {});
     else void routePeer(peer).catch(() => {});
   }
@@ -1548,7 +1548,6 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
   }
   function queueOutput(device: string): Promise<void> {
     if (!active) return Promise.resolve();
-    outputDesired = device;
     outputPick++;
     for (const peer of peers.values()) if (peer.kind === "browser") peer.audio.pause();
     return new Promise<void>((resolve, reject) => {
@@ -1668,7 +1667,15 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     async retryPlayback() {
       inputMeter?.resume();
       if (options.nativeVoice) return;
-      await queueOutput(outputDesired);
+      // Start what is routed; route alone, to the confirmed output, what is not.
+      // A teammate a user's switch is moving is left to that switch.
+      const epoch = outputEpoch;
+      await Promise.all(
+        [...peers.values()].map((peer) => {
+          if (peer.kind !== "browser" || peer.held || !peer.view.stream) return undefined;
+          return peer.outputReady ? playPeer(peer, epoch) : routePeer(peer);
+        })
+      );
     },
     /** Swap the microphone on a live call without dropping it.
      *
