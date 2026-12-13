@@ -690,19 +690,31 @@ test("the actual acquisition adapter requests the selected device and preserves 
   }
 });
 
+/** Renders the voice check effects like React does: an effect re-runs only
+ *  when a value in its dependency list changed, so a missing dependency fails. */
 function probeEffectHarness({ initialToken = "first" } = {}) {
   const body = ui.match(/useEffect\(\(\) => \{\n    if \(!linuxNative[^]*?\n  \}, \[[^]*?\]\);/)[0];
+  // Runs after the check effect: a check deferred by an overlay starts when it closes.
+  const resume =
+    ui.match(
+      /useEffect\(\(\) => \{\n    if \(suspended \|\| !voiceCheckDeferred[^]*?\n  \}, \[suspended\]\);/
+    )?.[0] ?? "";
   const pending = [],
     states = [];
-  let cleanup,
-    effect,
-    generation = 1,
-    token = initialToken;
+  let generation = 1,
+    token = initialToken,
+    authRevision = 0,
+    suspended = false,
+    slots = [],
+    slot = 0;
   const authListeners = new Set();
   const scope = {
-    useEffect: (value) => {
-      effect = value;
-      cleanup = effect();
+    useEffect: (effect, deps) => {
+      const index = slot++;
+      const previous = slots[index];
+      if (previous && deps.every((value, i) => Object.is(value, previous.deps[i]))) return;
+      previous?.cleanup?.();
+      slots[index] = { deps, cleanup: effect() };
     },
     linuxNative: true,
     enabled: true,
@@ -713,6 +725,8 @@ function probeEffectHarness({ initialToken = "first" } = {}) {
     nativeProbe: { current: null },
     retryVoiceCheck: { current: () => {} },
     suspendedRef: { current: false },
+    voiceCheckRevision: { current: 0 },
+    voiceCheckDeferred: { current: false },
     setNativeSupported: (value) => states.push(["supported", value]),
     setNativeCheck: (value) => states.push(["check", value]),
     probeLinuxVoice: () => new Promise((resolve) => pending.push(resolve)),
@@ -720,28 +734,41 @@ function probeEffectHarness({ initialToken = "first" } = {}) {
       authListeners.add(listener);
       return () => authListeners.delete(listener);
     },
-    authRevision: 0,
-    // React re-renders on the state change and re-runs the effect for the new deps.
-    setAuthRevision: () => {
-      cleanup();
-      cleanup = effect();
+    setAuthRevision: (update) => {
+      authRevision = typeof update === "function" ? update(authRevision) : update;
+      render();
     },
   };
-  new Function(...Object.keys(scope), body)(...Object.values(scope));
+  function render() {
+    slot = 0;
+    const values = { ...scope, authRevision, suspended };
+    new Function(...Object.keys(values), body + resume)(...Object.values(values));
+  }
+  const cleanupAll = () => {
+    for (const entry of slots) entry?.cleanup?.();
+    slots = [];
+  };
+  render();
   return {
     scope,
     pending,
     states,
     authListeners,
-    cleanup: () => cleanup(),
+    render,
+    cleanup: cleanupAll,
+    setSuspended: (value) => {
+      suspended = value;
+      scope.suspendedRef.current = value;
+      render();
+    },
     signIn: () => {
       generation++;
       token = "signed-in";
       for (const listener of [...authListeners]) listener();
     },
     remount: () => {
-      cleanup();
-      cleanup = effect();
+      cleanupAll();
+      render();
     },
     invalidate: () => {
       generation++;
@@ -961,4 +988,41 @@ test("a voice check retry is refused while voice is suspended, in the handler to
   suspendedRef.current = false;
   click();
   assert.equal(retries, 1);
+});
+
+test("the voice check effect re-runs for a sign-in change and for nothing else", async () => {
+  const h = probeEffectHarness();
+  h.pending[0]("Voice check could not finish. Try again.");
+  await h.flush();
+  const settled = h.states.length;
+  // A render with the same dependencies leaves the check alone.
+  h.render();
+  assert.equal(h.pending.length, 1);
+  assert.equal(h.states.length, settled);
+  // A sign-in change is in the dependency list, so it checks again.
+  h.signIn();
+  assert.equal(h.pending.length, 2, "a sign-in change did not re-run the voice check");
+  h.cleanup();
+});
+
+test("a sign-in change during an overlay checks voice only once the overlay closes", async () => {
+  const h = probeEffectHarness();
+  h.pending[0]("Voice check could not finish. Try again.");
+  await h.flush();
+  const settled = h.states.length;
+  h.setSuspended(true);
+  h.signIn();
+  assert.equal(h.pending.length, 1, "a sign-in change started a probe while suspended");
+  assert.equal(h.states.length, settled, "the status changed while suspended");
+  h.setSuspended(false);
+  assert.equal(h.pending.length, 2, "the deferred check did not run once resumed");
+  assert.deepEqual(h.states.at(-1), ["check", "Checking voice…"]);
+  h.pending[1](true);
+  await h.flush();
+  assert.deepEqual(h.states.at(-1), ["check", null]);
+  // Closing the overlay again does not check again.
+  h.setSuspended(true);
+  h.setSuspended(false);
+  assert.equal(h.pending.length, 2);
+  h.cleanup();
 });
