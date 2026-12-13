@@ -6,7 +6,6 @@ import { LeaveTeamVoice } from "./LeaveTeamVoice";
 import { TeamVoicePresentation } from "./TeamVoicePresentation";
 import { acquireOrdinaryEscape } from "../escape-ownership";
 import {
-  PLAYBACK_STILL_BLOCKED,
   outputRetryFailure,
   voiceStatusText,
   voiceErrorAdvice,
@@ -616,18 +615,14 @@ export function TeamVoiceControls({
                 }}
               />
             )}
+            {/* Both retries also route a paused teammate: the failure says which part failed. */}
             {connected &&
               snapshot?.error === "Allow audio playback to hear your team." &&
               !linuxNative && (
                 <Button
                   label="Retry audio playback"
                   isDisabled={suspended}
-                  onClick={() =>
-                    report(
-                      (voice) => voice.retryPlayback(),
-                      () => PLAYBACK_STILL_BLOCKED
-                    )
-                  }
+                  onClick={() => report((voice) => voice.retryPlayback(), outputRetryFailure)}
                 />
               )}
             {/* Shown while output is paused, whichever message won the status line. */}

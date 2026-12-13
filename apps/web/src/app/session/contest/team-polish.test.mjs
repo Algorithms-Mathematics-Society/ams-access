@@ -841,7 +841,13 @@ test("a paused output offers Retry audio output through the session-guarded repo
   // A refused play() is a playback problem, not an output one.
   assert.match(retry[1], /outputRetryFailure/);
   const playback = source.match(/label="Retry audio playback"[\s\S]*?report\(([\s\S]*?)\n\s*\)/);
-  assert.match(playback[1], /PLAYBACK_STILL_BLOCKED/);
+  // Retry audio playback also routes a paused teammate: an output that still
+  // does not respond is reported as output, not as blocked playback.
+  assert.match(
+    source,
+    /label="Retry audio playback"\s*isDisabled=\{suspended\}\s*onClick=\{\(\) =>\s*report\(\s*\(voice\) => voice\.retryPlayback\(\),\s*outputRetryFailure\s*,?\s*\)\s*\}/,
+    "Retry audio playback labels a paused output as blocked playback"
+  );
 });
 
 test("Retry audio output follows the paused output, not the message that won the status line", (t) => {
