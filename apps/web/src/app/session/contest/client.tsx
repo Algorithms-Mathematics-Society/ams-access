@@ -67,6 +67,7 @@ import {
   type WorkspaceIdentity,
 } from "./team-workspace-entry";
 import { clearQueryCache, fetchJson, postJsonKeepalive } from "@/lib/api-client";
+import { createWakeIncidentDelivery } from "./wake-incident-delivery";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
 import { startCameraPreview } from "@/lib/camera-readiness";
@@ -3909,14 +3910,21 @@ export default function ContestPageClient() {
   // The Mac slept mid-exam (lid closed, power key, Apple menu). Raised as an
   // incident, like a media toggle, so it reaches the organizer's incident
   // list. Sent on wake: at sleep the network is already going. Wi-Fi takes a
-  // few seconds to rejoin after wake, so retry until it lands.
+  // few seconds to rejoin after wake, so delivery has a bounded retry window.
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || sessionEnded || pendingRedirect || redirectInFlightRef.current) return;
+    const delivery = createWakeIncidentDelivery((body, signal) =>
+      postJsonKeepalive(`${API_URL}/participant/sessions/${sessionId}/incidents`, body, {
+        headers: authHeaders(),
+        signal,
+      })
+    );
+    const unsubscribeAuth = subscribeAuthChanges(() => delivery.stop());
     let cancelled = false;
     const unlisten = listen<{ kind: string; detail: string; payload?: { slept_secs?: number } }>(
       "lockdown-event",
       (event) => {
-        if (cancelled || event?.kind !== "system_woke") return;
+        if (cancelled || redirectInFlightRef.current || event?.kind !== "system_woke") return;
         // performance.now() can pause during Mac sleep. Refresh the server
         // anchor immediately through the existing single-flight heartbeat.
         retryBeatRef.current?.();
@@ -3933,26 +3941,20 @@ export default function ContestPageClient() {
           contact: "",
           contest_uid: contestId,
         };
-        void (async () => {
-          for (let attempt = 0; attempt < 12 && !cancelled; attempt++) {
-            const sent = await postJsonKeepalive(
-              `${API_URL}/participant/sessions/${sessionId}/incidents`,
-              body,
-              { headers: authHeaders() }
-            )
-              .then((response) => response.ok)
-              .catch(() => false);
-            if (sent) return;
-            await new Promise((resolve) => setTimeout(resolve, 5000));
-          }
-        })();
+        delivery.enqueue(body);
       }
-    );
+    ).catch(() => {
+      console.warn("Wake incident listener unavailable");
+      delivery.stop();
+      return () => {};
+    });
     return () => {
       cancelled = true;
-      void unlisten.then((stop) => stop());
+      delivery.stop();
+      unsubscribeAuth();
+      void unlisten.then((stop) => stop()).catch(() => {});
     };
-  }, [sessionId, contestId]);
+  }, [sessionId, contestId, sessionEnded, pendingRedirect]);
 
   // A camera-less advisory entry must leave evidence rather than creating a
   // silent hole in the invigilation timeline. This loop only records that a
