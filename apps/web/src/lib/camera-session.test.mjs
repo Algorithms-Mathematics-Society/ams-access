@@ -884,3 +884,105 @@ for (const release of ["release", "releaseVideo"]) {
     assert.equal(session.status(), release === "release" ? "idle" : "lost");
   });
 }
+
+// Microphone lifecycle. The camera had ended/devicechange recovery; the
+// microphone had neither, so an unplugged headset stayed gone until a reload.
+
+async function withAudio() {
+  const deps = makeDeps();
+  const session = createCameraSession(deps);
+  const heard = [];
+  session.subscribeAudio((track) => heard.push(track));
+  await session.ensure({ audio: true });
+  return { deps, session, heard };
+}
+
+test("an ended microphone track is announced as lost and is not handed out again", async () => {
+  const { deps, session, heard } = await withAudio();
+  const mic = deps.tracks.audio[0];
+  assert.deepEqual(heard, [mic], "adoption is announced");
+  mic.end();
+  assert.deepEqual(heard, [mic, null]);
+  assert.deepEqual(session.current().tracks, [deps.tracks.video[0]]);
+});
+
+test("a device change reopens a lost microphone while the camera stays untouched", async () => {
+  const { deps, session, heard } = await withAudio();
+  deps.tracks.audio[0].end();
+  deps.fireDeviceChange();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(deps.opens.length, 3, "one microphone reopen");
+  assert.deepEqual(deps.opens[2], { audio: true }, "the camera is not reopened");
+  assert.equal(deps.tracks.video.length, 1);
+  assert.equal(deps.tracks.video[0].stopped, false);
+  assert.equal(heard.at(-1), deps.tracks.audio[1]);
+  assert.deepEqual(session.current().tracks, [deps.tracks.video[0], deps.tracks.audio[1]]);
+});
+
+test("a device change never opens a microphone that was not opened before", async () => {
+  const deps = makeDeps();
+  const session = createCameraSession(deps);
+  await session.ensure();
+  deps.fireDeviceChange();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(deps.opens.length, 1, "no microphone prompt out of nowhere");
+});
+
+test("a healthy microphone is left alone on device changes, and bursts share one reopen", async () => {
+  const { deps } = await withAudio();
+  deps.fireDeviceChange();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(deps.opens.length, 2);
+  deps.tracks.audio[0].end();
+  for (let i = 0; i < 5; i++) deps.fireDeviceChange();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(deps.opens.length, 3);
+});
+
+test("a failed microphone reopen is quiet and the next device change tries again", async () => {
+  const { deps, session, heard } = await withAudio();
+  deps.tracks.audio[0].end();
+  deps.failWith = new DOMException("gone", "NotFoundError");
+  deps.fireDeviceChange();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(heard.at(-1), null);
+  assert.equal(await session.reopenAudio(), null, "an explicit retry reports the failure as null");
+  deps.failWith = null;
+  deps.fireDeviceChange();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(heard.at(-1), deps.tracks.audio.at(-1));
+  assert.equal(heard.at(-1).readyState, "live");
+});
+
+test("reopenAudio returns the live track without another open, and never touches video", async () => {
+  const { deps, session } = await withAudio();
+  assert.equal(await session.reopenAudio(), deps.tracks.audio[0]);
+  assert.equal(deps.opens.length, 2);
+  deps.tracks.audio[0].end();
+  const next = await session.reopenAudio();
+  assert.equal(next, deps.tracks.audio[1]);
+  assert.deepEqual(deps.opens[2], { audio: true });
+});
+
+test("release during a microphone reopen stops the late track and announces nothing", async () => {
+  const { deps, grants } = controlledDeps();
+  const session = createCameraSession(deps);
+  const first = session.ensure({ audio: true });
+  grants[0].resolve(granted(makeTrack("video")));
+  await new Promise((r) => setTimeout(r, 0));
+  const mic = makeTrack("audio");
+  grants[1].resolve(granted(mic));
+  await first;
+  const heard = [];
+  session.subscribeAudio((track) => heard.push(track));
+  mic.end();
+  const reopen = session.reopenAudio();
+  session.release();
+  const late = makeTrack("audio");
+  grants[2].resolve(granted(late));
+  assert.equal(await reopen, null);
+  assert.equal(late.stopped, true);
+  assert.deepEqual(heard, [null]);
+  mic.end();
+  assert.deepEqual(heard, [null], "a released track's events are ignored");
+});
