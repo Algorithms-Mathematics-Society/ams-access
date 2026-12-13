@@ -407,7 +407,17 @@ test("the tile says when the microphone is unavailable, and only while it is off
         ...props,
       })
     );
-  const notice = (nodes) => nodes.some((n) => n.props?.children === "Microphone unavailable");
+  // One short line in the pill, like "Camera issue"; the full wording is
+  // still there for a screen reader and is not read twice.
+  const notice = (nodes) => {
+    const seen = nodes.find((n) => n.props?.children === "Mic issue");
+    const spoken = nodes.find((n) => n.props?.children === "Microphone unavailable");
+    assert.equal(Boolean(seen), Boolean(spoken), "visible and spoken notices travel together");
+    if (!seen) return false;
+    assert.equal(seen.props["aria-hidden"], "true");
+    assert.equal(spoken.type, "VisuallyHidden");
+    return true;
+  };
   const tip = (nodes) => nodes.find((n) => /microphone/.test(n.props?.label ?? "")).props.tooltip;
 
   const lost = render({ micEnabled: false, micUnavailable: true });
@@ -422,4 +432,28 @@ test("the tile says when the microphone is unavailable, and only while it is off
   const on = render({ micEnabled: true, micUnavailable: true });
   assert.equal(notice(on), false);
   assert.match(tip(on), /^Microphone on/);
+});
+
+test("the contest room wires its microphone state into the one camera tile", () => {
+  const file = ts.createSourceFile("client.tsx", clientSource, ts.ScriptTarget.Latest, true, 4);
+  const tiles = [];
+  const setters = [];
+  (function visit(node) {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(file) === "CameraTile")
+      tiles.push(node);
+    if (ts.isCallExpression(node) && node.expression.getText(file) === "setMicUnavailable")
+      setters.push(node.arguments[0].getText(file));
+    ts.forEachChild(node, visit);
+  })(file);
+  assert.equal(tiles.length, 1);
+  const passed = Object.fromEntries(
+    tiles[0].attributes.properties
+      .filter(ts.isJsxAttribute)
+      .map((prop) => [prop.name.getText(file), prop.initializer?.expression?.getText(file)])
+  );
+  assert.equal(passed.micUnavailable, "micUnavailable", "the notice is driven by real state");
+  assert.equal(passed.micEnabled, "micEnabled");
+  assert.equal(passed.handleToggleMedia, "handleToggleMedia");
+  assert.ok(setters.includes("true") && setters.includes("false"), "the state is set and cleared");
+  assert.match(clientSource, /const \[micUnavailable, setMicUnavailable\] = useState\(false\)/);
 });

@@ -4,6 +4,7 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Button } from "@astryxdesign/core/Button";
 import { Text } from "@astryxdesign/core/Text";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 
 export interface CameraTileProps {
   inLobby?: boolean;
@@ -304,9 +305,12 @@ export function CameraTile({
           }
         />
         <Text type="supporting">{cameraStatusLabel}</Text>
-        {micUnavailable && !micEnabled && !teamVoice && (
+        {/* Short, like "Camera issue": a second line would cover a third of
+            the preview. The mic button's name and tooltip carry the rest. */}
+        {micLost && !teamVoice && (
           <Text type="supporting" color="secondary">
-            Microphone unavailable
+            <span aria-hidden="true">Mic issue</span>
+            <VisuallyHidden>Microphone unavailable</VisuallyHidden>
           </Text>
         )}
       </HStack>
