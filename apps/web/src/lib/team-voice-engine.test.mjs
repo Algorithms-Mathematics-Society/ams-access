@@ -3158,3 +3158,37 @@ test("a speaker choice still waiting on a hung output settles at Leave, like a q
   assert.equal(h.timers.size, 0);
   assert.equal(h.session.getSnapshot().error, null);
 });
+
+test("a call queued behind a hung route on the same element never starts after Leave", async () => {
+  const h = harness();
+  await h.welcome();
+  const calls = [];
+  h.audios[0].setSinkId = (id) => {
+    calls.push(id);
+    return new Promise(() => {});
+  };
+  // The teammate's own route hangs; a speaker switch queues behind it.
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  let live = "pending";
+  void h.session.setOutputDevice("hung").then(
+    () => (live = "resolved"),
+    (error) => (live = error.message)
+  );
+  await h.flush();
+  assert.deepEqual(calls, [""]);
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    h.session.stop();
+    await h.flush();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, [""], "the queued call reached the removed element");
+    assert.equal(h.timers.size, 0, "a timer was armed after Leave");
+    assert.equal(live, "resolved", "the switch stayed pending after Leave");
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});

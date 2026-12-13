@@ -1444,7 +1444,12 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         );
       });
     // An idle element is switched at once; a busy one after its last call settles.
-    const run = peer.sinkTail ? peer.sinkTail.then(start) : start();
+    // A call queued behind one that Leave gave up never starts on the removed element.
+    const run = peer.sinkTail
+      ? peer.sinkTail.then(() =>
+          valid(g, peer) ? start() : Promise.reject(new Error("Output selection stopped."))
+        )
+      : start();
     const tail = run.catch(() => {});
     peer.sinkTail = tail;
     void tail.then(() => {
