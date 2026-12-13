@@ -668,3 +668,85 @@ test("relaunch guidance distinguishes denied microphone permission from device/a
     assert.ok(!h.calls.includes("audio"));
   }
 });
+
+test("microphone reopen button immediately releases its attempt before parent navigation or unmount", async () => {
+  const h = harness("macos");
+  const timers = new Map(),
+    stopped = [],
+    events = [];
+  let sequence = 0,
+    completion,
+    closed = 0,
+    cancelledFrames = 0;
+  h.c.setTimeout = (callback, delay) => {
+    timers.set(++sequence, callback);
+    if (delay === 3500) completion = callback;
+    return sequence;
+  };
+  h.c.clearTimeout = (id) => timers.delete(id);
+  h.c.stopMediaStream = (stream) => {
+    if (stream) stopped.push(stream);
+  };
+  h.c.cancelAnimationFrame = () => {
+    cancelledFrames++;
+  };
+  h.c.AudioContext = class extends h.c.AudioContext {
+    close() {
+      closed++;
+      return Promise.resolve();
+    }
+  };
+  const cleanup = mountAudioEffect(h);
+  for (let i = 0; i < 16; i++) await Promise.resolve();
+  const ownedStream = h.c.streamRef.current;
+  assert.ok(ownedStream);
+  assert.ok(completion);
+  const ast = ts.createSourceFile(
+    "Stage10.tsx",
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX
+  );
+  let click;
+  function visit(node) {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(ast) === "Button") {
+      const attrs = node.attributes.properties;
+      if (
+        attrs.some(
+          (a) =>
+            a.name?.getText(ast) === "label" && a.initializer?.text === "Quit & reopen AMS Access"
+        )
+      )
+        click = attrs.find((a) => a.name?.getText(ast) === "onClick").initializer.expression;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  assert.ok(click);
+  // Exercise the button's resource-ownership contract with a live attempt. Do
+  // not run React cleanup: parent navigation can be delayed or rejected.
+  h.c.onQuitAndReopen = () => {
+    events.push("parent");
+    assert.deepEqual(stopped, [ownedStream]);
+    assert.equal(h.c.streamRef.current, null);
+    assert.equal(h.c.audioCtxRef.current, null);
+    assert.equal(h.c.analyserRef.current, null);
+    assert.equal(timers.size, 0);
+    assert.equal(closed, 1);
+    assert.equal(cancelledFrames, 1);
+  };
+  try {
+    vm.runInNewContext(
+      ts.transpileModule(`(${click.getText(ast)})();`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022 },
+      }).outputText,
+      h.c
+    );
+    completion();
+    assert.ok(!h.calls.includes("passed"));
+    assert.deepEqual(events, ["parent"]);
+  } finally {
+    cleanup();
+  }
+});

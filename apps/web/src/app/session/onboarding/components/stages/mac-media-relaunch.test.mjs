@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { createStageAdvanceController } from "../stage-advance.ts";
 
 const stageSource = (name) => readFileSync(new URL(`./${name}.tsx`, import.meta.url), "utf8");
 const parse = (source) =>
@@ -167,6 +168,8 @@ function harness({
   failed = false,
   relaunchFailed = false,
   delayed = false,
+  advanceController,
+  stageRun,
 } = {}) {
   const calls = [],
     errors = [];
@@ -182,8 +185,8 @@ function harness({
     setExitError: (v) => errors.push(v),
     setupLeavingRef: { current: false },
     setSetupLeaving: (v) => calls.push(["leaving", v]),
-    advanceController: { deactivate: () => calls.push("deactivate") },
-    stageRun: { stage: 6 },
+    advanceController: advanceController ?? { deactivate: () => calls.push("deactivate") },
+    stageRun: stageRun ?? { stage: 6 },
     leaveSetup: async (nav) => {
       calls.push("release");
       await release;
@@ -240,5 +243,49 @@ for (const failure of ["failed", "relaunchFailed"]) {
       h.errors.at(-1),
       "AMS Access could not safely reopen. Use Exit setup or Close app, then open AMS Access again."
     );
+  });
+}
+
+for (const queued of [false, true]) {
+  test(`reopen synchronously cancels stage advancement before release (queued=${queued})`, async () => {
+    const advances = [],
+      finalized = [],
+      timers = new Map();
+    let queuedCallback;
+    const stageRun = { stage: 14 };
+    const advanceController = createStageAdvanceController({
+      finalStage: 15,
+      onBegin() {},
+      onAdvance: (stage) => advances.push(stage),
+      onFinalize: () => finalized.push(true),
+      clock: {
+        setTimeout(callback) {
+          queuedCallback = callback;
+          timers.set(1, callback);
+          return 1;
+        },
+        clearTimeout: (id) => timers.delete(id),
+      },
+    });
+    advanceController.activate(stageRun);
+    if (queued) assert.equal(advanceController.advance(stageRun), true);
+    const h = harness({ delayed: true, advanceController, stageRun });
+    const pending = h.action();
+    try {
+      assert.ok(h.calls.includes("release"));
+      assert.ok(!h.calls.includes("released"));
+      assert.equal(timers.size, 0, "already scheduled stage transition is cancelled immediately");
+      assert.equal(
+        advanceController.advance(stageRun, "warn"),
+        false,
+        "late stage callbacks cannot start progression while restoration is pending"
+      );
+      queuedCallback?.();
+      assert.deepEqual(advances, []);
+      assert.deepEqual(finalized, []);
+    } finally {
+      h.resolve();
+      await pending;
+    }
   });
 }
