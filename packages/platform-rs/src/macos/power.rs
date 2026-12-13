@@ -191,17 +191,28 @@ pub fn install_power_observers() {
                 return;
             }
             let result = register_pair(register_observer, remove_observer);
-            registration().complete(ticket, result);
-            // This also handles a failure completed after the caller timed out.
-            // A confirmed failure may retry once; a pending call never may.
-            let failed = registration().phase() == Phase::Failed;
+            let (failed, report, reason) = {
+                let mut state = registration();
+                state.complete(ticket, result);
+                (
+                    state.phase() == Phase::Failed,
+                    state.take_failure_notice(),
+                    state.reason(),
+                )
+            };
+            // Claim the diagnostic with completion before another caller retries.
+            // Invoke the host only after releasing the registration lock.
             if failed {
                 eprintln!(
                     "AMS Access: power monitoring unavailable: {}",
-                    registration()
-                        .reason()
-                        .unwrap_or("unknown registration failure")
+                    reason.unwrap_or("unknown registration failure")
                 );
+                if report {
+                    super::emit_lockdown_notice(
+                        "power_monitoring_unavailable",
+                        "Could not watch for sleep and wake during the contest",
+                    );
+                }
                 install_power_observers();
             }
         });
@@ -217,8 +228,17 @@ pub fn install_power_observers() {
                 state.phase(),
                 state.reason().unwrap_or("AppKit completion pending")
             );
-            if state.phase() != Phase::Failed {
+            let failed = state.phase() == Phase::Failed;
+            let report = state.take_failure_notice();
+            drop(state);
+            if !failed {
                 return;
+            }
+            if report {
+                super::emit_lockdown_notice(
+                    "power_monitoring_unavailable",
+                    "Could not watch for sleep and wake during the contest",
+                );
             }
         }
         // A queued timeout can retry, but an already-running callback retains

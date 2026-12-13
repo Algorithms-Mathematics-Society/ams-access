@@ -18,6 +18,7 @@ pub(super) struct Failure<T> {
 pub(super) struct Registration<T> {
     phase: Phase,
     attempts: u8,
+    reported_failure: u8,
     tokens: Vec<T>,
     reason: Option<&'static str>,
 }
@@ -27,6 +28,7 @@ impl<T> Registration<T> {
         Self {
             phase: Phase::Idle,
             attempts: 0,
+            reported_failure: 0,
             tokens: Vec::new(),
             reason: None,
         }
@@ -74,6 +76,13 @@ impl<T> Registration<T> {
             self.phase = Phase::Failed;
             self.reason = Some("observer dispatch timed out");
         }
+    }
+    pub fn take_failure_notice(&mut self) -> bool {
+        if self.phase != Phase::Failed || self.reported_failure == self.attempts {
+            return false;
+        }
+        self.reported_failure = self.attempts;
+        true
     }
     pub fn phase(&self) -> Phase {
         self.phase
@@ -286,6 +295,30 @@ mod tests {
         state.complete(1, register_pair(Ok, |_| true));
         assert_eq!(state.tokens, vec![0, 1]);
         assert!(state.begin().is_none());
+    }
+
+    #[test]
+    fn failure_notice_is_claimed_once_per_confirmed_attempt() {
+        let mut state = Registration::<usize>::new();
+        assert!(!state.take_failure_notice());
+        for _ in 0..2 {
+            let ticket = state.begin().unwrap();
+            assert!(!state.take_failure_notice());
+            assert!(state.start(ticket));
+            state.timed_out(ticket);
+            assert!(!state.take_failure_notice());
+            state.complete(
+                ticket,
+                Err(Failure {
+                    reason: "no center",
+                    retained: vec![],
+                }),
+            );
+            assert!(state.take_failure_notice());
+            assert!(!state.take_failure_notice());
+        }
+        assert!(state.begin().is_none());
+        assert!(!state.take_failure_notice());
     }
 
     #[test]

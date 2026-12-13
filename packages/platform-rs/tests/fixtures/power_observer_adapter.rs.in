@@ -18,6 +18,14 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 static DISPATCH: AtomicUsize = AtomicUsize::new(0);
 static REGISTER: AtomicUsize = AtomicUsize::new(0);
 static REMOVE: AtomicUsize = AtomicUsize::new(0);
+static NOTICES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+fn emit_lockdown_notice(kind: &str, detail: &str) {
+    assert!(
+        REGISTRATION.try_lock().is_ok(),
+        "notice callback must not hold registration lock"
+    );
+    NOTICES.lock().unwrap().push((kind.into(), detail.into()));
+}
 static MODE: AtomicUsize = AtomicUsize::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static RELEASE: AtomicBool = AtomicBool::new(false);
@@ -25,7 +33,11 @@ static WORKER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 static LATE: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
 fn on_main<R: Send + 'static>(_: Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
     let n = DISPATCH.fetch_add(1, Ordering::SeqCst);
-    if MODE.load(Ordering::SeqCst) >= 3 && n == 0 {
+    if MODE.load(Ordering::SeqCst) == 7 && n == 0 {
+        f();
+        return None;
+    }
+    if matches!(MODE.load(Ordering::SeqCst), 3 | 4) && n == 0 {
         *WORKER.lock().unwrap() = Some(std::thread::spawn(move || {
             f();
         }));
@@ -34,7 +46,7 @@ fn on_main<R: Send + 'static>(_: Duration, f: impl FnOnce() -> R + Send + 'stati
         }
         return None;
     }
-    if MODE.load(Ordering::SeqCst) == 1 && n == 0 {
+    if (MODE.load(Ordering::SeqCst) == 1 && n == 0) || MODE.load(Ordering::SeqCst) == 6 {
         LATE.lock().unwrap().push(Box::new(move || {
             f();
         }));
@@ -45,11 +57,14 @@ fn on_main<R: Send + 'static>(_: Duration, f: impl FnOnce() -> R + Send + 'stati
 }
 fn register_observer(_: usize) -> Result<ObserverToken, &'static str> {
     let n = REGISTER.fetch_add(1, Ordering::SeqCst);
-    if MODE.load(Ordering::SeqCst) >= 3 && n == 0 {
+    if matches!(MODE.load(Ordering::SeqCst), 3 | 4) && n == 0 {
         RUNNING.store(true, Ordering::SeqCst);
         while !RELEASE.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
+    }
+    if matches!(MODE.load(Ordering::SeqCst), 5 | 7) {
+        return Err("workspace unavailable");
     }
     if (MODE.load(Ordering::SeqCst) == 2 || MODE.load(Ordering::SeqCst) == 4) && n == 1 {
         Err("nil observer token")
@@ -105,11 +120,49 @@ macro_rules! msg_send {
     };
 }
 
-// INSTALL_FUNCTION
+mod native {
+    use super::*;
+    // INSTALL_FUNCTION
+}
+use native::install_power_observers;
 
 #[cfg(test)]
 mod adapter_tests {
     use super::*;
+    #[test]
+    fn successful_install_has_no_failure_notice() {
+        install_power_observers();
+        assert_eq!(registration().phase(), Phase::Installed);
+        assert!(NOTICES.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn timeout_after_failed_completion_does_not_duplicate_notices() {
+        MODE.store(7, Ordering::SeqCst);
+        install_power_observers();
+        assert_eq!(NOTICES.lock().unwrap().len(), 2);
+    }
+    #[test]
+    fn failed_registration_emits_bounded_proctor_notices() {
+        MODE.store(5, Ordering::SeqCst);
+        install_power_observers();
+        install_power_observers();
+        let notices = NOTICES.lock().unwrap();
+        assert_eq!(notices.len(), 2);
+        assert!(notices
+            .iter()
+            .all(|(kind, detail)| kind == "power_monitoring_unavailable" && !detail.is_empty()));
+    }
+    #[test]
+    fn failed_dispatch_emits_bounded_proctor_notices() {
+        MODE.store(6, Ordering::SeqCst);
+        install_power_observers();
+        assert_eq!(NOTICES.lock().unwrap().len(), 2);
+        assert!(NOTICES
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(kind, _)| kind == "power_monitoring_unavailable"));
+    }
     #[test]
     fn actual_install_retries_dispatch_timeout_and_ignores_late_work() {
         MODE.store(1, Ordering::SeqCst);
@@ -146,6 +199,7 @@ mod adapter_tests {
         WORKER.lock().unwrap().take().unwrap().join().unwrap();
         assert_eq!(REGISTER.load(Ordering::SeqCst), 2);
         assert_eq!(registration().phase(), Phase::Installed);
+        assert!(NOTICES.lock().unwrap().is_empty());
         install_power_observers();
         assert_eq!(DISPATCH.load(Ordering::SeqCst), 1);
     }
@@ -160,6 +214,7 @@ mod adapter_tests {
         assert_eq!(REMOVE.load(Ordering::SeqCst), 1);
         assert_eq!(REGISTER.load(Ordering::SeqCst), 4);
         assert_eq!(registration().phase(), Phase::Installed);
+        assert_eq!(NOTICES.lock().unwrap().len(), 1);
         install_power_observers();
         assert_eq!(DISPATCH.load(Ordering::SeqCst), 2);
     }

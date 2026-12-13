@@ -71,6 +71,10 @@ fn actual_power_installer_handles_partial_failure_and_late_dispatch() {
         String::from_utf8_lossy(&output.stderr)
     );
     for case in [
+        "successful_install_has_no_failure_notice",
+        "timeout_after_failed_completion_does_not_duplicate_notices",
+        "failed_registration_emits_bounded_proctor_notices",
+        "failed_dispatch_emits_bounded_proctor_notices",
         "actual_install_retries_dispatch_timeout_and_ignores_late_work",
         "actual_install_rolls_back_nil_second_and_retries_once",
         "actual_running_timeout_preserves_single_successful_pair",
