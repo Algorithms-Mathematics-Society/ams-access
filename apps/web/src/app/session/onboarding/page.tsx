@@ -1516,18 +1516,36 @@ export default function OnboardingPage() {
     await exitToHome(nav);
   }, []);
 
-  // macOS applies an Input Monitoring grant, and sometimes Accessibility, only
-  // to a new process. Release everything setup changed, then relaunch.
-  const quitAndReopen = useCallback(async () => {
-    let destination = "/home";
-    await leaveSetup({ push: (href) => (destination = href) });
-    await invokeStrict("relaunch_app").catch(() => {});
-    // Still here: this build cannot relaunch. Go home released, to quit by hand.
-    router.push(destination);
-  }, [leaveSetup, router]);
   const exitInProgressRef = useRef(false);
   const [exitingSetup, setExitingSetup] = useState(false);
   const [exitError, setExitError] = useState<string | null>(null);
+  // Release setup before restarting to apply a changed macOS permission.
+  const quitAndReopen = useCallback(async () => {
+    if (exitInProgressRef.current) return;
+    exitInProgressRef.current = true;
+    setupLeavingRef.current = true;
+    setSetupLeaving(true);
+    advanceController.deactivate(stageRun);
+    setExitingSetup(true);
+    setExitError(null);
+    try {
+      let destination = "/home?restore=pending";
+      await leaveSetup({ push: (href) => (destination = href) });
+      if (destination !== "/home") {
+        router.push(destination);
+        return;
+      }
+      await invokeStrict("relaunch_app");
+      router.push(destination);
+    } catch {
+      setExitError(
+        "AMS Access could not safely reopen. Use Exit setup or Close app, then open AMS Access again."
+      );
+    } finally {
+      exitInProgressRef.current = false;
+      setExitingSetup(false);
+    }
+  }, [leaveSetup, router, advanceController, stageRun]);
   const emergencyExit = useCallback(async () => {
     if (exitInProgressRef.current) return;
     exitInProgressRef.current = true;
@@ -2172,6 +2190,9 @@ export default function OnboardingPage() {
                               policy={effectivePolicy}
                               overrideActive={cameraOverride}
                               platform={platform}
+                              onQuitAndReopen={
+                                platform === "macos" ? () => void quitAndReopen() : undefined
+                              }
                             />
                           )}
                           {currentStage === 7 && (
@@ -2202,7 +2223,13 @@ export default function OnboardingPage() {
                             />
                           )}
                           {currentStage === 9 && (
-                            <Stage10_AudioVerification onPass={advancePass} onWarn={advanceWarn} />
+                            <Stage10_AudioVerification
+                              onPass={advancePass}
+                              onWarn={advanceWarn}
+                              onQuitAndReopen={
+                                platform === "macos" ? () => void quitAndReopen() : undefined
+                              }
+                            />
                           )}
                           {currentStage === 10 && (
                             <Stage11_NetworkValidation onPass={advancePass} onWarn={advanceWarn} />

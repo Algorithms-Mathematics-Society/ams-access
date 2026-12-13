@@ -8,6 +8,7 @@
  * /participant/sessions, native lockdown probe); nothing reaches a real API.
  */
 import assert from "node:assert/strict";
+import { runMacOnboardingRecoveryScenes } from "./mac-onboarding-recovery-ui.mjs";
 import { parseTeamLobby } from "../apps/web/src/lib/team-lobby.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -186,7 +187,9 @@ export async function openScene(
             return sinks.get(this)?.sink ?? "";
           },
         });
+        window.__sinkCalls = 0;
         HTMLMediaElement.prototype.setSinkId = async function (sink) {
+          window.__sinkCalls++;
           if (!sinks.has(this)) sinks.set(this, { index: sinks.size, sink: "" });
           const state = sinks.get(this);
           if (
@@ -958,12 +961,37 @@ export const SCENES = {
         after: async ({ page }) => {
           await page.getByRole("combobox", { name: "Speakers", exact: true }).click();
           await page.getByRole("option", { name: "Fixture headset", exact: true }).click();
-          await shown(
-            page,
-            voiceFault === "output-rollback"
-              ? "Audio output could not be restored. Playback is paused; choose an output to retry."
-              : "Audio output could not be changed. Choose an available output to retry."
-          );
+          const retry = page.getByRole("button", { name: "Retry audio output", exact: true });
+          if (voiceFault === "output-rollback") {
+            await shown(
+              page,
+              "Audio output did not respond. Playback is paused; choose Retry audio output."
+            );
+            // The selector already shows System default; the retry is a button.
+            await retry.click();
+            // The newer action result replaces the engine advice it was set over.
+            await shown(
+              page,
+              "Audio output still did not respond. Check your speakers or headset, or choose another output."
+            );
+          } else {
+            await shown(
+              page,
+              "Audio output could not be changed. The previous output is still in use; choose another output to try again."
+            );
+            assert.equal(await retry.count(), 0);
+            // The microphone meter never re-routes audio.
+            const meter = page.getByRole("button", {
+              name: "Enable microphone meter",
+              exact: true,
+            });
+            if (await meter.isVisible()) {
+              const before = await page.evaluate(() => window.__sinkCalls);
+              await meter.click();
+              await page.waitForTimeout(200);
+              assert.equal(await page.evaluate(() => window.__sinkCalls), before);
+            }
+          }
           assert(await page.getByRole("button", { name: "Leave voice", exact: true }).isEnabled());
         },
       }),
@@ -1822,6 +1850,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   );
   const summary = [];
   try {
+    if (all) {
+      summary.push(...(await runMacOnboardingRecoveryScenes({ browser, base, capture, audit })));
+    }
     for (const [file, name, options] of scenes) {
       if (options.team) {
         if (options.invalidProjection) assert.throws(() => parseTeamLobby(options.team));

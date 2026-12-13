@@ -121,14 +121,12 @@ export function Stage3_KeyboardLockdown({
           setMissingPermission(next.permission);
           return;
         }
-        if (next.shouldPass) {
-          stopped = true;
-          clearInterval(id);
-          setAccessibilityDenied(false);
-          setOutcome(next);
-          setPhase(4);
-          scheduleAdvance(true);
-        }
+        stopped = true;
+        clearInterval(id);
+        setAccessibilityDenied(false);
+        setOutcome(next);
+        setPhase(4);
+        scheduleAdvance(next.shouldPass);
       });
     }, 2000);
     return () => {

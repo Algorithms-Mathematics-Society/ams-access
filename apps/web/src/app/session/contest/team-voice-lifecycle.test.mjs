@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { voiceNoticeText } from "../../../lib/team-voice-presentation.ts";
 const ui = readFileSync(
   new URL("./components/TeamVoiceControls.tsx", import.meta.url),
   "utf8"
@@ -858,9 +859,11 @@ test("a Linux voice check status is shown once, in the announced header status",
     snapshot: null,
     team: { phase: { voice_open: true } },
     message: null,
+    messageState: { text: null, seen: null },
     projectionMessage: null,
     voiceStatusText: (status) => status,
     voiceErrorAdvice: (error) => (error ? `advice: ${error}` : null),
+    voiceNoticeText,
   };
   for (const check of [
     "Voice check could not finish. Try again.",
@@ -884,9 +887,25 @@ test("a Linux voice check status is shown once, in the announced header status",
     supportsRtc: true,
     nativeCheck: null,
     message: "You left team voice.",
+    messageState: { text: "You left team voice.", seen: null },
   };
   assert.equal(run(footer, supported), "You left team voice.");
-  assert.equal(run(footer, { ...supported, message: null }), null);
+  assert.equal(
+    run(footer, { ...supported, message: null, messageState: { text: null, seen: null } }),
+    null
+  );
+  // The newest relevant line wins: an engine error that appeared after the
+  // action message replaces it; the one already showing when it was set does not.
+  const output = "Audio output did not respond. Playback is paused; choose Retry audio output.";
+  assert.equal(run(footer, { ...supported, snapshot: { error: output } }), output);
+  assert.equal(
+    run(footer, {
+      ...supported,
+      snapshot: { error: output },
+      messageState: { text: "You left team voice.", seen: output },
+    }),
+    "You left team voice."
+  );
 });
 
 test("a Linux voice check that started without a token runs when the token arrives", async () => {

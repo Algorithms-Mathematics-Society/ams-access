@@ -28,8 +28,8 @@ export function voiceErrorAdvice(error: string | null): string | null {
     case "Audio service is unavailable.":
       return "Your computer’s sound service is not running. Restart it or your computer, then try voice again.";
     case "Voice check could not finish. Try again.":
-    case "Audio output could not be restored. Playback is paused; choose an output to retry.":
-    case "Audio output could not be changed. Choose an available output to retry.":
+    case "Audio output did not respond. Playback is paused; choose Retry audio output.":
+    case "Audio output could not be changed. The previous output is still in use; choose another output to try again.":
     case "Volume change was refused. Sliders show requested levels; playback is not yet confirmed. Adjust volume to retry.":
     case "Volume change is pending. Sliders show requested levels; playback is not yet confirmed.":
       return error;
@@ -54,4 +54,18 @@ export function voiceErrorAdvice(error: string | null): string | null {
     default:
       return "The voice connection failed. Check your connection, then choose Retry voice.";
   }
+}
+
+/** The status line under the voice controls: the newest relevant line wins.
+ *  `message` is the last local action result, with the engine error that was
+ *  showing when it was set. An engine error that appeared since then is newer
+ *  and replaces it; one that was already showing does not hide it. */
+export function voiceNoticeText(
+  error: string | null,
+  message: { text: string | null; seen: string | null },
+  projectionMessage: string | null
+): string | null {
+  const advice = voiceErrorAdvice(error);
+  if (error && error !== message.seen) return advice;
+  return message.text ?? advice ?? projectionMessage;
 }

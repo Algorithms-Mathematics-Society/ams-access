@@ -11,14 +11,17 @@ import { invoke, invokeStrict, stopMediaStream } from "../../support";
 export function Stage10_AudioVerification({
   onPass,
   onWarn,
+  onQuitAndReopen,
 }: {
   onPass(): void;
   onWarn?(detail: string): void;
+  onQuitAndReopen?(): void;
 }) {
   // Advisory everywhere. macOS gets its own wording because a newly granted
   // permission only takes effect after the app is reopened.
   const [isMac, setIsMac] = useState(false);
   const [missing, setMissing] = useState(false);
+  const [permissionDenied, setPermissionDenied] = useState(false);
   // macOS: the native wait ended while the system prompt was still open.
   const [unanswered, setUnanswered] = useState(false);
   const [level, setLevel] = useState(0);
@@ -171,6 +174,12 @@ export function Stage10_AudioVerification({
         retryQueuedRef.current = false;
         setMissing(err instanceof DOMException && err.name === "NotFoundError");
         setUnanswered(promptOpen);
+        setPermissionDenied(
+          !promptOpen &&
+            (err instanceof DOMException
+              ? err.name === "NotAllowedError" || err.name === "SecurityError"
+              : String(err).includes("Microphone access was not granted"))
+        );
         // A failed analyser must not keep the microphone open while the
         // candidate reads a persistent warning or decides whether to retry.
         cancelAnimationFrame(rafRef.current);
@@ -247,10 +256,12 @@ export function Stage10_AudioVerification({
                 ? "No microphone was found. Connect a microphone and try again, or continue without it."
                 : unanswered
                   ? "Answer the macOS microphone prompt, then choose Try microphone again."
-                  : "Microphone access is unavailable. Allow microphone access in System Settings and try again, or continue without it."
+                  : permissionDenied
+                    ? "Microphone access is unavailable. Allow microphone access in System Settings and try again, or continue without it."
+                    : warning
               : warning}
           </Text>
-          {isMac && !missing && !unanswered && (
+          {isMac && permissionDenied && !missing && !unanswered && (
             <Text color="secondary">
               After allowing microphone access, macOS requires AMS Access to be quit and reopened
               before the change takes effect. Relaunch the app, then continue setup.
@@ -270,13 +281,23 @@ export function Stage10_AudioVerification({
                 setRetryKey((key) => key + 1);
               }}
             />
-            {isMac && !missing && !unanswered && (
+            {isMac && permissionDenied && !missing && !unanswered && (
               <Button
                 label="Open System Settings"
                 variant="primary"
                 onClick={() =>
                   void invoke("open_privacy_settings", { section: "microphone" }).catch(() => {})
                 }
+              />
+            )}
+            {isMac && permissionDenied && !missing && !unanswered && onQuitAndReopen && (
+              <Button
+                label="Quit & reopen AMS Access"
+                variant="secondary"
+                onClick={() => {
+                  cancelAttemptRef.current?.();
+                  onQuitAndReopen();
+                }}
               />
             )}
             <Button
