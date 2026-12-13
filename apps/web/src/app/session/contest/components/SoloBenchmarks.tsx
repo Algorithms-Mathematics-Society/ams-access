@@ -167,11 +167,16 @@ export function SoloBenchmarks({
   // The selection follows the problem: a run from another problem left
   // selected would show its timing under this problem's heading.
   useEffect(() => {
-    setPage(1);
     setSelected((previous) =>
       previous && shown.some((r) => r.uid === previous) ? previous : (shown[0]?.uid ?? null)
     );
   }, [problem, shown]);
+  // The page follows the problem only. Every poll replaces the history, and
+  // resetting on that sent someone reading page 2 back to page 1 every 5 s
+  // for as long as their newest run was queued.
+  useEffect(() => {
+    setPage(1);
+  }, [problem]);
 
   const run = useMemo(() => shown.find((r) => r.uid === selected) ?? null, [shown, selected]);
 
