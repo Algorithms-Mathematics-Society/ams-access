@@ -22,6 +22,7 @@ export function Stage7_CameraInit({
   policy,
   overrideActive,
   platform,
+  onQuitAndReopen,
 }: {
   onPass(): void;
   onWarn(detail: string): void;
@@ -29,6 +30,7 @@ export function Stage7_CameraInit({
   policy: SessionPolicy | null;
   overrideActive: boolean;
   platform: string | null;
+  onQuitAndReopen?(): void;
 }) {
   const { theme } = useTheme();
   const [phase, setPhase] = useState<"checking" | "pass" | "fail">("checking");
@@ -375,6 +377,11 @@ export function Stage7_CameraInit({
               >
                 Open System Settings
               </Button>
+              {onQuitAndReopen && (
+                <Button theme={theme} variant="secondary" size="small" onClick={onQuitAndReopen}>
+                  Quit &amp; reopen AMS Access
+                </Button>
+              )}
               <Text
                 style={{
                   fontSize: "var(--font-size-sm)",
