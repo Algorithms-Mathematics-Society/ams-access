@@ -1583,7 +1583,10 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         choice.reject(failure);
         void playRouted(epoch).catch(() => {});
       } else {
-        void playRouted(epoch).then(choice.resolve, choice.reject);
+        // The route is applied: the choice succeeded. A refused play() is
+        // reported by the snapshot and its Retry audio playback button.
+        choice.resolve();
+        void playRouted(epoch).catch(() => {});
       }
     };
     void changeOutput(choice.device, epoch, tx).then(() => settle(), settle);

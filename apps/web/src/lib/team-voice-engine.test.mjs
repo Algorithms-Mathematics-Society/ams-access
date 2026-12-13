@@ -2633,3 +2633,19 @@ test("retrying playback after a refused choice routes only the stalled teammate,
   );
   h.session.stop();
 });
+
+test("a speaker choice that was applied resolves even when playback is refused", async () => {
+  const h = harness();
+  await h.welcome();
+  h.audios[0].play = async () => {
+    throw new Error("NotAllowedError");
+  };
+  h.pcs[0].ontrack({ track: { kind: "audio" }, streams: [h.stream([])] });
+  await h.flush();
+  await h.session.setOutputDevice("headset");
+  assert.equal(h.session.getSnapshot().outputDevice, "headset");
+  assert.equal(h.audios[0].sinks.at(-1), "headset");
+  await h.flush();
+  assert.match(h.session.getSnapshot().error, /Allow audio playback/);
+  h.session.stop();
+});
