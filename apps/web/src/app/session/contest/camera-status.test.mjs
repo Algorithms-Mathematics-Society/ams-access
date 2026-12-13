@@ -256,6 +256,27 @@ test("a microphone request settles through the latest render, not the one that w
   assert.deepEqual(settled, [replacement]);
   assert.equal(h.logs.length, 0, "the click-time closure audits nothing");
 });
+test("a microphone that returns while no stream is bound is restored when the stream binds", () => {
+  const h = mediaHarness("X11; Linux x86_64");
+  h.context.handleToggleMedia("mic", true);
+  h.audio.readyState = "ended";
+  h.context.sync(null);
+  const bound = h.context.cameraStreamRef.current;
+  h.context.cameraStreamRef.current = null;
+  const replacement = { enabled: false, readyState: "live" };
+  h.context.sync(replacement);
+  assert.equal(h.context.micEnabledRef.current, false, "nothing to attach it to yet");
+  assert.equal(h.notices.at(-1), true);
+  assert.equal(h.logs.length, 2);
+  // What the camera effect does once it has a stream again.
+  h.context.cameraStreamRef.current = bound;
+  h.context.sync(replacement);
+  h.context.sync(replacement);
+  assert.equal(h.context.micEnabledRef.current, true);
+  assert.equal(replacement.enabled, true);
+  assert.equal(h.notices.at(-1), false);
+  assert.equal(h.logs.length, 3, "one entry for the one transition");
+});
 test("a microphone that was off stays off, unaudited, through a disconnect and reconnect", () => {
   const h = mediaHarness("Mac");
   h.audio.readyState = "ended";

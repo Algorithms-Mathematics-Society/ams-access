@@ -91,6 +91,7 @@ for (const stale of [false, true]) {
     };
     const cameraStreamRef = { current: null };
     const calls = [];
+    const synced = [];
     let bound = false;
     const noop = () => {};
     const acquire = contestAcquisition({
@@ -106,6 +107,7 @@ for (const stale of [false, true]) {
       cameraStreamRef,
       cameraEnabledRef: { current: true },
       micEnabledRef: { current: false },
+      syncMicTrackRef: { current: (value) => synced.push(value) },
       setCameraStream: noop,
       setCameraVideoReady: noop,
       setCameraError: noop,
@@ -126,6 +128,9 @@ for (const stale of [false, true]) {
     grantAudio({ getAudioTracks: () => [audio] });
     await Promise.resolve();
     assert.deepEqual(stream.audio, stale ? [] : [audio]);
+    // Binding re-evaluates the microphone: a device that came back while no
+    // stream was bound must not leave "unavailable" or a pending restore behind.
+    assert.deepEqual(synced, stale ? [] : [audio]);
     if (!stale)
       assert.equal(audio.enabled, false, "background microphone honors default-off toggle");
   });
