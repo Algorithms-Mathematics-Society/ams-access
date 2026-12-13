@@ -3383,6 +3383,9 @@ export default function ContestPageClient() {
             for (const track of withAudio.getAudioTracks()) {
               track.enabled = micEnabledRef.current;
               if (!stream.getAudioTracks().includes(track)) stream.addTrack(track);
+              // A microphone that came back while no stream was bound had
+              // nothing to attach to. Settle its notice and restore here.
+              syncMicTrackRef.current(track);
             }
           })
           .catch(() => {
