@@ -910,6 +910,10 @@ export default function ContestPageClient() {
     }
   }
   const micEnabledRef = useRef(false);
+  // The microphone was on when its device went away: restore it on reconnect.
+  const micResumeRef = useRef(false);
+  const micOpeningRef = useRef(false);
+  const [micUnavailable, setMicUnavailable] = useState(false);
   const mediaInitialStateLoggedRef = useRef(false);
   const hasToggledMediaRef = useRef(false);
   const [showMediaToggleWarning, setShowMediaToggleWarning] = useState(false);
@@ -1224,9 +1228,9 @@ export default function ContestPageClient() {
     prevSubmissionsRef.current = submissionsList;
   }, [submissionsList]);
 
-  function logMediaToggle(type: "camera" | "mic", enabled: boolean) {
+  function logMediaToggle(type: "camera" | "mic", enabled: boolean, cause = "by contestant") {
     const timestamp = new Date().toISOString();
-    const detail = `${type === "camera" ? "Camera" : "Microphone"} turned ${enabled ? "on" : "off"} by contestant`;
+    const detail = `${type === "camera" ? "Camera" : "Microphone"} turned ${enabled ? "on" : "off"} ${cause}`;
     // Server-side incident record — organizers/admins see when and what changed.
     // Use keepalive fetch (not beacon) so the Authorization + X-Device-Id headers
     // are sent; media toggles are user-initiated so we're not on the unload path.
@@ -1283,8 +1287,11 @@ export default function ContestPageClient() {
       const hasLiveAudio = cameraStreamRef.current
         ?.getAudioTracks()
         .some((t) => t.readyState === "live");
-      // macOS only; other platforms keep the previous toggle behavior.
-      if (value && !hasLiveAudio && /Mac/i.test(navigator.userAgent)) return;
+      // Every platform: ask for a working microphone first, and report on
+      // only once one is live in the stream.
+      if (value && !hasLiveAudio) return requestMic();
+      micResumeRef.current = false;
+      setMicUnavailable(false);
       setMicEnabled(value);
       micEnabledRef.current = value;
       if (cameraStreamRef.current) {
@@ -1292,6 +1299,52 @@ export default function ContestPageClient() {
       }
     }
     logMediaToggle(type, value);
+  }
+
+  /** Follow the session's microphone track: adopted, replaced, or lost (null).
+   * Returns whether live audio is now in the bound stream. */
+  function syncMicTrack(track: MediaStreamTrack | null) {
+    const stream = cameraStreamRef.current;
+    if (stream && track?.readyState === "live") {
+      for (const old of stream.getAudioTracks()) {
+        if (old !== track && old.readyState === "ended") stream.removeTrack(old);
+      }
+      if (!stream.getAudioTracks().includes(track)) stream.addTrack(track);
+      const resume = micResumeRef.current;
+      micResumeRef.current = false;
+      // A new track arrives enabled; mute intent must survive the replacement.
+      track.enabled = resume || micEnabledRef.current;
+      setMicUnavailable(false);
+      if (resume) {
+        setMicEnabled(true);
+        micEnabledRef.current = true;
+        logMediaToggle("mic", true, "after the device reconnected");
+      }
+      return true;
+    }
+    if (!track && micEnabledRef.current) {
+      // Unplugged while on. The control must stop reading on, and the record
+      // must say why: the contestant did not turn it off.
+      micResumeRef.current = true;
+      setMicEnabled(false);
+      micEnabledRef.current = false;
+      setMicUnavailable(true);
+      logMediaToggle("mic", false, "after the device disconnected");
+    }
+    return false;
+  }
+
+  function requestMic() {
+    // A burst of activations shares the one bounded request.
+    if (micOpeningRef.current) return;
+    micOpeningRef.current = true;
+    void cameraSession.reopenAudio().then((track) => {
+      micOpeningRef.current = false;
+      if (micEnabledRef.current) return;
+      if (syncMicTrack(track)) return applyMediaToggle("mic", true);
+      micResumeRef.current = false;
+      setMicUnavailable(true);
+    });
   }
 
   function handleToggleMedia(type: "camera" | "mic", value: boolean) {
@@ -1321,6 +1374,13 @@ export default function ContestPageClient() {
     setShowMediaToggleWarning(false);
     pendingMediaToggleRef.current = null;
   }, []);
+
+  // A microphone unplugged or replugged while the camera stayed healthy used
+  // to change nothing here. Through a ref so the audit entry carries the
+  // current session id.
+  const syncMicTrackRef = useRef(syncMicTrack);
+  syncMicTrackRef.current = syncMicTrack;
+  useEffect(() => cameraSession.subscribeAudio((track) => syncMicTrackRef.current(track)), []);
 
   useEffect(() => {
     try {
@@ -5320,6 +5380,7 @@ export default function ContestPageClient() {
       cameraHealthy={cameraHealthy}
       cameraEnabled={cameraEnabled}
       micEnabled={micEnabled}
+      micUnavailable={micUnavailable}
       handleToggleMedia={handleToggleMedia}
     />
   );
