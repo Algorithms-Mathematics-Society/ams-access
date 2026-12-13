@@ -6,6 +6,7 @@ import {
   problemsOf,
   runsForProblem,
 } from "./solo-benchmarks.ts";
+import { benchmarkStatus } from "./team-benchmarks.ts";
 
 const run = (over = {}) => ({
   uid: "11111111-1111-1111-1111-111111111111",
@@ -107,4 +108,33 @@ assert.equal(
   ),
   null
 );
+// The server flags every queued run as a re-measurement, and "is there an
+// older settled run" has to be asked of the same problem. Asked of the whole
+// history, a first submission to B read "Re-measuring, not a regression"
+// because A had already been measured.
+{
+  const [firstOnB, settledOnA] = parseSoloBenchmarks([
+    run({
+      uid: "99999999-9999-9999-9999-999999999999",
+      problem_label: "B",
+      status: "queued",
+      pending_remeasurement: true,
+    }),
+    run({ uid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", problem_label: "A" }),
+  ]);
+  assert.equal(firstOnB.pending, false, "a problem's first run is not a re-measurement");
+  assert.equal(benchmarkStatus(firstOnB), "Queued");
+  assert.equal(settledOnA.pending, false);
+  // Within one problem the rule is unchanged.
+  const [again] = parseSoloBenchmarks([
+    run({
+      uid: "99999999-9999-9999-9999-999999999999",
+      problem_label: "A",
+      status: "queued",
+      pending_remeasurement: true,
+    }),
+    run({ uid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", problem_label: "A" }),
+  ]);
+  assert.equal(again.pending, true);
+}
 console.log("solo-benchmarks ok");

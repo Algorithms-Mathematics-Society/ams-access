@@ -79,15 +79,23 @@ export function parseBenchmarks(value: unknown): BenchmarkRun[] {
       parts,
     };
   });
-  // The server flags every waiting/queued run as pending, even a team's first.
-  // Newest first: only call it a re-measurement when an older run settled.
-  let settled = false;
+  clearFirstMeasurements(runs);
+  return runs;
+}
+/** The server flags every waiting/queued run as pending, even the first.
+ *  Newest first: only call it a re-measurement when an older run settled.
+ *  `lane` names what a run is a re-measurement of; runs in different lanes
+ *  (the individual round's problems) say nothing about each other. */
+export function clearFirstMeasurements<T extends BenchmarkRun>(
+  runs: T[],
+  lane: (run: T) => string = () => ""
+): void {
+  const settled = new Set<string>();
   for (let i = runs.length - 1; i >= 0; i--) {
     const run = runs[i];
-    if (run.pending && OPEN.has(run.status) && !settled) run.pending = false;
-    if (SETTLED.has(run.status)) settled = true;
+    if (run.pending && OPEN.has(run.status) && !settled.has(lane(run))) run.pending = false;
+    if (SETTLED.has(run.status)) settled.add(lane(run));
   }
-  return runs;
 }
 const OPEN = new Set(["waiting", "queued"]);
 const SETTLED = new Set(["ok", "noisy", "rejected_host", "lost", "failed_verify"]);
