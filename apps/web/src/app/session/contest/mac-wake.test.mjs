@@ -226,7 +226,7 @@ test("network errors, 408, 429 and 5xx retry, then stop on success", async () =>
     assert.equal(h.timers.size, 0);
   }
 });
-test("Retry-After seconds and dates are lower bounds; oversized waits expire without early retry", async () => {
+test("Retry-After seconds and dates pace retries and oversized waits are capped", async () => {
   for (const header of ["20", new Date(20000).toUTCString()]) {
     const h = harness({ send: async (_, n) => response(n === 1 ? 429 : 200, header) });
     h.wake();
@@ -235,11 +235,16 @@ test("Retry-After seconds and dates are lower bounds; oversized waits expire wit
     await h.advance(1001);
     assert.equal(h.calls.length, 2);
   }
-  const h = harness({ send: async () => response(503, "999999999999999") });
-  h.wake();
-  await h.advance(200000);
-  assert.equal(h.calls.length, 1);
-  assert.equal(h.timers.size, 0);
+  for (const header of ["3600", "9".repeat(400), new Date(3600000).toUTCString()]) {
+    const h = harness({ send: async (_, n) => response(n === 1 ? 503 : 200, header) });
+    h.wake();
+    await h.advance(59999);
+    assert.equal(h.calls.length, 1);
+    await h.advance(1);
+    assert.equal(h.calls.length, 2);
+    assert.equal(h.calls[1].body, h.calls[0].body);
+    assert.equal(h.timers.size, 0);
+  }
 });
 test("burst wakes retain at most eight events, serialize requests and pace every start", async () => {
   const h = harness();
@@ -420,16 +425,26 @@ test("the fourth rejected attempt still imposes server cooldown on the next occu
   await h.advance(1);
   assert.equal(h.calls.length, 5);
 });
-test("server cooldown survives queue expiry and is respected by a later wake", async () => {
-  const h = harness({ send: async (_, n) => (n === 1 ? response(429, "180") : response(200)) });
+test("capped server cooldown expires before a later wake is blocked indefinitely", async () => {
+  const h = harness({ send: async () => response(429, "3600") });
   h.wake();
   await h.advance(120000);
-  assert.equal(h.calls.length, 1);
-  h.wake();
-  await h.advance(59999);
-  assert.equal(h.calls.length, 1);
-  await h.advance(1);
   assert.equal(h.calls.length, 2);
+  h.wake();
+  await h.advance(0);
+  assert.equal(h.calls.length, 3);
+  assert.equal(h.calls[2].at, 120000);
+  h.stop();
+});
+test("invalid negative and past Retry-After values do not add a server cooldown", async () => {
+  for (const header of ["invalid", "-1", new Date(-1000).toUTCString()]) {
+    const h = harness({ send: async (_, n) => response(n === 1 ? 429 : 200, header) });
+    h.wake();
+    await h.advance(30000);
+    assert.equal(h.calls.length, 2);
+    assert.ok(h.calls[1].at < 30000);
+    h.stop();
+  }
 });
 
 test("native listener rejection is contained before navigation cleanup", async () => {

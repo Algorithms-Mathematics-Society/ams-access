@@ -1,6 +1,8 @@
 // One session owns the queue, request deadline and retry timer. Delivery is
 // best effort: the incident endpoint does not deduplicate a lost response.
 const RETENTION_MS = 120_000;
+// Leave room for another attempt before the occurrence expires.
+const MAX_RETRY_AFTER_MS = RETENTION_MS / 2;
 const REQUEST_MS = 10_000;
 const MIN_INTERVAL_MS = 5_000;
 const MAX_PENDING = 8;
@@ -12,9 +14,9 @@ type Send = (body: unknown, signal: AbortSignal) => Promise<Response>;
 function retryAfter(response: Response): number {
   const value = response.headers.get("Retry-After");
   if (!value) return 0;
-  const seconds = /^\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) : NaN;
+  const seconds = /^-?\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) : NaN;
   const delay = Number.isNaN(seconds) ? Date.parse(value) - Date.now() : seconds * 1000;
-  return Number.isNaN(delay) ? 0 : Math.max(0, delay);
+  return Number.isNaN(delay) ? 0 : Math.min(MAX_RETRY_AFTER_MS, Math.max(0, delay));
 }
 
 export function createWakeIncidentDelivery(send: Send) {
