@@ -317,6 +317,25 @@ export function TeamVoiceControls({
 
   connectCurrent.current = connect;
 
+  /** Run a device action and report it only while its session is still the
+   *  live one: a switch that settles after Leave or a rejoin is old news, and
+   *  must not replace the notice that is on screen now. */
+  function report(
+    action: (voice: TeamVoiceSession) => Promise<void>,
+    failure: (error: unknown) => string
+  ) {
+    const active = session.current;
+    if (!active) return;
+    void action(active).then(
+      () => {
+        if (session.current === active) setMessage(null);
+      },
+      (error: unknown) => {
+        if (session.current === active) setMessage(failure(error));
+      }
+    );
+  }
+
   function toggleMute() {
     const active = session.current;
     const live = active?.getSnapshot();
@@ -530,14 +549,10 @@ export function TeamVoiceControls({
                   label="Retry audio playback"
                   isDisabled={suspended}
                   onClick={() =>
-                    void session.current
-                      ?.retryPlayback()
-                      .then(() => setMessage(null))
-                      .catch(() =>
-                        setMessage(
-                          "Playback is still blocked. Check system audio output and retry."
-                        )
-                      )
+                    report(
+                      (voice) => voice.retryPlayback(),
+                      () => "Playback is still blocked. Check system audio output and retry."
+                    )
                   }
                 />
               )}
@@ -647,19 +662,16 @@ export function TeamVoiceControls({
                       })),
                   ]}
                   onChange={(value) =>
-                    void session.current
-                      ?.setInputDevice(value === "default" ? "" : value)
-                      // A device that works clears the complaint about the one
-                      // that did not; otherwise the status line keeps blaming a
-                      // microphone nobody is using any more.
-                      .then(() => setMessage(null))
-                      .catch((error: unknown) =>
-                        setMessage(
-                          error instanceof Error
-                            ? error.message
-                            : "That microphone could not be used."
-                        )
-                      )
+                    // A device that works clears the complaint about the one
+                    // that did not; otherwise the status line keeps blaming a
+                    // microphone nobody is using any more.
+                    report(
+                      (voice) => voice.setInputDevice(value === "default" ? "" : value),
+                      (error) =>
+                        error instanceof Error
+                          ? error.message
+                          : "That microphone could not be used."
+                    )
                   }
                 />
               )}
@@ -678,14 +690,10 @@ export function TeamVoiceControls({
                       })),
                   ]}
                   onChange={(value) =>
-                    void session.current
-                      ?.setOutputDevice(value === "default" ? "" : value)
-                      .then(() => setMessage(null))
-                      .catch(() =>
-                        setMessage(
-                          "Audio output could not be changed. Choose another output or retry."
-                        )
-                      )
+                    report(
+                      (voice) => voice.setOutputDevice(value === "default" ? "" : value),
+                      () => "Audio output could not be changed. Choose another output or retry."
+                    )
                   }
                 />
               )}
