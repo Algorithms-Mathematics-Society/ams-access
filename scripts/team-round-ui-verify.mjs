@@ -8,6 +8,7 @@
  * /participant/sessions, native lockdown probe); nothing reaches a real API.
  */
 import assert from "node:assert/strict";
+import { runMacOnboardingRecoveryScenes } from "./mac-onboarding-recovery-ui.mjs";
 import { parseTeamLobby } from "../apps/web/src/lib/team-lobby.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1605,6 +1606,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   );
   const summary = [];
   try {
+    if (all) {
+      summary.push(...(await runMacOnboardingRecoveryScenes({ browser, base, capture, audit })));
+    }
     for (const [file, name, options] of scenes) {
       if (options.team) {
         if (options.invalidProjection) assert.throws(() => parseTeamLobby(options.team));
