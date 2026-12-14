@@ -27,6 +27,33 @@ import { parseCpQuestionInfo } from "./cp-question";
 /** One megabyte, for the limits the editor reports in bytes. */
 const MB = 1024 * 1024;
 
+/**
+ * The one file a single-file editor opens on, and Reset code restores.
+ *
+ * A pack can carry its starter two ways and ams-api keeps them apart
+ * (`services/projection.py`): the legacy `starter`, written only when the
+ * pack has one, and `starter_files`, the declared attachments, with
+ * `entrypoint` naming the one that compiles. Reading only `starter` left a
+ * problem authored the second way opening on the generic template.
+ *
+ * A `starter` the server sends always wins. Without one, the file is the
+ * server's own `entrypoint`, which is also the file a benchmark baseline is
+ * measured from (`api/routes/bench_rounds.py`), or the only attachment when
+ * there is exactly one. Several attachments with no entrypoint among them
+ * give no way to tell which is the starter, so none is chosen.
+ */
+function singleFileStarter(
+  projection: ProblemProjection
+): { filename: string; source: string } | null {
+  if (projection.starter) return projection.starter;
+  const files = projection.starter_files ?? [];
+  const chosen =
+    files.find((file) => file.path === projection.entrypoint) ??
+    (files.length === 1 ? files[0] : undefined);
+  if (!chosen || !chosen.content) return null;
+  return { filename: chosen.path.split("/").pop() || chosen.path, source: chosen.content };
+}
+
 export function toCandidateQuestion(
   projection: ProblemProjection,
   orderIndex: number,
@@ -35,6 +62,7 @@ export function toCandidateQuestion(
    *  Absent entries simply leave a gap — see `loadStatementAssets`. */
   objectUrls: ReadonlyMap<string, string> = new Map()
 ): CandidateQuestion {
+  const starter = singleFileStarter(projection);
   return {
     // The contest-problem *label* is the identifier now. It is what the
     // submission and draft endpoints take, and unlike a uuid it is the thing
@@ -42,8 +70,8 @@ export function toCandidateQuestion(
     id: projection.label,
     title: projection.title,
     description: projection.statement.markdown,
-    starter_code: projection.starter?.source ?? null,
-    starter_filename: projection.starter?.filename ?? null,
+    starter_code: starter?.source ?? null,
+    starter_filename: starter?.filename ?? null,
     multi_file_enabled: projection.multi_file_enabled === true,
     starter_files:
       projection.multi_file_enabled === true

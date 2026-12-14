@@ -76,3 +76,111 @@ test("no cp block is no cp block, and other judges never get one", () => {
   assert.equal(other.judge_engine, "cxxprobe");
   assert.equal(other.cp, null);
 });
+
+// B-01. ams-api writes `starter_files` for every pack that declares
+// attachments (services/projection.py) and names the one that compiles in
+// `entrypoint`; the benchmark baseline is measured from exactly that file
+// (api/routes/bench_rounds.py). The legacy `starter` key is optional.
+const STARTER = "#include <vector>\nint slow() { return 0; }\nint main() { return slow(); }\n";
+const file = (path, content) => ({
+  path,
+  content,
+  sha256: "0".repeat(64),
+  size_bytes: content.length,
+});
+const pack = (over = {}) =>
+  projection({
+    judge: undefined,
+    starter_files: [file("main.cpp", STARTER)],
+    reference_docs: [],
+    entrypoint: "main.cpp",
+    compilation_units: ["main.cpp"],
+    multi_file_enabled: false,
+    ...over,
+  });
+
+test("a starter declared only as an attachment opens in the single-file editor", () => {
+  const question = toCandidateQuestion(pack(), 0);
+  assert.equal(question.starter_code, STARTER);
+  assert.equal(question.starter_filename, "main.cpp");
+  assert.equal(question.multi_file_enabled, false);
+  assert.equal(question.starter_files, undefined, "the workspace stays single-file");
+});
+
+test("the attachment starter is the same with the multi-file workspace on", () => {
+  const question = toCandidateQuestion(pack({ multi_file_enabled: true }), 0);
+  assert.equal(question.starter_code, STARTER);
+  assert.deepEqual(question.starter_files, [{ path: "main.cpp", content: STARTER }]);
+  assert.equal(question.entrypoint, "main.cpp");
+});
+
+test("a starter the server sends is never replaced by an attachment", () => {
+  const legacy = {
+    filename: "solution.cpp",
+    source: "int main() {}\n",
+    sha256: "1".repeat(64),
+    size_bytes: 14,
+  };
+  for (const multi of [false, true]) {
+    const question = toCandidateQuestion(pack({ starter: legacy, multi_file_enabled: multi }), 0);
+    assert.equal(question.starter_code, "int main() {}\n");
+    assert.equal(question.starter_filename, "solution.cpp");
+    assert.equal(question.cxxprobe.starter.content, "int main() {}\n");
+  }
+});
+
+test("with several attachments the server's entrypoint is the starter", () => {
+  const question = toCandidateQuestion(
+    pack({
+      starter_files: [file("include/grid.hpp", "struct Grid {};\n"), file("src/main.cpp", STARTER)],
+      entrypoint: "src/main.cpp",
+      compilation_units: ["src/main.cpp"],
+    }),
+    0
+  );
+  assert.equal(question.starter_code, STARTER);
+  assert.equal(question.starter_filename, "main.cpp", "the file name, as `starter.filename` is");
+});
+
+test("one attachment and no entrypoint is still unambiguous", () => {
+  const question = toCandidateQuestion(
+    pack({
+      starter_files: [file("solution.hpp", "inline int f();\n")],
+      entrypoint: null,
+      compilation_units: [],
+    }),
+    0
+  );
+  assert.equal(question.starter_code, "inline int f();\n");
+  assert.equal(question.starter_filename, "solution.hpp");
+});
+
+test("several attachments and no usable entrypoint are not guessed at", () => {
+  const headers = [file("a.hpp", "struct A {};\n"), file("b.hpp", "struct B {};\n")];
+  for (const entrypoint of [null, undefined, "gone.cpp"]) {
+    const question = toCandidateQuestion(
+      pack({ starter_files: headers, entrypoint, compilation_units: [] }),
+      0
+    );
+    assert.equal(question.starter_code, null);
+    assert.equal(question.starter_filename, null);
+  }
+});
+
+test("no attachments, or an empty one, leaves the language template in charge", () => {
+  assert.equal(
+    toCandidateQuestion(pack({ starter_files: [], entrypoint: null }), 0).starter_code,
+    null
+  );
+  assert.equal(toCandidateQuestion(pack({ starter_files: undefined }), 0).starter_code, null);
+  assert.equal(
+    toCandidateQuestion(pack({ starter_files: [file("main.cpp", "")] }), 0).starter_code,
+    null
+  );
+  // A Polygon problem ships none (projection.build_cp).
+  const polygon = toCandidateQuestion(
+    projection({ starter_files: [], entrypoint: null, cp: {} }),
+    0
+  );
+  assert.equal(polygon.starter_code, null);
+});
