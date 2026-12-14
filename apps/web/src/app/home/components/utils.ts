@@ -376,11 +376,27 @@ export function getContestEntryState(c: InvitedContest, now: number): ContestEnt
     disabledTitle: "Contest timing metadata is unavailable",
   };
 
+  // The API's fifth status. An archived contest is stopped, practice or not,
+  // whatever its dates say: the server answers entry with "this contest has
+  // ended". Read before the practice rule, which would offer it as startable.
+  const archived = status === "ARCHIVED";
+  const closed = {
+    phase: "ended",
+    canEnter: false,
+    sessionType: "resume",
+    ctaLabel: "Ended",
+    statusLabel: "ENDED",
+    timingLabel: "closed",
+    actionHelper: "This contest is closed. Entry is no longer available.",
+    disabledTitle: "This contest has ended",
+  } as const;
+
   // Before every time-based branch, including the metadata one — see
   // practice-card.ts for why.
-  if (isPracticeContest(c)) return practiceEntryState();
+  if (isPracticeContest(c) && !archived) return practiceEntryState();
 
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return unavailable;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
+    return archived ? { ...unavailable, ...closed } : unavailable;
 
   const verificationOpen = start - verificationWindowMinutes * 60 * 1000;
   // Format all displayed times in the candidate's LOCAL timezone (no contest-tz
@@ -407,7 +423,7 @@ export function getContestEntryState(c: InvitedContest, now: number): ContestEnt
     };
   }
 
-  if (status === "ENDED" || now >= end) {
+  if (archived || status === "ENDED" || now >= end) {
     return {
       phase: "ended",
       canEnter: false,
@@ -421,6 +437,7 @@ export function getContestEntryState(c: InvitedContest, now: number): ContestEnt
       contestEndsAt,
       contestDateLabel,
       disabledTitle: "This contest has ended",
+      ...(archived ? closed : null),
     };
   }
 
