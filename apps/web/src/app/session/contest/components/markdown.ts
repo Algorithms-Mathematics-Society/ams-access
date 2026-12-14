@@ -181,14 +181,19 @@ export function splitProblemDescription(md: string): Record<ProblemSectionKey, s
     constraints: [],
   };
   let current: ProblemSectionKey = "statement";
+  // The level of the heading that opened the Examples or Constraints section.
+  // A deeper heading ("### Input" under "## Examples") is part of that
+  // section; only one at the same or a shallower level can end it.
+  let openedAt = 0;
 
   for (const line of md.split("\n")) {
-    const heading = /^#{1,4}\s+(.+)$/.exec(line.trim());
-    if (heading) {
-      const title = heading[1].toLowerCase();
+    const heading = /^(#{1,4})\s+(.+)$/.exec(line.trim());
+    if (heading && (current === "statement" || heading[1].length <= openedAt)) {
+      const title = heading[2].toLowerCase();
       if (/examples?|samples?/.test(title)) current = "examples";
       else if (/constraints?|limits?/.test(title)) current = "constraints";
       else current = "statement";
+      openedAt = heading[1].length;
     }
     sections[current].push(line);
   }
