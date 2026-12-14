@@ -1100,13 +1100,11 @@ export default function HomePage() {
       const verifiedSession = await validateStoredActiveSession(activeSession, "resume");
       if (!verifiedSession?.contest_id) return;
       const requestStatus = String(verifiedSession.resume_request_status ?? "").toUpperCase();
-      if (requestStatus === "APPROVED") {
-        // Approval is consumed atomically by onboarding's explicit authorization POST.
-        openPreflight(verifiedSession.contest_id, "resume");
-        return;
-      }
       if (requestStatus === "PENDING") return;
-      await submitResumeRequest(verifiedSession);
+      // The setup gate asks the server, which re-admits a live session from the
+      // same device without approval and consumes an approved grant atomically.
+      // The gate offers the approval request only when the server requires one.
+      openPreflight(verifiedSession.contest_id, "resume");
     } finally {
       resumeInFlightRef.current = false;
     }
