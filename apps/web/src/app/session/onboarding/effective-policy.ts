@@ -17,7 +17,8 @@ export function effectiveReadinessPolicy(input: {
   hasContest: boolean;
   lockdown: LockdownConfig;
   overrides: readonly OrganizerOverride[];
-  nowMs?: number;
+  /** `serverNow()`. Grant expiry is in server time, never the device clock. */
+  nowMs: number;
 }): SessionPolicy | null {
   if (input.nativeAvailable && !input.platform) return null;
   const baseline = strictContestPolicy(input.platform ?? undefined);
@@ -25,6 +26,6 @@ export function effectiveReadinessPolicy(input: {
   if (!input.hasContest) return null;
   return applyOrganizerOverrides(
     applyLockdownConfig(baseline, input.lockdown),
-    input.overrides.filter((grant) => grant.expires_at_ms > (input.nowMs ?? Date.now()))
+    input.overrides.filter((grant) => grant.expires_at_ms > input.nowMs)
   );
 }

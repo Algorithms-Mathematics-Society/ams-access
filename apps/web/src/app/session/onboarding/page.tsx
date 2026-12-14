@@ -577,10 +577,10 @@ export default function OnboardingPage() {
   }, [currentStage, dryRunComplete, isTestAccount, setupAccessReady]);
 
   const externalDisplayOverride = overrides.some(
-    (o) => o.check_kind === "external_display" && o.expires_at_ms > Date.now()
+    (o) => o.check_kind === "external_display" && o.expires_at_ms > serverNow()
   );
   const cameraOverride = overrides.some(
-    (o) => o.check_kind === "camera" && o.expires_at_ms > Date.now()
+    (o) => o.check_kind === "camera" && o.expires_at_ms > serverNow()
   );
   const effectivePolicy = useMemo(
     () =>
@@ -591,6 +591,7 @@ export default function OnboardingPage() {
         hasContest: Boolean(contestIndex),
         lockdown: contestIndex?.lockdown ?? null,
         overrides,
+        nowMs: serverNow(),
       }),
     [dryRun, platform, contestIndex, overrides]
   );
