@@ -93,6 +93,7 @@ import {
   attemptsForProblem,
   isPendingSubmissionStatus,
   isUiBlockingPending,
+  submitRefusal,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
   shouldAutoExpandAttempt,
@@ -2858,9 +2859,8 @@ export default function ContestPageClient() {
           "Retrying your earlier unconfirmed submission. Your newer edits remain in the workspace."
         );
       }
-      let created;
-      try {
-        created = await submitSolution(request.sessionId, {
+      const post = () =>
+        submitSolution(request.sessionId, {
           problemLabel: request.problemLabel,
           language: request.language,
           source: request.source,
@@ -2873,18 +2873,25 @@ export default function ContestPageClient() {
             : {}),
           idempotencyKey: request.idempotencyKey,
         });
-      } catch (caught) {
-        if (caught instanceof ProctorApiError && caught.status === 503) {
-          // ams-api answers 503 here only after committing the submission row
-          // and failing to queue it, so the attempt exists. The key is kept,
-          // so pressing Submit again replays this attempt, not a new one.
-          setSubmissionError("Judging is temporarily unavailable; your attempt was recorded.");
-          return;
+      let created;
+      try {
+        created = await post();
+      } catch (first) {
+        let caught = first;
+        // An unexplained 503 leaves the outcome unknown. Sending the same key
+        // once more cannot create a second attempt and usually settles it.
+        if (caught instanceof ProctorApiError && submitRefusal(caught).probe) {
+          try {
+            created = await post();
+          } catch (second) {
+            if (second instanceof ProctorApiError) caught = second;
+          }
         }
-        if (caught instanceof ProctorApiError) {
-          // A definitive rejection did not create an attempt. Allow corrected
-          // code to use a new key; retain uncertain transport/server failures.
-          if ([400, 403, 404, 409, 413, 422, 429].includes(caught.status)) {
+        if (!created) {
+          if (!(caught instanceof ProctorApiError)) throw caught;
+          // See `submitRefusal` for when a key is retired and when it is kept.
+          const refusal = submitRefusal(caught);
+          if (refusal.retireKey) {
             submitKeyRef.current = null;
             acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
             try {
@@ -2893,13 +2900,11 @@ export default function ContestPageClient() {
               localStorage.setItem(retryKey, JSON.stringify({ acknowledged: true }));
             }
           }
-          // 409 is a closed session, 429 a rate limit; both already carry a
-          // sentence written for a candidate, so pass it through rather than
-          // mapping it to a worse one here.
-          setSubmissionError(caught.message);
+          setSubmissionError(refusal.message);
+          // A row the server kept as FAILED belongs in Attempts.
+          if (caught.status === 503) void fetchSubmissions();
           return;
         }
-        throw caught;
       }
 
       // Accepted, so this click is finished with. The next one is a new

@@ -4,6 +4,12 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { attemptLimitError } from "./attempt-limits.ts";
 import { toAttemptRecords } from "./attempt-adapter.ts";
+import {
+  submitRefusal,
+  SUBMIT_NOT_COUNTED_MESSAGE,
+  SUBMIT_NOT_STORED_MESSAGE,
+  SUBMIT_UNKNOWN_MESSAGE,
+} from "./submission-state.ts";
 
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const start = client.indexOf("  async function handleSubmitSolution()");
@@ -39,6 +45,7 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     setTestResults: () => {},
     setResultSelections: () => {},
     toAttemptRecords,
+    submitRefusal,
     exitInFlightRef: { current: false },
     submitKeyRef: { current: null },
     acknowledgedSubmitKeysRef: { current: {} },
@@ -397,4 +404,202 @@ test("definitive validation rejection lets corrected code create a fresh attempt
   await resumed.submit();
   assert.notEqual(resumed.posts[0].idempotencyKey, resumed.posts[1].idempotencyKey);
   assert.equal(resumed.posts[1].source, "corrected code");
+});
+
+// B-02. ams-api origin/main, api/routes/submissions.py `create_submission`:
+//   a key the server already holds is answered from that row before anything
+//   else: 202 with the row, or 503 {code: "submission_failed"} when it is FAILED;
+//   a storage failure rolls the insert back: 503 {code: "submission_storage_unavailable"};
+//   an enqueue failure commits the row as FAILED: 503 with a bare string.
+// `front` stands for anything between the app and the API that can answer 503
+// by itself, before or after the API handled the request.
+function amsApi(f) {
+  const rows = new Map();
+  const api = { rows, queueUp: false, storageUp: true, front: [], posts: [] };
+  const refuse = (message, code = "") => {
+    const error = new f.state.ProctorApiError(message);
+    error.status = 503;
+    error.code = code;
+    return error;
+  };
+  f.state.fetchSubmissions = async () => {
+    api.refreshes = (api.refreshes ?? 0) + 1;
+  };
+  f.state.submitSolution = async (_sessionId, payload) => {
+    api.posts.push(payload);
+    const front = api.front.shift();
+    if (front === "dropped") throw refuse("Request failed (503).");
+    const answer = () => {
+      const existing = rows.get(payload.idempotencyKey);
+      if (existing) {
+        if (existing.status === "failed")
+          throw refuse(
+            "This submission could not be accepted. Contact an invigilator.",
+            "submission_failed"
+          );
+        return existing;
+      }
+      if (!api.storageUp)
+        throw refuse(
+          "Submission source could not be stored. Please retry.",
+          "submission_storage_unavailable"
+        );
+      const row = {
+        uid: `sub-${rows.size + 1}`,
+        problem_label: payload.problemLabel,
+        language: payload.language,
+        source: payload.source,
+        status: api.queueUp ? "queued" : "failed",
+        created_at: new Date().toISOString(),
+        testcases: [],
+      };
+      rows.set(payload.idempotencyKey, row);
+      if (!api.queueUp) throw refuse("no queue is configured for dispatch");
+      return row;
+    };
+    if (front === "reply-lost") {
+      try {
+        answer();
+      } catch {
+        // The API answered; the reply never arrived.
+      }
+      throw refuse("Request failed (503).");
+    }
+    return answer();
+  };
+  api.live = () => [...rows.values()].filter((row) => row.status !== "failed");
+  api.keys = () => [...new Set(api.posts.map((post) => post.idempotencyKey))];
+  return api;
+}
+const RETRY_KEY = "ams_pending_submission:session-1:A";
+
+test("B-02 an intake failure is reported as not counted and the next press is a new attempt", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  await f.submit();
+  // One press: the POST, then one replay of the same key that settles it.
+  assert.equal(api.posts.length, 2);
+  assert.deepEqual(api.keys(), ["key-1"]);
+  assert.equal(f.state.error, SUBMIT_NOT_COUNTED_MESSAGE);
+  assert.doesNotMatch(f.state.error, /recorded/);
+  assert.equal(f.state.submitKeyRef.current, null);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+  assert.equal(api.refreshes, 1, "the FAILED row is fetched into Attempts");
+
+  // The queue is repaired; the candidate has fixed a bug meanwhile.
+  api.queueUp = true;
+  f.state.editorFiles[0].content = "answer two";
+  await f.submit();
+  assert.deepEqual(api.keys(), ["key-1", "key-2"]);
+  assert.deepEqual(
+    api.live().map((row) => row.source),
+    ["answer two"]
+  );
+  assert.equal(f.state.allSubmissionsList[0].status, "QUEUED");
+  // And the one after that is again its own attempt.
+  await f.submit();
+  assert.equal(api.live().length, 2);
+});
+
+test("B-02 a problem is never left unsubmittable while intake keeps failing", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  for (let press = 0; press < 3; press++) await f.submit();
+  // Every press was its own attempt, none counted, none stuck on an old key.
+  assert.deepEqual(api.keys(), ["key-1", "key-2", "key-3"]);
+  assert.equal(api.live().length, 0);
+  assert.equal(f.state.error, SUBMIT_NOT_COUNTED_MESSAGE);
+  api.queueUp = true;
+  await f.submit();
+  assert.equal(api.live().length, 1);
+});
+
+test("B-02 a storage failure says nothing was submitted and sends the corrected code next", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.storageUp = false;
+  await f.submit();
+  assert.equal(api.posts.length, 1, "a final answer is not probed");
+  assert.equal(f.state.error, SUBMIT_NOT_STORED_MESSAGE);
+  assert.equal(api.rows.size, 0);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+  api.storageUp = true;
+  f.state.editorFiles[0].content = "corrected code";
+  await f.submit();
+  assert.deepEqual(
+    api.live().map((row) => row.source),
+    ["corrected code"]
+  );
+});
+
+test("B-02 a 503 whose request did arrive is confirmed by the same key, not submitted twice", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.front = ["reply-lost"];
+  await f.submit();
+  assert.deepEqual(api.keys(), ["key-1"]);
+  assert.equal(api.posts.length, 2);
+  assert.equal(api.rows.size, 1);
+  assert.equal(f.state.error, null);
+  assert.equal(f.state.allSubmissionsList.length, 1);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+});
+
+test("B-02 while the outcome stays unknown the same key is replayed, across edits and a remount", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  // The API took the submission; its reply and the replay's were both lost.
+  api.front = ["reply-lost", "dropped"];
+  await f.submit();
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.doesNotMatch(f.state.error, /was recorded/);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+
+  const resumed = fixture(f.shared);
+  const again = amsApi(resumed);
+  again.rows.set("key-1", api.rows.get("key-1"));
+  again.queueUp = true;
+  again.front = ["dropped", "dropped"];
+  resumed.state.editorFiles[0].content = "newer edits";
+  await resumed.submit();
+  assert.equal(resumed.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  await resumed.submit();
+  assert.deepEqual([...again.keys(), ...api.keys()], ["key-1", "key-1"]);
+  assert.equal(again.rows.size, 1, "four presses and replays, one submission");
+  assert.equal(again.live()[0].source, "answer one");
+  assert.equal(resumed.shared.store.has(RETRY_KEY), false);
+});
+
+test("B-02 a network failure during the replay keeps the key", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  const post = f.state.submitSolution;
+  let calls = 0;
+  f.state.submitSolution = async (...args) => {
+    if (++calls === 2) throw new Error("Network unreachable");
+    return post(...args);
+  };
+  await f.submit();
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.equal(f.state.submitKeyRef.current.idempotencyKey, "key-1");
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+  assert.equal(api.rows.size, 1);
+});
+
+test("B-02 a lost reply for a submission the judge later failed frees the next press", async () => {
+  const f = fixture();
+  await f.submit(); // accepted, response lost: key-1 kept
+  assert.equal(f.state.submitKeyRef.current.idempotencyKey, "key-1");
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.rows.set("key-1", { uid: "sub-0", status: "failed" });
+  await f.submit();
+  assert.equal(api.posts.length, 1);
+  assert.equal(f.state.error, SUBMIT_NOT_COUNTED_MESSAGE);
+  await f.submit();
+  assert.deepEqual(api.keys(), ["key-1", "key-2"]);
+  assert.equal(api.live().length, 1);
 });

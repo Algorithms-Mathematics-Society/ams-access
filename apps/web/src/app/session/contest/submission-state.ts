@@ -72,6 +72,63 @@ export function isUiBlockingPending(
   return nowMs - created < maxAgeMs;
 }
 
+/**
+ * What a refused Submit POST means for the idempotency key it was sent with.
+ *
+ * The rule the key exists for: while the outcome is unknown, the same key is
+ * sent again, so one press can never become two attempts. Once the server has
+ * answered for that key and the answer is final, the key is retired and the
+ * next press is a new attempt with the code then in the editor.
+ *
+ * ams-api (`api/routes/submissions.py`, `create_submission`) answers 503 for
+ * three different things, told apart only by `detail.code`:
+ *
+ * - `submission_failed`: a row with this key exists and is FAILED. Final: every
+ *   replay of the key gets this answer for ever, and a FAILED row has no result
+ *   and is not counted. Keeping the key here is what made a problem impossible
+ *   to submit again for the rest of the session.
+ * - `submission_storage_unavailable`: the insert was rolled back with its
+ *   savepoint. Final: nothing exists under this key.
+ * - no code: either the row was committed as FAILED because it could not be
+ *   queued, or the reply came from something in front of the API and the request
+ *   may or may not have arrived. Unknown, so the key is kept, and one replay of
+ *   the same key (`probe`) is safe and turns it into one of the final answers.
+ *
+ * None of the three means "your attempt was recorded and will be judged",
+ * which is what all three used to be reported as.
+ */
+export type SubmitRefusal = { retireKey: boolean; probe: boolean; message: string };
+
+export const SUBMIT_NOT_COUNTED_MESSAGE =
+  "The judge could not take that submission, and it was not counted. Press Submit to send your code again. If this repeats, contact an invigilator.";
+export const SUBMIT_NOT_STORED_MESSAGE =
+  "Your code could not be stored, so nothing was submitted. Press Submit to try again.";
+export const SUBMIT_UNKNOWN_MESSAGE =
+  "The judge could not be reached, and this attempt may not have been recorded. Press Submit again in a moment: it retries this same attempt and cannot create a second one.";
+
+export function submitRefusal(error: {
+  status?: number;
+  code?: string;
+  message?: string;
+}): SubmitRefusal {
+  if (error.status === 503) {
+    if (error.code === "submission_failed")
+      return { retireKey: true, probe: false, message: SUBMIT_NOT_COUNTED_MESSAGE };
+    if (error.code === "submission_storage_unavailable")
+      return { retireKey: true, probe: false, message: SUBMIT_NOT_STORED_MESSAGE };
+    return { retireKey: false, probe: true, message: SUBMIT_UNKNOWN_MESSAGE };
+  }
+  return {
+    // A definitive rejection did not create an attempt. Anything else (a 500,
+    // a 502, a status this list does not know) is uncertain: keep the key.
+    retireKey: [400, 403, 404, 409, 413, 422, 429].includes(error.status ?? 0),
+    probe: false,
+    // 409 is a closed session, 429 a rate limit; both already carry a sentence
+    // written for a candidate, so it is passed through.
+    message: error.message || "The submission was not accepted.",
+  };
+}
+
 export function normalizeSubmissionVerdict(attempt: SubmissionAttemptRecord): RunVerdict {
   // Statuses arrive here already normalized by `attempt-adapter`, which is
   // the only thing that should be producing these records.

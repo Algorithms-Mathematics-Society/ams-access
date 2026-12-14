@@ -259,3 +259,51 @@ test("the Judging lock is measured on the server clock, whatever the device cloc
   assert.equal(isUiBlockingPending("QUEUED", createdAt, stuck), false);
   assert.equal(isUiBlockingPending("QUEUED", createdAt, stuck - 4 * 60_000), true);
 });
+
+// B-02: which refusals of a Submit retire its idempotency key.
+test("submitRefusal retires a key only on an answer that is final for that key", async () => {
+  const {
+    submitRefusal,
+    SUBMIT_NOT_COUNTED_MESSAGE,
+    SUBMIT_NOT_STORED_MESSAGE,
+    SUBMIT_UNKNOWN_MESSAGE,
+  } = await import("./submission-state.ts");
+  assert.deepEqual(
+    submitRefusal({ status: 503, code: "submission_failed", message: "Contact an invigilator." }),
+    { retireKey: true, probe: false, message: SUBMIT_NOT_COUNTED_MESSAGE }
+  );
+  assert.deepEqual(submitRefusal({ status: 503, code: "submission_storage_unavailable" }), {
+    retireKey: true,
+    probe: false,
+    message: SUBMIT_NOT_STORED_MESSAGE,
+  });
+  for (const error of [
+    { status: 503, code: "", message: "no queue is configured for dispatch" },
+    { status: 503, message: "Request failed (503)." },
+    { status: 503, code: "something_new" },
+  ])
+    assert.deepEqual(submitRefusal(error), {
+      retireKey: false,
+      probe: true,
+      message: SUBMIT_UNKNOWN_MESSAGE,
+    });
+  for (const text of [
+    SUBMIT_NOT_COUNTED_MESSAGE,
+    SUBMIT_NOT_STORED_MESSAGE,
+    SUBMIT_UNKNOWN_MESSAGE,
+  ])
+    assert.doesNotMatch(text, /was recorded|\u2014/);
+  for (const status of [400, 403, 404, 409, 413, 422, 429])
+    assert.deepEqual(submitRefusal({ status, message: "contest is not running" }), {
+      retireKey: true,
+      probe: false,
+      message: "contest is not running",
+    });
+  // Anything else is uncertain: the key stays and nothing is replayed unasked.
+  for (const status of [0, 401, 408, 426, 500, 502, 504, undefined]) {
+    const refusal = submitRefusal({ status, message: "Something went wrong on the server." });
+    assert.equal(refusal.retireKey, false);
+    assert.equal(refusal.probe, false);
+    assert.equal(refusal.message, "Something went wrong on the server.");
+  }
+});
