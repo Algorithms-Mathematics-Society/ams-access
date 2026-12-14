@@ -145,3 +145,11 @@ export function draftBackup(
 export function stopsDraftBackup(status: number): boolean {
   return status === 409;
 }
+
+/** The server refused this one draft (too large, malformed, no such problem).
+ * Sending it again will not help, and it says nothing about the other
+ * problems, so the backup moves on to them. It used to end the whole pass, on
+ * every pass: one refused draft left every later problem without a backup. */
+export function skipsDraftBackup(status: number): boolean {
+  return [400, 404, 413, 422].includes(status);
+}

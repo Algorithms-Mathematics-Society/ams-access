@@ -177,6 +177,7 @@ import {
   createDraftSaveQueue,
   draftBackup,
   restoreDraftWorkspace,
+  skipsDraftBackup,
   stopsDraftBackup,
 } from "./draft-workspace";
 import { readReferenceSheet } from "./reference-sheet";
@@ -213,6 +214,7 @@ import {
 import {
   activeContent,
   clear as clearAnswerBuffer,
+  adoptBackupRevision,
   read as readAnswerBuffer,
   write as writeAnswerBuffer,
 } from "./answer-buffer";
@@ -3811,6 +3813,13 @@ export default function ContestPageClient() {
                         .map((file) => file.path),
                   })
                 : `${saved.language}\n${saved.source}`;
+            if (serverDraftRef.current[question.id] === next.fingerprint)
+              adoptBackupRevision(
+                localStorage,
+                sessionId,
+                question.id,
+                draftRevisionsRef.current[question.id]
+              );
           } catch (caught) {
             if (
               !cancelled &&
@@ -3819,6 +3828,7 @@ export default function ContestPageClient() {
             ) {
               draftBackupOffRef.current = true;
             }
+            if (caught instanceof ProctorApiError && skipsDraftBackup(caught.status)) continue;
             return;
           }
         }
