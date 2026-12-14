@@ -361,3 +361,27 @@ await new Promise((r) => setImmediate(r));
 assert.equal(detail(render(true, "other-contest")).props.profile, null, "team change clears");
 assert.equal(stacksCount(), beforeReopen + 1, "other team fetches its own profile");
 console.log("benchmark profile cache passes");
+
+// B-12: ams-api's `waiting` is "not dispatched yet" and `queued` is "in
+// progress". The two captions were the other way round in both panels.
+{
+  const { openRunCaption } = await import("./team-benchmarks.ts");
+  const { readFileSync } = await import("node:fs");
+  const waiting = openRunCaption("waiting"),
+    queued = openRunCaption("queued");
+  assert.match(waiting.text, /^Not started yet\./);
+  assert.doesNotMatch(`${waiting.label} ${waiting.text}`, /Measuring|Being measured/);
+  assert.equal(waiting.label, "Waiting to start");
+  assert.match(queued.text, /^Being measured\./);
+  assert.equal(queued.label, "Measuring");
+  for (const name of ["SoloBenchmarks.tsx", "TeamBenchmarks.tsx"]) {
+    const panel = readFileSync(
+      new URL(`../app/session/contest/components/${name}`, import.meta.url),
+      "utf8"
+    );
+    assert.match(panel, /\{openRunCaption\(run\.status\)\.text\}/, name);
+    assert.match(panel, /label=\{openRunCaption\(run\.status\)\.label\}/, name);
+    assert.doesNotMatch(panel, /run\.status === "queued"\s*\? "Waiting/, name);
+  }
+  console.log("open run captions match the server's statuses");
+}

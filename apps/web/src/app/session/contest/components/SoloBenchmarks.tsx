@@ -20,6 +20,7 @@ import {
   benchmarkStatus,
   benchmarkTrend,
   formatDuration,
+  openRunCaption,
   readBoundedResponse,
   rememberProfile,
   BENCHMARK_HISTORY_LIMIT,
@@ -564,12 +565,8 @@ function RunDetail({
       )}
       {WAITING.has(run.status) && (
         <VStack gap={2}>
-          <ProgressBar label="Measuring" isIndeterminate isLabelHidden />
-          <Text type="supporting">
-            {run.status === "queued"
-              ? "Waiting for a measurement machine. Timings only compare when they come off the same quiet host, so runs queue rather than share one."
-              : "Measuring. The harness discards a warm-up, then takes the median of several runs."}
-          </Text>
+          <ProgressBar label={openRunCaption(run.status).label} isIndeterminate isLabelHidden />
+          <Text type="supporting">{openRunCaption(run.status).text}</Text>
         </VStack>
       )}
       <HStack gap={6} wrap="wrap">
