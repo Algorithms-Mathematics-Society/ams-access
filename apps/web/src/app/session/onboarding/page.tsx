@@ -333,6 +333,13 @@ export default function OnboardingPage() {
             }
           }
         } else {
+          // The server never consumes a grant for the attempt an ended session
+          // already holds, so the entry after approval must present a new one.
+          try {
+            clearSetupAttempt(sessionStorage);
+          } catch {
+            // Retired in memory even when the stored copy cannot be removed.
+          }
           // Recovery metadata is presentation only. The next POST still authorizes setup.
           localStorage.setItem(
             "ams_active_session",

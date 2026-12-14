@@ -189,7 +189,7 @@ function hydrate({ deniedRead, session, deniedRemoval = false } = {}) {
       cleanup = effect();
     },
     restoreToken() {},
-    clearSetupAttempt() {},
+    releaseWindowSetupAttempt() {},
     clearSetupHandoff() {},
     sessionStorage: {},
     setDisplayName: (value) => {

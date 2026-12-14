@@ -92,7 +92,10 @@ import { mergeResumeRequestIntoSession, startResumePolling } from "./components/
 import { dateTimeFormatter } from "@/lib/date-time-format";
 import { exitToHome } from "@/lib/exit-to-home";
 import { clearSetupHandoff } from "@/app/session/onboarding/setup-handoff";
-import { clearSetupAttempt, setupAttemptId } from "@/app/session/onboarding/setup-authorization";
+import {
+  releaseWindowSetupAttempt,
+  setupAttemptId,
+} from "@/app/session/onboarding/setup-authorization";
 import { deriveContestantReadiness } from "./components/readiness-context";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 
@@ -1027,9 +1030,11 @@ export default function HomePage() {
     // whose app restarted mid-exam carry on instead of signing in again.
     restoreToken();
     // Returning Home ends setup ownership. A later entry needs fresh server authorization.
+    // A relaunch arrives with no attempt in this window and keeps the machine's
+    // copy, so Resume replays the attempt the server already holds.
     try {
       clearSetupHandoff(sessionStorage);
-      clearSetupAttempt(sessionStorage);
+      releaseWindowSetupAttempt(sessionStorage);
     } catch {
       setResumeStatus(
         "Saved setup attempt could not be cleared. Starting again must save a fresh attempt before entry."
