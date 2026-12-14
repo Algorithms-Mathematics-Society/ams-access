@@ -12,6 +12,7 @@ export const VERDICT_COLORS: Record<string, string> = {
   RE: "var(--verdict-re)",
   CE: "var(--verdict-ce)",
   OLE: "var(--verdict-mle)",
+  ILE: "var(--verdict-tle)",
   IE: "var(--verdict-ie)",
   QUEUED: "var(--verdict-running)",
   RUNNING: "var(--verdict-running)",
@@ -31,6 +32,7 @@ export const VERDICT_BG: Record<string, string> = {
   TLE: tint("--verdict-tle", 10),
   MLE: tint("--verdict-mle", 10),
   OLE: tint("--verdict-mle", 10),
+  ILE: tint("--verdict-tle", 10),
 };
 export const VERDICT_BORDER: Record<string, string> = {
   AC: tint("--verdict-ac", 28),
@@ -43,4 +45,5 @@ export const VERDICT_BORDER: Record<string, string> = {
   TLE: tint("--verdict-tle", 28),
   MLE: tint("--verdict-mle", 28),
   OLE: tint("--verdict-mle", 28),
+  ILE: tint("--verdict-tle", 28),
 };

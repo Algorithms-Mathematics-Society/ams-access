@@ -8,6 +8,7 @@ export type RunVerdict =
   | "RE"
   | "CE"
   | "OLE"
+  | "ILE"
   // The judge's name for "judging never completed". `IE` was this codebase's
   // own name for the same thing; kept so stored verdicts still render.
   | "SE"
@@ -83,6 +84,7 @@ export function normalizeSubmissionVerdict(attempt: SubmissionAttemptRecord): Ru
     case "RE":
     case "CE":
     case "OLE":
+    case "ILE":
     case "SE":
     case "IE":
       return verdict;

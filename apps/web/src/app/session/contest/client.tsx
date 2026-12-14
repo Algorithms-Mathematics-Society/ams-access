@@ -4905,6 +4905,7 @@ export default function ContestPageClient() {
     RE: "Runtime error",
     CE: "Didn’t compile",
     OLE: "Too much output",
+    ILE: "Idleness limit exceeded",
     SE: "Judging failed",
     IE: "Judge error — please retry",
   };

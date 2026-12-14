@@ -218,3 +218,22 @@ test("attemptsForProblem does not mutate what it is given", () => {
     order
   );
 });
+
+// B-03: an interactive problem's Run can end ILE. It is a verdict about the
+// candidate's program, and must read as one, exactly as a Submit does.
+test("a Run that ends ILE keeps its verdict instead of becoming a judge failure", async () => {
+  const { resultSummary } = await import("./result-summary.ts");
+  const { VERDICT_COLORS, VERDICT_BG, VERDICT_BORDER } =
+    await import("./components/verdict-styles.ts");
+  const { readFileSync } = await import("node:fs");
+  const attempt = makeAttempt({ status: "COMPLETED", final_verdict: "ILE" });
+  assert.equal(normalizeSubmissionVerdict(attempt), "ILE");
+  const shown = normalizeAttemptForRunResult(attempt).status;
+  assert.equal(resultSummary(shown).title, "Idleness limit exceeded");
+  assert.equal(resultSummary(shown).tone, "failure");
+  for (const table of [VERDICT_COLORS, VERDICT_BG, VERDICT_BORDER]) assert.ok(table.ILE);
+  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  assert.match(client, /ILE: "Idleness limit exceeded",/);
+  // An unknown verdict is still "judging never completed", never a pass.
+  assert.equal(normalizeSubmissionVerdict(makeAttempt({ final_verdict: "??" })), "SE");
+});
