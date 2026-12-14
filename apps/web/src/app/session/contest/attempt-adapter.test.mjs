@@ -11,7 +11,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { isPendingStatus, normalizeStatus, toAttemptRecords } from "./attempt-adapter.ts";
+import {
+  isPendingStatus,
+  newSubmissionHistory,
+  normalizeStatus,
+  refreshSubmissionHistory,
+  toAttemptRecords,
+} from "./attempt-adapter.ts";
 
 function submission(overrides = {}) {
   return {
@@ -218,4 +224,120 @@ test("different attempts, reordered or shortened cases retain distinct identitie
   }
   const other = cases.map((row) => ({ ...row }));
   assert.equal(mergeAttemptTestResults(previous, [{ id: "b", testcases: other }]).b, other);
+});
+
+// B-08. ams-api `session_submissions` (api/routes/participant.py): newest
+// first, `limit` default 100 and capped at 200, optional `problem_label`, no
+// offset. AC on A, then 250 attempts on B, is more than one reply can hold.
+function historyServer() {
+  const t0 = Date.parse("2026-12-15T10:00:00Z");
+  const all = [];
+  const add = (label, verdict) =>
+    all.push(
+      submission({
+        uid: `s-${all.length}`,
+        problem_label: label,
+        verdict,
+        created_at: new Date(t0 + all.length * 60_000).toISOString(),
+      })
+    );
+  const calls = [];
+  let failing = null;
+  const list = async (label) => {
+    calls.push(label ?? "*");
+    if (label && label === failing) throw new Error("timeout");
+    return all
+      .filter((row) => !label || row.problem_label === label)
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+      .slice(0, 200);
+  };
+  return { add, calls, list, fail: (label) => (failing = label) };
+}
+const onProblem = (rows, label) =>
+  toAttemptRecords(rows)
+    .filter((attempt) => attempt.problem_id === label)
+    .sort((a, b) => b.attempt_no - a.attempt_no);
+
+test("an accepted problem stays accepted and numbers keep counting past the history window", async () => {
+  const server = historyServer();
+  const history = newSubmissionHistory();
+  const refresh = () => refreshSubmissionHistory(history, ["A", "B", "C"], 200, server.list);
+  server.add("A", "AC");
+  for (let i = 0; i < 120; i++) server.add("B", "WA");
+  let rows = await refresh();
+  assert.deepEqual(server.calls, ["*"], "under the window: one request, as before");
+  assert.equal(onProblem(rows, "B")[0].attempt_no, 120);
+
+  // The candidate keeps going: A's row leaves the newest 200.
+  for (let i = 0; i < 130; i++) server.add("B", i === 129 ? "AC" : "WA");
+  server.calls.length = 0;
+  rows = await refresh();
+  assert.equal(onProblem(rows, "A").length, 1);
+  assert.equal(onProblem(rows, "A")[0].final_verdict, "AC");
+  assert.equal(onProblem(rows, "B")[0].attempt_no, 250);
+  assert.equal(onProblem(rows, "B")[0].final_verdict, "AC");
+  // Each problem was read once, and is not read again on the next poll.
+  assert.deepEqual(server.calls, ["*", "A", "B", "C"]);
+  server.calls.length = 0;
+  await refresh();
+  await refresh();
+  assert.deepEqual(server.calls, ["*", "*"]);
+});
+
+test("after a restart a full window is completed from each problem's own history", async () => {
+  const server = historyServer();
+  server.add("A", "AC");
+  for (let i = 0; i < 199; i++) server.add("B", "WA");
+  for (let i = 0; i < 30; i++) server.add("C", "WA");
+  const history = newSubmissionHistory(); // nothing remembered
+  const rows = await refreshSubmissionHistory(history, ["A", "B", "C"], 200, server.list);
+  assert.equal(rows.length, 230);
+  assert.equal(onProblem(rows, "A")[0].final_verdict, "AC");
+  assert.equal(onProblem(rows, "B")[0].attempt_no, 199);
+  assert.equal(onProblem(rows, "C")[0].attempt_no, 30);
+});
+
+test("a per-problem read that fails is retried one request at a time, never as a burst", async () => {
+  const server = historyServer();
+  for (const label of ["A", "B", "C"]) server.add(label, "AC");
+  for (let i = 0; i < 100; i++) server.add("B", "WA");
+  for (let i = 0; i < 150; i++) server.add("C", "WA");
+  const history = newSubmissionHistory();
+  const refresh = () => refreshSubmissionHistory(history, ["A", "B", "C"], 200, server.list);
+  server.fail("B");
+  let rows = await refresh();
+  // The newest rows still arrive; the read stops at the failure.
+  assert.deepEqual(server.calls, ["*", "A", "B"]);
+  assert.equal(onProblem(rows, "A").length, 1);
+  assert.equal(onProblem(rows, "B").length, 50, "only what the newest 200 held");
+  server.calls.length = 0;
+  rows = await refresh();
+  assert.deepEqual(server.calls, ["*", "B"]);
+  server.fail(null);
+  server.calls.length = 0;
+  rows = await refresh();
+  assert.deepEqual(server.calls, ["*", "B", "C"]);
+  assert.equal(onProblem(rows, "B").length, 101);
+  assert.equal(onProblem(rows, "C")[0].attempt_no, 151);
+});
+
+test("a newer reply replaces what was remembered about the same submission", async () => {
+  const history = newSubmissionHistory();
+  const pages = [
+    [submission({ uid: "s-9", status: "queued", verdict: null })],
+    [submission({ uid: "s-9", status: "completed", verdict: "AC" })],
+  ];
+  const list = async () => pages.shift();
+  await refreshSubmissionHistory(history, ["A"], 200, list);
+  const rows = await refreshSubmissionHistory(history, ["A"], 200, list);
+  assert.equal(rows.length, 1);
+  assert.equal(toAttemptRecords(rows)[0].final_verdict, "AC");
+});
+
+test("the history request asks for the API's largest page", async () => {
+  const { readFileSync } = await import("node:fs");
+  const api = readFileSync(new URL("../../../lib/proctor-api.ts", import.meta.url), "utf8");
+  assert.match(api, /export const SUBMISSION_HISTORY_LIMIT = 200;/);
+  assert.match(api, /\/submissions\?limit=\$\{SUBMISSION_HISTORY_LIMIT\}\$\{label\}/);
+  assert.match(api, /`&problem_label=\$\{encodeURIComponent\(problemLabel\)\}`/);
 });

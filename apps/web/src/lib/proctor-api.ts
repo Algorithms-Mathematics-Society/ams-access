@@ -1039,16 +1039,21 @@ export function newIdempotencyKey(): string {
   return `sub-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** The most rows one history request can return: ams-api answers the newest
+ * `min(limit, 200)`, and only 100 when `limit` is not sent. There is no
+ * offset or cursor; `problem_label` is the only other way to narrow it. */
+export const SUBMISSION_HISTORY_LIMIT = 200;
+
 /** This candidate's own attempts. There is no leaderboard endpoint, by
  * design — candidates see their own results and nobody else's. */
 export async function listMySubmissions(
   sessionUid: string,
   problemLabel?: string
 ): Promise<SubmissionResult[]> {
-  const query = problemLabel ? `?problem_label=${encodeURIComponent(problemLabel)}` : "";
+  const label = problemLabel ? `&problem_label=${encodeURIComponent(problemLabel)}` : "";
   return request<SubmissionResult[]>(
     "GET",
-    `/participant/sessions/${encodeURIComponent(sessionUid)}/submissions${query}`
+    `/participant/sessions/${encodeURIComponent(sessionUid)}/submissions?limit=${SUBMISSION_HISTORY_LIMIT}${label}`
   );
 }
 

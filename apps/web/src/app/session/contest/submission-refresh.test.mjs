@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { newSubmissionHistory, refreshSubmissionHistory } from "./attempt-adapter.ts";
 
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 // Exercise the actual local hooks without mounting unrelated native effects.
@@ -44,8 +45,15 @@ function harness() {
     setSubmissionHistoryStatus: set("history"),
     setAllSubmissionsList: set("attempts"),
     setTestResults: set("results"),
-    listMySubmissions: (session) =>
-      new Promise((resolve, reject) => requests.push({ session, resolve, reject })),
+    listMySubmissions: (session, label) =>
+      new Promise((resolve, reject) => requests.push({ session, label, resolve, reject })),
+    // The real history fold; the fixtures' rows are already in the room's shape.
+    newSubmissionHistory,
+    refreshSubmissionHistory: (history, labels, limit, list) =>
+      refreshSubmissionHistory(history, labels, limit, async (label) =>
+        (await list(label)).map((row) => ({ uid: row.id, ...row }))
+      ),
+    SUBMISSION_HISTORY_LIMIT: 3,
     toAttemptRecords: (records) => records,
     mergeAttemptTestResults: (previous, attempts) => ({
       ...previous,
@@ -247,4 +255,45 @@ test("an older history response cannot erase an accepted POST receipt", async ()
   assert.equal(h.state.attempts.length, 1);
   assert.equal(h.state.attempts[0].status, "COMPLETED");
   assert.equal(h.owner().accepted.size, 0);
+});
+
+// B-08: the history endpoint answers a window. What an earlier reply showed
+// must still be on screen when later submissions push it out of that window.
+test("a full history reply reads each problem once and keeps what it has already seen", async () => {
+  const h = harness();
+  const row = (id, problem) => ({ id, problem_id: problem, status: "COMPLETED", testcases: [] });
+  const refresh = h.render();
+  const first = refresh();
+  await flush();
+  assert.equal(h.requests[0].label, undefined);
+  h.requests[0].resolve([row("b3", "B"), row("b2", "B"), row("b1", "B")]); // full: limit is 3
+  await flush();
+  assert.equal(h.requests[1].label, "A");
+  h.requests[1].resolve([row("a1", "A")]);
+  await flush();
+  assert.equal(h.requests[2].label, "B");
+  h.requests[2].resolve([row("b3", "B"), row("b2", "B"), row("b1", "B")]);
+  await first;
+  const shown = () =>
+    h.state.attempts
+      .map((a) => a.id)
+      .sort()
+      .join(" ");
+  assert.equal(shown(), "a1 b1 b2 b3");
+
+  // Later refreshes are one request each: no problem is read twice.
+  const second = refresh();
+  await flush();
+  assert.equal(h.requests.length, 4);
+  h.requests[3].resolve([row("b6", "B"), row("b5", "B"), row("b4", "B")]);
+  await second;
+  assert.equal(h.requests.length, 4);
+  assert.equal(shown(), "a1 b1 b2 b3 b4 b5 b6");
+
+  // Another session starts with nothing remembered.
+  const other = h.render("B")();
+  await flush();
+  h.requests[4].resolve([]);
+  await other;
+  assert.equal(h.state.attempts.length, 0);
 });

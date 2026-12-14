@@ -195,7 +195,13 @@ import {
 } from "./announcements";
 import { AnnouncementOverlay } from "./components/AnnouncementOverlay";
 import { releaseCandidateQuestionAssets } from "./candidate-question-projection";
-import { mergeAttemptTestResults, toAttemptRecords } from "./attempt-adapter";
+import {
+  mergeAttemptTestResults,
+  newSubmissionHistory,
+  refreshSubmissionHistory,
+  toAttemptRecords,
+  type SubmissionHistory,
+} from "./attempt-adapter";
 import {
   enqueue as enqueueViolation,
   flush as flushViolationQueue,
@@ -240,6 +246,7 @@ import {
   listAnnouncements,
   listDrafts,
   listMySubmissions,
+  SUBMISSION_HISTORY_LIMIT,
   logout,
   saveDraft,
   type Draft,
@@ -1120,6 +1127,7 @@ export default function ContestPageClient() {
     pending: Promise<void> | null;
     queued: Promise<void> | null;
     accepted: Map<string, SubmissionAttemptRecord>;
+    history: SubmissionHistory;
   } | null>(null);
 
   useEffect(() => {
@@ -1129,6 +1137,7 @@ export default function ContestPageClient() {
       pending: null,
       queued: null,
       accepted: new Map<string, SubmissionAttemptRecord>(),
+      history: newSubmissionHistory(),
     };
     submissionRefreshRef.current = owner;
     return () => {
@@ -1151,7 +1160,14 @@ export default function ContestPageClient() {
           if (!isCurrent()) return;
           // This session-wide list excludes Runs. Keep their separate polling
           // and results intact; the active problem's history is derived below.
-          const attempts = toAttemptRecords(await listMySubmissions(sessionId));
+          const attempts = toAttemptRecords(
+            await refreshSubmissionHistory(
+              owner.history,
+              questions.map((question) => question.id),
+              SUBMISSION_HISTORY_LIMIT,
+              (label) => listMySubmissions(sessionId, label)
+            )
+          );
           if (!isCurrent()) return;
           for (const attempt of attempts) owner.accepted.delete(attempt.id);
           // A GET started before acceptance may not contain the new attempt.

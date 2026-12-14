@@ -103,6 +103,63 @@ export function toAttemptRecords(submissions: SubmissionResult[]): AttemptRecord
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }
 
+/**
+ * Every submission this session has been told about, by uid.
+ *
+ * The history endpoint returns a window (the newest 200 at most), so a list
+ * built from one reply forgets whatever fell out of it: past the window an
+ * accepted problem read as never attempted and attempt numbers stopped
+ * counting. Submissions never leave the server, so the room keeps what it has
+ * seen and folds each reply in. `backfilled` holds the problems whose own
+ * history has been read; see `refreshSubmissionHistory`.
+ */
+export type SubmissionHistory = {
+  rows: Map<string, SubmissionResult>;
+  backfilled: Set<string>;
+};
+
+export function newSubmissionHistory(): SubmissionHistory {
+  return { rows: new Map(), backfilled: new Set() };
+}
+
+/**
+ * One refresh: the session's newest rows, folded into `history`.
+ *
+ * `list()` is the session-wide request and `list(label)` the same request
+ * narrowed to one problem, each answering at most `limit` rows. A full
+ * session-wide reply means older rows may be missing, which is the one time a
+ * per-problem read is needed: once per problem, in order, and only while the
+ * replies keep coming back full. A read that fails is tried again on a later
+ * refresh, one request at a time, so this cannot become a burst.
+ *
+ * What is left: more than `limit` submissions on a single problem, read after
+ * a restart. The API has no way to page past that.
+ */
+export async function refreshSubmissionHistory(
+  history: SubmissionHistory,
+  problemLabels: readonly string[],
+  limit: number,
+  list: (problemLabel?: string) => Promise<SubmissionResult[]>
+): Promise<SubmissionResult[]> {
+  const fold = (page: SubmissionResult[]) => {
+    for (const row of page) history.rows.set(row.uid, row);
+  };
+  const page = await list();
+  fold(page);
+  if (page.length >= limit) {
+    for (const label of problemLabels) {
+      if (!label || history.backfilled.has(label)) continue;
+      try {
+        fold(await list(label));
+      } catch {
+        break;
+      }
+      history.backfilled.add(label);
+    }
+  }
+  return [...history.rows.values()];
+}
+
 /** Reuse results from list refreshes without discarding separately polled runs. */
 export function mergeAttemptTestResults(
   previous: Record<string, TestcaseResult[]>,
