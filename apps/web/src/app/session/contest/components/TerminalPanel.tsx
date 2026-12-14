@@ -533,6 +533,7 @@ export function TerminalPanel({
                 examples={custom ? customExamples : sampleExamples}
                 cpScoring={cpScoring}
                 points={!showRun && cpScoring === "ioi" ? (latestAttempt?.score ?? null) : null}
+                failureNote={latestAttempt?.error_message}
                 stale={showRun && Boolean(view.sourceChanged)}
                 emptyHint={
                   custom
@@ -616,13 +617,15 @@ export function TerminalPanel({
                       </Text>
                     }
                   />
-                ) : latestAttemptTests && latestAttemptTests.length > 0 ? (
+                ) : latestAttemptTests?.length &&
+                  latestAttemptPassed === latestAttemptTests.length ? (
                   <Text type="supporting" style={{ color: "var(--color-text-green)" }}>
                     All visible tests passed.
                   </Text>
                 ) : (
                   <Text type="supporting" color="secondary">
-                    Test-case details will appear here when the judge returns them.
+                    {latestAttempt.error_message ||
+                      "Test-case details will appear here when the judge returns them."}
                   </Text>
                 )}
               </VStack>

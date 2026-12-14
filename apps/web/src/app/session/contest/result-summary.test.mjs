@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  RUN_FAILED_NOTE,
   resultSummary,
   candidateCheckFailed,
   pointsLabel,
@@ -80,7 +81,8 @@ function renderedPanel(props) {
           useEffect: () => {},
         };
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
-      if (name === "../result-summary") return { resultSummary, candidateCheckFailed };
+      if (name === "../result-summary")
+        return { resultSummary, candidateCheckFailed, RUN_FAILED_NOTE };
       if (name === "../sample-join") return { sampleOrdinals: () => [], exampleFor: () => null };
       if (name === "../family-summary") return { GATE_KIND: "symbolic" };
       return new Proxy({}, { get: (_, key) => String(key) });
@@ -176,4 +178,47 @@ test("the Attempts banner names the failing test from the fields the API sends",
   assert.match(panel, /tr\.testcase_no \?\? tr\.test_number \?\? originalIndex \+ 1/);
   assert.match(client, /const latestAttemptFirstFailed = firstFailedTest\(latestAttemptTests\);/);
   assert.doesNotMatch(panel, /latestAttemptFirstFailed\.test_number/);
+});
+
+// B-06: ams-api tells the candidate about a FAILED submission in
+// `error_message` (services/evaluation.py FAILED_SUBMISSION_MESSAGE). The room
+// never rendered it and said the opposite: ask before resubmitting, it may
+// count as another attempt.
+const SERVER_FAILED_MESSAGE =
+  "System error: the judge could not finish this submission. It was not counted against you. Please submit again.";
+test("a failed judging shows the server's sentence and never contradicts it", () => {
+  for (const code of ["SE", "IE", "FAILED"]) {
+    assert.doesNotMatch(
+      resultSummary(code).explanation,
+      /may count as another attempt|before resubmitting/
+    );
+    assert.equal(
+      resultSummary(code, false, SERVER_FAILED_MESSAGE).explanation,
+      SERVER_FAILED_MESSAGE
+    );
+    assert.match(
+      resultSummary(code, false, "  ").explanation,
+      /not a verdict that your code is wrong/
+    );
+  }
+  // The note is about judging that never completed, and nothing else.
+  assert.equal(resultSummary("WA", false, SERVER_FAILED_MESSAGE).explanation, "");
+
+  const submission = renderedPanel({
+    verdict: "FAILED",
+    submitted: true,
+    failureNote: SERVER_FAILED_MESSAGE,
+  });
+  assert.match(submission, /Judging could not be completed/);
+  assert.match(submission, /It was not counted against you\. Please submit again\./);
+  assert.doesNotMatch(submission, /invigilator|another attempt/);
+
+  // Under a Run nothing was submitted: no word about submitting or attempts,
+  // even when a submission's note is passed alongside.
+  const run = renderedPanel({ verdict: "SE", failureNote: SERVER_FAILED_MESSAGE });
+  assert.match(run, new RegExp(RUN_FAILED_NOTE.replaceAll(".", "\\.")));
+  assert.doesNotMatch(run, /submit again|another attempt|invigilator/);
+
+  const terminal = readFileSync(new URL("./components/TerminalPanel.tsx", import.meta.url), "utf8");
+  assert.match(terminal, /failureNote=\{latestAttempt\?\.error_message\}/);
 });

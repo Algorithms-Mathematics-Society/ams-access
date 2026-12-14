@@ -10,7 +10,23 @@ const WORDS: Record<string, string> = {
   PE: "Presentation error",
   ILE: "Idleness limit exceeded",
 };
-export function resultSummary(verdict: string | null | undefined, compileFailed = false) {
+/** Under a Run the judge could not finish. Nothing was submitted, so there is
+ *  no attempt to count and nothing to ask an invigilator about. */
+export const RUN_FAILED_NOTE =
+  "The judge could not finish this run. Nothing was submitted and nothing counts against you. Run your code again.";
+
+/**
+ * `failureNote` is what to say when judging never completed: the server's own
+ * sentence for a FAILED submission (`error_message`: it was not counted, submit
+ * again), or `RUN_FAILED_NOTE` under a Run. The client's fallback used to tell
+ * the candidate to ask before resubmitting because it "may count as another
+ * attempt", the opposite of what the server says about that same row.
+ */
+export function resultSummary(
+  verdict: string | null | undefined,
+  compileFailed = false,
+  failureNote?: string | null
+) {
   const code = String(verdict ?? "")
     .trim()
     .toUpperCase();
@@ -19,7 +35,8 @@ export function resultSummary(verdict: string | null | undefined, compileFailed 
       title: "Judging could not be completed",
       tone: "unknown" as const,
       explanation:
-        "This is not a verdict that your code is wrong. Keep your work and check the result again. Ask an invigilator before resubmitting; another submission may count as another attempt.",
+        failureNote?.trim() ||
+        "This is not a verdict that your code is wrong. Keep your work and check the result again. If it stays like this, ask an invigilator.",
     };
   if (["QUEUED", "PENDING", "RUNNING"].includes(code))
     return {

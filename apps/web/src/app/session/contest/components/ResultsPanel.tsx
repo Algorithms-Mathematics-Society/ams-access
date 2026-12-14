@@ -3,7 +3,12 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { Button } from "@astryxdesign/core/Button";
-import { resultSummary, candidateCheckFailed, pointsLabel } from "../result-summary";
+import {
+  resultSummary,
+  candidateCheckFailed,
+  pointsLabel,
+  RUN_FAILED_NOTE,
+} from "../result-summary";
 import { outputText } from "../execution-output";
 import { GATE_KIND } from "../family-summary";
 import { behaviourLanguage, ruleLanguage, shortChip } from "../rule-language";
@@ -138,6 +143,7 @@ export function ResultsPanel({
   onRunAsCustom,
   cpScoring = null,
   points = null,
+  failureNote = null,
 }: {
   tests: TestRow[] | null | undefined;
   /** The overall verdict. Null while judging. */
@@ -168,6 +174,8 @@ export function ResultsPanel({
    *  Codeforces verdict, and (IOI) shows the points this attempt earned. */
   cpScoring?: "icpc" | "ioi" | null;
   points?: number | null;
+  /** The server's sentence about a submission it could not judge. */
+  failureNote?: string | null;
 }) {
   const rows = useMemo(() => tests ?? [], [tests]);
   const ordinals = useMemo(() => sampleOrdinals(rows), [rows]);
@@ -244,7 +252,7 @@ export function ResultsPanel({
         tone: "unknown",
         explanation: "No expected output was provided.",
       }
-    : resultSummary(verdict, Boolean(compileFailed));
+    : resultSummary(verdict, Boolean(compileFailed), submitted ? failureNote : RUN_FAILED_NOTE);
   const judgedCount = customRun ? rows.filter((row) => row.verdict).length : rows.length;
   const headline =
     cpScoring && submitted && summary.tone === "failure"
