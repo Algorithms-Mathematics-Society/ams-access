@@ -3650,7 +3650,10 @@ export default function ContestPageClient() {
             serverNow()
           )
         ) {
-          handleContestExpiry();
+          // Through the ref, like the countdown: this effect outlives the
+          // render that created it, and that render's handler has a stale
+          // bell state and a stale draft.
+          expiryHandlerRef.current();
         } else {
           // A locally rung bell is provisional. The server, on a clock just
           // re-synced from this response, says time remains — so it does.
