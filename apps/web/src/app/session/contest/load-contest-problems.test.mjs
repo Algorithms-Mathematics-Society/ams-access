@@ -184,3 +184,15 @@ test("no attachments, or an empty one, leaves the language template in charge", 
   );
   assert.equal(polygon.starter_code, null);
 });
+
+test("B-10 the server label travels with the question, for every surface to show", () => {
+  const paper = ["B", "A", "AA"].map((label, i) => toCandidateQuestion(projection({ label }), i));
+  assert.deepEqual(
+    paper.map((q) => [q.id, q.label]),
+    [
+      ["B", "B"],
+      ["A", "A"],
+      ["AA", "AA"],
+    ]
+  );
+});

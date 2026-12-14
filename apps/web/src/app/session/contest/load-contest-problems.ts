@@ -68,6 +68,7 @@ export function toCandidateQuestion(
     // submission and draft endpoints take, and unlike a uuid it is the thing
     // the candidate sees on screen and says out loud to an invigilator.
     id: projection.label,
+    label: projection.label,
     title: projection.title,
     description: projection.statement.markdown,
     starter_code: starter?.source ?? null,

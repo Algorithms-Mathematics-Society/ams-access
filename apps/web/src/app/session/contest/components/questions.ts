@@ -32,6 +32,8 @@ export type CpQuestionInfo = {
 
 export type Question = {
   id: string;
+  /** The organiser's label for the problem, when the server sent one. */
+  label?: string;
   title: string;
   description: string | null;
   starter_code: string | null;

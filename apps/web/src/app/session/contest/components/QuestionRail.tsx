@@ -4,6 +4,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import { problemLetter } from "./problem-letter";
 import { type Question } from "./questions";
 
 const QUESTION_PREFIX = /^[A-Z][.):]\s*/;
@@ -158,7 +159,7 @@ export const QuestionRail = memo(function QuestionRail({
         {questions.length === 0 && !sidebarCollapsed && <Text type="supporting">No questions</Text>}
         {questions.map((q, i) => {
           const qStatus = questionStatusMap[q.id];
-          const letter = teamPartLabels ? q.id : String.fromCharCode(65 + i);
+          const letter = problemLetter(q, i);
           const displayTitle = q.title.startsWith(letter)
             ? q.title.replace(QUESTION_PREFIX, "")
             : q.title;
@@ -244,7 +245,9 @@ export const QuestionRail = memo(function QuestionRail({
                     justify="center"
                     style={{
                       flexShrink: 0,
-                      width: "var(--spacing-8)",
+                      // A label is up to 8 characters: the box grows, never clips.
+                      minWidth: "var(--spacing-8)",
+                      paddingInline: letter.length > 2 ? "var(--spacing-1)" : undefined,
                       height: "var(--spacing-8)",
                       borderRadius: "var(--radius-element)",
                       color: statusColor,
