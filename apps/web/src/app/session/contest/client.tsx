@@ -93,6 +93,7 @@ import {
   attemptsForProblem,
   isPendingSubmissionStatus,
   isUiBlockingPending,
+  shouldPollVerdicts,
   submitRefusal,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
@@ -1221,15 +1222,16 @@ export default function ContestPageClient() {
   }, [activeQ, sessionId, fetchSubmissions]);
 
   useEffect(() => {
-    const hasPending = submissionsList.some((sub) => isPendingSubmissionStatus(sub.status));
-    if (!hasPending) return;
+    const due = () => shouldPollVerdicts(allSubmissionsList, activeQLabel, serverNow());
+    if (!due()) return;
 
     const interval = setInterval(() => {
-      fetchSubmissions();
+      if (due()) fetchSubmissions();
+      else clearInterval(interval);
     }, 2000);
 
     return () => clearInterval(interval);
-  }, [submissionsList, fetchSubmissions]);
+  }, [allSubmissionsList, activeQLabel, fetchSubmissions]);
 
   const toggleExpandAttempt = useCallback((attemptId: string) => {
     setExpandedAttemptId((current) => (current === attemptId ? null : attemptId));

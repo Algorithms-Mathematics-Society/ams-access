@@ -73,6 +73,31 @@ export function isUiBlockingPending(
 }
 
 /**
+ * Whether the verdict poll should be running.
+ *
+ * It used to look only at the problem on screen. Submit on A, move to B, and
+ * A's row stayed queued in the rail and the solved count until the next switch
+ * or submit, however long ago the judge had answered.
+ *
+ * The problem on screen is polled for as long as it has a pending row, as
+ * before. A pending row elsewhere is polled only while it is recent, on the
+ * server's clock: one stuck row on a problem the candidate has left must not
+ * turn into a request every two seconds for the rest of the session.
+ */
+export function shouldPollVerdicts(
+  attempts: readonly SubmissionAttemptRecord[],
+  activeProblemLabel: string,
+  nowMs: number
+): boolean {
+  return attempts.some(
+    (attempt) =>
+      isPendingSubmissionStatus(attempt.status) &&
+      (attempt.problem_id === activeProblemLabel ||
+        isUiBlockingPending(attempt.status, attempt.created_at, nowMs))
+  );
+}
+
+/**
  * What a refused Submit POST means for the idempotency key it was sent with.
  *
  * The rule the key exists for: while the outcome is unknown, the same key is

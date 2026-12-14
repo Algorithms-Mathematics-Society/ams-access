@@ -4,6 +4,10 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { newSubmissionHistory, refreshSubmissionHistory } from "./attempt-adapter.ts";
+import * as submissionState from "./submission-state.ts";
+const { attemptsForProblem, isPendingSubmissionStatus } = submissionState;
+// Absent before the B-09 fix; the harness then runs the effect as it was.
+const shouldPollVerdicts = submissionState.shouldPollVerdicts;
 
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 // Exercise the actual local hooks without mounting unrelated native effects.
@@ -296,4 +300,79 @@ test("a full history reply reads each problem once and keeps what it has already
   h.requests[4].resolve([]);
   await other;
   assert.equal(h.state.attempts.length, 0);
+});
+
+// B-09: the rail is the only place a candidate on B can see A's verdict, so
+// the verdict poll must run while a recent submission on any problem is pending.
+function pollHarness(attempts, activeLabel, nowMs) {
+  const from = source.indexOf("  const activeQLabel = questions[activeQ]?.id");
+  const to = source.indexOf("  const toggleExpandAttempt", from);
+  assert.ok(from >= 0 && to > from);
+  const { outputText: js } = ts.transpileModule(
+    `function render(questions, activeQ, allSubmissionsList, sessionId) {${source.slice(from, to)}}`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }
+  );
+  const poll = { fetches: 0, timers: new Map(), now: nowMs };
+  let nextTimer = 0;
+  const context = {
+    useMemo: (fn) => fn(),
+    // Mount effects only; the first one is the fetch on a problem switch.
+    useEffect: (effect) => effect(),
+    attemptsForProblem,
+    isPendingSubmissionStatus,
+    shouldPollVerdicts,
+    serverNow: () => poll.now,
+    fetchSubmissions: () => poll.fetches++,
+    setInterval: (fn) => {
+      poll.timers.set(++nextTimer, fn);
+      return nextTimer;
+    },
+    clearInterval: (id) => poll.timers.delete(id),
+  };
+  vm.runInNewContext(js, context);
+  context.render(
+    [{ id: "A" }, { id: "B" }],
+    ["A", "B"].indexOf(activeLabel),
+    attempts,
+    "session-1"
+  );
+  poll.fetches = 0; // discount the switch fetch
+  poll.tick = () => [...poll.timers.values()].forEach((fn) => fn());
+  return poll;
+}
+const NOW = Date.parse("2026-12-15T10:00:00Z");
+const onA = (status, ageMs = 10_000) => ({
+  id: "a-1",
+  problem_id: "A",
+  attempt_no: 1,
+  status,
+  created_at: new Date(NOW - ageMs).toISOString(),
+});
+
+test("a verdict pending on another problem keeps arriving while the candidate works elsewhere", () => {
+  const poll = pollHarness([onA("QUEUED")], "B", NOW);
+  assert.equal(poll.timers.size, 1, "no poll was armed for A's pending submission");
+  poll.tick();
+  assert.equal(poll.fetches, 1);
+  // Nothing pending anywhere: no poll.
+  assert.equal(pollHarness([onA("COMPLETED")], "B", NOW).timers.size, 0);
+});
+
+test("a stuck submission on another problem does not poll for the rest of the session", () => {
+  // Old and still queued on A while the candidate is on B: left to the next
+  // switch or submit, as before.
+  assert.equal(pollHarness([onA("QUEUED", 10 * 60_000)], "B", NOW).timers.size, 0);
+  // It goes stale while being polled: the poll stops itself.
+  const poll = pollHarness([onA("QUEUED", 60_000)], "B", NOW);
+  poll.tick();
+  assert.equal(poll.fetches, 1);
+  poll.now = NOW + 10 * 60_000;
+  poll.tick();
+  assert.equal(poll.fetches, 1);
+  assert.equal(poll.timers.size, 0);
+  // The problem on screen is polled for as long as it is pending, as before.
+  const active = pollHarness([onA("RUNNING", 10 * 60_000)], "A", NOW);
+  assert.equal(active.timers.size, 1);
+  active.tick();
+  assert.equal(active.fetches, 1);
 });
