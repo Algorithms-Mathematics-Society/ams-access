@@ -6,6 +6,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { BackToHomeButton } from "@/components/BackToHomeButton";
+import { loadGateCopy } from "../entry-wait";
 export { ENTRY_WAIT_PHASES, entryWaitPhase } from "../entry-wait";
 export function BootScreen({
   label,
@@ -59,6 +60,7 @@ export function ContestLoadErrorScreen({
   onRetry,
   exitTo = "/home",
 }: ContestLoadErrorScreenProps) {
+  const copy = loadGateCopy(loadError);
   return (
     <AppShell height="fill" style={{ height: "100dvh" }}>
       <VStack
@@ -67,8 +69,9 @@ export function ContestLoadErrorScreen({
         style={{ minHeight: "100%", padding: "var(--spacing-6)" }}
       >
         <VStack gap={5} style={{ width: "100%", maxWidth: "calc(var(--spacing-10) * 14)" }}>
-          <Heading level={1}>Unable to open your contest</Heading>
-          <Banner status="error" title="Contest load error" description={loadError} />
+          <Heading level={1}>{copy.heading}</Heading>
+          <Banner status={copy.status} title={copy.title} description={loadError} />
+          {copy.hint && <Text color="secondary">{copy.hint}</Text>}
 
           {onRetry && <Button label="Retry" variant="primary" onClick={onRetry} />}
           {/* Always offered, even when cleanup failed: the release is local

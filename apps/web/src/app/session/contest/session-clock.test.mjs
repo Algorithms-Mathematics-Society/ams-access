@@ -66,8 +66,10 @@ test("time formats as HH:MM:SS", () => {
 test("an unknown deadline renders as dashes, not zeros", () => {
   // Zeros read as "your time is up". Dashes read as "we do not know yet",
   // which is the truth.
-  assert.equal(formatRemaining(null), "—:—:—");
+  assert.equal(formatRemaining(null), "--:--:--");
   assert.notEqual(formatRemaining(null), "00:00:00");
+  // C-07: the house writing rule bans U+2014 from anything a candidate reads.
+  assert.doesNotMatch(formatRemaining(null), /\u2014/);
 });
 
 test("negative input still formats as zero", () => {
@@ -96,13 +98,13 @@ test("a practice contest says it has no time limit", () => {
   assert.equal(countdownLabel(snapshot, formatRemaining(null)), "No time limit");
 });
 
-test("a clock we have not synced yet still shows em-dashes", () => {
+test("a clock we have not synced yet still shows dashes", () => {
   // A candidate whose contest metadata failed to load must NOT be told they
   // have unlimited time.
-  assert.equal(countdownLabel({ endsAtMs: null, phase: "running" }, "—:—:—"), "—:—:—");
+  assert.equal(countdownLabel({ endsAtMs: null, phase: "running" }, "--:--:--"), "--:--:--");
   assert.equal(
-    countdownLabel({ endsAtMs: null, phase: "running", untimed: false }, "—:—:—"),
-    "—:—:—"
+    countdownLabel({ endsAtMs: null, phase: "running", untimed: false }, "--:--:--"),
+    "--:--:--"
   );
 });
 

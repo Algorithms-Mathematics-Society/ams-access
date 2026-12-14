@@ -1,0 +1,61 @@
+// C-07: what the candidate is told at the bell and at the door.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { AUTO_FINISH_AFTER_BELL_MS, bellNotice } from "./session-clock.ts";
+import { loadGateCopy } from "./entry-wait.ts";
+
+const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const gate = readFileSync(new URL("./components/GateScreens.tsx", import.meta.url), "utf8");
+
+test("the bell says the computer stays locked until Finish contest, and when it unlocks by itself", () => {
+  const notice = bellNotice();
+  assert.match(notice, /contest has ended/i);
+  assert.match(notice, /stays locked until you press Finish contest/);
+  const minutes = AUTO_FINISH_AFTER_BELL_MS / 60_000;
+  assert.equal(minutes, 10);
+  assert.match(notice, new RegExp(`by itself after ${minutes} minutes`));
+  assert.doesNotMatch(notice, /—/);
+});
+
+test("the notice and the auto-finish timer read the same constant", () => {
+  assert.match(client, /\? bellNotice\(\)/, "the bell banner must use bellNotice()");
+  assert.match(
+    client,
+    /setTimeout\(\s*\(\) => void finishHandlerRef\.current\(\),\s*AUTO_FINISH_AFTER_BELL_MS\s*\)/
+  );
+  assert.doesNotMatch(client, /finishHandlerRef\.current\(\), 10 \* 60_000/);
+});
+
+test("the Judge error verdict is written without the banned dash", () => {
+  const label = /\bIE: "([^"]+)"/.exec(client)?.[1];
+  assert.ok(label);
+  assert.match(label, /^Judge error\. Please retry\.?$/);
+});
+
+test("waiting for the session or the start is shown as waiting, not as a failure", () => {
+  // The loader's own sentences, read from the source so a reworded one fails here.
+  const waiting = [
+    /"(Waiting for the server to open your session\.[^"]*)"/,
+    /"(The contest has not started yet\.[^"]*)"/,
+  ].map((pattern) => pattern.exec(client)?.[1]);
+  for (const message of waiting) {
+    assert.ok(message);
+    const copy = loadGateCopy(message);
+    assert.equal(copy.status, "info");
+    assert.doesNotMatch(`${copy.heading} ${copy.title}`, /unable|error|fail/i);
+    // The automatic retry is bounded, so the screen must say what to do after it.
+    assert.match(copy.hint, /press Retry/);
+  }
+  const failure = loadGateCopy(
+    "Unable to load contest. Return to your contest list and try again."
+  );
+  assert.deepEqual(failure, {
+    status: "error",
+    heading: "Unable to open your contest",
+    title: "Contest load error",
+    hint: null,
+  });
+  assert.match(gate, /loadGateCopy\(loadError\)/);
+  assert.doesNotMatch(gate, /<Banner status="error" title="Contest load error"/);
+});

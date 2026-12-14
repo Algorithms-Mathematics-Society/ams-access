@@ -217,7 +217,14 @@ import {
   workspaceFingerprint,
   workspaceFromFiles,
 } from "./source-workspace";
-import { isBell, paperIsOpen, type ClockPhase, type ClockSnapshot } from "./session-clock";
+import {
+  AUTO_FINISH_AFTER_BELL_MS,
+  bellNotice,
+  isBell,
+  paperIsOpen,
+  type ClockPhase,
+  type ClockSnapshot,
+} from "./session-clock";
 import {
   connectionLevel,
   initialHeartbeatState,
@@ -3240,7 +3247,7 @@ export default function ContestPageClient() {
   finishHandlerRef.current = handleSubmitConfirmed;
   useEffect(() => {
     if (!bellRung) return;
-    const id = setTimeout(() => void finishHandlerRef.current(), 10 * 60_000);
+    const id = setTimeout(() => void finishHandlerRef.current(), AUTO_FINISH_AFTER_BELL_MS);
     return () => clearTimeout(id);
   }, [bellRung]);
 
@@ -4872,7 +4879,7 @@ export default function ContestPageClient() {
       ? "An invigilator ended this session."
       : "This session has already been submitted."
     : bellRung
-      ? "The contest has ended. You can review your code and previous submissions, but not edit or submit new code."
+      ? bellNotice()
       : !paperIsOpen({ endsAtMs: null, phase: contestPhase })
         ? "The contest has not started yet."
         : editorLocked
@@ -4914,7 +4921,7 @@ export default function ContestPageClient() {
     CE: "Didn’t compile",
     OLE: "Too much output",
     SE: "Judging failed",
-    IE: "Judge error — please retry",
+    IE: "Judge error. Please retry.",
   };
   // The same derivation, per kind of run, so each tab reads its own results
   // instead of both reading whichever ran last.
