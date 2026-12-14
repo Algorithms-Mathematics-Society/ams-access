@@ -108,6 +108,7 @@ import {
   type ProblemSectionKey,
 } from "./components/markdown";
 import { VERDICT_COLORS, VERDICT_BG, VERDICT_BORDER } from "./components/verdict-styles";
+import { firstFailedTest } from "./result-summary";
 import {
   LANGUAGE_ID_MAP,
   toLanguageId,
@@ -5059,8 +5060,7 @@ export default function ContestPageClient() {
   const latestAttemptPassed = latestAttemptTests
     ? latestAttemptTests.filter((tr: any) => tr.verdict === "AC").length
     : 0;
-  const latestAttemptFirstFailed =
-    latestAttemptTests?.find((tr: any) => tr.verdict !== "AC") ?? null;
+  const latestAttemptFirstFailed = firstFailedTest(latestAttemptTests);
   const submissionsByQuestion = useMemo(() => {
     const grouped: Record<string, any[]> = {};
     for (const sub of allSubmissionsList) {

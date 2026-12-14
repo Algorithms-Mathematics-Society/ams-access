@@ -23,6 +23,7 @@ import { ResultsPanel } from "./ResultsPanel";
 import type { CustomCase } from "../custom-cases";
 import { VerdictBadge } from "@/lib/VerdictBadge";
 import { isPublicSample, outputText } from "../execution-output";
+import { failedTestNote, failedTestTitle } from "../result-summary";
 import type { VerdictCode } from "@/lib/verdict";
 
 // Used only by the Attempts list's language chip — moved here verbatim
@@ -602,11 +603,7 @@ export function TerminalPanel({
                 {latestAttemptFirstFailed ? (
                   <Banner
                     status="error"
-                    title={
-                      latestAttemptFirstFailed.hidden || latestAttemptFirstFailed.is_hidden
-                        ? `Hidden test ${latestAttemptFirstFailed.test_number ?? ""} failed`
-                        : `Test ${latestAttemptFirstFailed.test_number ?? "?"} failed`
-                    }
+                    title={failedTestTitle(latestAttemptFirstFailed)}
                     description={
                       <Text type="supporting">
                         {latestAttemptFirstFailed.verdict ?? "Failed"}
@@ -614,10 +611,8 @@ export function TerminalPanel({
                           ` · ${latestAttemptFirstFailed.runtime_ms}ms`}
                         {latestAttemptFirstFailed.memory_kb != null &&
                           ` · ${Math.round(latestAttemptFirstFailed.memory_kb / 1024)}MB`}
-                        {(latestAttemptFirstFailed.message ||
-                          latestAttemptFirstFailed.status_message ||
-                          latestAttemptFirstFailed.error) &&
-                          ` · ${latestAttemptFirstFailed.message ?? latestAttemptFirstFailed.status_message ?? latestAttemptFirstFailed.error}`}
+                        {failedTestNote(latestAttemptFirstFailed) &&
+                          ` · ${failedTestNote(latestAttemptFirstFailed)}`}
                       </Text>
                     }
                   />
@@ -775,7 +770,7 @@ const AttemptRow = memo(function AttemptRow({
                     {passedCount} / {tests.length} test cases passed
                   </Text>
                   {visibleTests.map(({ tr, originalIndex }: any, idx: number) => {
-                    const testNumber = tr.test_number ?? originalIndex + 1;
+                    const testNumber = tr.testcase_no ?? tr.test_number ?? originalIndex + 1;
                     return (
                       <HStack
                         key={`${sub.id}-${testNumber}-${idx}`}

@@ -60,6 +60,35 @@ export function candidateCheckFailed(verdict: string | null | undefined): boolea
   );
 }
 
+/** One judged row as ams-api sends it (`TestcaseOut`: `testcase_no`,
+ *  `checker_message`), read with the names the room used before ams-api so a
+ *  stored row still renders. */
+type JudgedRow = {
+  verdict?: string | null;
+  testcase_no?: number | null;
+  checker_message?: string | null;
+  [legacy: string]: unknown;
+};
+
+/** The first row the candidate's code failed. A row with no verdict (an
+ *  output-only custom case, a row not judged yet) is not a failure. */
+export function firstFailedTest<T extends JudgedRow>(tests: readonly T[] | null | undefined) {
+  return tests?.find((row) => candidateCheckFailed(row.verdict)) ?? null;
+}
+
+export function failedTestTitle(row: JudgedRow): string {
+  const number = row.testcase_no ?? row.test_number;
+  return row.hidden || row.is_hidden
+    ? `Hidden test ${number ?? ""} failed`
+    : `Test ${number ?? "?"} failed`;
+}
+
+/** The judge's comment on a row, or "" when it sent none. */
+export function failedTestNote(row: JudgedRow): string {
+  const note = row.checker_message || row.message || row.status_message || row.error;
+  return typeof note === "string" ? note : "";
+}
+
 /** The points an IOI attempt earned, or null when the value is not a score.
  *  Two places at most, cut and never rounded up: a shown score must not
  *  reach a figure the real one did not (99.995 is not "100 points"). */

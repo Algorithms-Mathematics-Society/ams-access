@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resultSummary, candidateCheckFailed, pointsLabel } from "./result-summary.ts";
+import {
+  resultSummary,
+  candidateCheckFailed,
+  pointsLabel,
+  firstFailedTest,
+  failedTestTitle,
+  failedTestNote,
+} from "./result-summary.ts";
 import { outputText } from "./execution-output.ts";
 import { contestTimestamp, clockDifferenceMessage } from "./contest-information.ts";
 
@@ -134,4 +141,39 @@ test("IOI points read as a score, not as a float", () => {
   // Not a score: say nothing rather than "NaN points".
   for (const value of [null, undefined, NaN, Infinity, -5, "40"])
     assert.equal(pointsLabel(value), null);
+});
+
+// B-05: ams-api's TestcaseOut names the number `testcase_no` and the judge's
+// comment `checker_message`. The Attempts banner read `test_number` and
+// `message`, which nothing sends, so it always said "Test ? failed".
+test("the Attempts banner names the failing test from the fields the API sends", async () => {
+  const wire = [
+    { kind: "io", testcase_no: 6, label: "6", verdict: "AC", checker_message: "" },
+    { kind: "io", testcase_no: 7, label: "7", verdict: "WA", checker_message: "expected 4, got 5" },
+    { kind: "io", testcase_no: 9, label: "9", verdict: "TLE", checker_message: "" },
+  ];
+  const failed = firstFailedTest(wire);
+  assert.equal(failed, wire[1]);
+  assert.equal(failedTestTitle(failed), "Test 7 failed");
+  assert.equal(failedTestNote(failed), "expected 4, got 5");
+  assert.equal(failedTestNote(wire[2]), "");
+  // The names the room used before ams-api still read.
+  assert.equal(failedTestTitle({ verdict: "WA", test_number: 3 }), "Test 3 failed");
+  assert.equal(
+    failedTestTitle({ verdict: "WA", test_number: 3, is_hidden: true }),
+    "Hidden test 3 failed"
+  );
+  assert.equal(failedTestNote({ verdict: "RE", message: "signal 11" }), "signal 11");
+  assert.equal(failedTestTitle({ verdict: "WA" }), "Test ? failed");
+  // A row with no verdict is not the failure, and all-AC has none.
+  assert.equal(firstFailedTest([{ verdict: "" }, { verdict: null }, { verdict: "AC" }]), null);
+  assert.equal(firstFailedTest(null), null);
+
+  const { readFileSync } = await import("node:fs");
+  const panel = readFileSync(new URL("./components/TerminalPanel.tsx", import.meta.url), "utf8");
+  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  assert.match(panel, /title=\{failedTestTitle\(latestAttemptFirstFailed\)\}/);
+  assert.match(panel, /tr\.testcase_no \?\? tr\.test_number \?\? originalIndex \+ 1/);
+  assert.match(client, /const latestAttemptFirstFailed = firstFailedTest\(latestAttemptTests\);/);
+  assert.doesNotMatch(panel, /latestAttemptFirstFailed\.test_number/);
 });
