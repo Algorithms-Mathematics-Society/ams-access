@@ -36,7 +36,12 @@ export function submissionComparison(current: SourceSnapshot, submitted?: Source
     : "Code or language changed since submission";
 }
 
-export type FinishReceipt = { confirmed: boolean; draftSaved: boolean };
+/**
+ * `confirmed`: the server recorded this finish (the session is submitted).
+ * `closedByServer`: the server had already closed the session when the
+ * contest ended, so this request changed nothing and a retry never will.
+ */
+export type FinishReceipt = { confirmed: boolean; draftSaved: boolean; closedByServer?: true };
 
 /** Finishing acknowledges the session only; it never proves a failed draft save succeeded. */
 export async function requestFinish(deps: {
@@ -56,8 +61,15 @@ export async function requestFinish(deps: {
     if (deps.isCancelled?.()) return { confirmed: false, draftSaved };
     try {
       const response = await deps.finish();
-      if (response.ok) return { confirmed: true, draftSaved };
       const body = await response.json().catch(() => null);
+      if (response.ok) {
+        // Finish answers 200 for any session, and only an active one becomes
+        // submitted. The end-of-contest sweep may have closed it first.
+        const status = body && typeof body === "object" && "status" in body ? body.status : null;
+        return status === "abandoned"
+          ? { confirmed: false, closedByServer: true, draftSaved }
+          : { confirmed: true, draftSaved };
+      }
       const code = body && typeof body === "object" && "code" in body ? body.code : undefined;
       if (code === "SESSION_ALREADY_SUBMITTED") return { confirmed: true, draftSaved };
       // A deadline being over does not acknowledge this request or its drafts.

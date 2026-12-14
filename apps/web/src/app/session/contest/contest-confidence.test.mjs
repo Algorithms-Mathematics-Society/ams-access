@@ -342,3 +342,69 @@ test("leaving during a failed finish prevents further network attempts", async (
   assert.equal(h.state.releases, 0);
   assert.equal(h.state.active, "session-1");
 });
+
+// C-01: ams-api's finish only moves an ACTIVE session to SUBMITTED. Once the
+// end-of-contest sweep has marked the session abandoned (about a minute after
+// the end) it answers 200 with status "abandoned" and changes nothing.
+const sweptSession = { status: "abandoned", phase: "ended", ended_at: "2026-12-15T10:00:00Z" };
+
+test("a finish answered 200 for a session the server already closed is not a confirmed finish", async () => {
+  let calls = 0;
+  const receipt = await requestFinish({
+    save: async () => true,
+    finish: async () => {
+      calls++;
+      return { ok: true, json: async () => sweptSession };
+    },
+    wait: async () => {},
+  });
+  assert.deepEqual(receipt, { confirmed: false, closedByServer: true, draftSaved: true });
+  assert.equal(calls, 1, "the server's answer is final: retrying cannot change it");
+});
+
+test("a finish answered 200 is confirmed when the session is submitted or the body is unreadable", async () => {
+  for (const json of [
+    async () => ({ status: "submitted" }),
+    async () => ({}),
+    async () => {
+      throw Error("not JSON");
+    },
+  ]) {
+    const receipt = await requestFinish({
+      save: async () => true,
+      finish: async () => ({ ok: true, json }),
+      wait: async () => {},
+    });
+    assert.deepEqual(receipt, { confirmed: true, draftSaved: true });
+  }
+});
+
+test("a session closed by the server ends the sitting without claiming a confirmation or offering a retry", async () => {
+  const h = finishHarness({ finish: async () => ({ ok: true, json: async () => sweptSession }) });
+  await h.run();
+  assert.deepEqual(h.state, {
+    // The session is closed on the server: nothing is left to resume.
+    active: null,
+    last: "session-1",
+    phase: "closed",
+    error: null,
+    calls: 1,
+    releases: 1,
+  });
+  // Retry finish stays disarmed: the server would answer the same again.
+  assert.equal(h.exitInFlightRef.current, true);
+  await h.run();
+  assert.equal(h.state.calls, 1);
+});
+
+test("the receipt for a session closed by the server is truthful and calm", () => {
+  const closed = /timeUpState === "closed" && \(([\s\S]*?)\n          \)\}/.exec(clientSource);
+  assert.ok(closed, "the finish receipt must have its own closed-by-server state");
+  const copy = closed[1].replace(/\s+/g, " ");
+  assert.match(copy, /closed (this|your) session when the contest ended/i);
+  assert.match(copy, /submitted before the end .*(recorded|safe)/i);
+  assert.doesNotMatch(copy, /finish confirmed|acknowledged that this session is finished/i);
+  assert.doesNotMatch(copy, /abandon|error|fail|invigilator|—/i);
+  // Restoration retry after a closed session must not resurrect its recovery record.
+  assert.doesNotMatch(clientSource, /runExitTeardown\(timeUpState !== "submitted"\)/);
+});

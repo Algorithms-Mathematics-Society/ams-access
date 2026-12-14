@@ -992,9 +992,9 @@ export default function ContestPageClient() {
     setSubmissionErrors((previous) => ({ ...previous, [runQuestionKey]: error }));
   };
   // Timer expiry auto-submit overlay state.
-  const [timeUpState, setTimeUpState] = useState<"idle" | "submitting" | "submitted" | "error">(
-    "idle"
-  );
+  const [timeUpState, setTimeUpState] = useState<
+    "idle" | "submitting" | "submitted" | "closed" | "error"
+  >("idle");
   // Settings a finished exam could not put back; shown on the end screen.
   const [restoreStatus, setRestoreStatus] = useState<RestoreStatus | null>(null);
   const redirectInFlightRef = useRef(false);
@@ -3153,8 +3153,10 @@ export default function ContestPageClient() {
                     undefined,
                     { headers: authHeaders(), signal: controller.signal }
                   );
-                  const errorBody = response.ok ? null : await response.json().catch(() => null);
-                  return { ok: response.ok, json: async () => errorBody };
+                  // Read on success too: the session it returns says whether
+                  // this finish was recorded or the server had closed it first.
+                  const body = await response.json().catch(() => null);
+                  return { ok: response.ok, json: async () => body };
                 })(),
                 10000,
                 "Finish response timed out"
@@ -3182,13 +3184,16 @@ export default function ContestPageClient() {
       setSubmitWarning(
         "The latest draft could not be saved on this device. Previously acknowledged submissions are separate from draft saves."
       );
+    // A session the server closed at the end of the contest is as final as a
+    // confirmed finish: there is nothing to retry and nothing to resume.
+    const settled = receipt.confirmed || receipt.closedByServer === true;
     try {
-      await runExitTeardown(!receipt.confirmed);
+      await runExitTeardown(!settled);
     } finally {
       // Keep the workspace locked, but allow an explicit bounded finish retry.
       // An unconfirmed request must retain Home's Resume recovery record.
-      if (!receipt.confirmed) exitInFlightRef.current = false;
-      setTimeUpState(receipt.confirmed ? "submitted" : "error");
+      if (!settled) exitInFlightRef.current = false;
+      setTimeUpState(receipt.confirmed ? "submitted" : settled ? "closed" : "error");
     }
   }
 
@@ -6190,6 +6195,24 @@ export default function ContestPageClient() {
               {!submitWarning && <ContestSponsor contestId={contestId} placement="completion" />}
             </VStack>
           )}
+          {timeUpState === "closed" && (
+            <VStack gap={4}>
+              <Heading level={2} id="contest-ended-title">
+                Your session closed with the contest
+              </Heading>
+              <Text color="secondary">
+                The server closed your session when the contest ended, so there was nothing left to
+                finish. Everything you submitted before the end is recorded and safe. Check results
+                status for your scored submissions.
+              </Text>
+              {finalDraftSaved && (
+                <Text color="secondary">
+                  Your final draft is saved on this device. A local draft is not a scored
+                  submission.
+                </Text>
+              )}
+            </VStack>
+          )}
           {timeUpState === "error" && (
             <VStack gap={4}>
               <Heading level={2} id="contest-ended-title">
@@ -6218,7 +6241,7 @@ export default function ContestPageClient() {
               <Button
                 label="Retry restoration"
                 variant="secondary"
-                onClick={() => void runExitTeardown(timeUpState !== "submitted")}
+                onClick={() => void runExitTeardown(timeUpState === "error")}
               />
               {restoreStatus.items.length > 0 && (
                 <List>
