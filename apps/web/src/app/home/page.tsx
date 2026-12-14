@@ -94,6 +94,7 @@ import { exitToHome } from "@/lib/exit-to-home";
 import { clearSetupHandoff } from "@/app/session/onboarding/setup-handoff";
 import { clearSetupAttempt, setupAttemptId } from "@/app/session/onboarding/setup-authorization";
 import { deriveContestantReadiness } from "./components/readiness-context";
+import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 
 // Keys that belong to the machine, not the candidate, so sign-out keeps them.
 // The device id is what waivers and resume continuity are scoped to; a fresh
@@ -403,6 +404,14 @@ export default function HomePage() {
     },
     { enabled: identityHydrated, staleMs: 30_000, retries: 0 }
   );
+
+  // The cards run on serverNow(), which falls behind while the machine sleeps
+  // and Home asks the server nothing by itself. Repeat the list load after a
+  // sleep: its fetcher re-anchors the clock and the fresh rows restart each
+  // card's tick.
+  const refetchContestsRef = useRef(invitedContestsQuery.mutate);
+  refetchContestsRef.current = invitedContestsQuery.mutate;
+  useEffect(() => watchClockAfterSleep(() => refetchContestsRef.current()), []);
 
   useEffect(() => {
     if (invitedContestsQuery.data) {

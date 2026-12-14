@@ -27,6 +27,7 @@ import {
   fetchOrganizerOverrides,
   startSecureSession,
   hasNativeBridge,
+  listen,
   browserDeviceState,
   strictContestPolicy,
   type OrganizerOverride,
@@ -92,6 +93,7 @@ import {
   type SetupAccess,
 } from "./setup-authorization";
 import { markSetupHandoff, clearSetupHandoff } from "./setup-handoff";
+import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 import { approvalMessage } from "@/app/home/components/approval-feedback";
 import { createStageAdvanceController } from "./components/stage-advance";
 import {
@@ -690,6 +692,17 @@ export default function OnboardingPage() {
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
   }, [contestWindow]);
+
+  // The pre-start wait is silent, and serverNow() falls behind across a sleep,
+  // so the workspace would open late by the length of the sleep. Re-anchor as
+  // the contest room does on wake.
+  useEffect(() => {
+    if (!readyForStart || !contestId) return;
+    return watchClockAfterSleep(
+      () => getContest(contestId, { includeReference: false }),
+      (handler) => listen("lockdown-event", handler)
+    );
+  }, [readyForStart, contestId]);
 
   /**
    * Whether the server will let this candidate in, right now.
