@@ -130,16 +130,20 @@ export function looksLikeCpp(code: string | null | undefined): code is string {
   return /#include\s*<|using\s+namespace\s+std|int\s+main\s*\(/.test(code);
 }
 
+// Four spaces, the formatter's unit (format-code.ts): the room indents every
+// starter on its way into the editor, and `isPristineStarter` compares what is
+// on screen with these templates, so each one must come out of the formatter
+// exactly as it went in.
 export function defaultCppStarter(): string {
   return [
     "#include <bits/stdc++.h>",
     "using namespace std;",
     "",
     "int main() {",
-    "  ios::sync_with_stdio(false);",
-    "  cin.tie(nullptr);",
+    "    ios::sync_with_stdio(false);",
+    "    cin.tie(nullptr);",
     "",
-    "  return 0;",
+    "    return 0;",
     "}",
   ].join("\n");
 }
