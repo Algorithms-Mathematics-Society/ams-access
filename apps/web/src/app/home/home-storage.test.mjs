@@ -5,6 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { approvalMessage } from "./components/approval-feedback.ts";
 import { finishedContestKey } from "../../constants/storage-keys.ts";
+import { endParticipantSession } from "../../lib/proctor-api.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8").replaceAll(
   "\r\n",
   "\n"
@@ -397,7 +398,8 @@ test("sign-out prevents an earlier verification response from restoring saved re
   h.context.logout = () => {};
   h.context.clearQueryCache = () => {};
   h.context.hasNativeBridge = () => false;
-  h.context.DEVICE_SCOPED_KEYS = new Set();
+  h.context.endParticipantSession = (kind, clearCache) =>
+    endParticipantSession(kind, clearCache, storage);
   h.context.setTimeout = () => 1;
   h.context.router = { push: () => assert.fail("navigation should remain delayed") };
   vm.runInNewContext(signOutCode, h.context);
@@ -686,7 +688,8 @@ function signOutHarness() {
         delete this[key];
       },
     },
-    DEVICE_SCOPED_KEYS: new Set(),
+    endParticipantSession: (kind, clearCache) =>
+      endParticipantSession(kind, clearCache, context.localStorage),
     setTimeout(callback) {
       calls.timers.push(callback);
     },

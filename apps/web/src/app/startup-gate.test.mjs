@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { endParticipantSession } from "../lib/proctor-api.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const code = ts.transpileModule(source, {
   compilerOptions: {
@@ -98,7 +99,11 @@ function harness(token = true) {
             calls++;
             return contests.promise;
           },
-          logout: () => cleanup.push("logout"),
+          // The real shared cleanup, against this harness's store.
+          endParticipantSession: (kind, clearCache) => {
+            cleanup.push("logout");
+            endParticipantSession(kind, clearCache, store);
+          },
           ProctorApiError,
         };
       if (name.endsWith("api-client"))
@@ -244,8 +249,15 @@ for (const [failure, error] of [
     h.contests.reject(error);
     await flush();
     const tree = h.render();
-    if (failure === "401") assert.equal(tree.props.children.type, "./WelcomeScreen");
-    else {
+    if (failure === "401") {
+      assert.equal(tree.props.children.type, "./WelcomeScreen");
+      // A-10: the dead token's owner leaves no records for whoever signs in next.
+      assert.deepEqual(h.cleanup, ["logout", "cache"]);
+      assert.equal(h.store.ams_display_name, undefined);
+      assert.equal(h.store.ams_active_contest, undefined);
+      assert.equal(h.store["ams_contest_answer_buffer:session-A:p1"], "draft");
+    } else {
+      assert.deepEqual(h.cleanup, []);
       find(tree, "Continue").props.onClick();
       assert.deepEqual(h.routes, ["/home"]);
     }

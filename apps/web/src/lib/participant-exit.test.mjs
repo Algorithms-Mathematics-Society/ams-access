@@ -1,0 +1,204 @@
+// C-06 / A-10: every way a participant stops being signed in on this device
+// goes through `endParticipantSession`, so one participant's session records
+// never reach the next person who signs in on the same machine.
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join, relative } from "node:path";
+
+import { STORAGE_KEYS, finishedContestKey } from "../constants/storage-keys.ts";
+import { bufferKey } from "../app/session/contest/answer-buffer.ts";
+import {
+  currentParticipantUid,
+  currentToken,
+  endParticipantSession,
+  setToken,
+  studentLogin,
+} from "./proctor-api.ts";
+
+const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const tokenFor = (uid) =>
+  `${Buffer.from(JSON.stringify({ sub: uid })).toString("base64url")}.signature`;
+
+function makeLocalStorage() {
+  const store = Object.create(null);
+  Object.defineProperties(store, {
+    getItem: { value: (key) => store[key] ?? null },
+    setItem: { value: (key, value) => void (store[key] = String(value)) },
+    removeItem: { value: (key) => void delete store[key], writable: true },
+  });
+  return store;
+}
+
+let cacheClears;
+const clearCache = () => void cacheClears++;
+
+beforeEach(() => {
+  globalThis.window = {};
+  globalThis.localStorage = makeLocalStorage();
+  globalThis.sessionStorage = makeLocalStorage();
+  cacheClears = 0;
+  setToken("reset");
+  setToken(null);
+});
+
+/** Candidate A has finished contest X on this machine and is still signed in. */
+function candidateAFinished() {
+  setToken(tokenFor(A), 3600);
+  assert.equal(currentParticipantUid(), A);
+  const session = JSON.stringify({ id: "session-of-A", contest_id: "contest-X" });
+  localStorage.setItem(STORAGE_KEYS.LAST_SESSION, session);
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, session);
+  localStorage.setItem(STORAGE_KEYS.DISPLAY_NAME, "Candidate A");
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_CONTEST, "contest-X");
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_CONTEST_TITLE, "Contest X");
+  localStorage.setItem(STORAGE_KEYS.UNLOCKED_CONTESTS, "[]");
+  localStorage.setItem(STORAGE_KEYS.DEVICE_ID, "device-1");
+  localStorage.setItem(STORAGE_KEYS.THEME, "dark");
+  localStorage.setItem(finishedContestKey(A, "contest-X"), "{}");
+  localStorage.setItem(bufferKey("session-of-A", "P1"), "draft of A");
+}
+
+async function signIn(uid) {
+  const originalFetch = globalThis.fetch;
+  const body = JSON.stringify({
+    token: tokenFor(uid),
+    expires_in: 3600,
+    user: { display_name: "Next candidate" },
+  });
+  globalThis.fetch = async () => new Response(body, { status: 200 });
+  try {
+    await studentLogin("slip", "ABCD-EFGH-IJKL");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(currentParticipantUid(), uid);
+}
+
+test("after a 401 exit, the next participant inherits none of the previous one's session records", async () => {
+  candidateAFinished();
+  endParticipantSession("expired", clearCache);
+  assert.equal(currentToken(), null);
+  assert.equal(cacheClears, 1, "the cached contest list carries no identity");
+  // Gone at the exit itself: nothing about A is needed to sign A back in.
+  for (const key of [
+    STORAGE_KEYS.LAST_SESSION,
+    STORAGE_KEYS.DISPLAY_NAME,
+    STORAGE_KEYS.ACTIVE_CONTEST,
+    STORAGE_KEYS.ACTIVE_CONTEST_TITLE,
+    STORAGE_KEYS.UNLOCKED_CONTESTS,
+  ])
+    assert.equal(localStorage.getItem(key), null, key);
+  await signIn(B);
+  assert.equal(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), null);
+  assert.equal(localStorage.getItem(STORAGE_KEYS.LAST_SESSION), null);
+  // The device, and A's unsent work, are not B's to lose.
+  assert.equal(localStorage.getItem(STORAGE_KEYS.DEVICE_ID), "device-1");
+  assert.equal(localStorage.getItem(bufferKey("session-of-A", "P1")), "draft of A");
+});
+
+test("the same participant signing back in after a 401 keeps the session to resume and their drafts", async () => {
+  candidateAFinished();
+  endParticipantSession("expired", clearCache);
+  assert.match(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), /session-of-A/);
+  await signIn(A);
+  assert.match(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), /session-of-A/);
+  assert.equal(localStorage.getItem(bufferKey("session-of-A", "P1")), "draft of A");
+  // The mark is spent: a later sign-in by someone else must not match it.
+  endParticipantSession("expired", clearCache);
+  await signIn(B);
+  assert.equal(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), null);
+});
+
+test("a resume record whose owner is unknown is never handed to whoever signs in next", async () => {
+  candidateAFinished();
+  // An undecodable token, or records left by a build that did not mark them.
+  setToken("opaque-token", 3600);
+  endParticipantSession("expired", clearCache);
+  await signIn(A);
+  assert.equal(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), null);
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, '{"id":"left-over"}');
+  await signIn(B);
+  assert.equal(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), null);
+});
+
+test("Sign out removes everything of the participant; being signed out by the next person keeps unsent drafts", () => {
+  candidateAFinished();
+  endParticipantSession("replaced", clearCache);
+  assert.deepEqual(
+    Object.keys(localStorage).sort(),
+    [bufferKey("session-of-A", "P1"), STORAGE_KEYS.DEVICE_ID, STORAGE_KEYS.THEME].sort()
+  );
+  candidateAFinished();
+  endParticipantSession("signed-out", clearCache);
+  assert.deepEqual(Object.keys(localStorage).sort(), [STORAGE_KEYS.DEVICE_ID, STORAGE_KEYS.THEME]);
+  assert.equal(currentToken(), null);
+  assert.equal(cacheClears, 2);
+});
+
+test("a blocked store still signs the participant out", () => {
+  candidateAFinished();
+  localStorage.removeItem = () => {
+    throw Error("blocked");
+  };
+  endParticipantSession("signed-out", clearCache);
+  assert.equal(currentToken(), null);
+  assert.equal(cacheClears, 1);
+});
+
+// The exit paths, enumerated. A new place that signs a participant out has to
+// be added here, which is the point: it cannot skip the shared cleanup.
+const EXIT_PATHS = {
+  // Launch gate: the stored token answers 401; "Not you? Sign out".
+  "app/page.tsx": ["expired", "replaced"],
+  // Home: Sign out; the "Your sign-in expired" banner's Sign in button.
+  "app/home/page.tsx": ["expired", "signed-out"],
+  // Results: a 401 while loading submissions.
+  "app/results/page.tsx": ["expired"],
+  // Contest room: a confirmed 401 or a revoked login (redirect to /login).
+  "app/session/contest/client.tsx": ["expired"],
+};
+// Home drops the token before its native cleanup, then runs the shared
+// cleanup once that is confirmed. No other bare logout() is allowed.
+const BARE_LOGOUT = { "app/home/page.tsx": 1 };
+
+function sourceFiles(dir, found = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) sourceFiles(path, found);
+    else if (/\.tsx?$/.test(entry.name) && !/\.test\./.test(entry.name)) found.push(path);
+  }
+  return found;
+}
+
+test("every sign-out and 401 exit path runs the shared cleanup", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const exits = {};
+  const bare = {};
+  for (const file of sourceFiles(root)) {
+    const name = relative(root, file).replaceAll("\\", "/");
+    if (name === "lib/proctor-api.ts") continue;
+    const text = readFileSync(file, "utf8");
+    const kinds = [
+      ...text.matchAll(/endParticipantSession\(\s*"([a-z-]+)",\s*clearQueryCache\s*\)/g),
+    ];
+    if (kinds.length) exits[name] = kinds.map((match) => match[1]).sort();
+    assert.equal(
+      [...text.matchAll(/endParticipantSession\(/g)].length,
+      kinds.length,
+      `${name}: every exit must name its kind and clear the query cache`
+    );
+    const logouts = [...text.matchAll(/(?<![\w.])logout\(\)/g)].length;
+    if (logouts) bare[name] = logouts;
+  }
+  assert.deepEqual(exits, EXIT_PATHS);
+  assert.deepEqual(bare, BARE_LOGOUT);
+  // The launch gate's 401 used to go to Welcome with the dead token and every record in place.
+  const gate = readFileSync(join(root, "app/page.tsx"), "utf8");
+  assert.match(
+    gate,
+    /caught\.status === 401\) \{[^}]*?endParticipantSession\("expired", clearQueryCache\);\s*setGate\("welcome"\)/
+  );
+});

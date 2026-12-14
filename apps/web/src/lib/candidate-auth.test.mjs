@@ -22,6 +22,7 @@ import { bufferKey, isBufferKey } from "../app/session/contest/answer-buffer.ts"
 import { AUTH_RECHECK_MS, onUnauthorized } from "../app/session/contest/auth-loss.ts";
 import {
   currentToken,
+  endParticipantSession,
   hasToken,
   listContests,
   logout,
@@ -239,10 +240,12 @@ function homeSignOutHandler(context, name = "signOut") {
     setActiveNav() {},
     recoveryEpochRef: { current: 0 },
     signOutInFlightRef: { current: false },
-    DEVICE_SCOPED_KEYS: new Set([STORAGE_KEYS.DEVICE_ID, STORAGE_KEYS.THEME]),
     isBufferKey,
     ...context,
   };
+  // The shared exit cleanup, against this fixture's cache and store.
+  bindings.endParticipantSession = (kind, clearCache) =>
+    endParticipantSession(kind, clearCache, bindings.localStorage);
   return new Function(...Object.keys(bindings), `${js}; return ${name};`)(
     ...Object.values(bindings)
   );
@@ -514,6 +517,7 @@ function contestExitFixture(fail = "", browser = false, hang = "") {
   const context = {
     localStorage,
     logout,
+    endParticipantSession,
     clearQueryCache() {},
     setTimeout: (callback, delay) => setTimeout(callback, hang ? 1 : delay),
     clearTimeout,

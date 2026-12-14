@@ -245,7 +245,7 @@ import {
   listAnnouncements,
   listDrafts,
   listMySubmissions,
-  logout,
+  endParticipantSession,
   saveDraft,
   type Draft,
   run as runAgainstSamples,
@@ -3069,8 +3069,7 @@ export default function ContestPageClient() {
     let signedOut = false;
     const signOut = () => {
       if (destination === "/login" && !signedOut) {
-        logout();
-        clearQueryCache();
+        endParticipantSession("expired", clearQueryCache);
         signedOut = true;
       }
     };
