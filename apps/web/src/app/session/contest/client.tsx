@@ -4892,7 +4892,7 @@ export default function ContestPageClient() {
     // No `submissionsListQId === currentQId` guard any more: the list is
     // derived from the active problem, so it cannot describe another one.
     judgingPending: submissionsList.some((s) =>
-      isUiBlockingPending(s.status, s.created_at, Date.now())
+      isUiBlockingPending(s.status, s.created_at, serverNow())
     ),
   });
   const runStatusLabelMap: Record<RunVerdict, string> = {

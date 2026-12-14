@@ -237,3 +237,25 @@ test("a Run that ends ILE keeps its verdict instead of becoming a judge failure"
   // An unknown verdict is still "judging never completed", never a pass.
   assert.equal(normalizeSubmissionVerdict(makeAttempt({ final_verdict: "??" })), "SE");
 });
+
+// B-15: `created_at` is the server's time, so the lock's age must be measured
+// on the server's clock. A device clock four minutes fast used to drop the lock
+// one second after a submit; four minutes slow held a stuck row for seven.
+test("the Judging lock is measured on the server clock, whatever the device clock says", async () => {
+  const { readFileSync } = await import("node:fs");
+  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const clocks = [...client.matchAll(/isUiBlockingPending\([^;]*?,\s*([\w.]+\(\))\s*\)/g)];
+  assert.deepEqual(
+    clocks.map((m) => m[1]),
+    ["serverNow()"]
+  );
+
+  const serverNow = Date.parse("2026-12-15T10:00:01Z");
+  const createdAt = "2026-12-15T10:00:00Z";
+  assert.equal(isUiBlockingPending("QUEUED", createdAt, serverNow), true);
+  // What the two skewed device clocks would have answered: the bug.
+  assert.equal(isUiBlockingPending("QUEUED", createdAt, serverNow + 4 * 60_000), false);
+  const stuck = serverNow + JUDGING_LOCKOUT_MAX_MS;
+  assert.equal(isUiBlockingPending("QUEUED", createdAt, stuck), false);
+  assert.equal(isUiBlockingPending("QUEUED", createdAt, stuck - 4 * 60_000), true);
+});

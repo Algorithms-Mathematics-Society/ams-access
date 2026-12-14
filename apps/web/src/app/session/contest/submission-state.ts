@@ -51,8 +51,11 @@ export function isPendingSubmissionStatus(status: string | null | undefined): bo
 /**
  * Max age for a pending submission to lock the Submit button ("Judging…").
  * Older pendings (stuck judge / orphaned row) must NOT trap the candidate in a
- * disabled button — the server's ALREADY_PENDING guard remains the backstop if
- * the attempt is genuinely still being judged.
+ * disabled button. This lock is the only thing between a second press and a
+ * second attempt: ams-api has no "already pending" refusal. So `nowMs` must be
+ * the server's clock (`serverNow()`), the same clock `created_at` was written
+ * by. Measured on the device clock, a clock a few minutes fast removed the lock
+ * at once and a slow one held it for the skew on top of the limit.
  */
 export const JUDGING_LOCKOUT_MAX_MS = 3 * 60_000;
 
