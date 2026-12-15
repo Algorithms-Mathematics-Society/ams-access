@@ -157,3 +157,31 @@ test("setup never judges a waiver's expiry on the device clock", async () => {
   assert.doesNotMatch(policy, /Date\.now\(\)/);
   assert.match(page, /nowMs: serverNow\(\)/);
 });
+
+// A-03 follow-up. The final gate re-fetches grants; when that refresh fails
+// or times out it keeps the list loaded earlier. A grant from that list may
+// have expired since, by the server's clock, and must not waive the check.
+test("the final gate honours only grants live by server time at the gate", async (t) => {
+  const policyModule = await import("./effective-policy.ts");
+  const serverNowMs = Date.parse("2026-12-15T09:45:00Z");
+  const kept = [
+    { check_kind: "clock_integrity", expires_at_ms: serverNowMs - 1, issued_by: "organizer" },
+    { check_kind: "camera", expires_at_ms: serverNowMs + 60_000, issued_by: "organizer" },
+  ];
+  const required = (policy, kind) => policy.checks.filter((c) => c.kind === kind).at(-1).required;
+  // Whatever the device clock says, behind or ahead.
+  for (const deviceNow of [serverNowMs - 3 * 3600_000, serverNowMs + 3 * 3600_000]) {
+    t.mock.method(Date, "now", () => deviceNow);
+    const policy = policyModule.contestPolicy?.("linux", null, kept, serverNowMs);
+    assert.ok(policy, "the final gate builds its policy through effective-policy.ts");
+    assert.equal(required(policy, "clock_integrity"), true, "expired since the fetch: not applied");
+    assert.equal(required(policy, "camera"), false, "still live by server time: applied");
+    t.mock.restoreAll();
+  }
+  const { readFileSync } = await import("node:fs");
+  const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
+  assert.match(
+    page,
+    /contestPolicy\(devicePlatform, lockdownConfig, liveOverrides, serverNow\(\)\)/
+  );
+});

@@ -24,8 +24,20 @@ export function effectiveReadinessPolicy(input: {
   const baseline = strictContestPolicy(input.platform ?? undefined);
   if (input.dryRun) return baseline;
   if (!input.hasContest) return null;
+  return contestPolicy(input.platform ?? undefined, input.lockdown, input.overrides, input.nowMs);
+}
+
+/** The contest's policy: its lockdown choices, then the organizer grants still
+ * live at `nowMs` (`serverNow()`), so a grant kept from an earlier fetch that
+ * has expired since is not honoured. */
+export function contestPolicy(
+  platform: string | undefined,
+  lockdown: LockdownConfig,
+  overrides: readonly OrganizerOverride[],
+  nowMs: number
+): SessionPolicy {
   return applyOrganizerOverrides(
-    applyLockdownConfig(baseline, input.lockdown),
-    input.overrides.filter((grant) => grant.expires_at_ms > input.nowMs)
+    applyLockdownConfig(strictContestPolicy(platform), lockdown),
+    overrides.filter((grant) => grant.expires_at_ms > nowMs)
   );
 }

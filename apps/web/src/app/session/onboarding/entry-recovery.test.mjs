@@ -234,9 +234,7 @@ function desktopFixture({ start, verify, cleanup, overrides: extra = {} } = {}) 
       overrides: [],
       fetchOrganizerOverrides: async () => [],
       setOverrides() {},
-      applyOrganizerOverrides: (p) => p,
-      applyLockdownConfig: (p) => p,
-      strictContestPolicy: () => ({}),
+      contestPolicy: () => ({}),
       startSecureSession: async () => {
         desktop.starts++;
         if (start) await start();

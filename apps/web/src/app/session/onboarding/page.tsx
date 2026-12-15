@@ -21,15 +21,12 @@ import { SetupContestContext } from "./components/SetupContestContext";
 import { Spinner } from "./components/ui";
 
 import {
-  applyLockdownConfig,
-  applyOrganizerOverrides,
   collectDeviceState,
   fetchOrganizerOverrides,
   startSecureSession,
   hasNativeBridge,
   listen,
   browserDeviceState,
-  strictContestPolicy,
   type OrganizerOverride,
 } from "@ams/api-client";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
@@ -59,7 +56,7 @@ import { dateTimeFormatter } from "@/lib/date-time-format";
 import { releaseDeviceControls } from "@/lib/release-device-controls";
 import { hasPendingFullscreenWork } from "./components/stages/fullscreen-lifecycle";
 import { decideNetworkLockdown } from "./network-gate";
-import { effectiveReadinessPolicy } from "./effective-policy";
+import { contestPolicy, effectiveReadinessPolicy } from "./effective-policy";
 import { readinessBlockMessage, readinessErrorText } from "./components/labels";
 import { Stage1_Fullscreen } from "./components/stages/Stage1_Fullscreen";
 import { Stage2_MonitorDetection } from "./components/stages/Stage2_MonitorDetection";
@@ -1204,10 +1201,7 @@ export default function OnboardingPage() {
       // waiver below still wins over them.
       setEntryProgress("Applying contest protection requirements");
       const lockdownConfig = freshIndex?.lockdown ?? null;
-      const policy = applyOrganizerOverrides(
-        applyLockdownConfig(strictContestPolicy(devicePlatform), lockdownConfig),
-        liveOverrides
-      );
+      const policy = contestPolicy(devicePlatform, lockdownConfig, liveOverrides, serverNow());
 
       // Locks the desktop, arms the keyboard intercept and applies egress
       // rules — all native, none of which exist in a browser. Skipped there
