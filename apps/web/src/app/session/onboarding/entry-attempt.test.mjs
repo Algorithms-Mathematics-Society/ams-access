@@ -495,3 +495,54 @@ test("media facts require delivered camera frames and preserve unknown enumerati
     assert.deepEqual(await retry, { ok: true }, "no 'previous check is still finishing' refusal");
   });
 }
+
+// A-06 follow-up, same class. Session creation wraps startSession, which also
+// waits ENTRY_TIMEOUT_MS (75 s) and is never retried by the client: a create
+// that times out may have landed. A 60 s UI deadline told the candidate it
+// had failed while the server's answer was still on its way.
+{
+  const { readFileSync } = await import("node:fs");
+  const { ENTRY_TIMEOUT_MS } = await import("../../../lib/proctor-api.ts");
+  const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
+  const call = page.indexOf('"session creation",', page.indexOf("const body = await wait("));
+  const close = page.indexOf("\n        );", call);
+  assert.ok(call > 0 && close > call);
+  assert.match(page.slice(call, close), /startSession\(/, "the wait wraps startSession");
+  const expression = page.slice(page.lastIndexOf(",\n", close) + 1, close).trim();
+  const creationDeadlineMs = new Function("ENTRY_TIMEOUT_MS", `return (${expression});`)(
+    ENTRY_TIMEOUT_MS
+  );
+
+  test("the session-creation deadline outlasts the request it wraps", () => {
+    assert.equal(typeof creationDeadlineMs, "number");
+    assert.ok(
+      creationDeadlineMs > ENTRY_TIMEOUT_MS,
+      `UI gives up at ${creationDeadlineMs} ms, the request at ${ENTRY_TIMEOUT_MS} ms`
+    );
+    assert.match(expression, /ENTRY_TIMEOUT_MS/, "derived from the request timeout, not a copy");
+  });
+
+  test("a session-creation answer that arrives after 70 s is used, not discarded", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const attempts = createEntryAttemptController();
+    attempts.activate();
+    const attempt = attempts.begin();
+    const answerMs = ENTRY_TIMEOUT_MS - 5_000;
+    const outcome = attempts
+      .run(
+        attempt,
+        "session creation",
+        () => new Promise((resolve) => setTimeout(() => resolve({ uid: "s" }), answerMs)),
+        creationDeadlineMs,
+        "session creation timed out. Retry contest entry."
+      )
+      .then(
+        (value) => value,
+        (error) => error.message
+      );
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    t.mock.timers.tick(answerMs);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.deepEqual(await outcome, { uid: "s" });
+  });
+}

@@ -964,7 +964,8 @@ export default function OnboardingPage() {
               deviceFingerprint: getOrCreateDeviceId(),
               osName: navigator.platform,
             }),
-          60000
+          // Outlasts the request, as the eligibility check does.
+          ENTRY_TIMEOUT_MS + 5000
         );
         assertSetupAuthorization(
           body,
