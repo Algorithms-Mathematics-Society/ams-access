@@ -633,3 +633,23 @@ test("no detector in the room writes the same incident to both uploaders", () =>
   assert.match(logClipboard, /recordProctorSignal\(/);
   assert.doesNotMatch(logClipboard, /reportViolation\(\{|invoke\("log_proctoring_event"/);
 });
+
+// Review item 4: setup wrote the network gate incident and lockdown_failed to
+// both native streams, and face calibration re-recorded a rejection that
+// save_face_image already records. Each is one record now.
+test("setup records each incident once, through the proctoring stream", () => {
+  const dir = new URL("../onboarding/", import.meta.url);
+  const page = readFileSync(new URL("page.tsx", dir), "utf8");
+  const face = readFileSync(new URL("components/stages/Stage8_FaceCalibration.tsx", dir), "utf8");
+  for (const [name, text] of [
+    ["onboarding/page.tsx", page],
+    ["Stage8_FaceCalibration.tsx", face],
+  ])
+    assert.doesNotMatch(text, /"log_violation"/, name);
+  // The network gate's one record still says when it is a violation.
+  assert.match(
+    page,
+    /kind: gate\.eventKind,[\s\S]{0,300}\.\.\.\(gate\.violation && \{ severity: "warning" \}\)/
+  );
+  assert.equal(page.match(/kind: "lockdown_failed"/g)?.length, 1);
+});
