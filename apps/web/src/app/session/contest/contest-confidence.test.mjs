@@ -6,6 +6,7 @@ import {
   sameSource,
   submissionComparison,
   requestFinish,
+  finishReceiptView,
 } from "./contest-confidence.ts";
 const current = { source: "answer", language: "cpp" };
 
@@ -46,7 +47,7 @@ test("finish acknowledgement never covers a failed draft save", async () => {
   assert.deepEqual(
     await requestFinish({
       save: async () => false,
-      finish: async () => ({ ok: true, json: async () => ({}) }),
+      finish: async () => ({ ok: true, json: async () => ({ status: "submitted" }) }),
       wait: async () => {},
     }),
     { confirmed: true, draftSaved: false }
@@ -87,7 +88,7 @@ test("retry can recover both draft and finish acknowledgement", async () => {
   assert.deepEqual(
     await requestFinish({
       save: async () => n > 0,
-      finish: async () => ({ ok: ++n === 2, json: async () => ({}) }),
+      finish: async () => ({ ok: ++n === 2, json: async () => ({ status: "submitted" }) }),
       wait: async () => {},
     }),
     { confirmed: true, draftSaved: true }
@@ -132,8 +133,9 @@ const finishJs = ts.transpileModule(finishHandler.getText(clientAst), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 function finishHarness({
+  replayEntryAnswer = async () => ({ status: "active" }),
   pending = false,
-  finish = async () => ({ ok: true, json: async () => ({}) }),
+  finish = async () => ({ ok: true, json: async () => ({ status: "submitted" }) }),
   withTimeout = (promise) => promise,
 } = {}) {
   const signals = [];
@@ -177,6 +179,11 @@ function finishHarness({
     },
     window: {},
     stopNativeRecording() {},
+    finishReceiptView,
+    replayEntry: async () => {
+      state.reentries = (state.reentries ?? 0) + 1;
+      return replayEntryAnswer();
+    },
     runExitTeardown: async (preserve) => {
       state.releases++;
       if (!preserve) {
@@ -213,7 +220,7 @@ test("failed finish releases controls, preserves recovery, and allows a bounded 
   const h = finishHarness({
     finish: async () => {
       if (offline) throw Error("offline");
-      return { ok: true, json: async () => ({}) };
+      return { ok: true, json: async () => ({ status: "submitted" }) };
     },
   });
   await h.run();
@@ -250,7 +257,7 @@ test("concurrent finish clicks run only one request and one cleanup", async () =
   await Promise.resolve();
   await h.run();
   assert.equal(h.state.calls, 1);
-  accept({ ok: true, json: async () => ({}) });
+  accept({ ok: true, json: async () => ({ status: "submitted" }) });
   await first;
   assert.equal(h.state.calls, 1);
   assert.equal(h.signals[0].aborted, false);
@@ -320,7 +327,7 @@ test("late finish acknowledgement after intentional leave cannot clear session r
   while (!acknowledge) await Promise.resolve();
   h.leavingWorkspaceRef.current = true;
   h.state.active = "newer-session";
-  acknowledge({ ok: true, json: async () => ({}) });
+  acknowledge({ ok: true, json: async () => ({ status: "submitted" }) });
   await pending;
   assert.equal(h.state.active, "newer-session");
   assert.equal(h.state.releases, 0);
@@ -364,21 +371,132 @@ test("a finish answered 200 for a session the server already closed is not a con
   assert.equal(calls, 1, "the server's answer is final: retrying cannot change it");
 });
 
-test("a finish answered 200 is confirmed when the session is submitted or the body is unreadable", async () => {
-  for (const json of [
-    async () => ({ status: "submitted" }),
-    async () => ({}),
-    async () => {
-      throw Error("not JSON");
-    },
-  ]) {
+// V-06 / review item 6: finish answers 200 whatever the session's status,
+// so only "submitted" is a confirmed finish. The server has answered, so
+// asking again inside one Finish would get the same answer.
+for (const [body, expected] of [
+  [{ status: "submitted" }, { confirmed: true }],
+  [
+    { status: "abandoned", phase: "ended" },
+    { confirmed: false, closedByServer: true },
+  ],
+  [
+    { status: "abandoned", phase: "running" },
+    { confirmed: false, reopenable: true },
+  ],
+  [
+    { status: "terminated", phase: "running" },
+    { confirmed: false, terminated: true },
+  ],
+  [{ status: "pending" }, { confirmed: false }],
+  [{ status: "active" }, { confirmed: false }],
+  [{ status: "unknown" }, { confirmed: false }],
+  [{ status: null }, { confirmed: false }],
+  [{}, { confirmed: false }],
+  [null, { confirmed: false }],
+  [[], { confirmed: false }],
+  ["<html>error</html>", { confirmed: false }],
+  [Error("not JSON"), { confirmed: false }],
+])
+  test(`a finish answered 200 with ${JSON.stringify(body instanceof Error ? "unreadable" : body)} confirms only a submitted session`, async () => {
+    let calls = 0;
     const receipt = await requestFinish({
       save: async () => true,
-      finish: async () => ({ ok: true, json }),
+      finish: async () => (
+        calls++,
+        {
+          ok: true,
+          json: async () => {
+            if (body instanceof Error) throw body;
+            return body;
+          },
+        }
+      ),
       wait: async () => {},
     });
-    assert.deepEqual(receipt, { confirmed: true, draftSaved: true });
+    assert.deepEqual(receipt, { ...expected, draftSaved: true });
+    assert.equal(calls, 1);
+  });
+
+test("the receipt view: settled only when the server's answer is final", () => {
+  const view = (receipt) => finishReceiptView({ draftSaved: true, confirmed: false, ...receipt });
+  assert.deepEqual(view({ confirmed: true }), { view: "submitted", settled: true });
+  assert.deepEqual(view({ closedByServer: true }), { view: "closed", settled: true });
+  assert.deepEqual(view({ terminated: true }), { view: "terminated", settled: true });
+  // Not finished: Home keeps the session to resume and the receipt offers Retry finish.
+  assert.deepEqual(view({ reopenable: true }), { view: "running", settled: false });
+  assert.deepEqual(view({}), { view: "error", settled: false });
+});
+
+const terminatedSession = { status: "terminated", phase: "running" };
+test("a session an invigilator ended is not shown as finished, and is not retried", async () => {
+  const h = finishHarness({
+    finish: async () => ({ ok: true, json: async () => terminatedSession }),
+  });
+  await h.run();
+  assert.equal(h.state.phase, "terminated");
+  assert.equal(h.state.releases, 1);
+  assert.equal(h.exitInFlightRef.current, true);
+});
+
+test("an unreadable 200 releases the device, keeps the session to resume and offers Retry finish", async () => {
+  const h = finishHarness({ finish: async () => ({ ok: true, json: async () => null }) });
+  await h.run();
+  assert.equal(h.state.phase, "error");
+  assert.equal(h.state.active, "session-1");
+  assert.equal(h.state.releases, 1);
+  assert.equal(h.exitInFlightRef.current, false);
+});
+
+test("abandoned in a contest running again: enter it again, then finish that", async () => {
+  const answers = [{ status: "abandoned", phase: "running" }, { status: "submitted" }];
+  const h = finishHarness({
+    finish: async () => ({ ok: true, json: async () => answers.shift() }),
+  });
+  await h.run();
+  assert.equal(h.state.reentries, 1);
+  assert.equal(h.state.calls, 2);
+  assert.equal(h.state.phase, "submitted");
+});
+
+test("abandoned in a contest running again, and it cannot be entered: not finished, not marked finished", async () => {
+  const h = finishHarness({
+    replayEntryAnswer: async () => {
+      throw Error("REENTRY_APPROVAL_REQUIRED");
+    },
+    finish: async () => ({
+      ok: true,
+      json: async () => ({ status: "abandoned", phase: "running" }),
+    }),
+  });
+  await h.run();
+  assert.equal(h.state.reentries, 1);
+  assert.equal(h.state.calls, 1);
+  assert.equal(h.state.phase, "running");
+  // The resume record stays (Home offers Resume, not a Finished card), and
+  // Retry finish is armed.
+  assert.equal(h.state.active, "session-1");
+  assert.equal(h.state.last, null);
+  assert.equal(h.exitInFlightRef.current, false);
+});
+
+test("the receipts for an ended or extended session say what happened, and claim no finish", () => {
+  for (const [state, says] of [
+    ["terminated", /invigilator ended your session/],
+    ["running", /not finished.*Retry finish.*enter the contest again/],
+  ]) {
+    const block = new RegExp(
+      `timeUpState === "${state}" && \\(([\\s\\S]*?)\\n          \\)\\}`
+    ).exec(clientSource);
+    assert.ok(block, state);
+    const copy = block[1].replace(/\s+/g, " ");
+    assert.match(copy, says);
+    assert.doesNotMatch(copy, /finish confirmed|acknowledged|\u2014/i);
   }
+  assert.match(
+    clientSource,
+    /\(timeUpState === "error" \|\| timeUpState === "running"\) && \(\s*<Button label="Retry finish"/
+  );
 });
 
 test("a session closed by the server ends the sitting without claiming a confirmation or offering a retry", async () => {

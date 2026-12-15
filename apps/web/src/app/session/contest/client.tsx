@@ -174,6 +174,7 @@ import {
   connectionDraftAssurance,
   draftStatus,
   requestFinish,
+  finishReceiptView,
   type SourceSnapshot,
 } from "./contest-confidence";
 import { deriveSubmitButton } from "./submit-button";
@@ -1022,7 +1023,7 @@ export default function ContestPageClient() {
   };
   // Timer expiry auto-submit overlay state.
   const [timeUpState, setTimeUpState] = useState<
-    "idle" | "submitting" | "submitted" | "closed" | "error"
+    "idle" | "submitting" | "submitted" | "closed" | "terminated" | "running" | "error"
   >("idle");
   // Settings a finished exam could not put back; shown on the end screen.
   const [restoreStatus, setRestoreStatus] = useState<RestoreStatus | null>(null);
@@ -3182,43 +3183,50 @@ export default function ContestPageClient() {
     setSubmitError(null);
     setSubmitWarning(null);
     setTimeUpState("submitting");
-    const receipt = sessionId
-      ? await requestFinish({
-          save: handleSave,
-          isCancelled: () => leavingWorkspaceRef.current,
-          finish: async () => {
-            if (leavingWorkspaceRef.current) throw new Error("Workspace left");
-            const controller = new AbortController();
-            try {
-              return await withTimeout(
-                (async () => {
-                  const response = await postJsonKeepalive(
-                    `${API_URL}/participant/sessions/${sessionId}/finish`,
-                    undefined,
-                    { headers: authHeaders(), signal: controller.signal }
-                  );
-                  // Read on success too: the session it returns says whether
-                  // this finish was recorded or the server had closed it first.
-                  const body = await response.json().catch(() => null);
-                  return { ok: response.ok, json: async () => body };
-                })(),
-                10000,
-                "Finish response timed out"
-              );
-            } catch (error) {
-              controller.abort();
-              throw error;
-            }
-          },
-          wait: (attempt) =>
-            new Promise<void>((resolve) =>
-              setTimeout(
-                resolve,
-                Math.min(1500 * 2 ** attempt, 8000) + Math.round(Math.random() * 400)
-              )
-            ),
-        })
-      : { confirmed: false, draftSaved: false };
+    const finish = () =>
+      requestFinish({
+        save: handleSave,
+        isCancelled: () => leavingWorkspaceRef.current,
+        finish: async () => {
+          if (leavingWorkspaceRef.current) throw new Error("Workspace left");
+          const controller = new AbortController();
+          try {
+            return await withTimeout(
+              (async () => {
+                const response = await postJsonKeepalive(
+                  `${API_URL}/participant/sessions/${sessionId}/finish`,
+                  undefined,
+                  { headers: authHeaders(), signal: controller.signal }
+                );
+                // Read on success too: the session it returns says whether
+                // this finish was recorded or the server had closed it first.
+                const body = await response.json().catch(() => null);
+                return { ok: response.ok, json: async () => body };
+              })(),
+              10000,
+              "Finish response timed out"
+            );
+          } catch (error) {
+            controller.abort();
+            throw error;
+          }
+        },
+        wait: (attempt) =>
+          new Promise<void>((resolve) =>
+            setTimeout(
+              resolve,
+              Math.min(1500 * 2 ** attempt, 8000) + Math.round(Math.random() * 400)
+            )
+          ),
+      });
+    let receipt = sessionId ? await finish() : { confirmed: false, draftSaved: false };
+    // Abandoned, but the contest is running again (extended): enter it again
+    // with the room's own entry request, then finish that, so the receipt is
+    // about a session that was actually handed in.
+    if (receipt.reopenable && !leavingWorkspaceRef.current) {
+      const reopened = await replayEntry().catch(() => null);
+      if (reopened?.status === "active" && !leavingWorkspaceRef.current) receipt = await finish();
+    }
     // Leaving retains recovery for normal server reconciliation. A late finish
     // reply must not clear another session or navigate back into this workspace.
     if (leavingWorkspaceRef.current) return;
@@ -3228,9 +3236,9 @@ export default function ContestPageClient() {
       setSubmitWarning(
         "The latest draft could not be saved on this device. Previously acknowledged submissions are separate from draft saves."
       );
-    // A session the server closed at the end of the contest is as final as a
-    // confirmed finish: there is nothing to retry and nothing to resume.
-    const settled = receipt.confirmed || receipt.closedByServer === true;
+    // Closed at the end of the contest, or ended by an invigilator: as final
+    // as a confirmed finish, with nothing to retry and nothing to resume.
+    const { view, settled } = finishReceiptView(receipt);
     try {
       await runExitTeardown(!settled);
     } finally {
@@ -3241,7 +3249,7 @@ export default function ContestPageClient() {
       // hours on an unattended machine. Native watchers (sleep, focus) must
       // stop attributing to this session; what they recorded so far uploads.
       stopNativeRecording(window.__TAURI__);
-      setTimeUpState(receipt.confirmed ? "submitted" : settled ? "closed" : "error");
+      setTimeUpState(view);
     }
   }
 
@@ -3286,19 +3294,21 @@ export default function ContestPageClient() {
     // Finishing or leaving (C-02): the heartbeat outlives the sitting, and a
     // released device must never reopen the session it just closed.
     if (sittingOverRef.current || exitInFlightRef.current || leavingWorkspaceRef.current) return;
-    reopenerRef.current?.(live, async () => {
-      const handoff = sessionId ? readSetupHandoff(sessionStorage, contestId, sessionId) : null;
-      if (!handoff) throw new Error("No entry attempt to replay");
-      const reopened = await startSession({
-        contestUid: contestId,
-        entryAttemptId: handoff.entryAttemptId,
-        deviceFingerprint: getOrCreateDeviceId(),
-      });
-      // Draft backup turned itself off on the closed session's first 409.
-      if (reopened.status === "active") draftBackupOffRef.current = false;
-      return reopened;
-    });
+    reopenerRef.current?.(live, replayEntry);
   };
+  /** The entry gate's own idempotent request: same attempt, same device. */
+  async function replayEntry() {
+    const handoff = sessionId ? readSetupHandoff(sessionStorage, contestId, sessionId) : null;
+    if (!handoff) throw new Error("No entry attempt to replay");
+    const reopened = await startSession({
+      contestUid: contestId,
+      entryAttemptId: handoff.entryAttemptId,
+      deviceFingerprint: getOrCreateDeviceId(),
+    });
+    // Draft backup turned itself off on the closed session's first 409.
+    if (reopened.status === "active") draftBackupOffRef.current = false;
+    return reopened;
+  }
 
   // CountdownBadge can stay memoized without capturing an outdated save handler.
   const expiryHandlerRef = useRef(handleContestExpiry);
@@ -6284,6 +6294,30 @@ export default function ContestPageClient() {
               )}
             </VStack>
           )}
+          {timeUpState === "terminated" && (
+            <VStack gap={4}>
+              <Heading level={2} id="contest-ended-title">
+                An invigilator ended this session
+              </Heading>
+              <Text color="secondary">
+                The server reports that an invigilator ended your session, so this finish changed
+                nothing. Work you submitted before then is recorded. Ask an invigilator if you have
+                questions.
+              </Text>
+            </VStack>
+          )}
+          {timeUpState === "running" && (
+            <VStack gap={4}>
+              <Heading level={2} id="contest-ended-title">
+                The contest is running again
+              </Heading>
+              <Text color="secondary">
+                The contest was extended, and your session could not be reopened to finish it, so it
+                is not finished. Press Retry finish to hand it in, or go back to Home and enter the
+                contest again to keep working.
+              </Text>
+            </VStack>
+          )}
           {timeUpState === "error" && (
             <VStack gap={4}>
               <Heading level={2} id="contest-ended-title">
@@ -6312,7 +6346,9 @@ export default function ContestPageClient() {
               <Button
                 label="Retry restoration"
                 variant="secondary"
-                onClick={() => void runExitTeardown(timeUpState === "error")}
+                onClick={() =>
+                  void runExitTeardown(timeUpState === "error" || timeUpState === "running")
+                }
               />
               {restoreStatus.items.length > 0 && (
                 <List>
@@ -6329,7 +6365,7 @@ export default function ContestPageClient() {
           )}
           {timeUpState !== "submitting" && (
             <HStack gap={3} wrap="wrap">
-              {timeUpState === "error" && (
+              {(timeUpState === "error" || timeUpState === "running") && (
                 <Button label="Retry finish" variant="primary" onClick={handleSubmitConfirmed} />
               )}
               <Button

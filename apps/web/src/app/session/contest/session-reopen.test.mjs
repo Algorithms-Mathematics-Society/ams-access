@@ -67,7 +67,8 @@ test("the heartbeat hands every reply to the reopener, which the room locks on",
   );
   assert.match(source, /sessionReopen !== "idle"\s*\? reopenNotice\(sessionReopen\)/);
   // The replay is the entry gate's own request: same route, same attempt id.
-  const replay = /reopenSessionRef\.current = [\s\S]*?\n  \};\n/.exec(source)?.[0] ?? "";
+  assert.match(source, /reopenerRef\.current\?\.\(live, replayEntry\)/);
+  const replay = /async function replayEntry\(\) \{[\s\S]*?\n  \}\n/.exec(source)?.[0] ?? "";
   assert.match(replay, /readSetupHandoff\(sessionStorage, contestId, sessionId\)/);
   assert.match(
     replay,
@@ -171,8 +172,7 @@ test("a room that is finishing or has finished never reopens its session", async
       sessionStorage: {},
       readSetupHandoff: () => ({ entryAttemptId: "attempt-1" }),
       getOrCreateDeviceId: () => "device-1",
-      draftBackupOffRef: { current: true },
-      startSession: async () => (entries++, { status: "active" }),
+      replayEntry: async () => (entries++, { status: "active" }),
     };
     new Function(...Object.keys(context), js)(...Object.values(context));
     context.reopenSessionRef.current(extended);
