@@ -127,6 +127,7 @@ function harness(random = 0.5) {
     isBell: () => false,
     serverNow: () => Date.now(),
     handleContestExpiry: () => assert.fail("live contest must not expire"),
+    reopenSessionRef: { current() {} },
     redirectAfterRelease: (destination) => redirects.push(destination),
     leaveMovedSession: (id) => movedSessions.push(id),
     ProctorApiError,

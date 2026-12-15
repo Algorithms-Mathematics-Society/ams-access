@@ -128,6 +128,7 @@ import { FooterTrustStrip } from "./components/FooterTrustStrip";
 import { footerCameraStatus } from "./camera-status";
 import { nextPresenceEvidenceDelay, presenceUnavailableEvent } from "./presence-evidence";
 import { recordProctorSignal, stopNativeRecording } from "./proctor-signal";
+import { createSessionReopener, reopenNotice, type ReopenState } from "./session-reopen";
 import { TopBar } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
 import { QuestionRail } from "./components/QuestionRail";
@@ -3251,6 +3252,28 @@ export default function ContestPageClient() {
     void handleSave();
   }
 
+  // The contest is running again but the server still holds this session
+  // closed (see `session-reopen.ts`): replay the entry gate's own idempotent
+  // request, and keep the editor locked until the session is active.
+  const [sessionReopen, setSessionReopen] = useState<ReopenState>("idle");
+  const reopenerRef = useRef<ReturnType<typeof createSessionReopener> | null>(null);
+  reopenerRef.current ??= createSessionReopener(setSessionReopen);
+  const reopenSessionRef = useRef((_live: { status: string; phase: string }) => {});
+  reopenSessionRef.current = (live) => {
+    reopenerRef.current?.(live, async () => {
+      const handoff = sessionId ? readSetupHandoff(sessionStorage, contestId, sessionId) : null;
+      if (!handoff) throw new Error("No entry attempt to replay");
+      const reopened = await startSession({
+        contestUid: contestId,
+        entryAttemptId: handoff.entryAttemptId,
+        deviceFingerprint: getOrCreateDeviceId(),
+      });
+      // Draft backup turned itself off on the closed session's first 409.
+      if (reopened.status === "active") draftBackupOffRef.current = false;
+      return reopened;
+    });
+  };
+
   // CountdownBadge can stay memoized without capturing an outdated save handler.
   const expiryHandlerRef = useRef(handleContestExpiry);
   expiryHandlerRef.current = handleContestExpiry;
@@ -3689,6 +3712,7 @@ export default function ContestPageClient() {
           setBellRung(false);
         }
 
+        reopenSessionRef.current(live);
         if (live.status === "terminated") {
           terminal = true;
           setSessionEnded("terminated");
@@ -4866,19 +4890,22 @@ export default function ContestPageClient() {
     () => startDisconnectGrace(connectionInterrupted, setDisconnectGraceExpired),
     [connectionInterrupted]
   );
-  const editorLocked = bellRung || Boolean(sessionEnded) || timeUpState !== "idle";
+  const editorLocked =
+    bellRung || Boolean(sessionEnded) || timeUpState !== "idle" || sessionReopen !== "idle";
 
   const judgingUnavailableReason = sessionEnded
     ? sessionEnded === "terminated"
       ? "An invigilator ended this session."
       : "This session has already been submitted."
-    : bellRung
-      ? bellNotice()
-      : !paperIsOpen({ endsAtMs: null, phase: contestPhase })
-        ? "The contest has not started yet."
-        : editorLocked
-          ? `We can't reach the exam server. Editing is paused. ${connectionDraftAssurance(unsavedOnDevice.length === 0)}`
-          : null;
+    : sessionReopen !== "idle"
+      ? reopenNotice(sessionReopen)
+      : bellRung
+        ? bellNotice()
+        : !paperIsOpen({ endsAtMs: null, phase: contestPhase })
+          ? "The contest has not started yet."
+          : editorLocked
+            ? `We can't reach the exam server. Editing is paused. ${connectionDraftAssurance(unsavedOnDevice.length === 0)}`
+            : null;
 
   // One trustworthy, invisible-saving model (Google-Docs style): the candidate
   // never sees an alarming "unsaved" warning. Any pending or in-flight write reads
