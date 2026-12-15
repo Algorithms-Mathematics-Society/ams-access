@@ -72,7 +72,7 @@ function text(node) {
 }
 
 test("blocked review displays the exact reason locally even with green setup checks", () => {
-  const reason = "Keyboard lockdown — interception could not be verified.\nRun device setup again.";
+  const reason = "Keyboard lockdown: interception could not be verified.\nRun device setup again.";
   const tree = render({ blocked: true, blockReason: reason });
   const banner = tree.find((node) => node.type === "Banner");
   assert.equal(banner.props.status, "error");
@@ -202,7 +202,7 @@ test("actual launch catch preserves and translates the JSON string rejected by T
   });
   // Rust Result<_, String> rejects with a string, not a JavaScript Error.
   const message = await Promise.reject(report).catch(catchLaunchError);
-  assert.match(message, /Keyboard lockdown — Windows keyboard interception did not engage/);
+  assert.match(message, /Keyboard lockdown: Windows keyboard interception did not engage/);
   // The kinds travel with the message they belong to (review item 6).
   assert.deepEqual(lastBlockReport, [message, ["keyboard_lockdown"]]);
   assert.doesNotMatch(message, /Readiness policy blocked contest launch/);
@@ -238,7 +238,7 @@ test("readiness error copy includes an unknown check that actually blocks", () =
       ],
     })
   );
-  assert.match(message, /External display — Could not verify the Windows display list/);
+  assert.match(message, /External display: Could not verify the Windows display list/);
 });
 
 test("readiness error copy does not blame advisory platform warnings for a real block", () => {
@@ -256,7 +256,9 @@ test("readiness error copy does not blame advisory platform warnings for a real 
       ],
     })
   );
-  assert.match(message, /Camera — Camera is unavailable/);
+  assert.match(message, /Camera: Camera is unavailable/);
+  // The candidate never sees an em dash (round 2, item 5).
+  assert.doesNotMatch(message, /\u2014/);
   assert.doesNotMatch(message, /platform/i);
 });
 
@@ -361,7 +363,7 @@ test("explicitly delayed check rows still wait and cancel their timer on unmount
 
 test("blocked review offers the retry beside the reason and marks the check that blocked (D-06)", () => {
   const reason =
-    "Your device isn't ready for a secured contest:\nRestricted applications \u2014 OBS Studio is running";
+    "Your device isn't ready for a secured contest:\nRestricted applications: OBS Studio is running";
   const retry = element("Button", { label: "Retry contest entry" });
   const props = { blocked: true, blockReason: reason, blockedKinds: ["restricted_apps"] };
   const tree = render({ ...props, action: retry });

@@ -40,7 +40,7 @@ export function readinessErrorText(error: unknown): string {
 /**
  * Turn a Blocked `ReadinessReport` (the JSON string thrown by
  * `start_secure_session`) into a candidate-facing message. Each blocking check
- * is rendered as "<label> — <detail>" so the Windows-only `external_display` /
+ * is rendered as "<label>: <detail>" so the Windows-only `external_display` /
  * `remote_server` blocks surface their contract detail strings ("A second or
  * wireless display is connected…", "This machine is hosting a remote-desktop
  * session.") rather than an opaque code. Returns null when `raw` is not a
@@ -63,7 +63,7 @@ export function readinessBlockMessage(raw: string): string | null {
   if (blocking.length === 0) return null;
   const lines = blocking.map((c) => {
     const label = checkKindLabel(c.kind);
-    return c.detail ? `${label} \u2014 ${c.detail}` : label;
+    return c.detail ? `${label}: ${c.detail}` : label;
   });
   return `Your device isn't ready for a secured contest:\n${lines.join("\n")}`;
 }
