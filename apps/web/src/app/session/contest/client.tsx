@@ -783,7 +783,7 @@ export default function ContestPageClient() {
   } | null>(null);
   const acknowledgedSubmitKeysRef = useRef<Record<string, string>>({});
   // The kept key whose earlier code the candidate was told would be re-sent,
-  // and when (server clock): presses within a second of that are ignored, so
+  // and when (monotonic clock): presses within a second of that are ignored, so
   // a double click cannot skip the announcement. `armedReplay` is the problem
   // whose Submit button says what the next press sends.
   const staleReplayConfirmedRef = useRef<{ key: string; at: number } | null>(null);
@@ -3035,13 +3035,13 @@ export default function ContestPageClient() {
       // Say what will be sent before the earlier code is sent again.
       const armed = staleReplayConfirmedRef.current;
       if (stale && armed?.key !== request.idempotencyKey) {
-        staleReplayConfirmedRef.current = { key: request.idempotencyKey, at: serverNow() };
+        staleReplayConfirmedRef.current = { key: request.idempotencyKey, at: performance.now() };
         setArmedReplay(qId);
         setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
         return;
       }
       // Within a second of the announcement: a double click, not a decision.
-      if (stale && armed && serverNow() - armed.at < 1000) {
+      if (stale && armed && performance.now() - armed.at < 1000) {
         setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
         return;
       }

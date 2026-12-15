@@ -68,6 +68,9 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     },
     activeProblemRef: { current: "A" },
     staleReplayConfirmedRef: { current: null },
+    // The one-second guard after an announcement is timed on this clock, not
+    // the server's (review round 5, F4). By default it follows the test clock.
+    performance: { now: () => shared.perf ?? state.serverNow() },
     setArmedReplay: (label) => {
       state.armedReplay = typeof label === "function" ? label(state.armedReplay) : label;
     },
@@ -1345,4 +1348,27 @@ test("the armed label does not outlive the kept key it describes", async () => {
   await f.submit();
   assert.equal(f.posts.at(-1).source, "answer two");
   assert.equal(f.state.armedReplay, null);
+});
+
+// Review round 5, F4: the second after an announcement is measured on the
+// device's monotonic clock. A server clock correction in that second is not
+// a second passing.
+test("the announcement guard is timed on the monotonic clock, not the server's", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.perf = 1000;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  f.state.editorFiles = [{ id: "main", content: "answer two" }];
+  await f.submit(); // announced
+  f.shared.now += 60_000; // the server clock is corrected forwards
+  f.shared.perf += 200; // a fifth of a second later
+  await f.submit();
+  assert.equal(f.posts.length, 1, "a press 0.2 s after the announcement replayed the earlier code");
+  f.shared.perf += 1000;
+  await f.submit();
+  assert.equal(f.posts.length, 2);
 });

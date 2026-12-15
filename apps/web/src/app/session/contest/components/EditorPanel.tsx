@@ -502,6 +502,11 @@ export function EditorPanel({
             }
             isDisabled={submitDisabled}
             onClick={handleSubmitSolution}
+            // A held key repeats the click; a repeat is not a decision.
+            onKeyDown={(event: { repeat: boolean; key: string; preventDefault: () => void }) => {
+              if (event.repeat && (event.key === "Enter" || event.key === " "))
+                event.preventDefault();
+            }}
             {...{
               title:
                 judgingUnavailableReason ??
