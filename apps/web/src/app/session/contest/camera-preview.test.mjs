@@ -156,9 +156,23 @@ test("camera keeps a stable workspace anchor above the independently sized foote
   }
   visit(ast);
   assert.ok(region);
-  assert.equal(tileUses.length, 1, "lobby and workspace share exactly one mounted video");
+  // Each use belongs to one return statement, and only one of those renders at
+  // a time. The neutral entry screen (D-01) is a separate early return, so it
+  // never mounts a second video beside the room's.
+  const returnOf = (node) => {
+    while (node && !ts.isReturnStatement(node)) node = node.parent;
+    return node;
+  };
+  const roomReturn = returnOf(region);
+  const roomUses = tileUses.filter((use) => returnOf(use) === roomReturn);
+  assert.equal(roomUses.length, 1, "lobby and workspace share exactly one mounted video");
   assert.equal(
-    tileUses[0].parent,
+    new Set(tileUses.map(returnOf)).size,
+    tileUses.length,
+    "no screen mounts the camera tile twice"
+  );
+  assert.equal(
+    roomUses[0].parent,
     region,
     "tile is an unconditional direct child of the stable region"
   );

@@ -217,7 +217,7 @@ export function splitProblemDescription(md: string): Record<ProblemSectionKey, s
     if (heading && !isTitle) {
       const { level } = heading;
       const words = headingWords(heading.text);
-      const kind = sectionKind(words);
+      const kind = headingKind(heading.text, words);
       // "## Explanation" after "## Sample Output" belongs with the samples.
       const explainsSamples =
         current === "examples" && level === openedAt && !kind && isExplanation(words);
@@ -256,6 +256,8 @@ const EXAMPLE_WORDS = new Set([
   ...EXPLANATION_WORDS,
   ...["input", "inputs", "output", "outputs", "i", "o", "io", "test", "tests", "case", "cases"],
   ...["testcase", "testcases", "data", "and", "with", "worked", "of", "notes", "note"],
+  // Interactive problems: "Sample interaction", "Example interaction".
+  ...["interaction", "interactions"],
 ]);
 const CONSTRAINT_KEYS = ["constraint", "constraints", "limit", "limits"];
 const CONSTRAINT_WORDS = new Set([
@@ -303,6 +305,26 @@ function sectionKind(words: string[]): "examples" | "constraints" | null {
   }
   const first = words.find((word) => EXAMPLE_KEYS.includes(word) || CONSTRAINT_KEYS.includes(word));
   return first && EXAMPLE_KEYS.includes(first) ? "examples" : "constraints";
+}
+
+// "for the first test", "for the 2nd case": a tail a qualifying heading may carry.
+const ORDINAL_TAIL =
+  /\s+for\s+the\s+(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\d+(?:st|nd|rd|th)?)\s+(?:test|case|example|sample)s?\s*$/i;
+
+/** sectionKind, plus headings with a descriptive tail (V17): "Time Limit: 2
+ *  seconds", "Sample 1 - small case", "Constraints - Easy Version", "Sample
+ *  Input for the first test". The head before the first colon, comma or spaced dash
+ *  (hyphen, en or em dash) decides whatever the tail says, so a head that
+ *  does not qualify ("Speed Limits: Part 2", "Sorting - Sample Sort") still
+ *  opens nothing. */
+function headingKind(text: string, words: string[]): "examples" | "constraints" | null {
+  const kind = sectionKind(words);
+  if (kind) return kind;
+  // Whitespace runs collapsed first, so the separator and tail patterns below
+  // never rescan a long run of spaces (review round 4: 50,000 spaces took 10 s).
+  const flat = text.replace(/\s+/g, " ");
+  const head = flat.split(/[:,]|\s[-\u2013\u2014]\s/)[0].replace(ORDINAL_TAIL, "");
+  return head === flat ? null : sectionKind(headingWords(head));
 }
 
 /** "Explanation", "Walkthrough": no keyword, but part of the samples. */

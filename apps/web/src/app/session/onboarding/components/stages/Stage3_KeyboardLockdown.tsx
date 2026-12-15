@@ -9,6 +9,8 @@ import { StageHeader, StatusBadge } from "../ui";
 import { invoke, withNullableTimeout } from "../../support";
 import {
   classifyKeyboardOutcome,
+  keyboardWarningDetail,
+  LINUX_CONTROL_CHECKED_DETAIL,
   type KeyboardInterceptResult,
   type KeyboardOutcome,
 } from "../../keyboard-outcome";
@@ -20,8 +22,7 @@ function outcomeCopy(kind: KeyboardOutcome["kind"]) {
   if (kind === "linux_control_checked")
     return {
       title: "Shortcut controls checked and restored",
-      description:
-        "AMS Access temporarily applied and restored the desktop controls it could verify. This check does not prove every system shortcut is blocked. Setup records a warning, and contest entry applies the available controls again.",
+      description: LINUX_CONTROL_CHECKED_DETAIL,
       status: "Shortcut coverage checked — review required",
     };
   if (kind === "detection_only")
@@ -57,7 +58,7 @@ export function Stage3_KeyboardLockdown({
   onQuitAndReopen,
 }: {
   onPass(): void;
-  onWarn(): void;
+  onWarn(detail?: string): void;
   /** macOS applies some grants only to a new process. */
   onQuitAndReopen?(): void;
 }) {
@@ -90,9 +91,12 @@ export function Stage3_KeyboardLockdown({
   };
 
   const scheduleAdvance = useCallback(
-    (shouldPass: boolean) => {
+    (next: KeyboardOutcome) => {
       clearAdvance();
-      advanceTimerRef.current = setTimeout(shouldPass ? onPass : onWarn, 600);
+      advanceTimerRef.current = setTimeout(
+        () => (next.shouldPass ? onPass() : onWarn(keyboardWarningDetail(next))),
+        600
+      );
     },
     [onPass, onWarn]
   );
@@ -126,7 +130,7 @@ export function Stage3_KeyboardLockdown({
         setAccessibilityDenied(false);
         setOutcome(next);
         setPhase(4);
-        scheduleAdvance(next.shouldPass);
+        scheduleAdvance(next);
       });
     }, 2000);
     return () => {
@@ -155,7 +159,7 @@ export function Stage3_KeyboardLockdown({
       }
       setOutcome(next);
       setPhase(4);
-      scheduleAdvance(next.shouldPass);
+      scheduleAdvance(next);
     });
 
     function handleKey(event: KeyboardEvent) {

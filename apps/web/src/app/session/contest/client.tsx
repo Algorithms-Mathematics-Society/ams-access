@@ -41,7 +41,9 @@ import {
   useRef,
   useCallback,
   useMemo,
+  Fragment,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import { invoke, listen, type RestoreStatus } from "@ams/api-client";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -136,6 +138,9 @@ import {
 import { type Question, type ContestMeta } from "./components/questions";
 import { useFocusTrap } from "./components/hooks";
 import { BootScreen, ContestLoadErrorScreen, entryWaitPhase } from "./components/GateScreens";
+import { teamRoundUnresolved, teamRoundWaitCopy } from "./team-entry-view";
+import { finishLockNotice } from "./finish-lock";
+import { escapeReachesPage, watchDialogEscape } from "./escape-ownership";
 import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay";
 import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip } from "./components/FooterTrustStrip";
@@ -882,6 +887,14 @@ export default function ContestPageClient() {
   }, []);
   const [blockedApps, setBlockedApps] = useState<string[]>([]);
   const cameraVideoRef = useRef<HTMLVideoElement>(null);
+  // The <video> mounts only once the lobby or the paper is on screen, which a
+  // slow or failing team probe delays. Kept in state so the stream is bound to
+  // whichever element is mounted, whenever it mounts (PR #537 review).
+  const [cameraVideoEl, setCameraVideoEl] = useState<HTMLVideoElement | null>(null);
+  const bindCameraVideo = useCallback((el: HTMLVideoElement | null) => {
+    cameraVideoRef.current = el;
+    setCameraVideoEl(el);
+  }, []);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   // Set once the exam is over: no retry or reconnect may reopen the camera.
@@ -4819,15 +4832,20 @@ export default function ContestPageClient() {
   }, [bellRung, cameraStream, cameraVideoReady, contestPhase, sessionId]);
 
   useEffect(() => {
-    if (!cameraStream || !cameraVideoRef.current) return;
+    if (!cameraStream) return;
+    // No element on screen means nothing is showing the camera: say so.
+    if (!cameraVideoEl) {
+      setCameraVideoReady(false);
+      return;
+    }
     let cancelled = false;
-    void attachVideoStream(cameraVideoRef.current, cameraStream).then((ready) => {
+    void attachVideoStream(cameraVideoEl, cameraStream).then((ready) => {
       if (!cancelled) setCameraVideoReady(ready);
     });
     return () => {
       cancelled = true;
     };
-  }, [cameraCollapsed, cameraStream]);
+  }, [cameraCollapsed, cameraStream, cameraVideoEl]);
 
   useEffect(() => {
     if (!cameraStream) return;
@@ -4962,7 +4980,7 @@ export default function ContestPageClient() {
     function blockShortcuts(e: KeyboardEvent) {
       const blocked =
         e.key === "F11" ||
-        e.key === "Escape" ||
+        (e.key === "Escape" && !escapeReachesPage(e)) ||
         e.key === "PrintScreen" ||
         (e.altKey && (e.key === "Tab" || e.key === "F4" || e.key === "Escape")) ||
         (e.metaKey && isBlockedCmdShortcut(e)) ||
@@ -4978,7 +4996,12 @@ export default function ContestPageClient() {
       }
     }
     window.addEventListener("keydown", blockShortcuts, { capture: true });
-    return () => window.removeEventListener("keydown", blockShortcuts, { capture: true });
+    // The native hook follows focus into and out of open dialogs (V-10).
+    const stopDialogEscape = watchDialogEscape(document);
+    return () => {
+      window.removeEventListener("keydown", blockShortcuts, { capture: true });
+      stopDialogEscape();
+    };
   }, []);
 
   // Focus-loss proctoring — when the locked window is hidden/blurred (alt-tab,
@@ -5245,7 +5268,7 @@ export default function ContestPageClient() {
         : !paperIsOpen({ endsAtMs: null, phase: contestPhase })
           ? "The contest has not started yet."
           : editorLocked
-            ? `We can't reach the exam server. Editing is paused. ${connectionDraftAssurance(unsavedOnDevice.length === 0)}`
+            ? finishLockNotice(timeUpState)
             : null;
 
   // One trustworthy, invisible-saving model (Google-Docs style): the candidate
@@ -5676,13 +5699,20 @@ export default function ContestPageClient() {
     showMediaToggleWarning && !leaveConfirm && !networkOverlayActive && timeUpState === "idle",
     cancelMediaToggle
   );
+  // The neutral entry screen (D-01) shows only the camera warning of the
+  // room's overlays, so only that may hide Help there: it is the way to an
+  // organizer while it waits. Announcements are not shown there (known
+  // difference, follow-up PR): they load with the contest, after the probe.
+  const neutralEntry = showTeamLobby && teamRoundUnresolved(lobbyState);
   const supportChatActive =
     showSupportChat &&
-    !criticalOverlayActive &&
-    !networkOverlayActive &&
-    !showMediaToggleWarning &&
-    !showSupportModal &&
-    timeUpState === "idle";
+    timeUpState === "idle" &&
+    (neutralEntry
+      ? !showMediaToggleWarning
+      : !criticalOverlayActive &&
+        !networkOverlayActive &&
+        !showMediaToggleWarning &&
+        !showSupportModal);
   const closeSupportChat = useCallback(() => setShowSupportChat(false), []);
   const supportChatDialogRef = useFocusTrap<HTMLDivElement>(supportChatActive, closeSupportChat);
   const supportDialogRef = useFocusTrap<HTMLDivElement>(
@@ -5770,7 +5800,7 @@ export default function ContestPageClient() {
       teamVoice={desktopTeamRoom && lobbyState.status !== "solo"}
       presenceStatus={presenceStatus}
       onPickCamera={handlePickCamera}
-      cameraVideoRef={cameraVideoRef}
+      cameraVideoRef={bindCameraVideo}
       cameraStream={cameraStream}
       cameraError={cameraError}
       sidebarCollapsed={sidebarCollapsed}
@@ -5784,14 +5814,107 @@ export default function ContestPageClient() {
     />
   );
 
+  // The incident report needs the room; the neutral entry screen offers only Help.
+  const helpRequest = (withIncidentReport: boolean) => (
+    <HelpRequestModal
+      open={supportChatActive}
+      contestId={contestId}
+      onClose={closeSupportChat}
+      kind="OTHER"
+      summary="I need help during my assessment."
+      secondaryAction={
+        withIncidentReport && (
+          <Button
+            type="button"
+            label="Report a device incident with diagnostics"
+            variant="secondary"
+            style={{
+              marginInlineEnd: "auto",
+              maxWidth: "100%",
+              flexShrink: 0,
+              height: "auto",
+              whiteSpace: "normal",
+              border: "var(--border-width) solid var(--color-border-emphasized)",
+            }}
+            onClick={() => {
+              setShowSupportChat(false);
+              setShowSupportModal(true);
+            }}
+          />
+        )
+      }
+      renderDialog={(content) => (
+        <ContestOverlay labelId="support-chat-title" dialogRef={supportChatDialogRef} wide>
+          <Heading level={2} id="support-chat-title">
+            Talk to your organizer
+          </Heading>
+          {neutralEntry && connectionInterrupted && (
+            <Banner
+              status="warning"
+              title="We cannot reach the exam server from this computer. Tell your invigilator in person."
+            />
+          )}
+          {content}
+        </ContestOverlay>
+      )}
+    />
+  );
+
+  const mediaToggleWarning = showMediaToggleWarning && (
+    <ContestOverlay labelId="media-toggle-warning-title" dialogRef={mediaWarningDialogRef}>
+      <VStack gap={3}>
+        <Heading level={2} id="media-toggle-warning-title">
+          This action will be logged.
+        </Heading>
+        <Text color="secondary">
+          Turning off your camera or microphone may affect proctoring validation.
+        </Text>
+      </VStack>
+      <HStack gap={3} justify="end" wrap="wrap">
+        <Button label="Cancel" variant="secondary" onClick={cancelMediaToggle} />
+        <Button label="Continue" variant="primary" onClick={confirmMediaToggle} />
+      </HStack>
+    </ContestOverlay>
+  );
+  // One Help instance, keyed, beside whichever screen is up: typed text
+  // survives the hand-over from the neutral screen to the room.
+  const withHelp = (screen: ReactNode, withIncidentReport: boolean) => (
+    <>
+      <Fragment key="screen">{screen}</Fragment>
+      <Fragment key="help">{helpRequest(withIncidentReport)}</Fragment>
+    </>
+  );
+
+  // Until the server proves a team round, a solo contest must not see a team
+  // lobby (D-01). The wait has no end while the probe fails, so it keeps the
+  // camera on screen and the same Help as the room.
+  if (neutralEntry)
+    return withHelp(
+      <>
+        <BootScreen
+          {...teamRoundWaitCopy(lobbyState)}
+          onExit={() => void redirectAfterRelease("/home")}
+          onHelp={() => setShowSupportChat(true)}
+        >
+          {/* In flow below the actions, so it never covers them on a small window. */}
+          <div style={{ width: "calc(var(--spacing-10) * 5.5)", maxWidth: "100%" }}>
+            {cameraTile}
+          </div>
+        </BootScreen>
+        {mediaToggleWarning}
+      </>,
+      false
+    );
+
   if (loading && !renderTeamLobby) {
     const phase = entryWaitPhase(bootWaitedMs);
-    return (
+    return withHelp(
       <BootScreen
         label={phase.label}
         detail={phase.detail}
         onExit={() => void redirectAfterRelease("/home")}
-      />
+      />,
+      false
     );
   }
 
@@ -5814,7 +5937,7 @@ export default function ContestPageClient() {
     );
   }
 
-  return (
+  const room = (
     <AppShell
       height="fill"
       contentPadding={0}
@@ -6512,22 +6635,7 @@ export default function ContestPageClient() {
         />
       )}
 
-      {showMediaToggleWarning && (
-        <ContestOverlay labelId="media-toggle-warning-title" dialogRef={mediaWarningDialogRef}>
-          <VStack gap={3}>
-            <Heading level={2} id="media-toggle-warning-title">
-              This action will be logged.
-            </Heading>
-            <Text color="secondary">
-              Turning off your camera or microphone may affect proctoring validation.
-            </Text>
-          </VStack>
-          <HStack gap={3} justify="end" wrap="wrap">
-            <Button label="Cancel" variant="secondary" onClick={cancelMediaToggle} />
-            <Button label="Continue" variant="primary" onClick={confirmMediaToggle} />
-          </HStack>
-        </ContestOverlay>
-      )}
+      {mediaToggleWarning}
 
       {timeUpState !== "idle" && (
         <ContestOverlay
@@ -6698,41 +6806,6 @@ export default function ContestPageClient() {
         </ContestOverlay>
       )}
 
-      <HelpRequestModal
-        open={supportChatActive}
-        contestId={contestId}
-        onClose={closeSupportChat}
-        kind="OTHER"
-        summary="I need help during my assessment."
-        secondaryAction={
-          <Button
-            type="button"
-            label="Report a device incident with diagnostics"
-            variant="secondary"
-            style={{
-              marginInlineEnd: "auto",
-              maxWidth: "100%",
-              flexShrink: 0,
-              height: "auto",
-              whiteSpace: "normal",
-              border: "var(--border-width) solid var(--color-border-emphasized)",
-            }}
-            onClick={() => {
-              setShowSupportChat(false);
-              setShowSupportModal(true);
-            }}
-          />
-        }
-        renderDialog={(content) => (
-          <ContestOverlay labelId="support-chat-title" dialogRef={supportChatDialogRef} wide>
-            <Heading level={2} id="support-chat-title">
-              Talk to your organizer
-            </Heading>
-            {content}
-          </ContestOverlay>
-        )}
-      />
-
       {showSupportModal && (
         <ContestOverlay labelId="support-modal-title" dialogRef={supportDialogRef} wide>
           <VStack gap={2}>
@@ -6872,4 +6945,5 @@ export default function ContestPageClient() {
       <style>{CONTEST_STYLES}</style>
     </AppShell>
   );
+  return withHelp(room, true);
 }

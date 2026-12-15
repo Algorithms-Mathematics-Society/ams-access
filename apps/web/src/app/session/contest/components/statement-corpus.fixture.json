@@ -1,0 +1,682 @@
+[
+  {
+    "id": "S001",
+    "name": "Codeforces flat LF",
+    "markdown": "# Road repairs\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Examples\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S002",
+    "name": "Codeforces nested LF",
+    "markdown": "# Road repairs\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Examples\n### Input\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S003",
+    "name": "Codeforces numbered LF",
+    "markdown": "# Road repairs\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Examples\n### Sample Input 2\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S004",
+    "name": "Codeforces explanation LF",
+    "markdown": "# Road repairs\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Examples\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```\n## Explanation\nEXPLAIN_SENTINEL: Both edges are necessary.",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples",
+      "EXPLAIN_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S005",
+    "name": "Codeforces flat CRLF",
+    "markdown": "# Road repairs\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Examples\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S006",
+    "name": "Codeforces nested CRLF",
+    "markdown": "# Road repairs\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Examples\r\n### Input\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S007",
+    "name": "Codeforces numbered CRLF",
+    "markdown": "# Road repairs\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Examples\r\n### Sample Input 2\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S008",
+    "name": "Codeforces explanation CRLF",
+    "markdown": "# Road repairs\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Examples\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```\r\n## Explanation\r\nEXPLAIN_SENTINEL: Both edges are necessary.",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples",
+      "EXPLAIN_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S009",
+    "name": "AtCoder flat LF",
+    "markdown": "# A - Pair Sum\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Sample Input 1\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S010",
+    "name": "AtCoder nested LF",
+    "markdown": "# A - Pair Sum\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Sample Input 1\n### Input\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S011",
+    "name": "AtCoder numbered LF",
+    "markdown": "# A - Pair Sum\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Sample Input 1\n### Sample Input 2\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S012",
+    "name": "AtCoder explanation LF",
+    "markdown": "# A - Pair Sum\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Sample Input 1\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```\n## Explanation\nEXPLAIN_SENTINEL: Both edges are necessary.",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples",
+      "EXPLAIN_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S013",
+    "name": "AtCoder flat CRLF",
+    "markdown": "# A - Pair Sum\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Sample Input 1\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S014",
+    "name": "AtCoder nested CRLF",
+    "markdown": "# A - Pair Sum\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Sample Input 1\r\n### Input\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S015",
+    "name": "AtCoder numbered CRLF",
+    "markdown": "# A - Pair Sum\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Sample Input 1\r\n### Sample Input 2\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S016",
+    "name": "AtCoder explanation CRLF",
+    "markdown": "# A - Pair Sum\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Sample Input 1\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```\r\n## Explanation\r\nEXPLAIN_SENTINEL: Both edges are necessary.",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples",
+      "EXPLAIN_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S017",
+    "name": "ICPC flat LF",
+    "markdown": "# Routing packets\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Limits\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Sample Input\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S018",
+    "name": "ICPC nested LF",
+    "markdown": "# Routing packets\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Limits\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Sample Input\n### Input\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S019",
+    "name": "ICPC numbered LF",
+    "markdown": "# Routing packets\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Limits\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Sample Input\n### Sample Input 2\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S020",
+    "name": "ICPC explanation LF",
+    "markdown": "# Routing packets\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Limits\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Sample Input\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```\n## Explanation\nEXPLAIN_SENTINEL: Both edges are necessary.",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples",
+      "EXPLAIN_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S021",
+    "name": "ICPC flat CRLF",
+    "markdown": "# Routing packets\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Limits\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Sample Input\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S022",
+    "name": "ICPC nested CRLF",
+    "markdown": "# Routing packets\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Limits\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Sample Input\r\n### Input\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S023",
+    "name": "ICPC numbered CRLF",
+    "markdown": "# Routing packets\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Limits\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Sample Input\r\n### Sample Input 2\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S024",
+    "name": "ICPC explanation CRLF",
+    "markdown": "# Routing packets\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Limits\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Sample Input\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```\r\n## Explanation\r\nEXPLAIN_SENTINEL: Both edges are necessary.",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples",
+      "EXPLAIN_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S025",
+    "name": "IOI flat LF",
+    "markdown": "# Hidden tree\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints and Subtasks\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Example\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S026",
+    "name": "IOI nested LF",
+    "markdown": "# Hidden tree\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints and Subtasks\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Example\n### Input\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S027",
+    "name": "IOI numbered LF",
+    "markdown": "# Hidden tree\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints and Subtasks\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Example\n### Sample Input 2\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S028",
+    "name": "IOI explanation LF",
+    "markdown": "# Hidden tree\nFind the minimum cost of connecting the vertices.\n## Input\nThe first line contains n and m.\n## Output\nPrint the minimum total cost.\n## Constraints and Subtasks\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\n## Example\n```text\nSAMPLE_SENTINEL: 3 2\n1 2\n2 3\n```\n## Explanation\nEXPLAIN_SENTINEL: Both edges are necessary.",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples",
+      "EXPLAIN_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S029",
+    "name": "IOI flat CRLF",
+    "markdown": "# Hidden tree\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints and Subtasks\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Example\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S030",
+    "name": "IOI nested CRLF",
+    "markdown": "# Hidden tree\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints and Subtasks\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Example\r\n### Input\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S031",
+    "name": "IOI numbered CRLF",
+    "markdown": "# Hidden tree\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints and Subtasks\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Example\r\n### Sample Input 2\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S032",
+    "name": "IOI explanation CRLF",
+    "markdown": "# Hidden tree\r\nFind the minimum cost of connecting the vertices.\r\n## Input\r\nThe first line contains n and m.\r\n## Output\r\nPrint the minimum total cost.\r\n## Constraints and Subtasks\r\nCONSTRAINT_SENTINEL: 1 <= n <= 200000.\r\n## Example\r\n```text\r\nSAMPLE_SENTINEL: 3 2\r\n1 2\r\n2 3\r\n```\r\n## Explanation\r\nEXPLAIN_SENTINEL: Both edges are necessary.",
+    "expect": {
+      "CONSTRAINT_SENTINEL": "constraints",
+      "SAMPLE_SENTINEL": "examples",
+      "EXPLAIN_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S033",
+    "name": "Indented code '    ' ## Examples",
+    "markdown": "Task: interpret the script literally.\n\n    ## Examples\n    CODE_SENTINEL = 1\n\n## Constraints\nBOUND_SENTINEL: n <= 20",
+    "expect": {
+      "CODE_SENTINEL": "statement",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S034",
+    "name": "Indented code '    ' # Constraints",
+    "markdown": "Task: interpret the script literally.\n\n    # Constraints\n    CODE_SENTINEL = 1\n\n## Constraints\nBOUND_SENTINEL: n <= 20",
+    "expect": {
+      "CODE_SENTINEL": "statement",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S035",
+    "name": "Indented code '    ' ### Sample Input 1",
+    "markdown": "Task: interpret the script literally.\n\n    ### Sample Input 1\n    CODE_SENTINEL = 1\n\n## Constraints\nBOUND_SENTINEL: n <= 20",
+    "expect": {
+      "CODE_SENTINEL": "statement",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S036",
+    "name": "Indented code '    ' ## Limits",
+    "markdown": "Task: interpret the script literally.\n\n    ## Limits\n    CODE_SENTINEL = 1\n\n## Constraints\nBOUND_SENTINEL: n <= 20",
+    "expect": {
+      "CODE_SENTINEL": "statement",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S037",
+    "name": "Indented code '\\t' ## Examples",
+    "markdown": "Task: interpret the script literally.\n\n\t## Examples\n\tCODE_SENTINEL = 1\n\n## Constraints\nBOUND_SENTINEL: n <= 20",
+    "expect": {
+      "CODE_SENTINEL": "statement",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S038",
+    "name": "Indented code '\\t' # Constraints",
+    "markdown": "Task: interpret the script literally.\n\n\t# Constraints\n\tCODE_SENTINEL = 1\n\n## Constraints\nBOUND_SENTINEL: n <= 20",
+    "expect": {
+      "CODE_SENTINEL": "statement",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S039",
+    "name": "Indented code '\\t' ### Sample Input 1",
+    "markdown": "Task: interpret the script literally.\n\n\t### Sample Input 1\n\tCODE_SENTINEL = 1\n\n## Constraints\nBOUND_SENTINEL: n <= 20",
+    "expect": {
+      "CODE_SENTINEL": "statement",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S040",
+    "name": "Indented code '\\t' ## Limits",
+    "markdown": "Task: interpret the script literally.\n\n\t## Limits\n\tCODE_SENTINEL = 1\n\n## Constraints\nBOUND_SENTINEL: n <= 20",
+    "expect": {
+      "CODE_SENTINEL": "statement",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S041",
+    "name": "Fenced grid ```'\\n'",
+    "markdown": "# Grid paths\nCount open cells.\n## Examples\n```text\n# . #\n## Constraints\nGRID_SENTINEL: . # .\n```\n## Constraints\nBOUND_SENTINEL: n <= 10",
+    "expect": {
+      "GRID_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S042",
+    "name": "Fenced grid ```'\\r\\n'",
+    "markdown": "# Grid paths\r\nCount open cells.\r\n## Examples\r\n```text\r\n# . #\r\n## Constraints\r\nGRID_SENTINEL: . # .\r\n```\r\n## Constraints\r\nBOUND_SENTINEL: n <= 10",
+    "expect": {
+      "GRID_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S043",
+    "name": "Fenced grid ~~~'\\n'",
+    "markdown": "# Grid paths\nCount open cells.\n## Examples\n~~~text\n# . #\n## Constraints\nGRID_SENTINEL: . # .\n~~~\n## Constraints\nBOUND_SENTINEL: n <= 10",
+    "expect": {
+      "GRID_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S044",
+    "name": "Fenced grid ~~~'\\r\\n'",
+    "markdown": "# Grid paths\r\nCount open cells.\r\n## Examples\r\n~~~text\r\n# . #\r\n## Constraints\r\nGRID_SENTINEL: . # .\r\n~~~\r\n## Constraints\r\nBOUND_SENTINEL: n <= 10",
+    "expect": {
+      "GRID_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S045",
+    "name": "Fenced grid ````'\\n'",
+    "markdown": "# Grid paths\nCount open cells.\n## Examples\n````text\n# . #\n## Constraints\nGRID_SENTINEL: . # .\n````\n## Constraints\nBOUND_SENTINEL: n <= 10",
+    "expect": {
+      "GRID_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S046",
+    "name": "Fenced grid ````'\\r\\n'",
+    "markdown": "# Grid paths\r\nCount open cells.\r\n## Examples\r\n````text\r\n# . #\r\n## Constraints\r\nGRID_SENTINEL: . # .\r\n````\r\n## Constraints\r\nBOUND_SENTINEL: n <= 10",
+    "expect": {
+      "GRID_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S047",
+    "name": "Fenced grid ~~~~'\\n'",
+    "markdown": "# Grid paths\nCount open cells.\n## Examples\n~~~~text\n# . #\n## Constraints\nGRID_SENTINEL: . # .\n~~~~\n## Constraints\nBOUND_SENTINEL: n <= 10",
+    "expect": {
+      "GRID_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S048",
+    "name": "Fenced grid ~~~~'\\r\\n'",
+    "markdown": "# Grid paths\r\nCount open cells.\r\n## Examples\r\n~~~~text\r\n# . #\r\n## Constraints\r\nGRID_SENTINEL: . # .\r\n~~~~\r\n## Constraints\r\nBOUND_SENTINEL: n <= 10",
+    "expect": {
+      "GRID_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S049",
+    "name": "Title Speed Limits",
+    "markdown": "# Speed Limits\nTITLE_SENTINEL: Find an optimal arrangement.\n## Examples\nSAMPLE_SENTINEL: 1 2\n## Constraints\nBOUND_SENTINEL: n <= 100",
+    "expect": {
+      "TITLE_SENTINEL": "statement",
+      "SAMPLE_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S050",
+    "name": "Title Sample Sort",
+    "markdown": "# Sample Sort\nTITLE_SENTINEL: Find an optimal arrangement.\n## Examples\nSAMPLE_SENTINEL: 1 2\n## Constraints\nBOUND_SENTINEL: n <= 100",
+    "expect": {
+      "TITLE_SENTINEL": "statement",
+      "SAMPLE_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S051",
+    "name": "Title Limits of Computation",
+    "markdown": "# Limits of Computation\nTITLE_SENTINEL: Find an optimal arrangement.\n## Examples\nSAMPLE_SENTINEL: 1 2\n## Constraints\nBOUND_SENTINEL: n <= 100",
+    "expect": {
+      "TITLE_SENTINEL": "statement",
+      "SAMPLE_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S052",
+    "name": "Title Example of a Bad Idea",
+    "markdown": "# Example of a Bad Idea\nTITLE_SENTINEL: Find an optimal arrangement.\n## Examples\nSAMPLE_SENTINEL: 1 2\n## Constraints\nBOUND_SENTINEL: n <= 100",
+    "expect": {
+      "TITLE_SENTINEL": "statement",
+      "SAMPLE_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S053",
+    "name": "Title A.I. Ethics",
+    "markdown": "# A.I. Ethics\nTITLE_SENTINEL: Find an optimal arrangement.\n## Examples\nSAMPLE_SENTINEL: 1 2\n## Constraints\nBOUND_SENTINEL: n <= 100",
+    "expect": {
+      "TITLE_SENTINEL": "statement",
+      "SAMPLE_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S054",
+    "name": "Title Limits",
+    "markdown": "# Limits\nTITLE_SENTINEL: Find an optimal arrangement.\n## Examples\nSAMPLE_SENTINEL: 1 2\n## Constraints\nBOUND_SENTINEL: n <= 100",
+    "expect": {
+      "TITLE_SENTINEL": "statement",
+      "SAMPLE_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S055",
+    "name": "Title Sample",
+    "markdown": "# Sample\nTITLE_SENTINEL: Find an optimal arrangement.\n## Examples\nSAMPLE_SENTINEL: 1 2\n## Constraints\nBOUND_SENTINEL: n <= 100",
+    "expect": {
+      "TITLE_SENTINEL": "statement",
+      "SAMPLE_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S056",
+    "name": "Title A - Sample Distribution",
+    "markdown": "# A - Sample Distribution\nTITLE_SENTINEL: Find an optimal arrangement.\n## Examples\nSAMPLE_SENTINEL: 1 2\n## Constraints\nBOUND_SENTINEL: n <= 100",
+    "expect": {
+      "TITLE_SENTINEL": "statement",
+      "SAMPLE_SENTINEL": "examples",
+      "BOUND_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S057",
+    "name": "Heading Sample Test Cases",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Sample Test Cases\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S058",
+    "name": "Heading Input/Output Example",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Input/Output Example\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S059",
+    "name": "Heading Sample 1 - explanation",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Sample 1 - explanation\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S060",
+    "name": "Heading Example II",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Example II\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S061",
+    "name": "Heading Sample Input 1:",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Sample Input 1:\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S062",
+    "name": "Heading Worked Example",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Worked Example\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S063",
+    "name": "Heading Constraints for Subtask 2",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Constraints for Subtask 2\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S064",
+    "name": "Heading Time limit per test",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Time limit per test\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S065",
+    "name": "Heading Time and Memory Limits",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Time and Memory Limits\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S066",
+    "name": "Heading Input Data Constraints",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Input Data Constraints\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S067",
+    "name": "Heading Constraints on Input",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Constraints on Input\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S068",
+    "name": "Heading Resource Limits",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Resource Limits\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S069",
+    "name": "Heading Sample Input for the first test",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Sample Input for the first test\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S070",
+    "name": "Heading Sample Output for the first test",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Sample Output for the first test\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S071",
+    "name": "Heading Sample 1 - small case",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Sample 1 - small case\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S072",
+    "name": "Heading Sample 2 - large case",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Sample 2 - large case\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "examples"
+    }
+  },
+  {
+    "id": "S073",
+    "name": "Heading Time Limit: 2 seconds",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Time Limit: 2 seconds\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S074",
+    "name": "Heading Memory Limit: 256 MB",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Memory Limit: 256 MB\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S075",
+    "name": "Heading Constraints - Easy Version",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Constraints - Easy Version\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "constraints"
+    }
+  },
+  {
+    "id": "S076",
+    "name": "Heading Constraints - Hard Version",
+    "markdown": "# Network planning\nFind a feasible flow.\n## Constraints - Hard Version\nTARGET_SENTINEL: 4 5\n## Notes\nUse 64-bit integers.",
+    "expect": {
+      "TARGET_SENTINEL": "constraints"
+    }
+  }
+]

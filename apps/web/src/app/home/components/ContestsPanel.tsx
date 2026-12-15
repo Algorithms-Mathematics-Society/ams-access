@@ -81,9 +81,11 @@ export const ContestsPanel = memo(function ContestsPanel({
           <Text type="supporting" role="status" aria-live="polite">
             {loading
               ? "Loading..."
-              : query
-                ? `${visible.length} of ${contests.length}`
-                : `${contests.length} assigned`}
+              : error && contests.length === 0
+                ? "" // Nothing loaded: no count to show or announce (D-08).
+                : query
+                  ? `${visible.length} of ${contests.length}`
+                  : `${contests.length} assigned`}
           </Text>
           {onRefresh && (
             <Button

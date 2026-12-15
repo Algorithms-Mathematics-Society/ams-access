@@ -18,7 +18,14 @@
  * offline. This is already in the editor.
  */
 
-import { ensureSyntaxTree, indentRange, indentUnit } from "@codemirror/language";
+import {
+  ensureSyntaxTree,
+  getIndentation,
+  IndentContext,
+  indentString,
+  indentUnit,
+  language,
+} from "@codemirror/language";
 import { ChangeSet, EditorState } from "@codemirror/state";
 import type { ChangeSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -62,15 +69,74 @@ function outdentAccessSpecifiers(state: EditorState): ChangeSpec[] {
   return changes;
 }
 
+/** A submission's source limit (ams-api SourceInput); larger text is left as is. */
+const MAX_FORMAT_CHARS = 256_000;
+/** Starters (seed, Reset: formatSource) always format fully up to this size,
+ *  whatever the clock says, so they stay deterministic. Repository templates
+ *  are 53 to 334 characters; setter starters have no client-side bound. */
+const STARTER_UNBUDGETED_CHARS = 32_000;
+/** The editor's Format command is budgeted at every size: a candidate's own
+ *  pathological code froze it for seconds even under 8,000 characters. Only
+ *  starters need the always-format path. */
+const EDITOR_UNBUDGETED_CHARS = 0;
+/** Parse and indentation together, on the main thread, for larger files. */
+const FORMAT_BUDGET_MS = 1_500;
+/** Deeply nested input asks for huge indentation strings; never build them. */
+const MAX_INSERTED_CHARS = 1_000_000;
+
+/** What the candidate is told when a file is not formatted (never silently). */
+export const FORMAT_TOO_LARGE =
+  "This code is too deeply nested or too large to format. Your code was not changed.";
+
+/**
+ * indentRange from @codemirror/language, line by line so it can stop: past
+ * the budget, or past MAX_INSERTED_CHARS of new indentation, it gives up and
+ * returns null. Same rules and the same override of lines already changed.
+ */
+export function indentWithin(state: EditorState, left: () => number): ChangeSet | null {
+  const updated: Record<number, number> = {};
+  const context = new IndentContext(state, {
+    overrideIndentation: (start) => updated[start] ?? -1,
+  });
+  const changes: ChangeSpec[] = [];
+  let inserted = 0;
+  for (let n = 1; n <= state.doc.lines; n++) {
+    if (n % 256 === 0 && left() <= 0) return null;
+    const line = state.doc.line(n);
+    let indent = getIndentation(context, line.from);
+    if (indent == null) continue;
+    if (!/\S/.test(line.text)) indent = 0;
+    const current = /^\s*/.exec(line.text)![0];
+    const wanted = indentString(state, indent);
+    if (current === wanted) continue;
+    inserted += wanted.length;
+    if (inserted > MAX_INSERTED_CHARS) return null;
+    updated[line.from] = indent;
+    changes.push({ from: line.from, to: line.from + current.length, insert: wanted });
+  }
+  return state.changes(changes);
+}
+
 /** Indentation changes for a whole document, grammar rules plus the one
- *  correction above, composed so they land as a single undo step. */
-function formatChanges(state: EditorState): ChangeSet {
-  // A standalone state has no background parser. Under load, or beyond the
-  // initial viewport, indentRange otherwise silently sees an incomplete tree.
-  // Bound foreground work; retain the original text if parsing cannot finish.
-  if (!ensureSyntaxTree(state, state.doc.length, 100)) return state.changes([]);
+ *  correction above, composed so they land as a single undo step. Null when
+ *  the file is too large to format within the limits above. */
+function formatChanges(state: EditorState, unbudgetedChars: number): ChangeSet | null {
+  // No grammar (plain text) means no parse to wait for and nothing to format.
+  if (!state.facet(language)) return state.changes([]);
+  if (state.doc.length > MAX_FORMAT_CHARS) return null;
+  const budgeted = state.doc.length > unbudgetedChars;
+  const deadline = performance.now() + FORMAT_BUDGET_MS;
+  const left = () => (budgeted ? deadline - performance.now() : Number.POSITIVE_INFINITY);
+  // A standalone state has no background parser, so beyond the initial
+  // viewport indentation would see an incomplete tree: parse to the end, in
+  // slices that each resume the same parse. A single 100 ms slice used to make
+  // the result depend on machine load; now only the budget can stop it, and
+  // small files have none.
+  for (let slice = 0; !ensureSyntaxTree(state, state.doc.length, Math.min(50, left())); slice++)
+    if (left() <= 0 || slice > 10_000) return null;
   state = state.update({}).state; // publish the completed parser context to the state
-  const indented = indentRange(state, 0, state.doc.length);
+  const indented = indentWithin(state, left);
+  if (!indented) return null;
   const after = state.update({ changes: indented }).state;
   const fixes = outdentAccessSpecifiers(after);
   if (fixes.length === 0) return indented;
@@ -81,10 +147,12 @@ function formatChanges(state: EditorState): ChangeSet {
  * Re-indent a whole document in one transaction.
  *
  * Returns false when nothing needed changing, so a caller can stay quiet
- * rather than announce work it did not do.
+ * rather than announce work it did not do, and "too-large" when the file was
+ * left unchanged because it is too large to format (FORMAT_TOO_LARGE).
  */
-export function formatView(view: EditorView): boolean {
-  const changes = formatChanges(view.state);
+export function formatView(view: EditorView): boolean | "too-large" {
+  const changes = formatChanges(view.state, EDITOR_UNBUDGETED_CHARS);
+  if (!changes) return "too-large";
   if (changes.empty) return false;
   view.dispatch({
     changes,
@@ -101,13 +169,19 @@ export function formatView(view: EditorView): boolean {
  * the same grammar the editor will use.
  */
 export function formatSource(source: string, languageExtensions: Extension[]): string {
+  return tryFormatSource(source, languageExtensions) ?? source;
+}
+
+/** formatSource, but null when the file is too large to format. */
+export function tryFormatSource(source: string, languageExtensions: Extension[]): string | null {
   if (!source.trim()) return source;
   try {
     const state = EditorState.create({
       doc: source,
       extensions: [indentUnit.of(CONTEST_INDENT_UNIT), languageExtensions],
     });
-    const changes = formatChanges(state);
+    const changes = formatChanges(state, STARTER_UNBUDGETED_CHARS);
+    if (!changes) return null;
     if (changes.empty) return source;
     return state.update({ changes }).state.doc.toString();
   } catch {

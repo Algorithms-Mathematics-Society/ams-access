@@ -50,7 +50,7 @@ export const accessTheme = defineTheme({
     "--color-text-purple": ["#6d28d9", "#c4b5fd"],
     "--color-icon-purple": ["#6d28d9", "#c4b5fd"],
     "--color-success": ["#15803d", "#4ade80"],
-    "--color-text-green": ["#00722f", "#86efac"],
+    "--color-text-green": ["#006c2c", "#86efac"],
     "--color-success-muted": ["#15803d14", "#4ade8014"],
     "--color-border-green": ["#15803d80", "#4ade8080"],
     "--color-warning": ["#946800", "#fbbf24"],

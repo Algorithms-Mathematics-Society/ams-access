@@ -134,3 +134,17 @@ test("successful empty source and ordinary search miss retain distinct empty sta
     "No matching contests"
   );
 });
+test("a list that failed to load neither shows nor announces a count (D-08)", () => {
+  const status = (nodes) => nodes.find((n) => n.props?.role === "status" && n.type === "Text");
+  for (const searchQuery of ["", "algo"]) {
+    const nodes = render({ error: "Refresh failed", searchQuery });
+    // The live region stays mounted (so a later count is announced) but says nothing.
+    assert.equal(status(nodes).props.children, "", searchQuery);
+    assert.equal(nodes.find((n) => n.type === "Banner").props.title, "Contests unavailable");
+  }
+  // A loaded list, even an empty one, still says how many.
+  assert.equal(status(render()).props.children, "0 assigned");
+  assert.equal(status(render({ contests })).props.children, "1 assigned");
+  // Stale contests after a failed refresh are real and still counted.
+  assert.equal(status(render({ contests, error: "Refresh failed" })).props.children, "1 assigned");
+});

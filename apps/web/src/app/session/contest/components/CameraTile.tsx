@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useState, type Ref } from "react";
 import { Video, VideoOff, Mic, MicOff, SwitchCamera } from "lucide-react";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Button } from "@astryxdesign/core/Button";
@@ -10,7 +10,7 @@ export interface CameraTileProps {
   inLobby?: boolean;
   teamVoice?: boolean;
   voiceTargetRef?: (element: HTMLDivElement | null) => void;
-  cameraVideoRef: RefObject<HTMLVideoElement | null>;
+  cameraVideoRef: Ref<HTMLVideoElement>;
   cameraStream: MediaStream | null;
   cameraError: string | null;
   sidebarCollapsed: boolean;

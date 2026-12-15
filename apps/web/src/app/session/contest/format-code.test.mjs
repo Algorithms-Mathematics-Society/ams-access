@@ -73,3 +73,131 @@ test("formats a function beyond the initial parser viewport", () => {
   assert.equal(output.slice(0, prefix.length), prefix);
   assert.equal(output.slice(prefix.length), "int main() {\n    return 0;\n}");
 });
+
+// The flaky case above, made deterministic: on a loaded machine the wall clock
+// runs ahead of the parser. The formatter gave the parser 100 ms of wall time,
+// then silently returned the input unformatted, so its output depended on
+// machine load. Here every clock read jumps a second, as a stalled machine does.
+test("formatting does not depend on how fast the machine is", (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => (now += 1_000));
+  const prefix = "// padding to exceed the initial parser viewport\n".repeat(500);
+  const input = prefix + "int main() {\nreturn 0;\n}";
+  const output = formatSource(input, CPP);
+  assert.equal(output.slice(prefix.length), "int main() {\n    return 0;\n}");
+});
+
+test("text with no grammar comes back untouched, without waiting on a parser", () => {
+  assert.equal(formatSource("int main() {\nreturn 0;\n}", []), "int main() {\nreturn 0;\n}");
+});
+
+// Review item 3: the parse-to-the-end loop had no real bound. Large or
+// pathological files are now bounded by a 1.5 s budget (parse and indentation
+// together, measured with performance.now) and reported as too large; small
+// files, starters among them, always format fully whatever the clock says.
+import { tryFormatSource, FORMAT_TOO_LARGE } from "./format-code.ts";
+
+const realistic = (size) => {
+  const fn = (i) =>
+    `int f${i}(vector<int>& a, int n) {\nint s = 0;\nfor (int j = 0; j < n; ++j) {\nif (a[j] % 2 == 0) {\ns += a[j];\n}\n}\nreturn s;\n}\n`;
+  let s = "#include <bits/stdc++.h>\nusing namespace std;\n";
+  for (let i = 0; s.length < size; i++) s += fn(i);
+  return s;
+};
+
+test("a large file that cannot finish inside the budget is left unchanged and reported", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 400));
+  const source = realistic(120_000);
+  assert.equal(tryFormatSource(source, CPP), null);
+  assert.equal(formatSource(source, CPP), source);
+  assert.match(FORMAT_TOO_LARGE, /too large to format/);
+});
+
+test("small files format fully even when the clock says the budget is long gone", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 10_000));
+  const starter = "#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\nreturn 0;\n}\n";
+  assert.equal(
+    tryFormatSource(starter, CPP),
+    "#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    return 0;\n}\n"
+  );
+});
+
+for (const [name, source] of [
+  ["nested braces on one line", "int main() " + "{".repeat(127_000) + "}".repeat(127_000)],
+  ["one brace per line", "int main()\n" + "{\n".repeat(63_000) + "}\n".repeat(63_000)],
+  ["nested braces, small", "int main()\n" + "{\n".repeat(8_000) + "}\n".repeat(8_000)],
+]) {
+  test(`pathological input returns within the budget: ${name}`, () => {
+    const started = performance.now();
+    const result = tryFormatSource(source, CPP);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 3_000, `${name} took ${Math.round(elapsed)} ms`);
+    assert.ok(result === null || typeof result === "string");
+  });
+}
+
+// Review round 2, item 3. Format in the editor is budgeted above 8,000
+// characters; starters (seed, Reset) keep the always-format path to 32,000.
+import { formatView } from "./format-code.ts";
+import { EditorState as FormatState } from "@codemirror/state";
+import { indentUnit as formatIndentUnit } from "@codemirror/language";
+import { CONTEST_INDENT_UNIT as UNIT } from "./format-code.ts";
+
+const fakeView = (doc) => {
+  const view = {
+    state: FormatState.create({ doc, extensions: [formatIndentUnit.of(UNIT), CPP] }),
+    dispatch(spec) {
+      view.state = view.state.update(spec).state;
+    },
+  };
+  return view;
+};
+
+test("the editor's Format is budgeted above 8,000 characters", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 1_000));
+  const view = fakeView(realistic(10_000));
+  const before = view.state.doc.toString();
+  assert.equal(formatView(view), "too-large");
+  assert.equal(view.state.doc.toString(), before, "left unchanged");
+});
+
+test("a starter of the same size still formats fully whatever the clock says", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 10_000));
+  const result = tryFormatSource(realistic(10_000), CPP);
+  assert.ok(result && result.includes("\n    int s = 0;\n"));
+});
+
+test("deep nesting in a small file is refused with a message that is true for it", () => {
+  const source = "int main()\n" + "{\n".repeat(700) + "}\n".repeat(700); // 2.8 KB
+  assert.ok(source.length < 3_000);
+  assert.equal(formatView(fakeView(source)), "too-large");
+  assert.equal(
+    FORMAT_TOO_LARGE,
+    "This code is too deeply nested or too large to format. Your code was not changed."
+  );
+});
+
+// Round 3 nit 1: below 8,000 characters the editor path was still unbudgeted,
+// and a candidate's own pathological code ("f(a<b," repeated) froze it for
+// seconds. The editor's Format is budgeted at every size now.
+const templateLike = (n) => "int main(){" + "f(a<b,".repeat(n) + "c>d);}";
+
+test("the editor's Format is budgeted at every size, even a small file", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 1_000));
+  const view = fakeView(templateLike(1_000)); // 6 KB
+  assert.equal(formatView(view), "too-large");
+});
+
+test("pathological template-like code returns within the budget in real time", () => {
+  for (const n of [800, 1_000, 1_250]) {
+    const started = performance.now();
+    formatView(fakeView(templateLike(n)));
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 2_500, `${n}: ${Math.round(elapsed)} ms`);
+  }
+});

@@ -1,5 +1,5 @@
 import { type ReadinessCheck, type ReadinessReport } from "@ams/api-client";
-import { STAGES } from "../support";
+import { STAGES, type StageStatus } from "../support";
 
 // ─── Readiness check-kind labels ──────────────────────────────────────────────
 //
@@ -40,29 +40,61 @@ export function readinessErrorText(error: unknown): string {
 /**
  * Turn a Blocked `ReadinessReport` (the JSON string thrown by
  * `start_secure_session`) into a candidate-facing message. Each blocking check
- * is rendered as "<label> — <detail>" so the Windows-only `external_display` /
+ * is rendered as "<label>: <detail>" so the Windows-only `external_display` /
  * `remote_server` blocks surface their contract detail strings ("A second or
  * wireless display is connected…", "This machine is hosting a remote-desktop
  * session.") rather than an opaque code. Returns null when `raw` is not a
  * readiness report, so callers can fall back to the original error text.
  */
-export function readinessBlockMessage(raw: string): string | null {
+function blockingChecks(raw: string): ReadinessCheck[] {
   let report: ReadinessReport;
   try {
     report = JSON.parse(raw) as ReadinessReport;
   } catch {
-    return null;
+    return [];
   }
-  if (!report || report.decision !== "blocked" || !Array.isArray(report.checks)) {
-    return null;
-  }
-  const blocking = report.checks.filter((c): c is ReadinessCheck => !!c && c.blocking === true);
+  return report?.decision === "blocked" && Array.isArray(report.checks)
+    ? report.checks.filter((c): c is ReadinessCheck => !!c && c.blocking === true)
+    : [];
+}
+
+export function readinessBlockMessage(raw: string): string | null {
+  const blocking = blockingChecks(raw);
   if (blocking.length === 0) return null;
   const lines = blocking.map((c) => {
     const label = checkKindLabel(c.kind);
-    return c.detail ? `${label} — ${c.detail}` : label;
+    return c.detail ? `${label}: ${c.detail}` : label;
   });
   return `Your device isn't ready for a secured contest:\n${lines.join("\n")}`;
+}
+
+/** The kinds of the blocking checks in a Blocked report; empty for anything else. */
+export function readinessBlockKinds(raw: string): string[] {
+  return blockingChecks(raw).map((c) => c.kind);
+}
+
+// The setup stage (STAGES id) each blocking check kind re-tests at entry.
+// Kinds no setup stage tests (clock, platform, remote desktop) get their own row.
+export const BLOCKED_ROW: Record<string, number> = {
+  external_display: 2,
+  keyboard_lockdown: 3,
+  restricted_apps: 5,
+  camera: 6,
+  microphone: 9,
+  network: 10,
+  network_lockdown: 10,
+};
+
+/** Setup results with every row the blocking report names marked failed, so
+ * the review cannot say "Application Check: Ready" beside "OBS Studio is
+ * running" (D-06). Reads the report's check kinds, never its wording. */
+export function markBlockedChecks(
+  results: Record<number, StageStatus>,
+  kinds: string[]
+): Record<number, StageStatus> {
+  const next = { ...results };
+  for (const kind of kinds) if (BLOCKED_ROW[kind]) next[BLOCKED_ROW[kind]] = "fail";
+  return next;
 }
 
 // ─── Progress indicator labels ────────────────────────────────────────────────

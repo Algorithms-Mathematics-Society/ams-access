@@ -23,12 +23,28 @@ const component = ts.transpileModule(componentSource, {
     jsxFactory: "element",
   },
 }).outputText;
+const support = {
+  REVIEW_STAGE: 12,
+  STAGES: [
+    { id: 1, label: "Secure Full-Screen" },
+    { id: 5, label: "Application Check" },
+  ],
+};
+// The review marks the rows a blocking report names; it reads the report with labels.ts.
+const reviewKeyboard = await import("../../keyboard-outcome.ts");
+const reviewLabels = {};
+new Function(
+  "require",
+  "exports",
+  ts.transpileModule(readFileSync(new URL("../labels.ts", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+)(() => support, reviewLabels);
 const exports = {};
 new Function("require", "exports", "element", component)(
   (name) => {
-    if (name === "../../support") {
-      return { REVIEW_STAGE: 12, STAGES: [{ id: 1, label: "Secure Full-Screen" }] };
-    }
+    if (name === "../../support") return support;
+    if (name === "../labels") return reviewLabels;
     return new Proxy({}, { get: (_, key) => key });
   },
   exports,
@@ -43,7 +59,7 @@ function nodes(node) {
 function render(props = {}) {
   return nodes(
     exports.Stage12_IntegrityConfirmation({
-      results: { 1: "pass" },
+      results: { 1: "pass", 5: "pass" },
       onPass() {},
       ...props,
     })
@@ -56,7 +72,7 @@ function text(node) {
 }
 
 test("blocked review displays the exact reason locally even with green setup checks", () => {
-  const reason = "Keyboard lockdown — interception could not be verified.\nRun device setup again.";
+  const reason = "Keyboard lockdown: interception could not be verified.\nRun device setup again.";
   const tree = render({ blocked: true, blockReason: reason });
   const banner = tree.find((node) => node.type === "Banner");
   assert.equal(banner.props.status, "error");
@@ -123,6 +139,7 @@ new Function(
   }).outputText
 )(() => ({}), labelsExports);
 
+let lastBlockReport;
 function catchLaunchError(error) {
   const ast = ts.createSourceFile(
     "page.tsx",
@@ -161,6 +178,10 @@ function catchLaunchError(error) {
     setPolicyBlock: (message) => {
       result = message;
     },
+    readinessBlockKinds: labelsExports.readinessBlockKinds,
+    setBlockReport: (report) => {
+      lastBlockReport = report;
+    },
   };
   let result;
   new Function(...Object.keys(context), code)(...Object.values(context));
@@ -181,7 +202,9 @@ test("actual launch catch preserves and translates the JSON string rejected by T
   });
   // Rust Result<_, String> rejects with a string, not a JavaScript Error.
   const message = await Promise.reject(report).catch(catchLaunchError);
-  assert.match(message, /Keyboard lockdown — Windows keyboard interception did not engage/);
+  assert.match(message, /Keyboard lockdown: Windows keyboard interception did not engage/);
+  // The kinds travel with the message they belong to (review item 6).
+  assert.deepEqual(lastBlockReport, [message, ["keyboard_lockdown"]]);
   assert.doesNotMatch(message, /Readiness policy blocked contest launch/);
   const banner = render({ blocked: true, blockReason: message }).find(
     (node) => node.type === "Banner"
@@ -215,7 +238,7 @@ test("readiness error copy includes an unknown check that actually blocks", () =
       ],
     })
   );
-  assert.match(message, /External display — Could not verify the Windows display list/);
+  assert.match(message, /External display: Could not verify the Windows display list/);
 });
 
 test("readiness error copy does not blame advisory platform warnings for a real block", () => {
@@ -233,13 +256,19 @@ test("readiness error copy does not blame advisory platform warnings for a real 
       ],
     })
   );
-  assert.match(message, /Camera — Camera is unavailable/);
+  assert.match(message, /Camera: Camera is unavailable/);
+  // The candidate never sees an em dash (round 2, item 5).
+  assert.doesNotMatch(message, /\u2014/);
   assert.doesNotMatch(message, /platform/i);
 });
 
 test("Mac advisory review preserves the exact warning without claiming entry is guaranteed", () => {
   const detail = "Microphone access was declined; continue without microphone.";
-  const tree = render({ platform: "macos", results: { 1: "warn" }, warningDetails: { 1: detail } });
+  const tree = render({
+    platform: "macos",
+    results: { 1: "warn", 5: "pass" },
+    warningDetails: { 1: detail },
+  });
   const summary = tree.find((node) => node.type === "Banner");
   assert.match(summary.props.title, /advisory warning/);
   assert.match(text(summary.props.description), /entry requirements are checked/);
@@ -247,7 +276,7 @@ test("Mac advisory review preserves the exact warning without claiming entry is 
   assert.ok(tree.some((node) => node.type === "Button" && node.props.label === "Continue"));
   const repaired = render({
     platform: "macos",
-    results: { 1: "pass" },
+    results: { 1: "pass", 5: "pass" },
     warningDetails: { 1: detail },
   });
   assert.ok(!repaired.some((node) => text(node) === detail));
@@ -330,4 +359,142 @@ test("explicitly delayed check rows still wait and cancel their timer on unmount
   assert.ok(h.render());
   cleanup();
   assert.equal(h.timers.size, 0);
+});
+
+test("blocked review offers the retry beside the reason and marks the check that blocked (D-06)", () => {
+  const reason =
+    "Your device isn't ready for a secured contest:\nRestricted applications: OBS Studio is running";
+  const retry = element("Button", { label: "Retry contest entry" });
+  const props = { blocked: true, blockReason: reason, blockedKinds: ["restricted_apps"] };
+  const tree = render({ ...props, action: retry });
+  const banner = tree.find((node) => node.type === "Banner");
+  assert.ok(
+    nodes(banner.props.endContent).includes(retry),
+    "the action sits in the blocked banner"
+  );
+  // Revealed once when the block appears: the page is often scrolled to where Continue was.
+  let focused = false;
+  banner.props.endContent.props.ref({ querySelector: () => ({ focus: () => (focused = true) }) });
+  assert.equal(focused, true, "the retry takes focus, which scrolls it into view");
+  const row = (label) =>
+    tree.find((node) => node.type === "CheckLine" && node.props.label === label);
+  // The application check passed during setup, but entry was refused for it.
+  assert.equal(row("Application Check").props.status, "fail");
+  assert.equal(row("Secure Full-Screen").props.status, "pass");
+  // Without a retry to offer, no button appears and nothing takes focus.
+  const plain = render(props).find((n) => n.type === "Banner");
+  assert.ok(!nodes(plain.props.endContent).some((node) => node.type === "Button"));
+  assert.doesNotThrow(() => plain.props.endContent.props.ref({ querySelector: () => null }));
+  // A Retry that arrives after the banner mounted gets a fresh holder, so its
+  // ref runs again and it still takes focus once (review item 6).
+  assert.notEqual(plain.props.endContent.props.key, banner.props.endContent.props.key);
+  // Not blocked: nothing in the banner.
+  assert.equal(render().find((n) => n.type === "Banner").props.endContent, undefined);
+});
+
+test("rows follow the report's check kinds, not the wording of the reason (review item 6)", () => {
+  // Rows are marked from kinds, whatever the text says.
+  const odd = render({ blocked: true, blockReason: "anything", blockedKinds: ["restricted_apps"] });
+  assert.equal(
+    odd.find((n) => n.type === "CheckLine" && n.props.label === "Application Check").props.status,
+    "fail"
+  );
+  // Kinds no setup row re-tests appear as their own failed rows.
+  const tree = render({
+    blocked: true,
+    blockReason: "x",
+    blockedKinds: ["clock_integrity", "platform", "remote_server"],
+  });
+  const failed = tree.filter((n) => n.type === "CheckLine" && n.props.status === "fail");
+  assert.deepEqual(
+    failed.map((n) => n.props.label),
+    ["Device clock", "Platform compatibility", "Remote-desktop session"]
+  );
+  // A server-side refusal (contest window, check-in) names no device check:
+  // every row stays as setup found it, and no row is added.
+  for (const blockedKinds of [[], undefined]) {
+    const server = render({ blocked: true, blockReason: "This contest has ended.", blockedKinds });
+    const lines = server.filter((n) => n.type === "CheckLine");
+    assert.equal(lines.length, 2);
+    assert.ok(lines.every((n) => n.props.status === "pass"));
+  }
+  // A review that is not blocked never marks anything.
+  const open = render({ blockedKinds: ["restricted_apps"] });
+  assert.ok(open.filter((n) => n.type === "CheckLine").every((n) => n.props.status === "pass"));
+});
+
+test("each blocking check kind marks the setup row that re-tests it", () => {
+  // The real stage table, read from support.ts so a renumbering fails here.
+  const supportSource = readFileSync(new URL("../../support.ts", import.meta.url), "utf8");
+  const stages = Object.fromEntries(
+    [...supportSource.matchAll(/\{ id: (\d+), label: "([^"]+)"/g)].map(([, id, label]) => [
+      label,
+      +id,
+    ])
+  );
+  const expected = {
+    external_display: "Display Check",
+    keyboard_lockdown: "Keyboard Setup",
+    restricted_apps: "Application Check",
+    camera: "Camera Setup",
+    microphone: "Microphone Check",
+    network: "Connection Check",
+    network_lockdown: "Connection Check",
+  };
+  for (const [kind, row] of Object.entries(expected))
+    assert.deepEqual(reviewLabels.markBlockedChecks({}, [kind]), { [stages[row]]: "fail" }, kind);
+});
+
+test("the blocking kinds are read from the readiness report itself", () => {
+  const report = JSON.stringify({
+    decision: "blocked",
+    checks: [
+      { kind: "restricted_apps", blocking: true, detail: "OBS Studio is running\nand Discord" },
+      { kind: "camera", blocking: false },
+      { kind: "clock_integrity", blocking: true },
+    ],
+  });
+  assert.deepEqual(reviewLabels.readinessBlockKinds(report), [
+    "restricted_apps",
+    "clock_integrity",
+  ]);
+  for (const raw of [
+    "fixture: lockdown could not be engaged",
+    "",
+    JSON.stringify({ decision: "allowed", checks: [] }),
+  ])
+    assert.deepEqual(reviewLabels.readinessBlockKinds(raw), []);
+});
+
+test("review guidance keeps asking for help as an addition, and names what is verified (round 2, item 4)", () => {
+  const guidance = (stage) => componentSource.match(new RegExp(`\\n  ${stage}: "([^"]+)",`))?.[1];
+  assert.equal(
+    guidance(3),
+    "Keyboard controls need attention. Check your system permissions or ask an invigilator. Keyboard controls are verified again before entry."
+  );
+  assert.equal(
+    guidance(5),
+    "The application check reported a warning. Close other apps before entry. Ask an invigilator if you need help."
+  );
+  assert.equal(
+    guidance(8),
+    "Presence could not be confirmed cleanly. Stay alone in the camera frame with your face clearly visible. Ask an invigilator if you need help."
+  );
+  assert.equal(
+    reviewKeyboard.LINUX_CONTROL_CHECKED_DETAIL,
+    "AMS Access applied and restored the desktop controls it could verify. Linux cannot confirm every shortcut, so setup records a warning; contest entry applies the available controls again."
+  );
+});
+
+test("a report naming the same kind twice still gives every extra row its own key", () => {
+  const tree = render({
+    blocked: true,
+    blockReason: "x",
+    blockedKinds: ["clock_integrity", "clock_integrity"],
+  });
+  const keys = tree
+    .filter((n) => n.type === "CheckLine" && n.props.status === "fail")
+    .map((n) => n.props.key);
+  assert.equal(keys.length, 2);
+  assert.equal(new Set(keys).size, 2);
 });
