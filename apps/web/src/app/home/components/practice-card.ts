@@ -77,3 +77,9 @@ export function practiceEntryState(): PracticeEntry {
  * does not need a per-minute re-render for the rest of the session.
  */
 export const PRACTICE_TICK_MS = 60000;
+
+/** The API's fifth status. An archived contest is closed, practice or not,
+ * whatever its dates say: the server refuses entry with "this contest has ended". */
+export function isArchivedContest(c: { status?: unknown }): boolean {
+  return String(c.status ?? "").toUpperCase() === "ARCHIVED";
+}

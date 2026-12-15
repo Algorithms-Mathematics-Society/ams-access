@@ -556,7 +556,9 @@ export async function fetchOrganizerOverrides(
       : Array.isArray((body as { overrides?: unknown[] })?.overrides)
         ? (body as { overrides: unknown[] }).overrides
         : [];
-    const now = Date.now();
+    // No expiry check here. The server returns only the grants live by its own
+    // clock, and the device clock is the one this product does not trust: a
+    // device running ahead dropped a live waiver, clock_integrity included.
     return list.filter((entry): entry is OrganizerOverride => {
       const candidate = entry as Partial<OrganizerOverride> | null;
       return (
@@ -567,8 +569,7 @@ export async function fetchOrganizerOverrides(
         // refuses to honour them. An identity check that could be waived is
         // not a check.
         !NON_OVERRIDABLE_CHECKS.includes(candidate.check_kind as CheckKind) &&
-        typeof candidate.expires_at_ms === "number" &&
-        candidate.expires_at_ms > now
+        typeof candidate.expires_at_ms === "number"
       );
     });
   } catch {

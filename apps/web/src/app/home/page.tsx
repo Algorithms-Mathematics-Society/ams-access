@@ -32,7 +32,6 @@ import {
   listContests,
   logout,
   noteListServerTime,
-  requestResume,
   restoreToken,
   serverNow,
 } from "@/lib/proctor-api";
@@ -92,8 +91,12 @@ import { mergeResumeRequestIntoSession, startResumePolling } from "./components/
 import { dateTimeFormatter } from "@/lib/date-time-format";
 import { exitToHome } from "@/lib/exit-to-home";
 import { clearSetupHandoff } from "@/app/session/onboarding/setup-handoff";
-import { clearSetupAttempt, setupAttemptId } from "@/app/session/onboarding/setup-authorization";
+import {
+  releaseWindowSetupAttempt,
+  setupAttemptId,
+} from "@/app/session/onboarding/setup-authorization";
 import { deriveContestantReadiness } from "./components/readiness-context";
+import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 
 // Keys that belong to the machine, not the candidate, so sign-out keeps them.
 // The device id is what waivers and resume continuity are scoped to; a fresh
@@ -227,7 +230,6 @@ export default function HomePage() {
   const resumeInFlightRef = useRef(false);
   const entryNavigationRef = useRef(false);
   const resumePollInFlightRef = useRef(false);
-  const resumeRequestInFlightRef = useRef(false);
   // Invalidate responses that started before sign-out or this Home visit ended.
   const recoveryEpochRef = useRef(0);
   const scanGenerationRef = useRef(0);
@@ -415,7 +417,8 @@ export default function HomePage() {
 
   const loadContests = useCallback(
     async (mode: "initial" | "refresh" = "refresh") => {
-      if (contestRefreshInFlightRef.current) return;
+      // Skipped, not done: the wake watcher must not count it as a re-anchor.
+      if (contestRefreshInFlightRef.current) return new Error("refresh in flight");
       contestRefreshInFlightRef.current = true;
       const participant = currentParticipantUid();
       const generation = authGeneration();
@@ -457,11 +460,12 @@ export default function HomePage() {
             "SESSION: Contest list refresh completed (" + data.length + " records)"
           );
         }
-      } catch {
+      } catch (error) {
         if (mode === "refresh" && authGeneration() === generation) {
           setSessionsError("Could not refresh sessions. Check your connection and try again.");
           appendSecurityEvent("SESSION: Contest list refresh failed", "error");
         }
+        return error;
       } finally {
         contestRefreshInFlightRef.current = false;
         setContestsLoading(false);
@@ -473,6 +477,25 @@ export default function HomePage() {
   const refreshContests = useCallback(() => {
     void loadContests();
   }, [loadContests]);
+  // The cards run on serverNow(), which falls behind while the machine sleeps
+  // and Home asks the server nothing by itself. After a sleep, repeat the
+  // Refresh button's load (its fetcher re-anchors the clock, and it reconciles
+  // finished receipts), after up to 3 s so a hall woken together does not ask
+  // at once. Its failure goes to the watcher, which stops on a 401.
+  const loadContestsRef = useRef(loadContests);
+  loadContestsRef.current = loadContests;
+  useEffect(
+    () =>
+      watchClockAfterSleep(
+        async () => {
+          const error = await loadContestsRef.current();
+          if (error) throw error;
+        },
+        undefined,
+        3_000
+      ),
+    []
+  );
   const contestsWithFinishStatus = useMemo(() => {
     const participant = identityHydrated ? currentParticipantUid() : null;
     if (!participant) return contests;
@@ -815,54 +838,6 @@ export default function HomePage() {
   const refreshResumeRequestRef = useRef(refreshResumeRequest);
   refreshResumeRequestRef.current = refreshResumeRequest;
 
-  async function submitResumeRequest(session: ActiveSession) {
-    if (!session.id || resumeRequestInFlightRef.current) return;
-    resumeRequestInFlightRef.current = true;
-    const epoch = recoveryEpochRef.current;
-    setResumeBusy(true);
-    setApprovalUnavailable(false);
-    setResumeStatus("Sending your re-entry request…");
-    appendSecurityEvent("SESSION: Resume approval requested");
-    try {
-      const created = await requestResume(session.id, {
-        deviceFingerprint: getOrCreateDeviceId(),
-        reason: "The app was closed or crashed and is rejoining.",
-      });
-      if (!recoveryCurrent(session.id, epoch)) return;
-      const request = {
-        id: created.uid,
-        status: created.status,
-        requested_at: created.created_at,
-        review_note: created.review_note,
-      };
-      const nextSession = mergeResumeRequestIntoSession(session, request);
-      if (activeSessionRef.current?.id !== session.id) return;
-      setActiveSession(nextSession);
-      let persisted = true;
-      try {
-        localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(nextSession));
-      } catch {
-        persisted = false;
-      }
-      setResumeStatus(
-        approvalMessage(created.status, created.review_note) +
-          (persisted
-            ? ""
-            : " The request was received, but its recovery details could not be saved on this device. Keep the app open and ask your invigilator for help.")
-      );
-    } catch {
-      if (recoveryCurrent(session.id, epoch)) {
-        setApprovalUnavailable(true);
-        setResumeStatus(
-          "Delivery of the re-entry request could not be confirmed. Choose Resume to check the current server status before trying again."
-        );
-      }
-    } finally {
-      if (recoveryCurrent(session.id, epoch)) setResumeBusy(false);
-      resumeRequestInFlightRef.current = false;
-    }
-  }
-
   async function validateStoredActiveSession(session: ActiveSession, mode: "hydrate" | "resume") {
     if (!session.id) {
       clearStoredActiveSession("No active session found on this device.");
@@ -1018,9 +993,11 @@ export default function HomePage() {
     // whose app restarted mid-exam carry on instead of signing in again.
     restoreToken();
     // Returning Home ends setup ownership. A later entry needs fresh server authorization.
+    // A relaunch arrives with no attempt in this window and keeps the machine's
+    // copy, so Resume replays the attempt the server already holds.
     try {
       clearSetupHandoff(sessionStorage);
-      clearSetupAttempt(sessionStorage);
+      releaseWindowSetupAttempt(sessionStorage);
     } catch {
       setResumeStatus(
         "Saved setup attempt could not be cleared. Starting again must save a fresh attempt before entry."
@@ -1100,13 +1077,11 @@ export default function HomePage() {
       const verifiedSession = await validateStoredActiveSession(activeSession, "resume");
       if (!verifiedSession?.contest_id) return;
       const requestStatus = String(verifiedSession.resume_request_status ?? "").toUpperCase();
-      if (requestStatus === "APPROVED") {
-        // Approval is consumed atomically by onboarding's explicit authorization POST.
-        openPreflight(verifiedSession.contest_id, "resume");
-        return;
-      }
       if (requestStatus === "PENDING") return;
-      await submitResumeRequest(verifiedSession);
+      // The setup gate asks the server, which re-admits a live session from the
+      // same device without approval and consumes an approved grant atomically.
+      // The gate offers the approval request only when the server requires one.
+      openPreflight(verifiedSession.contest_id, "resume");
     } finally {
       resumeInFlightRef.current = false;
     }
