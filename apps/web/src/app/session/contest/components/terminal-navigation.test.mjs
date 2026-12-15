@@ -300,6 +300,16 @@ test("the Attempts summary does not promise test rows that are already listed", 
   assert.match(h.text(), /1 \/ 2 passed/);
   assert.doesNotMatch(h.text(), /will appear here/);
   assert.match(h.text(), /1 of 2 tests did not get a pass or fail verdict/);
+  assert.doesNotMatch(h.text(), /with its verdict/);
+  // Still being judged, with only some rows back: nothing reads as final.
+  h.render({
+    latestAttempt: { ...attempt, status: "RUNNING", final_verdict: null },
+    latestAttemptPending: true,
+    latestAttemptTests: [{ testcase_no: 1, verdict: "AC" }, { testcase_no: 2 }],
+  });
+  assert.doesNotMatch(h.text(), /did not get a pass or fail verdict/);
+  assert.match(h.text(), /Judging is still in progress/);
+  h.render({ latestAttemptPending: false });
   // With no rows yet, the promise is still the true thing to say.
   h.render({ latestAttemptTests: [], latestAttemptPassed: 0, testResults: {} });
   assert.match(h.text(), /will appear here when the judge returns them/);
