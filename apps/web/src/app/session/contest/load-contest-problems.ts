@@ -27,6 +27,42 @@ import { parseCpQuestionInfo } from "./cp-question";
 /** One megabyte, for the limits the editor reports in bytes. */
 const MB = 1024 * 1024;
 
+/**
+ * The one file a single-file editor opens on, and Reset code restores.
+ *
+ * A pack can carry its starter two ways and ams-api keeps them apart
+ * (`services/projection.py`): the legacy `starter`, written only when the
+ * pack has one, and `starter_files`, the declared attachments, with
+ * `entrypoint` naming the one that compiles. Reading only `starter` left a
+ * problem authored the second way opening on the generic template.
+ *
+ * The file is the attachment the server's own `entrypoint` names. When the
+ * pack has one, that is also the file a benchmark baseline is measured from
+ * (`api/routes/bench_rounds.py`), so the editor and the baseline agree.
+ * Without one they can differ: the server then takes the first attachment,
+ * and the editor the rules below. The legacy `starter` comes next: ams-api
+ * fills it from the alphabetically first declared C++ file
+ * (`services/packages.py`), so with main.cpp and helper.hpp it is the header.
+ * Then the only attachment when there is exactly one. Several attachments
+ * with no entrypoint among them give no way to tell which is the starter, so
+ * none is chosen. A file with no source counts as absent.
+ */
+function singleFileStarter(
+  projection: ProblemProjection
+): { filename: string; source: string; sha256: string; size_bytes: number } | null {
+  const files = projection.starter_files ?? [];
+  const entry = files.find((file) => file.path === projection.entrypoint && file.content);
+  if (!entry && projection.starter?.source) return projection.starter;
+  const chosen = entry ?? (files.length === 1 ? files[0] : undefined);
+  if (!chosen?.content) return null;
+  return {
+    filename: chosen.path.split("/").pop() || chosen.path,
+    source: chosen.content,
+    sha256: chosen.sha256,
+    size_bytes: chosen.size_bytes,
+  };
+}
+
 export function toCandidateQuestion(
   projection: ProblemProjection,
   orderIndex: number,
@@ -35,15 +71,17 @@ export function toCandidateQuestion(
    *  Absent entries simply leave a gap — see `loadStatementAssets`. */
   objectUrls: ReadonlyMap<string, string> = new Map()
 ): CandidateQuestion {
+  const starter = singleFileStarter(projection);
   return {
     // The contest-problem *label* is the identifier now. It is what the
     // submission and draft endpoints take, and unlike a uuid it is the thing
     // the candidate sees on screen and says out loud to an invigilator.
     id: projection.label,
+    label: projection.label,
     title: projection.title,
     description: projection.statement.markdown,
-    starter_code: projection.starter?.source ?? null,
-    starter_filename: projection.starter?.filename ?? null,
+    starter_code: starter?.source ?? null,
+    starter_filename: starter?.filename ?? null,
     multi_file_enabled: projection.multi_file_enabled === true,
     starter_files:
       projection.multi_file_enabled === true
@@ -103,14 +141,14 @@ export function toCandidateQuestion(
         size_bytes: projection.statement.size_bytes,
         content: projection.statement.markdown,
       },
-      starter: projection.starter
+      starter: starter
         ? {
-            path: `${projection.label}/${projection.starter.filename}`,
-            filename: projection.starter.filename,
+            path: `${projection.label}/${starter.filename}`,
+            filename: starter.filename,
             language: "cpp",
-            sha256: projection.starter.sha256,
-            size_bytes: projection.starter.size_bytes,
-            content: projection.starter.source,
+            sha256: starter.sha256,
+            size_bytes: starter.size_bytes,
+            content: starter.source,
           }
         : null,
       // `path` is prefixed with the label so it sits in the same namespace as

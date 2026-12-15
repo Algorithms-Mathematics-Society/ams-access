@@ -4,9 +4,8 @@ import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import { problemLetter, titleWithoutLabel } from "./problem-letter";
 import { type Question } from "./questions";
-
-const QUESTION_PREFIX = /^[A-Z][.):]\s*/;
 
 export interface QuestionStatus {
   label: string;
@@ -158,10 +157,8 @@ export const QuestionRail = memo(function QuestionRail({
         {questions.length === 0 && !sidebarCollapsed && <Text type="supporting">No questions</Text>}
         {questions.map((q, i) => {
           const qStatus = questionStatusMap[q.id];
-          const letter = teamPartLabels ? q.id : String.fromCharCode(65 + i);
-          const displayTitle = q.title.startsWith(letter)
-            ? q.title.replace(QUESTION_PREFIX, "")
-            : q.title;
+          const letter = problemLetter(q, i);
+          const displayTitle = titleWithoutLabel(q.title, letter);
           const accepted = qStatus.shortLabel === "AC";
           const rejected = qStatus.shortLabel === "Review";
           const statusColor = accepted
@@ -170,7 +167,8 @@ export const QuestionRail = memo(function QuestionRail({
               ? "var(--verdict-wa)"
               : "var(--color-text-secondary)";
           const marked = markedQuestionIds.includes(q.id);
-          const accessibleLabel = `${q.title}${teamPartLabels?.[q.id] ? ` · ${teamPartLabels[q.id]}` : ""} · ${qStatus.label}${marked ? " · Marked for later" : ""}`;
+          // Led by the label: the collapsed rail may show only part of it.
+          const accessibleLabel = `${displayTitle ? `${letter}. ${displayTitle}` : letter}${teamPartLabels?.[q.id] ? ` · ${teamPartLabels[q.id]}` : ""} · ${qStatus.label}${marked ? " · Marked for later" : ""}`;
           return (
             <Button
               key={q.id}
@@ -227,7 +225,19 @@ export const QuestionRail = memo(function QuestionRail({
                 >
                   <Text
                     type="label"
-                    style={{ color: accepted || rejected ? statusColor : undefined, lineHeight: 1 }}
+                    style={{
+                      color: accepted || rejected ? statusColor : undefined,
+                      lineHeight: 1,
+                      // A label is up to 8 characters; the box is 40 px. One
+                      // line, cut with an ellipsis; the tooltip has it whole.
+                      display: "block",
+                      minWidth: 0,
+                      maxWidth: "100%",
+                      paddingInline: letter.length > 3 ? "var(--spacing-1)" : undefined,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
                   >
                     {letter}
                   </Text>
@@ -244,7 +254,9 @@ export const QuestionRail = memo(function QuestionRail({
                     justify="center"
                     style={{
                       flexShrink: 0,
-                      width: "var(--spacing-8)",
+                      // A label is up to 8 characters: the box grows, never clips.
+                      minWidth: "var(--spacing-8)",
+                      paddingInline: letter.length > 2 ? "var(--spacing-1)" : undefined,
                       height: "var(--spacing-8)",
                       borderRadius: "var(--radius-element)",
                       color: statusColor,
