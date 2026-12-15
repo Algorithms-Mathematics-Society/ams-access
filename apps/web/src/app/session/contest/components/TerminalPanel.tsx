@@ -626,7 +626,9 @@ export function TerminalPanel({
                 ) : (
                   <Text type="supporting" color="secondary">
                     {latestAttempt.error_message ||
-                      "Test-case details will appear here when the judge returns them."}
+                      (latestAttemptTests?.length
+                        ? `${latestAttemptTests.length - latestAttemptPassed} of ${latestAttemptTests.length} tests did not get a pass or fail verdict. Each test is listed in the attempt below, with its verdict.`
+                        : "Test-case details will appear here when the judge returns them.")}
                   </Text>
                 )}
               </VStack>

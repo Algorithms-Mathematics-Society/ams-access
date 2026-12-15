@@ -268,3 +268,39 @@ test("an output-only custom run does not display an Accepted banner", () => {
   assert.equal(h.results().outputOnly, false);
   assert.match(h.text(), /Accepted/);
 });
+
+// B-06 follow-up: test rows that are neither AC nor a candidate failure (a
+// testcase verdict SE) are listed, so the summary must not say they will
+// appear later.
+test("the Attempts summary does not promise test rows that are already listed", () => {
+  const h = harness();
+  const attempt = {
+    id: "s1",
+    attempt_no: 1,
+    problem_id: "A",
+    status: "COMPLETED",
+    final_verdict: "SE",
+  };
+  const tests = [
+    { testcase_no: 1, verdict: "AC" },
+    { testcase_no: 2, verdict: "SE" },
+  ];
+  h.choose("attempts");
+  h.render({
+    resultSelection: { source: "submission" },
+    latestAttempt: attempt,
+    latestAttemptTests: tests,
+    latestAttemptPassed: 1,
+    latestAttemptFirstFailed: null,
+    submissionsList: [attempt],
+    testResults: { s1: tests },
+  });
+  h.choose("attempts");
+  h.render();
+  assert.match(h.text(), /1 \/ 2 passed/);
+  assert.doesNotMatch(h.text(), /will appear here/);
+  assert.match(h.text(), /1 of 2 tests did not get a pass or fail verdict/);
+  // With no rows yet, the promise is still the true thing to say.
+  h.render({ latestAttemptTests: [], latestAttemptPassed: 0, testResults: {} });
+  assert.match(h.text(), /will appear here when the judge returns them/);
+});
