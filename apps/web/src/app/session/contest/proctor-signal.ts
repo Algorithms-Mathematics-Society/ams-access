@@ -49,9 +49,10 @@ const newEventId = () =>
  * a claim on the signal's `client_event_id` (`claim_for_webview`): if the
  * webview wins, it queues the signal and the recorder will not write it; if
  * the recorder already took it, the native copy stands and nothing is
- * queued (unless that write then fails). Only when the claim itself fails or
- * hangs does the webview queue anyway: a possible duplicate (the server does
- * not de-duplicate) is better than a lost signal.
+ * queued (unless that write then fails). When the claim itself fails or
+ * hangs, the webview queues anyway: a possible duplicate (the server does
+ * not de-duplicate) is better than a lost signal. Routine
+ * samples (no severity) have no webview copy and are never claimed.
  */
 export function recordProctorSignal(
   signal: ProctorSignal,
@@ -91,6 +92,23 @@ export function recordProctorSignal(
   // same session already, and an unbound write is refused, not uploaded.
   if (!deps.bridge || (severity && nativeSession !== session)) return queue();
   const bridge = deps.bridge;
+  const write = () =>
+    bridge.core.invoke("log_proctoring_event", {
+      kind,
+      detail,
+      timestamp: raisedAt,
+      payload: severity ? { ...evidence, severity } : evidence,
+    });
+  if (!severity) {
+    // A routine sample has no webview copy: never claim it, or a slow write
+    // would be claimed by the webview, queued nowhere, and then refused.
+    try {
+      void write().catch(() => {});
+    } catch {
+      // No bridge after all: a routine sample is not worth a fallback.
+    }
+    return;
+  }
   timer = setTimeout(() => {
     if (settled) return;
     let answered = false;
@@ -115,17 +133,10 @@ export function recordProctorSignal(
     }
   }, deps.timeoutMs ?? NATIVE_WRITE_TIMEOUT_MS);
   try {
-    void bridge.core
-      .invoke("log_proctoring_event", {
-        kind,
-        detail,
-        timestamp: raisedAt,
-        payload: severity ? { ...evidence, severity } : evidence,
-      })
-      .then(() => {
-        settled = true;
-        clearTimeout(timer);
-      }, queue);
+    void write().then(() => {
+      settled = true;
+      clearTimeout(timer);
+    }, queue);
   } catch {
     queue();
   }

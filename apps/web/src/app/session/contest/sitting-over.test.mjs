@@ -557,6 +557,33 @@ test("the recorder held it and then failed to write: the webview queues it once"
   assert.deepEqual([r.persisted, queued], [[], [["session-1", "event-1"]]]);
 });
 
+// Review round 3, F3: a routine sample is never claimed, so a slow native
+// write still lands (it has no webview copy to fall back to).
+test("a routine sample whose native write is late is still written, once", async () => {
+  setNativeStreamSession("session-1");
+  const r = claimingRecorder();
+  const claims = [];
+  const invoke = r.bridge.core.invoke;
+  r.bridge.core.invoke = (command, args) => (claims.push(command), invoke(command, args));
+  const queued = [];
+  recordProctorSignal(
+    { kind: "presence_ok", detail: "ok", evidence: { faces: 1 } },
+    {
+      bridge: r.bridge,
+      session: "session-1",
+      enqueue: (s, e) => queued.push([s, e.evidence.client_event_id]),
+      newId: () => "sample-1",
+      timeoutMs: 5,
+      claimTimeoutMs: 5,
+    }
+  );
+  await tick();
+  r.job().finish();
+  await tick();
+  assert.deepEqual([r.persisted, queued], [["sample-1"], []]);
+  assert.deepEqual(claims, ["log_proctoring_event"], "never claimed");
+});
+
 test("a claim that fails or hangs queues the signal anyway (a duplicate beats a loss)", async () => {
   setNativeStreamSession("session-1");
   for (const claim of ["reject", "hang"]) {
