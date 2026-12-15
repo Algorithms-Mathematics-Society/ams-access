@@ -213,3 +213,96 @@ test("a Restore whose buffer write fails keeps the kept copy and the notice", ()
   assert.equal(answerBuffer.read(r.store, "s1", "B").files[0].content, "device text");
   assert.deepEqual(r.state.unsaved, []);
 });
+
+// Mutation survivors of this round, each with a sequence where only that
+// mechanism stands between the device and a wrong outcome.
+
+// N26: a Restore whose write fails still releases the hold, so later typing
+// is written as soon as storage allows.
+test("a held problem whose Restore write fails is no longer held", () => {
+  const r = room();
+  r.type("device text", 2);
+  r.storage.full = true;
+  r.restore({ source: "server text", language: "cpp", client_revision: 5 });
+  assert.equal(r.shared.heldDraftsRef.current.has("B"), true);
+  r.api().restoreKeptDraft("B");
+  assert.equal(r.shared.heldDraftsRef.current.has("B"), false);
+  r.storage.full = false;
+  r.state.screen = "typed after storage freed";
+  assert.equal(r.api().writeLocalAnswerBuffer(), true);
+});
+
+// R3: at an equal revision only the "not saved on this device" skip stops the
+// backup: the dismissed device text is at the server's revision.
+test("a dismissed held problem at the server's revision is not backed up while unsaved", async () => {
+  const r = room();
+  r.type("device text at 5", 5);
+  answerBuffer.noteSend(r.store, "s1", "B", { revision: 5, fingerprint: "cpp\ndevice text at 5" });
+  r.storage.full = true;
+  const opened = r.restore({ source: "other device at 5", language: "cpp", client_revision: 5 });
+  assert.equal(opened.held, true);
+  r.api().dismissKeptDraft("B");
+  r.tick();
+  await flush();
+  assert.deepEqual(
+    r.puts.map((put) => put.label),
+    []
+  );
+});
+
+// R2: when the records cannot be written, only the in-memory highest revision
+// seen (raised by each reply) keeps a stale buffer from being sent.
+test("a reply's revision guards the next tick even when records cannot be written", async () => {
+  const r = room();
+  r.shared.draftRevisionsRef.current.B = 4;
+  r.type("mine", 4);
+  r.tick();
+  await flush();
+  r.storage.full = true; // records and buffers can no longer be written
+  r.puts[0].resolve({ source: "another device's copy", language: "cpp", client_revision: 9 });
+  await flush();
+  r.shared.serverDraftRef.current.B = "cpp\nsomething else";
+  r.tick();
+  await flush();
+  assert.equal(r.puts.length, 1, "a buffer below revision 9 was sent");
+});
+
+// R13: the room's own restore loop counts a held problem as not saved on this
+// device (the code after restorePaper in client.tsx).
+test("the room's restore loop marks a held problem as not saved on this device", () => {
+  const from = client.indexOf(
+    "      for (const question of questions) {\n        const { workspace, kept, held } = restoredPaper[question.id];"
+  );
+  const to = client.indexOf("      setQuestionFiles(restoredFiles);", from);
+  assert.ok(from >= 0 && to > from);
+  const loop = transpile(from, to);
+  const marked = [];
+  new Function(
+    "questions",
+    "restoredPaper",
+    "markUnsavedOnDevice",
+    "keptOnDevice",
+    "restoredFiles",
+    "restoredActiveFiles",
+    "restoredEntrypoints",
+    "isCompilationUnit",
+    "answersMap",
+    "restored",
+    loop
+  )(
+    [{ id: "A" }, { id: "B" }],
+    {
+      A: { workspace: null, kept: null, held: false },
+      B: { workspace: null, kept: { files: [] }, held: true },
+    },
+    (id, unsaved) => marked.push([id, unsaved]),
+    {},
+    {},
+    {},
+    {},
+    () => false,
+    {},
+    []
+  );
+  assert.deepEqual(marked, [["B", true]]);
+});

@@ -1532,3 +1532,32 @@ test("a reply that arrives after the owner changed writes no outcome", async () 
   // The key is kept: the next press replays it and the server returns the row.
   assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
 });
+
+// R9: a refusal answered after the screen lost ownership writes nothing: the
+// key is not retired and no message is set.
+test("a refusal that arrives after the owner changed retires nothing", async () => {
+  const f = fixture();
+  let answer;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    return new Promise((_ok, fail) => {
+      answer = fail;
+    });
+  };
+  const errors = [];
+  f.state.setSubmissionError = (value) => errors.push(value);
+  const pending = f.submit();
+  await Promise.resolve();
+  f.state.submissionRefreshRef.current = {
+    active: true,
+    sessionId: "session-1",
+    accepted: new Map(),
+  };
+  const refusal = new f.state.ProctorApiError("contest is not running");
+  refusal.status = 409;
+  refusal.code = "";
+  answer(refusal);
+  await pending;
+  assert.deepEqual(errors, [null]);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
