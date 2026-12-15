@@ -12,7 +12,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { activeContent, bufferKey, chooseRestore, clear, read, write } from "./answer-buffer.ts";
+import {
+  activeContent,
+  bufferKey,
+  chooseRestore,
+  clear,
+  read,
+  readBase,
+  serverIsBase,
+  write,
+  writeBase,
+} from "./answer-buffer.ts";
 
 function makeStore(seed = {}) {
   const map = new Map(Object.entries(seed));
@@ -132,6 +142,41 @@ test("different content at the same revision means the write was in flight", () 
     files: [{ id: "main", name: "main.cpp", content: "typed after the last save" }],
   });
   assert.equal(chooseRestore(buffered, draft()), "buffer");
+});
+
+// Two devices can hold the same revision (the counter is per candidate). At
+// equal revision the buffer wins only when the server holds the copy this
+// device's buffer builds on: what it sent at that revision, or what it
+// restored. Otherwise the server copy came from elsewhere and wins.
+test("at the same revision a server copy from another device wins", () => {
+  const buffered = answer({
+    files: [{ id: "main", name: "main.cpp", content: "typed after the last save" }],
+  });
+  assert.equal(chooseRestore(buffered, draft(), true), "buffer");
+  assert.equal(chooseRestore(buffered, draft(), false), "server");
+  // Identical content is still the clean case, whoever wrote it.
+  assert.equal(chooseRestore(answer(), draft(), false), "same");
+  // Revision order is unchanged.
+  assert.equal(
+    chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), false),
+    "buffer"
+  );
+});
+
+test("the base record says which server copy this device builds on", () => {
+  const store = makeStore();
+  assert.equal(readBase(store, "s", "A"), null);
+  assert.equal(serverIsBase(null, 5, "cpp\nx"), null, "no record: as before");
+  writeBase(store, "s", "A", { revision: 5, fingerprint: "cpp\nmine" });
+  const base = readBase(store, "s", "A");
+  assert.equal(serverIsBase(base, 5, "cpp\nmine"), true);
+  assert.equal(serverIsBase(base, 5, "cpp\ntheirs"), false);
+  assert.equal(serverIsBase(base, 6, "cpp\nmine"), false);
+  store.setItem("ams_contest_answer_base:s:B", "{broken");
+  assert.equal(readBase(store, "s", "B"), null);
+  // Clearing the buffer clears its base.
+  clear(store, "s", "A");
+  assert.equal(readBase(store, "s", "A"), null);
 });
 
 test("a backdated buffer cannot overwrite accepted work", () => {

@@ -52,9 +52,10 @@ export function restoreDraftWorkspace(
   questionId: string,
   mainName: string,
   buffered: BufferedAnswer | null,
-  server: ServerDraft | null
+  server: ServerDraft | null,
+  serverIsOurs: boolean | null = null
 ) {
-  const choice = chooseRestore(buffered, server);
+  const choice = chooseRestore(buffered, server, serverIsOurs);
   if (buffered && (choice === "buffer" || choice === "same")) {
     return {
       files: buffered.files,

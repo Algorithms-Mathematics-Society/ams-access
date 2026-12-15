@@ -51,6 +51,7 @@ function harness() {
     ProctorApiError: ApiError,
     stopsDraftBackup,
     skipsDraftBackup: draftWorkspace.skipsDraftBackup,
+    writeDraftBase: () => {},
     useEffect: (f) => {
       cleanup = f();
     },
@@ -151,6 +152,7 @@ function room(labels) {
     ProctorApiError: ApiError,
     stopsDraftBackup,
     skipsDraftBackup: draftWorkspace.skipsDraftBackup,
+    writeDraftBase: answerBuffer.writeBase,
     useEffect: (f) => void f(),
     setInterval: (f) => {
       tick = f;
@@ -191,7 +193,10 @@ test("text typed while a backup is in flight still wins the restore after a cras
   await flush();
   // No keystroke follows; the app dies here. This is what the next start reads.
   assert.equal(r.buffer("A").files[0].content, "int main(){return 0;}");
-  assert.equal(answerBuffer.chooseRestore(r.buffer("A"), server), "buffer");
+  assert.equal(
+    answerBuffer.chooseRestore(r.buffer("A"), server, serverIsOurs(r, "A", server)),
+    "buffer"
+  );
 });
 
 test("a backup answered with another device's newer copy leaves the buffer's revision alone", async () => {
@@ -204,7 +209,10 @@ test("a backup answered with another device's newer copy leaves the buffer's rev
   r.puts[0].resolve(other);
   await flush();
   assert.equal(r.buffer("A").revision, 4);
-  assert.equal(answerBuffer.chooseRestore(r.buffer("A"), other), "server");
+  assert.equal(
+    answerBuffer.chooseRestore(r.buffer("A"), other, serverIsOurs(r, "A", other)),
+    "server"
+  );
 });
 
 test("a draft the server refuses does not stop the other problems being backed up", async () => {
@@ -233,8 +241,20 @@ test("a draft the server refuses does not stop the other problems being backed u
 // B-13 follow-up: the room's revision is raised to the sent one before the
 // PUT goes out, so every keystroke after the send is stored at least at the
 // revision the server may already hold, whatever becomes of the reply.
+// What the room's restore decides: the buffer, the server copy, and whether
+// that server copy is the one this device's buffer builds on.
+const serverIsOurs = (r, label, server) =>
+  answerBuffer.serverIsBase(
+    answerBuffer.readBase(r.context.localStorage, "s1", label),
+    server.client_revision,
+    `${server.language}\n${server.source}`
+  );
 function restoredText(r, label, server) {
-  const choice = answerBuffer.chooseRestore(r.buffer(label), server);
+  const choice = answerBuffer.chooseRestore(
+    r.buffer(label),
+    server,
+    serverIsOurs(r, label, server)
+  );
   return choice === "server" ? server.source : r.buffer(label).files[0].content;
 }
 
@@ -323,4 +343,35 @@ test("only a refusal of that one draft is skipped", () => {
   for (const status of [400, 404, 413, 422]) assert.equal(skipsDraftBackup(status), true);
   for (const status of [0, 401, 403, 408, 409, 426, 429, 500, 502, 503])
     assert.equal(skipsDraftBackup(status), false);
+});
+
+// Review follow-up to B-13. The revision counter is per candidate, not per
+// device, so two devices can hold the same revision. Server at 4; device A's
+// PUT at 5 never lands and the candidate keeps typing on A; on device B, which
+// restored 4, newer code is written and backed up at 5; back on A, the
+// server's 5 is B's copy, not A's, so it must win.
+test("a backup from another device at the same revision wins over this device's failed one", async () => {
+  const a = room(["A"]);
+  a.context.draftRevisionsRef.current.A = 4;
+  a.type("A", "A old");
+  a.tick();
+  await flush();
+  assert.equal(a.puts[0].body.clientRevision, 5);
+  a.puts[0].reject(new ApiError(0)); // never reached the server
+  await flush();
+  a.type("A", "A typed before the move");
+  const b = room(["A"]);
+  b.context.draftRevisionsRef.current.A = 4;
+  b.type("A", "B newer code");
+  b.tick();
+  await flush();
+  assert.equal(b.puts[0].body.clientRevision, 5);
+  const server = { source: "B newer code", language: "cpp", client_revision: 5 };
+  assert.equal(
+    answerBuffer.chooseRestore(a.buffer("A"), server, serverIsOurs(a, "A", server)),
+    "server"
+  );
+  // B itself, had it survived with more typing, keeps its own text.
+  b.type("A", "B newer code, and more");
+  assert.equal(restoredText(b, "A", server), "B newer code, and more");
 });

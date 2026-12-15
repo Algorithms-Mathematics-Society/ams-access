@@ -221,7 +221,10 @@ import {
   activeContent,
   clear as clearAnswerBuffer,
   read as readAnswerBuffer,
+  readBase as readDraftBase,
+  serverIsBase,
   write as writeAnswerBuffer,
+  writeBase as writeDraftBase,
 } from "./answer-buffer";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss";
 import { attemptLimitError, runCooldownMessage } from "./attempt-limits";
@@ -2025,12 +2028,27 @@ export default function ContestPageClient() {
                       .map((file) => file.path),
                 })
               : `${server.language}\n${server.source}`;
+        // Two devices can hold the same revision: see `DraftBase`.
+        const ours = server
+          ? serverIsBase(
+              readDraftBase(localStorage, live.uid, question.id),
+              server.client_revision,
+              serverDraftRef.current[question.id]
+            )
+          : null;
         const workspace = restoreDraftWorkspace(
           question.id,
           question.starter_filename ?? questionFileName(question, "C++23"),
           buffered,
-          server
+          server,
+          ours
         );
+        // Opened from the server's copy: typing from here builds on it.
+        if (server && !workspace?.recovered)
+          writeDraftBase(localStorage, live.uid, question.id, {
+            revision: server.client_revision,
+            fingerprint: serverDraftRef.current[question.id],
+          });
         if (workspace) {
           const files = question.multi_file_enabled
             ? workspace.files.filter((file) => !file.id.includes(":reference:"))
@@ -3853,6 +3871,10 @@ export default function ContestPageClient() {
           // fails, or is lost. The server takes any higher revision later.
           const clientRevision = (draftRevisionsRef.current[question.id] ?? 0) + 1;
           draftRevisionsRef.current[question.id] = clientRevision;
+          writeDraftBase(localStorage, sessionId, question.id, {
+            revision: clientRevision,
+            fingerprint: next.fingerprint,
+          });
           try {
             const saved = await saveDraft(sessionId, question.id, {
               source: next.source,

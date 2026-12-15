@@ -132,8 +132,69 @@ export function read(
   }
 }
 
+/**
+ * The server copy this device's buffer builds on, at a revision: what this
+ * device sent at that revision (recorded before the PUT goes out), or what it
+ * restored from the server.
+ *
+ * The revision counter is per candidate, not per device, so two devices can
+ * hold the same revision: device A's PUT at 5 fails while the candidate keeps
+ * typing, and device B, which restored 4, backs up newer code at 5. At equal
+ * revision the buffer may win only when the server holds this record's copy,
+ * which makes the buffer this device's own copy plus later typing. See
+ * `serverIsBase` and `chooseRestore`. Kept beside the buffer, not in it,
+ * because the buffer is rewritten on every keystroke.
+ */
+export type DraftBase = { revision: number; fingerprint: string };
+
+const BASE_PREFIX = "ams_contest_answer_base";
+
+function baseKey(sessionId: string, questionId: string): string {
+  return `${BASE_PREFIX}:${sessionId}:${questionId}`;
+}
+
+export function writeBase(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string,
+  base: DraftBase
+): void {
+  try {
+    store.setItem(baseKey(sessionId, questionId), JSON.stringify(base));
+  } catch {
+    // Without it, a tie at this revision is decided as before: buffer first.
+  }
+}
+
+export function readBase(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string
+): DraftBase | null {
+  try {
+    const parsed = JSON.parse(store.getItem(baseKey(sessionId, questionId)) ?? "null");
+    return parsed && Number.isSafeInteger(parsed.revision) && typeof parsed.fingerprint === "string"
+      ? { revision: parsed.revision, fingerprint: parsed.fingerprint }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the server's copy is the one this device's buffer builds on; null
+ * when this device has no record (a buffer written by an older version). */
+export function serverIsBase(
+  base: DraftBase | null,
+  serverRevision: number,
+  serverFingerprint: string
+): boolean | null {
+  if (!base) return null;
+  return base.revision === serverRevision && base.fingerprint === serverFingerprint;
+}
+
 export function clear(store: KeyValueStore, sessionId: string, questionId: string): void {
   try {
+    store.removeItem(baseKey(sessionId, questionId));
     store.removeItem(bufferKey(sessionId, questionId));
   } catch {
     // Nothing to do; a stale buffer loses to the server on revision anyway.
@@ -161,7 +222,8 @@ export function activeContent(answer: BufferedAnswer): string {
  */
 export function chooseRestore(
   buffered: BufferedAnswer | null,
-  serverDraft: ServerDraft | null
+  serverDraft: ServerDraft | null,
+  serverIsOurs: boolean | null = null
 ): RestoreChoice {
   if (!buffered) return serverDraft ? "server" : "none";
   if (!serverDraft) return "buffer";
@@ -172,11 +234,15 @@ export function chooseRestore(
   // Same revision. Identical content is the common case — a clean save — and
   // must not announce a restore. Differing content at the same revision means
   // the write was in flight when the app died, so the buffer is the later of
-  // the two.
+  // the two, unless the server's copy is not the one this device's buffer
+  // builds on (`serverIsOurs` false, see `DraftBase`): then another device
+  // wrote it at the same revision, and the server copy wins. With no record
+  // (null), the buffer wins, as before.
   const sameSource = serverDraft.source_files?.length
     ? JSON.stringify(buffered.files.map((file) => [file.name, file.content])) ===
         JSON.stringify(serverDraft.source_files.map((file) => [file.path, file.content])) &&
       buffered.entrypoint === serverDraft.entrypoint
     : activeContent(buffered) === serverDraft.source;
-  return sameSource && buffered.language === serverDraft.language ? "same" : "buffer";
+  if (sameSource && buffered.language === serverDraft.language) return "same";
+  return serverIsOurs === false ? "server" : "buffer";
 }
