@@ -92,11 +92,14 @@ export const VERDICT_SLOW_POLL_MS = 15_000;
 export function shouldPollVerdicts(
   attempts: readonly SubmissionAttemptRecord[],
   activeProblemLabel: string,
-  nowMs: number
+  nowMs: number,
+  /** Rows no history read can reach any more (`SubmissionHistory.unreachable`):
+   * polling cannot change them, so they do not keep the poll running. */
+  unreachable: ReadonlySet<string> = new Set()
 ): number {
   let every = 0;
   for (const attempt of attempts) {
-    if (!isPendingSubmissionStatus(attempt.status)) continue;
+    if (!isPendingSubmissionStatus(attempt.status) || unreachable.has(attempt.id)) continue;
     if (
       attempt.problem_id === activeProblemLabel ||
       isUiBlockingPending(attempt.status, attempt.created_at, nowMs)

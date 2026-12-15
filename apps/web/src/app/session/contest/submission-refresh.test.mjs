@@ -304,7 +304,7 @@ test("a full history reply reads each problem once and keeps what it has already
 
 // B-09: the rail is the only place a candidate on B can see A's verdict, so
 // the verdict poll must run while a recent submission on any problem is pending.
-function pollHarness(attempts, activeLabel, nowMs) {
+function pollHarness(attempts, activeLabel, nowMs, unreachable = new Set()) {
   const from = source.indexOf("  const activeQLabel = questions[activeQ]?.id");
   const to = source.indexOf("  const toggleExpandAttempt", from);
   assert.ok(from >= 0 && to > from);
@@ -312,7 +312,7 @@ function pollHarness(attempts, activeLabel, nowMs) {
     `function render(questions, activeQ, allSubmissionsList, sessionId) {${source.slice(from, to)}}`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }
   );
-  const poll = { fetches: 0, timers: new Map(), now: nowMs, cleanups: [] };
+  const poll = { fetches: 0, timers: new Map(), now: nowMs, cleanups: [], unreachable };
   let nextTimer = 0;
   const context = {
     useMemo: (fn) => fn(),
@@ -323,6 +323,7 @@ function pollHarness(attempts, activeLabel, nowMs) {
       if (cleanup) poll.cleanups.push(cleanup);
     },
     VERDICT_POLL_MS: submissionState.VERDICT_POLL_MS,
+    submissionRefreshRef: { current: { history: { unreachable: poll.unreachable } } },
     attemptsForProblem,
     isPendingSubmissionStatus,
     shouldPollVerdicts,
@@ -405,4 +406,9 @@ test("a verdict pending on another problem keeps arriving after 3 minutes, every
   assert.equal(active.timers.size, 1);
   active.tick();
   assert.equal(active.fetches, 1);
+});
+
+test("a pending row no read can reach does not keep the poll running", () => {
+  const poll = pollHarness([onA("QUEUED", 60 * 60_000)], "A", NOW, new Set(["a-1"]));
+  assert.equal(poll.timers.size, 0);
 });

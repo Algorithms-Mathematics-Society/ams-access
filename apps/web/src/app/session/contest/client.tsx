@@ -1261,7 +1261,13 @@ export default function ContestPageClient() {
   }, [activeQ, sessionId, fetchSubmissions]);
 
   useEffect(() => {
-    const due = () => shouldPollVerdicts(allSubmissionsList, activeQLabel, serverNow());
+    const due = () =>
+      shouldPollVerdicts(
+        allSubmissionsList,
+        activeQLabel,
+        serverNow(),
+        submissionRefreshRef.current?.history.unreachable
+      );
     if (!due()) return;
 
     // One interval at the fast step; a slower rate skips steps (B-09).

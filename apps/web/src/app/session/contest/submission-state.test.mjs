@@ -383,3 +383,20 @@ test("shouldPollVerdicts: 2 s on screen and for 3 minutes elsewhere, then 15 s u
   assert.equal(shouldPollVerdicts([undated], "B", NOW), 15000);
   assert.equal(shouldPollVerdicts([undated], "A", NOW), 2000);
 });
+
+// Review F6: a pending row no read can reach (see refreshSubmissionHistory)
+// does not drive the poll for ever.
+test("shouldPollVerdicts skips rows marked unreachable", async () => {
+  const { shouldPollVerdicts } = await import("./submission-state.ts");
+  const NOW = Date.parse("2026-12-15T10:00:00Z");
+  const stuck = makeAttempt({
+    id: "old",
+    problem_id: "A",
+    status: "QUEUED",
+    created_at: new Date(NOW - 60 * 60_000).toISOString(),
+  });
+  assert.equal(shouldPollVerdicts([stuck], "A", NOW, new Set(["old"])), 0);
+  assert.equal(shouldPollVerdicts([stuck], "B", NOW, new Set(["old"])), 0);
+  assert.equal(shouldPollVerdicts([stuck], "A", NOW, new Set()), 2000);
+  assert.equal(shouldPollVerdicts([stuck], "A", NOW), 2000);
+});
