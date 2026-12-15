@@ -1,0 +1,174 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+
+// Runs the real useFocusTrap with React's effect hook stubbed, against a fake root.
+const source = readFileSync(new URL("./components/hooks.ts", import.meta.url), "utf8");
+const code = ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+function load() {
+  const effects = [];
+  const owners = [];
+  const exports = {};
+  new Function("require", "exports", code)((name) => {
+    if (name === "react")
+      return {
+        useRef: () => ({ current: null }),
+        useEffect: (fn) => effects.push(fn),
+        useState: () => [],
+      };
+    if (name === "../escape-ownership")
+      return {
+        ESCAPE_DISMISS_ATTRIBUTE: "data-escape-dismiss",
+        acquireOrdinaryEscape: () => {
+          owners.push("held");
+          return () => owners.push("released");
+        },
+      };
+    return new Proxy({}, { get: () => () => {} });
+  }, exports);
+  return { effects, owners, useFocusTrap: exports.useFocusTrap };
+}
+function root() {
+  const attributes = new Map();
+  return {
+    attributes,
+    querySelectorAll: () => [],
+    focus() {},
+    contains: () => false,
+    setAttribute: (k, v) => attributes.set(k, v),
+    removeAttribute: (k) => attributes.delete(k),
+  };
+}
+const withDocument = (fn) => {
+  const previous = globalThis.document;
+  globalThis.document = {
+    activeElement: null,
+    addEventListener() {},
+    removeEventListener() {},
+    body: {},
+  };
+  try {
+    fn();
+  } finally {
+    globalThis.document = previous;
+  }
+};
+globalThis.HTMLElement ??= class {};
+
+test("a dismissible focus trap marks its dialog and owns Escape while open (V-10)", () =>
+  withDocument(() => {
+    const { effects, owners, useFocusTrap } = load();
+    const ref = useFocusTrap(true, () => {});
+    ref.current = root();
+    const cleanup = effects[0]();
+    assert.equal(ref.current.attributes.has("data-escape-dismiss"), true);
+    assert.deepEqual(owners, ["held"], "the native hook lets Escape through while it is open");
+    cleanup();
+    assert.equal(ref.current.attributes.has("data-escape-dismiss"), false);
+    assert.deepEqual(owners, ["held", "released"]);
+  }));
+
+test("a trap without a dismiss callback (announcement, receipt) is not marked", () =>
+  withDocument(() => {
+    const { effects, owners, useFocusTrap } = load();
+    const ref = useFocusTrap(true);
+    ref.current = root();
+    effects[0]()?.();
+    assert.equal(ref.current.attributes.size, 0);
+    assert.deepEqual(owners, []);
+  }));
+
+test("focus inside an open native dialog lets the native hook pass Escape; leaving it re-blocks", async () => {
+  const { dialogEscapeFocus } = await import("./escape-ownership.ts");
+  const previousWindow = globalThis.window;
+  const calls = [];
+  globalThis.window = {
+    __TAURI__: { core: { invoke: async (command, args) => calls.push([command, args.blocked]) } },
+  };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  try {
+    const inDialog = { closest: (s) => (s === "dialog[open]" ? {} : null) };
+    const outside = { closest: () => null };
+    dialogEscapeFocus(inDialog);
+    await flush();
+    assert.deepEqual(calls.at(-1), ["set_escape_blocked", false]);
+    const count = calls.length;
+    dialogEscapeFocus(inDialog); // moving within the dialog: no extra native call
+    await flush();
+    assert.equal(calls.length, count);
+    dialogEscapeFocus(outside);
+    await flush();
+    assert.deepEqual(calls.at(-1), ["set_escape_blocked", true]);
+    dialogEscapeFocus(null);
+    await flush();
+    assert.equal(calls.length, count + 1);
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});
+
+// Review item 4: Contest information focuses its heading before showModal()
+// opens the dialog, so no focus event follows the opening. The watcher must
+// re-check focus when any dialog opens or closes.
+test("a dialog that takes focus before it opens still gets Escape from the native hook", async () => {
+  const { watchDialogEscape } = await import("./escape-ownership.ts");
+  const previousWindow = globalThis.window;
+  const previousObserver = globalThis.MutationObserver;
+  const calls = [];
+  globalThis.window = {
+    __TAURI__: { core: { invoke: async (command, args) => calls.push([command, args.blocked]) } },
+  };
+  let observerCallback;
+  let observed;
+  globalThis.MutationObserver = class {
+    constructor(callback) {
+      observerCallback = callback;
+    }
+    observe(target, options) {
+      observed = options;
+    }
+    disconnect() {
+      observerCallback = null;
+    }
+  };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const dialog = { open: false };
+  const heading = { closest: (s) => (s === "dialog[open]" && dialog.open ? {} : null) };
+  const listeners = {};
+  const doc = {
+    activeElement: null,
+    documentElement: {},
+    addEventListener: (type, fn) => (listeners[type] = fn),
+    removeEventListener: (type) => delete listeners[type],
+  };
+  try {
+    const stop = watchDialogEscape(doc);
+    assert.deepEqual(observed.attributeFilter, ["open"]);
+    // Focus moves to the heading first, while the dialog is still closed.
+    doc.activeElement = heading;
+    listeners.focusin({ target: heading });
+    await flush();
+    const before = calls.length;
+    // Then showModal() sets the open attribute: no focus event follows.
+    dialog.open = true;
+    observerCallback([]);
+    await flush();
+    assert.deepEqual(calls.at(-1), ["set_escape_blocked", false]);
+    assert.ok(calls.length > before);
+    // Closing re-blocks even though focus has not moved yet.
+    dialog.open = false;
+    observerCallback([]);
+    await flush();
+    assert.deepEqual(calls.at(-1), ["set_escape_blocked", true]);
+    stop();
+    assert.equal(observerCallback, null);
+    assert.equal(listeners.focusin, undefined);
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.MutationObserver = previousObserver;
+  }
+});

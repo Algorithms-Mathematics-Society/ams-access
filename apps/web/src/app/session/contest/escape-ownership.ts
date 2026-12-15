@@ -1,13 +1,15 @@
 // The native keyboard hook consumes bare Escape unless an in-app control owns it.
 // Serialize writes so an editor blur/teardown cannot re-block an open popover.
 let editorFocused = false;
+// Focus inside an open native dialog (V-10); see dialogEscapeFocus below.
+let dialogFocused = false;
 const ordinaryOwners = new Set<symbol>();
 let nativeWrite = Promise.resolve();
 
 function syncNativeEscape() {
   nativeWrite = nativeWrite
     .then(async () => {
-      const blocked = !editorFocused && ordinaryOwners.size === 0;
+      const blocked = !editorFocused && !dialogFocused && ordinaryOwners.size === 0;
       type TauriGlobal = {
         core: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
       };
@@ -29,5 +31,95 @@ export function acquireOrdinaryEscape(): () => void {
   return () => {
     if (!ordinaryOwners.delete(owner)) return;
     syncNativeEscape();
+  };
+}
+
+type EscapeEvent = {
+  key: string;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  target: EventTarget | null;
+};
+function bareEscapeWithin(e: EscapeEvent, selector: string): boolean {
+  const target = e.target as { closest?: (selector: string) => unknown } | null;
+  return (
+    e.key === "Escape" &&
+    !e.altKey &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    typeof target?.closest === "function" &&
+    target.closest(selector) != null
+  );
+}
+
+/**
+ * Bare Escape inside the code editor belongs to CodeMirror (D-09). Tab indents
+ * there, and Escape then Tab is its documented way out; the contest's window
+ * blocker swallowed that Escape, so keyboard users were trapped. The native
+ * hook already lets Escape through while the editor has focus (above); the
+ * page now does too. Modified Escape stays blocked everywhere.
+ */
+export function editorOwnsEscape(e: EscapeEvent): boolean {
+  return bareEscapeWithin(e, ".cm-editor");
+}
+
+/** Set by a focus trap that has a dismiss callback (components/hooks.ts). */
+export const ESCAPE_DISMISS_ATTRIBUTE = "data-escape-dismiss";
+
+/**
+ * Whether the contest's window blocker lets a bare Escape through: in the
+ * editor (D-09), or in a dialog that decides for itself (V-10). That is an
+ * open native dialog, whose own handler keeps a "required" one open (the
+ * network dialog), or an overlay whose focus trap was given a dismiss
+ * callback (Help, the camera-off warning). Overlays that must not be
+ * dismissed (announcement, finish receipt, blocked app) carry no marker and
+ * still never see Escape. Everything the blocker stops apart from that is
+ * unchanged.
+ */
+export function escapeReachesPage(e: EscapeEvent): boolean {
+  return bareEscapeWithin(e, `.cm-editor, dialog[open], [${ESCAPE_DISMISS_ATTRIBUTE}]`);
+}
+
+/** Read by screen readers on the editor (its accessible description). */
+export const EDITOR_KEYS_HINT = "Tab indents code. To leave the editor, press Escape, then Tab.";
+
+/**
+ * Tell the native hook whether focus now sits in an open native dialog
+ * (Leave workspace, contest information, editor dialogs). Their own handler
+ * decides what Escape does, and a "required" one stays open, so while focus
+ * is inside one Escape is let through, the same rule the page blocker uses
+ * (V-10). The contest calls this from focusin and focusout.
+ */
+export function dialogEscapeFocus(target: EventTarget | null) {
+  const el = target as { closest?: (selector: string) => unknown } | null;
+  const focused = typeof el?.closest === "function" && el.closest("dialog[open]") != null;
+  if (focused === dialogFocused) return;
+  dialogFocused = focused;
+  syncNativeEscape();
+}
+
+/**
+ * Keep the native hook in step with focus inside open dialogs, also when a
+ * dialog opens or closes without a focus event: Contest information focuses
+ * its heading before showModal() opens it (PR #537 review, item 4). Returns
+ * the cleanup.
+ */
+export function watchDialogEscape(doc: Document): () => void {
+  const focusIn = (e: FocusEvent) => dialogEscapeFocus(e.target);
+  const focusOut = (e: FocusEvent) => dialogEscapeFocus(e.relatedTarget);
+  const observer = new MutationObserver(() => dialogEscapeFocus(doc.activeElement));
+  observer.observe(doc.documentElement, {
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["open"],
+  });
+  doc.addEventListener("focusin", focusIn);
+  doc.addEventListener("focusout", focusOut);
+  return () => {
+    observer.disconnect();
+    doc.removeEventListener("focusin", focusIn);
+    doc.removeEventListener("focusout", focusOut);
+    dialogEscapeFocus(null);
   };
 }

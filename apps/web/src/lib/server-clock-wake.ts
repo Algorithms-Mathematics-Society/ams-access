@@ -9,7 +9,7 @@
  *
  * The native event is raised only under lockdown and only on macOS, so the
  * condition itself is also watched: the wall clock having moved further than
- * the monotonic clock. The wall clock only decides when to ask. The answer,
+ * the monotonic clock, in either direction. The wall clock only decides when to ask. The answer,
  * and so every time gate, stays the server's.
  */
 const TICK_MS = 5_000;
@@ -60,7 +60,9 @@ export function watchClockAfterSleep(
   };
   const timer = setInterval(() => {
     if (skip > 0) skip--;
-    else if (Date.now() - wall - (performance.now() - mono) > GAP_MS) ask();
+    // Either direction (V-08): a fast clock corrected backward at wake moves
+    // the wall clock back by more than the sleep added, hiding the sleep.
+    else if (Math.abs(Date.now() - wall - (performance.now() - mono)) > GAP_MS) ask();
   }, TICK_MS);
   const unlisten = listenWake?.((event) => {
     if (event?.kind === "system_woke") ask();

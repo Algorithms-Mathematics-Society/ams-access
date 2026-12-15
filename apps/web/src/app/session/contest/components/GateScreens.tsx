@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { type useRouter } from "next/navigation";
 import { AppShell } from "@astryxdesign/core/AppShell";
 import { VStack } from "@astryxdesign/core/Stack";
@@ -12,10 +13,16 @@ export function BootScreen({
   label,
   detail,
   onExit,
+  onHelp,
+  children,
 }: {
   label: string;
   detail?: string;
   onExit?: () => void;
+  /** Opens the same Help the room uses, so a long wait can reach an organizer. */
+  onHelp?: () => void;
+  /** Shown below the actions, in flow, so it never covers them. */
+  children?: ReactNode;
 }) {
   return (
     <AppShell height="fill" style={{ height: "100dvh" }}>
@@ -41,7 +48,9 @@ export function BootScreen({
             {detail}
           </Text>
         ) : null}
+        {onHelp && <Button label="Help" variant="secondary" onClick={onHelp} />}
         {onExit && <Button label="Leave workspace" variant="secondary" onClick={onExit} />}
+        {children}
       </VStack>
     </AppShell>
   );

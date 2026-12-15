@@ -9,6 +9,9 @@
  */
 import assert from "node:assert/strict";
 import { runMacOnboardingRecoveryScenes } from "./mac-onboarding-recovery-ui.mjs";
+import { runCameraBindingScenes } from "./camera-binding-ui.mjs";
+import { runNeutralHelpScenes } from "./neutral-help-ui.mjs";
+import { runEditorNoticeScenes } from "./editor-notice-ui.mjs";
 import { parseTeamLobby } from "../apps/web/src/lib/team-lobby.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1517,6 +1520,8 @@ export const SCENES = {
       "no-board-error",
       {
         team: null,
+        // Nothing has proved a team round yet, so the entry stays neutral (D-01).
+        unresolved: "Still checking your contest with the exam server. Reconnecting…",
         extra: {
           [`/contests/${CONTEST}/team`]: (route, json) =>
             json({ detail: "Team service is restarting." }, 503),
@@ -1589,6 +1594,7 @@ export const SCENES = {
         "offline-first-load-recovers",
         {
           team: null,
+          unresolved: "Cannot reach the exam server. Reconnecting…",
           extra: fx.extra,
           after: async ({ page }) => {
             await shown(page, "Cannot reach the exam server. Reconnecting…");
@@ -1839,12 +1845,22 @@ export const SCENES = {
 if (import.meta.url === `file://${process.argv[1]}`) {
   // `--all` runs every scene group in one browser, which is what CI does.
   const all = process.argv.includes("--all");
+  // `--camera` runs only the camera-binding scenes (also part of `--all`).
+  const cameraOnly = process.argv.includes("--camera");
+  // `--neutral-help` runs only the neutral-screen Help scenes (also part of `--all`).
+  const helpOnly = process.argv.includes("--neutral-help");
+  // `--editor-notice` runs only the editor notice scenes (also part of `--all`).
+  const noticeOnly = process.argv.includes("--editor-notice");
   const only = process.argv[process.argv.indexOf("--file") + 1];
   assert(
-    all || SCENES[only],
+    all || cameraOnly || helpOnly || noticeOnly || SCENES[only],
     `Pass --all or --file with one of: ${Object.keys(SCENES).join(", ")}`
   );
-  const groups = all ? Object.entries(SCENES) : [[only, SCENES[only]]];
+  const groups = all
+    ? Object.entries(SCENES)
+    : cameraOnly || helpOnly || noticeOnly
+      ? []
+      : [[only, SCENES[only]]];
   const scenes = groups.flatMap(([file, list]) =>
     list.map(([name, options]) => [file, name, options])
   );
@@ -1853,19 +1869,46 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (all) {
       summary.push(...(await runMacOnboardingRecoveryScenes({ browser, base, capture, audit })));
     }
+    if (all || cameraOnly)
+      summary.push(
+        ...(await runCameraBindingScenes({ openScene, lobbyBoard, contest: CONTEST, capture }))
+      );
+    if (all || helpOnly)
+      summary.push(
+        ...(await runNeutralHelpScenes({ openScene, contest: CONTEST, session: SESSION, capture }))
+      );
+    if (all || noticeOnly)
+      summary.push(...(await runEditorNoticeScenes({ openScene, contest: CONTEST, capture })));
     for (const [file, name, options] of scenes) {
       if (options.team) {
         if (options.invalidProjection) assert.throws(() => parseTeamLobby(options.team));
         else parseTeamLobby(options.team);
       }
       const { page, context } = await openScene(`${file}/${name}`, options);
-      await page
-        .getByRole("heading", {
-          level: 1,
-          name: options.team && !options.invalidProjection ? options.team.team.name : "Team lobby",
-          exact: true,
-        })
-        .waitFor({ timeout: 30_000 });
+      // A first poll that fails proves nothing about the round: a solo contest
+      // fails the same way, so no team lobby may be named yet (D-01).
+      if (options.unresolved) {
+        await shown(page, options.unresolved);
+        await shown(page, "Opening your contest…");
+        await absent(page, "Team lobby");
+        // The candidate can still reach an organizer, and is still on camera.
+        await page.getByRole("button", { name: "Help", exact: true }).waitFor();
+        await page.waitForFunction(() => {
+          const tile = document.querySelector("#contest-camera-preview")?.getBoundingClientRect();
+          return (
+            Boolean(document.querySelector("video")?.srcObject) &&
+            Boolean(tile && tile.height > 0 && tile.top >= 0 && tile.bottom <= innerHeight)
+          );
+        });
+      } else
+        await page
+          .getByRole("heading", {
+            level: 1,
+            name:
+              options.team && !options.invalidProjection ? options.team.team.name : "Team lobby",
+            exact: true,
+          })
+          .waitFor({ timeout: 30_000 });
       await page.waitForTimeout(1500);
       if (options.enter) {
         // Same path as a candidate: the post-lock action opens the part workspace.

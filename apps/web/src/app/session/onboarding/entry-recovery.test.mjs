@@ -132,6 +132,8 @@ function fixture({ enumerateDevices, collectDeviceState, overrides = {} }) {
     readinessErrorText: (error) =>
       error instanceof Error ? error.message : String(error ?? "unknown"),
     readinessBlockMessage: () => null,
+    readinessBlockKinds: () => [],
+    setBlockReport() {},
     REVIEW_STAGE: 12,
     setCurrentStage() {},
     setReadyForStart() {},

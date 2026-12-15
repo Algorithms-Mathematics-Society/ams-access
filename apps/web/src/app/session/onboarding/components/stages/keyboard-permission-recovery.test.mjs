@@ -90,8 +90,8 @@ function harness(responses) {
         const id = setTimer(() => resolve(null), ms);
         promise.then(resolve, () => resolve(null)).finally(() => timers.delete(id));
       }),
-    scheduleAdvance: (pass) => {
-      advances.push(pass ? "pass" : "warn");
+    scheduleAdvance: (outcome) => {
+      advances.push(outcome.shouldPass ? "pass" : "warn");
     },
     window: { addEventListener() {}, removeEventListener() {} },
     clearAdvance() {},

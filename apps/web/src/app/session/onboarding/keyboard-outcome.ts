@@ -39,3 +39,17 @@ export function classifyKeyboardOutcome(result: KeyboardInterceptResult | null):
     return { kind: "unsupported", shouldPass: false };
   return { kind: "unavailable", shouldPass: false };
 }
+
+/** Stage 3's own words for a working Linux control; also what the review shows. */
+export const LINUX_CONTROL_CHECKED_DETAIL =
+  "AMS Access applied and restored the desktop controls it could verify. Linux cannot confirm every shortcut, so setup records a warning; contest entry applies the available controls again.";
+
+/**
+ * The review's explanation for a keyboard warning. A working Linux control is
+ * advisory by design, so it must not get the "needs attention, ask an
+ * invigilator" guidance meant for real failures (D-05). Every other warning
+ * keeps that guidance.
+ */
+export function keyboardWarningDetail(outcome: KeyboardOutcome): string | undefined {
+  return outcome.kind === "linux_control_checked" ? LINUX_CONTROL_CHECKED_DETAIL : undefined;
+}

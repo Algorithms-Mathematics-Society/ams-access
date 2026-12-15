@@ -392,3 +392,78 @@ test("a wake that finds Refresh already running asks again on the normal backoff
   await clock.awake(60_000);
   assert.equal(asked.length, settled, "and stops once a load has gone through");
 });
+
+// V-08. A device clock that was fast and is corrected backward at wake moves
+// the wall clock back by more than the sleep added: the wall-minus-monotonic
+// gap is negative, and a positive-only trigger never asked the server.
+test("a sleep hidden by a backward clock correction still asks the server", async (t) => {
+  const clock = clocks(t, 3 * 3_600_000); // the device clock runs 3 h fast
+  let asked = 0;
+  const stop = watchClockAfterSleep(async () => {
+    asked++;
+  });
+  t.after(stop);
+  clock.sleep(600_000); // 10 min asleep
+  clock.state.wall -= 3 * 3_600_000; // corrected at wake
+  await clock.awake(120_000);
+  assert.equal(asked, 1, "re-anchors once after the wake");
+});
+
+test("a forward clock correction while awake asks once, then settles", async (t) => {
+  const clock = clocks(t, 0);
+  let asked = 0;
+  const stop = watchClockAfterSleep(async () => {
+    asked++;
+  });
+  t.after(stop);
+  clock.state.wall += 3 * 3_600_000;
+  await clock.awake(120_000);
+  assert.equal(asked, 1);
+});
+
+test("a backward wake that finds the network down keeps asking, with backoff, until it succeeds", async (t) => {
+  const clock = clocks(t, 3 * 3_600_000);
+  let online = false;
+  let asked = 0;
+  const stop = watchClockAfterSleep(async () => {
+    asked++;
+    if (!online) throw new Error("offline");
+  });
+  t.after(stop);
+  clock.sleep(600_000);
+  clock.state.wall -= 3 * 3_600_000;
+  await clock.awake(120_000);
+  const offline = asked;
+  assert.ok(offline >= 3 && offline <= 6, `retries with backoff (asked ${offline} times)`);
+  online = true;
+  await clock.awake(65_000);
+  const settled = asked;
+  assert.ok(settled > offline);
+  await clock.awake(120_000);
+  assert.equal(asked, settled, "stops once re-anchored");
+});
+
+test("a backward wake answered 401 stops asking", async (t) => {
+  const clock = clocks(t, 3 * 3_600_000);
+  let asked = 0;
+  const stop = watchClockAfterSleep(async () => {
+    asked++;
+    throw Object.assign(new Error("signed out"), { status: 401 });
+  });
+  t.after(stop);
+  clock.sleep(600_000);
+  clock.state.wall -= 3 * 3_600_000;
+  await clock.awake(300_000);
+  assert.equal(asked, 1);
+});
+
+test("steady clocks while awake never poll", async (t) => {
+  const clock = clocks(t, 1_000_000);
+  let asked = 0;
+  const stop = watchClockAfterSleep(async () => {
+    asked++;
+  });
+  t.after(stop);
+  await clock.awake(600_000);
+  assert.equal(asked, 0);
+});

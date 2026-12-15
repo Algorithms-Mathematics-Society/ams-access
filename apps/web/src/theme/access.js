@@ -147,7 +147,7 @@ export const accessTheme = {
     "--color-background-green": "light-dark(#c5e5c0, #84c9803D)",
     "--color-border-green": "light-dark(#15803d80, #4ade8080)",
     "--color-icon-green": "light-dark(#0c5700, #84c980)",
-    "--color-text-green": "light-dark(#00722f, #86efac)",
+    "--color-text-green": "light-dark(#006c2c, #86efac)",
     "--color-background-teal": "light-dark(#a5e3d6, #7ec6b83D)",
     "--color-border-teal": "light-dark(#94d6c8, #63ab9d)",
     "--color-icon-teal": "light-dark(#005348, #7ec6b8)",

@@ -57,7 +57,11 @@ import { releaseDeviceControls } from "@/lib/release-device-controls";
 import { hasPendingFullscreenWork } from "./components/stages/fullscreen-lifecycle";
 import { decideNetworkLockdown } from "./network-gate";
 import { contestPolicy, effectiveReadinessPolicy } from "./effective-policy";
-import { readinessBlockMessage, readinessErrorText } from "./components/labels";
+import {
+  readinessBlockKinds,
+  readinessBlockMessage,
+  readinessErrorText,
+} from "./components/labels";
 import { Stage1_Fullscreen } from "./components/stages/Stage1_Fullscreen";
 import { Stage2_MonitorDetection } from "./components/stages/Stage2_MonitorDetection";
 import { Stage3_KeyboardLockdown } from "./components/stages/Stage3_KeyboardLockdown";
@@ -244,6 +248,8 @@ export default function OnboardingPage() {
   const [transitioning, setTransitioning] = useState(false);
   const [entryProgress, setEntryProgress] = useState("Checking contest eligibility");
   const [policyBlock, setPolicyBlock] = useState<string | null>(null);
+  // [message, kinds]: the blocking check kinds travel with their message.
+  const [blockReport, setBlockReport] = useState<[string, string[]]>();
   const [faceReviewSaveFailed, setFaceReviewSaveFailed] = useState(false);
   // The server's own view of the window, including `phase`. The entry gate is
   // derived from this rather than from local clock arithmetic.
@@ -1339,6 +1345,7 @@ export default function OnboardingPage() {
       // Windows-only external_display / remote_server blocks surface their
       // detail strings instead of a raw JSON blob.
       const msg = readinessBlockMessage(rawMsg) ?? rawMsg;
+      setBlockReport([msg, readinessBlockKinds(rawMsg)]);
       setCurrentStage(REVIEW_STAGE);
       setTransitioning(false);
       setReadyForStart(false);
@@ -1436,14 +1443,17 @@ export default function OnboardingPage() {
   const advancePass = useCallback(() => advance("pass"), [advance]);
   const advanceWarn = useCallback(
     (detail?: string) => {
-      if (advanceController.advance(stageRun, "warn") && detail) {
-        if (stageRun.stage === 2 || stageRun.stage === 6) {
-          const record = createFaceReviewRequest();
-          record.request();
-          warningRecordsRef.current.set(stageRun.stage, { detail, record });
-        }
-        setWarningDetails((previous) => ({ ...previous, [stageRun.stage]: detail }));
+      if (!advanceController.advance(stageRun, "warn")) return;
+      if (detail && (stageRun.stage === 2 || stageRun.stage === 6)) {
+        const record = createFaceReviewRequest();
+        record.request();
+        warningRecordsRef.current.set(stageRun.stage, { detail, record });
       }
+      // Every warning replaces the last one's detail, so an earlier harmless
+      // explanation cannot stand in for a later real failure.
+      setWarningDetails(({ [stageRun.stage]: _, ...rest }) =>
+        detail ? { ...rest, [stageRun.stage]: detail } : rest
+      );
     },
     [advanceController, stageRun]
   );
@@ -1684,6 +1694,15 @@ export default function OnboardingPage() {
   }, [canRunChecks, transitioning, policyBlock, finalizeSecureStart]);
   const entryBlockedMessage = isTestAccount ? null : blockedMessage(entry);
   const showWaitLock = currentStage === FINAL_STAGE && readyForStart;
+  // The review card shows it beside the reason, where the candidate is looking (D-06).
+  const retryEntry = entryRetryAvailable ? (
+    <Button
+      label={faceReviewSaveFailed ? "Retry saving review request" : "Retry contest entry"}
+      variant="secondary"
+      isDisabled={transitioning}
+      onClick={() => void finalizeSecureStart()}
+    />
+  ) : undefined;
 
   // Frame budget: 1120px page, 248px progress rail, 40px gutter and a
   // flexible check panel. Below 960px, progress becomes a compact top region.
@@ -1836,18 +1855,7 @@ export default function OnboardingPage() {
                 status="error"
                 title="Setup needs your attention"
                 role="alert"
-                endContent={
-                  entryRetryAvailable ? (
-                    <Button
-                      label={
-                        faceReviewSaveFailed ? "Retry saving review request" : "Retry contest entry"
-                      }
-                      variant="secondary"
-                      isDisabled={transitioning}
-                      onClick={() => void finalizeSecureStart()}
-                    />
-                  ) : undefined
-                }
+                endContent={currentStage === REVIEW_STAGE ? undefined : retryEntry}
                 description={
                   <Text style={{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}>
                     {policyBlock}
@@ -2261,6 +2269,8 @@ export default function OnboardingPage() {
                               blocked={Boolean(policyBlock) || Boolean(entryBlockedMessage)}
                               blockReason={policyBlock || entryBlockedMessage}
                               platform={platform}
+                              action={retryEntry}
+                              blockedKinds={blockReport?.[0] === policyBlock ? blockReport[1] : []}
                             />
                           )}
                         </>

@@ -62,6 +62,8 @@ export type LobbyState = {
   sampledAt: number;
   /** Date.now() at the same sample, so time a Mac spent asleep is counted. */
   sampledWallAt?: number;
+  /** A poll got a 200 or 304: a team round, even if the body was unreadable. */
+  teamConfirmed?: true;
 };
 const object = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
@@ -380,6 +382,9 @@ export function createTeamLobbyController(options: {
         pollFailures = overloaded ? pollFailures : 0;
         serverWaitMs = overloaded ? retryAfterSeconds(response.headers) * 1000 : 0;
       }
+      // Any 200 proves a team round (classifyTeamRoundProbe), readable or not.
+      if (!action && (response.ok || response.status === 304) && !state.teamConfirmed)
+        state = { ...state, teamConfirmed: true };
       if (response.status === 304) return;
       const body: unknown = await response.json().catch(() => null);
       if (stopped) return;
