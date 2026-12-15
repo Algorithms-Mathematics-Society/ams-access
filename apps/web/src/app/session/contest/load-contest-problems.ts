@@ -36,9 +36,11 @@ const MB = 1024 * 1024;
  * `entrypoint` naming the one that compiles. Reading only `starter` left a
  * problem authored the second way opening on the generic template.
  *
- * The file is the attachment the server's own `entrypoint` names, because
- * that is the file a benchmark baseline is measured from
- * (`api/routes/bench_rounds.py`). The legacy `starter` comes next: ams-api
+ * The file is the attachment the server's own `entrypoint` names. When the
+ * pack has one, that is also the file a benchmark baseline is measured from
+ * (`api/routes/bench_rounds.py`), so the editor and the baseline agree.
+ * Without one they can differ: the server then takes the first attachment,
+ * and the editor the rules below. The legacy `starter` comes next: ams-api
  * fills it from the alphabetically first declared C++ file
  * (`services/packages.py`), so with main.cpp and helper.hpp it is the header.
  * Then the only attachment when there is exactly one. Several attachments
