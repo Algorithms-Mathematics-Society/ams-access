@@ -132,30 +132,6 @@ export function read(
   }
 }
 
-/**
- * The server has accepted a backup of this buffer at `revision`.
- *
- * The buffer is written on every keystroke against the revision the room
- * holds, and the room only learns the new revision when the backup answers.
- * Text typed during that round trip was therefore stored one revision behind
- * the copy the server had just taken, and if the app died before the next
- * keystroke, `chooseRestore` read the buffer as stale and opened the server's
- * older text. Lifting the revision makes the two equal, where differing
- * content means the buffer is the later one.
- *
- * Call it only when the server's copy is the one this device sent.
- */
-export function adoptBackupRevision(
-  store: KeyValueStore,
-  sessionId: string,
-  questionId: string,
-  revision: number
-): void {
-  const buffered = read(store, sessionId, questionId);
-  if (buffered && buffered.revision < revision)
-    write(store, sessionId, questionId, { ...buffered, revision });
-}
-
 export function clear(store: KeyValueStore, sessionId: string, questionId: string): void {
   try {
     store.removeItem(bufferKey(sessionId, questionId));

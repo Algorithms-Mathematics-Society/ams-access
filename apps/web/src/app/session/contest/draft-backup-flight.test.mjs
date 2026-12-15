@@ -40,7 +40,7 @@ function harness() {
     draftRevisionsRef: { current: {} },
     localStorage: {},
     readAnswerBuffer: () => ({}),
-    draftBackup: () => ({ source: "draft", language: "cpp" }),
+    draftBackup: () => ({ source: "draft", language: "cpp", fingerprint: "cpp\ndraft" }),
     saveDraft: () => {
       calls++;
       return new Promise((a, b) => {
@@ -51,7 +51,6 @@ function harness() {
     ProctorApiError: ApiError,
     stopsDraftBackup,
     skipsDraftBackup: draftWorkspace.skipsDraftBackup,
-    adoptBackupRevision: () => {},
     useEffect: (f) => {
       cleanup = f();
     },
@@ -84,14 +83,16 @@ test("slow backups stay single-flight across ticks and effect replacement", asyn
   assert.equal(h.calls(), 1);
   h.resolve();
   await flush();
+  // The old effect's reply is not applied; the room keeps only the revision
+  // it raised when the PUT went out (B-13).
   assert.deepEqual(h.context.serverDraftRef.current, {});
-  assert.deepEqual(h.context.draftRevisionsRef.current, {});
+  assert.deepEqual(h.context.draftRevisionsRef.current, { p1: 1 });
   h.tick();
   assert.equal(h.calls(), 2);
   h.resolve();
   await flush();
   assert.equal(h.context.serverDraftRef.current.p1, "cpp\ndraft");
-  assert.equal(h.context.draftRevisionsRef.current.p1, 1);
+  assert.equal(h.context.draftRevisionsRef.current.p1, 2);
 });
 test("a failed old backup cannot disable the new session's backups", async () => {
   const h = harness();
@@ -144,7 +145,6 @@ function room(labels) {
       removeItem: (key) => store.delete(key),
     },
     readAnswerBuffer: answerBuffer.read,
-    adoptBackupRevision: answerBuffer.adoptBackupRevision,
     draftBackup,
     saveDraft: (_session, label, body) =>
       new Promise((resolve, reject) => puts.push({ label, body, resolve, reject })),
@@ -228,6 +228,94 @@ test("a draft the server refuses does not stop the other problems being backed u
   await flush();
   assert.equal(r.context.draftBackupFlightRef.current, false);
   assert.equal(r.context.draftBackupOffRef.current, false);
+});
+
+// B-13 follow-up: the room's revision is raised to the sent one before the
+// PUT goes out, so every keystroke after the send is stored at least at the
+// revision the server may already hold, whatever becomes of the reply.
+function restoredText(r, label, server) {
+  const choice = answerBuffer.chooseRestore(r.buffer(label), server);
+  return choice === "server" ? server.source : r.buffer(label).files[0].content;
+}
+
+test("a backup whose reply is lost still restores the text typed after it", async () => {
+  const r = room(["A"]);
+  r.context.draftRevisionsRef.current.A = 4;
+  r.type("A", "v1");
+  r.tick();
+  await flush();
+  assert.equal(r.puts[0].body.clientRevision, 5);
+  r.type("A", "v2");
+  // The server committed revision 5; the reply never arrived (8 s timeout).
+  r.puts[0].reject(new ApiError(0));
+  await flush();
+  const server = { source: "v1", language: "cpp", client_revision: 5 };
+  assert.equal(restoredText(r, "A", server), "v2");
+  // The next tick sends above what the server may hold, so it is taken.
+  r.tick();
+  await flush();
+  assert.equal(r.puts[1].body.source, "v2");
+  assert.equal(r.puts[1].body.clientRevision > 5, true);
+});
+
+test("a backup whose reply is an error still restores the text typed after it", async () => {
+  const r = room(["A"]);
+  r.context.draftRevisionsRef.current.A = 4;
+  r.type("A", "v1");
+  r.tick();
+  await flush();
+  r.type("A", "v2");
+  // A proxy error after the server had already committed revision 5.
+  r.puts[0].reject(new ApiError(502));
+  await flush();
+  assert.equal(restoredText(r, "A", { source: "v1", language: "cpp", client_revision: 5 }), "v2");
+  assert.equal(restoredText(r, "A", { source: "v0", language: "cpp", client_revision: 4 }), "v2");
+});
+
+test("a slow backup reply with typing in between still restores the newest text", async () => {
+  const r = room(["A"]);
+  r.context.draftRevisionsRef.current.A = 4;
+  r.type("A", "v1");
+  r.tick();
+  await flush();
+  r.type("A", "v2");
+  r.type("A", "v3");
+  const server = { source: "v1", language: "cpp", client_revision: 5 };
+  r.puts[0].resolve(server);
+  await flush();
+  assert.equal(restoredText(r, "A", server), "v3");
+});
+
+test("a plain successful backup restores the newest text before and after the next keystroke", async () => {
+  const r = room(["A"]);
+  r.context.draftRevisionsRef.current.A = 4;
+  r.type("A", "v1");
+  r.tick();
+  await flush();
+  const server = { source: "v1", language: "cpp", client_revision: 5 };
+  r.puts[0].resolve(server);
+  await flush();
+  assert.equal(r.context.draftRevisionsRef.current.A, 5);
+  assert.equal(restoredText(r, "A", server), "v1");
+  r.type("A", "v2");
+  assert.equal(restoredText(r, "A", server), "v2");
+});
+
+test("a draft refused for its size is not sent again until it changes", async () => {
+  const r = room(["A"]);
+  r.type("A", "huge");
+  r.tick();
+  await flush();
+  r.puts[0].reject(new ApiError(422));
+  await flush();
+  r.tick();
+  await flush();
+  assert.equal(r.puts.length, 1, "the same refused draft was uploaded again");
+  r.type("A", "smaller");
+  r.tick();
+  await flush();
+  assert.equal(r.puts.length, 2);
+  assert.equal(r.puts[1].body.source, "smaller");
 });
 
 test("only a refusal of that one draft is skipped", () => {

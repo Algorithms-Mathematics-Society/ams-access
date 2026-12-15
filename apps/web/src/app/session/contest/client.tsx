@@ -214,7 +214,6 @@ import {
 import {
   activeContent,
   clear as clearAnswerBuffer,
-  adoptBackupRevision,
   read as readAnswerBuffer,
   write as writeAnswerBuffer,
 } from "./answer-buffer";
@@ -3773,6 +3772,9 @@ export default function ContestPageClient() {
   useEffect(() => {
     if (!sessionId || questions.length === 0) return;
     let cancelled = false;
+    // Drafts the server refused (too large, malformed), by fingerprint: sent
+    // again only once they change, not on every tick.
+    const refused: Record<string, string> = {};
     const backup = async () => {
       if (cancelled || draftBackupFlightRef.current) return;
       draftBackupFlightRef.current = true;
@@ -3784,12 +3786,18 @@ export default function ContestPageClient() {
             serverDraftRef.current[question.id],
             question.multi_file_enabled === true
           );
-          if (!next) continue;
+          if (!next || refused[question.id] === next.fingerprint) continue;
+          // B-13: the room takes the sent revision before the PUT goes out, so
+          // every keystroke stored after this point carries at least the
+          // revision the server may commit, whether the reply comes back,
+          // fails, or is lost. The server takes any higher revision later.
+          const clientRevision = (draftRevisionsRef.current[question.id] ?? 0) + 1;
+          draftRevisionsRef.current[question.id] = clientRevision;
           try {
             const saved = await saveDraft(sessionId, question.id, {
               source: next.source,
               language: next.language,
-              clientRevision: (draftRevisionsRef.current[question.id] ?? 0) + 1,
+              clientRevision,
               ...(next.sourceFiles
                 ? {
                     sourceFiles: next.sourceFiles,
@@ -3817,13 +3825,6 @@ export default function ContestPageClient() {
                         .map((file) => file.path),
                   })
                 : `${saved.language}\n${saved.source}`;
-            if (serverDraftRef.current[question.id] === next.fingerprint)
-              adoptBackupRevision(
-                localStorage,
-                sessionId,
-                question.id,
-                draftRevisionsRef.current[question.id]
-              );
           } catch (caught) {
             if (
               !cancelled &&
@@ -3832,7 +3833,10 @@ export default function ContestPageClient() {
             ) {
               draftBackupOffRef.current = true;
             }
-            if (caught instanceof ProctorApiError && skipsDraftBackup(caught.status)) continue;
+            if (caught instanceof ProctorApiError && skipsDraftBackup(caught.status)) {
+              refused[question.id] = next.fingerprint;
+              continue;
+            }
             return;
           }
         }
