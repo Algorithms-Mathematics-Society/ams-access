@@ -1310,9 +1310,10 @@ export default function HomePage() {
       >
         <VStack gap={5}>
           <Text color="secondary">
-            This device holds contest answers that may not have reached the server. Signing out
-            deletes them from this device and they cannot be recovered. Stay signed in to resume
-            your session and submit them first.
+            This device holds contest code that may exist nowhere else: answers that may not have
+            reached the server, or code kept aside when a newer saved copy was opened. Signing out
+            deletes it from this device and it cannot be recovered. Stay signed in to resume your
+            session and submit or restore it first.
           </Text>
           <HStack gap={3} justify="end" wrap="wrap">
             <AstryxButton

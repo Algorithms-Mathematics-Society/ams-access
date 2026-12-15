@@ -175,6 +175,15 @@ function finishHarness({
       signals.push(init.signal);
       return finish();
     },
+    // Review F6: settled drafts are cleared only after a confirmed finish.
+    questions: [{ id: "A" }],
+    serverDraftRef: { current: { A: "cpp\nx" } },
+    heldDraftsRef: { current: new Set() },
+    localStorage: {},
+    clearSettledDrafts: (...args) => {
+      state.cleared = (state.cleared ?? 0) + 1;
+      state.clearedArgs = args;
+    },
     runExitTeardown: async (preserve) => {
       state.releases++;
       if (!preserve) {
@@ -341,4 +350,18 @@ test("leaving during a failed finish prevents further network attempts", async (
   assert.equal(h.state.calls, 1);
   assert.equal(h.state.releases, 0);
   assert.equal(h.state.active, "session-1");
+});
+
+test("a confirmed finish clears the drafts the server holds; a failed one clears nothing", async () => {
+  const ok = finishHarness();
+  await ok.run();
+  assert.equal(ok.state.cleared, 1);
+  assert.equal(ok.state.clearedArgs[1], "session-1");
+  const failed = finishHarness({
+    finish: async () => {
+      throw Error("offline");
+    },
+  });
+  await failed.run();
+  assert.equal(failed.state.cleared, undefined);
 });

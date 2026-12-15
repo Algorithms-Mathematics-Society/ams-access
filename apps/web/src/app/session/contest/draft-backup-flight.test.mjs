@@ -657,3 +657,54 @@ test("a restore whose kept copy cannot be stored holds the problem untouched", a
     "a held problem is not backed up"
   );
 });
+
+// Review F6: once the session is confirmed finished, every problem whose
+// buffer the server already holds has its draft keys cleared; anything not
+// confirmed (unsent work, kept code, a held problem) stays for Home to ask.
+test("a finished session clears only the drafts the server already holds", () => {
+  const map = new Map();
+  const store = {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+  };
+  const put = (label, text) =>
+    answerBuffer.write(store, "s1", label, {
+      language: "cpp",
+      files: [{ id: `${label}:main`, name: `${label}.cpp`, content: text }],
+      activeFileId: `${label}:main`,
+      savedAtMs: 0,
+      revision: 3,
+    });
+  put("A", "on the server");
+  answerBuffer.noteConfirmed(store, "s1", "A", { revision: 3, fingerprint: "cpp\non the server" });
+  put("B", "typed after the last backup");
+  put("C", "on the server too");
+  answerBuffer.keep(store, "s1", "C", answerBuffer.read(store, "s1", "C"));
+  answerBuffer.noteConfirmed(store, "s1", "D", { revision: 1, fingerprint: "x" }); // records only
+  put("E", "held");
+  // F: a multi-file buffer that is not a valid workspace is not "on the server".
+  answerBuffer.write(store, "s1", "F", {
+    language: "cpp",
+    files: [{ id: "F:a", name: "../bad", content: "x" }],
+    activeFileId: "F:a",
+    entrypoint: "../bad",
+    savedAtMs: 0,
+    revision: 3,
+  });
+  const cleared = draftWorkspace.clearSettledDrafts(
+    store,
+    "s1",
+    ["A", "B", "C", "D", "E", "F"].map((id) => ({ id, multi_file_enabled: id === "F" })),
+    { A: "cpp\non the server", B: "cpp\nolder", C: "cpp\non the server too", E: "cpp\nheld" },
+    new Set(["E"])
+  );
+  assert.deepEqual(cleared, ["A", "D"]);
+  assert.equal(answerBuffer.read(store, "s1", "A"), null);
+  assert.deepEqual(answerBuffer.readRecords(store, "s1", "A"), {});
+  assert.ok(answerBuffer.read(store, "s1", "B"));
+  assert.ok(answerBuffer.readKept(store, "s1", "C"));
+  assert.ok(answerBuffer.read(store, "s1", "E"));
+  assert.ok(answerBuffer.read(store, "s1", "F"));
+  assert.deepEqual(answerBuffer.readRecords(store, "s1", "D"), {});
+});

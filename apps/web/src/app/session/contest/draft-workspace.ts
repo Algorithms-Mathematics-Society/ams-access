@@ -1,8 +1,10 @@
 import {
   activeContent,
   chooseRestore,
+  clear,
   keep,
   noteConfirmed,
+  read,
   readKept,
   readRecords,
   sameContent,
@@ -166,12 +168,23 @@ export const DRAFT_BACKUP_MS = 45_000;
 
 /** What to back up for one problem, or null when the server already holds it.
  * `fingerprint` is what the caller records once the server accepts it. */
+/** What the server would hold for this buffer; null when it is not a valid
+ * workspace to send. */
+function bufferFingerprint(buffered: BufferedAnswer, multiFile: boolean): string | null {
+  return draftPayload(buffered, multiFile)?.fingerprint ?? null;
+}
+
 export function draftBackup(
   buffered: BufferedAnswer | null,
   serverHolds: string | undefined,
   multiFile = false
 ) {
   if (!buffered) return null;
+  const payload = draftPayload(buffered, multiFile);
+  return payload && payload.fingerprint !== serverHolds ? payload : null;
+}
+
+function draftPayload(buffered: BufferedAnswer, multiFile: boolean) {
   const source = activeContent(buffered);
   const sourceFiles =
     multiFile && buffered.entrypoint
@@ -199,14 +212,12 @@ export function draftBackup(
         compilation_units: compilationUnits ?? [],
       })
     : `${buffered.language}\n${source}`;
-  return fingerprint === serverHolds
-    ? null
-    : {
-        source,
-        language: buffered.language,
-        fingerprint,
-        ...(sourceFiles ? { sourceFiles, entrypoint: buffered.entrypoint, compilationUnits } : {}),
-      };
+  return {
+    source,
+    language: buffered.language,
+    fingerprint,
+    ...(sourceFiles ? { sourceFiles, entrypoint: buffered.entrypoint, compilationUnits } : {}),
+  };
 }
 
 /** A session or contest that no longer accepts drafts stops backups.
@@ -221,4 +232,33 @@ export function stopsDraftBackup(status: number): boolean {
  * every pass: one refused draft left every later problem without a backup. */
 export function skipsDraftBackup(status: number): boolean {
   return [400, 404, 413, 422].includes(status);
+}
+
+/**
+ * After the session is confirmed finished: removes the draft keys (buffer,
+ * records, kept copy) of every problem whose buffer the server already holds.
+ * Nothing unconfirmed is cleared: a buffer that differs from the server's copy
+ * or is not a valid workspace, code kept aside, and a held problem all stay,
+ * and Home asks before deleting them. Without this, buffers were never
+ * cleared and Home asked on every sign-out once any contest had been taken.
+ */
+export function clearSettledDrafts(
+  store: KeyValueStore,
+  sessionId: string,
+  questions: readonly { id: string; multi_file_enabled?: boolean }[],
+  serverHolds: Readonly<Record<string, string>>,
+  held: ReadonlySet<string>
+): string[] {
+  const cleared: string[] = [];
+  for (const question of questions) {
+    if (held.has(question.id) || readKept(store, sessionId, question.id)) continue;
+    const buffered = read(store, sessionId, question.id);
+    if (buffered) {
+      const fingerprint = bufferFingerprint(buffered, question.multi_file_enabled === true);
+      if (fingerprint === null || fingerprint !== serverHolds[question.id]) continue;
+    }
+    clear(store, sessionId, question.id);
+    cleared.push(question.id);
+  }
+  return cleared;
 }

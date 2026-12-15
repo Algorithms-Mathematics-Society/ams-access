@@ -187,6 +187,7 @@ import {
   DRAFT_BACKUP_MS,
   createDraftSaveQueue,
   draftBackup,
+  clearSettledDrafts,
   restoreProblem,
   skipsDraftBackup,
   stopsDraftBackup,
@@ -3385,6 +3386,16 @@ export default function ContestPageClient() {
     if (leavingWorkspaceRef.current) return;
     const draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
     setFinalDraftSaved(draftSaved);
+    // Finished for certain: what the server already holds need not stay on
+    // this device. Anything unconfirmed stays (see `clearSettledDrafts`).
+    if (receipt.confirmed && sessionId)
+      clearSettledDrafts(
+        localStorage,
+        sessionId,
+        questions,
+        serverDraftRef.current,
+        heldDraftsRef.current
+      );
     if (!draftSaved)
       setSubmitWarning(
         "The latest draft could not be saved on this device. Previously acknowledged submissions are separate from draft saves."
