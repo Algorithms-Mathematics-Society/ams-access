@@ -95,6 +95,7 @@ import {
 } from "./setup-authorization";
 import { markSetupHandoff, clearSetupHandoff } from "./setup-handoff";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
+import { setupGateFooter, setupGateTitle, setupRefusal } from "./setup-gate";
 import { approvalMessage } from "@/app/home/components/approval-feedback";
 import { createStageAdvanceController } from "./components/stage-advance";
 import {
@@ -264,7 +265,7 @@ export default function OnboardingPage() {
   type SetupGate =
     | SetupAccess<ProctorSession, ResumeRequest>
     | { kind: "checking" }
-    | { kind: "unavailable"; message: string };
+    | { kind: "unavailable"; message: string; reason?: "too_early" };
   const [setupGate, setSetupGate] = useState<SetupGate>({ kind: "checking" });
   const setupGateRef = useRef<SetupGate>(setupGate);
   setupGateRef.current = setupGate;
@@ -363,7 +364,7 @@ export default function OnboardingPage() {
           epoch === authorizationEpochRef.current &&
           auth === authGeneration()
         )
-          setSetupGate({ kind: "unavailable", message: readinessErrorText(error) });
+          setSetupGate({ kind: "unavailable", ...setupRefusal(error, readinessErrorText(error)) });
       }
     },
     [contestId, dryRun]
@@ -1675,6 +1676,17 @@ export default function OnboardingPage() {
       clearTimeout(id);
     };
   }, [isTooEarly, contestId, tooEarlyPoll]);
+  // A gate refused as too early keeps the stages' promise of automatic entry:
+  // once the poll above sees check-in open, ask the server again. Once per
+  // contest answer, so a server that still refuses is not asked in a loop.
+  const tooEarlyGate = setupGate.kind === "unavailable" && setupGate.reason === "too_early";
+  const tooEarlyRetryRef = useRef<ContestIndex | null>(null);
+  useEffect(() => {
+    if (!tooEarlyGate || isTooEarly || !contestIndex || tooEarlyRetryRef.current === contestIndex)
+      return;
+    tooEarlyRetryRef.current = contestIndex;
+    void authorizeSetup();
+  }, [tooEarlyGate, isTooEarly, contestIndex, authorizeSetup]);
   const canRunChecks = setupAccessReady && (isTestAccount || shouldRunChecks(entry));
   // An entry refused as too early leaves its block up; once the poll above sees
   // check-in open, retry it, or the promised automatic entry needs a click.
@@ -1774,16 +1786,14 @@ export default function OnboardingPage() {
               <VStack gap={4} aria-live="polite" data-setup-authorization={setupGate.kind}>
                 <Banner
                   status={setupGate.kind === "unavailable" ? "error" : "info"}
-                  title={
-                    setupGate.kind === "checking"
-                      ? "Checking permission to start setup"
-                      : "Organizer approval before setup"
-                  }
+                  title={setupGateTitle(setupGate)}
                   description={
                     setupGate.kind === "checking"
                       ? "Please keep this app open while the server verifies this entry attempt."
                       : setupGate.kind === "unavailable"
-                        ? setupGate.message
+                        ? tooEarlyGate && isTooEarly
+                          ? `Opens in ${formatCountdown(verifyOpensInMs)}. ${setupGate.message}`
+                          : setupGate.message
                         : setupGate.kind === "approval"
                           ? setupGate.request
                             ? approvalMessage(
@@ -1829,11 +1839,7 @@ export default function OnboardingPage() {
                     isDisabled={exitingSetup}
                   />
                 </HStack>
-                <Text color="secondary">
-                  Device checks start only after the server permits entry. Return to Home to wait
-                  for automatic approval updates or get help rejoining. Waiting does not pause the
-                  contest clock.
-                </Text>
+                <Text color="secondary">{setupGateFooter(setupGate.kind)}</Text>
               </VStack>
             )}
             {setupAccessReady && policyBlock && (

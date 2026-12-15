@@ -93,6 +93,7 @@ import {
   SESSION_OPEN_RETRIES,
 } from "./setup-authorization.ts";
 import { readResumeSetup, RESUME_SETUP_KEY } from "./resume-setup.ts";
+import { setupRefusal } from "./setup-gate.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
   "page.tsx",
@@ -195,6 +196,7 @@ function fixture({
       },
     },
     readinessErrorText: (error) => error?.message ?? "Unavailable",
+    setupRefusal,
   };
   return {
     context,
