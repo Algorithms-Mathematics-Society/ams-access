@@ -8,7 +8,12 @@ import { fileURLToPath } from "node:url";
 import { basename, join, relative } from "node:path";
 
 import { STORAGE_KEYS, finishedContestKey } from "../constants/storage-keys.ts";
-import { bufferKey, isBufferKey } from "../app/session/contest/answer-buffer.ts";
+import {
+  bufferKey,
+  isDraftKey,
+  keptKey,
+  recordsKey,
+} from "../app/session/contest/answer-buffer.ts";
 import { currentParticipantUid, currentToken, setToken, studentLogin } from "./proctor-api.ts";
 import { BUFFER_KEY_PREFIX, endParticipantSession } from "./participant-exit.ts";
 
@@ -310,12 +315,44 @@ test("the launch screen does not load the answer buffer module", () => {
 });
 
 test("the cleanup recognises exactly the draft keys the answer buffer writes", () => {
-  assert.ok(bufferKey("session-1", "A").startsWith(BUFFER_KEY_PREFIX));
-  for (const key of [
-    bufferKey("s", "q"),
+  // Every key builder of the draft family (#535: buffers, kept copies and the
+  // records that decide a restore), against what a "replaced" exit keeps.
+  const built = [
+    bufferKey("session-1", "A"),
+    keptKey("session-1", "A"),
+    recordsKey("session-1", "A"),
+  ];
+  assert.ok(built[0].startsWith(BUFFER_KEY_PREFIX));
+  const candidates = [
+    ...built,
     `${BUFFER_KEY_PREFIX}x`,
     "ams_contest_answer_buffer",
+    "ams_contest_answer_kept",
+    "ams_contest_answer_recordsX:s:A",
     "ams_other",
-  ])
-    assert.equal(key.startsWith(BUFFER_KEY_PREFIX), isBufferKey(key), key);
+  ];
+  for (const key of candidates) {
+    const store = makeLocalStorage();
+    store.setItem(key, "x");
+    endParticipantSession("replaced", () => {}, store);
+    assert.equal(store.getItem(key) !== null, isDraftKey(key), key);
+  }
+  for (const key of built) assert.equal(isDraftKey(key), true, key);
+});
+
+// #535's draft family in each exit mode. Signing out removes them (Home asks
+// first); a replaced or expired exit keeps them: they are keyed by session,
+// so only that session's participant gets them back.
+test("each exit mode treats buffers, kept copies and draft records alike", () => {
+  for (const [kind, kept] of [
+    ["signed-out", false],
+    ["replaced", true],
+    ["expired", true],
+  ]) {
+    const store = makeLocalStorage();
+    const keys = [bufferKey("s", "A"), keptKey("s", "A"), recordsKey("s", "A")];
+    for (const key of keys) store.setItem(key, "x");
+    endParticipantSession(kind, () => {}, store);
+    for (const key of keys) assert.equal(store.getItem(key) !== null, kept, `${kind} ${key}`);
+  }
 });

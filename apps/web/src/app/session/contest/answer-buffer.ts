@@ -161,7 +161,7 @@ export type DraftRecords = { confirmed?: DraftCopy; sent?: DraftCopy[] };
 /** How many unanswered sends are remembered. */
 const SENT_KEPT = 8;
 
-function recordsKey(sessionId: string, questionId: string): string {
+export function recordsKey(sessionId: string, questionId: string): string {
   return `${RECORDS_PREFIX}:${sessionId}:${questionId}`;
 }
 
@@ -260,7 +260,7 @@ export function serverIsOurs(
   return false;
 }
 
-function keptKey(sessionId: string, questionId: string): string {
+export function keptKey(sessionId: string, questionId: string): string {
   return `${KEPT_PREFIX}:${sessionId}:${questionId}`;
 }
 
