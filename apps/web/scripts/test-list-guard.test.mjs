@@ -53,3 +53,37 @@ test("every source test file is in the test script", () => {
     .sort();
   assert.deepEqual(unlisted, [], "add these to package.json scripts.test, or they never run in CI");
 });
+
+// A file listed after a plain `node` (or any other command) is listed and
+// exists, so the checks above pass, but `node --test` never runs it. Only the
+// voice-escape script is run on its own, after the test runner.
+const RUN_ALONE = new Set(["src/app/session/contest/voice-escape.test.mjs"]);
+
+/** Listed test files outside the `node --test` command of a test script. */
+export function outsideTestRunner(testScript) {
+  const segments = testScript.split("&&").map((segment) => segment.trim());
+  const inRunner = new Set(
+    segments
+      .filter((segment) => /^node\s+--test\b/.test(segment))
+      .flatMap((segment) => segment.match(/[\w./-]+\.test\.mjs/g) ?? [])
+  );
+  return (testScript.match(/[\w./-]+\.test\.mjs/g) ?? []).filter(
+    (file) => !inRunner.has(file) && !RUN_ALONE.has(file)
+  );
+}
+
+test("every listed test file runs inside node --test", () => {
+  assert.deepEqual(outsideTestRunner(script), [], "listed where node --test never runs it");
+});
+
+test("the runner check catches a file listed after a plain node", () => {
+  const misplaced =
+    "node --test --experimental-strip-types src/a.test.mjs && node src/app/session/contest/voice-escape.test.mjs src/b.test.mjs";
+  assert.deepEqual(outsideTestRunner(misplaced), ["src/b.test.mjs"]);
+  assert.deepEqual(
+    outsideTestRunner(
+      "node --test src/a.test.mjs && node src/app/session/contest/voice-escape.test.mjs"
+    ),
+    []
+  );
+});
