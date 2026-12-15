@@ -5,6 +5,7 @@ import {
   SETUP_ATTEMPT_KEY,
   setupAttemptId,
   clearSetupAttempt,
+  releaseWindowSetupAttempt,
   createSetupAuthorization,
 } from "./setup-authorization.ts";
 
@@ -92,6 +93,7 @@ import {
   SESSION_OPEN_RETRIES,
 } from "./setup-authorization.ts";
 import { readResumeSetup, RESUME_SETUP_KEY } from "./resume-setup.ts";
+import { setupRefusal } from "./setup-gate.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
   "page.tsx",
@@ -194,6 +196,7 @@ function fixture({
       },
     },
     readinessErrorText: (error) => error?.message ?? "Unavailable",
+    setupRefusal,
   };
   return {
     context,
@@ -556,4 +559,129 @@ test("finishing a sitting clears the machine's copy, not just the window's", () 
   } finally {
     globalThis.localStorage = saved;
   }
+});
+
+// A-08. Every relaunch goes launch gate, "Continue as", Home, and Home's mount
+// effect cleared the attempt and its mirror, so the relaunch replay above could
+// never happen in the app: the tests never ran the Home step. Home now ends
+// only an attempt this window owned.
+const homeSource = readFileSync(new URL("../../home/page.tsx", import.meta.url), "utf8");
+function homeMount(window) {
+  // The statements Home's mount effect runs on setup state, verbatim.
+  const start = homeSource.indexOf("    // Returning Home ends setup ownership.");
+  const end = homeSource.indexOf("    try {\n      setDisplayName(", start);
+  assert.ok(start >= 0 && end > start);
+  const calls = [];
+  new Function(
+    "clearSetupHandoff",
+    "releaseWindowSetupAttempt",
+    "sessionStorage",
+    "setResumeStatus",
+    homeSource.slice(start, end)
+  )(
+    () => calls.push("handoff"),
+    releaseWindowSetupAttempt,
+    window,
+    (message) => calls.push(message)
+  );
+  return calls;
+}
+
+test("a relaunch that passes through Home resumes the attempt the server already holds", () => {
+  const mirror = storage();
+  const saved = globalThis.localStorage;
+  globalThis.localStorage = mirror;
+  try {
+    // Sitting 1: Enter mints the attempt in the first window.
+    assert.equal(
+      setupAttemptId(storage(), "contest", () => first, true),
+      first
+    );
+
+    // Force-quit and relaunch: a new window with nothing in it, then Home mounts.
+    const relaunched = storage();
+    assert.deepEqual(homeMount(relaunched), ["handoff"]);
+    assert.ok(mirror.getItem(SETUP_ATTEMPT_KEY), "Home leaves the machine's copy alone");
+
+    // Resume, or Enter on the live card: openPreflight(id, "resume").
+    assert.equal(
+      setupAttemptId(relaunched, "contest", () => second, false),
+      first,
+      "the relaunch replays the attempt instead of presenting a second sitting"
+    );
+  } finally {
+    globalThis.localStorage = saved;
+  }
+});
+
+test("returning Home inside a window still ends that window's attempt", () => {
+  const mirror = storage();
+  const saved = globalThis.localStorage;
+  globalThis.localStorage = mirror;
+  try {
+    const window = storage();
+    setupAttemptId(window, "contest", () => first, true);
+    homeMount(window);
+    assert.equal(window.getItem(SETUP_ATTEMPT_KEY), null);
+    assert.equal(mirror.getItem(SETUP_ATTEMPT_KEY), null, "no stale attempt outlives the sitting");
+    assert.equal(
+      setupAttemptId(window, "contest", () => second, false),
+      second,
+      "a later entry from this window is a new attempt"
+    );
+  } finally {
+    globalThis.localStorage = saved;
+  }
+});
+
+test("a window whose storage cannot be read is treated as owning an attempt", () => {
+  const mirror = storage();
+  const saved = globalThis.localStorage;
+  globalThis.localStorage = mirror;
+  try {
+    setupAttemptId(storage(), "contest", () => first, true);
+    const broken = {
+      ...storage(),
+      getItem() {
+        throw new Error("denied");
+      },
+    };
+    releaseWindowSetupAttempt(broken);
+    assert.equal(mirror.getItem(SETUP_ATTEMPT_KEY), null, "fails closed");
+    assert.equal(
+      setupAttemptId(storage(), "contest", () => second, false),
+      second
+    );
+  } finally {
+    globalThis.localStorage = saved;
+  }
+});
+
+// The replayed attempt can belong to a session that ended while the app was
+// closed. ams-api answers that with REENTRY_APPROVAL_REQUIRED and "Start a new
+// entry attempt", and never consumes a grant for the attempt the session
+// already holds, so replaying it after approval would ask for approval for
+// ever. The approval answer therefore retires the attempt.
+test("an approval answer retires the attempt, so the approved entry presents a new one", async () => {
+  const ids = [first, second];
+  const presented = [];
+  let approved = false;
+  const h = fixture({
+    start: async (input) => {
+      presented.push(input.entryAttemptId);
+      // The server holds `first` on an ended session: only a new attempt can
+      // consume the grant.
+      if (!approved || input.entryAttemptId === first) throw approvalError;
+      return { ...ready, entry_attempt_id: input.entryAttemptId };
+    },
+    latest: async () => (approved ? { uid: "request", status: "approved" } : null),
+  });
+  h.context.crypto.randomUUID = () => ids.shift();
+  await h.authorize();
+  assert.equal(h.gate().kind, "approval");
+  approved = true;
+  await h.authorize(); // "Continue to setup"
+  assert.deepEqual(presented, [first, second]);
+  assert.equal(h.gate().kind, "ready");
+  assert.equal(h.context.setupAttemptRef.current, second);
 });

@@ -11,6 +11,7 @@ import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { Icon } from "@astryxdesign/core/Icon";
 import { dateTimeFormatter } from "@/lib/date-time-format";
 import { serverNow } from "@/lib/proctor-api";
+import { isArchivedContest } from "./practice-card";
 import type { InvitedContest } from "./types";
 
 /** Calendar dates and agenda times use the device's local time zone together. */
@@ -50,7 +51,8 @@ function LocalContestCalendar({ contests, loading, error, onSelectContest }: Con
       contests
         .flatMap((contest) => {
           // Practice is untimed, even if an old assignment still contains date fields.
-          if (contest.is_practice || !contest.start_at) return [];
+          // An archived contest is closed, as its card says: not on the calendar.
+          if (contest.is_practice || isArchivedContest(contest) || !contest.start_at) return [];
           const startsAt = new Date(contest.start_at);
           if (!Number.isFinite(startsAt.getTime())) return [];
           return [{ contest, startsAt, day: localDateKey(startsAt) }];
@@ -60,7 +62,8 @@ function LocalContestCalendar({ contests, loading, error, onSelectContest }: Con
   );
   const selectedEvents = schedule.filter((event) => event.day === shownDate);
   const practiceCount = contests.filter((contest) => contest.is_practice).length;
-  const missingDates = contests.length - practiceCount - schedule.length;
+  const archivedCount = contests.filter((c) => !c.is_practice && isArchivedContest(c)).length;
+  const missingDates = contests.length - practiceCount - archivedCount - schedule.length;
   const [now, setNow] = useState(() => serverNow());
   const nextEvent = schedule.find((event) => event.startsAt.getTime() >= now);
   useEffect(() => setNow(serverNow()), [schedule]);

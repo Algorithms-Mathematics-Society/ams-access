@@ -152,7 +152,9 @@ export function Stage11_NetworkValidation({
       {phase === "checking" ? (
         <HStack gap={3} align="center">
           <Spinner />
-          <Text color="secondary">Checking your connection…</Text>
+          <Text color="secondary">
+            {helperPhase === "installing" ? helperMessage : "Checking your connection"}…
+          </Text>
         </HStack>
       ) : (
         <VStack gap={2}>
