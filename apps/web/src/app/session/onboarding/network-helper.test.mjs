@@ -395,3 +395,83 @@ test("the stage names the outstanding administrator prompt instead of a bare spi
   );
   assert.match(stage, /helperPhase === "installing" \? helperMessage : "Checking your connection"/);
 });
+
+// A-07 follow-up. The 30 s deadline includes the candidate's own password
+// typing, so a slow answer is not "unanswered": the wording must stay true
+// while the prompt may still be open. And Retry after the deadline must pick
+// up that same installation (finished or still open), never start a second.
+test("after the install deadline the wording says the prompt may still be open", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const progress = [];
+  let result;
+  void ensureNetworkHelper({
+    invoke: (command) =>
+      command === "get_platform"
+        ? Promise.resolve({ os: "macos" })
+        : command === "network_helper_running"
+          ? Promise.resolve(false)
+          : new Promise(() => {}),
+    signal: new AbortController().signal,
+    onProgress: (next) => progress.push(next),
+  }).then((ready) => {
+    result = ready;
+  });
+  for (let second = 0; second < 60 && result === undefined; second++) {
+    t.mock.timers.tick(1000);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  }
+  const { message } = progress.at(-1);
+  assert.doesNotMatch(message, /has not been answered/);
+  assert.match(message, /may still be open/);
+  assert.match(message, /retry/i);
+  assert.match(message, /continue with warning/i);
+});
+
+for (const answered of ["before Retry", "after Retry"]) {
+  test(`a prompt answered late (${answered}) is picked up by Retry without a second install`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let running = false;
+    let approve;
+    const installs = [];
+    const invoke = (command) => {
+      if (command === "get_platform") return Promise.resolve({ os: "linux" });
+      if (command === "network_helper_running") return Promise.resolve(running);
+      installs.push(command);
+      return new Promise((resolve) => {
+        approve = () => {
+          running = true;
+          resolve(null);
+        };
+      });
+    };
+    const check = () => {
+      const out = { result: undefined, progress: [] };
+      void ensureNetworkHelper({
+        invoke,
+        signal: new AbortController().signal,
+        onProgress: (next) => out.progress.push(next),
+      }).then((ready) => {
+        out.result = ready;
+      });
+      return out;
+    };
+    const settle = async (out) => {
+      for (let second = 0; second < 60 && out.result === undefined; second++) {
+        t.mock.timers.tick(1000);
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+      }
+    };
+    const first = check();
+    await settle(first);
+    assert.equal(first.result, false, "the deadline passed with the prompt still open");
+    if (answered === "before Retry") approve();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    const retry = check();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    if (answered === "after Retry") approve();
+    await settle(retry);
+    assert.equal(retry.result, true);
+    assert.equal(retry.progress.at(-1).phase, "pass");
+    assert.deepEqual(installs, ["install_network_helper"], "one administrator prompt, not two");
+  });
+}

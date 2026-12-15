@@ -34,7 +34,7 @@ export function networkHelperFailureMessage(error: unknown): string {
   if (message.includes("helper_startup_timeout") || message.includes("socket not ready"))
     return "The network helper was installed but did not become ready. Retry, or ask an organizer to check the service.";
   if (message === UNANSWERED)
-    return "Administrator approval has not been answered. Look for the approval prompt, then retry the connection check, or continue with warning.";
+    return "The administrator approval prompt may still be open. Answer it, then retry the connection check, or continue with warning.";
   if (message.includes("installation is already running"))
     return "Another network helper installation is still running. Wait for it to finish, then retry.";
   return "Could not verify the network lockdown helper. Retry the connection check, or continue with warning.";
@@ -46,6 +46,9 @@ export function networkHelperFailureMessage(error: unknown): string {
 const PROBE_MS = 10_000;
 const INSTALL_MS = 30_000;
 const UNANSWERED = "helper_install_unanswered";
+// An installation the deadline stopped waiting for, so Retry waits on that
+// same prompt (answered late or still open) instead of opening a second one.
+const installs = new WeakMap<object, Promise<unknown>>();
 
 function bounded<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
@@ -123,7 +126,12 @@ export async function ensureNetworkHelper({
 
     assertActive();
     update({ phase: "installing", message: "Administrator approval requested" });
-    await bounded(invoke("install_network_helper"), INSTALL_MS, UNANSWERED);
+    let install = installs.get(invoke);
+    if (!install) {
+      install = invoke("install_network_helper").finally(() => installs.delete(invoke));
+      installs.set(invoke, install);
+    }
+    await bounded(install, INSTALL_MS, UNANSWERED);
     assertActive();
     const ready = await checkRunning();
     update({
