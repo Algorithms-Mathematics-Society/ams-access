@@ -1,6 +1,7 @@
 import {
   activeContent,
   chooseRestore,
+  sameContent,
   type BufferedAnswer,
   type BufferedFile,
   type ServerDraft,
@@ -63,11 +64,15 @@ export function restoreDraftWorkspace(
       entrypoint: buffered.entrypoint,
       language: buffered.language,
       recovered: choice === "buffer",
+      superseded: false,
     };
   }
   // A newer server draft, or the only copy (a spare machine, cleared site
   // data), wins the active answer; scratch work has no server copy.
   if (!server) return null;
+  // The buffer that lost differs from what opens: it must not be dropped
+  // silently. The caller keeps it aside and offers it back.
+  const superseded = buffered !== null && !sameContent(buffered, server);
   if (server.source_files?.length && server.entrypoint) {
     const files: BufferedFile[] = server.source_files.map((file) => ({
       id: `${questionId}:source:${file.path}`,
@@ -80,6 +85,7 @@ export function restoreDraftWorkspace(
       entrypoint: server.entrypoint,
       language: server.language,
       recovered: false,
+      superseded,
     };
   }
   const scratch = buffered?.files.filter((file) => file.id !== `${questionId}:main`) ?? [];
@@ -90,6 +96,7 @@ export function restoreDraftWorkspace(
     entrypoint: undefined,
     language: server.language,
     recovered: false,
+    superseded,
   };
 }
 

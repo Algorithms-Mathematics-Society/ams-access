@@ -28,6 +28,7 @@ import {
   type DiagnosticNavigation,
 } from "./compiler-diagnostics";
 import { ContestOverlay } from "./components/ContestOverlay";
+import { KeptDraftNotice } from "./components/KeptDraftNotice";
 import { WorkspaceControls } from "./components/WorkspaceControls";
 import { WorkspaceResizeHandle } from "./components/WorkspaceResizeHandle";
 import { boundedPercent, parseQuestionMarks } from "./workspace-preferences";
@@ -222,11 +223,16 @@ import {
 import {
   activeContent,
   clear as clearAnswerBuffer,
+  clearKept as clearKeptDraft,
+  keep as keepDraft,
+  noteConfirmed as noteDraftConfirmed,
+  noteSend as noteDraftSend,
   read as readAnswerBuffer,
-  readBase as readDraftBase,
-  serverIsBase,
+  readKept as readKeptDraft,
+  readRecords as readDraftRecords,
+  serverIsOurs,
   write as writeAnswerBuffer,
-  writeBase as writeDraftBase,
+  type BufferedAnswer,
 } from "./answer-buffer";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss";
 import { attemptLimitError, runCooldownMessage } from "./attempt-limits";
@@ -734,6 +740,8 @@ export default function ContestPageClient() {
   // Problems whose editor was opened from this device's local buffer rather
   // than the server's draft, so the candidate can be told.
   const [restoredFromDevice, setRestoredFromDevice] = useState<string[]>([]);
+  // Code this device held that a restore did not open (see `keep`).
+  const [keptDrafts, setKeptDrafts] = useState<Record<string, BufferedAnswer>>({});
   // Problems whose latest local write failed (quota, blocked storage). Their
   // only copy is the in-memory editor. The ref is read by the finish path,
   // which runs after awaits and would otherwise see a stale closure.
@@ -2013,6 +2021,7 @@ export default function ContestPageClient() {
       const restoredFiles: Record<string, EditorFile[]> = {};
       const restoredActiveFiles: Record<string, string> = {};
       const restoredEntrypoints: Record<string, string> = {};
+      const keptOnDevice: Record<string, BufferedAnswer> = {};
       // A first offline draft may have no server row at all. Enumerate the paper.
       for (const question of questions) {
         const buffered = readAnswerBuffer(localStorage, live.uid, question.id);
@@ -2034,10 +2043,10 @@ export default function ContestPageClient() {
                       .map((file) => file.path),
                 })
               : `${server.language}\n${server.source}`;
-        // Two devices can hold the same revision: see `DraftBase`.
+        // Two devices can hold the same revision: see `DraftRecords`.
         const ours = server
-          ? serverIsBase(
-              readDraftBase(localStorage, live.uid, question.id),
+          ? serverIsOurs(
+              readDraftRecords(localStorage, live.uid, question.id),
               server.client_revision,
               serverDraftRef.current[question.id]
             )
@@ -2049,12 +2058,17 @@ export default function ContestPageClient() {
           server,
           ours
         );
-        // Opened from the server's copy: typing from here builds on it.
+        // Opened from the server's copy: typing from here builds on it. A
+        // different buffer it replaced is kept aside and offered back.
         if (server && !workspace?.recovered)
-          writeDraftBase(localStorage, live.uid, question.id, {
+          noteDraftConfirmed(localStorage, live.uid, question.id, {
             revision: server.client_revision,
             fingerprint: serverDraftRef.current[question.id],
           });
+        if (workspace?.superseded && buffered)
+          keepDraft(localStorage, live.uid, question.id, buffered);
+        const kept = readKeptDraft(localStorage, live.uid, question.id);
+        if (kept) keptOnDevice[question.id] = kept;
         if (workspace) {
           const files = question.multi_file_enabled
             ? workspace.files.filter((file) => !file.id.includes(":reference:"))
@@ -2086,6 +2100,7 @@ export default function ContestPageClient() {
       setQuestionEntrypoints(restoredEntrypoints);
       setSavedAnswers(answersMap);
       setRestoredFromDevice(restored);
+      setKeptDrafts(keptOnDevice);
       if (restored.length) setHasUnsavedChanges(true);
 
       setActiveQ(0);
@@ -2755,6 +2770,39 @@ export default function ContestPageClient() {
       setUnsavedOnDevice(next);
     }
     return saved;
+  }
+
+  function dismissKeptDraft(questionId: string) {
+    if (sessionId) clearKeptDraft(localStorage, sessionId, questionId);
+    setKeptDrafts((previous) => {
+      const next = { ...previous };
+      delete next[questionId];
+      return next;
+    });
+  }
+
+  // Puts the code kept aside at restore back in the editor, and in the buffer
+  // at the room's revision, so the next backup sends it.
+  function restoreKeptDraft(questionId: string) {
+    const kept = keptDrafts[questionId];
+    if (!kept || !sessionId) return;
+    setQuestionFiles((previous) => ({ ...previous, [questionId]: kept.files }));
+    setQuestionActiveFile((previous) => ({ ...previous, [questionId]: kept.activeFileId }));
+    const { entrypoint } = kept;
+    if (entrypoint)
+      setQuestionEntrypoints((previous) => ({ ...previous, [questionId]: entrypoint }));
+    const label = Object.entries(LANGUAGE_ID_MAP).find(([, id]) => id === kept.language)?.[0];
+    if (label) setSelectedLanguage(normalizeLanguageLabel(label));
+    setSavedAnswers((previous) => ({
+      ...previous,
+      [questionId]: { language: kept.language, content: activeContent(kept) },
+    }));
+    writeAnswerBuffer(localStorage, sessionId, questionId, {
+      ...kept,
+      savedAtMs: Date.now(),
+      revision: draftRevisionsRef.current[questionId] ?? 0,
+    });
+    dismissKeptDraft(questionId);
   }
 
   function clearLocalAnswerBuffer(questionId: string) {
@@ -3889,7 +3937,7 @@ export default function ContestPageClient() {
           // fails, or is lost. The server takes any higher revision later.
           const clientRevision = (draftRevisionsRef.current[question.id] ?? 0) + 1;
           draftRevisionsRef.current[question.id] = clientRevision;
-          writeDraftBase(localStorage, sessionId, question.id, {
+          noteDraftSend(localStorage, sessionId, question.id, {
             revision: clientRevision,
             fingerprint: next.fingerprint,
           });
@@ -3925,6 +3973,10 @@ export default function ContestPageClient() {
                         .map((file) => file.path),
                   })
                 : `${saved.language}\n${saved.source}`;
+            noteDraftConfirmed(localStorage, sessionId, question.id, {
+              revision: saved.client_revision,
+              fingerprint: serverDraftRef.current[question.id],
+            });
           } catch (caught) {
             if (
               !cancelled &&
@@ -5930,6 +5982,12 @@ export default function ContestPageClient() {
                       )}
                     </AnimatePresence>
                   </LazyMotion>
+                  {keptDrafts[currentQId] && (
+                    <KeptDraftNotice
+                      onRestore={() => restoreKeptDraft(currentQId)}
+                      onDismiss={() => dismissKeptDraft(currentQId)}
+                    />
+                  )}
                   {!networkOverlayActive && (!browserOnline || connection !== "online") && (
                     <Banner
                       status="warning"

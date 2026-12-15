@@ -47,7 +47,7 @@ import { ProctorApiError, currentToken, listContests, logout } from "@/lib/proct
 import { clearQueryCache } from "@/lib/api-client";
 import { openExternal } from "@/lib/open-external";
 import { STORAGE_KEYS } from "@/constants/storage-keys";
-import { isBufferKey } from "@/app/session/contest/answer-buffer";
+import { isDraftKey } from "@/app/session/contest/answer-buffer";
 
 type Gate = "checking" | "update" | "confirm" | "signed-in" | "welcome";
 
@@ -80,7 +80,7 @@ function signOutPreviousCandidate() {
           key.startsWith("ams_") &&
           key !== STORAGE_KEYS.DEVICE_ID &&
           key !== STORAGE_KEYS.THEME &&
-          !isBufferKey(key)
+          !isDraftKey(key)
       )
       .forEach((key) => {
         try {

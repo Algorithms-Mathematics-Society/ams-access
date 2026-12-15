@@ -53,10 +53,20 @@ export function bufferKey(sessionId: string, questionId: string): string {
   return `${PREFIX}:${sessionId}:${questionId}`;
 }
 
-/** Whether a storage key holds a buffered answer. Sign-out uses this to
- * find work that may exist nowhere else before deleting it. */
+const RECORDS_PREFIX = "ams_contest_answer_records";
+const KEPT_PREFIX = "ams_contest_answer_kept";
+
+/** Whether a storage key holds work that may exist only on this device: a
+ * buffered answer, or one kept aside when a newer server copy was opened (see
+ * `keep`). Sign-out uses this to find such work before deleting it. */
 export function isBufferKey(key: string): boolean {
-  return key.startsWith(`${PREFIX}:`);
+  return key.startsWith(`${PREFIX}:`) || key.startsWith(`${KEPT_PREFIX}:`);
+}
+
+/** Any key of the draft family: work (`isBufferKey`) and the records that
+ * decide a restore (`readRecords`). They are kept or removed together. */
+export function isDraftKey(key: string): boolean {
+  return isBufferKey(key) || key.startsWith(`${RECORDS_PREFIX}:`);
 }
 
 export function write(
@@ -80,9 +90,13 @@ export function read(
   sessionId: string,
   questionId: string
 ): BufferedAnswer | null {
+  return readAt(store, bufferKey(sessionId, questionId));
+}
+
+function readAt(store: KeyValueStore, key: string): BufferedAnswer | null {
   let raw: string | null;
   try {
-    raw = store.getItem(bufferKey(sessionId, questionId));
+    raw = store.getItem(key);
   } catch {
     return null;
   }
@@ -132,69 +146,146 @@ export function read(
   }
 }
 
+/** A copy of a draft as the server holds it, or may hold it. */
+export type DraftCopy = { revision: number; fingerprint: string };
+
 /**
- * The server copy this device's buffer builds on, at a revision: what this
- * device sent at that revision (recorded before the PUT goes out), or what it
- * restored from the server.
+ * What this device knows about the server's copy of a draft, kept beside the
+ * buffer (which is rewritten on every keystroke, so cannot carry it):
+ *
+ * - `confirmed`: the last copy the server is known to hold: the one opened on
+ *   restore, or the one a backup reply returned.
+ * - `inFlight`: the copy a backup PUT sent and has not had a reply for. It may
+ *   have landed (a lost reply) or not (a failure).
  *
  * The revision counter is per candidate, not per device, so two devices can
- * hold the same revision: device A's PUT at 5 fails while the candidate keeps
- * typing, and device B, which restored 4, backs up newer code at 5. At equal
- * revision the buffer may win only when the server holds this record's copy,
- * which makes the buffer this device's own copy plus later typing. See
- * `serverIsBase` and `chooseRestore`. Kept beside the buffer, not in it,
- * because the buffer is rewritten on every keystroke.
+ * hold the same revision. See `serverIsOurs`.
  */
-export type DraftBase = { revision: number; fingerprint: string };
+export type DraftRecords = { confirmed?: DraftCopy; inFlight?: DraftCopy };
 
-const BASE_PREFIX = "ams_contest_answer_base";
-
-function baseKey(sessionId: string, questionId: string): string {
-  return `${BASE_PREFIX}:${sessionId}:${questionId}`;
+function recordsKey(sessionId: string, questionId: string): string {
+  return `${RECORDS_PREFIX}:${sessionId}:${questionId}`;
 }
 
-export function writeBase(
-  store: KeyValueStore,
-  sessionId: string,
-  questionId: string,
-  base: DraftBase
-): void {
-  try {
-    store.setItem(baseKey(sessionId, questionId), JSON.stringify(base));
-  } catch {
-    // Without it, a tie at this revision is decided as before: buffer first.
-  }
+function copyOf(value: unknown): DraftCopy | undefined {
+  const copy = value as Partial<DraftCopy> | null;
+  return copy && Number.isSafeInteger(copy.revision) && typeof copy.fingerprint === "string"
+    ? { revision: copy.revision as number, fingerprint: copy.fingerprint }
+    : undefined;
 }
 
-export function readBase(
+export function readRecords(
   store: KeyValueStore,
   sessionId: string,
   questionId: string
-): DraftBase | null {
+): DraftRecords {
   try {
-    const parsed = JSON.parse(store.getItem(baseKey(sessionId, questionId)) ?? "null");
-    return parsed && Number.isSafeInteger(parsed.revision) && typeof parsed.fingerprint === "string"
-      ? { revision: parsed.revision, fingerprint: parsed.fingerprint }
-      : null;
+    const parsed = JSON.parse(store.getItem(recordsKey(sessionId, questionId)) ?? "null");
+    const confirmed = copyOf(parsed?.confirmed);
+    const inFlight = copyOf(parsed?.inFlight);
+    return { ...(confirmed ? { confirmed } : {}), ...(inFlight ? { inFlight } : {}) };
   } catch {
-    return null;
+    return {};
   }
 }
 
-/** Whether the server's copy is the one this device's buffer builds on; null
- * when this device has no record (a buffer written by an older version). */
-export function serverIsBase(
-  base: DraftBase | null,
+function writeRecords(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string,
+  records: DraftRecords
+): void {
+  try {
+    store.setItem(recordsKey(sessionId, questionId), JSON.stringify(records));
+  } catch {
+    // Without records a tie is decided as before: buffer first.
+  }
+}
+
+/** Before a backup PUT: the copy now in flight. */
+export function noteSend(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string,
+  copy: DraftCopy
+): void {
+  writeRecords(store, sessionId, questionId, {
+    ...readRecords(store, sessionId, questionId),
+    inFlight: copy,
+  });
+}
+
+/** The server is known to hold `copy` (a restore, a backup reply). */
+export function noteConfirmed(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string,
+  copy: DraftCopy
+): void {
+  writeRecords(store, sessionId, questionId, { confirmed: copy });
+}
+
+/**
+ * Whether the server's copy at its revision is this device's own: the one it
+ * last knew the server to hold, or the one it sent. True: the buffer is that
+ * copy plus later typing. False: a record exists for that revision and the
+ * server holds neither, so another device wrote it. Null: nothing is known for
+ * that revision (no records: an older version; or records for other
+ * revisions, as when this device's send never landed), and the old rule holds.
+ */
+export function serverIsOurs(
+  records: DraftRecords,
   serverRevision: number,
   serverFingerprint: string
 ): boolean | null {
-  if (!base) return null;
-  return base.revision === serverRevision && base.fingerprint === serverFingerprint;
+  const copies = [records.confirmed, records.inFlight].filter(
+    (copy): copy is DraftCopy => copy?.revision === serverRevision
+  );
+  if (copies.length === 0) return null;
+  return copies.some((copy) => copy.fingerprint === serverFingerprint);
+}
+
+function keptKey(sessionId: string, questionId: string): string {
+  return `${KEPT_PREFIX}:${sessionId}:${questionId}`;
+}
+
+/** Keep a buffer the restore did not open (a newer server copy won), so the
+ * candidate can bring it back; the buffer itself is rewritten by the next
+ * keystroke. */
+export function keep(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string,
+  answer: BufferedAnswer
+): boolean {
+  try {
+    store.setItem(keptKey(sessionId, questionId), JSON.stringify(answer));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readKept(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string
+): BufferedAnswer | null {
+  return readAt(store, keptKey(sessionId, questionId));
+}
+
+export function clearKept(store: KeyValueStore, sessionId: string, questionId: string): void {
+  try {
+    store.removeItem(keptKey(sessionId, questionId));
+  } catch {
+    // A kept copy that cannot be removed is shown again; nothing is lost.
+  }
 }
 
 export function clear(store: KeyValueStore, sessionId: string, questionId: string): void {
   try {
-    store.removeItem(baseKey(sessionId, questionId));
+    store.removeItem(recordsKey(sessionId, questionId));
+    store.removeItem(keptKey(sessionId, questionId));
     store.removeItem(bufferKey(sessionId, questionId));
   } catch {
     // Nothing to do; a stale buffer loses to the server on revision anyway.
@@ -234,15 +325,20 @@ export function chooseRestore(
   // Same revision. Identical content is the common case — a clean save — and
   // must not announce a restore. Differing content at the same revision means
   // the write was in flight when the app died, so the buffer is the later of
-  // the two, unless the server's copy is not the one this device's buffer
-  // builds on (`serverIsOurs` false, see `DraftBase`): then another device
-  // wrote it at the same revision, and the server copy wins. With no record
-  // (null), the buffer wins, as before.
+  // the two, unless the server's copy is not this device's own
+  // (`serverIsOurs` false): then another device wrote it at the same
+  // revision, and the server copy wins. With nothing known (null), the buffer
+  // wins, as before.
+  if (sameContent(buffered, serverDraft)) return "same";
+  return serverIsOurs === false ? "server" : "buffer";
+}
+
+/** Whether a buffer holds exactly the server's copy. */
+export function sameContent(buffered: BufferedAnswer, serverDraft: ServerDraft): boolean {
   const sameSource = serverDraft.source_files?.length
     ? JSON.stringify(buffered.files.map((file) => [file.name, file.content])) ===
         JSON.stringify(serverDraft.source_files.map((file) => [file.path, file.content])) &&
       buffered.entrypoint === serverDraft.entrypoint
     : activeContent(buffered) === serverDraft.source;
-  if (sameSource && buffered.language === serverDraft.language) return "same";
-  return serverIsOurs === false ? "server" : "buffer";
+  return sameSource && buffered.language === serverDraft.language;
 }

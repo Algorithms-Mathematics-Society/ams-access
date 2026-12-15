@@ -17,11 +17,16 @@ import {
   bufferKey,
   chooseRestore,
   clear,
+  isBufferKey,
+  isDraftKey,
+  keep,
+  noteConfirmed,
+  noteSend,
   read,
-  readBase,
-  serverIsBase,
+  readKept,
+  readRecords,
+  serverIsOurs,
   write,
-  writeBase,
 } from "./answer-buffer.ts";
 
 function makeStore(seed = {}) {
@@ -163,20 +168,41 @@ test("at the same revision a server copy from another device wins", () => {
   );
 });
 
-test("the base record says which server copy this device builds on", () => {
+test("the records say whether the server's copy at its revision is this device's own", () => {
   const store = makeStore();
-  assert.equal(readBase(store, "s", "A"), null);
-  assert.equal(serverIsBase(null, 5, "cpp\nx"), null, "no record: as before");
-  writeBase(store, "s", "A", { revision: 5, fingerprint: "cpp\nmine" });
-  const base = readBase(store, "s", "A");
-  assert.equal(serverIsBase(base, 5, "cpp\nmine"), true);
-  assert.equal(serverIsBase(base, 5, "cpp\ntheirs"), false);
-  assert.equal(serverIsBase(base, 6, "cpp\nmine"), false);
-  store.setItem("ams_contest_answer_base:s:B", "{broken");
-  assert.equal(readBase(store, "s", "B"), null);
-  // Clearing the buffer clears its base.
+  assert.deepEqual(readRecords(store, "s", "A"), {});
+  assert.equal(serverIsOurs({}, 4, "cpp\nx"), null, "no record: as before");
+  noteConfirmed(store, "s", "A", { revision: 4, fingerprint: "cpp\nC4" });
+  noteSend(store, "s", "A", { revision: 5, fingerprint: "cpp\nC5" });
+  const records = readRecords(store, "s", "A");
+  assert.equal(serverIsOurs(records, 4, "cpp\nC4"), true, "the confirmed copy");
+  assert.equal(serverIsOurs(records, 5, "cpp\nC5"), true, "the copy in flight landed");
+  assert.equal(serverIsOurs(records, 5, "cpp\nother"), false, "another device wrote 5");
+  assert.equal(serverIsOurs(records, 4, "cpp\nother"), false);
+  assert.equal(serverIsOurs(records, 6, "cpp\nother"), null, "nothing known about 6");
+  // A reply confirms and clears the copy in flight.
+  noteConfirmed(store, "s", "A", { revision: 5, fingerprint: "cpp\nC5" });
+  assert.deepEqual(readRecords(store, "s", "A"), {
+    confirmed: { revision: 5, fingerprint: "cpp\nC5" },
+  });
+  store.setItem("ams_contest_answer_records:s:B", "{broken");
+  assert.deepEqual(readRecords(store, "s", "B"), {});
+  store.setItem("ams_contest_answer_records:s:B", JSON.stringify({ confirmed: { revision: "4" } }));
+  assert.deepEqual(readRecords(store, "s", "B"), {});
+});
+
+test("code kept aside is work, and clearing a problem's buffer clears its whole family", () => {
+  const store = makeStore();
+  write(store, "s", "A", answer());
+  keep(store, "s", "A", answer({ files: [{ id: "main", name: "main.cpp", content: "kept" }] }));
+  noteConfirmed(store, "s", "A", { revision: 4, fingerprint: "x" });
+  assert.equal(readKept(store, "s", "A").files[0].content, "kept");
+  for (const key of store._map.keys()) assert.equal(isDraftKey(key), true, key);
+  assert.equal(isBufferKey("ams_contest_answer_kept:s:A"), true);
+  assert.equal(isBufferKey("ams_contest_answer_records:s:A"), false);
+  assert.equal(isDraftKey("ams_display_name"), false);
   clear(store, "s", "A");
-  assert.equal(readBase(store, "s", "A"), null);
+  assert.equal(store._map.size, 0);
 });
 
 test("a backdated buffer cannot overwrite accepted work", () => {
