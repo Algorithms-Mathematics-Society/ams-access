@@ -5397,15 +5397,6 @@ export default function ContestPageClient() {
     );
   }
 
-  // Until the server proves a team round, a solo contest must not see a team lobby (D-01).
-  if (showTeamLobby && teamRoundUnresolved(lobbyState))
-    return (
-      <BootScreen
-        {...teamRoundWaitCopy(lobbyState)}
-        onExit={() => void redirectAfterRelease("/home")}
-      />
-    );
-
   const renderTeamLobby =
     showTeamLobby ||
     (desktopTeamRoom &&
@@ -5433,6 +5424,62 @@ export default function ContestPageClient() {
       handleToggleMedia={handleToggleMedia}
     />
   );
+
+  // The incident report needs the room; the neutral entry screen offers only Help.
+  const helpRequest = (withIncidentReport: boolean) => (
+    <HelpRequestModal
+      open={supportChatActive}
+      contestId={contestId}
+      onClose={closeSupportChat}
+      kind="OTHER"
+      summary="I need help during my assessment."
+      secondaryAction={
+        withIncidentReport && (
+          <Button
+            type="button"
+            label="Report a device incident with diagnostics"
+            variant="secondary"
+            style={{
+              marginInlineEnd: "auto",
+              maxWidth: "100%",
+              flexShrink: 0,
+              height: "auto",
+              whiteSpace: "normal",
+              border: "var(--border-width) solid var(--color-border-emphasized)",
+            }}
+            onClick={() => {
+              setShowSupportChat(false);
+              setShowSupportModal(true);
+            }}
+          />
+        )
+      }
+      renderDialog={(content) => (
+        <ContestOverlay labelId="support-chat-title" dialogRef={supportChatDialogRef} wide>
+          <Heading level={2} id="support-chat-title">
+            Talk to your organizer
+          </Heading>
+          {content}
+        </ContestOverlay>
+      )}
+    />
+  );
+
+  // Until the server proves a team round, a solo contest must not see a team
+  // lobby (D-01). The wait has no end while the probe fails, so it keeps the
+  // camera on screen and the same Help as the room.
+  if (showTeamLobby && teamRoundUnresolved(lobbyState))
+    return (
+      <>
+        <BootScreen
+          {...teamRoundWaitCopy(lobbyState)}
+          onExit={() => void redirectAfterRelease("/home")}
+          onHelp={() => setShowSupportChat(true)}
+        />
+        {cameraTile}
+        {helpRequest(false)}
+      </>
+    );
 
   if (loading && !renderTeamLobby) {
     const phase = entryWaitPhase(bootWaitedMs);
@@ -6287,40 +6334,7 @@ export default function ContestPageClient() {
         </ContestOverlay>
       )}
 
-      <HelpRequestModal
-        open={supportChatActive}
-        contestId={contestId}
-        onClose={closeSupportChat}
-        kind="OTHER"
-        summary="I need help during my assessment."
-        secondaryAction={
-          <Button
-            type="button"
-            label="Report a device incident with diagnostics"
-            variant="secondary"
-            style={{
-              marginInlineEnd: "auto",
-              maxWidth: "100%",
-              flexShrink: 0,
-              height: "auto",
-              whiteSpace: "normal",
-              border: "var(--border-width) solid var(--color-border-emphasized)",
-            }}
-            onClick={() => {
-              setShowSupportChat(false);
-              setShowSupportModal(true);
-            }}
-          />
-        }
-        renderDialog={(content) => (
-          <ContestOverlay labelId="support-chat-title" dialogRef={supportChatDialogRef} wide>
-            <Heading level={2} id="support-chat-title">
-              Talk to your organizer
-            </Heading>
-            {content}
-          </ContestOverlay>
-        )}
-      />
+      {helpRequest(true)}
 
       {showSupportModal && (
         <ContestOverlay labelId="support-modal-title" dialogRef={supportDialogRef} wide>

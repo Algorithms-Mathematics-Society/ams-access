@@ -11,10 +11,13 @@ export function BootScreen({
   label,
   detail,
   onExit,
+  onHelp,
 }: {
   label: string;
   detail?: string;
   onExit?: () => void;
+  /** Opens the same Help the room uses, so a long wait can reach an organizer. */
+  onHelp?: () => void;
 }) {
   return (
     <AppShell height="fill" style={{ height: "100dvh" }}>
@@ -40,6 +43,7 @@ export function BootScreen({
             {detail}
           </Text>
         ) : null}
+        {onHelp && <Button label="Help" variant="secondary" onClick={onHelp} />}
         {onExit && <Button label="Leave workspace" variant="secondary" onClick={onExit} />}
       </VStack>
     </AppShell>

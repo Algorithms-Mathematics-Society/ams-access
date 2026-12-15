@@ -1519,7 +1519,7 @@ export const SCENES = {
       {
         team: null,
         // Nothing has proved a team round yet, so the entry stays neutral (D-01).
-        unresolved: "The exam server has not answered yet. Reconnecting…",
+        unresolved: "Still checking your contest with the exam server. Reconnecting…",
         extra: {
           [`/contests/${CONTEST}/team`]: (route, json) =>
             json({ detail: "Team service is restarting." }, 503),
@@ -1875,6 +1875,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         await shown(page, options.unresolved);
         await shown(page, "Opening your contest…");
         await absent(page, "Team lobby");
+        // The candidate can still reach an organizer, and is still on camera.
+        await page.getByRole("button", { name: "Help", exact: true }).waitFor();
+        await page.waitForFunction(() => Boolean(document.querySelector("video")?.srcObject));
       } else
         await page
           .getByRole("heading", {

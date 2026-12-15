@@ -51,7 +51,9 @@ test("the waiting copy is neutral and never repeats raw server text", () => {
     assert.equal(copy.label, "Opening your contest…");
   }
   assert.equal(all[0].detail, undefined);
-  assert.equal(all[1].detail, "The exam server has not answered yet. Reconnecting…");
+  // True for every failure kind: a 500 or 503 is an answer, just not a usable one.
+  for (const copy of [all[1], all[2]])
+    assert.equal(copy.detail, "Still checking your contest with the exam server. Reconnecting…");
   assert.equal(all[3].detail, "Cannot reach the exam server. Reconnecting…");
 });
 

@@ -28,6 +28,6 @@ export function teamRoundWaitCopy(state: LobbyState): { label: string; detail?: 
     detail:
       state.error === "Cannot reach the exam server."
         ? "Cannot reach the exam server. Reconnecting…"
-        : "The exam server has not answered yet. Reconnecting…",
+        : "Still checking your contest with the exam server. Reconnecting…",
   };
 }
