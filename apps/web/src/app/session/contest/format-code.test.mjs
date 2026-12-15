@@ -137,3 +137,46 @@ for (const [name, source] of [
     assert.ok(result === null || typeof result === "string");
   });
 }
+
+// Review round 2, item 3. Format in the editor is budgeted above 8,000
+// characters; starters (seed, Reset) keep the always-format path to 32,000.
+import { formatView } from "./format-code.ts";
+import { EditorState as FormatState } from "@codemirror/state";
+import { indentUnit as formatIndentUnit } from "@codemirror/language";
+import { CONTEST_INDENT_UNIT as UNIT } from "./format-code.ts";
+
+const fakeView = (doc) => {
+  const view = {
+    state: FormatState.create({ doc, extensions: [formatIndentUnit.of(UNIT), CPP] }),
+    dispatch(spec) {
+      view.state = view.state.update(spec).state;
+    },
+  };
+  return view;
+};
+
+test("the editor's Format is budgeted above 8,000 characters", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 1_000));
+  const view = fakeView(realistic(10_000));
+  const before = view.state.doc.toString();
+  assert.equal(formatView(view), "too-large");
+  assert.equal(view.state.doc.toString(), before, "left unchanged");
+});
+
+test("a starter of the same size still formats fully whatever the clock says", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 10_000));
+  const result = tryFormatSource(realistic(10_000), CPP);
+  assert.ok(result && result.includes("\n    int s = 0;\n"));
+});
+
+test("deep nesting in a small file is refused with a message that is true for it", () => {
+  const source = "int main()\n" + "{\n".repeat(700) + "}\n".repeat(700); // 2.8 KB
+  assert.ok(source.length < 3_000);
+  assert.equal(formatView(fakeView(source)), "too-large");
+  assert.equal(
+    FORMAT_TOO_LARGE,
+    "This code is too deeply nested or too large to format. Your code was not changed."
+  );
+});

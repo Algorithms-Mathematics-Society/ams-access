@@ -71,16 +71,21 @@ function outdentAccessSpecifiers(state: EditorState): ChangeSpec[] {
 
 /** A submission's source limit (ams-api SourceInput); larger text is left as is. */
 const MAX_FORMAT_CHARS = 256_000;
-/** Up to this size a file always formats fully, whatever the clock says, so
- *  starters (seed, Reset) stay deterministic. Above it the budget applies. */
-const UNBUDGETED_CHARS = 32_000;
+/** Starters (seed, Reset: formatSource) always format fully up to this size,
+ *  whatever the clock says, so they stay deterministic. Repository templates
+ *  are 53 to 334 characters; setter starters have no client-side bound. */
+const STARTER_UNBUDGETED_CHARS = 32_000;
+/** The editor's Format command is budgeted above this size: pathological
+ *  nesting under 32,000 characters still took 1.4 to 3.2 s unbudgeted. */
+const EDITOR_UNBUDGETED_CHARS = 8_000;
 /** Parse and indentation together, on the main thread, for larger files. */
 const FORMAT_BUDGET_MS = 1_500;
 /** Deeply nested input asks for huge indentation strings; never build them. */
 const MAX_INSERTED_CHARS = 1_000_000;
 
 /** What the candidate is told when a file is not formatted (never silently). */
-export const FORMAT_TOO_LARGE = "This file is too large to format. Your code was not changed.";
+export const FORMAT_TOO_LARGE =
+  "This code is too deeply nested or too large to format. Your code was not changed.";
 
 /**
  * indentRange from @codemirror/language, line by line so it can stop: past
@@ -114,11 +119,11 @@ export function indentWithin(state: EditorState, left: () => number): ChangeSet 
 /** Indentation changes for a whole document, grammar rules plus the one
  *  correction above, composed so they land as a single undo step. Null when
  *  the file is too large to format within the limits above. */
-function formatChanges(state: EditorState): ChangeSet | null {
+function formatChanges(state: EditorState, unbudgetedChars: number): ChangeSet | null {
   // No grammar (plain text) means no parse to wait for and nothing to format.
   if (!state.facet(language)) return state.changes([]);
   if (state.doc.length > MAX_FORMAT_CHARS) return null;
-  const budgeted = state.doc.length > UNBUDGETED_CHARS;
+  const budgeted = state.doc.length > unbudgetedChars;
   const deadline = performance.now() + FORMAT_BUDGET_MS;
   const left = () => (budgeted ? deadline - performance.now() : Number.POSITIVE_INFINITY);
   // A standalone state has no background parser, so beyond the initial
@@ -145,7 +150,7 @@ function formatChanges(state: EditorState): ChangeSet | null {
  * left unchanged because it is too large to format (FORMAT_TOO_LARGE).
  */
 export function formatView(view: EditorView): boolean | "too-large" {
-  const changes = formatChanges(view.state);
+  const changes = formatChanges(view.state, EDITOR_UNBUDGETED_CHARS);
   if (!changes) return "too-large";
   if (changes.empty) return false;
   view.dispatch({
@@ -174,7 +179,7 @@ export function tryFormatSource(source: string, languageExtensions: Extension[])
       doc: source,
       extensions: [indentUnit.of(CONTEST_INDENT_UNIT), languageExtensions],
     });
-    const changes = formatChanges(state);
+    const changes = formatChanges(state, STARTER_UNBUDGETED_CHARS);
     if (!changes) return null;
     if (changes.empty) return source;
     return state.update({ changes }).state.doc.toString();
