@@ -523,6 +523,21 @@ fn when_watching(record: impl FnOnce()) {
     }
 }
 
+/// Moves on every configure_event_stream (arm, disarm, token refresh). A
+/// loop parked after a 401 waits on this rather than on its config's lease,
+/// which a disarm hands to the drain without revoking.
+static EVENT_CONFIG_GENERATION: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
+fn config_generation() -> &'static tokio::sync::watch::Sender<u64> {
+    EVENT_CONFIG_GENERATION.get_or_init(|| tokio::sync::watch::channel(0).0)
+}
+fn config_generation_now() -> u64 {
+    *config_generation().borrow()
+}
+#[cfg(not(test))]
+const PARKED_DRAIN_INTERVAL: Duration = Duration::from_secs(EVENT_SYNC_INTERVAL_SECS);
+#[cfg(test)]
+const PARKED_DRAIN_INTERVAL: Duration = Duration::from_millis(200);
+
 const EVENT_SYNC_INTERVAL_SECS: u64 = 5;
 const EVENT_SYNC_MAX_BACKOFF_SECS: u64 = 60;
 const EVENT_SYNC_MAX_BATCH: usize = 200;
@@ -647,6 +662,7 @@ fn configure_event_stream_now(
         }
     }
     *config = next;
+    config_generation().send_modify(|generation| *generation = generation.wrapping_add(1));
 }
 
 /// The exit teardown has started: native watchers stop recording against the
@@ -836,6 +852,7 @@ fn spawn_event_sync_task(app: tauri::AppHandle) {
                 }
                 next_cleanup = Instant::now() + Duration::from_secs(60 * 60);
             }
+            let seen = config_generation_now();
             let config = event_sync_config()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -844,20 +861,20 @@ fn spawn_event_sync_task(app: tauri::AppHandle) {
                 Some(config) => upload_next_batch(&client, store, config).await,
                 None => BatchOutcome::Idle,
             };
-            if outcome == BatchOutcome::Idle && drain_backlog(&client, store).await {
-                delay = EVENT_SYNC_INTERVAL_SECS;
-                continue;
-            }
+            // Drains move every round, whatever the armed session did.
+            prune_drains(Instant::now());
+            drain_backlog(&client, store).await;
             match outcome {
                 BatchOutcome::Idle | BatchOutcome::Sent => delay = EVENT_SYNC_INTERVAL_SECS,
                 BatchOutcome::Revoked => {}
-                // Retrying a token the server rejects only spins. Wait until
-                // configure_event_stream arms a new one; it revokes this lease.
+                // Retrying a token the server rejects only spins. Park until
+                // the configuration changes (a refresh, another session armed,
+                // a disarm), then read it again at once.
                 BatchOutcome::Unauthorized => {
                     if let Some(config) = &config {
-                        let _ = config.lease.subscribe().wait_for(|revoked| *revoked).await;
+                        park_after_unauthorized(&client, store, config, seen).await;
                     }
-                    delay = EVENT_SYNC_INTERVAL_SECS;
+                    delay = 1;
                 }
                 BatchOutcome::Retry => delay = (delay * 2).min(EVENT_SYNC_MAX_BACKOFF_SECS),
             }
@@ -964,14 +981,55 @@ async fn upload_next_batch(
     }
 }
 
-/// The drains still within their window (expired ones are dropped).
-fn live_drains() -> Vec<EventSyncConfig> {
-    let mut drains = EVENT_DRAINS
+/// Drop the drains whose window has passed at `now`.
+fn prune_drains(now: Instant) {
+    EVENT_DRAINS
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let now = Instant::now();
-    drains.retain(|drain| now < drain.until);
-    drains.iter().map(|drain| drain.config.clone()).collect()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|drain| now < drain.until);
+}
+/// The drains still within their window.
+fn live_drains() -> Vec<EventSyncConfig> {
+    prune_drains(Instant::now());
+    EVENT_DRAINS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|drain| drain.config.clone())
+        .collect()
+}
+
+/// True once the configuration has moved past `seen` or `config`'s lease is
+/// revoked; false when `limit` passes first.
+async fn config_changed(config: &EventSyncConfig, seen: u64, limit: Duration) -> bool {
+    let mut generation = config_generation().subscribe();
+    let mut lease = config.lease.subscribe();
+    let moved = generation.wait_for(|now| *now != seen);
+    let revoked = lease.wait_for(|revoked| *revoked);
+    tokio::pin!(moved);
+    tokio::pin!(revoked);
+    let either = std::future::poll_fn(|cx| {
+        if moved.as_mut().poll(cx).is_ready() || revoked.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(());
+        }
+        std::task::Poll::Pending
+    });
+    tokio::time::timeout(limit, either).await.is_ok()
+}
+
+/// After a 401: wait for any configuration change, servicing the drains
+/// every `PARKED_DRAIN_INTERVAL` meanwhile, so another candidate's sitting
+/// and other sessions' backlogs are never held up by a dead token.
+async fn park_after_unauthorized(
+    client: &reqwest::Client,
+    store: &'static event_store::EventStore,
+    config: &EventSyncConfig,
+    seen: u64,
+) {
+    while !config_changed(config, seen, PARKED_DRAIN_INTERVAL).await {
+        prune_drains(Instant::now());
+        drain_backlog(client, store).await;
+    }
 }
 /// Forget a drain whose backlog is delivered or whose token is dead.
 fn end_drain(config: &EventSyncConfig) {
@@ -5182,6 +5240,114 @@ mod event_integration_tests {
                 (BatchOutcome::Sent, BatchOutcome::Idle) | (BatchOutcome::Idle, BatchOutcome::Sent)
             ));
         });
+        configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    // Review round 3, F1: after a 401 the loop parks. Since a disarm hands the
+    // lease to the drain without revoking it, the park must wake on any
+    // configuration change: another session armed, or a token refresh.
+    #[test]
+    fn a_401_park_wakes_when_another_session_is_armed() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        let a = arm("https://exam.invalid", "park-a");
+        let seen = config_generation_now();
+        // A's room 401 then expired exit disarms A; B signs in and is armed.
+        let parked = std::thread::spawn({
+            let a = a.clone();
+            move || {
+                tauri::async_runtime::block_on(async {
+                    tokio::time::timeout(
+                        Duration::from_secs(2),
+                        park_after_unauthorized(
+                            &reqwest::Client::new(),
+                            spooled_store("park-a"),
+                            &a,
+                            seen,
+                        ),
+                    )
+                    .await
+                    .is_ok()
+                })
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        configure_event_stream_now(String::new(), None, None, None, false);
+        let _b = arm("https://exam.invalid", "park-b");
+        assert!(parked.join().unwrap(), "the loop wakes for B's sitting");
+        configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    #[test]
+    fn a_401_park_wakes_on_a_token_refresh_and_the_old_lease_is_revoked() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        let a = arm("https://exam.invalid", "park-refresh");
+        let seen = config_generation_now();
+        let parked = std::thread::spawn({
+            let a = a.clone();
+            move || {
+                tauri::async_runtime::block_on(async {
+                    tokio::time::timeout(
+                        Duration::from_secs(2),
+                        park_after_unauthorized(
+                            &reqwest::Client::new(),
+                            spooled_store("park-r"),
+                            &a,
+                            seen,
+                        ),
+                    )
+                    .await
+                    .is_ok()
+                })
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        // The same session, a fresh token.
+        configure_event_stream_now(
+            "https://exam.invalid".into(),
+            Some("park-refresh".into()),
+            Some("fresh-token".into()),
+            None,
+            false,
+        );
+        assert!(parked.join().unwrap(), "uploads resume with the new token");
+        assert!(*a.lease.borrow(), "the refreshed session has a new owner");
+        let fresh = event_sync_config().lock().unwrap().clone().unwrap();
+        assert_eq!(fresh.token, "fresh-token");
+        assert!(!*fresh.lease.borrow());
+        configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    #[test]
+    fn drains_keep_moving_while_the_loop_is_parked() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        let (url, requests) =
+            tauri::async_runtime::block_on(events_endpoint_after(Some(Duration::ZERO)));
+        let store = spooled_store("park-drain");
+        let left = arm(&url, "park-drain-left");
+        spool(store, &left, 2);
+        configure_event_stream_now(String::new(), None, None, None, false);
+        let parked_on = arm("https://exam.invalid", "park-drain-armed");
+        let seen = config_generation_now();
+        let woke = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(
+                Duration::from_millis(1500),
+                park_after_unauthorized(&reqwest::Client::new(), store, &parked_on, seen),
+            )
+            .await
+            .is_ok()
+        });
+        assert!(!woke, "nothing changed: still parked");
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "the drain was serviced while parked"
+        );
         configure_event_stream_now(String::new(), None, None, None, false);
         EVENT_DRAINS.lock().unwrap().clear();
     }
