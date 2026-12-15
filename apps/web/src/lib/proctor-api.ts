@@ -230,7 +230,10 @@ const SESSION_RECORD_KEYS: readonly string[] = [
  * - `expired`: the server refused the token. The same person usually signs
  *   straight back in, so the session records (resume and last finished) and
  *   the drafts stay, marked with their owner; `studentLogin` drops them for
- *   anyone else, or when the owner is unknown.
+ *   anyone else, or when the owner is unknown. They last only while the app
+ *   stays open: a launch with no stored token runs `restoreToken`, which
+ *   removes every `PARTICIPANT_RECORD_KEYS` entry, these included (drafts
+ *   stay).
  *
  * `clearCache` drops cached responses, whose keys carry no identity.
  */
