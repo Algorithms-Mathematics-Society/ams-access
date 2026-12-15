@@ -15,6 +15,7 @@ import {
   SUBMIT_UNKNOWN_MESSAGE,
   SUBMIT_STALE_CONFIRM_MESSAGE,
   editorNote,
+  heldKeyMessage,
 } from "./submission-state.ts";
 
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -72,6 +73,8 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     },
     SUBMIT_STALE_CONFIRM_MESSAGE,
     editorNote,
+    heldKeyMessage,
+    SUBMIT_SETTLE_MS: 5 * 60_000,
     // The server clock, and the per-problem history read the handler uses to
     // settle a key whose earlier send has an unknown outcome (V-02).
     // A test that does not set the clock gets one that moves on a little at
@@ -510,6 +513,8 @@ function amsApi(f) {
   return api;
 }
 const RETRY_KEY = "ams_pending_submission:session-1:A";
+// A refused replay of a kept key (review F4): held, not "press again".
+const HELD_KEY = /an earlier try of it may still be recorded/;
 
 test("B-02 an intake failure is reported as not counted and the next press is a new attempt", async () => {
   const f = fixture();
@@ -673,7 +678,7 @@ test("B-02 a storage failure after a timed-out send of the same key keeps the ke
   assert.equal(f.state.submitKeyRef.current.idempotencyKey, "key-1");
   api.storageUp = false;
   await f.submit();
-  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.match(f.state.error, HELD_KEY);
   assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
   assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
   // The stalled first request now reaches the API and is stored.
@@ -693,7 +698,7 @@ test("B-02 a storage failure on the replay of an unexplained 503 keeps the key",
   api.front = ["dropped"];
   await f.submit();
   assert.equal(api.posts.length, 2);
-  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.match(f.state.error, HELD_KEY);
   assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
 });
 
@@ -843,7 +848,7 @@ test("V-02 a lost reply, a 409 while the session is closed, then re-entry: one s
   await f.submit(); // accepted on the server, reply lost
   const server = refusing(f, 409, "session is abandoned, not accepting submissions");
   await f.submit();
-  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.match(f.state.error, HELD_KEY);
   assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
   assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
   // The session is reactivated (contest extension) and the candidate presses again.
@@ -870,7 +875,7 @@ test("V-02 a 409 after a lost reply shows the listed row but does not claim it",
   };
   await f.submit();
   assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
-  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.match(f.state.error, HELD_KEY);
   assert.ok(refreshes >= 1, "Attempts is refreshed so the row shows");
   server.refuse = false;
   await f.submit();
@@ -899,7 +904,7 @@ test("V-02 history rows from before the uncertain send are not taken for it", as
   f.state.listMySubmissions = visibleRows(f);
   await f.submit();
   assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-2");
-  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.match(f.state.error, HELD_KEY);
 });
 
 test("V-02 a refusal of a first send still retires its key", async () => {
@@ -1032,7 +1037,7 @@ test("V-02 a row another device made is not claimed as this send", async () => {
   f.shared.now = T0 + 40_000;
   await f.submit();
   assert.doesNotMatch(f.state.error ?? "", /Confirmed an earlier submission request/);
-  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.match(f.state.error, HELD_KEY);
   assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
 });
 
@@ -1135,7 +1140,7 @@ test("a stale replay that stays unknown says the editor's code was not sent", as
   await f.submit(); // announced
   await f.submit(); // sent, refused, kept
   assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
-  assert.ok(f.state.error.startsWith(SUBMIT_UNKNOWN_MESSAGE));
+  assert.match(f.state.error, HELD_KEY);
   assert.match(f.state.error, NOT_SENT);
   assert.doesNotMatch(f.state.error, SEND_IT, "Submit replays the earlier code first");
 });
@@ -1218,4 +1223,95 @@ test("a double click on the announcing press does not replay the earlier code", 
   assert.equal(f.posts.length, 2);
   assert.equal(f.posts[1].source, "answer one");
   assert.equal(f.state.armedReplay, null);
+});
+
+// Review F4: only a send whose outcome is unknown moves the settle window. A
+// replay the API answered with a refusal is a finished request that made no
+// row; it used to restart the window on every press, so a candidate who kept
+// pressing as told never got past an earlier key the server refuses.
+test("replays the API refuses do not keep an earlier key alive for ever", async () => {
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  let refuse = false;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    if (!refuse) throw new Error("Request never arrived");
+    const e = new f.state.ProctorApiError("unsupported language 'cpp17'");
+    e.status = 400;
+    e.code = "";
+    throw e;
+  };
+  f.state.listMySubmissions = async () => [];
+  await f.submit(); // key-1 lost at T0
+  refuse = true;
+  f.shared.now = T0 + 2 * 60_000;
+  await f.submit(); // replay refused
+  assert.equal(f.state.error, heldKeyMessage(3));
+  assert.doesNotMatch(f.state.error, /Press Submit again in a moment/);
+  f.shared.now = T0 + 6 * 60_000;
+  await f.submit(); // window from T0 is over: key-1 retired, key-2 sent (and refused)
+  assert.deepEqual(
+    f.posts.map((p) => p.idempotencyKey),
+    ["key-1", "key-1", "key-2"]
+  );
+  assert.equal(f.state.error, "unsupported language 'cpp17'");
+});
+
+test("the held-key message says how long the earlier try is checked", () => {
+  assert.match(heldKeyMessage(3), /about 3 more minutes/);
+  assert.match(heldKeyMessage(1), /about 1 more minute;/);
+  assert.match(heldKeyMessage(3), /sends the code in the editor/);
+  assert.doesNotMatch(heldKeyMessage(3), /\u2014/);
+});
+
+// Review F5 (S1): the reviewer's probe. A replay sent at 4 minutes and held by
+// the server keeps the key at 6 minutes; removing the "before every send"
+// record of lastSentAt makes this fail.
+test("a replay sent 4 minutes after the first send still holds the key at 6 minutes", async () => {
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  const committed = [];
+  let inflight = null;
+  const mode = { v: "lost" };
+  const rowFor = (payload) => ({
+    uid: `row-${payload.idempotencyKey}`,
+    problem_label: payload.problemLabel,
+    language: payload.language,
+    status: "queued",
+    created_at: new Date(f.shared.now).toISOString(),
+    testcases: [],
+    key: payload.idempotencyKey,
+  });
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    if (mode.v === "lost") throw new Error("Request never arrived");
+    if (mode.v === "stuck") {
+      inflight = rowFor(payload);
+      throw new Error("TIMEOUT");
+    }
+    const existing = committed.find((r) => r.key === payload.idempotencyKey);
+    if (existing) return existing;
+    const row = rowFor(payload);
+    committed.push(row);
+    return row;
+  };
+  // The stuck replay commits just after the history read.
+  f.state.listMySubmissions = async (_s, label) => {
+    const snapshot = committed.filter((r) => r.problem_label === label);
+    if (inflight) {
+      committed.push(inflight);
+      inflight = null;
+    }
+    return snapshot;
+  };
+  await f.submit();
+  f.shared.now = T0 + 4 * 60_000;
+  mode.v = "stuck";
+  await f.submit();
+  mode.v = "open";
+  f.shared.now = T0 + 6 * 60_000;
+  await f.submit();
+  assert.equal(committed.length, 1, committed.map((r) => r.key).join(", "));
 });

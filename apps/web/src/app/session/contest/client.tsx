@@ -102,7 +102,9 @@ import {
   keptKeyIsOld,
   SUBMIT_UNKNOWN_MESSAGE,
   SUBMIT_STALE_CONFIRM_MESSAGE,
+  SUBMIT_SETTLE_MS,
   editorNote,
+  heldKeyMessage,
   uncertainRowPresent,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
@@ -3003,14 +3005,21 @@ export default function ContestPageClient() {
         return;
       }
       if (stale) setArmedReplay(null);
-      const post = () => {
-        // Before every send: the settle window runs from the latest one.
-        request.lastSentAt = serverNow();
+      // The settle window runs from the latest send whose outcome is unknown.
+      // Recorded before every send (a crash mid-send leaves it unknown), and
+      // put back when the API answers that send with a refusal (below).
+      let beforeThisSend = request.lastSentAt;
+      const recordSend = (at: number | undefined) => {
+        request.lastSentAt = at;
         try {
           localStorage.setItem(retryKey, JSON.stringify(request));
         } catch {
           // The key itself is stored; only the window would start earlier.
         }
+      };
+      const post = () => {
+        beforeThisSend = request.lastSentAt;
+        recordSend(serverNow());
         return submitSolution(request.sessionId, {
           problemLabel: request.problemLabel,
           language: request.language,
@@ -3054,7 +3063,19 @@ export default function ContestPageClient() {
           if (!(caught instanceof ProctorApiError)) throw caught;
           const refused = caught;
           // See `submitRefusal` for when a key is retired and when it is kept.
-          const refusal = submitRefusal(refused, earlierUnknown);
+          let refusal = submitRefusal(refused, earlierUnknown);
+          // A refused replay: a finished request that made no row.
+          if (refusal.resolve) {
+            recordSend(beforeThisSend);
+            const last = request.lastSentAt ?? request.sentAt;
+            refusal = {
+              ...refusal,
+              message:
+                typeof last === "number"
+                  ? heldKeyMessage((last + SUBMIT_SETTLE_MS - serverNow()) / 60_000)
+                  : refusal.message,
+            };
+          }
           // A row an earlier send may have made belongs in Attempts; it is not
           // claimed as this send's (V-02, see `uncertainRowPresent`).
           // A row the server kept as FAILED belongs in Attempts too.

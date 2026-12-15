@@ -164,6 +164,15 @@ export const SUBMIT_UNKNOWN_MESSAGE =
 export const SUBMIT_STALE_CONFIRM_MESSAGE =
   "Your earlier submission of this problem was not confirmed. Press Submit again to send that earlier code once more: it cannot be counted twice. The code now in the editor is not sent until the earlier submission is settled.";
 
+/** A kept key's replay the server refused: that request made no row, but an
+ * earlier try of the key may still be recorded, so the key is held until the
+ * settle window after the last uncertain send is over. Says for how long
+ * rather than asking for more presses. */
+export function heldKeyMessage(minutesLeft: number): string {
+  const minutes = Math.max(1, Math.ceil(minutesLeft));
+  return `The exam server refused this earlier submission now, but an earlier try of it may still be recorded. To avoid counting it twice, Submit checks that earlier try for about ${minutes} more minute${minutes === 1 ? "" : "s"}; after that, if it did not count, Submit sends the code in the editor.`;
+}
+
 /** Added to every outcome of a replay whose code differs from the editor's.
  * `kept`: the earlier key is still kept, so the next press replays it again. */
 export function editorNote(kept: boolean): string {
