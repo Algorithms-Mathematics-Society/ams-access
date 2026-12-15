@@ -81,7 +81,7 @@ test("the page renders the gate through these rules", () => {
   // The countdown the stages show is reachable from a too-early gate.
   assert.match(
     page,
-    /tooEarlyGate && isTooEarly\s*\?\s*`Opens in \$\{formatCountdown\(verifyOpensInMs\)\}\. /
+    /tooEarlyGate && isTooEarly[^?]*\?\s*`Opens in \$\{formatCountdown\(verifyOpensInMs\)\}\. /
   );
 });
 
@@ -192,4 +192,24 @@ test("once retries are spent the gate stops promising automatic entry and names 
     page,
     /tooEarlyRetryDelay\(tooEarlyTriesRef\.current\) === null\s*\?\s*TOO_EARLY_SPENT/
   );
+});
+
+// A-04 follow-up. A contest with verification_window_minutes: 0 has no
+// check-in time to count down to (verificationOpensAtMs is null), so the gate
+// read "Opens in 00:00:00." until the start. The real expression, sliced.
+test("a gate with no check-in window shows no 00:00:00 countdown", () => {
+  const start = page.indexOf("tooEarlyGate && isTooEarly");
+  const end = page.indexOf(': ""', start) + ': ""'.length;
+  assert.ok(start > 0 && end > start);
+  const prefix = new Function(
+    "tooEarlyGate",
+    "isTooEarly",
+    "verifyOpensInMs",
+    "formatCountdown",
+    `return (${page.slice(start, end)});`
+  );
+  const clock = (ms) => `${ms / 1000}s`;
+  assert.equal(prefix(true, true, 0, clock), "", "nothing rather than Opens in 00:00:00");
+  assert.equal(prefix(true, true, 90_000, clock), "Opens in 90s. ");
+  assert.equal(prefix(true, false, 90_000, clock), "");
 });

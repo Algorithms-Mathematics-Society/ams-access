@@ -1795,7 +1795,7 @@ export default function OnboardingPage() {
                     setupGate.kind === "checking"
                       ? "Please keep this app open while the server verifies this entry attempt."
                       : setupGate.kind === "unavailable"
-                        ? `${tooEarlyGate && isTooEarly ? `Opens in ${formatCountdown(verifyOpensInMs)}. ` : ""}${
+                        ? `${tooEarlyGate && isTooEarly && verifyOpensInMs > 0 ? `Opens in ${formatCountdown(verifyOpensInMs)}. ` : ""}${
                             tooEarlyGate && tooEarlyRetryDelay(tooEarlyTriesRef.current) === null
                               ? TOO_EARLY_SPENT
                               : setupGate.message
