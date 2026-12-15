@@ -56,6 +56,9 @@ const corpus = [
   ],
   ["broken syntax", "int main( {\nif (\n{\n}}}\n", CPP],
   ["python mixed", "def f():\n\tif 1:\n        return 2\n\treturn 3\n", PY],
+  // getIndentation returns null inside these: the line must be left alone.
+  ["cpp block comment", "int main() {\n/*\n   keep\n      this\n*/\nreturn 0;\n}\n", CPP],
+  ["python docstring", 'def f():\n    """\n  keep\n        this\n    """\n    return 1\n', PY],
   ["nested 300 deep", "int main()\n" + "{\n".repeat(300) + "}\n".repeat(300), CPP],
 ];
 
