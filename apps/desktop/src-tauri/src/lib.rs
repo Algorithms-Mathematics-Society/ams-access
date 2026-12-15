@@ -623,22 +623,23 @@ fn configure_event_stream_now(
         take_drain(&mut drains, &armed.binding);
     }
     if let Some(previous) = config.as_ref() {
-        previous.lease.send_replace(true);
         if next
             .as_ref()
             .is_none_or(|armed| armed.binding != previous.binding)
         {
             // Disarmed (or another session armed) with events possibly still
-            // spooled: keep delivering them. A fresh lease, so a request still
-            // in flight for the old one cannot acknowledge.
+            // spooled: keep delivering them. The drain carries on with the
+            // same lease, so a batch already sent (a flush cut off by its
+            // limit, say) may still complete and acknowledge rather than be
+            // sent a second time.
             take_drain(&mut drains, &previous.binding);
             drains.push(EventDrain {
-                config: EventSyncConfig {
-                    lease: Arc::new(tokio::sync::watch::channel(false).0),
-                    ..previous.clone()
-                },
+                config: previous.clone(),
                 until: Instant::now() + EVENT_DRAIN_WINDOW,
             });
+        } else {
+            // The same session re-armed (a token refresh): a new owner.
+            previous.lease.send_replace(true);
         }
     }
     *config = next;
@@ -991,25 +992,41 @@ async fn drain_backlog(client: &reqwest::Client, store: &'static event_store::Ev
     sent
 }
 
-/// Upload everything spooled for `config` now, until the spool is empty or
-/// `limit` passes. True when nothing is left. A batch cut off by the limit
-/// stays on disk unacknowledged and is sent again later (at least once).
+/// How long a flush's upload may keep running in the background after the
+/// caller stopped waiting: a request already sent gets this long to be
+/// answered and acknowledged before it counts as unsent.
+#[cfg(not(test))]
+const FLUSH_IN_FLIGHT_WINDOW: Duration = Duration::from_secs(15);
+#[cfg(test)]
+const FLUSH_IN_FLIGHT_WINDOW: Duration = Duration::from_secs(1);
+
+/// Upload everything spooled for `config` now. The caller waits until the
+/// spool is empty or `limit` passes, and gets true when nothing is left. The
+/// upload itself carries on in the background for up to
+/// `FLUSH_IN_FLIGHT_WINDOW`, holding the upload gate, so a batch the server
+/// is already answering is acknowledged rather than posted again by the
+/// drain. A batch still unanswered after that stays on disk (at least once).
 async fn flush_event_backlog(
     client: &reqwest::Client,
     store: &'static event_store::EventStore,
     config: &EventSyncConfig,
     limit: Duration,
 ) -> bool {
-    let work = async {
-        loop {
-            match upload_next_batch(client, store, config).await {
-                BatchOutcome::Idle => return true,
-                BatchOutcome::Sent => {}
-                _ => return false,
+    let (client, config) = (client.clone(), config.clone());
+    let work = tauri::async_runtime::spawn(async move {
+        tokio::time::timeout(FLUSH_IN_FLIGHT_WINDOW, async {
+            loop {
+                match upload_next_batch(&client, store, &config).await {
+                    BatchOutcome::Idle => return true,
+                    BatchOutcome::Sent => {}
+                    _ => return false,
+                }
             }
-        }
-    };
-    tokio::time::timeout(limit, work).await.unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
+    });
+    matches!(tokio::time::timeout(limit, work).await, Ok(Ok(true)))
 }
 
 /// Send what the armed session has spooled before it is disarmed (Leave,
@@ -4630,6 +4647,10 @@ mod event_integration_tests {
     /// A loopback `/events` endpoint. `respond: false` accepts the request
     /// and never answers, like a black-holed network.
     async fn events_endpoint(respond: bool) -> (String, Arc<AtomicU64>) {
+        events_endpoint_after(if respond { Some(Duration::ZERO) } else { None }).await
+    }
+    /// Answers 202 after `delay`, or never (`None`).
+    async fn events_endpoint_after(delay: Option<Duration>) -> (String, Arc<AtomicU64>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -4668,10 +4689,11 @@ mod event_integration_tests {
                             continue;
                         }
                         seen.fetch_add(1, Ordering::SeqCst);
-                        if !respond {
+                        let Some(delay) = delay else {
                             tokio::time::sleep(Duration::from_secs(60)).await;
                             return;
-                        }
+                        };
+                        tokio::time::sleep(delay).await;
                         let _ = socket
                             .write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
                             .await;
@@ -4764,7 +4786,8 @@ mod event_integration_tests {
             let drain = drained(&config.binding).unwrap();
             assert_eq!(drain.binding, config.binding);
             assert_eq!(drain.token, "token");
-            assert!(!acknowledge_current_event_batch(store, &config, &left).unwrap());
+            // The drain carries on with the session's own lease.
+            assert!(Arc::ptr_eq(&drain.lease, &config.lease));
             assert!(acknowledge_current_event_batch(store, &drain, &left).unwrap());
             // Arming the same session again takes the backlog back.
             let again = arm(&url, "flush-timeout");
@@ -4811,6 +4834,52 @@ mod event_integration_tests {
         arm("https://exam.invalid", "drain-first");
         assert!(drained(&first.binding).is_none());
         assert!(drained(&second.binding).is_some());
+        configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    // Review round 2, item 5b: the flush stops waiting at its limit, but a
+    // batch the server already has is answered and acknowledged in the
+    // background instead of being posted again by the drain.
+    #[test]
+    fn a_flush_cut_off_by_its_limit_does_not_send_the_same_batch_again() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        tauri::async_runtime::block_on(async {
+            let (url, requests) = events_endpoint_after(Some(Duration::from_millis(600))).await;
+            let store = spooled_store("cut-off");
+            let config = arm(&url, "cut-off");
+            spool(store, &config, 3);
+            let client = reqwest::Client::new();
+            let started = Instant::now();
+            assert!(
+                !flush_event_backlog(&client, store, &config, Duration::from_millis(200)).await
+            );
+            assert!(
+                started.elapsed() < Duration::from_millis(500),
+                "the exit is not held"
+            );
+            // Leave: the backlog goes to the drain while the request is out.
+            configure_event_stream_now(String::new(), None, None, None, false);
+            // The drain waits for the in-flight batch, finds it acknowledged.
+            let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                while drain_backlog(&client, store).await {}
+            })
+            .await;
+            assert_eq!(
+                requests.load(Ordering::SeqCst),
+                1,
+                "the batch is posted once"
+            );
+            assert!(store
+                .next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES)
+                .unwrap()
+                .is_none());
+            assert!(
+                drained(&config.binding).is_none(),
+                "delivered: the drain ends"
+            );
+        });
         configure_event_stream_now(String::new(), None, None, None, false);
         EVENT_DRAINS.lock().unwrap().clear();
     }
@@ -4916,7 +4985,14 @@ mod event_integration_tests {
         );
         assert_ne!(first.binding, second.binding);
         assert!(store.acknowledge(&second.binding, &batch).is_err());
-        assert!(!acknowledge_current_event_batch(&store, &first, &batch).unwrap());
+        // Review round 2, item 5b: the first session's upload is handed over,
+        // lease and all, to its drain, so a request already sent can still
+        // complete and acknowledge instead of being sent again.
+        assert!(Arc::ptr_eq(
+            &drained(&first.binding).unwrap().lease,
+            &first.lease
+        ));
+        assert!(!*first.lease.borrow());
         assert!(store
             .next_batch(&first.binding, 200, event_store::MAX_BATCH_BYTES)
             .unwrap()
@@ -4962,6 +5038,24 @@ mod event_integration_tests {
                 event_record_binding().lock().unwrap().as_ref(),
                 Some(&second.binding)
             );
+            // Handed to the drain: still in flight after the disarm.
+            assert!(
+                std::future::poll_fn(|cx| std::task::Poll::Ready(
+                    upload.as_mut().poll(cx).is_pending()
+                ))
+                .await
+            );
+            assert!(!dropped.load(Ordering::SeqCst));
+            // Arming that session again owns a new lease: the drain's request
+            // is cancelled.
+            configure_event_stream_now(
+                "https://second.invalid".into(),
+                Some("two".into()),
+                Some("token-two".into()),
+                None,
+                false,
+            );
+            configure_event_stream_now(String::new(), None, None, None, true);
             assert!(upload.await.is_none());
             assert!(dropped.load(Ordering::SeqCst));
             assert!(while_event_lease_active(&second, async {
@@ -5011,11 +5105,16 @@ mod event_integration_tests {
         assert!(acknowledge_current_event_batch(&store, &finished, &backlog).unwrap());
         stop_event_recording_now(); // Retry finish: idempotent.
         assert!(event_sync_config().lock().unwrap().is_some());
-        // Explicit sign-out clears both recording scope and credentials.
+        // Explicit sign-out clears the recording scope and the armed config;
+        // the credentials live on only in that session's drain.
         configure_event_stream_now(String::new(), None, None, None, false);
         assert!(event_sync_config().lock().unwrap().is_none());
         assert!(event_record_binding().lock().unwrap().is_none());
-        assert!(!acknowledge_current_event_batch(&store, &fresh, &batch).unwrap());
+        assert!(Arc::ptr_eq(
+            &drained(&fresh.binding).unwrap().lease,
+            &fresh.lease
+        ));
+        EVENT_DRAINS.lock().unwrap().clear();
         std::fs::remove_dir_all(root).unwrap();
     }
     // C-05: both streams upload to the same route and the server counts
