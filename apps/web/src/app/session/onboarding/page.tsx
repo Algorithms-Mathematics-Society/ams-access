@@ -1457,14 +1457,17 @@ export default function OnboardingPage() {
   const advancePass = useCallback(() => advance("pass"), [advance]);
   const advanceWarn = useCallback(
     (detail?: string) => {
-      if (advanceController.advance(stageRun, "warn") && detail) {
-        if (stageRun.stage === 2 || stageRun.stage === 6) {
-          const record = createFaceReviewRequest();
-          record.request();
-          warningRecordsRef.current.set(stageRun.stage, { detail, record });
-        }
-        setWarningDetails((previous) => ({ ...previous, [stageRun.stage]: detail }));
+      if (!advanceController.advance(stageRun, "warn")) return;
+      if (detail && (stageRun.stage === 2 || stageRun.stage === 6)) {
+        const record = createFaceReviewRequest();
+        record.request();
+        warningRecordsRef.current.set(stageRun.stage, { detail, record });
       }
+      // Every warning replaces the last one's detail, so an earlier harmless
+      // explanation cannot stand in for a later real failure.
+      setWarningDetails(({ [stageRun.stage]: _, ...rest }) =>
+        detail ? { ...rest, [stageRun.stage]: detail } : rest
+      );
     },
     [advanceController, stageRun]
   );
