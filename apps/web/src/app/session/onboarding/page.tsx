@@ -95,7 +95,13 @@ import {
 } from "./setup-authorization";
 import { markSetupHandoff, clearSetupHandoff } from "./setup-handoff";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
-import { setupGateFooter, setupGateTitle, setupRefusal } from "./setup-gate";
+import {
+  setupGateFooter,
+  setupGateTitle,
+  setupRefusal,
+  TOO_EARLY_SPENT,
+  tooEarlyRetryDelay,
+} from "./setup-gate";
 import { approvalMessage } from "@/app/home/components/approval-feedback";
 import { createStageAdvanceController } from "./components/stage-advance";
 import {
@@ -1677,16 +1683,19 @@ export default function OnboardingPage() {
     };
   }, [isTooEarly, contestId, tooEarlyPoll]);
   // A gate refused as too early keeps the stages' promise of automatic entry:
-  // once the poll above sees check-in open, ask the server again. Once per
-  // contest answer, so a server that still refuses is not asked in a loop.
+  // once the poll above sees check-in open (or got no contest answer), ask the
+  // server again after 5, 15, 30 s (setup-gate.ts), then leave it to Retry.
   const tooEarlyGate = setupGate.kind === "unavailable" && setupGate.reason === "too_early";
-  const tooEarlyRetryRef = useRef<ContestIndex | null>(null);
+  const tooEarlyTriesRef = useRef(0);
   useEffect(() => {
-    if (!tooEarlyGate || isTooEarly || !contestIndex || tooEarlyRetryRef.current === contestIndex)
-      return;
-    tooEarlyRetryRef.current = contestIndex;
-    void authorizeSetup();
-  }, [tooEarlyGate, isTooEarly, contestIndex, authorizeSetup]);
+    const delay = tooEarlyGate && !isTooEarly ? tooEarlyRetryDelay(tooEarlyTriesRef.current) : null;
+    if (delay === null) return;
+    const id = setTimeout(() => {
+      tooEarlyTriesRef.current++;
+      void authorizeSetup();
+    }, delay);
+    return () => clearTimeout(id);
+  }, [tooEarlyGate, isTooEarly, authorizeSetup]);
   const canRunChecks = setupAccessReady && (isTestAccount || shouldRunChecks(entry));
   // An entry refused as too early leaves its block up; once the poll above sees
   // check-in open, retry it, or the promised automatic entry needs a click.
@@ -1791,9 +1800,11 @@ export default function OnboardingPage() {
                     setupGate.kind === "checking"
                       ? "Please keep this app open while the server verifies this entry attempt."
                       : setupGate.kind === "unavailable"
-                        ? tooEarlyGate && isTooEarly
-                          ? `Opens in ${formatCountdown(verifyOpensInMs)}. ${setupGate.message}`
-                          : setupGate.message
+                        ? `${tooEarlyGate && isTooEarly ? `Opens in ${formatCountdown(verifyOpensInMs)}. ` : ""}${
+                            tooEarlyGate && tooEarlyRetryDelay(tooEarlyTriesRef.current) === null
+                              ? TOO_EARLY_SPENT
+                              : setupGate.message
+                          }`
                         : setupGate.kind === "approval"
                           ? setupGate.request
                             ? approvalMessage(

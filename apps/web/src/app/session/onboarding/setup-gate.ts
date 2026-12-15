@@ -54,3 +54,16 @@ export function setupGateFooter(kind: string): string {
     ? "Device checks start only after the server permits entry. Return to Home to wait for automatic approval updates or get help rejoining. Waiting does not pause the contest clock."
     : "Device checks start only after the server permits entry.";
 }
+
+/**
+ * Delay before the next automatic setup retry of a gate still refused as too
+ * early while this page sees check-in open (or has no contest answer): 5, 15,
+ * 30 s, then null for good, so a server that keeps refusing is not asked in a
+ * loop.
+ */
+export const tooEarlyRetryDelay = (tries: number): number | null =>
+  [5_000, 15_000, 30_000][tries] ?? null;
+
+/** Shown once those retries are spent: no promise of automatic entry. */
+export const TOO_EARLY_SPENT =
+  "Check-in has not opened yet. Choose Retry entry authorization to ask again.";

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { setupGateFooter, setupGateTitle, setupRefusal } from "./setup-gate.ts";
+import * as gate from "./setup-gate.ts";
 
 const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const api = (status, message) => Object.assign(new Error(message), { status });
@@ -84,10 +85,12 @@ test("the page renders the gate through these rules", () => {
   );
 });
 
-// The real effect, sliced from the page: it re-asks the server once check-in
-// has opened, and only once per contest answer, so a server that still refuses
-// cannot be asked in a loop.
-test("a gate refused as too early retries by itself when check-in opens", () => {
+// The real effect, sliced from the page. Once the page sees check-in open
+// (or never got the contest answer at all), a gate still refused as too early
+// is asked again after 5, 15 and 30 s, then never again by itself: a server
+// that keeps refusing cannot be asked in a loop, and the wording stops
+// promising automatic entry once the retries are spent.
+function tooEarlyHarness(state) {
   const marker = page.indexOf("// A gate refused as too early keeps the stages' promise");
   const start = page.indexOf("  useEffect(() => {", marker);
   const end = page.indexOf("\n  }, [", start);
@@ -95,35 +98,98 @@ test("a gate refused as too early retries by itself when check-in opens", () => 
   const code = ts.transpileModule(`${page.slice(start, end)}\n  }, []);`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  let asked = 0;
-  const context = {
-    useEffect: (effect) => effect(),
-    tooEarlyGate: true,
-    isTooEarly: true,
-    contestIndex: { phase: "before_window" },
-    tooEarlyRetryRef: { current: null },
-    authorizeSetup: async () => void asked++,
+  const timers = [];
+  const h = {
+    asked: 0,
+    timers,
+    // Each render runs the previous effect's cleanup, then the effect.
+    cleanup: undefined,
+    render() {
+      h.cleanup?.();
+      const context = {
+        useEffect: (effect) => {
+          h.cleanup = effect();
+        },
+        tooEarlyGate: state.gate,
+        isTooEarly: state.isTooEarly,
+        contestIndex: state.contestIndex,
+        tooEarlyTriesRef: state.ref,
+        tooEarlyRetryDelay: gate.tooEarlyRetryDelay,
+        authorizeSetup: async () => {
+          h.asked++;
+          // The server refuses again: the gate goes checking, then too early.
+          state.gate = false;
+          h.render();
+          state.gate = true;
+          h.render();
+        },
+        setTimeout: (fn, ms) => {
+          const t = { fn, ms, live: true };
+          timers.push(t);
+          return t;
+        },
+        clearTimeout: (t) => {
+          if (t) t.live = false;
+        },
+      };
+      new Function(...Object.keys(context), code)(...Object.values(context));
+    },
+    // Fire every pending timer, in order, until none is left (bounded).
+    drain() {
+      const delays = [];
+      for (let i = 0; i < 100; i++) {
+        const t = timers.find((x) => x.live);
+        if (!t) return delays;
+        t.live = false;
+        delays.push(t.ms);
+        t.fn();
+      }
+      assert.fail("the retry schedule did not stop");
+    },
   };
-  const run = () => new Function(...Object.keys(context), code)(...Object.values(context));
+  return h;
+}
 
-  run();
-  assert.equal(asked, 0, "still too early: wait");
+for (const [name, contestIndex] of [
+  ["check-in looks open here but the server refused again", { phase: "verification" }],
+  ["the contest answer never arrived", null],
+]) {
+  test(`a gate refused as too early retries after 5, 15 and 30 s, then stops: ${name}`, () => {
+    const state = { gate: true, isTooEarly: false, contestIndex, ref: { current: 0 } };
+    const h = tooEarlyHarness(state);
+    h.render();
+    assert.deepEqual(h.drain(), [5_000, 15_000, 30_000]);
+    assert.equal(h.asked, 3);
+    h.render();
+    h.render();
+    assert.deepEqual(h.drain(), [], "spent: no further automatic retry, however often it renders");
+    assert.equal(h.asked, 3);
+    assert.equal(gate.tooEarlyRetryDelay(state.ref.current), null);
+  });
+}
 
-  context.isTooEarly = false;
-  context.contestIndex = { phase: "verification" };
-  run();
-  assert.equal(asked, 1, "check-in opened: ask again without a click");
-  run();
-  run();
-  assert.equal(asked, 1, "the same contest answer is not retried in a loop");
+test("the too-early retries wait while the countdown runs and never touch other failures", () => {
+  const state = { gate: true, isTooEarly: true, contestIndex: {}, ref: { current: 0 } };
+  const h = tooEarlyHarness(state);
+  h.render();
+  assert.deepEqual(h.drain(), [], "still too early: the countdown poll owns the wait");
+  state.gate = false;
+  state.isTooEarly = false;
+  h.render();
+  assert.deepEqual(h.drain(), [], "other failures are never retried automatically");
+  assert.equal(h.asked, 0);
+});
 
-  context.contestIndex = null;
-  context.tooEarlyRetryRef.current = null;
-  run();
-  assert.equal(asked, 1, "no contest answer, no automatic retry");
+test("the retry schedule is bounded for any count", () => {
+  assert.deepEqual([0, 1, 2].map(gate.tooEarlyRetryDelay), [5_000, 15_000, 30_000]);
+  for (const n of [3, 4, 10, 1e9, -1, Number.NaN]) assert.equal(gate.tooEarlyRetryDelay(n), null);
+});
 
-  context.tooEarlyGate = false;
-  context.contestIndex = { phase: "verification" };
-  run();
-  assert.equal(asked, 1, "other failures are never retried automatically");
+test("once retries are spent the gate stops promising automatic entry and names Retry", () => {
+  assert.match(gate.TOO_EARLY_SPENT ?? "", /Retry/);
+  assert.doesNotMatch(gate.TOO_EARLY_SPENT ?? "automatically", /automatic/);
+  assert.match(
+    page,
+    /tooEarlyRetryDelay\(tooEarlyTriesRef\.current\) === null\s*\?\s*TOO_EARLY_SPENT/
+  );
 });
