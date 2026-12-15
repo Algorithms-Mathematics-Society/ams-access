@@ -584,6 +584,20 @@ test("a routine sample whose native write is late is still written, once", async
   assert.deepEqual(claims, ["log_proctoring_event"], "never claimed");
 });
 
+// Review round 3, F4: the recorder took the signal and its write hangs; at
+// the give-up deadline the webview queues it (a late write would be the one
+// accepted duplicate).
+test("the recorder holds it and its write never finishes: the webview queues it at the deadline", async () => {
+  setNativeStreamSession("session-1");
+  const r = claimingRecorder();
+  const queued = await late({ bridge: r.bridge, giveUpMs: 60 }, async () => {
+    r.job().claim(); // the recorder has started writing, and hangs
+    await tick(); // the timer fires; the claim is lost
+    await new Promise((done) => setTimeout(done, 80));
+  });
+  assert.deepEqual([r.persisted, queued], [[], [["session-1", "event-1"]]]);
+});
+
 test("a claim that fails or hangs queues the signal anyway (a duplicate beats a loss)", async () => {
   setNativeStreamSession("session-1");
   for (const claim of ["reject", "hang"]) {
