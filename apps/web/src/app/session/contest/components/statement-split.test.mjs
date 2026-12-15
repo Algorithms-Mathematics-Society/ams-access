@@ -418,3 +418,75 @@ test("a long run of spaces in a heading line is read in linear time", () => {
     assert.ok(performance.now() - started < 500, "took too long");
   }
 });
+
+// V17 (pass 2): headings with a descriptive tail opened a tab before #533
+// and fell into the statement after it. A heading whose head (before its
+// first colon or spaced dash) qualifies opens that section whatever the tail
+// says, and a qualifying heading may end "for the first test".
+const describedHeadings = {
+  examples: [
+    "Sample Input for the first test",
+    "Sample Output for the first test",
+    "Sample 1 - small case",
+    "Sample 2 - large case",
+    "Sample 1 – tiny",
+    "Example 3 — worst case",
+    "Sample Input for the 2nd test",
+  ],
+  constraints: [
+    "Time Limit: 2 seconds",
+    "Memory Limit: 256 MB",
+    "Constraints - Easy Version",
+    "Constraints - Hard Version",
+    "Limits: a short story",
+  ],
+  none: [
+    "Sorting - Sample Sort",
+    "Speed Limits: Part 2",
+    "Speed Limits",
+    "Sample Sort",
+    "Counterexamples",
+    "Delimiters",
+    "Limits of Computation",
+    "Example of a Bad Idea",
+    "Notes",
+    "Input",
+    "Input and Output",
+    "Explanation",
+    "Notes: Sample 1 is tricky",
+    "Sample Sort for the first test",
+  ],
+};
+
+test("a heading with a descriptive tail opens the section its head names (V17)", () => {
+  for (const [kind, names] of Object.entries(describedHeadings)) {
+    for (const name of names) {
+      const s = splitProblemDescription(lines("Intro.", `## ${name}`, "x"));
+      const got = s.examples !== "" ? "examples" : s.constraints !== "" ? "constraints" : "none";
+      assert.equal(got, kind, `"${name}"`);
+    }
+  }
+  // The first line is the title and never opens a section, tail or not.
+  const titled = splitProblemDescription(
+    lines("# Time Limit: 2 seconds", "Story.", "## Examples", "1")
+  );
+  assert.match(titled.statement, /Time Limit: 2 seconds/);
+});
+
+// The tester's 76-statement corpus (codex pass 2): every sentinel lands in
+// the tab its fixture expects, and in no other.
+const corpus = JSON.parse(
+  readFileSync(new URL("./statement-corpus.fixture.json", import.meta.url), "utf8")
+);
+test("the 76-statement corpus puts every sentinel in its tab (V17)", () => {
+  assert.equal(corpus.length, 76);
+  for (const fixture of corpus) {
+    const s = splitProblemDescription(fixture.markdown);
+    for (const [token, tab] of Object.entries(fixture.expect)) {
+      const found = Object.entries(s)
+        .filter(([, text]) => text.includes(token))
+        .map(([key]) => key);
+      assert.deepEqual(found, [tab], `${fixture.id} ${fixture.name}: ${token}`);
+    }
+  }
+});
