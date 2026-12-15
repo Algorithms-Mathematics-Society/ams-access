@@ -97,6 +97,7 @@ import {
   setupAttemptId,
 } from "@/app/session/onboarding/setup-authorization";
 import { deriveContestantReadiness } from "./components/readiness-context";
+import { flushNativeEvents } from "@/lib/native-events";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 
 /** The participant API's contest shape, in the one the home UI already reads.
@@ -1110,6 +1111,7 @@ export default function HomePage() {
     clearQueryCache();
     try {
       if (hasNativeBridge()) {
+        await flushNativeEvents(window.__TAURI__);
         await withTelemetryTimeout(
           invoke("configure_event_stream", { apiUrl: "", sessionId: null, token: null })
         );

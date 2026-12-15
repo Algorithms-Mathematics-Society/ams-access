@@ -202,3 +202,36 @@ test("every sign-out and 401 exit path runs the shared cleanup", () => {
     /caught\.status === 401\) \{[^}]*?endParticipantSession\("expired", clearQueryCache\);\s*setGate\("welcome"\)/
   );
 });
+
+// Review item 1: the native uploader runs every few seconds, so a disarm
+// strands whatever was spooled since its last upload unless the spool is
+// flushed first. Every disarm site, found by search, waits for that flush.
+test("every disarm of the native uploader awaits a bounded flush first", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const sites = [];
+  for (const file of sourceFiles(root)) {
+    const name = relative(root, file).replaceAll("\\", "/");
+    const text = readFileSync(file, "utf8");
+    for (const match of text.matchAll(/"configure_event_stream",?\s*\{[^}]*sessionId: null/g)) {
+      sites.push(name);
+      const before = text.slice(Math.max(0, match.index - 700), match.index);
+      const flushAt = before.lastIndexOf("flushNativeEvents(");
+      assert.ok(flushAt >= 0, `${name}: disarm without a flush first`);
+      assert.match(
+        before.slice(flushAt - 6),
+        /^await flushNativeEvents\(|^\s*void flushNativeEvents\([^)]*\)\s*\.then\(/,
+        `${name}: the flush must be awaited before the disarm`
+      );
+    }
+  }
+  assert.deepEqual(sites.sort(), [
+    "app/home/page.tsx",
+    "app/page.tsx",
+    "app/session/contest/client.tsx",
+  ]);
+  const quit = readFileSync(join(root, "components/MacQuitButton.tsx"), "utf8");
+  assert.ok(
+    quit.indexOf("await flushNativeEvents(") < quit.indexOf('invoke("quit_macos_when_idle")'),
+    "quitting stops the uploader: flush first"
+  );
+});

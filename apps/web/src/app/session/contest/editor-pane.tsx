@@ -2,7 +2,7 @@
 import { isAllowedClipboard, registerAllowedClipboard } from "./clipboard-provenance";
 
 import { canNavigateDiagnostic, type DiagnosticNavigation } from "./compiler-diagnostics";
-import { report as reportViolation } from "@/lib/violation-queue";
+import { currentSession, enqueueFor } from "@/lib/violation-queue";
 import { recordProctorSignal } from "./proctor-signal";
 import { toLanguageId } from "./components/language";
 import { editorLockExtensions } from "./editor-lock";
@@ -580,7 +580,8 @@ function logClipboardEvent(kind: string, detail: string, payload: Record<string,
     },
     {
       bridge: (window as unknown as { __TAURI__?: TauriGlobal }).__TAURI__,
-      queue: reportViolation,
+      session: currentSession(),
+      enqueue: enqueueFor,
     }
   );
 }

@@ -481,6 +481,42 @@ fn event_sync_config() -> &'static Mutex<Option<EventSyncConfig>> {
     EVENT_SYNC_CONFIG.get_or_init(|| Mutex::new(None))
 }
 
+/// A disarmed session whose spool still held events. The uploader keeps
+/// sending that backlog under the credentials it was armed with until it is
+/// empty, the server refuses the token, or `EVENT_DRAIN_WINDOW` passes. Never
+/// persisted: whatever is left at exit waits on disk for the next time that
+/// session is armed (`next_batch` reads earlier runs of the same session).
+struct EventDrain {
+    config: EventSyncConfig,
+    until: Instant,
+}
+static EVENT_DRAIN: Mutex<Option<EventDrain>> = Mutex::new(None);
+const EVENT_DRAIN_WINDOW: Duration = Duration::from_secs(10 * 60);
+// One batch in flight at a time, shared by the background uploader and an
+// explicit flush, so the same batch is never sent twice concurrently.
+static EVENT_UPLOAD_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Set when the sitting ends (the exit teardown starts) and cleared when a
+/// session is armed. While set, native watchers (focus, kiosk, sleep, input,
+/// clipboard) record nothing: the device is being released, or was, and the
+/// candidate using their own machine is not an incident. Explicit records,
+/// such as a failed lockdown cleanup, are still written.
+static PROCTORING_WATCHERS_SILENCED: AtomicBool = AtomicBool::new(false);
+fn watchers_silenced() -> bool {
+    PROCTORING_WATCHERS_SILENCED.load(Ordering::SeqCst)
+}
+/// The watcher sink: what a background watcher observed, unless the sitting
+/// is over.
+fn record_watcher_event(
+    app: Option<&tauri::AppHandle>,
+    kind: &str,
+    detail: &str,
+    payload: serde_json::Value,
+) {
+    if !watchers_silenced() {
+        record_proctoring_event(app, kind, detail, payload);
+    }
+}
+
 const EVENT_SYNC_INTERVAL_SECS: u64 = 5;
 const EVENT_SYNC_MAX_BACKOFF_SECS: u64 = 60;
 const EVENT_SYNC_MAX_BATCH: usize = 200;
@@ -564,10 +600,52 @@ fn configure_event_stream_now(
             .clear();
     }
     *recording = next_binding;
+    let mut drain = EVENT_DRAIN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(armed) = next.as_ref() {
+        // A new sitting: its watchers report again.
+        PROCTORING_WATCHERS_SILENCED.store(false, Ordering::SeqCst);
+        if drain
+            .as_ref()
+            .is_some_and(|pending| pending.config.binding == armed.binding)
+        {
+            // The same session armed again: its own config uploads the backlog.
+            if let Some(pending) = drain.take() {
+                pending.config.lease.send_replace(true);
+            }
+        }
+    }
     if let Some(previous) = config.as_ref() {
         previous.lease.send_replace(true);
+        if next
+            .as_ref()
+            .is_none_or(|armed| armed.binding != previous.binding)
+        {
+            // Disarmed (or another session armed) with events possibly still
+            // spooled: keep delivering them. A fresh lease, so a request still
+            // in flight for the old one cannot acknowledge.
+            if let Some(replaced) = drain.take() {
+                replaced.config.lease.send_replace(true);
+            }
+            *drain = Some(EventDrain {
+                config: EventSyncConfig {
+                    lease: Arc::new(tokio::sync::watch::channel(false).0),
+                    ..previous.clone()
+                },
+                until: Instant::now() + EVENT_DRAIN_WINDOW,
+            });
+        }
     }
     *config = next;
+}
+
+/// The exit teardown has started: native watchers stop recording against the
+/// session before the window and lockdown are released (see
+/// `PROCTORING_WATCHERS_SILENCED`). Arming a session turns them back on.
+#[tauri::command]
+fn end_proctoring_watchers() {
+    PROCTORING_WATCHERS_SILENCED.store(true, Ordering::SeqCst);
 }
 
 /// The sitting is over and the device released (the finish receipt is on
@@ -640,10 +718,11 @@ fn acknowledge_current_event_batch(
     let current = event_sync_config()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !current
-        .as_ref()
-        .is_some_and(|current| Arc::ptr_eq(&current.lease, &config.lease))
-    {
+    let drain = EVENT_DRAIN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let owns = |candidate: &EventSyncConfig| Arc::ptr_eq(&candidate.lease, &config.lease);
+    if !current.as_ref().is_some_and(owns) && !drain.as_ref().is_some_and(|d| owns(&d.config)) {
         return Ok(false);
     }
     store.acknowledge(&config.binding, batch)?;
@@ -752,97 +831,208 @@ fn spawn_event_sync_task(app: tauri::AppHandle) {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            let Some(config) = config else {
+            let outcome = match &config {
+                Some(config) => upload_next_batch(&client, store, config).await,
+                None => BatchOutcome::Idle,
+            };
+            if outcome == BatchOutcome::Idle && drain_backlog(&client, store).await {
                 delay = EVENT_SYNC_INTERVAL_SECS;
                 continue;
-            };
-            let binding = config.binding.clone();
-            let read = tauri::async_runtime::spawn_blocking(move || {
-                store.next_batch(&binding, EVENT_SYNC_MAX_BATCH, event_store::MAX_BATCH_BYTES)
-            })
-            .await;
-            let mut batch = match read {
-                Ok(Ok(Some(batch))) => batch,
-                Ok(Ok(None)) => {
-                    delay = EVENT_SYNC_INTERVAL_SECS;
-                    continue;
-                }
-                error => {
-                    note_event_error("read event batch", format!("{error:?}"));
-                    delay = (delay * 2).min(EVENT_SYNC_MAX_BACKOFF_SECS);
-                    continue;
-                }
-            };
-            for notice in &batch.notices {
-                event_status()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .quarantine_notices += 1;
-                note_event_error("audit evidence quarantined / explicit gap", notice);
             }
-            let verdict = if batch.events.is_empty() {
-                // Only preserved quarantine bytes moved the cursor; no server
-                // event is falsely acknowledged and no empty POST is needed.
-                UploadVerdict::Delivered
-            } else {
-                let request = event_upload_request(&client, &config)
-                    .body(std::mem::take(&mut batch.body))
-                    .send();
-                match while_event_lease_active(&config, request).await {
-                    None => continue,
-                    Some(Ok(response)) => {
-                        let status = response.status().as_u16();
-                        let verdict = upload_verdict(status);
-                        if verdict != UploadVerdict::Delivered {
-                            note_event_error("upload event batch", format!("HTTP {status}"));
-                        }
-                        verdict
-                    }
-                    Some(Err(error)) => {
-                        note_event_error("upload event batch", error.without_url());
-                        UploadVerdict::Retry
-                    }
-                }
-            };
-            match verdict {
-                UploadVerdict::Delivered | UploadVerdict::Refused(_) => {
-                    let refused = match verdict {
-                        UploadVerdict::Refused(status) => Some(format!("HTTP {status}")),
-                        _ => None,
-                    };
-                    match tauri::async_runtime::spawn_blocking(move || {
-                        if let Some(reason) = &refused {
-                            store.quarantine_refused(&config.binding, &batch, reason)?;
-                            event_status()
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .quarantine_notices += 1;
-                            note_event_error(
-                                "audit evidence quarantined / refused by server",
-                                reason,
-                            );
-                        }
-                        acknowledge_current_event_batch(store, &config, &batch)
-                    })
-                    .await
-                    {
-                        Ok(Ok(_)) => delay = EVENT_SYNC_INTERVAL_SECS,
-                        error => {
-                            note_event_error("acknowledge event batch", format!("{error:?}"));
-                            delay = (delay * 2).min(EVENT_SYNC_MAX_BACKOFF_SECS);
-                        }
-                    }
-                }
+            match outcome {
+                BatchOutcome::Idle | BatchOutcome::Sent => delay = EVENT_SYNC_INTERVAL_SECS,
+                BatchOutcome::Revoked => {}
                 // Retrying a token the server rejects only spins. Wait until
                 // configure_event_stream arms a new one; it revokes this lease.
-                UploadVerdict::Unauthorized => {
-                    let _ = config.lease.subscribe().wait_for(|revoked| *revoked).await;
+                BatchOutcome::Unauthorized => {
+                    if let Some(config) = &config {
+                        let _ = config.lease.subscribe().wait_for(|revoked| *revoked).await;
+                    }
                     delay = EVENT_SYNC_INTERVAL_SECS;
                 }
-                UploadVerdict::Retry => delay = (delay * 2).min(EVENT_SYNC_MAX_BACKOFF_SECS),
+                BatchOutcome::Retry => delay = (delay * 2).min(EVENT_SYNC_MAX_BACKOFF_SECS),
             }
         }
     });
+}
+
+/// What one upload attempt did.
+#[derive(Debug, PartialEq)]
+enum BatchOutcome {
+    /// Nothing is spooled for this session.
+    Idle,
+    /// A batch was delivered (or refused for good and quarantined) and
+    /// acknowledged on disk.
+    Sent,
+    /// The lease was revoked while the batch was in flight; it stays spooled.
+    Revoked,
+    Unauthorized,
+    /// Transient failure; the batch stays spooled.
+    Retry,
+}
+
+/// Send the next spooled batch of `config`'s session, once.
+async fn upload_next_batch(
+    client: &reqwest::Client,
+    store: &'static event_store::EventStore,
+    config: &EventSyncConfig,
+) -> BatchOutcome {
+    let _gate = EVENT_UPLOAD_GATE.lock().await;
+    let binding = config.binding.clone();
+    let read = tauri::async_runtime::spawn_blocking(move || {
+        store.next_batch(&binding, EVENT_SYNC_MAX_BATCH, event_store::MAX_BATCH_BYTES)
+    })
+    .await;
+    let mut batch = match read {
+        Ok(Ok(Some(batch))) => batch,
+        Ok(Ok(None)) => return BatchOutcome::Idle,
+        error => {
+            note_event_error("read event batch", format!("{error:?}"));
+            return BatchOutcome::Retry;
+        }
+    };
+    for notice in &batch.notices {
+        event_status()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .quarantine_notices += 1;
+        note_event_error("audit evidence quarantined / explicit gap", notice);
+    }
+    let verdict = if batch.events.is_empty() {
+        // Only preserved quarantine bytes moved the cursor; no server
+        // event is falsely acknowledged and no empty POST is needed.
+        UploadVerdict::Delivered
+    } else {
+        let request = event_upload_request(client, config)
+            .body(std::mem::take(&mut batch.body))
+            .send();
+        match while_event_lease_active(config, request).await {
+            None => return BatchOutcome::Revoked,
+            Some(Ok(response)) => {
+                let status = response.status().as_u16();
+                let verdict = upload_verdict(status);
+                if verdict != UploadVerdict::Delivered {
+                    note_event_error("upload event batch", format!("HTTP {status}"));
+                }
+                verdict
+            }
+            Some(Err(error)) => {
+                note_event_error("upload event batch", error.without_url());
+                UploadVerdict::Retry
+            }
+        }
+    };
+    match verdict {
+        UploadVerdict::Delivered | UploadVerdict::Refused(_) => {
+            let refused = match verdict {
+                UploadVerdict::Refused(status) => Some(format!("HTTP {status}")),
+                _ => None,
+            };
+            let config = config.clone();
+            match tauri::async_runtime::spawn_blocking(move || {
+                if let Some(reason) = &refused {
+                    store.quarantine_refused(&config.binding, &batch, reason)?;
+                    event_status()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .quarantine_notices += 1;
+                    note_event_error("audit evidence quarantined / refused by server", reason);
+                }
+                acknowledge_current_event_batch(store, &config, &batch)
+            })
+            .await
+            {
+                Ok(Ok(true)) => BatchOutcome::Sent,
+                Ok(Ok(false)) => BatchOutcome::Revoked,
+                error => {
+                    note_event_error("acknowledge event batch", format!("{error:?}"));
+                    BatchOutcome::Retry
+                }
+            }
+        }
+        UploadVerdict::Unauthorized => BatchOutcome::Unauthorized,
+        UploadVerdict::Retry => BatchOutcome::Retry,
+    }
+}
+
+/// One attempt on a disarmed session's backlog. True when a batch went out,
+/// so the caller comes straight back for the next one.
+async fn drain_backlog(client: &reqwest::Client, store: &'static event_store::EventStore) -> bool {
+    let pending = {
+        let mut drain = EVENT_DRAIN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if drain
+            .as_ref()
+            .is_some_and(|pending| Instant::now() >= pending.until)
+        {
+            *drain = None;
+        }
+        drain.as_ref().map(|pending| pending.config.clone())
+    };
+    let Some(config) = pending else {
+        return false;
+    };
+    let outcome = upload_next_batch(client, store, &config).await;
+    if matches!(outcome, BatchOutcome::Idle | BatchOutcome::Unauthorized) {
+        // Delivered in full, or the token is dead: nothing more to do.
+        let mut drain = EVENT_DRAIN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if drain
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&current.config.lease, &config.lease))
+        {
+            *drain = None;
+        }
+    }
+    outcome == BatchOutcome::Sent
+}
+
+/// Upload everything spooled for `config` now, until the spool is empty or
+/// `limit` passes. True when nothing is left. A batch cut off by the limit
+/// stays on disk unacknowledged and is sent again later (at least once).
+async fn flush_event_backlog(
+    client: &reqwest::Client,
+    store: &'static event_store::EventStore,
+    config: &EventSyncConfig,
+    limit: Duration,
+) -> bool {
+    let work = async {
+        loop {
+            match upload_next_batch(client, store, config).await {
+                BatchOutcome::Idle => return true,
+                BatchOutcome::Sent => {}
+                _ => return false,
+            }
+        }
+    };
+    tokio::time::timeout(limit, work).await.unwrap_or(false)
+}
+
+/// Send what the armed session has spooled before it is disarmed (Leave,
+/// sign-out). Bounded: it never holds an exit for more than `timeout_ms`
+/// (default 3 s, at most 5 s). Whatever is left keeps uploading in the
+/// background after the disarm (see `EventDrain`). Resolves to true when the
+/// spool was empty or emptied.
+#[tauri::command]
+async fn flush_event_stream(
+    app: tauri::AppHandle,
+    timeout_ms: Option<u64>,
+) -> Result<bool, String> {
+    let Some(config) = event_sync_config()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+    else {
+        return Ok(true);
+    };
+    let limit = Duration::from_millis(timeout_ms.unwrap_or(3000).min(5000));
+    let client = platform_http_client_builder()
+        .timeout(limit)
+        .build()
+        .map_err(|error| error.to_string())?;
+    Ok(flush_event_backlog(&client, local_event_store(Some(&app)), &config, limit).await)
 }
 
 fn record_proctoring_event(
@@ -927,7 +1117,7 @@ fn execute_kiosk_action(
         } => {
             // One record per incident. Both streams upload to the same
             // route, so writing to both sent every report twice.
-            record_proctoring_event(
+            record_watcher_event(
                 Some(app),
                 event,
                 &detail,
@@ -943,7 +1133,7 @@ fn execute_kiosk_action(
             duration_ms,
         } => {
             let detail = format!("away {}s", duration_ms / 1000);
-            record_proctoring_event(
+            record_watcher_event(
                 Some(app),
                 "focus_resumed",
                 &detail,
@@ -2728,7 +2918,7 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
             platform_rs::windows::set_clipboard_event_callback(move |kind, detail, payload| {
                 let payload: serde_json::Value =
                     serde_json::from_str(&payload).unwrap_or_else(|_| serde_json::json!({}));
-                record_proctoring_event(Some(&cb_app), kind, detail, payload);
+                record_watcher_event(Some(&cb_app), kind, detail, payload);
             });
             platform_rs::windows::start_clipboard_monitor(hwnd.0 as isize);
 
@@ -2738,7 +2928,9 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
             // violation. Emission is throttled (once/sec) inside platform-rs.
             let inj_app = app.clone();
             platform_rs::windows::set_injected_input_callback(move |kind, detail| {
-                record_violation(Some(&inj_app), kind, detail);
+                if !watchers_silenced() {
+                    record_violation(Some(&inj_app), kind, detail);
+                }
             });
 
             // F1 + kiosk: native focus watchdog. Re-asserts fullscreen/foreground
@@ -2801,7 +2993,7 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                     }
                     let ready = platform_rs::windows::keyboard_hook_ready();
                     if ready != keyboard_ready {
-                        record_proctoring_event(
+                        record_watcher_event(
                             Some(&app_handle),
                             if ready {
                                 "keyboard_hook_recovered"
@@ -2977,9 +3169,26 @@ async fn log_proctoring_event(
     let ts = unix_ts_ms();
     event_recorder()?
         .submit(move || {
-            record_proctoring_event_now(Some(&app), &event_kind, &event_detail, event_payload, ts)
+            // Ordered with configure_event_stream on the same recorder queue.
+            let bound = event_record_binding()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some();
+            record_proctoring_event_now(Some(&app), &event_kind, &event_detail, event_payload, ts)?;
+            webview_record_outcome(bound)
         })
         .await
+}
+const EVENT_NOT_BOUND: &str = "Recorded locally only: no session is armed for upload";
+/// A webview record written while no session is armed stays a local trace
+/// and is never uploaded: report that, so the caller delivers the signal
+/// another way (the webview queue) instead of believing it was sent.
+fn webview_record_outcome(bound: bool) -> Result<(), String> {
+    if bound {
+        Ok(())
+    } else {
+        Err(EVENT_NOT_BOUND.into())
+    }
 }
 
 /// How many screens the exam can see, right now.
@@ -4057,6 +4266,8 @@ pub fn run() {
             get_top_safe_inset,
             get_battery_status,
             configure_event_stream,
+            flush_event_stream,
+            end_proctoring_watchers,
             stop_event_recording,
             get_lockdown_restore_status,
             retry_lockdown_restore,
@@ -4247,7 +4458,7 @@ pub fn run() {
                 use tauri::Emitter;
                 let handle = app.handle().clone();
                 platform_rs::macos::set_lockdown_event_callback(move |kind, detail| {
-                    record_proctoring_event(
+                    record_watcher_event(
                         Some(&handle),
                         kind,
                         detail,
@@ -4264,7 +4475,7 @@ pub fn run() {
                 // and shown, but they are not violations.
                 let handle = app.handle().clone();
                 platform_rs::macos::set_lockdown_notice_callback(move |kind, detail| {
-                    record_proctoring_event(
+                    record_watcher_event(
                         Some(&handle),
                         kind,
                         detail,
@@ -4290,7 +4501,7 @@ pub fn run() {
                     let sleeping = kind == "system_sleep";
                     let mut proctoring = payload.clone();
                     proctoring["source"] = serde_json::json!("platform_power");
-                    record_proctoring_event(Some(&handle), kind, detail, proctoring);
+                    record_watcher_event(Some(&handle), kind, detail, proctoring);
                     let _ = handle.emit(
                         "lockdown-event",
                         serde_json::json!({ "kind": kind, "detail": detail, "payload": payload }),
@@ -4314,7 +4525,7 @@ pub fn run() {
                 use tauri::Emitter;
                 let handle = app.handle().clone();
                 platform_rs::linux::set_lockdown_event_callback(move |kind, detail| {
-                    record_proctoring_event(
+                    record_watcher_event(
                         Some(&handle),
                         kind,
                         detail,
@@ -4406,8 +4617,218 @@ mod event_integration_tests {
         assert_eq!(resumed.1, first.2);
         assert_ne!(first.1, other.1);
     }
+    // Tests that arm or disarm the process-wide uploader take turns.
+    static UPLOADER_GLOBALS: Mutex<()> = Mutex::new(());
+    fn uploader_globals() -> std::sync::MutexGuard<'static, ()> {
+        UPLOADER_GLOBALS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A loopback `/events` endpoint. `respond: false` accepts the request
+    /// and never answers, like a black-holed network.
+    async fn events_endpoint(respond: bool) -> (String, Arc<AtomicU64>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(AtomicU64::new(0));
+        let seen = requests.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let mut buffer = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    loop {
+                        let Ok(read) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if read == 0 {
+                            return;
+                        }
+                        buffer.extend_from_slice(&chunk[..read]);
+                        let text = String::from_utf8_lossy(&buffer).to_string();
+                        let Some(end) = text.find("\r\n\r\n") else {
+                            continue;
+                        };
+                        let length = text[..end]
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|value| value.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if buffer.len() < end + 4 + length {
+                            continue;
+                        }
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        if !respond {
+                            tokio::time::sleep(Duration::from_secs(60)).await;
+                            return;
+                        }
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                });
+            }
+        });
+        (url, requests)
+    }
+
+    fn spooled_store(name: &str) -> &'static event_store::EventStore {
+        let root = std::env::temp_dir().join(format!(
+            "ams-flush-{name}-{}-{}",
+            std::process::id(),
+            gen_run_nonce()
+        ));
+        Box::leak(Box::new(event_store::EventStore::new(root, "test-run")))
+    }
+    fn arm(url: &str, session: &str) -> EventSyncConfig {
+        configure_event_stream_now(
+            url.into(),
+            Some(session.into()),
+            Some("token".into()),
+            None,
+            false,
+        );
+        event_sync_config().lock().unwrap().clone().unwrap()
+    }
+    fn spool(store: &event_store::EventStore, config: &EventSyncConfig, count: u64) {
+        for seq in 0..count {
+            store
+                .append(
+                    Some(&config.binding),
+                    event_store::EventStream::Proctoring,
+                    &serde_json::json!({"seq":seq,"kind":"focus_loss","detail":"alt-tab",
+                        "ts":1,"payload":{}}),
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn flush_sends_the_whole_backlog_before_a_disarm() {
+        let _globals = uploader_globals();
+        tauri::async_runtime::block_on(async {
+            let (url, requests) = events_endpoint(true).await;
+            let store = spooled_store("sends");
+            let config = arm(&url, "flush-sends");
+            // More than one batch: the flush keeps going until nothing is left.
+            spool(store, &config, EVENT_SYNC_MAX_BATCH as u64 + 5);
+            let client = reqwest::Client::new();
+            assert!(flush_event_backlog(&client, store, &config, Duration::from_secs(5)).await);
+            assert_eq!(requests.load(Ordering::SeqCst), 2);
+            assert!(store
+                .next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES)
+                .unwrap()
+                .is_none());
+        });
+        configure_event_stream_now(String::new(), None, None, None, false);
+    }
+
+    #[test]
+    fn a_flush_that_times_out_keeps_the_spool_and_the_disarm_keeps_delivering_it() {
+        let _globals = uploader_globals();
+        tauri::async_runtime::block_on(async {
+            let (url, requests) = events_endpoint(false).await;
+            let store = spooled_store("timeout");
+            let config = arm(&url, "flush-timeout");
+            spool(store, &config, 3);
+            let client = reqwest::Client::new();
+            let started = Instant::now();
+            assert!(
+                !flush_event_backlog(&client, store, &config, Duration::from_millis(300)).await
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "the flush is bounded"
+            );
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            // Nothing acknowledged: all three are still spooled.
+            let left = store
+                .next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES)
+                .unwrap()
+                .unwrap();
+            assert_eq!(left.events.len(), 3);
+            // Leave: the disarm hands the backlog to the drain, which may
+            // still acknowledge it; the session's own old lease may not.
+            configure_event_stream_now(String::new(), None, None, None, false);
+            let drain = EVENT_DRAIN.lock().unwrap().as_ref().unwrap().config.clone();
+            assert_eq!(drain.binding, config.binding);
+            assert_eq!(drain.token, "token");
+            assert!(!acknowledge_current_event_batch(store, &config, &left).unwrap());
+            assert!(acknowledge_current_event_batch(store, &drain, &left).unwrap());
+            // Arming the same session again takes the backlog back.
+            let again = arm(&url, "flush-timeout");
+            assert!(EVENT_DRAIN.lock().unwrap().is_none());
+            assert_eq!(again.binding, config.binding);
+        });
+        configure_event_stream_now(String::new(), None, None, None, false);
+        *EVENT_DRAIN.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn a_flush_with_nothing_to_send_returns_at_once() {
+        let _globals = uploader_globals();
+        tauri::async_runtime::block_on(async {
+            let (url, requests) = events_endpoint(true).await;
+            let store = spooled_store("empty");
+            let config = arm(&url, "flush-empty");
+            let started = Instant::now();
+            assert!(
+                flush_event_backlog(
+                    &reqwest::Client::new(),
+                    store,
+                    &config,
+                    Duration::from_secs(5)
+                )
+                .await
+            );
+            assert!(started.elapsed() < Duration::from_millis(500));
+            assert_eq!(requests.load(Ordering::SeqCst), 0);
+        });
+        configure_event_stream_now(String::new(), None, None, None, false);
+        *EVENT_DRAIN.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn a_webview_record_with_no_session_armed_is_reported_as_not_sent() {
+        assert_eq!(webview_record_outcome(true), Ok(()));
+        assert_eq!(
+            webview_record_outcome(false),
+            Err(EVENT_NOT_BOUND.to_string())
+        );
+        let source = include_str!("lib.rs");
+        let command = &source[source.find("async fn log_proctoring_event(").unwrap()..];
+        let command = &command[..command.find("\n}\n").unwrap()];
+        assert!(command.contains("webview_record_outcome(bound)"));
+    }
+
+    #[test]
+    fn watchers_stay_silent_from_the_end_of_the_sitting_until_the_next_one() {
+        let _globals = uploader_globals();
+        PROCTORING_WATCHERS_SILENCED.store(false, Ordering::SeqCst);
+        assert!(!watchers_silenced());
+        end_proctoring_watchers();
+        assert!(watchers_silenced());
+        // Disarming (Leave, sign-out) does not wake them.
+        configure_event_stream_now(String::new(), None, None, None, false);
+        assert!(watchers_silenced());
+        arm("https://exam.invalid", "next-sitting");
+        assert!(!watchers_silenced());
+        configure_event_stream_now(String::new(), None, None, None, false);
+        *EVENT_DRAIN.lock().unwrap() = None;
+    }
+
     #[test]
     fn actual_config_revocation_cancels_upload_and_preserves_recoverable_evidence() {
+        let _globals = uploader_globals();
         configure_event_stream_now(
             "https://first.invalid".into(),
             Some("one".into()),

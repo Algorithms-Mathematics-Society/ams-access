@@ -61,7 +61,10 @@ function harness(token = true) {
     setTimeout: (fn) => timers.push(fn),
     clearTimeout: () => {},
     process: { env: { NEXT_PUBLIC_APP_VERSION: "4.1.0" } },
+    window: {},
     require(name) {
+      if (name.endsWith("native-events"))
+        return { flushNativeEvents: async () => void cleanup.push("flush") };
       if (name === "react")
         return {
           useState: (initial) => {
@@ -190,7 +193,9 @@ test("not you signs the previous candidate out and keeps their drafts and the de
   find(h.render(), "Not you? Sign out").props.onClick();
   assert.equal(h.render().props.children.type, "./WelcomeScreen");
   assert.deepEqual(h.routes, []);
-  assert.deepEqual(h.cleanup, ["logout", "cache", ["configure_event_stream", null]]);
+  await flush();
+  // What the native spool holds is sent before the uploader is disarmed.
+  assert.deepEqual(h.cleanup, ["logout", "cache", "flush", ["configure_event_stream", null]]);
   assert.deepEqual(Object.keys(h.store), [
     "ams_device_id",
     "ams_theme",

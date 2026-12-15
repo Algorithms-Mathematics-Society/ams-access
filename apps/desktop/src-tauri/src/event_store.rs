@@ -110,8 +110,12 @@ fn wire_event(event: &mut Value) {
             object.insert("severity".into(), severity.into());
         }
     }
+    // An id the webview gave the signal wins: the same id travels on the
+    // webview queue if this write is late, so the two copies can be matched.
     if let Some(hash) = object.get("hash").filter(|hash| hash.is_string()) {
-        evidence.insert("client_event_id".into(), hash.clone());
+        if !evidence.contains_key("client_event_id") {
+            evidence.insert("client_event_id".into(), hash.clone());
+        }
     }
     if let Some(seq) = object.get("seq").filter(|seq| seq.is_u64()) {
         evidence.insert("client_seq".into(), seq.clone());
@@ -1067,6 +1071,16 @@ mod tests {
         // Evidence must be an object or the whole batch is refused.
         assert_eq!(sent[3]["evidence"], json!({"payload":"free text"}));
         assert!(sent.iter().all(|event| event.get("payload").is_none()));
+    }
+    // The webview gives a signal its own id when it may also queue it (a slow
+    // or failed native write); that id must survive so both copies match.
+    #[test]
+    fn a_webview_event_id_is_kept_over_the_chain_hash() {
+        let mut event = json!({"kind":"focus_loss","detail":"","ts":1,"seq":2,"hash":"h2",
+            "payload":{"client_event_id":"webview-1"}});
+        wire_event(&mut event);
+        assert_eq!(event["evidence"]["client_event_id"], "webview-1");
+        assert_eq!(event["evidence"]["client_seq"], 2);
     }
     #[test]
     fn rfc3339_utc_matches_known_instants() {

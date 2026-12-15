@@ -82,6 +82,23 @@ export function report(event: QueuedEvent): void {
   enqueue(activeSession, event);
 }
 
+/** The session a signal raised now belongs to (see `report`). */
+export function currentSession(): string | null {
+  return activeSession;
+}
+
+/**
+ * Queue an event for the session that owned it when it was raised, which a
+ * late caller captured then. Never the session active now: by the time a slow
+ * native write fails, the sitting may be over or another candidate may be in.
+ * A session that is no longer active is sent at once, since nothing else will
+ * flush it.
+ */
+export function enqueueFor(sessionUid: string, event: QueuedEvent): void {
+  enqueue(sessionUid, event);
+  if (activeSession !== sessionUid) void flushBeforeExit(sessionUid);
+}
+
 export function pendingCount(sessionUid: string): number {
   return forSession(sessionUid).pendingCount();
 }

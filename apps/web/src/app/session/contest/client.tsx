@@ -127,7 +127,13 @@ import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip } from "./components/FooterTrustStrip";
 import { footerCameraStatus } from "./camera-status";
 import { nextPresenceEvidenceDelay, presenceUnavailableEvent } from "./presence-evidence";
-import { recordProctorSignal, stopNativeRecording } from "./proctor-signal";
+import {
+  endNativeWatchers,
+  flushNativeEvents,
+  recordProctorSignal,
+  setNativeStreamSession,
+  stopNativeRecording,
+} from "./proctor-signal";
 import { createSessionReopener, reopenNotice, type ReopenState } from "./session-reopen";
 import { TopBar } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
@@ -200,6 +206,8 @@ import {
   flush as flushViolationQueue,
   flushBeforeExit as flushViolationsBeforeExit,
   report as reportViolation,
+  currentSession as currentViolationSession,
+  enqueueFor as enqueueViolationFor,
   setActiveSession as setViolationSession,
 } from "@/lib/violation-queue";
 import {
@@ -297,7 +305,13 @@ const SAVE_TIMEOUT_MS = 10_000;
 const MAX_AUTO_LOAD_RETRIES = 20;
 
 // Where a proctoring signal goes: see `recordProctorSignal`.
-const signalDeps = () => ({ bridge: window.__TAURI__, queue: reportViolation });
+// The session is read when the signal is raised: a late fallback still goes
+// to that session, never to whichever is active by then.
+const signalDeps = () => ({
+  bridge: window.__TAURI__,
+  session: currentViolationSession(),
+  enqueue: enqueueViolationFor,
+});
 
 function isContestEditorTheme(value: string | null): value is ContestEditorThemeId {
   return Boolean(value && CONTEST_EDITOR_THEMES.some((theme) => theme.id === value));
@@ -2993,6 +3007,8 @@ export default function ContestPageClient() {
     // What the queue already holds still leaves with the exit photo below.
     sittingOverRef.current = true;
     setViolationSession(null);
+    setNativeStreamSession(null);
+    const watchersEnded = endNativeWatchers(window.__TAURI__);
     try {
       clearSetupHandoff(sessionStorage);
     } catch {
@@ -3028,6 +3044,8 @@ export default function ContestPageClient() {
     }
     cameraStreamRef.current = null;
     setCameraStream(null);
+    // Watchers fall silent before the window leaves full screen.
+    await watchersEnded;
     const release = await releaseDeviceControls();
     const pending = releaseRestoreStatus(release);
     setRestoreStatus(
@@ -3046,8 +3064,8 @@ export default function ContestPageClient() {
   }
 
   // Redirects release native controls without finishing the exam or removing
-  // its recovery record. Revoke upload credentials while retaining the native
-  // recording binding, so teardown evidence remains with the same session.
+  // its recovery record. Upload credentials and the recording binding are
+  // dropped once the release has finished and the spool has been flushed.
   function requestLeave() {
     // Refresh local persistence before describing it in the confirmation.
     let saved = false;
@@ -3110,13 +3128,18 @@ export default function ContestPageClient() {
       );
       const revokeWork = (async () => {
         try {
-          if (window.__TAURI__) {
+          const bridge = window.__TAURI__;
+          if (bridge) {
+            // After the release, so a cleanup failure is still recorded
+            // against the session; then send what is spooled, then disarm.
+            // The binding goes too: nothing at Home belongs to the sitting.
+            await releaseWork.catch(() => false);
+            await flushNativeEvents(bridge);
             await withTimeout(
-              window.__TAURI__.core.invoke("configure_event_stream", {
+              bridge.core.invoke("configure_event_stream", {
                 apiUrl: "",
                 sessionId: null,
                 token: null,
-                preserveBinding: true,
               }),
               5000,
               "Credential cleanup timed out"
@@ -3964,7 +3987,15 @@ export default function ContestPageClient() {
         token: participantToken(),
         deviceId: storedDeviceId(),
       })
-      .catch(() => {});
+      // Until this succeeds a native record would never be uploaded, so
+      // signals take the webview queue (see `recordProctorSignal`).
+      .then(
+        () => setNativeStreamSession(sessionId),
+        (error) => {
+          setNativeStreamSession(null);
+          console.warn("[proctor] native event upload not armed; using the webview queue", error);
+        }
+      );
   }, [sessionId]);
 
   // The Mac slept mid-exam (lid closed, power key, Apple menu). Raised as an

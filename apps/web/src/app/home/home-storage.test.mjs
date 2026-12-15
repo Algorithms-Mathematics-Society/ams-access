@@ -672,6 +672,8 @@ function signOutHarness() {
     clearQueryCache() {},
     hasNativeBridge: () => true,
     withTelemetryTimeout: (promise) => promise,
+    window: {},
+    flushNativeEvents: async () => {},
     invoke: () => {
       calls.cleanup++;
       return new Promise((resolve, reject) => {
@@ -710,6 +712,7 @@ test("repeated sign-out activation owns native cleanup and navigation once", asy
   const h = signOutHarness();
   const first = h.context.signOut();
   const repeats = Array.from({ length: 100 }, () => h.context.signOut());
+  await new Promise((done) => setImmediate(done));
   assert.equal(h.calls.cleanup, 1);
   assert.equal(h.calls.logout, 1);
   h.complete();
@@ -725,11 +728,13 @@ test("repeated sign-out activation owns native cleanup and navigation once", asy
 test("failed sign-out cleanup preserves drafts and permits one deliberate retry", async () => {
   const h = signOutHarness();
   const first = h.context.signOut();
+  await new Promise((done) => setImmediate(done));
   h.fail();
   await first;
   assert.equal(h.context.localStorage.ams_draft, "saved");
   assert.equal(h.calls.timers.length, 0);
   const retry = h.context.signOut();
+  await new Promise((done) => setImmediate(done));
   assert.equal(h.calls.cleanup, 2);
   h.complete();
   await retry;

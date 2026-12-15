@@ -52,6 +52,7 @@ import {
 import { clearQueryCache } from "@/lib/api-client";
 import { openExternal } from "@/lib/open-external";
 import { STORAGE_KEYS } from "@/constants/storage-keys";
+import { flushNativeEvents } from "@/lib/native-events";
 
 type Gate = "checking" | "update" | "confirm" | "signed-in" | "welcome";
 
@@ -73,9 +74,9 @@ function storedDisplayName(): string | null {
  */
 function signOutPreviousCandidate() {
   endParticipantSession("replaced", clearQueryCache);
-  void invoke("configure_event_stream", { apiUrl: "", sessionId: null, token: null }).catch(
-    () => {}
-  );
+  void flushNativeEvents(window.__TAURI__)
+    .then(() => invoke("configure_event_stream", { apiUrl: "", sessionId: null, token: null }))
+    .catch(() => {});
 }
 
 export default function RootPage() {

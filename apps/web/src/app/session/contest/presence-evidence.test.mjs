@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { recordProctorSignal } from "./proctor-signal.ts";
+import { recordProctorSignal, setNativeStreamSession } from "./proctor-signal.ts";
 
 import {
   PRESENCE_EVIDENCE_MAX_MS,
@@ -111,7 +111,14 @@ function mountPresenceEffect(pendingKind, sessionIdRef = { current: "synthetic-s
     sittingOverRef: { current: false },
     // The real recorder: one record per signal, by the native spool.
     recordProctorSignal,
-    signalDeps: () => ({ bridge, queue: (event) => calls.queued.push({ event }) }),
+    signalDeps: () => (
+      setNativeStreamSession("session-1"),
+      {
+        bridge,
+        session: "session-1",
+        enqueue: (_session, event) => calls.queued.push({ event }),
+      }
+    ),
     setObjectHint() {},
     setPresenceStatus() {},
     setFramingHint() {},

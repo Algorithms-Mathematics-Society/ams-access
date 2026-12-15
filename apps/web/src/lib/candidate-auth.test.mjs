@@ -17,6 +17,7 @@ import { createRequire } from "node:module";
 
 import { authHeaders, participantToken } from "./candidate-auth.ts";
 import { createDeviceRelease, releaseRestoreStatus } from "./release-device-controls.ts";
+import { endNativeWatchers, flushNativeEvents } from "../app/session/contest/proctor-signal.ts";
 import { STORAGE_KEYS, finishedContestKey } from "../constants/storage-keys.ts";
 import { bufferKey, isBufferKey } from "../app/session/contest/answer-buffer.ts";
 import { AUTH_RECHECK_MS, onUnauthorized } from "../app/session/contest/auth-loss.ts";
@@ -241,6 +242,8 @@ function homeSignOutHandler(context, name = "signOut") {
     recoveryEpochRef: { current: 0 },
     signOutInFlightRef: { current: false },
     isBufferKey,
+    window: {},
+    flushNativeEvents: async () => {},
     ...context,
   };
   // The shared exit cleanup, against this fixture's cache and store.
@@ -436,6 +439,8 @@ test("native sign-out awaits revocation before deleting recovery data or navigat
     logout,
     hasNativeBridge: () => true,
     setSigningOut() {},
+    // What the native spool holds is sent before the uploader is disarmed.
+    flushNativeEvents: async () => void calls.push("flush"),
     invoke: (command, args) => {
       assert.equal(command, "configure_event_stream");
       assert.deepEqual(args, { apiUrl: "", sessionId: null, token: null });
@@ -447,12 +452,13 @@ test("native sign-out awaits revocation before deleting recovery data or navigat
   });
   const signedOut = handler();
   assert.equal(currentToken(), null);
+  await new Promise((done) => setImmediate(done));
   assert.equal(localStorage.getItem("ams_active_session"), "recoverable");
-  assert.deepEqual(calls, ["revoke"]);
+  assert.deepEqual(calls, ["flush", "revoke"]);
   resolve();
   await signedOut;
   assert.equal(localStorage.getItem("ams_active_session"), null);
-  assert.deepEqual(calls, ["revoke", "navigate"]);
+  assert.deepEqual(calls, ["flush", "revoke", "navigate"]);
 });
 
 test("native sign-out failure retains recovery data and reports a retry instead of success", async () => {
@@ -563,6 +569,9 @@ function contestExitFixture(fail = "", browser = false, hang = "") {
     setRestoreStatus() {},
     sittingOverRef: { current: false },
     setViolationSession() {},
+    setNativeStreamSession() {},
+    endNativeWatchers,
+    flushNativeEvents,
     router: { replace: (path) => calls.push(`redirect:${path}`) },
     window: browser
       ? {}
@@ -587,12 +596,8 @@ function contestExitFixture(fail = "", browser = false, hang = "") {
                 if (hang === command) return new Promise(() => {});
                 if (command === fail) throw Error("native failed");
                 if (command === "configure_event_stream")
-                  assert.deepEqual(args, {
-                    apiUrl: "",
-                    sessionId: null,
-                    token: null,
-                    preserveBinding: true,
-                  });
+                  // C-02: the binding goes too; nothing at Home is the sitting's.
+                  assert.deepEqual(args, { apiUrl: "", sessionId: null, token: null });
                 if (command === "get_platform") return { os: "linux" };
                 if (command === "get_lockdown_restore_status")
                   return { pending: fail === "pending", items: [] };
@@ -721,8 +726,9 @@ test("auth redirect releases all native controls before navigation and retains r
     // Before "camera": the exit frame has to be taken while there is still
     // a stream to take it from.
     "identity-photo",
+    // Watchers fall silent before the window leaves full screen.
+    "end_proctoring_watchers",
     "camera",
-    "configure_event_stream",
     "get_platform",
     "setFullscreen",
     "setAlwaysOnTop",
@@ -731,6 +737,9 @@ test("auth redirect releases all native controls before navigation and retains r
     "disable_keyboard_intercept",
     "disable_network_lockdown",
     "get_lockdown_restore_status",
+    // Then what is spooled is sent, and only then is the uploader disarmed.
+    "flush_event_stream",
+    "configure_event_stream",
     "redirect:/login",
   ]);
   assert.equal(localStorage.getItem("ams_active_session"), "recoverable");

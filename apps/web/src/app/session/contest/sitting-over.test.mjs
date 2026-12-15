@@ -8,7 +8,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { presenceUnavailableEvent, nextPresenceEvidenceDelay } from "./presence-evidence.ts";
-import { recordProctorSignal, stopNativeRecording } from "./proctor-signal.ts";
+import {
+  recordProctorSignal,
+  setNativeStreamSession,
+  stopNativeRecording,
+} from "./proctor-signal.ts";
+import { LEGACY_STORAGE_KEY, ViolationQueue } from "../../../lib/violation-queue-core.ts";
 
 const ts = createRequire(import.meta.url)("typescript");
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -76,7 +81,10 @@ function channels() {
     queued,
     posted,
     bridge,
-    signalDeps: () => ({ bridge, queue: (event) => queued.push(event.kind) }),
+    signalDeps: () => (
+      setNativeStreamSession("session-1"),
+      { bridge, session: "session-1", enqueue: (_session, event) => queued.push(event.kind) }
+    ),
     reportViolation: (event) => queued.push(event.kind),
     postJsonKeepalive: (url, body) => (posted.push(body.category), Promise.resolve({ ok: true })),
   };
@@ -321,6 +329,9 @@ test("the exit teardown ends the sitting before it releases the camera or the de
     {
       sittingOverRef,
       setViolationSession: (value) => order.push(`violation-session:${value}`),
+      setNativeStreamSession: (value) => order.push(`native-stream:${value}`),
+      endNativeWatchers: async () => void order.push("native-watchers-ended"),
+      window: {},
       clearSetupHandoff() {},
       sessionStorage: {},
       readStoredSession: () => null,
@@ -345,6 +356,9 @@ test("the exit teardown ends the sitting before it releases the camera or the de
   assert.deepEqual(order, [
     // The webview queue stops taking reports for this session...
     "violation-session:null",
+    "native-stream:null",
+    // ...native watchers fall silent before anything is released...
+    "native-watchers-ended",
     // ...while what it already holds still leaves with the exit photo.
     "photo:over=true",
     "camera:over=true",
@@ -358,7 +372,7 @@ test("finishing stops native recording only after the device is released, confir
   const stop = finish.indexOf("stopNativeRecording(window.__TAURI__)");
   assert.ok(teardown > 0 && stop > teardown, "stop native recording after the teardown");
   assert.match(finish.slice(teardown, stop), /finally \{/, "also when the finish is not confirmed");
-  // Leaving without finishing keeps the binding: that sitting can be resumed.
+  // Leaving without finishing disarms instead (after a flush), see redirectAfterRelease.
   assert.doesNotMatch(findFunction("redirectAfterRelease"), /stopNativeRecording/);
   assert.doesNotMatch(findFunction("runExitTeardown"), /stopNativeRecording/);
 });
@@ -375,77 +389,228 @@ test("stopNativeRecording asks the desktop to stop recording and tolerates no br
   assert.deepEqual(calls, [["stop_event_recording", undefined]]);
 });
 
-// C-05, the helper itself.
-test("a signal goes to the native spool with its evidence, severity and time, and nowhere else", async () => {
+// C-05, the helper itself. Every signal carries one client_event_id, so a
+// native write and a webview copy of the same signal can be matched.
+const sitting = (overrides = {}) => {
   const native = [];
   const queued = [];
-  recordProctorSignal(
-    {
-      kind: "focus_loss",
-      severity: "warning",
-      detail: "window_blur",
-      evidence: { source: "window_blur" },
+  const deps = {
+    bridge: {
+      core: { invoke: (command, args) => (native.push([command, args]), Promise.resolve()) },
     },
-    {
-      bridge: {
-        core: { invoke: (command, args) => (native.push([command, args]), Promise.resolve()) },
-      },
-      queue: (event) => queued.push(event),
-      now: () => 1234,
-    }
-  );
+    session: "session-1",
+    enqueue: (session, event) => queued.push([session, event]),
+    now: () => 1234,
+    newId: () => "event-1",
+    ...overrides,
+  };
+  return { native, queued, deps };
+};
+const signal = { kind: "focus_loss", severity: "warning", detail: "d", evidence: { a: 1 } };
+const withId = { ...signal, evidence: { a: 1, client_event_id: "event-1" } };
+
+test("a signal goes to the armed native spool with its evidence, severity, time and id, and nowhere else", async () => {
+  setNativeStreamSession("session-1");
+  const h = sitting();
+  recordProctorSignal(signal, h.deps);
   await flush();
-  assert.deepEqual(native, [
+  assert.deepEqual(h.native, [
     [
       "log_proctoring_event",
       {
         kind: "focus_loss",
-        detail: "window_blur",
+        detail: "d",
         timestamp: 1234,
-        payload: { source: "window_blur", severity: "warning" },
+        payload: { a: 1, client_event_id: "event-1", severity: "warning" },
       },
     ],
   ]);
-  assert.deepEqual(queued, []);
+  assert.deepEqual(h.queued, []);
 });
 
-test("without a bridge, or when the native write fails, the webview queue carries the signal once", async () => {
-  const signal = { kind: "focus_loss", severity: "warning", detail: "d", evidence: { a: 1 } };
-  const queued = [];
-  const queue = (event) => queued.push(event);
-  recordProctorSignal(signal, { bridge: undefined, queue });
-  recordProctorSignal(signal, {
-    bridge: { core: { invoke: () => Promise.reject(Error("recorder stopped")) } },
-    queue,
-  });
-  recordProctorSignal(signal, {
+test("without an armed native stream, or when the native write fails, the webview queue carries it once for its session", async () => {
+  // Not armed: no bridge, the room's configure failed, or another session's.
+  for (const armed of [null, "another-session"]) {
+    setNativeStreamSession(armed);
+    const h = sitting();
+    recordProctorSignal(signal, h.deps);
+    recordProctorSignal(signal, { ...h.deps, bridge: undefined });
+    await flush();
+    assert.deepEqual(h.native, []);
+    assert.deepEqual(h.queued, [
+      ["session-1", withId],
+      ["session-1", withId],
+    ]);
+  }
+  setNativeStreamSession("session-1");
+  for (const invoke of [
+    () => Promise.reject(Error("Recorded locally only: no session is armed for upload")),
+    () => {
+      throw Error("bridge gone");
+    },
+  ]) {
+    const h = sitting({ bridge: { core: { invoke } } });
+    recordProctorSignal(signal, h.deps);
+    await flush();
+    assert.deepEqual(h.queued, [["session-1", withId]]);
+  }
+});
+
+test("a native write that hangs falls back after the timeout, once, with the same id", async () => {
+  setNativeStreamSession("session-1");
+  let land;
+  const h = sitting({
     bridge: {
       core: {
-        invoke: () => {
-          throw Error("bridge gone");
-        },
+        invoke: (command, args) => (
+          h.native.push([command, args]),
+          new Promise((resolve) => (land = resolve))
+        ),
       },
     },
-    queue,
+    timeoutMs: 5,
   });
+  recordProctorSignal(signal, h.deps);
+  await new Promise((done) => setTimeout(done, 20));
+  assert.deepEqual(h.queued, [["session-1", withId]]);
+  // The native write lands late: no second webview copy. Both copies carry
+  // event-1, so the server can match them (it does not de-duplicate yet).
+  land();
   await flush();
-  assert.deepEqual(queued, [signal, signal, signal]);
+  assert.equal(h.queued.length, 1);
+  assert.equal(h.native[0][1].payload.client_event_id, "event-1");
 });
 
 test("a routine sample without a severity is recorded natively and never queued", async () => {
-  const queued = [];
-  const native = [];
+  setNativeStreamSession("session-1");
   const sample = { kind: "presence_ok", detail: "ok", evidence: { faces: 1 } };
-  recordProctorSignal(sample, { bridge: undefined, queue: (event) => queued.push(event) });
-  recordProctorSignal(sample, {
+  const h = sitting({
     bridge: {
-      core: { invoke: (_c, args) => (native.push(args.payload), Promise.reject(Error("x"))) },
+      core: { invoke: (_c, args) => (h.native.push(args.payload), Promise.reject(Error("x"))) },
     },
-    queue: (event) => queued.push(event),
   });
+  recordProctorSignal(sample, h.deps);
+  recordProctorSignal(sample, { ...h.deps, bridge: undefined });
   await flush();
-  assert.deepEqual(queued, []);
-  assert.deepEqual(native, [{ faces: 1 }]);
+  assert.deepEqual(h.queued, []);
+  assert.deepEqual(h.native, [{ faces: 1, client_event_id: "event-1" }]);
+});
+
+test("a signal raised with no session running (after Finish) records nothing anywhere", async () => {
+  setNativeStreamSession("session-1");
+  const h = sitting({ session: null });
+  recordProctorSignal(signal, h.deps);
+  await flush();
+  assert.deepEqual([h.native, h.queued], [[], []]);
+});
+
+// V-01: the real webview queue module, as the room wires it. A native write
+// that fails late goes to the session that raised the signal.
+function webviewQueue() {
+  const text = readFileSync(new URL("../../../lib/violation-queue.ts", import.meta.url), "utf8");
+  const tree = ts.createSourceFile("queue.ts", text, ts.ScriptTarget.Latest, true);
+  const body = tree.statements
+    .filter((node) => !ts.isImportDeclaration(node))
+    .map((node) => node.getText(tree))
+    .join("\n")
+    .replace(/\bexport /g, "");
+  const uploads = [];
+  const api = new Function(
+    "ViolationQueue",
+    "LEGACY_STORAGE_KEY",
+    "reportEvents",
+    "localStorage",
+    `${transpile(body)}; return { report, setActiveSession, currentSession, enqueueFor, flush };`
+  )(
+    ViolationQueue,
+    LEGACY_STORAGE_KEY,
+    async (session, events) => void uploads.push([session, events.map((e) => e.detail)]),
+    memoryStorage()
+  );
+  return { api, uploads };
+}
+function memoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => void map.set(key, String(value)),
+    removeItem: (key) => void map.delete(key),
+  };
+}
+const lateFailure = () => {
+  let reject;
+  const bridge = { core: { invoke: () => new Promise((_, r) => (reject = r)) } };
+  return { bridge, fail: () => reject(Error("native recorder failed")) };
+};
+const roomDeps = (api, bridge) => ({
+  bridge,
+  session: api.currentSession(),
+  enqueue: api.enqueueFor,
+});
+
+test("a pre-Finish signal whose native write fails after Finish is still delivered for its session", async () => {
+  const { api, uploads } = webviewQueue();
+  api.setActiveSession("session-A");
+  setNativeStreamSession("session-A");
+  const native = lateFailure();
+  recordProctorSignal({ ...signal, detail: "before finish" }, roomDeps(api, native.bridge));
+  api.setActiveSession(null); // Finish.
+  setNativeStreamSession(null);
+  recordProctorSignal({ ...signal, detail: "after finish" }, roomDeps(api, native.bridge));
+  native.fail();
+  await new Promise((done) => setImmediate(done));
+  await flush();
+  assert.deepEqual(uploads, [["session-A", ["before finish"]]]);
+});
+
+test("a late native failure from candidate A is never queued or sent under candidate B", async () => {
+  const { api, uploads } = webviewQueue();
+  api.setActiveSession("session-A");
+  setNativeStreamSession("session-A");
+  const native = lateFailure();
+  recordProctorSignal({ ...signal, detail: "A's signal" }, roomDeps(api, native.bridge));
+  api.setActiveSession(null);
+  api.setActiveSession("session-B"); // The next candidate is in.
+  native.fail();
+  await new Promise((done) => setImmediate(done));
+  await api.flush("session-B");
+  assert.deepEqual(uploads, [["session-A", ["A's signal"]]]);
+});
+
+test("the room reads the signal's session when it is raised and queues for that session", () => {
+  assert.match(
+    source,
+    /const signalDeps = \(\) => \(\{\s*bridge: window\.__TAURI__,\s*session: currentViolationSession\(\),\s*enqueue: enqueueViolationFor,/
+  );
+  const pane = readFileSync(new URL("./editor-pane.tsx", import.meta.url), "utf8");
+  assert.match(pane, /session: currentSession\(\),\s*enqueue: enqueueFor,/);
+});
+
+test("a native stream the room could not arm is logged and leaves signals on the webview queue", async () => {
+  for (const ok of [true, false]) {
+    const armed = [];
+    const warnings = [];
+    runEffect("native event upload not armed", {
+      sessionId: "session-1",
+      redirectInFlightRef: { current: false },
+      pendingRedirect: null,
+      API_URL: "https://fixture.invalid",
+      participantToken: () => "token",
+      storedDeviceId: () => "device",
+      setNativeStreamSession: (value) => armed.push(value),
+      console: { warn: (...args) => warnings.push(args[0]) },
+      window: {
+        __TAURI__: {
+          core: {
+            invoke: () => (ok ? Promise.resolve() : Promise.reject(Error("timed out"))),
+          },
+        },
+      },
+    });
+    await flush();
+    assert.deepEqual(armed, [ok ? "session-1" : null]);
+    assert.equal(warnings.length, ok ? 0 : 1);
+  }
 });
 
 test("no detector in the room writes the same incident to both uploaders", () => {
