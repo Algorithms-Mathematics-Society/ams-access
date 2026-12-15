@@ -2775,7 +2775,7 @@ export default function ContestPageClient() {
       writeAnswerBuffer(localStorage, sessionId, qId, {
         language: draft.language,
         // Every tab, not just the active one. Scratch tabs were persisted
-        // nowhere at all — not locally and not on the server, which only ever
+        // nowhere at all: not locally and not on the server, which only ever
         // receives the active file.
         files: draft.files,
         activeFileId: draft.fileId,
