@@ -2806,6 +2806,8 @@ export default function ContestPageClient() {
       };
       const retryKey = `ams_pending_submission:${sessionId}:${qId}`;
       let previousRequest = submitKeyRef.current;
+      // A kept key was sent before and its outcome is unknown (B-02).
+      let earlierUnknown = true;
       let storedRaw: string | null;
       try {
         storedRaw = localStorage.getItem(retryKey);
@@ -2855,6 +2857,7 @@ export default function ContestPageClient() {
           ...submittedSource,
           idempotencyKey: newIdempotencyKey(),
         };
+        earlierUnknown = false;
       }
       // The key must survive a crash after server acceptance but before its
       // response arrives. Refuse the POST if this device cannot retain it.
@@ -2904,6 +2907,7 @@ export default function ContestPageClient() {
         // An unexplained 503 leaves the outcome unknown. Sending the same key
         // once more cannot create a second attempt and usually settles it.
         if (caught instanceof ProctorApiError && submitRefusal(caught).probe) {
+          earlierUnknown = true;
           try {
             created = await post();
           } catch (second) {
@@ -2913,7 +2917,7 @@ export default function ContestPageClient() {
         if (!created) {
           if (!(caught instanceof ProctorApiError)) throw caught;
           // See `submitRefusal` for when a key is retired and when it is kept.
-          const refusal = submitRefusal(caught);
+          const refusal = submitRefusal(caught, earlierUnknown);
           if (refusal.retireKey) {
             submitKeyRef.current = null;
             acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;

@@ -603,3 +603,67 @@ test("B-02 a lost reply for a submission the judge later failed frees the next p
   assert.deepEqual(api.keys(), ["key-1", "key-2"]);
   assert.equal(api.live().length, 1);
 });
+
+// B-02 follow-up: press 1 times out while its request is still queued in front
+// of the API; press 2 sends the same key and the API, which has no row yet,
+// answers `submission_storage_unavailable`; then the first request is handled
+// and stores the row. Retiring the key on press 2 made press 3 a second
+// counted submission, after telling the candidate nothing was submitted.
+function timeout(f) {
+  const error = new f.state.ProctorApiError("The server did not respond in time.");
+  error.status = 0;
+  error.code = "TIMEOUT";
+  return error;
+}
+
+test("B-02 a storage failure after a timed-out send of the same key keeps the key", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  const post = f.state.submitSolution;
+  let stalled = null;
+  f.state.submitSolution = async (sessionId, payload) => {
+    if (!stalled) {
+      stalled = () => post(sessionId, payload);
+      throw timeout(f);
+    }
+    return post(sessionId, payload);
+  };
+  await f.submit();
+  assert.equal(f.state.submitKeyRef.current.idempotencyKey, "key-1");
+  api.storageUp = false;
+  await f.submit();
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+  // The stalled first request now reaches the API and is stored.
+  api.storageUp = true;
+  await stalled();
+  await f.submit();
+  assert.deepEqual(api.keys(), ["key-1"]);
+  assert.equal(api.live().length, 1, "one press sequence, one counted submission");
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+});
+
+test("B-02 a storage failure on the replay of an unexplained 503 keeps the key", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.storageUp = false;
+  api.front = ["dropped"];
+  await f.submit();
+  assert.equal(api.posts.length, 2);
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
+
+test("B-02 a storage failure on the first send of a key still retires it", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.storageUp = false;
+  await f.submit();
+  assert.equal(f.state.error, SUBMIT_NOT_STORED_MESSAGE);
+  assert.equal(f.state.submitKeyRef.current, null);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+});

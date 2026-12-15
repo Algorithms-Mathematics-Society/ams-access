@@ -121,6 +121,13 @@ export function shouldPollVerdicts(
  *
  * None of the three means "your attempt was recorded and will be judged",
  * which is what all three used to be reported as.
+ *
+ * `submission_storage_unavailable` is final only when it answers the first send
+ * of the key. If an earlier send of the same key ended unknown (a timeout, a
+ * network error, a bare 5xx), that request may still be queued in front of the
+ * API and store the row after this answer, so the key is kept
+ * (`earlierUnknown`): retiring it made the next press a second counted
+ * submission, after the candidate was told nothing had been submitted.
  */
 export type SubmitRefusal = { retireKey: boolean; probe: boolean; message: string };
 
@@ -131,16 +138,21 @@ export const SUBMIT_NOT_STORED_MESSAGE =
 export const SUBMIT_UNKNOWN_MESSAGE =
   "The judge could not be reached, and this attempt may not have been recorded. Press Submit again in a moment: it retries this same attempt and cannot create a second one.";
 
-export function submitRefusal(error: {
-  status?: number;
-  code?: string;
-  message?: string;
-}): SubmitRefusal {
+export function submitRefusal(
+  error: {
+    status?: number;
+    code?: string;
+    message?: string;
+  },
+  earlierUnknown = false
+): SubmitRefusal {
   if (error.status === 503) {
     if (error.code === "submission_failed")
       return { retireKey: true, probe: false, message: SUBMIT_NOT_COUNTED_MESSAGE };
     if (error.code === "submission_storage_unavailable")
-      return { retireKey: true, probe: false, message: SUBMIT_NOT_STORED_MESSAGE };
+      return earlierUnknown
+        ? { retireKey: false, probe: false, message: SUBMIT_UNKNOWN_MESSAGE }
+        : { retireKey: true, probe: false, message: SUBMIT_NOT_STORED_MESSAGE };
     return { retireKey: false, probe: true, message: SUBMIT_UNKNOWN_MESSAGE };
   }
   return {

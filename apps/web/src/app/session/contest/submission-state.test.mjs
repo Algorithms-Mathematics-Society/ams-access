@@ -277,6 +277,13 @@ test("submitRefusal retires a key only on an answer that is final for that key",
     probe: false,
     message: SUBMIT_NOT_STORED_MESSAGE,
   });
+  // After an earlier send of the same key ended unknown, that request may still
+  // store the row: the key is kept and the outcome stays unknown.
+  assert.deepEqual(submitRefusal({ status: 503, code: "submission_storage_unavailable" }, true), {
+    retireKey: false,
+    probe: false,
+    message: SUBMIT_UNKNOWN_MESSAGE,
+  });
   for (const error of [
     { status: 503, code: "", message: "no queue is configured for dispatch" },
     { status: 503, message: "Request failed (503)." },
