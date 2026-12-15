@@ -514,8 +514,12 @@ fn record_watcher_event(
     detail: &str,
     payload: serde_json::Value,
 ) {
+    when_watching(|| record_proctoring_event(app, kind, detail, payload));
+}
+/// Runs a watcher's record only while the sitting is on.
+fn when_watching(record: impl FnOnce()) {
     if !watchers_silenced() {
-        record_proctoring_event(app, kind, detail, payload);
+        record();
     }
 }
 
@@ -3005,9 +3009,7 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
             // violation. Emission is throttled (once/sec) inside platform-rs.
             let inj_app = app.clone();
             platform_rs::windows::set_injected_input_callback(move |kind, detail| {
-                if !watchers_silenced() {
-                    record_violation(Some(&inj_app), kind, detail);
-                }
+                when_watching(|| record_violation(Some(&inj_app), kind, detail));
             });
 
             // F1 + kiosk: native focus watchdog. Re-asserts fullscreen/foreground
@@ -5124,6 +5126,71 @@ mod event_integration_tests {
             .find("claim_event(id, EventClaim::Recorder)")
             .unwrap();
         assert!(claim < command.find("record_proctoring_event_now(").unwrap());
+    }
+
+    // Review round 2, item 8: the watcher sink itself honours the flag (the
+    // test above only covers the flag), from the end of the sitting until a
+    // session is armed again.
+    #[test]
+    fn watcher_records_are_dropped_while_the_sitting_is_over() {
+        let _globals = uploader_globals();
+        let recorded = std::cell::Cell::new(0);
+        PROCTORING_WATCHERS_SILENCED.store(false, Ordering::SeqCst);
+        when_watching(|| recorded.set(recorded.get() + 1));
+        end_proctoring_watchers();
+        when_watching(|| recorded.set(recorded.get() + 1));
+        assert_eq!(
+            recorded.get(),
+            1,
+            "nothing is recorded after the teardown starts"
+        );
+        arm("https://exam.invalid", "watchers-again");
+        when_watching(|| recorded.set(recorded.get() + 1));
+        assert_eq!(recorded.get(), 2);
+        // Every watcher sink goes through it.
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let sink = &source[source.find("fn record_watcher_event(").unwrap()..];
+        let sink = &sink[..sink.find("\n}\n").unwrap()];
+        assert!(sink.contains("when_watching("));
+        configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    // The upload gate: the background loop and a flush never post the same
+    // batch at the same time.
+    #[test]
+    fn the_loop_and_a_flush_never_post_the_same_batch_together() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        tauri::async_runtime::block_on(async {
+            let (url, requests) = events_endpoint_after(Some(Duration::from_millis(200))).await;
+            let store = spooled_store("gate");
+            let config = arm(&url, "gate");
+            spool(store, &config, 2);
+            let client = reqwest::Client::new();
+            let spawn = |client: reqwest::Client, config: EventSyncConfig| {
+                tauri::async_runtime::spawn(async move {
+                    upload_next_batch(&client, store, &config).await
+                })
+            };
+            let first = spawn(client.clone(), config.clone());
+            let second = spawn(client.clone(), config.clone());
+            let (one, two) = (first.await.unwrap(), second.await.unwrap());
+            assert_eq!(requests.load(Ordering::SeqCst), 1, "one POST for one batch");
+            assert!(matches!(
+                (one, two),
+                (BatchOutcome::Sent, BatchOutcome::Idle) | (BatchOutcome::Idle, BatchOutcome::Sent)
+            ));
+        });
+        configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    #[test]
+    fn a_flush_never_holds_an_exit_for_more_than_five_seconds() {
+        assert_eq!(flush_limit(None), Duration::from_secs(3));
+        assert_eq!(flush_limit(Some(1500)), Duration::from_millis(1500));
+        assert_eq!(flush_limit(Some(60_000)), Duration::from_secs(5));
     }
 
     #[test]

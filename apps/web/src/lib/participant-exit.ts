@@ -62,14 +62,11 @@ export function endParticipantSession(
         // Keep clearing other keys if this one is blocked.
       }
     }
-    // Marked only with a known owner, and never re-marked: a second expired
-    // exit (Home's "Sign in" after the room's 401) has no token to read.
-    if (
-      kind === "expired" &&
-      owner &&
-      !store.getItem(RESUME_OWNER_KEY) &&
-      SESSION_RECORD_KEYS.some((key) => store.getItem(key))
-    )
+    // Marked only with a known owner: a second expired exit (Home's "Sign
+    // in" after the room's 401) has no token to read and must not overwrite
+    // the first exit's mark. (A mark cannot meet a known owner here: only
+    // studentLogin sets a token, and it claims and removes the mark.)
+    if (kind === "expired" && owner && SESSION_RECORD_KEYS.some((key) => store.getItem(key)))
       store.setItem(RESUME_OWNER_KEY, owner);
   } catch {
     // Storage may refuse even enumeration; the token is already gone.

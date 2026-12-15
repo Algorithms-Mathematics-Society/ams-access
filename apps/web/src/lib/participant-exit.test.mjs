@@ -5,7 +5,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 
 import { STORAGE_KEYS, finishedContestKey } from "../constants/storage-keys.ts";
 import { bufferKey } from "../app/session/contest/answer-buffer.ts";
@@ -127,6 +127,7 @@ test("a resume record whose owner is unknown is never handed to whoever signs in
   // An undecodable token, or records left by a build that did not mark them.
   setToken("opaque-token", 3600);
   endParticipantSession("expired", clearCache);
+  assert.equal(localStorage.getItem("ams_resume_owner"), null, "no mark for an unknown owner");
   await signIn(A);
   assert.equal(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), null);
   localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, '{"id":"left-over"}');
@@ -245,4 +246,51 @@ test("every disarm of the native uploader awaits a bounded flush first", () => {
     quit.indexOf("await flushNativeEvents(") < quit.indexOf('invoke("quit_macos_when_idle")'),
     "quitting stops the uploader: flush first"
   );
+});
+
+// Review round 2, item 8: the setup screen never signs anyone out, and its
+// route budget has about 2 KB left. Keep the shared cleanup out of the
+// modules setup loads (reverting 04527c1 would pass the budget by 23 bytes).
+test("the setup screen does not load the sign-out cleanup", () => {
+  const src = fileURLToPath(new URL("..", import.meta.url));
+  const resolve = (from, spec) => {
+    const base = spec.startsWith("@/")
+      ? join(src, spec.slice(2))
+      : spec.startsWith(".")
+        ? join(from, "..", spec)
+        : null;
+    if (!base) return null;
+    for (const candidate of [
+      base,
+      `${base}.ts`,
+      `${base}.tsx`,
+      join(base, "index.ts"),
+      join(base, "index.tsx"),
+    ])
+      try {
+        if (
+          readdirSync(join(candidate, "..")).includes(basename(candidate)) &&
+          /\.tsx?$/.test(candidate)
+        )
+          return candidate;
+      } catch {
+        /* not there */
+      }
+    return null;
+  };
+  const seen = new Set();
+  const queue = [join(src, "app/session/onboarding/page.tsx")];
+  while (queue.length) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const text = readFileSync(file, "utf8");
+    for (const match of text.matchAll(/(?:from|import)\s*\(?\s*"([^"]+)"/g)) {
+      const next = resolve(file, match[1]);
+      if (next && !seen.has(next)) queue.push(next);
+    }
+  }
+  const loaded = [...seen].map((file) => relative(src, file).replaceAll("\\", "/"));
+  assert.ok(loaded.includes("lib/proctor-api.ts"), "the walk reaches proctor-api");
+  assert.ok(!loaded.includes("lib/participant-exit.ts"), "setup must not load participant-exit");
 });

@@ -77,13 +77,16 @@ test("a replaced session starts clean: nothing of the old session is sent under 
   await sync("session-A", "discord", "Discord", s.post);
   await sync("session-B", "", "", s.post);
   assert.deepEqual(s.posts, [["session-A", "blocked_app_started", "Discord"]]);
-  // Seen held before A, never delivered, then the session is replaced.
+  // Seen held before A, never delivered to A, then the session is replaced:
+  // B's own deliveries work, and A's held incident is not one of them.
   const held = createBlockedAppIncidents();
-  const h = server({ fail: 5 });
-  await held(null, "obs", "OBS", h.post);
-  await held("session-A", "", "", h.post); // delivery fails
-  await held("session-B", "", "", h.post);
-  assert.deepEqual(h.posts, []);
+  const posted = [];
+  const onlyB = async (session, ...rest) =>
+    session === "session-B" && (posted.push([session, ...rest]), true);
+  await held(null, "obs", "OBS", onlyB);
+  await held("session-A", "", "", onlyB); // delivery to A fails
+  await held("session-B", "", "", onlyB);
+  assert.deepEqual(posted, []);
 });
 
 test("Finish before the session exists: what was held is never sent", async () => {
@@ -100,15 +103,22 @@ test("Finish before the session exists: what was held is never sent", async () =
   assert.match(client, /void blockedAppIncidentsRef\.current\?\.\(\s*sessionId,/);
 });
 
-test("one delivery at a time: a scan during an in-flight post does not post again", async () => {
-  const sync = createBlockedAppIncidents();
-  const posts = [];
-  let release;
-  const post = (...args) => (posts.push(args), new Promise((done) => (release = done)));
-  const first = sync("session-A", "discord", "Discord", post);
-  await sync("session-A", "discord", "Discord", post);
-  release(true);
-  await first;
-  await sync("session-A", "discord", "Discord", post);
-  assert.equal(posts.length, 1);
-});
+// Fails fast rather than hanging if single flight is lost (every pending
+// post is released, and the test has a short timeout).
+test(
+  "one delivery at a time: a scan during an in-flight post does not post again",
+  { timeout: 2000 },
+  async () => {
+    const sync = createBlockedAppIncidents();
+    const posts = [];
+    const releases = [];
+    const post = (...args) => (posts.push(args), new Promise((done) => releases.push(done)));
+    const first = sync("session-A", "discord", "Discord", post);
+    const second = sync("session-A", "discord", "Discord", post);
+    for (const release of releases.splice(0)) release(true);
+    await Promise.all([first, second]);
+    await sync("session-A", "discord", "Discord", post);
+    for (const release of releases.splice(0)) release(true);
+    assert.equal(posts.length, 1);
+  }
+);
