@@ -11,6 +11,7 @@ import { IconButton } from "@astryxdesign/core/IconButton";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { Bookmark } from "lucide-react";
 import { type ProblemSectionKey } from "./markdown";
+import { problemLetter } from "./problem-letter";
 import { type Question } from "./questions";
 import { Restrictions } from "./Restrictions";
 import { CpDetails } from "./CpDetails";
@@ -79,7 +80,7 @@ export const ProblemPane = memo(function ProblemPane({
         style={{ flexShrink: 0, borderBottom: "var(--border-width) solid var(--color-border)" }}
       >
         <Text type="label">
-          Problem {String.fromCharCode(65 + (question?.order_index ?? activeQ))}
+          Problem {problemLetter(question, question?.order_index ?? activeQ)}
         </Text>
         <Text type="supporting" color="secondary" hasTabularNumbers>
           {activeQ + 1} of {questions.length}
