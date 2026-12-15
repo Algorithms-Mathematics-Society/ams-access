@@ -87,6 +87,44 @@ export async function runNeutralHelpScenes({ openScene, contest, session, captur
     summary.push({ scene, findings });
     await context.close();
   }
+  // At a small window the camera tile must not cover the screen's buttons.
+  for (const viewport of [
+    { width: 390, height: 640 },
+    { width: 1024, height: 640 },
+  ]) {
+    const scene = `NeutralHelp/layout-${viewport.width}x${viewport.height}`;
+    const { page, context } = await openScene(scene, {
+      team: null,
+      viewport,
+      extra: { [team]: (route, json) => json({ detail: "down" }, 503) },
+    });
+    await page.getByRole("button", { name: "Leave workspace", exact: true }).waitFor();
+    await page.waitForFunction(() => Boolean(document.querySelector("video")?.srcObject));
+    await delay(500);
+    const layout = await page.evaluate(() => {
+      const box = (el) => el?.getBoundingClientRect();
+      const tile = box(document.querySelector("#contest-camera-preview"));
+      const buttons = [...document.querySelectorAll("button")]
+        .filter((b) => ["Help", "Leave workspace"].includes(b.textContent.trim()))
+        .map(box);
+      const overlaps = (a, b) =>
+        a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      return {
+        covered: buttons.some((b) => overlaps(tile, b)),
+        buttons: buttons.length,
+        tileVisible: tile.height > 0 && tile.width > 0,
+      };
+    });
+    await capture(page, `neutral-help-layout-${viewport.width}x${viewport.height}`);
+    const findings = [
+      layout.covered && "the camera tile covers Help or Leave workspace",
+      layout.buttons !== 2 && "Help or Leave workspace is missing",
+      !layout.tileVisible && "the camera tile is not shown",
+    ].filter(Boolean);
+    console.log(`HELP ${findings.length ? "FAIL" : "OK  "} ${scene} ${JSON.stringify(layout)}`);
+    summary.push({ scene, findings });
+    await context.close();
+  }
   const failed = summary.filter((s) => s.findings.length);
   assert.equal(
     failed.length,

@@ -5480,19 +5480,12 @@ export default function ContestPageClient() {
           {...teamRoundWaitCopy(lobbyState)}
           onExit={() => void redirectAfterRelease("/home")}
           onHelp={() => setShowSupportChat(true)}
-        />
-        {/* Where the room shows it: bottom left, on screen while waiting. */}
-        <div
-          style={{
-            position: "fixed",
-            left: 0,
-            bottom: 0,
-            width: "calc(var(--spacing-10) * 5.5)",
-            zIndex: 50,
-          }}
         >
-          {cameraTile}
-        </div>
+          {/* In flow below the actions, so it never covers them on a small window. */}
+          <div style={{ width: "calc(var(--spacing-10) * 5.5)", maxWidth: "100%" }}>
+            {cameraTile}
+          </div>
+        </BootScreen>
         {helpRequest(false)}
       </>
     );
