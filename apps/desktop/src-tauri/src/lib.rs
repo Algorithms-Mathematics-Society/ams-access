@@ -490,7 +490,9 @@ struct EventDrain {
     config: EventSyncConfig,
     until: Instant,
 }
-static EVENT_DRAIN: Mutex<Option<EventDrain>> = Mutex::new(None);
+/// One drain per disarmed session: a later session armed and disarmed on the
+/// same machine must not cut off an earlier one's backlog.
+static EVENT_DRAINS: Mutex<Vec<EventDrain>> = Mutex::new(Vec::new());
 const EVENT_DRAIN_WINDOW: Duration = Duration::from_secs(10 * 60);
 // One batch in flight at a time, shared by the background uploader and an
 // explicit flush, so the same batch is never sent twice concurrently.
@@ -600,21 +602,25 @@ fn configure_event_stream_now(
             .clear();
     }
     *recording = next_binding;
-    let mut drain = EVENT_DRAIN
+    let mut drains = EVENT_DRAINS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Drop one session's drain (it is armed again, or replaced by a newer
+    // drain of the same session), revoking its in-flight request.
+    let take_drain = |drains: &mut Vec<EventDrain>, binding: &event_store::SessionBinding| {
+        drains.retain(|drain| {
+            let other = &drain.config.binding != binding;
+            if !other {
+                drain.config.lease.send_replace(true);
+            }
+            other
+        });
+    };
     if let Some(armed) = next.as_ref() {
         // A new sitting: its watchers report again.
         PROCTORING_WATCHERS_SILENCED.store(false, Ordering::SeqCst);
-        if drain
-            .as_ref()
-            .is_some_and(|pending| pending.config.binding == armed.binding)
-        {
-            // The same session armed again: its own config uploads the backlog.
-            if let Some(pending) = drain.take() {
-                pending.config.lease.send_replace(true);
-            }
-        }
+        // The same session armed again: its own config uploads the backlog.
+        take_drain(&mut drains, &armed.binding);
     }
     if let Some(previous) = config.as_ref() {
         previous.lease.send_replace(true);
@@ -625,10 +631,8 @@ fn configure_event_stream_now(
             // Disarmed (or another session armed) with events possibly still
             // spooled: keep delivering them. A fresh lease, so a request still
             // in flight for the old one cannot acknowledge.
-            if let Some(replaced) = drain.take() {
-                replaced.config.lease.send_replace(true);
-            }
-            *drain = Some(EventDrain {
+            take_drain(&mut drains, &previous.binding);
+            drains.push(EventDrain {
                 config: EventSyncConfig {
                     lease: Arc::new(tokio::sync::watch::channel(false).0),
                     ..previous.clone()
@@ -718,11 +722,11 @@ fn acknowledge_current_event_batch(
     let current = event_sync_config()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let drain = EVENT_DRAIN
+    let drains = EVENT_DRAINS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let owns = |candidate: &EventSyncConfig| Arc::ptr_eq(&candidate.lease, &config.lease);
-    if !current.as_ref().is_some_and(owns) && !drain.as_ref().is_some_and(|d| owns(&d.config)) {
+    if !current.as_ref().is_some_and(owns) && !drains.iter().any(|d| owns(&d.config)) {
         return Ok(false);
     }
     store.acknowledge(&config.binding, batch)?;
@@ -955,38 +959,36 @@ async fn upload_next_batch(
     }
 }
 
-/// One attempt on a disarmed session's backlog. True when a batch went out,
-/// so the caller comes straight back for the next one.
+/// The drains still within their window (expired ones are dropped).
+fn live_drains() -> Vec<EventSyncConfig> {
+    let mut drains = EVENT_DRAINS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = Instant::now();
+    drains.retain(|drain| now < drain.until);
+    drains.iter().map(|drain| drain.config.clone()).collect()
+}
+/// Forget a drain whose backlog is delivered or whose token is dead.
+fn end_drain(config: &EventSyncConfig) {
+    EVENT_DRAINS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|drain| !Arc::ptr_eq(&drain.config.lease, &config.lease));
+}
+
+/// One attempt on each disarmed session's backlog. True when any batch went
+/// out (the loop then uses its normal interval rather than a backoff).
 async fn drain_backlog(client: &reqwest::Client, store: &'static event_store::EventStore) -> bool {
-    let pending = {
-        let mut drain = EVENT_DRAIN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if drain
-            .as_ref()
-            .is_some_and(|pending| Instant::now() >= pending.until)
-        {
-            *drain = None;
+    let mut sent = false;
+    for config in live_drains() {
+        let outcome = upload_next_batch(client, store, &config).await;
+        if matches!(outcome, BatchOutcome::Idle | BatchOutcome::Unauthorized) {
+            // Delivered in full, or the token is dead: nothing more to do.
+            end_drain(&config);
         }
-        drain.as_ref().map(|pending| pending.config.clone())
-    };
-    let Some(config) = pending else {
-        return false;
-    };
-    let outcome = upload_next_batch(client, store, &config).await;
-    if matches!(outcome, BatchOutcome::Idle | BatchOutcome::Unauthorized) {
-        // Delivered in full, or the token is dead: nothing more to do.
-        let mut drain = EVENT_DRAIN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if drain
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(&current.config.lease, &config.lease))
-        {
-            *drain = None;
-        }
+        sent |= outcome == BatchOutcome::Sent;
     }
-    outcome == BatchOutcome::Sent
+    sent
 }
 
 /// Upload everything spooled for `config` now, until the spool is empty or
@@ -4759,18 +4761,58 @@ mod event_integration_tests {
             // Leave: the disarm hands the backlog to the drain, which may
             // still acknowledge it; the session's own old lease may not.
             configure_event_stream_now(String::new(), None, None, None, false);
-            let drain = EVENT_DRAIN.lock().unwrap().as_ref().unwrap().config.clone();
+            let drain = drained(&config.binding).unwrap();
             assert_eq!(drain.binding, config.binding);
             assert_eq!(drain.token, "token");
             assert!(!acknowledge_current_event_batch(store, &config, &left).unwrap());
             assert!(acknowledge_current_event_batch(store, &drain, &left).unwrap());
             // Arming the same session again takes the backlog back.
             let again = arm(&url, "flush-timeout");
-            assert!(EVENT_DRAIN.lock().unwrap().is_none());
+            assert!(drained(&config.binding).is_none());
             assert_eq!(again.binding, config.binding);
         });
         configure_event_stream_now(String::new(), None, None, None, false);
-        *EVENT_DRAIN.lock().unwrap() = None;
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    fn drained(binding: &event_store::SessionBinding) -> Option<EventSyncConfig> {
+        EVENT_DRAINS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|drain| &drain.config.binding == binding)
+            .map(|drain| drain.config.clone())
+    }
+
+    // Review round 2, item 3: A leaves with events spooled, then within ten
+    // minutes another session is armed and disarmed on the same machine (A
+    // opens practice, or B signs in and leaves). A's backlog keeps its drain.
+    #[test]
+    fn every_disarmed_session_keeps_its_own_drain() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        let store = spooled_store("drains");
+        let first = arm("https://exam.invalid", "drain-first");
+        spool(store, &first, 3);
+        configure_event_stream_now(String::new(), None, None, None, false);
+        let second = arm("https://exam.invalid", "drain-second");
+        configure_event_stream_now(String::new(), None, None, None, false);
+        let first_drain = drained(&first.binding).expect("the first session's drain survives");
+        assert!(drained(&second.binding).is_some());
+        assert_eq!(EVENT_DRAINS.lock().unwrap().len(), 2);
+        // Both may acknowledge their own session's backlog.
+        let left = store
+            .next_batch(&first.binding, 200, event_store::MAX_BATCH_BYTES)
+            .unwrap()
+            .unwrap();
+        assert_eq!(left.events.len(), 3);
+        assert!(acknowledge_current_event_batch(store, &first_drain, &left).unwrap());
+        // Arming the first session again takes only its own backlog back.
+        arm("https://exam.invalid", "drain-first");
+        assert!(drained(&first.binding).is_none());
+        assert!(drained(&second.binding).is_some());
+        configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
     }
 
     #[test]
@@ -4794,7 +4836,7 @@ mod event_integration_tests {
             assert_eq!(requests.load(Ordering::SeqCst), 0);
         });
         configure_event_stream_now(String::new(), None, None, None, false);
-        *EVENT_DRAIN.lock().unwrap() = None;
+        EVENT_DRAINS.lock().unwrap().clear();
     }
 
     #[test]
@@ -4824,7 +4866,7 @@ mod event_integration_tests {
         arm("https://exam.invalid", "next-sitting");
         assert!(!watchers_silenced());
         configure_event_stream_now(String::new(), None, None, None, false);
-        *EVENT_DRAIN.lock().unwrap() = None;
+        EVENT_DRAINS.lock().unwrap().clear();
     }
 
     #[test]
