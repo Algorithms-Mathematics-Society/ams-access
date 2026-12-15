@@ -19,14 +19,14 @@ import {
   listMySubmissions,
   logout,
   ProctorApiError,
+  SUBMISSION_HISTORY_LIMIT,
 } from "@/lib/proctor-api";
-import { toAttemptRecords, type AttemptRecord } from "@/app/session/contest/attempt-adapter";
+import type { AttemptRecord } from "@/app/session/contest/attempt-adapter";
 import { partialCreditZeroed } from "@/app/session/contest/family-summary";
 import { verdictColor, verdictLabel, isTerminalVerdict } from "@/lib/verdict";
 import { BackToHomeButton } from "@/components/BackToHomeButton";
 import { ResultsLoading } from "./components/ResultsLoading";
-
-type ProblemRow = { label: string; title: string; attempts: AttemptRecord[] };
+import { resultRows, type ProblemRow } from "./results-rows";
 
 function resolveSessionId(contestId: string): string | null {
   for (const key of [STORAGE_KEYS.LAST_SESSION, STORAGE_KEYS.ACTIVE_SESSION]) {
@@ -86,26 +86,19 @@ function ResultsView({ contestId }: { contestId: string }) {
         setError(noSession);
         return;
       }
-      const [index, submissions] = await Promise.all([
-        getContest(contestId, { includeReference: false }),
-        listMySubmissions(sessionId),
-      ]);
-      if (version !== requestVersion.current) return;
-      const attempts = toAttemptRecords(submissions);
-      const attemptsByProblem = new Map<string, AttemptRecord[]>();
-      for (const attempt of attempts) {
-        const group = attemptsByProblem.get(attempt.problem_id);
-        if (group) group.push(attempt);
-        else attemptsByProblem.set(attempt.problem_id, [attempt]);
-      }
-      setContestTitle(index.title);
-      setRows(
-        index.problems.map((problem) => ({
-          label: problem.label,
-          title: problem.title,
-          attempts: attemptsByProblem.get(problem.label) ?? [],
-        }))
+      const newest = listMySubmissions(sessionId);
+      // Keep the session-wide read running beside the paper's; settle it here
+      // so a failed paper read does not leave it unhandled.
+      newest.catch(() => {});
+      const index = await getContest(contestId, { includeReference: false });
+      // The newest page, then each problem's own history when it was full
+      // (V-04), as the contest room reads it.
+      const problemRows = await resultRows(index.problems, SUBMISSION_HISTORY_LIMIT, (label) =>
+        label ? listMySubmissions(sessionId, label) : newest
       );
+      if (version !== requestVersion.current) return;
+      setContestTitle(index.title);
+      setRows(problemRows);
       setUpdatedAt(new Date());
     } catch (caught) {
       if (version !== requestVersion.current) return;
@@ -143,6 +136,7 @@ function ResultsView({ contestId }: { contestId: string }) {
   const failed = latestAttempts.filter(
     (attempt) => attemptState(attempt) === "Judging failed"
   ).length;
+  const unread = rows?.filter((row) => row.incomplete && row.attempts.length === 0).length ?? 0;
 
   return (
     <AppShell height="auto" variant="surface" contentPadding={0}>
@@ -202,10 +196,17 @@ function ResultsView({ contestId }: { contestId: string }) {
                   )}
                   {failed > 0 && <Token label={`${failed} judging failed`} color="red" />}
                   <Token
-                    label={`${rows.length - latestAttempts.length} not submitted`}
+                    label={`${rows.length - latestAttempts.length - unread} not submitted`}
                     color="gray"
                   />
+                  {unread > 0 && <Token label={`${unread} history not loaded`} color="yellow" />}
                 </HStack>
+                {rows.some((row) => row.incomplete) && (
+                  <Text type="supporting">
+                    Some problems' history could not be loaded, so attempts may be missing. Refresh
+                    to try again.
+                  </Text>
+                )}
                 {judging > 0 && (
                   <Text type="supporting">
                     Some verdicts are still pending. Refresh to check for an update.
@@ -216,7 +217,7 @@ function ResultsView({ contestId }: { contestId: string }) {
                     A judging attempt failed. Ask an invigilator if it remains unresolved.
                   </Text>
                 )}
-                {latestAttempts.length === 0 && (
+                {latestAttempts.length === 0 && unread === 0 && (
                   <Text color="secondary">No submissions were recorded for this session.</Text>
                 )}
               </VStack>
@@ -272,11 +273,14 @@ const ProblemResult = memo(function ProblemResult({ row }: { row: ProblemRow }) 
             {row.label}. {row.title}
           </Heading>
           <Text type="supporting">
+            {row.incomplete ? "At least " : ""}
             {row.attempts.length} {row.attempts.length === 1 ? "attempt" : "attempts"}
           </Text>
         </HStack>
         {latest ? (
           <AttemptSummary attempt={latest} />
+        ) : row.incomplete ? (
+          <Text color="secondary">History not loaded. Refresh to try again.</Text>
         ) : (
           <Text color="secondary">Not submitted</Text>
         )}
