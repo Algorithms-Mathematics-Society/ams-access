@@ -38,23 +38,38 @@ export function KeptDraftNotice({
     : restoreFailed
       ? "Restore again to retry saving it."
       : "Restore it to put it back in the editor.";
+  // The action sits under the text, not beside it: beside it, the text
+  // column narrowed and the notice grew tall enough to leave a compact
+  // editor (1024x640) about 7 px high. Inline spans: the description may be
+  // rendered inside a paragraph.
   return (
     <Banner
       status="warning"
       container="section"
       title="Newer saved code was opened"
-      description={`This device had different code for this problem. ${kept}${replacedEarlier ? " It replaces code kept from an earlier restore, which is no longer kept." : ""} ${action}`}
+      description={
+        <span
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            columnGap: "var(--spacing-3)",
+            rowGap: "var(--spacing-1)",
+          }}
+        >
+          <span>{`This device had different code for this problem. ${kept}${replacedEarlier ? " It replaces code kept from an earlier restore, which is no longer kept." : ""} ${action}`}</span>
+          {locked ? null : (
+            <Button
+              label="Restore the text from this device"
+              variant="secondary"
+              size="sm"
+              onClick={onRestore}
+            />
+          )}
+        </span>
+      }
       isDismissable
       onDismiss={onDismiss}
-      endContent={
-        locked ? undefined : (
-          <Button
-            label="Restore the text from this device"
-            variant="secondary"
-            onClick={onRestore}
-          />
-        )
-      }
     />
   );
 }

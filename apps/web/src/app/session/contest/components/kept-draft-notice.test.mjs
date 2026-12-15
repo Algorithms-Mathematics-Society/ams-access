@@ -18,6 +18,10 @@ new Function("require", "exports", js)((name) => {
   return new Proxy({}, { get: (_, key) => String(key) });
 }, exported);
 
+// The notice's sentence and its Restore action, both inside the description.
+const sentence = (banner) => banner.props.description.props.children[0].props.children;
+const restoreButton = (banner) => banner.props.description.props.children[1];
+
 test("the kept-code notice names what happened and restores or discards on request", () => {
   const calls = [];
   const banner = exported.KeptDraftNotice({
@@ -26,14 +30,14 @@ test("the kept-code notice names what happened and restores or discards on reque
   });
   assert.equal(banner.type, "Banner");
   assert.match(banner.props.title, /Newer saved code was opened/);
-  assert.match(banner.props.description, /different code for this problem\. It is kept/);
+  assert.match(sentence(banner), /different code for this problem\. It is kept/);
   assert.equal(banner.props.isDismissable, true);
-  const button = banner.props.endContent;
+  const button = restoreButton(banner);
   assert.equal(button.props.label, "Restore the text from this device");
   button.props.onClick();
   banner.props.onDismiss();
   assert.deepEqual(calls, ["restore", "dismiss"]);
-  assert.doesNotMatch(`${banner.props.title} ${banner.props.description}`, /\u2014/);
+  assert.doesNotMatch(`${banner.props.title} ${sentence(banner)}`, /\u2014/);
 });
 
 // Review F2: when the code could not be stored aside it exists only in this
@@ -44,9 +48,9 @@ test("code that could not be set aside is offered with a plain warning", () => {
     onDismiss: () => {},
     onlyInMemory: true,
   });
-  assert.match(banner.props.description, /could not be set aside on this device/);
-  assert.match(banner.props.description, /not saved here until you restore it or dismiss/);
-  assert.equal(banner.props.endContent.props.label, "Restore the text from this device");
+  assert.match(sentence(banner), /could not be set aside on this device/);
+  assert.match(sentence(banner), /not saved here until you restore it or dismiss/);
+  assert.equal(restoreButton(banner).props.label, "Restore the text from this device");
 });
 
 // Review F6: after the bell the editor is locked; Restore must not rewrite it,
@@ -59,8 +63,8 @@ test("a locked editor offers no restore and says the code stays kept", () => {
     onDismiss: () => {},
     locked: true,
   });
-  assert.equal(banner.props.endContent, undefined);
-  assert.match(banner.props.description, /editor is locked/);
+  assert.equal(restoreButton(banner), null);
+  assert.match(sentence(banner), /editor is locked/);
 });
 
 // V23: Restore put the code in the editor but the device write failed.
@@ -70,9 +74,9 @@ test("a failed Restore says the code is shown, not yet saved, and still kept", (
     onDismiss: () => {},
     restoreFailed: true,
   });
-  assert.match(banner.props.description, /in the editor but could not be saved on this device yet/);
-  assert.match(banner.props.description, /stays kept here/);
-  assert.match(banner.props.description, /Restore again to retry/);
+  assert.match(sentence(banner), /in the editor but could not be saved on this device yet/);
+  assert.match(sentence(banner), /stays kept here/);
+  assert.match(sentence(banner), /Restore again to retry/);
 });
 
 // Review round 5, F6: only one copy is kept; when it replaced an earlier one,
@@ -84,9 +88,9 @@ test("a kept copy that replaced an earlier one says so", () => {
     replacedEarlier: true,
   });
   assert.match(
-    banner.props.description,
+    sentence(banner),
     /replaces code kept from an earlier restore, which is no longer kept/
   );
   const plain = exported.KeptDraftNotice({ onRestore: () => {}, onDismiss: () => {} });
-  assert.doesNotMatch(plain.props.description, /earlier restore/);
+  assert.doesNotMatch(sentence(plain), /earlier restore/);
 });
