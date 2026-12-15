@@ -6,6 +6,7 @@ import {
   sameSource,
   submissionComparison,
   requestFinish,
+  finishReceiptView,
 } from "./contest-confidence.ts";
 const current = { source: "answer", language: "cpp" };
 
@@ -46,7 +47,7 @@ test("finish acknowledgement never covers a failed draft save", async () => {
   assert.deepEqual(
     await requestFinish({
       save: async () => false,
-      finish: async () => ({ ok: true, json: async () => ({}) }),
+      finish: async () => ({ ok: true, json: async () => ({ status: "submitted" }) }),
       wait: async () => {},
     }),
     { confirmed: true, draftSaved: false }
@@ -87,7 +88,7 @@ test("retry can recover both draft and finish acknowledgement", async () => {
   assert.deepEqual(
     await requestFinish({
       save: async () => n > 0,
-      finish: async () => ({ ok: ++n === 2, json: async () => ({}) }),
+      finish: async () => ({ ok: ++n === 2, json: async () => ({ status: "submitted" }) }),
       wait: async () => {},
     }),
     { confirmed: true, draftSaved: true }
@@ -132,8 +133,9 @@ const finishJs = ts.transpileModule(finishHandler.getText(clientAst), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 function finishHarness({
+  replayEntryAnswer = async () => ({ status: "active" }),
   pending = false,
-  finish = async () => ({ ok: true, json: async () => ({}) }),
+  finish = async () => ({ ok: true, json: async () => ({ status: "submitted" }) }),
   withTimeout = (promise) => promise,
 } = {}) {
   const signals = [];
@@ -175,6 +177,17 @@ function finishHarness({
       signals.push(init.signal);
       return finish();
     },
+    window: {},
+    stopNativeRecording() {},
+    finishReceiptView,
+    replayEntry: async () => {
+      state.reentries = (state.reentries ?? 0) + 1;
+      return replayEntryAnswer();
+    },
+    startSession: async () => {
+      state.entries = (state.entries ?? 0) + 1;
+      return { status: "active" };
+    },
     runExitTeardown: async (preserve) => {
       state.releases++;
       if (!preserve) {
@@ -211,7 +224,7 @@ test("failed finish releases controls, preserves recovery, and allows a bounded 
   const h = finishHarness({
     finish: async () => {
       if (offline) throw Error("offline");
-      return { ok: true, json: async () => ({}) };
+      return { ok: true, json: async () => ({ status: "submitted" }) };
     },
   });
   await h.run();
@@ -248,7 +261,7 @@ test("concurrent finish clicks run only one request and one cleanup", async () =
   await Promise.resolve();
   await h.run();
   assert.equal(h.state.calls, 1);
-  accept({ ok: true, json: async () => ({}) });
+  accept({ ok: true, json: async () => ({ status: "submitted" }) });
   await first;
   assert.equal(h.state.calls, 1);
   assert.equal(h.signals[0].aborted, false);
@@ -318,7 +331,7 @@ test("late finish acknowledgement after intentional leave cannot clear session r
   while (!acknowledge) await Promise.resolve();
   h.leavingWorkspaceRef.current = true;
   h.state.active = "newer-session";
-  acknowledge({ ok: true, json: async () => ({}) });
+  acknowledge({ ok: true, json: async () => ({ status: "submitted" }) });
   await pending;
   assert.equal(h.state.active, "newer-session");
   assert.equal(h.state.releases, 0);
@@ -341,4 +354,181 @@ test("leaving during a failed finish prevents further network attempts", async (
   assert.equal(h.state.calls, 1);
   assert.equal(h.state.releases, 0);
   assert.equal(h.state.active, "session-1");
+});
+
+// C-01: ams-api's finish only moves an ACTIVE session to SUBMITTED. Once the
+// end-of-contest sweep has marked the session abandoned (about a minute after
+// the end) it answers 200 with status "abandoned" and changes nothing.
+const sweptSession = { status: "abandoned", phase: "ended", ended_at: "2026-12-15T10:00:00Z" };
+
+test("a finish answered 200 for a session the server already closed is not a confirmed finish", async () => {
+  let calls = 0;
+  const receipt = await requestFinish({
+    save: async () => true,
+    finish: async () => {
+      calls++;
+      return { ok: true, json: async () => sweptSession };
+    },
+    wait: async () => {},
+  });
+  assert.deepEqual(receipt, { confirmed: false, closedByServer: true, draftSaved: true });
+  assert.equal(calls, 1, "the server's answer is final: retrying cannot change it");
+});
+
+// V-06 / review item 6: finish answers 200 whatever the session's status,
+// so only "submitted" is a confirmed finish. The server has answered, so
+// asking again inside one Finish would get the same answer.
+for (const [body, expected] of [
+  [{ status: "submitted" }, { confirmed: true }],
+  [
+    { status: "abandoned", phase: "ended" },
+    { confirmed: false, closedByServer: true },
+  ],
+  [
+    { status: "abandoned", phase: "running" },
+    { confirmed: false, reopenable: true },
+  ],
+  [
+    { status: "terminated", phase: "running" },
+    { confirmed: false, terminated: true },
+  ],
+  [{ status: "pending" }, { confirmed: false }],
+  [{ status: "active" }, { confirmed: false }],
+  [{ status: "unknown" }, { confirmed: false }],
+  [{ status: null }, { confirmed: false }],
+  [{}, { confirmed: false }],
+  [null, { confirmed: false }],
+  [[], { confirmed: false }],
+  ["<html>error</html>", { confirmed: false }],
+  [Error("not JSON"), { confirmed: false }],
+])
+  test(`a finish answered 200 with ${JSON.stringify(body instanceof Error ? "unreadable" : body)} confirms only a submitted session`, async () => {
+    let calls = 0;
+    const receipt = await requestFinish({
+      save: async () => true,
+      finish: async () => (
+        calls++,
+        {
+          ok: true,
+          json: async () => {
+            if (body instanceof Error) throw body;
+            return body;
+          },
+        }
+      ),
+      wait: async () => {},
+    });
+    assert.deepEqual(receipt, { ...expected, draftSaved: true });
+    assert.equal(calls, 1);
+  });
+
+test("the receipt view: settled only when the server's answer is final", () => {
+  const view = (receipt) => finishReceiptView({ draftSaved: true, confirmed: false, ...receipt });
+  assert.deepEqual(view({ confirmed: true }), { view: "submitted", settled: true });
+  assert.deepEqual(view({ closedByServer: true }), { view: "closed", settled: true });
+  assert.deepEqual(view({ terminated: true }), { view: "terminated", settled: true });
+  // Not finished: Home keeps the session to resume and the receipt offers Retry finish.
+  assert.deepEqual(view({ reopenable: true }), { view: "running", settled: false });
+  assert.deepEqual(view({}), { view: "error", settled: false });
+});
+
+const terminatedSession = { status: "terminated", phase: "running" };
+test("a session an invigilator ended is not shown as finished, and is not retried", async () => {
+  const h = finishHarness({
+    finish: async () => ({ ok: true, json: async () => terminatedSession }),
+  });
+  await h.run();
+  assert.equal(h.state.phase, "terminated");
+  assert.equal(h.state.releases, 1);
+  assert.equal(h.exitInFlightRef.current, true);
+});
+
+test("an unreadable 200 releases the device, keeps the session to resume and offers Retry finish", async () => {
+  const h = finishHarness({ finish: async () => ({ ok: true, json: async () => null }) });
+  await h.run();
+  assert.equal(h.state.phase, "error");
+  assert.equal(h.state.active, "session-1");
+  assert.equal(h.state.releases, 1);
+  assert.equal(h.exitInFlightRef.current, false);
+});
+
+// Review round 3, F5: finishing never enters the session again. The device is
+// released right after the finish; a session reopened then, and left
+// unfinished, would be active with no lockdown, camera or recording.
+test("abandoned in a contest running again: no re-entry, not finished, not marked finished", async () => {
+  const h = finishHarness({
+    finish: async () => ({
+      ok: true,
+      json: async () => ({ status: "abandoned", phase: "running" }),
+    }),
+  });
+  await h.run();
+  assert.equal(h.state.reentries, undefined, "no POST /participant/sessions from Finish");
+  assert.equal(h.state.entries ?? 0, 0);
+  assert.equal(h.state.calls, 1);
+  assert.equal(h.state.phase, "running");
+  // The resume record stays: Home offers re-entry, not a Finished card.
+  assert.equal(h.state.active, "session-1");
+  assert.equal(h.state.last, null);
+});
+
+test("Finish and the exit teardown never send the entry request", () => {
+  for (const name of ["handleSubmitConfirmed", "runExitTeardown", "redirectAfterRelease"]) {
+    const body = new RegExp(`function ${name}\\([\\s\\S]*?\\n  \\}\\n`).exec(clientSource)?.[0];
+    assert.ok(body, name);
+    assert.doesNotMatch(body, /replayEntry|startSession|rememberEntryAttempt/, name);
+  }
+});
+
+test("the receipts for an ended or extended session say what happened, and claim no finish", () => {
+  for (const [state, says] of [
+    ["terminated", /invigilator ended your session/],
+    [
+      "running",
+      /closed your session when the contest ended.*submitted before then counts.*Home and enter the contest again/,
+    ],
+  ]) {
+    const block = new RegExp(
+      `timeUpState === "${state}" && \\(([\\s\\S]*?)\\n          \\)\\}`
+    ).exec(clientSource);
+    assert.ok(block, state);
+    const copy = block[1].replace(/\s+/g, " ");
+    assert.match(copy, says);
+    assert.doesNotMatch(copy, /finish confirmed|acknowledged|\u2014/i);
+  }
+  // Retry finish is for an unconfirmed finish only, never the "running" receipt.
+  assert.match(clientSource, /\{timeUpState === "error" && \(\s*<Button label="Retry finish"/);
+  assert.equal(clientSource.match(/<Button label="Retry finish"/g)?.length, 1);
+});
+
+test("a session closed by the server ends the sitting without claiming a confirmation or offering a retry", async () => {
+  const h = finishHarness({ finish: async () => ({ ok: true, json: async () => sweptSession }) });
+  await h.run();
+  assert.deepEqual(h.state, {
+    // The session is closed on the server: nothing is left to resume.
+    active: null,
+    last: "session-1",
+    phase: "closed",
+    error: null,
+    calls: 1,
+    releases: 1,
+  });
+  // Retry finish stays disarmed: the server would answer the same again.
+  assert.equal(h.exitInFlightRef.current, true);
+  await h.run();
+  assert.equal(h.state.calls, 1);
+});
+
+test("the receipt for a session closed by the server is truthful and calm", () => {
+  const closed = /timeUpState === "closed" && \(([\s\S]*?)\n          \)\}/.exec(clientSource);
+  assert.ok(closed, "the finish receipt must have its own closed-by-server state");
+  const copy = closed[1].replace(/\s+/g, " ");
+  assert.match(copy, /closed (this|your) session when the contest ended/i);
+  assert.match(copy, /submitted before the end .*(recorded|safe)/i);
+  assert.doesNotMatch(copy, /finish confirmed|acknowledged that this session is finished/i);
+  assert.doesNotMatch(copy, /abandon|error|fail|invigilator|\u2014/i);
+  // A device save that failed at the end is reported here too, as on a confirmed finish.
+  assert.match(closed[1], /\{submitWarning && \(\s*<Banner\s+status="warning"/);
+  // Restoration retry after a closed session must not resurrect its recovery record.
+  assert.doesNotMatch(clientSource, /runExitTeardown\(timeUpState !== "submitted"\)/);
 });

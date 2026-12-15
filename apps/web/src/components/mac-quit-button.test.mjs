@@ -36,7 +36,11 @@ function harness(os, quit = async () => {}) {
   };
   vm.runInNewContext(code, {
     exports,
+    window: {},
     require(name) {
+      // What the native spool holds is sent before quitting (bounded).
+      if (name === "@/lib/native-events")
+        return { flushNativeEvents: async () => void calls.push("flush_event_stream") };
       if (name === "react") return react;
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "@ams/api-client")
@@ -84,7 +88,8 @@ test("double-click sends one native exit; refusal is readable and retryable", as
   const click = h.render().props.children[0].props.onClick;
   const a = click(),
     b = click();
-  assert.deepEqual(h.calls, ["get_platform", "quit_macos_when_idle"]);
+  await flush();
+  assert.deepEqual(h.calls, ["get_platform", "flush_event_stream", "quit_macos_when_idle"]);
   reject("Use the contest exit control");
   await Promise.all([a, b]);
   const tree = h.render();

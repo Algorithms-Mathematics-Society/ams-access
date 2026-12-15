@@ -323,11 +323,8 @@ function FaceCalibrationAttempt({
 
               if (!owns(generation)) return;
               if (!result?.face_verified) {
+                // save_face_image already recorded face_capture_rejected (C-05).
                 const reason = result?.rejection_reason ?? "save_failed";
-                void invoke("log_violation", {
-                  kind: "face_capture_rejected",
-                  detail: `Backend rejected face image: ${reason}`,
-                });
                 setCaptureRejections((n) => n + 1);
                 if (!fallbackStartedRef.current)
                   resetCaptureAttempt(`Capture rejected: ${reason.replace(/_/g, " ")}`);

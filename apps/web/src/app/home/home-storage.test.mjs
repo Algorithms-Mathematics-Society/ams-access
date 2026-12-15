@@ -5,6 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { approvalMessage } from "./components/approval-feedback.ts";
 import { finishedContestKey } from "../../constants/storage-keys.ts";
+import { endParticipantSession } from "../../lib/participant-exit.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8").replaceAll(
   "\r\n",
   "\n"
@@ -323,7 +324,8 @@ test("sign-out prevents an earlier verification response from restoring saved re
   h.context.logout = () => {};
   h.context.clearQueryCache = () => {};
   h.context.hasNativeBridge = () => false;
-  h.context.DEVICE_SCOPED_KEYS = new Set();
+  h.context.endParticipantSession = (kind, clearCache) =>
+    endParticipantSession(kind, clearCache, storage);
   h.context.setTimeout = () => 1;
   h.context.router = { push: () => assert.fail("navigation should remain delayed") };
   vm.runInNewContext(signOutCode, h.context);
@@ -670,6 +672,8 @@ function signOutHarness() {
     clearQueryCache() {},
     hasNativeBridge: () => true,
     withTelemetryTimeout: (promise) => promise,
+    window: {},
+    flushNativeEvents: async () => {},
     invoke: () => {
       calls.cleanup++;
       return new Promise((resolve, reject) => {
@@ -683,7 +687,8 @@ function signOutHarness() {
         delete this[key];
       },
     },
-    DEVICE_SCOPED_KEYS: new Set(),
+    endParticipantSession: (kind, clearCache) =>
+      endParticipantSession(kind, clearCache, context.localStorage),
     setTimeout(callback) {
       calls.timers.push(callback);
     },
@@ -707,6 +712,7 @@ test("repeated sign-out activation owns native cleanup and navigation once", asy
   const h = signOutHarness();
   const first = h.context.signOut();
   const repeats = Array.from({ length: 100 }, () => h.context.signOut());
+  await new Promise((done) => setImmediate(done));
   assert.equal(h.calls.cleanup, 1);
   assert.equal(h.calls.logout, 1);
   h.complete();
@@ -722,11 +728,13 @@ test("repeated sign-out activation owns native cleanup and navigation once", asy
 test("failed sign-out cleanup preserves drafts and permits one deliberate retry", async () => {
   const h = signOutHarness();
   const first = h.context.signOut();
+  await new Promise((done) => setImmediate(done));
   h.fail();
   await first;
   assert.equal(h.context.localStorage.ams_draft, "saved");
   assert.equal(h.calls.timers.length, 0);
   const retry = h.context.signOut();
+  await new Promise((done) => setImmediate(done));
   assert.equal(h.calls.cleanup, 2);
   h.complete();
   await retry;

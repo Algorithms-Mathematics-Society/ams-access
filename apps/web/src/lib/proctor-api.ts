@@ -198,6 +198,40 @@ function clearSignedInSupportReceipt(): void {
   }
 }
 
+// What this device remembers about one participant's sittings. Not the device
+// id or theme (the machine's), and not draft buffers (work that may exist
+// nowhere else).
+export const PARTICIPANT_RECORD_KEYS: readonly string[] = [
+  STORAGE_KEYS.ACTIVE_SESSION,
+  STORAGE_KEYS.LAST_SESSION,
+  STORAGE_KEYS.ACTIVE_CONTEST,
+  STORAGE_KEYS.ACTIVE_CONTEST_TITLE,
+  STORAGE_KEYS.DISPLAY_NAME,
+  STORAGE_KEYS.UNLOCKED_CONTESTS,
+];
+// Whose resume record an expired sign-in left behind.
+export const RESUME_OWNER_KEY = "ams_resume_owner";
+// The session records an expired sign-in keeps for the same participant.
+export const SESSION_RECORD_KEYS: readonly string[] = [
+  STORAGE_KEYS.ACTIVE_SESSION,
+  STORAGE_KEYS.LAST_SESSION,
+];
+
+/** A resume record survives a sign-in only for the participant it was kept for. */
+function claimResumeRecord(): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    const owner = store.getItem(RESUME_OWNER_KEY);
+    store.removeItem(RESUME_OWNER_KEY);
+    if (owner && owner === currentParticipantUid()) return;
+    store.removeItem(STORAGE_KEYS.ACTIVE_SESSION);
+    store.removeItem(STORAGE_KEYS.LAST_SESSION);
+  } catch {
+    // Home verifies a stored session with the server before offering it.
+  }
+}
+
 export function setToken(value: string | null, expiresInSeconds?: number): void {
   const store = storage();
   // `setToken` is used for successful sign-in and sign-out. Either boundary
@@ -259,12 +293,7 @@ export function restoreToken(): boolean {
         "ams_participant_token",
         "ams_participant_token_expires_at",
         "ams_candidate_token",
-        STORAGE_KEYS.ACTIVE_SESSION,
-        STORAGE_KEYS.LAST_SESSION,
-        STORAGE_KEYS.ACTIVE_CONTEST,
-        STORAGE_KEYS.ACTIVE_CONTEST_TITLE,
-        STORAGE_KEYS.DISPLAY_NAME,
-        STORAGE_KEYS.UNLOCKED_CONTESTS,
+        ...PARTICIPANT_RECORD_KEYS,
       ]) {
         try {
           store.removeItem(key);
@@ -685,6 +714,7 @@ export async function studentLogin(loginId: string, password: string): Promise<L
     password: password.trim(),
   });
   setToken(result.token, result.expires_in);
+  claimResumeRecord();
   noteServerTime(result.server_time);
   return result;
 }

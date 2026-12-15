@@ -35,6 +35,7 @@ import {
   restoreToken,
   serverNow,
 } from "@/lib/proctor-api";
+import { endParticipantSession } from "@/lib/participant-exit";
 
 // ── Types ──────────────────────────────────────────────────────
 import type {
@@ -96,15 +97,8 @@ import {
   setupAttemptId,
 } from "@/app/session/onboarding/setup-authorization";
 import { deriveContestantReadiness } from "./components/readiness-context";
+import { flushNativeEvents } from "@/lib/native-events";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
-
-// Keys that belong to the machine, not the candidate, so sign-out keeps them.
-// The device id is what waivers and resume continuity are scoped to; a fresh
-// one makes the next sign-in on this machine look like a different device.
-const DEVICE_SCOPED_KEYS: ReadonlySet<string> = new Set([
-  STORAGE_KEYS.DEVICE_ID,
-  STORAGE_KEYS.THEME,
-]);
 
 /** The participant API's contest shape, in the one the home UI already reads.
  *
@@ -1117,6 +1111,7 @@ export default function HomePage() {
     clearQueryCache();
     try {
       if (hasNativeBridge()) {
+        await flushNativeEvents(window.__TAURI__);
         await withTelemetryTimeout(
           invoke("configure_event_stream", { apiUrl: "", sessionId: null, token: null })
         );
@@ -1131,17 +1126,7 @@ export default function HomePage() {
       return;
     }
     try {
-      Object.keys(localStorage)
-        .filter((key) => key.startsWith("ams_") && !DEVICE_SCOPED_KEYS.has(key))
-        .forEach((key) => {
-          try {
-            localStorage.removeItem(key);
-          } catch {
-            // Keep clearing other keys if this one is blocked.
-          }
-        });
-    } catch {
-      // Storage may be inaccessible even to enumeration; sign-out still navigates.
+      endParticipantSession("signed-out", clearQueryCache);
     } finally {
       setTimeout(() => router.push("/"), 600);
     }
@@ -1172,8 +1157,7 @@ export default function HomePage() {
         <AstryxButton
           label="Sign in"
           onClick={() => {
-            logout();
-            clearQueryCache();
+            endParticipantSession("expired", clearQueryCache);
             router.push("/login");
           }}
         />

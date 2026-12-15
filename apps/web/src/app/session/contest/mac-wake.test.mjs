@@ -80,6 +80,7 @@ function harness(options = {}) {
       },
     },
     authHeaders: () => ({ Authorization: "test" }),
+    sittingOverRef: { current: false },
     postJsonKeepalive: (url, body, init) => {
       const call = { url, body, init, at: now };
       calls.push(call);

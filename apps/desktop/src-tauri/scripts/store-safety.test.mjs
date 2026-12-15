@@ -355,5 +355,9 @@ test("native HTTPS shares platform trust and preserves certificate and hostname 
     /fn platform_http_client_builder\(\) -> reqwest::ClientBuilder \{\s*reqwest::Client::builder\(\)\s*\}/
   );
   assert.equal((source.match(/reqwest::Client::builder\(\)/g) ?? []).length, 1);
-  assert.equal((source.match(/platform_http_client_builder\(\)/g) ?? []).length, 4);
+  // The definition plus every native client: the event uploader, its bounded
+  // flush before a disarm, the readiness report and the reachability probe.
+  // A new client must be counted here, so none is built around the platform
+  // trust policy.
+  assert.equal((source.match(/platform_http_client_builder\(\)/g) ?? []).length, 5);
 });
