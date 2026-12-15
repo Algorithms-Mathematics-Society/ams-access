@@ -124,7 +124,7 @@ import { useFocusTrap } from "./components/hooks";
 import { BootScreen, ContestLoadErrorScreen, entryWaitPhase } from "./components/GateScreens";
 import { teamRoundUnresolved, teamRoundWaitCopy } from "./team-entry-view";
 import { finishLockNotice } from "./finish-lock";
-import { editorOwnsEscape } from "./escape-ownership";
+import { escapeReachesPage } from "./escape-ownership";
 import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay";
 import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip } from "./components/FooterTrustStrip";
@@ -4577,7 +4577,7 @@ export default function ContestPageClient() {
     function blockShortcuts(e: KeyboardEvent) {
       const blocked =
         e.key === "F11" ||
-        (e.key === "Escape" && !editorOwnsEscape(e)) ||
+        (e.key === "Escape" && !escapeReachesPage(e)) ||
         e.key === "PrintScreen" ||
         (e.altKey && (e.key === "Tab" || e.key === "F4" || e.key === "Escape")) ||
         (e.metaKey && isBlockedCmdShortcut(e)) ||

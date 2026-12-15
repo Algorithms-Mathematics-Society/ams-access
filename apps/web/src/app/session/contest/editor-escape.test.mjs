@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { editorOwnsEscape, EDITOR_KEYS_HINT } from "./escape-ownership.ts";
+import { editorOwnsEscape, escapeReachesPage, EDITOR_KEYS_HINT } from "./escape-ownership.ts";
 
 // The real window-level shortcut blocker from the contest page, run against fake events.
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -22,11 +22,16 @@ assert.ok(blocker, "blockShortcuts must exist in client.tsx");
 const blockShortcuts = new Function(
   "isBlockedCmdShortcut",
   "editorOwnsEscape",
+  "escapeReachesPage",
   `${ts.transpileModule(blocker.getText(ast), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}; return blockShortcuts;`
-)(() => false, editorOwnsEscape);
+)(() => false, editorOwnsEscape, escapeReachesPage);
 
-const inside = { closest: (selector) => (selector === ".cm-editor" ? {} : null) };
-const outside = { closest: () => null };
+// A fake element that matches the listed simple selectors (itself or an ancestor).
+const within = (...matches) => ({
+  closest: (selector) => (selector.split(",").some((s) => matches.includes(s.trim())) ? {} : null),
+});
+const inside = within(".cm-editor");
+const outside = within();
 function press(key, target, mods = {}) {
   const event = {
     key,
@@ -75,4 +80,20 @@ test("Escape everywhere else, and any modified Escape, is still blocked", () => 
 
 test("the editor tells keyboard users how to leave it", () => {
   assert.match(EDITOR_KEYS_HINT, /Escape, then Tab/);
+});
+
+test("Escape reaches a dismissible dialog, so Help, Leave and the camera warning close on it (V-10)", () => {
+  // A contest overlay whose focus trap has a dismiss callback marks itself.
+  for (const target of [within("[data-escape-dismiss]"), within("dialog[open]")]) {
+    const event = press("Escape", target);
+    assert.equal(event.prevented, false);
+    assert.equal(event.stopped, false);
+  }
+  // Modified Escape stays blocked even there.
+  assert.equal(press("Escape", within("dialog[open]"), { altKey: true }).prevented, true);
+  assert.equal(press("Escape", within("[data-escape-dismiss]"), { ctrlKey: true }).prevented, true);
+  // An overlay that is deliberately not dismissible (announcement, finish
+  // receipt, blocked app) has no marker: Escape is still swallowed there.
+  assert.equal(press("Escape", within("[role=dialog]")).prevented, true);
+  assert.equal(escapeReachesPage({ key: "Escape", target: outside }), false);
 });

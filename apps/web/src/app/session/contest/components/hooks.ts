@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { countdownPhase, type CountdownPhase } from "../countdown";
 import { serverNow } from "@/lib/proctor-api";
+import { acquireOrdinaryEscape, ESCAPE_DISMISS_ATTRIBUTE } from "../escape-ownership";
 import {
   countdownLabel,
   formatRemaining,
@@ -25,6 +26,9 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean, onEscape?: 
       (el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true"
     );
     (focusable[0] ?? trappedRoot).focus({ preventScroll: true });
+    // A dismissible dialog owns Escape: the page and native blockers let it through (V-10).
+    const releaseEscape = onEscape ? acquireOrdinaryEscape() : null;
+    if (onEscape) trappedRoot.setAttribute(ESCAPE_DISMISS_ATTRIBUTE, "");
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape" && onEscape) {
@@ -57,6 +61,8 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean, onEscape?: 
     document.addEventListener("keydown", handleKeyDown, true);
     return () => {
       document.removeEventListener("keydown", handleKeyDown, true);
+      trappedRoot.removeAttribute(ESCAPE_DISMISS_ATTRIBUTE);
+      releaseEscape?.();
       // A higher-priority dialog may already own focus when this trap pauses.
       // Restore only if focus still belongs to this dialog (or its removed DOM).
       if (

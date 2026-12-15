@@ -1,6 +1,7 @@
 "use client";
 
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { acquireOrdinaryEscape } from "@/app/session/contest/escape-ownership";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
 
@@ -50,6 +51,10 @@ export function AccessDialog({
       });
     };
   }, [open, labelId, shouldRestoreFocus]);
+
+  // Every caller is dismissible (purpose "form"): while open, the desktop's
+  // native keyboard hook lets Escape through so the dialog can close (V-10).
+  useEffect(() => (open ? acquireOrdinaryEscape() : undefined), [open]);
 
   return (
     <Dialog

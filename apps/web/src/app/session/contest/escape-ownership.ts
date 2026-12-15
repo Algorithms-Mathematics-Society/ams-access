@@ -32,20 +32,14 @@ export function acquireOrdinaryEscape(): () => void {
   };
 }
 
-/**
- * Bare Escape inside the code editor belongs to CodeMirror (D-09). Tab indents
- * there, and Escape then Tab is its documented way out; the contest's window
- * blocker swallowed that Escape, so keyboard users were trapped. The native
- * hook already lets Escape through while the editor has focus (above); the
- * page now does too. Modified Escape stays blocked everywhere.
- */
-export function editorOwnsEscape(e: {
+type EscapeEvent = {
   key: string;
-  altKey: boolean;
-  ctrlKey: boolean;
-  metaKey: boolean;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
   target: EventTarget | null;
-}): boolean {
+};
+function bareEscapeWithin(e: EscapeEvent, selector: string): boolean {
   const target = e.target as { closest?: (selector: string) => unknown } | null;
   return (
     e.key === "Escape" &&
@@ -53,8 +47,36 @@ export function editorOwnsEscape(e: {
     !e.ctrlKey &&
     !e.metaKey &&
     typeof target?.closest === "function" &&
-    target.closest(".cm-editor") != null
+    target.closest(selector) != null
   );
+}
+
+/**
+ * Bare Escape inside the code editor belongs to CodeMirror (D-09). Tab indents
+ * there, and Escape then Tab is its documented way out; the contest's window
+ * blocker swallowed that Escape, so keyboard users were trapped. The native
+ * hook already lets Escape through while the editor has focus (above); the
+ * page now does too. Modified Escape stays blocked everywhere.
+ */
+export function editorOwnsEscape(e: EscapeEvent): boolean {
+  return bareEscapeWithin(e, ".cm-editor");
+}
+
+/** Set by a focus trap that has a dismiss callback (components/hooks.ts). */
+export const ESCAPE_DISMISS_ATTRIBUTE = "data-escape-dismiss";
+
+/**
+ * Whether the contest's window blocker lets a bare Escape through: in the
+ * editor (D-09), or in a dialog that decides for itself (V-10). That is an
+ * open native dialog, whose own handler keeps a "required" one open (the
+ * network dialog), or an overlay whose focus trap was given a dismiss
+ * callback (Help, the camera-off warning). Overlays that must not be
+ * dismissed (announcement, finish receipt, blocked app) carry no marker and
+ * still never see Escape. Everything the blocker stops apart from that is
+ * unchanged.
+ */
+export function escapeReachesPage(e: EscapeEvent): boolean {
+  return bareEscapeWithin(e, `.cm-editor, dialog[open], [${ESCAPE_DISMISS_ATTRIBUTE}]`);
 }
 
 /** Read by screen readers on the editor (its accessible description). */
