@@ -123,6 +123,7 @@ import { type Question, type ContestMeta } from "./components/questions";
 import { useFocusTrap } from "./components/hooks";
 import { BootScreen, ContestLoadErrorScreen, entryWaitPhase } from "./components/GateScreens";
 import { teamRoundUnresolved, teamRoundWaitCopy } from "./team-entry-view";
+import { finishLockNotice } from "./finish-lock";
 import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay";
 import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip } from "./components/FooterTrustStrip";
@@ -4869,7 +4870,7 @@ export default function ContestPageClient() {
       : !paperIsOpen({ endsAtMs: null, phase: contestPhase })
         ? "The contest has not started yet."
         : editorLocked
-          ? `We can't reach the exam server. Editing is paused. ${connectionDraftAssurance(unsavedOnDevice.length === 0)}`
+          ? finishLockNotice(timeUpState)
           : null;
 
   // One trustworthy, invisible-saving model (Google-Docs style): the candidate
