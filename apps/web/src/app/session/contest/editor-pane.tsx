@@ -2,7 +2,8 @@
 import { isAllowedClipboard, registerAllowedClipboard } from "./clipboard-provenance";
 
 import { canNavigateDiagnostic, type DiagnosticNavigation } from "./compiler-diagnostics";
-import { report as reportViolation } from "@/lib/violation-queue";
+import { currentSession, enqueueFor } from "@/lib/violation-queue";
+import { recordProctorSignal } from "./proctor-signal";
 import { toLanguageId } from "./components/language";
 import { editorLockExtensions } from "./editor-lock";
 import { CONTEST_INDENT_UNIT, formatView } from "./format-code";
@@ -558,25 +559,31 @@ function logClipboardEvent(kind: string, detail: string, payload: Record<string,
   // would put dozens of rows against every honest candidate and bury the one
   // that matters. The editor has already decided which is which, so this
   // reads its answer rather than guessing again.
-  if (payload.external === true) {
-    reportViolation({
-      kind,
-      severity: payload.severity === "high" ? "critical" : "warning",
-      detail,
-      evidence: payload,
-    });
-  }
+  // One record, one way out (see `recordProctorSignal`): the native spool and
+  // the webview queue both upload, so writing to both sent each paste twice.
+  // Only a paste from outside carries a severity, which is what makes it a
+  // claim about the sitting rather than a local audit line.
   type TauriGlobal = {
     core: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
   };
-  const tauri = (window as unknown as { __TAURI__?: TauriGlobal }).__TAURI__;
-  try {
-    void tauri?.core
-      .invoke("log_proctoring_event", { kind, detail, timestamp: Date.now(), payload })
-      .catch(() => {});
-  } catch {
-    // Tauri not available (browser/dev); ignore.
-  }
+  recordProctorSignal(
+    {
+      kind,
+      severity:
+        payload.external === true
+          ? payload.severity === "high"
+            ? "critical"
+            : "warning"
+          : undefined,
+      detail,
+      evidence: payload,
+    },
+    {
+      bridge: (window as unknown as { __TAURI__?: TauriGlobal }).__TAURI__,
+      session: currentSession(),
+      enqueue: enqueueFor,
+    }
+  );
 }
 
 function createEditorExtensions(

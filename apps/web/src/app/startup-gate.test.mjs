@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import * as answerBuffer from "./session/contest/answer-buffer.ts";
+import { endParticipantSession } from "../lib/participant-exit.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const code = ts.transpileModule(source, {
   compilerOptions: {
@@ -65,7 +66,10 @@ function harness(token = true) {
     setTimeout: (fn) => timers.push(fn),
     clearTimeout: () => {},
     process: { env: { NEXT_PUBLIC_APP_VERSION: "4.1.0" } },
+    window: {},
     require(name) {
+      if (name.endsWith("native-events"))
+        return { flushNativeEvents: async () => void cleanup.push("flush") };
       if (name === "react")
         return {
           useState: (initial) => {
@@ -96,6 +100,14 @@ function harness(token = true) {
           minorUpgradeAvailable: (_, latest) => latest !== "4.1.0",
           belowMinimum: (_, minimum) => minimum === "4.2.0",
         };
+      if (name.endsWith("participant-exit"))
+        return {
+          // The real shared cleanup, against this harness's store.
+          endParticipantSession: (kind, clearCache) => {
+            cleanup.push("logout");
+            endParticipantSession(kind, clearCache, store);
+          },
+        };
       if (name.endsWith("proctor-api"))
         return {
           currentToken: () => token,
@@ -103,7 +115,11 @@ function harness(token = true) {
             calls++;
             return contests.promise;
           },
-          logout: () => cleanup.push("logout"),
+          // The real shared cleanup, against this harness's store.
+          endParticipantSession: (kind, clearCache) => {
+            cleanup.push("logout");
+            endParticipantSession(kind, clearCache, store);
+          },
           ProctorApiError,
         };
       if (name.endsWith("api-client"))
@@ -189,7 +205,9 @@ test("not you signs the previous candidate out and keeps their drafts and the de
   find(h.render(), "Not you? Sign out").props.onClick();
   assert.equal(h.render().props.children.type, "./WelcomeScreen");
   assert.deepEqual(h.routes, []);
-  assert.deepEqual(h.cleanup, ["logout", "cache", ["configure_event_stream", null]]);
+  await flush();
+  // What the native spool holds is sent before the uploader is disarmed.
+  assert.deepEqual(h.cleanup, ["logout", "cache", "flush", ["configure_event_stream", null]]);
   assert.deepEqual(Object.keys(h.store), [
     "ams_device_id",
     "ams_theme",
@@ -250,8 +268,15 @@ for (const [failure, error] of [
     h.contests.reject(error);
     await flush();
     const tree = h.render();
-    if (failure === "401") assert.equal(tree.props.children.type, "./WelcomeScreen");
-    else {
+    if (failure === "401") {
+      assert.equal(tree.props.children.type, "./WelcomeScreen");
+      // A-10: the dead token's owner leaves no records for whoever signs in next.
+      assert.deepEqual(h.cleanup, ["logout", "cache"]);
+      assert.equal(h.store.ams_display_name, undefined);
+      assert.equal(h.store.ams_active_contest, undefined);
+      assert.equal(h.store["ams_contest_answer_buffer:session-A:p1"], "draft");
+    } else {
+      assert.deepEqual(h.cleanup, []);
       find(tree, "Continue").props.onClick();
       assert.deepEqual(h.routes, ["/home"]);
     }

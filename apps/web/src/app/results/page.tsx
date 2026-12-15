@@ -12,35 +12,22 @@ import { Section } from "@astryxdesign/core/Section";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
-import { STORAGE_KEYS } from "@/constants/storage-keys";
 import {
   getContest,
   getMyContestSession,
   listMySubmissions,
-  logout,
   ProctorApiError,
   SUBMISSION_HISTORY_LIMIT,
 } from "@/lib/proctor-api";
+import { endParticipantSession } from "@/lib/participant-exit";
+import { clearQueryCache } from "@/lib/api-client";
+import { loadForSession, resultsErrorMessage } from "./session-lookup";
 import type { AttemptRecord } from "@/app/session/contest/attempt-adapter";
 import { partialCreditZeroed } from "@/app/session/contest/family-summary";
 import { verdictColor, verdictLabel, isTerminalVerdict } from "@/lib/verdict";
 import { BackToHomeButton } from "@/components/BackToHomeButton";
 import { ResultsLoading } from "./components/ResultsLoading";
 import { attemptHeading, resultRows, type ProblemRow } from "./results-rows";
-
-function resolveSessionId(contestId: string): string | null {
-  for (const key of [STORAGE_KEYS.LAST_SESSION, STORAGE_KEYS.ACTIVE_SESSION]) {
-    try {
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw) as { id?: string; contest_id?: string };
-      if (parsed?.id && parsed.contest_id === contestId) return parsed.id;
-    } catch {
-      /* Try the next entry if local storage is corrupt or unavailable. */
-    }
-  }
-  return null;
-}
 
 function attemptState(attempt: AttemptRecord): string {
   if (
@@ -79,24 +66,32 @@ function ResultsView({ contestId }: { contestId: string }) {
     setLoading(true);
     try {
       // Another Mac, or a sign-out, leaves no local record; the server still
-      // knows the session.
-      const sessionId = resolveSessionId(contestId) ?? (await getMyContestSession(contestId))?.uid;
+      // knows the session. A local record the server does not know (someone
+      // else sat this contest on this machine) falls back the same way.
+      const loaded = await loadForSession({
+        store: localStorage,
+        contestId,
+        lookup: async () => (await getMyContestSession(contestId))?.uid,
+        // The newest page, then each problem's own history when it was full
+        // (V-04), as the contest room reads it. A 404 from the session-wide
+        // read still reaches loadForSession.
+        load: async (sessionId) => {
+          const newest = listMySubmissions(sessionId);
+          // Settled here too, so a failed paper read leaves no unhandled rejection.
+          newest.catch(() => {});
+          const index = await getContest(contestId, { includeReference: false });
+          const rows = await resultRows(index.problems, SUBMISSION_HISTORY_LIMIT, (label) =>
+            label ? listMySubmissions(sessionId, label) : newest
+          );
+          return [index, rows] as const;
+        },
+      });
       if (version !== requestVersion.current) return;
-      if (!sessionId) {
+      if (!loaded) {
         setError(noSession);
         return;
       }
-      const newest = listMySubmissions(sessionId);
-      // Keep the session-wide read running beside the paper's; settle it here
-      // so a failed paper read does not leave it unhandled.
-      newest.catch(() => {});
-      const index = await getContest(contestId, { includeReference: false });
-      // The newest page, then each problem's own history when it was full
-      // (V-04), as the contest room reads it.
-      const problemRows = await resultRows(index.problems, SUBMISSION_HISTORY_LIMIT, (label) =>
-        label ? listMySubmissions(sessionId, label) : newest
-      );
-      if (version !== requestVersion.current) return;
+      const [index, problemRows] = loaded;
       setContestTitle(index.title);
       setRows(problemRows);
       setUpdatedAt(new Date());
@@ -104,13 +99,11 @@ function ResultsView({ contestId }: { contestId: string }) {
       if (version !== requestVersion.current) return;
       if (caught instanceof ProctorApiError && caught.status === 401) {
         // Drop the dead token first, or sign-in starts from a stale one.
-        logout();
+        endParticipantSession("expired", clearQueryCache);
         router.push("/login");
         return;
       }
-      setError(
-        "Could not update your submissions. Check your connection and try again. Any results below are from the last successful update."
-      );
+      setError(resultsErrorMessage(caught));
     } finally {
       if (version === requestVersion.current) {
         inFlight.current = false;

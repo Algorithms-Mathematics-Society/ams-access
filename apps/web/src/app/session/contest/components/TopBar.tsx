@@ -33,7 +33,7 @@ export interface TopBarProps {
   setSubmitError: Dispatch<SetStateAction<string | null>>;
   handleSubmitConfirmed: () => void | Promise<void>;
   submissionPending?: boolean;
-  timeUpState: "idle" | "submitting" | "submitted" | "error";
+  timeUpState: "idle" | "submitting" | "submitted" | "closed" | "terminated" | "running" | "error";
   finishQuestions: FinishQuestionReview[];
   finishHistoryStatus?: "loading" | "available" | "unavailable" | "stale";
   finishDraftStatus: string;

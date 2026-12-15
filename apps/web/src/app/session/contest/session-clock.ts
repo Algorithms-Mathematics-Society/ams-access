@@ -27,7 +27,7 @@ export type ClockSnapshot = {
    *
    * A third state, because a null `endsAtMs` had been carrying two meanings:
    * "we have not been told yet" and "there is nothing to tell". Both rendered
-   * as `—:—:—`, so a practice contest looked like a broken clock for its whole
+   * as `--:--:--`, so a practice contest looked like a broken clock for its whole
    * duration. Absent or false means genuinely unknown, which is the safe
    * default for a client that has not synced yet.
    */
@@ -54,10 +54,10 @@ export function isBell(snapshot: ClockSnapshot, nowMs: number): boolean {
   return remaining !== null && remaining <= 0;
 }
 
-/** `HH:MM:SS`, floored at `00:00:00`. `null` renders as em-dashes, not zeros —
+/** `HH:MM:SS`, floored at `00:00:00`. `null` renders as dashes, not zeros:
  * an unknown deadline must not look like an expired one. */
 export function formatRemaining(ms: number | null): string {
-  if (ms === null) return "—:—:—";
+  if (ms === null) return "--:--:--";
   const total = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);
@@ -88,4 +88,21 @@ export function paperIsOpen(snapshot: ClockSnapshot): boolean {
 export function countdownLabel(snapshot: ClockSnapshot, remaining: string): string {
   if (snapshot.endsAtMs === null && snapshot.untimed === true) return "No time limit";
   return remaining;
+}
+
+/** How long after the bell the room finishes the session and unlocks by itself. */
+export const AUTO_FINISH_AFTER_BELL_MS = 10 * 60_000;
+
+/**
+ * What the candidate reads at the bell. The lockdown stays engaged until the
+ * session is finished, so the line has to say who ends it and when: without
+ * it the room looks frozen on a locked computer.
+ */
+export function bellNotice(): string {
+  const minutes = Math.round(AUTO_FINISH_AFTER_BELL_MS / 60_000);
+  return (
+    "The contest has ended. You can review your code and previous submissions, but not edit or submit new code. " +
+    "This computer stays locked until you press Finish contest. " +
+    `If you do not, AMS Access finishes your session and unlocks it by itself after ${minutes} minutes.`
+  );
 }

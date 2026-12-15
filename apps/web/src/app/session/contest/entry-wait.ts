@@ -48,3 +48,33 @@ export function entryWaitPhase(elapsedMs: number) {
   }
   return phase;
 }
+
+/**
+ * How the load gate presents its message. A session the server has not opened
+ * yet, or a contest that has not started, is a wait and not a failure: the
+ * same sentence under a red "load error" heading read as something broken.
+ * The loader's automatic reload is bounded, so a wait also says what to do
+ * once it stops.
+ */
+export function loadGateCopy(message: string): {
+  status: "info" | "error";
+  heading: string;
+  title: string;
+  hint: string | null;
+} {
+  return /^Waiting for the server to open your session|^The contest has not started yet/.test(
+    message
+  )
+    ? {
+        status: "info",
+        heading: "Waiting for your contest to open",
+        title: "Not open yet",
+        hint: "This page keeps checking for a few minutes. If it is still waiting after that, press Retry.",
+      }
+    : {
+        status: "error",
+        heading: "Unable to open your contest",
+        title: "Contest load error",
+        hint: null,
+      };
+}

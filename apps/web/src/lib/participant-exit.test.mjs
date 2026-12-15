@@ -1,0 +1,321 @@
+// C-06 / A-10: every way a participant stops being signed in on this device
+// goes through `endParticipantSession`, so one participant's session records
+// never reach the next person who signs in on the same machine.
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { basename, join, relative } from "node:path";
+
+import { STORAGE_KEYS, finishedContestKey } from "../constants/storage-keys.ts";
+import { bufferKey, isBufferKey } from "../app/session/contest/answer-buffer.ts";
+import { currentParticipantUid, currentToken, setToken, studentLogin } from "./proctor-api.ts";
+import { BUFFER_KEY_PREFIX, endParticipantSession } from "./participant-exit.ts";
+
+const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const tokenFor = (uid) =>
+  `${Buffer.from(JSON.stringify({ sub: uid })).toString("base64url")}.signature`;
+
+function makeLocalStorage() {
+  const store = Object.create(null);
+  Object.defineProperties(store, {
+    getItem: { value: (key) => store[key] ?? null },
+    setItem: { value: (key, value) => void (store[key] = String(value)) },
+    removeItem: { value: (key) => void delete store[key], writable: true },
+  });
+  return store;
+}
+
+let cacheClears;
+const clearCache = () => void cacheClears++;
+
+beforeEach(() => {
+  globalThis.window = {};
+  globalThis.localStorage = makeLocalStorage();
+  globalThis.sessionStorage = makeLocalStorage();
+  cacheClears = 0;
+  setToken("reset");
+  setToken(null);
+});
+
+/** Candidate A has finished contest X on this machine and is still signed in. */
+function candidateAFinished() {
+  setToken(tokenFor(A), 3600);
+  assert.equal(currentParticipantUid(), A);
+  const session = JSON.stringify({ id: "session-of-A", contest_id: "contest-X" });
+  localStorage.setItem(STORAGE_KEYS.LAST_SESSION, session);
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, session);
+  localStorage.setItem(STORAGE_KEYS.DISPLAY_NAME, "Candidate A");
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_CONTEST, "contest-X");
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_CONTEST_TITLE, "Contest X");
+  localStorage.setItem(STORAGE_KEYS.UNLOCKED_CONTESTS, "[]");
+  localStorage.setItem(STORAGE_KEYS.DEVICE_ID, "device-1");
+  localStorage.setItem(STORAGE_KEYS.THEME, "dark");
+  localStorage.setItem(finishedContestKey(A, "contest-X"), "{}");
+  localStorage.setItem(bufferKey("session-of-A", "P1"), "draft of A");
+}
+
+async function signIn(uid) {
+  const originalFetch = globalThis.fetch;
+  const body = JSON.stringify({
+    token: tokenFor(uid),
+    expires_in: 3600,
+    user: { display_name: "Next candidate" },
+  });
+  globalThis.fetch = async () => new Response(body, { status: 200 });
+  try {
+    await studentLogin("slip", "ABCD-EFGH-IJKL");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(currentParticipantUid(), uid);
+}
+
+test("after a 401 exit, the next participant inherits none of the previous one's session records", async () => {
+  candidateAFinished();
+  endParticipantSession("expired", clearCache);
+  assert.equal(currentToken(), null);
+  assert.equal(cacheClears, 1, "the cached contest list carries no identity");
+  // Gone at the exit itself: nothing about A is needed to sign A back in.
+  // The session records stay, marked as A's, until the next sign-in.
+  for (const key of [
+    STORAGE_KEYS.DISPLAY_NAME,
+    STORAGE_KEYS.ACTIVE_CONTEST,
+    STORAGE_KEYS.ACTIVE_CONTEST_TITLE,
+    STORAGE_KEYS.UNLOCKED_CONTESTS,
+  ])
+    assert.equal(localStorage.getItem(key), null, key);
+  await signIn(B);
+  assert.equal(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), null);
+  assert.equal(localStorage.getItem(STORAGE_KEYS.LAST_SESSION), null);
+  // The device, and A's unsent work, are not B's to lose.
+  assert.equal(localStorage.getItem(STORAGE_KEYS.DEVICE_ID), "device-1");
+  assert.equal(localStorage.getItem(bufferKey("session-of-A", "P1")), "draft of A");
+});
+
+// Review item 3: the room's 401, then Home's "Sign in" button, is two expired
+// exits in a row; the second has no token and must not erase whose records
+// these are.
+for (const next of [A, B])
+  test(`401 in the room, Back to home, Sign in: ${next === A ? "the same participant keeps" : "someone else does not get"} the session records`, async () => {
+    candidateAFinished();
+    endParticipantSession("expired", clearCache); // in the room
+    endParticipantSession("expired", clearCache); // Home's Sign in button
+    await signIn(next);
+    const kept = next === A;
+    assert.equal(Boolean(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION)), kept);
+    assert.equal(Boolean(localStorage.getItem(STORAGE_KEYS.LAST_SESSION)), kept);
+    assert.equal(localStorage.getItem(bufferKey("session-of-A", "P1")), "draft of A");
+  });
+
+test("the same participant signing back in after a 401 keeps the session to resume and their drafts", async () => {
+  candidateAFinished();
+  endParticipantSession("expired", clearCache);
+  assert.match(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), /session-of-A/);
+  await signIn(A);
+  assert.match(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), /session-of-A/);
+  assert.equal(localStorage.getItem(bufferKey("session-of-A", "P1")), "draft of A");
+  // The mark is spent: a later sign-in by someone else must not match it.
+  endParticipantSession("expired", clearCache);
+  await signIn(B);
+  assert.equal(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), null);
+});
+
+test("a resume record whose owner is unknown is never handed to whoever signs in next", async () => {
+  candidateAFinished();
+  // An undecodable token, or records left by a build that did not mark them.
+  setToken("opaque-token", 3600);
+  endParticipantSession("expired", clearCache);
+  assert.equal(localStorage.getItem("ams_resume_owner"), null, "no mark for an unknown owner");
+  await signIn(A);
+  assert.equal(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), null);
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, '{"id":"left-over"}');
+  await signIn(B);
+  assert.equal(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), null);
+});
+
+test("Sign out removes everything of the participant; being signed out by the next person keeps unsent drafts", () => {
+  candidateAFinished();
+  endParticipantSession("replaced", clearCache);
+  assert.deepEqual(
+    Object.keys(localStorage).sort(),
+    [bufferKey("session-of-A", "P1"), STORAGE_KEYS.DEVICE_ID, STORAGE_KEYS.THEME].sort()
+  );
+  candidateAFinished();
+  endParticipantSession("signed-out", clearCache);
+  assert.deepEqual(Object.keys(localStorage).sort(), [STORAGE_KEYS.DEVICE_ID, STORAGE_KEYS.THEME]);
+  assert.equal(currentToken(), null);
+  assert.equal(cacheClears, 2);
+});
+
+test("a blocked store still signs the participant out", () => {
+  candidateAFinished();
+  localStorage.removeItem = () => {
+    throw Error("blocked");
+  };
+  endParticipantSession("signed-out", clearCache);
+  assert.equal(currentToken(), null);
+  assert.equal(cacheClears, 1);
+});
+
+// The exit paths, enumerated. A new place that signs a participant out has to
+// be added here, which is the point: it cannot skip the shared cleanup.
+const EXIT_PATHS = {
+  // Launch gate: the stored token answers 401; "Not you? Sign out".
+  "app/page.tsx": ["expired", "replaced"],
+  // Home: Sign out; the "Your sign-in expired" banner's Sign in button.
+  "app/home/page.tsx": ["expired", "signed-out"],
+  // Results: a 401 while loading submissions.
+  "app/results/page.tsx": ["expired"],
+  // Contest room: a confirmed 401 or a revoked login (redirect to /login).
+  "app/session/contest/client.tsx": ["expired"],
+};
+// Home drops the token before its native cleanup, then runs the shared
+// cleanup once that is confirmed. No other bare logout() is allowed.
+const BARE_LOGOUT = { "app/home/page.tsx": 1 };
+
+function sourceFiles(dir, found = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) sourceFiles(path, found);
+    else if (/\.tsx?$/.test(entry.name) && !/\.test\./.test(entry.name)) found.push(path);
+  }
+  return found;
+}
+
+test("every sign-out and 401 exit path runs the shared cleanup", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const exits = {};
+  const bare = {};
+  for (const file of sourceFiles(root)) {
+    const name = relative(root, file).replaceAll("\\", "/");
+    // Where logout and the shared cleanup are defined.
+    if (["lib/proctor-api.ts", "lib/participant-exit.ts"].includes(name)) continue;
+    const text = readFileSync(file, "utf8");
+    const kinds = [
+      ...text.matchAll(/endParticipantSession\(\s*"([a-z-]+)",\s*clearQueryCache\s*\)/g),
+    ];
+    if (kinds.length) exits[name] = kinds.map((match) => match[1]).sort();
+    assert.equal(
+      [...text.matchAll(/endParticipantSession\(/g)].length,
+      kinds.length,
+      `${name}: every exit must name its kind and clear the query cache`
+    );
+    const logouts = [...text.matchAll(/(?<![\w.])logout\(\)/g)].length;
+    if (logouts) bare[name] = logouts;
+  }
+  assert.deepEqual(exits, EXIT_PATHS);
+  assert.deepEqual(bare, BARE_LOGOUT);
+  // The launch gate's 401 used to go to Welcome with the dead token and every record in place.
+  const gate = readFileSync(join(root, "app/page.tsx"), "utf8");
+  assert.match(
+    gate,
+    /caught\.status === 401\) \{[^}]*?endParticipantSession\("expired", clearQueryCache\);\s*setGate\("welcome"\)/
+  );
+});
+
+// Review item 1: the native uploader runs every few seconds, so a disarm
+// strands whatever was spooled since its last upload unless the spool is
+// flushed first. Every disarm site, found by search, waits for that flush.
+test("every disarm of the native uploader awaits a bounded flush first", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const sites = [];
+  for (const file of sourceFiles(root)) {
+    const name = relative(root, file).replaceAll("\\", "/");
+    const text = readFileSync(file, "utf8");
+    for (const match of text.matchAll(/"configure_event_stream",?\s*\{[^}]*sessionId: null/g)) {
+      sites.push(name);
+      const before = text.slice(Math.max(0, match.index - 700), match.index);
+      const flushAt = before.lastIndexOf("flushNativeEvents(");
+      assert.ok(flushAt >= 0, `${name}: disarm without a flush first`);
+      assert.match(
+        before.slice(flushAt - 6),
+        /^await flushNativeEvents\(|^\s*void flushNativeEvents\([^)]*\)\s*\.then\(/,
+        `${name}: the flush must be awaited before the disarm`
+      );
+    }
+  }
+  assert.deepEqual(sites.sort(), [
+    "app/home/page.tsx",
+    "app/page.tsx",
+    "app/session/contest/client.tsx",
+  ]);
+  const quit = readFileSync(join(root, "components/MacQuitButton.tsx"), "utf8");
+  assert.ok(
+    quit.indexOf("await flushNativeEvents(") < quit.indexOf('invoke("quit_macos_when_idle")'),
+    "quitting stops the uploader: flush first"
+  );
+});
+
+// Review round 2, item 8: the setup screen never signs anyone out, and its
+// route budget has about 2 KB left. Keep the shared cleanup out of the
+// modules setup loads (reverting 04527c1 would pass the budget by 23 bytes).
+/** Every source module `entry` loads, relative to src/. */
+function loadedBy(entry) {
+  const src = fileURLToPath(new URL("..", import.meta.url));
+  const resolve = (from, spec) => {
+    const base = spec.startsWith("@/")
+      ? join(src, spec.slice(2))
+      : spec.startsWith(".")
+        ? join(from, "..", spec)
+        : null;
+    if (!base) return null;
+    for (const candidate of [
+      base,
+      `${base}.ts`,
+      `${base}.tsx`,
+      join(base, "index.ts"),
+      join(base, "index.tsx"),
+    ])
+      try {
+        if (
+          readdirSync(join(candidate, "..")).includes(basename(candidate)) &&
+          /\.tsx?$/.test(candidate)
+        )
+          return candidate;
+      } catch {
+        /* not there */
+      }
+    return null;
+  };
+  const seen = new Set();
+  const queue = [join(src, entry)];
+  while (queue.length) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const text = readFileSync(file, "utf8");
+    for (const match of text.matchAll(/(?:from|import)\s*\(?\s*"([^"]+)"/g)) {
+      const next = resolve(file, match[1]);
+      if (next && !seen.has(next)) queue.push(next);
+    }
+  }
+  return [...seen].map((file) => relative(src, file).replaceAll("\\", "/"));
+}
+
+test("the setup screen does not load the sign-out cleanup", () => {
+  const loaded = loadedBy("app/session/onboarding/page.tsx");
+  assert.ok(loaded.includes("lib/proctor-api.ts"), "the walk reaches proctor-api");
+  assert.ok(!loaded.includes("lib/participant-exit.ts"), "setup must not load participant-exit");
+});
+
+// Integration with #535 (tester V25): the launch route has about 1 KB of
+// budget left. The cleanup's draft-key test must not pull the whole answer
+// buffer module (drafts, restore choice) onto the launch screen.
+test("the launch screen does not load the answer buffer module", () => {
+  const loaded = loadedBy("app/page.tsx");
+  assert.ok(loaded.includes("lib/participant-exit.ts"), "the walk reaches the cleanup");
+  assert.ok(!loaded.includes("app/session/contest/answer-buffer.ts"));
+});
+
+test("the cleanup recognises exactly the draft keys the answer buffer writes", () => {
+  assert.ok(bufferKey("session-1", "A").startsWith(BUFFER_KEY_PREFIX));
+  for (const key of [
+    bufferKey("s", "q"),
+    `${BUFFER_KEY_PREFIX}x`,
+    "ams_contest_answer_buffer",
+    "ams_other",
+  ])
+    assert.equal(key.startsWith(BUFFER_KEY_PREFIX), isBufferKey(key), key);
+});

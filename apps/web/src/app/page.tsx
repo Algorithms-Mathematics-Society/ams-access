@@ -43,11 +43,12 @@ import { StartupAnimation } from "@/components/StartupAnimation";
 import { UpdateRequiredDialog } from "./login/UpdateRequiredDialog";
 import { belowMinimum, fetchClientVersion, minorUpgradeAvailable } from "@/lib/client-update";
 import { resolveApiBase } from "@/lib/api-base";
-import { ProctorApiError, currentToken, listContests, logout } from "@/lib/proctor-api";
+import { ProctorApiError, currentToken, listContests } from "@/lib/proctor-api";
+import { endParticipantSession } from "@/lib/participant-exit";
 import { clearQueryCache } from "@/lib/api-client";
 import { openExternal } from "@/lib/open-external";
 import { STORAGE_KEYS } from "@/constants/storage-keys";
-import { isDraftKey } from "@/app/session/contest/draft-keys";
+import { flushNativeEvents } from "@/lib/native-events";
 
 type Gate = "checking" | "update" | "confirm" | "signed-in" | "welcome";
 
@@ -68,30 +69,10 @@ function storedDisplayName(): string | null {
  * person at the keyboard now is not the one who can answer.
  */
 function signOutPreviousCandidate() {
-  logout();
-  clearQueryCache();
-  void invoke("configure_event_stream", { apiUrl: "", sessionId: null, token: null }).catch(
-    () => {}
-  );
-  try {
-    Object.keys(localStorage)
-      .filter(
-        (key) =>
-          key.startsWith("ams_") &&
-          key !== STORAGE_KEYS.DEVICE_ID &&
-          key !== STORAGE_KEYS.THEME &&
-          !isDraftKey(key)
-      )
-      .forEach((key) => {
-        try {
-          localStorage.removeItem(key);
-        } catch {
-          // Keep clearing other keys if this one is blocked.
-        }
-      });
-  } catch {
-    // Storage may be inaccessible even to enumeration; the token is already gone.
-  }
+  endParticipantSession("replaced", clearQueryCache);
+  void flushNativeEvents(window.__TAURI__)
+    .then(() => invoke("configure_event_stream", { apiUrl: "", sessionId: null, token: null }))
+    .catch(() => {});
 }
 
 export default function RootPage() {
@@ -139,6 +120,8 @@ export default function RootPage() {
         } catch (caught) {
           if (cancelled) return;
           if (caught instanceof ProctorApiError && caught.status === 401) {
+            // The token is dead. Whoever signs in next may be someone else.
+            endParticipantSession("expired", clearQueryCache);
             setGate("welcome");
             return;
           }
