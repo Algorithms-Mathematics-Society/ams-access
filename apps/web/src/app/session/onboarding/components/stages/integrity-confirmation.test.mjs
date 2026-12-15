@@ -360,7 +360,7 @@ test("explicitly delayed check rows still wait and cancel their timer on unmount
 
 test("blocked review offers the retry beside the reason and marks the check that blocked (D-06)", () => {
   const reason =
-    "Your device isn't ready for a secured contest:\nRestricted applications — OBS Studio is running";
+    "Your device isn't ready for a secured contest:\nRestricted applications \u2014 OBS Studio is running";
   const retry = element("Button", { label: "Retry contest entry" });
   const props = { blocked: true, blockReason: reason, blockedKinds: ["restricted_apps"] };
   const tree = render({ ...props, action: retry });
