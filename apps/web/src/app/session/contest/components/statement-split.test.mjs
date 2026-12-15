@@ -399,6 +399,13 @@ test("a statement with CRLF line ends still sees its fences", () => {
 test("a line indented four spaces is code, not a heading", () => {
   const sections = splitProblemDescription(lines("Intro.", "    # Examples", "x"));
   assert.deepEqual([sections.examples, sections.constraints], ["", ""]);
+  // An indented code block after a blank line, by 4 spaces or by a tab.
+  for (const indent of ["    ", "\t"]) {
+    const code = splitProblemDescription(
+      lines("Intro.", "", `${indent}## Examples`, `${indent}## Constraints`, "", "More.")
+    );
+    assert.deepEqual([code.examples, code.constraints], ["", ""], JSON.stringify(indent));
+  }
   const shallow = splitProblemDescription(lines("Intro.", "   ## Examples", "x"));
   assert.equal(shallow.examples, lines("## Examples", "x"), "3 spaces is still a heading");
 });
