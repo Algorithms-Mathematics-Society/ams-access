@@ -185,10 +185,10 @@ export function Stage12_IntegrityConfirmation({
 
 const WARNING_GUIDANCE: Record<number, string> = {
   1: "Full-screen setup needs attention. Keep this app in the foreground; screen controls are checked again before entry.",
-  3: "Keyboard controls need attention. Check your system permissions or ask an invigilator; they are verified again before entry.",
-  5: "The application check reported a warning. Close other apps before entry, or ask an invigilator.",
+  3: "Keyboard controls need attention. Check your system permissions or ask an invigilator. Keyboard controls are verified again before entry.",
+  5: "The application check reported a warning. Close other apps before entry. Ask an invigilator if you need help.",
   7: "The face scan used the invigilator review option. Ask an invigilator if you need to confirm your setup.",
-  8: "Presence could not be confirmed cleanly. Stay alone in the camera frame with your face clearly visible, or ask an invigilator.",
+  8: "Presence could not be confirmed cleanly. Stay alone in the camera frame with your face clearly visible. Ask an invigilator if you need help.",
   9: "Microphone access was unavailable. Check microphone permissions and close other apps using it, or ask your invigilator.",
   10: "The connection check reported a warning. Check your connection, and ask an invigilator for help with any permission request. Network controls are verified before entry.",
 };

@@ -31,6 +31,7 @@ const support = {
   ],
 };
 // The review marks the rows a blocking report names; it reads the report with labels.ts.
+const reviewKeyboard = await import("../../keyboard-outcome.ts");
 const reviewLabels = {};
 new Function(
   "require",
@@ -461,4 +462,24 @@ test("the blocking kinds are read from the readiness report itself", () => {
     JSON.stringify({ decision: "allowed", checks: [] }),
   ])
     assert.deepEqual(reviewLabels.readinessBlockKinds(raw), []);
+});
+
+test("review guidance keeps asking for help as an addition, and names what is verified (round 2, item 4)", () => {
+  const guidance = (stage) => componentSource.match(new RegExp(`\\n  ${stage}: "([^"]+)",`))?.[1];
+  assert.equal(
+    guidance(3),
+    "Keyboard controls need attention. Check your system permissions or ask an invigilator. Keyboard controls are verified again before entry."
+  );
+  assert.equal(
+    guidance(5),
+    "The application check reported a warning. Close other apps before entry. Ask an invigilator if you need help."
+  );
+  assert.equal(
+    guidance(8),
+    "Presence could not be confirmed cleanly. Stay alone in the camera frame with your face clearly visible. Ask an invigilator if you need help."
+  );
+  assert.equal(
+    reviewKeyboard.LINUX_CONTROL_CHECKED_DETAIL,
+    "AMS Access applied and restored the desktop controls it could verify. Linux cannot confirm every shortcut, so setup records a warning; contest entry applies the available controls again."
+  );
 });

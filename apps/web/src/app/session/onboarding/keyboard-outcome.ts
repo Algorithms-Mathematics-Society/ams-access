@@ -42,7 +42,7 @@ export function classifyKeyboardOutcome(result: KeyboardInterceptResult | null):
 
 /** Stage 3's own words for a working Linux control; also what the review shows. */
 export const LINUX_CONTROL_CHECKED_DETAIL =
-  "AMS Access applied and restored the desktop controls it could verify. Linux cannot confirm every shortcut, so setup records a warning; contest entry applies the controls again.";
+  "AMS Access applied and restored the desktop controls it could verify. Linux cannot confirm every shortcut, so setup records a warning; contest entry applies the available controls again.";
 
 /**
  * The review's explanation for a keyboard warning. A working Linux control is
