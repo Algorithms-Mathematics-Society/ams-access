@@ -429,8 +429,8 @@ const describedHeadings = {
     "Sample Output for the first test",
     "Sample 1 - small case",
     "Sample 2 - large case",
-    "Sample 1 – tiny",
-    "Example 3 — worst case",
+    "Sample 1 \u2013 tiny",
+    "Example 3 \u2014 worst case",
     "Sample Input for the 2nd test",
   ],
   constraints: [
