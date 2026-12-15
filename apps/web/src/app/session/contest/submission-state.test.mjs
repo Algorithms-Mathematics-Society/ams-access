@@ -273,6 +273,8 @@ test("the Judging lock is measured on the server clock, whatever the device cloc
     sessionId: "s1",
     isEditorEmpty: false,
     submissionsList: [makeAttempt({ status: "QUEUED", created_at: createdAt })],
+    armedReplay: null,
+    currentQId: "A",
   });
   assert.equal(button.label, "Judging…");
   assert.equal(button.disabled, true);

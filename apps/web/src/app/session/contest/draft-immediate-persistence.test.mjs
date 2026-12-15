@@ -99,6 +99,8 @@ function fixture(overrides = {}) {
     },
     unsavedOnDeviceRef: { current: [] },
     heldDraftsRef: { current: new Set() },
+    staleReplayConfirmedRef: { current: null },
+    setArmedReplay: () => {},
     draftRevisionsRef: { current: {} },
     setQuestionFiles: (update) => pending.push(update),
     setHasUnsavedChanges: () => {},

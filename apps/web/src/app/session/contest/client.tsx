@@ -774,8 +774,12 @@ export default function ContestPageClient() {
     before?: string[];
   } | null>(null);
   const acknowledgedSubmitKeysRef = useRef<Record<string, string>>({});
-  // The kept key whose earlier code the candidate was told would be re-sent.
-  const staleReplayConfirmedRef = useRef<string | null>(null);
+  // The kept key whose earlier code the candidate was told would be re-sent,
+  // and when (server clock): presses within a second of that are ignored, so
+  // a double click cannot skip the announcement. `armedReplay` is the problem
+  // whose Submit button says what the next press sends.
+  const staleReplayConfirmedRef = useRef<{ key: string; at: number } | null>(null);
+  const [armedReplay, setArmedReplay] = useState<string | null>(null);
   // Guards finish/teardown against duplicate clicks and submissions during exit.
   // Failed acknowledgements reset it so the candidate can explicitly retry.
   const exitInFlightRef = useRef(false);
@@ -2986,11 +2990,19 @@ export default function ContestPageClient() {
             JSON.stringify(submittedSource.sourceFiles ?? null) ||
           request.entrypoint !== submittedSource.entrypoint);
       // Say what will be sent before the earlier code is sent again.
-      if (stale && staleReplayConfirmedRef.current !== request.idempotencyKey) {
-        staleReplayConfirmedRef.current = request.idempotencyKey;
+      const armed = staleReplayConfirmedRef.current;
+      if (stale && armed?.key !== request.idempotencyKey) {
+        staleReplayConfirmedRef.current = { key: request.idempotencyKey, at: serverNow() };
+        setArmedReplay(qId);
         setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
         return;
       }
+      // Within a second of the announcement: a double click, not a decision.
+      if (stale && armed && serverNow() - armed.at < 1000) {
+        setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
+        return;
+      }
+      if (stale) setArmedReplay(null);
       const post = () => {
         // Before every send: the settle window runs from the latest one.
         request.lastSentAt = serverNow();
@@ -5090,6 +5102,7 @@ export default function ContestPageClient() {
     judgingPending: submissionsList.some((s) =>
       isUiBlockingPending(s.status, s.created_at, serverNow())
     ),
+    armedReplay: armedReplay === currentQId,
   });
   const runStatusLabelMap: Record<RunVerdict, string> = {
     QUEUED: "Queued",

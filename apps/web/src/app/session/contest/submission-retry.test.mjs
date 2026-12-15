@@ -67,11 +67,16 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     },
     activeProblemRef: { current: "A" },
     staleReplayConfirmedRef: { current: null },
+    setArmedReplay: (label) => {
+      state.armedReplay = label;
+    },
     SUBMIT_STALE_CONFIRM_MESSAGE,
     editorNote,
     // The server clock, and the per-problem history read the handler uses to
     // settle a key whose earlier send has an unknown outcome (V-02).
-    serverNow: () => shared.now ?? Date.now(),
+    // A test that does not set the clock gets one that moves on a little at
+    // every read, as presses by a person are apart in time.
+    serverNow: () => shared.now ?? (shared.clock = (shared.clock ?? Date.now()) + 1100),
     listMySubmissions: async () => {
       throw new Error("history unavailable");
     },
@@ -1186,4 +1191,31 @@ test("an old stale key whose history cannot be read is announced first", async (
   await f.submit();
   assert.equal(f.posts.length, 1);
   assert.equal(f.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+});
+
+// Review F3: the announcing press used to return in the same tick, so the
+// second click of a double click replayed the earlier code at once.
+test("a double click on the announcing press does not replay the earlier code", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  f.state.editorFiles = [{ id: "main", content: "answer two" }];
+  await Promise.all([f.submit(), f.submit()]);
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+  assert.equal(f.state.armedReplay, "A", "the armed state belongs to this problem");
+  // Still within a second: ignored.
+  f.shared.now += 500;
+  await f.submit();
+  assert.equal(f.posts.length, 1);
+  // A deliberate press after that sends the earlier code once more.
+  f.shared.now += 1000;
+  await f.submit();
+  assert.equal(f.posts.length, 2);
+  assert.equal(f.posts[1].source, "answer one");
+  assert.equal(f.state.armedReplay, null);
 });
