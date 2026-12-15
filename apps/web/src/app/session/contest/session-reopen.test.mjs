@@ -141,3 +141,42 @@ test("the candidate is told what is happening and how to get back in", () => {
     assert.doesNotMatch(notice, /abandon|409|—/i);
   }
 });
+
+test("a room that is finishing or has finished never reopens its session", async () => {
+  const replay = /reopenSessionRef\.current = [\s\S]*?\n  \};\n/.exec(source)?.[0];
+  assert.ok(replay, "the reopen handler must exist");
+  const js = ts.transpileModule(replay, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const extended = { status: "abandoned", phase: "running" };
+  for (const [name, expected] of [
+    ["none", 1],
+    ["sittingOverRef", 0],
+    ["exitInFlightRef", 0],
+    ["leavingWorkspaceRef", 0],
+  ]) {
+    let entries = 0;
+    const refs = {
+      sittingOverRef: { current: false },
+      exitInFlightRef: { current: false },
+      leavingWorkspaceRef: { current: false },
+    };
+    if (refs[name]) refs[name].current = true;
+    const context = {
+      ...refs,
+      reopenSessionRef: { current: null },
+      reopenerRef: { current: createSessionReopener(() => {}) },
+      sessionId: "session-1",
+      contestId: "contest-1",
+      sessionStorage: {},
+      readSetupHandoff: () => ({ entryAttemptId: "attempt-1" }),
+      getOrCreateDeviceId: () => "device-1",
+      draftBackupOffRef: { current: true },
+      startSession: async () => (entries++, { status: "active" }),
+    };
+    new Function(...Object.keys(context), js)(...Object.values(context));
+    context.reopenSessionRef.current(extended);
+    await settle();
+    assert.equal(entries, expected, `${name}: entries sent to the server`);
+  }
+});

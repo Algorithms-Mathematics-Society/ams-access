@@ -3260,6 +3260,9 @@ export default function ContestPageClient() {
   reopenerRef.current ??= createSessionReopener(setSessionReopen);
   const reopenSessionRef = useRef((_live: { status: string; phase: string }) => {});
   reopenSessionRef.current = (live) => {
+    // Finishing or leaving (C-02): the heartbeat outlives the sitting, and a
+    // released device must never reopen the session it just closed.
+    if (sittingOverRef.current || exitInFlightRef.current || leavingWorkspaceRef.current) return;
     reopenerRef.current?.(live, async () => {
       const handoff = sessionId ? readSetupHandoff(sessionStorage, contestId, sessionId) : null;
       if (!handoff) throw new Error("No entry attempt to replay");
