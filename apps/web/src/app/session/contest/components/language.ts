@@ -1,3 +1,4 @@
+import { positionLetters, problemLetter } from "./problem-letter.ts";
 import type { Question } from "./questions";
 
 /**
@@ -130,16 +131,20 @@ export function looksLikeCpp(code: string | null | undefined): code is string {
   return /#include\s*<|using\s+namespace\s+std|int\s+main\s*\(/.test(code);
 }
 
+// Four spaces, the formatter's unit (format-code.ts): the room indents every
+// starter on its way into the editor, and `isPristineStarter` compares what is
+// on screen with these templates, so each one must come out of the formatter
+// exactly as it went in.
 export function defaultCppStarter(): string {
   return [
     "#include <bits/stdc++.h>",
     "using namespace std;",
     "",
     "int main() {",
-    "  ios::sync_with_stdio(false);",
-    "  cin.tie(nullptr);",
+    "    ios::sync_with_stdio(false);",
+    "    cin.tie(nullptr);",
     "",
-    "  return 0;",
+    "    return 0;",
     "}",
   ].join("\n");
 }
@@ -212,7 +217,10 @@ export const LANGUAGE_EXTENSIONS: Record<string, string> = {
  */
 export function questionFileName(question: Question, language: string): string {
   const ext = LANGUAGE_EXTENSIONS[language] ?? "cpp";
-  const fallbackLetter = String.fromCharCode(65 + Math.max(0, question.order_index));
+  // The server's label ("B", "P1"), kept to file-name-safe characters.
+  const fallbackLetter =
+    problemLetter(question, question.order_index).replace(/[^A-Za-z0-9_-]/g, "") ||
+    positionLetters(question.order_index);
 
   const letterMatch = /^([A-Z])(?:[.)\]:-]|\s+-|\s)/i.exec(question.title.trim());
   if (letterMatch) return `${letterMatch[1].toUpperCase()}.${ext}`;
