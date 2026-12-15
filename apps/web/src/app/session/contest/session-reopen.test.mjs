@@ -73,10 +73,7 @@ test("the heartbeat hands every reply to the reopener, which the room locks on",
   assert.match(source, /reopenerRef\.current\?\.\(live, replayEntry\)/);
   const replay = /async function replayEntry\(\) \{[\s\S]*?\n  \}\n/.exec(source)?.[0] ?? "";
   assert.match(replay, /readSetupHandoff\(sessionStorage, contestId, sessionId\)/);
-  assert.match(
-    replay,
-    /startSession\(\{\s*contestUid: contestId,\s*entryAttemptId: handoff\.entryAttemptId,/
-  );
+  assert.match(replay, /startSession\(\{\s*contestUid: contestId,\s*entryAttemptId,/);
   assert.match(replay, /draftBackupOffRef\.current = false/);
 });
 
@@ -220,4 +217,57 @@ test("a room that is finishing or has finished never reopens its session", async
     await settle();
     assert.equal(entries, expected, `${name}: entries sent to the server`);
   }
+});
+
+// Review round 2, item 7: the exit teardown revokes the setup handoff, so a
+// Retry finish on the "running" receipt could never enter the extended
+// contest again. Finish remembers the attempt; only the finish path (the
+// sitting is over) may use it, never the heartbeat's reopen.
+test("Retry finish after the exit teardown re-enters with the attempt Finish remembered", async () => {
+  const pick = (name) => {
+    let found;
+    (function visit(node) {
+      if (ts.isFunctionDeclaration(node) && node.name?.text === name) found = node.getText(ast);
+      ts.forEachChild(node, visit);
+    })(ast);
+    assert.ok(found, name);
+    return found;
+  };
+  const js = ts.transpileModule([pick("rememberEntryAttempt"), pick("replayEntry")].join("\n"), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const make = (handoff, over) => {
+    const sent = [];
+    const context = {
+      sessionId: "session-1",
+      contestId: "contest-1",
+      sessionStorage: {},
+      handoff,
+      readSetupHandoff: () => context.handoff,
+      sittingOverRef: { current: over },
+      exitEntryAttemptRef: { current: null },
+      draftBackupOffRef: { current: true },
+      getOrCreateDeviceId: () => "device-1",
+      startSession: async (body) => (sent.push(body.entryAttemptId), { status: "active" }),
+    };
+    const fns = new Function(
+      ...Object.keys(context),
+      `${js}; return { rememberEntryAttempt, replayEntry };`
+    )(...Object.values(context));
+    return { context, sent, ...fns };
+  };
+  // Finish: the handoff is there and is remembered; the teardown revokes it.
+  const room = make({ entryAttemptId: "attempt-1" }, false);
+  room.rememberEntryAttempt();
+  room.context.handoff = null;
+  room.context.sittingOverRef.current = true;
+  // Retry finish: remembered again (keeps the earlier id), then re-entry.
+  room.rememberEntryAttempt();
+  await room.replayEntry();
+  assert.deepEqual(room.sent, ["attempt-1"]);
+  // The heartbeat path (sitting not over) never uses a remembered attempt.
+  const beat = make(null, false);
+  beat.context.exitEntryAttemptRef.current = "attempt-1";
+  await assert.rejects(beat.replayEntry(), /No entry attempt/);
+  assert.deepEqual(beat.sent, []);
 });

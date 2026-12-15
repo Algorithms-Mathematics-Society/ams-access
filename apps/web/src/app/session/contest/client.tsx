@@ -3180,6 +3180,7 @@ export default function ContestPageClient() {
       return;
     }
     exitInFlightRef.current = true;
+    rememberEntryAttempt();
     setSubmitConfirm(false);
     setShowSupportModal(false);
     setSubmitError(null);
@@ -3298,13 +3299,26 @@ export default function ContestPageClient() {
     if (sittingOverRef.current || exitInFlightRef.current || leavingWorkspaceRef.current) return;
     reopenerRef.current?.(live, replayEntry);
   };
+  // The entry attempt as Finish found it. The exit teardown revokes the
+  // setup handoff, and a Retry finish on the "running" receipt still has to
+  // enter the extended contest again to hand the session in.
+  const exitEntryAttemptRef = useRef<string | null>(null);
+  function rememberEntryAttempt() {
+    exitEntryAttemptRef.current =
+      (sessionId ? readSetupHandoff(sessionStorage, contestId, sessionId)?.entryAttemptId : null) ??
+      exitEntryAttemptRef.current;
+  }
   /** The entry gate's own idempotent request: same attempt, same device. */
   async function replayEntry() {
-    const handoff = sessionId ? readSetupHandoff(sessionStorage, contestId, sessionId) : null;
-    if (!handoff) throw new Error("No entry attempt to replay");
+    // After the exit teardown only Finish gets here (the heartbeat's reopen
+    // stops when the sitting is over), with the attempt Finish remembered.
+    const entryAttemptId =
+      (sessionId ? readSetupHandoff(sessionStorage, contestId, sessionId)?.entryAttemptId : null) ??
+      (sittingOverRef.current ? exitEntryAttemptRef.current : null);
+    if (!entryAttemptId) throw new Error("No entry attempt to replay");
     const reopened = await startSession({
       contestUid: contestId,
-      entryAttemptId: handoff.entryAttemptId,
+      entryAttemptId,
       deviceFingerprint: getOrCreateDeviceId(),
     });
     // Draft backup turned itself off on the closed session's first 409.

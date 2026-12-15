@@ -180,6 +180,7 @@ function finishHarness({
     window: {},
     stopNativeRecording() {},
     finishReceiptView,
+    rememberEntryAttempt() {},
     replayEntry: async () => {
       state.reentries = (state.reentries ?? 0) + 1;
       return replayEntryAnswer();
