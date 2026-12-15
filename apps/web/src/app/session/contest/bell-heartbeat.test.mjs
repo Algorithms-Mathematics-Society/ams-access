@@ -87,6 +87,8 @@ test("a heartbeat after the bell leaves the Finish review and the submission err
     setRunSlices() {},
     setSubmissionError: (value) => (submissionError = value),
     unsavedOnDeviceRef: { current: [] },
+    // Read by writeLocalAnswerBuffer once #535 lands; harmless before.
+    heldDraftsRef: { current: new Set() },
     setUnsavedOnDevice() {},
     setSavedAnswers() {},
     setHasUnsavedChanges() {},
@@ -136,6 +138,8 @@ test("the heartbeat's final save writes the current draft, not the one from an o
     writeAnswerBuffer,
     draftRevisionsRef: { current: { A: 7, B: 3 } },
     unsavedOnDeviceRef: { current: [] },
+    // Read by writeLocalAnswerBuffer once #535 lands; harmless before.
+    heldDraftsRef: { current: new Set() },
     setUnsavedOnDevice() {},
     setSavedAnswers() {},
     setHasUnsavedChanges() {},
