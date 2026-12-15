@@ -942,7 +942,11 @@ export default function EditorPane({
             fontFamily: "Inter, system-ui, sans-serif",
             boxShadow: "0 6px 20px rgba(0,0,0,0.45)",
             pointerEvents: "none",
-            whiteSpace: "nowrap",
+            // Bounded by the editor pane and wrapped, so a longer notice (the
+            // format refusal) never runs past the window (V29).
+            width: "max-content",
+            maxWidth: "calc(100% - 24px)",
+            textAlign: "center",
           }}
         >
           {pasteNotice}

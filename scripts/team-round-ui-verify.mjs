@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { runMacOnboardingRecoveryScenes } from "./mac-onboarding-recovery-ui.mjs";
 import { runCameraBindingScenes } from "./camera-binding-ui.mjs";
 import { runNeutralHelpScenes } from "./neutral-help-ui.mjs";
+import { runEditorNoticeScenes } from "./editor-notice-ui.mjs";
 import { parseTeamLobby } from "../apps/web/src/lib/team-lobby.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1848,14 +1849,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const cameraOnly = process.argv.includes("--camera");
   // `--neutral-help` runs only the neutral-screen Help scenes (also part of `--all`).
   const helpOnly = process.argv.includes("--neutral-help");
+  // `--editor-notice` runs only the editor notice scenes (also part of `--all`).
+  const noticeOnly = process.argv.includes("--editor-notice");
   const only = process.argv[process.argv.indexOf("--file") + 1];
   assert(
-    all || cameraOnly || helpOnly || SCENES[only],
+    all || cameraOnly || helpOnly || noticeOnly || SCENES[only],
     `Pass --all or --file with one of: ${Object.keys(SCENES).join(", ")}`
   );
   const groups = all
     ? Object.entries(SCENES)
-    : cameraOnly || helpOnly
+    : cameraOnly || helpOnly || noticeOnly
       ? []
       : [[only, SCENES[only]]];
   const scenes = groups.flatMap(([file, list]) =>
@@ -1874,6 +1877,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       summary.push(
         ...(await runNeutralHelpScenes({ openScene, contest: CONTEST, session: SESSION, capture }))
       );
+    if (all || noticeOnly)
+      summary.push(...(await runEditorNoticeScenes({ openScene, contest: CONTEST, capture })));
     for (const [file, name, options] of scenes) {
       if (options.team) {
         if (options.invalidProjection) assert.throws(() => parseTeamLobby(options.team));
