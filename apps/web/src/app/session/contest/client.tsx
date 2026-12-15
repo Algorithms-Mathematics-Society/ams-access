@@ -135,6 +135,7 @@ import {
   stopNativeRecording,
 } from "./proctor-signal";
 import { createSessionReopener, reopenNotice, type ReopenState } from "./session-reopen";
+import { scheduleAutoFinish } from "./auto-finish";
 import { TopBar } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
 import { QuestionRail } from "./components/QuestionRail";
@@ -3323,8 +3324,12 @@ export default function ContestPageClient() {
   finishHandlerRef.current = handleSubmitConfirmed;
   useEffect(() => {
     if (!bellRung) return;
-    const id = setTimeout(() => void finishHandlerRef.current(), AUTO_FINISH_AFTER_BELL_MS);
-    return () => clearTimeout(id);
+    // A solution request still in flight at the mark delays it, never cancels it.
+    return scheduleAutoFinish({
+      finish: () => void finishHandlerRef.current(),
+      busy: () => submitInFlightRef.current,
+      delayMs: AUTO_FINISH_AFTER_BELL_MS,
+    });
   }, [bellRung]);
 
   // Leaving the contest room by any route ends the exam's use of the camera.

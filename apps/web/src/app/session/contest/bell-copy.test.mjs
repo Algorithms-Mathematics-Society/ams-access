@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { AUTO_FINISH_AFTER_BELL_MS, bellNotice } from "./session-clock.ts";
 import { loadGateCopy } from "./entry-wait.ts";
+import { scheduleAutoFinish } from "./auto-finish.ts";
 
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const gate = readFileSync(new URL("./components/GateScreens.tsx", import.meta.url), "utf8");
@@ -22,7 +23,7 @@ test("the notice and the auto-finish timer read the same constant", () => {
   assert.match(client, /\? bellNotice\(\)/, "the bell banner must use bellNotice()");
   assert.match(
     client,
-    /setTimeout\(\s*\(\) => void finishHandlerRef\.current\(\),\s*AUTO_FINISH_AFTER_BELL_MS\s*\)/
+    /scheduleAutoFinish\(\{\s*finish: \(\) => void finishHandlerRef\.current\(\),\s*busy: \(\) => submitInFlightRef\.current,\s*delayMs: AUTO_FINISH_AFTER_BELL_MS,/
   );
   assert.doesNotMatch(client, /finishHandlerRef\.current\(\), 10 \* 60_000/);
 });
@@ -58,4 +59,60 @@ test("waiting for the session or the start is shown as waiting, not as a failure
   });
   assert.match(gate, /loadGateCopy\(loadError\)/);
   assert.doesNotMatch(gate, /<Banner status="error" title="Contest load error"/);
+});
+
+// Review item 7: Finish refuses while a solution request is in flight. The
+// automatic finish waits for it instead of giving up, so the machine unlocks.
+test("the automatic finish waits for an in-flight submission, then finishes once", () => {
+  const timers = [];
+  let busy = true;
+  let finished = 0;
+  scheduleAutoFinish({
+    finish: () => finished++,
+    busy: () => busy,
+    delayMs: AUTO_FINISH_AFTER_BELL_MS,
+    retryMs: 5_000,
+    setTimer: (callback, ms) => timers.push([callback, ms]),
+    clearTimer() {},
+  });
+  assert.deepEqual(
+    timers.map(([, ms]) => ms),
+    [AUTO_FINISH_AFTER_BELL_MS]
+  );
+  timers.shift()[0](); // The mark: a submission is still in flight.
+  assert.equal(finished, 0);
+  assert.deepEqual(
+    timers.map(([, ms]) => ms),
+    [5_000]
+  );
+  timers.shift()[0](); // Still in flight.
+  busy = false; // The request settles.
+  timers.shift()[0]();
+  assert.equal(finished, 1);
+  assert.equal(timers.length, 0);
+});
+
+test("the automatic finish is bounded, and cancelled with the bell", () => {
+  const timers = [];
+  let finished = 0;
+  scheduleAutoFinish({
+    finish: () => finished++,
+    busy: () => true,
+    delayMs: 10,
+    maxChecks: 3,
+    setTimer: (callback) => timers.push(callback),
+    clearTimer() {},
+  });
+  for (let i = 0; i < 4; i++) timers.shift()();
+  assert.equal(finished, 1, "after the bound it tries anyway (Finish shows why it cannot)");
+  let cleared = null;
+  const cancel = scheduleAutoFinish({
+    finish: () => finished++,
+    busy: () => false,
+    delayMs: 10,
+    setTimer: () => "timer-1",
+    clearTimer: (id) => (cleared = id),
+  });
+  cancel();
+  assert.equal(cleared, "timer-1");
 });
