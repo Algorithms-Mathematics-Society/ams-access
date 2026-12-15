@@ -33,5 +33,5 @@ test("the kept-code notice names what happened and restores or discards on reque
   button.props.onClick();
   banner.props.onDismiss();
   assert.deepEqual(calls, ["restore", "dismiss"]);
-  assert.doesNotMatch(`${banner.props.title} ${banner.props.description}`, /—/);
+  assert.doesNotMatch(`${banner.props.title} ${banner.props.description}`, /\u2014/);
 });
