@@ -15,7 +15,7 @@ test("the bell says the computer stays locked until Finish contest, and when it 
   const minutes = AUTO_FINISH_AFTER_BELL_MS / 60_000;
   assert.equal(minutes, 10);
   assert.match(notice, new RegExp(`by itself after ${minutes} minutes`));
-  assert.doesNotMatch(notice, /—/);
+  assert.doesNotMatch(notice, /\u2014/);
 });
 
 test("the notice and the auto-finish timer read the same constant", () => {

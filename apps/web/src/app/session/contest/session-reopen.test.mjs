@@ -138,7 +138,7 @@ test("the candidate is told what is happening and how to get back in", () => {
   assert.match(failed, /Leave workspace.*enter the contest again/i);
   for (const notice of [reopenNotice("reopening"), failed]) {
     assert.match(notice, /saved on this device/i);
-    assert.doesNotMatch(notice, /abandon|409|—/i);
+    assert.doesNotMatch(notice, /abandon|409|\u2014/i);
   }
 });
 

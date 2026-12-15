@@ -101,7 +101,7 @@ test("only a failure to reach the server is described as a connection problem", 
     assert.doesNotMatch(message, /connection/i);
     assert.match(message, /try again|refresh/i);
     assert.match(message, /last successful update/);
-    assert.doesNotMatch(message, /—/);
+    assert.doesNotMatch(message, /\u2014/);
   }
 });
 
