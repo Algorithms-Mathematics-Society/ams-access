@@ -1029,29 +1029,87 @@ async fn flush_event_backlog(
     matches!(tokio::time::timeout(limit, work).await, Ok(Ok(true)))
 }
 
-/// Send what the armed session has spooled before it is disarmed (Leave,
-/// sign-out). Bounded: it never holds an exit for more than `timeout_ms`
-/// (default 3 s, at most 5 s). Whatever is left keeps uploading in the
-/// background after the disarm (see `EventDrain`). Resolves to true when the
-/// spool was empty or emptied.
+/// Send what every session still holds, within one total `limit`: the armed
+/// session first, then each disarmed session's drain (a drain emptied here
+/// ends). True when nothing is left anywhere.
+async fn flush_all_backlogs(
+    client: &reqwest::Client,
+    store: &'static event_store::EventStore,
+    limit: Duration,
+) -> bool {
+    let deadline = Instant::now() + limit;
+    let armed = event_sync_config()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let mut everything = true;
+    for (config, drain) in armed
+        .into_iter()
+        .map(|config| (config, false))
+        .chain(live_drains().into_iter().map(|config| (config, true)))
+    {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let done = !left.is_zero() && flush_event_backlog(client, store, &config, left).await;
+        if done && drain {
+            end_drain(&config);
+        }
+        everything &= done;
+    }
+    everything
+}
+
+/// The bound a caller may ask a flush to hold an exit for: 3 s by default,
+/// never more than 5 s.
+fn flush_limit(timeout_ms: Option<u64>) -> Duration {
+    Duration::from_millis(timeout_ms.unwrap_or(3000).min(5000))
+}
+
+fn event_upload_client(limit: Duration) -> Result<reqwest::Client, String> {
+    platform_http_client_builder()
+        .timeout(limit)
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+/// Send what is spooled before an exit (Leave, sign-out, quit): the armed
+/// session and every drain. Bounded by `timeout_ms` (see `flush_limit`).
+/// Whatever is left keeps uploading in the background while the app runs
+/// (see `EventDrain`). Resolves to true when nothing is left.
 #[tauri::command]
 async fn flush_event_stream(
     app: tauri::AppHandle,
     timeout_ms: Option<u64>,
 ) -> Result<bool, String> {
-    let Some(config) = event_sync_config()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-    else {
-        return Ok(true);
+    let limit = flush_limit(timeout_ms);
+    let client = event_upload_client(limit)?;
+    Ok(flush_all_backlogs(&client, local_event_store(Some(&app)), limit).await)
+}
+
+/// The app is exiting: one bounded attempt to send every session's spool
+/// (quitting would otherwise end the drains). Runs on its own thread and is
+/// abandoned after `limit`: it never holds the exit longer, and a panic in it
+/// is contained. Whatever is left stays on disk for the next time that
+/// session is armed.
+fn flush_spool_on_exit(store: Option<&'static event_store::EventStore>, limit: Duration) {
+    let Some(store) = store else {
+        return;
     };
-    let limit = Duration::from_millis(timeout_ms.unwrap_or(3000).min(5000));
-    let client = platform_http_client_builder()
-        .timeout(limit)
-        .build()
-        .map_err(|error| error.to_string())?;
-    Ok(flush_event_backlog(&client, local_event_store(Some(&app)), &config, limit).await)
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let spawned = std::thread::Builder::new()
+        .name("ams-exit-event-flush".into())
+        .spawn(move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tauri::async_runtime::block_on(async {
+                    if let Ok(client) = event_upload_client(limit) {
+                        flush_all_backlogs(&client, store, limit).await;
+                    }
+                })
+            }));
+            let _ = done.send(());
+        });
+    if spawned.is_ok() {
+        let _ = finished.recv_timeout(limit + Duration::from_millis(250));
+    }
 }
 
 fn record_proctoring_event(
@@ -3960,6 +4018,8 @@ fn finish_shutdown() {
         let _ = platform_rs::windows::close_network_lockdown_on_exit();
         #[cfg(target_os = "macos")]
         let _ = platform_dispatch!(disable_network_lockdown(), else Ok(()));
+        // Network restored: send what is spooled (bounded), drains included.
+        flush_spool_on_exit(EVENT_STORE.get(), Duration::from_secs(3));
     });
 }
 
@@ -4881,6 +4941,75 @@ mod event_integration_tests {
             );
         });
         configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    // Review round 2, item 4: after a disarm only the drains hold a
+    // backlog; the flush (the Quit button) and the exit must still send it.
+    #[test]
+    fn the_flush_and_the_exit_also_send_what_the_drains_hold() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        let (url, requests) =
+            tauri::async_runtime::block_on(events_endpoint_after(Some(Duration::ZERO)));
+        let store = spooled_store("drain-flush");
+        let first = arm(&url, "drain-flush-a");
+        spool(store, &first, 2);
+        configure_event_stream_now(String::new(), None, None, None, false);
+        let second = arm(&url, "drain-flush-b");
+        spool(store, &second, 1);
+        configure_event_stream_now(String::new(), None, None, None, false);
+        assert!(event_sync_config().lock().unwrap().is_none());
+        // The Quit button's flush: nothing armed, two drains.
+        let client = reqwest::Client::new();
+        assert!(tauri::async_runtime::block_on(flush_all_backlogs(
+            &client,
+            store,
+            Duration::from_secs(3)
+        )));
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        assert!(
+            EVENT_DRAINS.lock().unwrap().is_empty(),
+            "emptied drains end"
+        );
+        // The exit path: a later backlog in a drain is sent before exit.
+        let third = arm(&url, "drain-flush-c");
+        spool(store, &third, 1);
+        configure_event_stream_now(String::new(), None, None, None, false);
+        let started = Instant::now();
+        flush_spool_on_exit(Some(store), Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        assert!(store
+            .next_batch(&third.binding, 200, event_store::MAX_BATCH_BYTES)
+            .unwrap()
+            .is_none());
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    #[test]
+    fn the_exit_flush_never_holds_the_exit_past_its_bound() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        let (url, _requests) = tauri::async_runtime::block_on(events_endpoint(false));
+        let store = spooled_store("exit-bound");
+        let config = arm(&url, "exit-bound");
+        spool(store, &config, 1);
+        configure_event_stream_now(String::new(), None, None, None, false);
+        let started = Instant::now();
+        flush_spool_on_exit(Some(store), Duration::from_millis(300));
+        assert!(started.elapsed() < Duration::from_millis(900));
+        flush_spool_on_exit(None, Duration::from_secs(3)); // No store: returns.
+                                                           // Wired into the exit, after the network is restored.
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let shutdown = &source[source.find("fn finish_shutdown() {").unwrap()..];
+        let shutdown = &shutdown[..shutdown.find("\n}\n").unwrap()];
+        let flush = shutdown
+            .find("flush_spool_on_exit(EVENT_STORE.get()")
+            .unwrap();
+        assert!(shutdown.find("disable_network_lockdown").unwrap() < flush);
+        // The in-flight window (1 s in tests) passes before the next test.
+        std::thread::sleep(FLUSH_IN_FLIGHT_WINDOW);
         EVENT_DRAINS.lock().unwrap().clear();
     }
 
