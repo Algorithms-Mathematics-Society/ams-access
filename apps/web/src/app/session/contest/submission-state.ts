@@ -141,8 +141,9 @@ export function shouldPollVerdicts(
  * 409 for a closed or abandoned session before its idempotency lookup, while
  * an abandoned session can be reactivated. Retiring the key there made the next
  * press a second counted submission. So the key is kept, the outcome is
- * reported as unknown, and `resolve` asks the caller to read history: see
- * `findUncertainSubmission` and `UNCERTAIN_SEND_SETTLED_MS`.
+ * reported as unknown, and `resolve` asks the caller to refresh history so a
+ * row it may have made shows. Only an old key with no possible row in
+ * history is retired (`keptKeyIsOld`, `uncertainRowPresent`).
  */
 export type SubmitRefusal = {
   retireKey: boolean;
@@ -212,36 +213,71 @@ export function isSubmitReceipt(value: unknown): value is { uid: string; status:
   );
 }
 
-/** How long after an uncertain send an empty history counts as proof that it
- * left no row. Before that the request may still be on its way to the API. */
-export const UNCERTAIN_SEND_SETTLED_MS = 60_000;
+/**
+ * How long after the last send of a kept key an empty history counts as proof
+ * that no send of it left a row.
+ *
+ * ams-api bounds most of what a submit request can wait on before its row
+ * commits: 5 s for a database connection (`db_pool_timeout`), and the S3
+ * write of the source at 3 s to connect and 5 s to read, two attempts
+ * (`storage._S3_TIMEOUTS`), about 25 s in all. The queue send happens after
+ * the commit. Two waits are not bounded: queueing for one of the worker's
+ * 100 threads, and the session row lock (`with_for_update`, no lock or
+ * statement timeout). Five minutes is a wide margin over the bounded part.
+ * Measured from the LAST send, because any replay may be the one in flight.
+ */
+export const SUBMIT_SETTLE_MS = 5 * 60_000;
+
+/** A kept key's sends, as recorded with it. */
+export type KeptSends = {
+  problemLabel: string;
+  language: string;
+  /** Server time of the first send; rows older than it are not this key's. */
+  sentAt?: number;
+  /** Server time of the latest send, set before every POST of the key. */
+  lastSentAt?: number;
+  /** The problem's rows when the key was minted. */
+  before?: unknown;
+};
+
+/** Whether every send of this key is older than the settle window. */
+export function keptKeyIsOld(request: Partial<KeptSends>, nowMs: number): boolean {
+  const last = request.lastSentAt ?? request.sentAt;
+  return typeof last === "number" && nowMs - last >= SUBMIT_SETTLE_MS;
+}
 
 /**
- * The row an uncertain send created, if history shows one. The submissions
- * list carries no idempotency key or source, so the row is matched by what it
- * does carry: the same problem and language, created at or after the send (on
- * the server's clock, with 2 s of slack), and not one of the rows that problem
- * already had when the key was minted. No other key is minted for the problem
- * while this one is kept, so on this device such a row can only be this send.
+ * Whether history holds a row that one of this key's sends may have made: the
+ * same problem and language, created from the first send (2 s of clock slack)
+ * to the end of the settle window after the last one, and not a row the
+ * problem already had. Used only to rule a row OUT. The list carries no
+ * idempotency key or source, so a row found here cannot be told apart from
+ * one another device made, and is never claimed as this send's; keeping the
+ * key is what makes a replay safe. Without a recorded send time nothing can
+ * be ruled out.
  */
-export function findUncertainSubmission<
-  Row extends { uid: string; problem_label: string; language: string; created_at: string },
->(
-  rows: readonly Row[],
-  request: { problemLabel: string; language: string; sentAt?: number; before?: string[] }
-): Row | null {
-  const sentAt = request.sentAt;
-  if (typeof sentAt !== "number") return null;
-  const before = new Set(request.before ?? []);
-  const matches = rows.filter(
-    (row) =>
+export function uncertainRowPresent(
+  rows: readonly { uid: string; problem_label: string; language: string; created_at: string }[],
+  request: KeptSends
+): boolean {
+  const { sentAt } = request;
+  if (typeof sentAt !== "number") return true;
+  const last = typeof request.lastSentAt === "number" ? request.lastSentAt : sentAt;
+  const before = new Set(
+    Array.isArray(request.before)
+      ? request.before.filter((uid): uid is string => typeof uid === "string")
+      : []
+  );
+  return rows.some((row) => {
+    const created = Date.parse(row.created_at);
+    return (
       row.problem_label === request.problemLabel &&
       row.language === request.language &&
       !before.has(row.uid) &&
-      Date.parse(row.created_at) >= sentAt - 2000
-  );
-  matches.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
-  return matches[0] ?? null;
+      created >= sentAt - 2000 &&
+      created <= last + SUBMIT_SETTLE_MS
+    );
+  });
 }
 
 export function normalizeSubmissionVerdict(attempt: SubmissionAttemptRecord): RunVerdict {

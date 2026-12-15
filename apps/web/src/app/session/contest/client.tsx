@@ -97,10 +97,10 @@ import {
   VERDICT_POLL_MS,
   submitRefusal,
   submitRetryDelayMs,
-  findUncertainSubmission,
   isSubmitReceipt,
+  keptKeyIsOld,
   SUBMIT_UNKNOWN_MESSAGE,
-  UNCERTAIN_SEND_SETTLED_MS,
+  uncertainRowPresent,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
   shouldAutoExpandAttempt,
@@ -756,8 +756,10 @@ export default function ContestPageClient() {
     entrypoint?: string;
     compilationUnits?: string[];
     idempotencyKey: string;
-    /** Server time of the first send, and the rows the problem had then (V-02). */
+    /** Server time of the first and the latest send, and the rows the problem
+     * had when the key was minted. See `uncertainRowPresent`. */
     sentAt?: number;
+    lastSentAt?: number;
     before?: string[];
   } | null>(null);
   const acknowledgedSubmitKeysRef = useRef<Record<string, string>>({});
@@ -2882,22 +2884,35 @@ export default function ContestPageClient() {
       } catch {
         // Malformed stored data has no usable retry identity.
       }
+      const mint = () => ({
+        sessionId,
+        problemLabel: qId,
+        ...submittedSource,
+        idempotencyKey: newIdempotencyKey(),
+        sentAt: serverNow(),
+        before: allSubmissionsList
+          .filter((attempt) => attempt.problem_id === qId)
+          .map((attempt) => attempt.id),
+      });
       if (
         !previousRequest ||
         previousRequest.sessionId !== sessionId ||
         previousRequest.problemLabel !== qId
       ) {
-        previousRequest = {
-          sessionId,
-          problemLabel: qId,
-          ...submittedSource,
-          idempotencyKey: newIdempotencyKey(),
-          sentAt: serverNow(),
-          before: allSubmissionsList
-            .filter((attempt) => attempt.problem_id === qId)
-            .map((attempt) => attempt.id),
-        };
+        previousRequest = mint();
         earlierUnknown = false;
+      } else if (keptKeyIsOld(previousRequest, serverNow())) {
+        // Every send of this key is past the settle window. If history shows
+        // no row any of them could have made, none did: the key is retired and
+        // this press is a new attempt with the code in the editor (V-02).
+        const kept = previousRequest;
+        const rows = await listMySubmissions(kept.sessionId, kept.problemLabel).catch(() => null);
+        if (rows && !uncertainRowPresent(rows, kept)) {
+          acknowledgedSubmitKeysRef.current[retryKey] = kept.idempotencyKey;
+          previousRequest = mint();
+          earlierUnknown = false;
+          recoveredRetry = false;
+        }
       }
       // The key must survive a crash after server acceptance but before its
       // response arrives. Refuse the POST if this device cannot retain it.
@@ -2925,8 +2940,15 @@ export default function ContestPageClient() {
           "Retrying your earlier unconfirmed submission. Your newer edits remain in the workspace."
         );
       }
-      const post = () =>
-        submitSolution(request.sessionId, {
+      const post = () => {
+        // Before every send: the settle window runs from the latest one.
+        request.lastSentAt = serverNow();
+        try {
+          localStorage.setItem(retryKey, JSON.stringify(request));
+        } catch {
+          // The key itself is stored; only the window would start earlier.
+        }
+        return submitSolution(request.sessionId, {
           problemLabel: request.problemLabel,
           language: request.language,
           source: request.source,
@@ -2939,6 +2961,7 @@ export default function ContestPageClient() {
             : {}),
           idempotencyKey: request.idempotencyKey,
         });
+      };
       let created;
       try {
         created = await post();
@@ -2968,38 +2991,22 @@ export default function ContestPageClient() {
           if (!(caught instanceof ProctorApiError)) throw caught;
           const refused = caught;
           // See `submitRefusal` for when a key is retired and when it is kept.
-          let refusal = submitRefusal(refused, earlierUnknown);
-          if (refusal.resolve) {
-            // Only history can settle an earlier unknown send (V-02).
-            const rows = await listMySubmissions(request.sessionId, request.problemLabel).catch(
-              () => null
-            );
-            const found = rows && findUncertainSubmission(rows, request);
-            if (found) {
-              created = found;
-              recoveredRetry = true;
-            } else if (
-              rows &&
-              typeof request.sentAt === "number" &&
-              serverNow() - request.sentAt >= UNCERTAIN_SEND_SETTLED_MS
-            )
-              refusal = submitRefusal(refused);
-          }
-          if (!created) {
-            if (refusal.retireKey) {
-              submitKeyRef.current = null;
-              acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
-              try {
-                localStorage.removeItem(retryKey);
-              } catch {
-                localStorage.setItem(retryKey, JSON.stringify({ acknowledged: true }));
-              }
+          const refusal = submitRefusal(refused, earlierUnknown);
+          // A row an earlier send may have made belongs in Attempts; it is not
+          // claimed as this send's (V-02, see `uncertainRowPresent`).
+          // A row the server kept as FAILED belongs in Attempts too.
+          if (refusal.resolve || refused.status === 503) void fetchSubmissions();
+          if (refusal.retireKey) {
+            submitKeyRef.current = null;
+            acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
+            try {
+              localStorage.removeItem(retryKey);
+            } catch {
+              localStorage.setItem(retryKey, JSON.stringify({ acknowledged: true }));
             }
-            setSubmissionError(refusal.message);
-            // A row the server kept as FAILED belongs in Attempts.
-            if (refused.status === 503) void fetchSubmissions();
-            return;
           }
+          setSubmissionError(refusal.message);
+          return;
         }
       }
       // A success reply that names no row may still have created one (V-02).

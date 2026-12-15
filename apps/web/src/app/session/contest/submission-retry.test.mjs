@@ -7,9 +7,9 @@ import { toAttemptRecords } from "./attempt-adapter.ts";
 import {
   submitRefusal,
   submitRetryDelayMs,
-  findUncertainSubmission,
   isSubmitReceipt,
-  UNCERTAIN_SEND_SETTLED_MS,
+  keptKeyIsOld,
+  uncertainRowPresent,
   SUBMIT_NOT_COUNTED_MESSAGE,
   SUBMIT_NOT_STORED_MESSAGE,
   SUBMIT_UNKNOWN_MESSAGE,
@@ -51,10 +51,10 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     toAttemptRecords,
     submitRefusal,
     submitRetryDelayMs,
-    findUncertainSubmission,
     isSubmitReceipt,
+    keptKeyIsOld,
+    uncertainRowPresent,
     SUBMIT_UNKNOWN_MESSAGE,
-    UNCERTAIN_SEND_SETTLED_MS,
     // Timers are injected: the replay after a bare 503 waits, and a test that
     // does not hold the timer lets it fire at once.
     delays: [],
@@ -841,17 +841,25 @@ test("V-02 a lost reply, a 409 while the session is closed, then re-entry: one s
   assert.equal(f.shared.store.has(RETRY_KEY), false);
 });
 
-test("V-02 a 409 after a lost reply adopts the row history shows for that send", async () => {
+test("V-02 a 409 after a lost reply shows the listed row but does not claim it", async () => {
+  // The list carries no idempotency key or source, so a matching row cannot be
+  // told apart from one another device made. Keeping the key is always safe.
   const f = fixture();
   await f.submit();
-  refusing(f, 409, "session is abandoned, not accepting submissions");
+  const server = refusing(f, 409, "session is abandoned, not accepting submissions");
   f.state.listMySubmissions = visibleRows(f);
+  let refreshes = 0;
+  f.state.fetchSubmissions = async () => {
+    refreshes++;
+  };
   await f.submit();
-  assert.equal(f.state.submitKeyRef.current, null);
-  assert.equal(f.shared.store.has(RETRY_KEY), false);
-  assert.equal(f.state.allSubmissionsList.length, 1);
-  assert.equal(f.state.allSubmissionsList[0].id, "attempt-1");
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.ok(refreshes >= 1, "Attempts is refreshed so the row shows");
+  server.refuse = false;
+  await f.submit();
   assert.match(f.state.error, /Confirmed an earlier submission request/);
+  assert.equal(f.accepted.size, 1);
 });
 
 test("V-02 history rows from before the uncertain send are not taken for it", async () => {
@@ -887,7 +895,7 @@ test("V-02 a refusal of a first send still retires its key", async () => {
   assert.equal(f.state.error, "session is abandoned, not accepting submissions");
 });
 
-test("V-02 a refusal is final once history proves the uncertain send left no row", async () => {
+test("V-02 an old kept key with no row in history is retired and the editor's code is sent", async () => {
   const f = fixture();
   f.shared.now = Date.parse("2026-12-15T10:00:00Z");
   const post = f.state.submitSolution;
@@ -901,18 +909,155 @@ test("V-02 a refusal is final once history proves the uncertain send left no row
     return post(...args);
   };
   await f.submit();
-  refusing(f, 422, "language is not allowed");
   f.state.listMySubmissions = visibleRows(f);
-  // Too soon: the first request may still be in flight. Kept.
-  f.shared.now += 10_000;
+  f.state.loseResponse = false;
+  // Within five minutes of the last send the key is replayed, not retired.
+  f.shared.now += 4 * 60_000;
+  const early = fixture(f.shared);
+  early.state.listMySubmissions = async () => [];
+  early.state.submitSolution = async (_s, payload) => {
+    early.posts.push(payload);
+    throw new Error("Request never arrived");
+  };
+  await early.submit();
+  // (Both fixtures share one list of POSTs.)
+  assert.deepEqual(
+    early.posts.map((p) => p.idempotencyKey),
+    ["key-1", "key-1"]
+  );
+  // Five minutes after that last send, an empty history is proof.
+  f.shared.now += 5 * 60_000;
+  f.state.submitKeyRef.current = null; // as after a remount: read from storage
   await f.submit();
-  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+  assert.deepEqual(
+    f.posts.map((p) => p.idempotencyKey),
+    ["key-1", "key-1", "key-2"]
+  );
+  assert.equal(f.accepted.size, 1);
+});
+
+test("V-02 a replay still in flight is not settled by a window counted from the first send", async () => {
+  // The reviewer's probe (submit-settle-window.probe.mjs).
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  const committed = [];
+  let inflight = null;
+  const mode = { v: "lost" };
+  const rowFor = (payload) => ({
+    uid: `row-${payload.idempotencyKey}`,
+    problem_label: payload.problemLabel,
+    language: payload.language,
+    status: "queued",
+    created_at: new Date(f.shared.now).toISOString(),
+    testcases: [],
+    key: payload.idempotencyKey,
+  });
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    if (mode.v === "lost") throw new Error("Request never arrived");
+    if (mode.v === "stuck") {
+      inflight = rowFor(payload);
+      throw new Error("TIMEOUT");
+    }
+    if (mode.v === "closed") {
+      const e = new f.state.ProctorApiError("session is abandoned, not accepting submissions");
+      e.status = 409;
+      e.code = "";
+      throw e;
+    }
+    const existing = committed.find((r) => r.key === payload.idempotencyKey);
+    if (existing) return existing;
+    const row = rowFor(payload);
+    committed.push(row);
+    return row;
+  };
+  f.state.listMySubmissions = async (_s, label) =>
+    committed.filter((r) => r.problem_label === label);
+  await f.submit();
+  f.shared.now = T0 + 90_000;
+  mode.v = "stuck";
+  await f.submit();
+  f.shared.now = T0 + 111_000;
+  mode.v = "closed";
+  await f.submit();
+  committed.push(inflight);
+  mode.v = "open";
+  f.shared.now = T0 + 200_000;
+  await f.submit();
+  assert.equal(committed.length, 1, committed.map((r) => r.key).join(", "));
+});
+
+test("V-02 a row another device made is not claimed as this send", async () => {
+  // The reviewer's probe (submit-wrong-adoption.probe.mjs).
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  let closed = false;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    if (!closed) throw new Error("Request never arrived");
+    const e = new f.state.ProctorApiError("session is completed, not accepting submissions");
+    e.status = 409;
+    e.code = "";
+    throw e;
+  };
+  await f.submit();
+  const other = {
+    uid: "row-from-device-B",
+    problem_label: "A",
+    language: "cpp17",
+    status: "completed",
+    created_at: new Date(T0 + 30_000).toISOString(),
+    testcases: [],
+  };
+  f.state.listMySubmissions = async () => [other];
+  closed = true;
+  f.shared.now = T0 + 40_000;
+  await f.submit();
+  assert.doesNotMatch(f.state.error ?? "", /Confirmed an earlier submission request/);
   assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
-  // A minute on, an empty history is proof: the refusal stands.
-  f.shared.now += 60_000;
-  await f.submit();
-  assert.equal(f.state.submitKeyRef.current, null);
-  assert.equal(f.state.error, "language is not allowed");
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+});
+
+test("V-02 the row match is bounded by the sends, and a corrupt record does not throw", () => {
+  const t = Date.parse("2026-12-15T10:00:00Z");
+  const req = {
+    problemLabel: "A",
+    language: "cpp",
+    sentAt: t,
+    lastSentAt: t + 60_000,
+    before: ["old"],
+  };
+  const at = (ms, extra = {}) => ({
+    uid: `r${ms}`,
+    problem_label: "A",
+    language: "cpp",
+    created_at: new Date(t + ms).toISOString(),
+    ...extra,
+  });
+  assert.equal(uncertainRowPresent([at(-1000)], req), true, "inside the 2 s slack");
+  assert.equal(uncertainRowPresent([at(-3000)], req), false, "before the first send");
+  assert.equal(
+    uncertainRowPresent([at(-1000, { uid: "old" })], req),
+    false,
+    "known before minting"
+  );
+  assert.equal(
+    uncertainRowPresent([at(60_000 + 4 * 60_000)], req),
+    true,
+    "inside the settle window"
+  );
+  assert.equal(uncertainRowPresent([at(60_000 + 6 * 60_000)], req), false, "after it");
+  assert.equal(uncertainRowPresent([at(0, { language: "py" })], req), false);
+  assert.equal(uncertainRowPresent([at(0, { problem_label: "B" })], req), false);
+  // No send time recorded (an older record): presence cannot be ruled out.
+  assert.equal(uncertainRowPresent([], { problemLabel: "A", language: "cpp" }), true);
+  assert.doesNotThrow(() => uncertainRowPresent([at(0)], { ...req, before: "garbage" }));
+  assert.doesNotThrow(() => uncertainRowPresent([at(0)], { ...req, before: [null, 3, {}] }));
+  assert.equal(keptKeyIsOld(req, t + 60_000 + 5 * 60_000), true);
+  assert.equal(keptKeyIsOld(req, t + 60_000 + 5 * 60_000 - 1), false);
+  assert.equal(keptKeyIsOld({}, t), false);
 });
 
 for (const body of [null, {}, { uid: "a", status: null }, { uid: "a", status: 7 }])
