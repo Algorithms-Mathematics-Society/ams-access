@@ -407,6 +407,8 @@ test("the receipt for a session closed by the server is truthful and calm", () =
   assert.match(copy, /submitted before the end .*(recorded|safe)/i);
   assert.doesNotMatch(copy, /finish confirmed|acknowledged that this session is finished/i);
   assert.doesNotMatch(copy, /abandon|error|fail|invigilator|\u2014/i);
+  // A device save that failed at the end is reported here too, as on a confirmed finish.
+  assert.match(closed[1], /\{submitWarning && \(\s*<Banner\s+status="warning"/);
   // Restoration retry after a closed session must not resurrect its recovery record.
   assert.doesNotMatch(clientSource, /runExitTeardown\(timeUpState !== "submitted"\)/);
 });

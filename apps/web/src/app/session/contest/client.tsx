@@ -6242,6 +6242,13 @@ export default function ContestPageClient() {
                   submission.
                 </Text>
               )}
+              {submitWarning && (
+                <Banner
+                  status="warning"
+                  title="Latest draft save not confirmed"
+                  description={submitWarning}
+                />
+              )}
             </VStack>
           )}
           {timeUpState === "error" && (
