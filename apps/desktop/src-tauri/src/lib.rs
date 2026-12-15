@@ -1126,9 +1126,12 @@ fn flush_limit(timeout_ms: Option<u64>) -> Duration {
     Duration::from_millis(timeout_ms.unwrap_or(3000).min(5000))
 }
 
-fn event_upload_client(limit: Duration) -> Result<reqwest::Client, String> {
+/// The flush's client. Its request timeout is the in-flight window, not the
+/// caller's wait: the caller stops waiting at its limit, but a request
+/// already sent must be allowed to complete (see `flush_event_backlog`).
+fn event_upload_client() -> Result<reqwest::Client, String> {
     platform_http_client_builder()
-        .timeout(limit)
+        .timeout(FLUSH_IN_FLIGHT_WINDOW)
         .build()
         .map_err(|error| error.to_string())
 }
@@ -1143,7 +1146,7 @@ async fn flush_event_stream(
     timeout_ms: Option<u64>,
 ) -> Result<bool, String> {
     let limit = flush_limit(timeout_ms);
-    let client = event_upload_client(limit)?;
+    let client = event_upload_client()?;
     Ok(flush_all_backlogs(&client, local_event_store(Some(&app)), limit).await)
 }
 
@@ -1162,7 +1165,7 @@ fn flush_spool_on_exit(store: Option<&'static event_store::EventStore>, limit: D
         .spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 tauri::async_runtime::block_on(async {
-                    if let Ok(client) = event_upload_client(limit) {
+                    if let Ok(client) = event_upload_client() {
                         flush_all_backlogs(&client, store, limit).await;
                     }
                 })
@@ -5017,7 +5020,8 @@ mod event_integration_tests {
             let store = spooled_store("cut-off");
             let config = arm(&url, "cut-off");
             spool(store, &config, 3);
-            let client = reqwest::Client::new();
+            // The client flush_event_stream and the exit flush really use.
+            let client = event_upload_client().unwrap();
             let started = Instant::now();
             assert!(
                 !flush_event_backlog(&client, store, &config, Duration::from_millis(200)).await
