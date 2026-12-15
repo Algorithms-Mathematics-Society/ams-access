@@ -128,9 +128,11 @@ export function newSubmissionHistory(): SubmissionHistory {
  * `list()` is the session-wide request and `list(label)` the same request
  * narrowed to one problem, each answering at most `limit` rows. A full
  * session-wide reply means older rows may be missing, which is the one time a
- * per-problem read is needed: once per problem, in order, and only while the
- * replies keep coming back full. A read that fails is tried again on a later
- * refresh, one request at a time, so this cannot become a burst.
+ * per-problem read is needed. Then every problem not yet read is read once, in
+ * order, one request at a time; whether a per-problem reply is itself full is
+ * not looked at. The first read that fails ends the pass, and that problem and
+ * the ones after it are read on a later refresh whose session-wide reply is
+ * again full, so this cannot become a burst.
  *
  * What is left: more than `limit` submissions on a single problem, read after
  * a restart. The API has no way to page past that.
