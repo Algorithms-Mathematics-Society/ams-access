@@ -87,7 +87,7 @@ export const FORMAT_TOO_LARGE = "This file is too large to format. Your code was
  * the budget, or past MAX_INSERTED_CHARS of new indentation, it gives up and
  * returns null. Same rules and the same override of lines already changed.
  */
-function indentWithin(state: EditorState, left: () => number): ChangeSet | null {
+export function indentWithin(state: EditorState, left: () => number): ChangeSet | null {
   const updated: Record<number, number> = {};
   const context = new IndentContext(state, {
     overrideIndentation: (start) => updated[start] ?? -1,
