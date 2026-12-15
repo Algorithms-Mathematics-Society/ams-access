@@ -6,7 +6,7 @@ import { report as reportViolation } from "@/lib/violation-queue";
 import { toLanguageId } from "./components/language";
 import { editorLockExtensions } from "./editor-lock";
 import { CONTEST_INDENT_UNIT, formatView } from "./format-code";
-import { setEditorEscapeFocused } from "./escape-ownership";
+import { EDITOR_KEYS_HINT, setEditorEscapeFocused } from "./escape-ownership";
 import {
   DEFAULT_EDITOR_PREFERENCES,
   editorPreferenceExtensions,
@@ -701,6 +701,8 @@ function createEditorExtensions(
     preferencesCompartment.of(editorPreferenceExtensions(DEFAULT_EDITOR_PREFERENCES)),
     editorThemeCompartment.of(createContestEditorTheme(editorTheme)),
     editableCompartment.of(editorLockExtensions(false)),
+    // Hidden text may still describe: screen readers read it on focus (D-09).
+    EditorView.contentAttributes.of({ "aria-describedby": "contest-editor-keys" }),
     EditorView.updateListener.of((update) => {
       if (update.docChanged) onCodeChange(update.state.doc.toString());
     }),
@@ -905,6 +907,9 @@ export default function EditorPane({
         data-active-file={activeTab}
         style={{ flex: 1, minWidth: 0 }}
       />
+      <span id="contest-editor-keys" hidden>
+        {EDITOR_KEYS_HINT}
+      </span>
       {pasteNotice && (
         <div
           role="status"

@@ -31,3 +31,31 @@ export function acquireOrdinaryEscape(): () => void {
     syncNativeEscape();
   };
 }
+
+/**
+ * Bare Escape inside the code editor belongs to CodeMirror (D-09). Tab indents
+ * there, and Escape then Tab is its documented way out; the contest's window
+ * blocker swallowed that Escape, so keyboard users were trapped. The native
+ * hook already lets Escape through while the editor has focus (above); the
+ * page now does too. Modified Escape stays blocked everywhere.
+ */
+export function editorOwnsEscape(e: {
+  key: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  target: EventTarget | null;
+}): boolean {
+  const target = e.target as { closest?: (selector: string) => unknown } | null;
+  return (
+    e.key === "Escape" &&
+    !e.altKey &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    typeof target?.closest === "function" &&
+    target.closest(".cm-editor") != null
+  );
+}
+
+/** Read by screen readers on the editor (its accessible description). */
+export const EDITOR_KEYS_HINT = "Tab indents code. To leave the editor, press Escape, then Tab.";
