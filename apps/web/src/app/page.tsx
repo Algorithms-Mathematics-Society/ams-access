@@ -43,12 +43,8 @@ import { StartupAnimation } from "@/components/StartupAnimation";
 import { UpdateRequiredDialog } from "./login/UpdateRequiredDialog";
 import { belowMinimum, fetchClientVersion, minorUpgradeAvailable } from "@/lib/client-update";
 import { resolveApiBase } from "@/lib/api-base";
-import {
-  ProctorApiError,
-  currentToken,
-  endParticipantSession,
-  listContests,
-} from "@/lib/proctor-api";
+import { ProctorApiError, currentToken, listContests } from "@/lib/proctor-api";
+import { endParticipantSession } from "@/lib/participant-exit";
 import { clearQueryCache } from "@/lib/api-client";
 import { openExternal } from "@/lib/open-external";
 import { STORAGE_KEYS } from "@/constants/storage-keys";

@@ -30,12 +30,12 @@ import {
   hasToken,
   latestResumeRequest,
   listContests,
-  endParticipantSession,
   logout,
   noteListServerTime,
   restoreToken,
   serverNow,
 } from "@/lib/proctor-api";
+import { endParticipantSession } from "@/lib/participant-exit";
 
 // ── Types ──────────────────────────────────────────────────────
 import type {

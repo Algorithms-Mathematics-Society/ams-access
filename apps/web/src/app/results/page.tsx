@@ -13,12 +13,12 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import {
-  endParticipantSession,
   getContest,
   getMyContestSession,
   listMySubmissions,
   ProctorApiError,
 } from "@/lib/proctor-api";
+import { endParticipantSession } from "@/lib/participant-exit";
 import { clearQueryCache } from "@/lib/api-client";
 import { loadForSession, resultsErrorMessage } from "./session-lookup";
 import { toAttemptRecords, type AttemptRecord } from "@/app/session/contest/attempt-adapter";

@@ -1,6 +1,5 @@
 import { clearSetupHandoff } from "../app/session/onboarding/setup-handoff.ts";
 import { clearSetupAttempt } from "../app/session/onboarding/setup-authorization.ts";
-import { isBufferKey } from "../app/session/contest/answer-buffer.ts";
 /**
  * The proctor's client for ams-api.
  *
@@ -202,7 +201,7 @@ function clearSignedInSupportReceipt(): void {
 // What this device remembers about one participant's sittings. Not the device
 // id or theme (the machine's), and not draft buffers (work that may exist
 // nowhere else).
-const PARTICIPANT_RECORD_KEYS: readonly string[] = [
+export const PARTICIPANT_RECORD_KEYS: readonly string[] = [
   STORAGE_KEYS.ACTIVE_SESSION,
   STORAGE_KEYS.LAST_SESSION,
   STORAGE_KEYS.ACTIVE_CONTEST,
@@ -211,70 +210,12 @@ const PARTICIPANT_RECORD_KEYS: readonly string[] = [
   STORAGE_KEYS.UNLOCKED_CONTESTS,
 ];
 // Whose resume record an expired sign-in left behind.
-const RESUME_OWNER_KEY = "ams_resume_owner";
+export const RESUME_OWNER_KEY = "ams_resume_owner";
 // The session records an expired sign-in keeps for the same participant.
-const SESSION_RECORD_KEYS: readonly string[] = [
+export const SESSION_RECORD_KEYS: readonly string[] = [
   STORAGE_KEYS.ACTIVE_SESSION,
   STORAGE_KEYS.LAST_SESSION,
 ];
-
-/**
- * The one way a participant stops being signed in on this device. Every
- * sign-out and every 401 exit calls it, so one person's session records can
- * never reach the next person to sign in on a shared machine.
- *
- * - `signed-out`: they chose to leave. Nothing of theirs stays (Home asks
- *   before discarding drafts).
- * - `replaced`: someone else signs them out at the launch gate. Their unsent
- *   drafts stay: the person at the keyboard cannot answer for them.
- * - `expired`: the server refused the token. The same person usually signs
- *   straight back in, so the session records (resume and last finished) and
- *   the drafts stay, marked with their owner; `studentLogin` drops them for
- *   anyone else, or when the owner is unknown. They last only while the app
- *   stays open: a launch with no stored token runs `restoreToken`, which
- *   removes every `PARTICIPANT_RECORD_KEYS` entry, these included (drafts
- *   stay).
- *
- * `clearCache` drops cached responses, whose keys carry no identity.
- */
-export function endParticipantSession(
-  kind: "signed-out" | "replaced" | "expired",
-  clearCache: () => void,
-  store: Storage | null = storage()
-): void {
-  const owner = currentParticipantUid();
-  logout();
-  clearCache();
-  if (!store) return;
-  try {
-    for (const key of Object.keys(store)) {
-      const kept =
-        !key.startsWith("ams_") ||
-        key === STORAGE_KEYS.DEVICE_ID ||
-        key === STORAGE_KEYS.THEME ||
-        (kind !== "signed-out" && isBufferKey(key)) ||
-        (kind === "expired" &&
-          (SESSION_RECORD_KEYS.includes(key) || !PARTICIPANT_RECORD_KEYS.includes(key)));
-      if (kept) continue;
-      try {
-        store.removeItem(key);
-      } catch {
-        // Keep clearing other keys if this one is blocked.
-      }
-    }
-    // Marked only with a known owner, and never re-marked: a second expired
-    // exit (Home's "Sign in" after the room's 401) has no token to read.
-    if (
-      kind === "expired" &&
-      owner &&
-      !store.getItem(RESUME_OWNER_KEY) &&
-      SESSION_RECORD_KEYS.some((key) => store.getItem(key))
-    )
-      store.setItem(RESUME_OWNER_KEY, owner);
-  } catch {
-    // Storage may refuse even enumeration; the token is already gone.
-  }
-}
 
 /** A resume record survives a sign-in only for the participant it was kept for. */
 function claimResumeRecord(): void {

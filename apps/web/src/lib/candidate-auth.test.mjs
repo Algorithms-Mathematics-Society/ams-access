@@ -23,7 +23,6 @@ import { bufferKey, isBufferKey } from "../app/session/contest/answer-buffer.ts"
 import { AUTH_RECHECK_MS, onUnauthorized } from "../app/session/contest/auth-loss.ts";
 import {
   currentToken,
-  endParticipantSession,
   hasToken,
   listContests,
   logout,
@@ -31,6 +30,7 @@ import {
   setToken,
   uploadIdentityPhoto,
 } from "./proctor-api.ts";
+import { endParticipantSession } from "./participant-exit.ts";
 
 const TOKEN_KEY = "ams_participant_token_v5";
 const EXPIRY_KEY = "ams_participant_token_expires_at_v5";

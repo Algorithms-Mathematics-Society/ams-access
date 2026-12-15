@@ -9,13 +9,8 @@ import { join, relative } from "node:path";
 
 import { STORAGE_KEYS, finishedContestKey } from "../constants/storage-keys.ts";
 import { bufferKey } from "../app/session/contest/answer-buffer.ts";
-import {
-  currentParticipantUid,
-  currentToken,
-  endParticipantSession,
-  setToken,
-  studentLogin,
-} from "./proctor-api.ts";
+import { currentParticipantUid, currentToken, setToken, studentLogin } from "./proctor-api.ts";
+import { endParticipantSession } from "./participant-exit.ts";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -194,7 +189,8 @@ test("every sign-out and 401 exit path runs the shared cleanup", () => {
   const bare = {};
   for (const file of sourceFiles(root)) {
     const name = relative(root, file).replaceAll("\\", "/");
-    if (name === "lib/proctor-api.ts") continue;
+    // Where logout and the shared cleanup are defined.
+    if (["lib/proctor-api.ts", "lib/participant-exit.ts"].includes(name)) continue;
     const text = readFileSync(file, "utf8");
     const kinds = [
       ...text.matchAll(/endParticipantSession\(\s*"([a-z-]+)",\s*clearQueryCache\s*\)/g),

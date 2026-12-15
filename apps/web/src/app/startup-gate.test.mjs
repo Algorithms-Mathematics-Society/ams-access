@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { endParticipantSession } from "../lib/proctor-api.ts";
+import { endParticipantSession } from "../lib/participant-exit.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const code = ts.transpileModule(source, {
   compilerOptions: {
@@ -94,6 +94,14 @@ function harness(token = true) {
           fetchClientVersion: () => version.promise,
           minorUpgradeAvailable: (_, latest) => latest !== "4.1.0",
           belowMinimum: (_, minimum) => minimum === "4.2.0",
+        };
+      if (name.endsWith("participant-exit"))
+        return {
+          // The real shared cleanup, against this harness's store.
+          endParticipantSession: (kind, clearCache) => {
+            cleanup.push("logout");
+            endParticipantSession(kind, clearCache, store);
+          },
         };
       if (name.endsWith("proctor-api"))
         return {

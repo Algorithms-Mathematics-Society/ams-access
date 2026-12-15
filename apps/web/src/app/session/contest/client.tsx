@@ -257,7 +257,6 @@ import {
   listAnnouncements,
   listDrafts,
   listMySubmissions,
-  endParticipantSession,
   saveDraft,
   type Draft,
   run as runAgainstSamples,
@@ -267,6 +266,7 @@ import {
   storedDeviceId,
   uploadIdentityPhoto,
 } from "@/lib/proctor-api";
+import { endParticipantSession } from "@/lib/participant-exit";
 import { Info, ShieldCheck, Shield, Wifi, WifiOff, Save } from "lucide-react";
 import { rememberLoginNotice } from "@/lib/login-notice";
 import {

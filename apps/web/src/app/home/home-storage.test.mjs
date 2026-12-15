@@ -5,7 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { approvalMessage } from "./components/approval-feedback.ts";
 import { finishedContestKey } from "../../constants/storage-keys.ts";
-import { endParticipantSession } from "../../lib/proctor-api.ts";
+import { endParticipantSession } from "../../lib/participant-exit.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8").replaceAll(
   "\r\n",
   "\n"
