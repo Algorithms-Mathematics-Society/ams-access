@@ -116,10 +116,12 @@ export function toAttemptRecords(submissions: SubmissionResult[]): AttemptRecord
 export type SubmissionHistory = {
   rows: Map<string, SubmissionResult>;
   backfilled: Set<string>;
+  /** Turn counter for re-reading problems with a pending row (V-03). */
+  recheck: number;
 };
 
 export function newSubmissionHistory(): SubmissionHistory {
-  return { rows: new Map(), backfilled: new Set() };
+  return { rows: new Map(), backfilled: new Set(), recheck: 0 };
 }
 
 /**
@@ -133,6 +135,13 @@ export function newSubmissionHistory(): SubmissionHistory {
  * not looked at. The first read that fails ends the pass, and that problem and
  * the ones after it are read on a later refresh whose session-wide reply is
  * again full, so this cannot become a burst.
+ *
+ * A remembered row that is still pending and was not in this reply would
+ * never change: it is outside the newest rows, and its problem was read once.
+ * So when no per-problem read was made above, one problem with such a row is
+ * read again, in turn, one request per refresh; the verdict poll's cadence
+ * (`shouldPollVerdicts`) keeps refreshing while the row is pending, and the
+ * re-reads stop once it settles. A failed re-read is left to the next refresh.
  *
  * What is left: more than `limit` submissions on a single problem, read after
  * a restart. The API has no way to page past that.
@@ -148,15 +157,32 @@ export async function refreshSubmissionHistory(
   };
   const page = await list();
   fold(page);
+  let asked = false;
   if (page.length >= limit) {
     for (const label of problemLabels) {
       if (!label || history.backfilled.has(label)) continue;
+      asked = true;
       try {
         fold(await list(label));
       } catch {
         break;
       }
       history.backfilled.add(label);
+    }
+  }
+  if (!asked) {
+    const inPage = new Set(page.map((row) => row.uid));
+    const stale = problemLabels.filter((label) =>
+      [...history.rows.values()].some(
+        (row) => row.problem_label === label && !inPage.has(row.uid) && isPendingStatus(row.status)
+      )
+    );
+    if (stale.length) {
+      try {
+        fold(await list(stale[history.recheck++ % stale.length]));
+      } catch {
+        // Tried again on the next refresh.
+      }
     }
   }
   return [...history.rows.values()];

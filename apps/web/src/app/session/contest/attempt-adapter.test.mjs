@@ -249,9 +249,10 @@ function historyServer() {
     return all
       .filter((row) => !label || row.problem_label === label)
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-      .slice(0, 200);
+      .slice(0, 200)
+      .map((row) => ({ ...row }));
   };
-  return { add, calls, list, fail: (label) => (failing = label) };
+  return { all, add, calls, list, fail: (label) => (failing = label) };
 }
 const onProblem = (rows, label) =>
   toAttemptRecords(rows)
@@ -319,6 +320,55 @@ test("a per-problem read that fails is retried one request at a time, never as a
   assert.deepEqual(server.calls, ["*", "B", "C"]);
   assert.equal(onProblem(rows, "B").length, 101);
   assert.equal(onProblem(rows, "C")[0].attempt_no, 151);
+});
+
+// V-03: a row read once through its problem's own history, outside the newest
+// 200, was never read again. Pending there, it stayed queued for good.
+test("a pending submission outside the newest 200 is re-read until it settles", async () => {
+  const server = historyServer();
+  const pending = (label) => {
+    server.add(label, null);
+    Object.assign(server.all.at(-1), { status: "queued", verdict: null });
+    return server.all.at(-1);
+  };
+  const a = pending("A");
+  const c = pending("C");
+  for (let i = 0; i < 200; i++) server.add("B", "WA");
+  const history = newSubmissionHistory();
+  const refresh = () => refreshSubmissionHistory(history, ["A", "B", "C"], 200, server.list);
+  await refresh();
+  assert.deepEqual(server.calls, ["*", "A", "B", "C"]);
+  // Both are judged meanwhile.
+  Object.assign(a, { status: "completed", verdict: "AC" });
+  Object.assign(c, { status: "completed", verdict: "WA" });
+  server.calls.length = 0;
+  let rows = await refresh();
+  assert.deepEqual(server.calls, ["*", "A"], "one problem's history per refresh, not a burst");
+  assert.equal(onProblem(rows, "A")[0].final_verdict, "AC");
+  assert.equal(onProblem(rows, "C")[0].status, "QUEUED");
+  server.calls.length = 0;
+  rows = await refresh();
+  assert.deepEqual(server.calls, ["*", "C"]);
+  assert.equal(onProblem(rows, "C")[0].final_verdict, "WA");
+  // Settled: nothing left to re-read.
+  server.calls.length = 0;
+  await refresh();
+  assert.deepEqual(server.calls, ["*"]);
+});
+
+test("a re-read that fails leaves the rest of the refresh intact", async () => {
+  const server = historyServer();
+  server.add("A", null);
+  Object.assign(server.all.at(-1), { status: "queued", verdict: null });
+  for (let i = 0; i < 200; i++) server.add("B", "WA");
+  const history = newSubmissionHistory();
+  const refresh = () => refreshSubmissionHistory(history, ["A", "B"], 200, server.list);
+  await refresh();
+  server.fail("A");
+  server.add("B", "AC");
+  const rows = await refresh();
+  assert.equal(onProblem(rows, "B")[0].final_verdict, "AC");
+  assert.equal(onProblem(rows, "A")[0].status, "QUEUED");
 });
 
 test("a newer reply replaces what was remembered about the same submission", async () => {
