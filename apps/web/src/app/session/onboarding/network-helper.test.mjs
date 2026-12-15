@@ -285,3 +285,113 @@ test("supported older WebKit signals need no throwIfAborted method", async () =>
   Object.defineProperty(h.controller.signal, "throwIfAborted", { value: undefined });
   assert.equal(await h.run(), true);
 });
+
+// A-07. The helper check put no deadline on its native calls, and the stage
+// shows only a spinner until it settles: a command that never answers, or an
+// administrator prompt hidden behind the full-screen setup window, left Exit
+// setup as the only way out. Every call is now bounded, and an unanswered
+// call ends in the stage's existing warning with Retry and Continue.
+for (const hung of ["get_platform", "network_helper_running", "install_network_helper"]) {
+  test(`the helper check settles with a warning when ${hung} never answers`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const progress = [];
+    const commands = [];
+    let result;
+    const invoke = (command) => {
+      commands.push(command);
+      if (command === hung) return new Promise(() => {});
+      if (command === "get_platform") return Promise.resolve({ os: "linux" });
+      if (command === "network_helper_running") return Promise.resolve(false);
+      return Promise.resolve(null);
+    };
+    void ensureNetworkHelper({
+      invoke,
+      signal: new AbortController().signal,
+      onProgress: (next) => progress.push(next),
+    }).then((ready) => {
+      result = ready;
+    });
+    for (let second = 0; second < 60 && result === undefined; second++) {
+      t.mock.timers.tick(1000);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    }
+    assert.equal(result, false, "still on its spinner after 60 s with no action offered");
+    assert.equal(progress.at(-1).phase, "warn");
+    assert.match(progress.at(-1).message, /continue with warning/i);
+    if (hung === "install_network_helper") {
+      assert.match(progress.at(-1).message, /approval/i, "says what is outstanding");
+      assert.equal(commands.filter((c) => c === hung).length, 1, "the prompt is not re-issued");
+    } else {
+      assert.ok(!commands.includes("install_network_helper"), "an unknown status never installs");
+    }
+  });
+}
+
+test("a status answer that arrives after its deadline cannot start an installation", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const commands = [];
+  let answer;
+  let result;
+  void ensureNetworkHelper({
+    invoke: (command) => {
+      commands.push(command);
+      if (command === "get_platform") return Promise.resolve({ os: "macos" });
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    },
+    signal: new AbortController().signal,
+    onProgress() {},
+  }).then((ready) => {
+    result = ready;
+  });
+  for (let second = 0; second < 30 && result === undefined; second++) {
+    t.mock.timers.tick(1000);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  }
+  assert.equal(result, false);
+  answer(false);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.deepEqual(commands, ["get_platform", "network_helper_running"]);
+});
+
+test("a prompt answered in good time is unaffected and leaves no deadline behind", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let running = false;
+  let approve;
+  let result;
+  const progress = [];
+  void ensureNetworkHelper({
+    invoke: (command) => {
+      if (command === "get_platform") return Promise.resolve({ os: "linux" });
+      if (command === "network_helper_running") return Promise.resolve(running);
+      return new Promise((resolve) => {
+        approve = () => {
+          running = true;
+          resolve(null);
+        };
+      });
+    },
+    signal: new AbortController().signal,
+    onProgress: (next) => progress.push(next),
+  }).then((ready) => {
+    result = ready;
+  });
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  t.mock.timers.tick(20_000);
+  approve();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(result, true);
+  t.mock.timers.tick(120_000);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(progress.at(-1).phase, "pass", "no late warning from a finished check");
+});
+
+test("the stage names the outstanding administrator prompt instead of a bare spinner", async () => {
+  const { readFileSync } = await import("node:fs");
+  const stage = readFileSync(
+    new URL("./components/stages/Stage11_NetworkValidation.tsx", import.meta.url),
+    "utf8"
+  );
+  assert.match(stage, /helperPhase === "installing" \? helperMessage : "Checking your connection"/);
+});

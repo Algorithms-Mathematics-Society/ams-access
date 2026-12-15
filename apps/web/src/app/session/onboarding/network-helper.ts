@@ -33,9 +33,28 @@ export function networkHelperFailureMessage(error: unknown): string {
     return "This app package is missing network helper files. Ask an organizer for a complete supported package.";
   if (message.includes("helper_startup_timeout") || message.includes("socket not ready"))
     return "The network helper was installed but did not become ready. Retry, or ask an organizer to check the service.";
+  if (message === UNANSWERED)
+    return "Administrator approval has not been answered. Look for the approval prompt, then retry the connection check, or continue with warning.";
   if (message.includes("installation is already running"))
     return "Another network helper installation is still running. Wait for it to finish, then retry.";
   return "Could not verify the network lockdown helper. Retry the connection check, or continue with warning.";
+}
+
+// A native call that never answers must not hold the stage on its spinner.
+// The deadline ends the wait, not the native work: a prompt left open can
+// still be answered, and Retry then finds the helper running.
+const PROBE_MS = 10_000;
+const INSTALL_MS = 30_000;
+const UNANSWERED = "helper_install_unanswered";
+
+function bounded<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 function waitForRetry(ms: number, signal: AbortSignal) {
@@ -73,7 +92,7 @@ export async function ensureNetworkHelper({
     for (let attempt = 0; attempt < 3; attempt++) {
       assertActive();
       try {
-        const running = await invoke("network_helper_running");
+        const running = await bounded(invoke("network_helper_running"), PROBE_MS, "timeout");
         assertActive();
         if (typeof running !== "boolean") throw new Error("Invalid helper status");
         return running;
@@ -88,7 +107,9 @@ export async function ensureNetworkHelper({
 
   try {
     assertActive();
-    const platform = (await invoke("get_platform")) as { os?: unknown } | null;
+    const platform = (await bounded(invoke("get_platform"), PROBE_MS, "timeout")) as {
+      os?: unknown;
+    } | null;
     assertActive();
     if (platform?.os === "windows") return true;
     if (platform?.os !== "macos" && platform?.os !== "linux") {
@@ -102,7 +123,7 @@ export async function ensureNetworkHelper({
 
     assertActive();
     update({ phase: "installing", message: "Administrator approval requested" });
-    await invoke("install_network_helper");
+    await bounded(invoke("install_network_helper"), INSTALL_MS, UNANSWERED);
     assertActive();
     const ready = await checkRunning();
     update({
