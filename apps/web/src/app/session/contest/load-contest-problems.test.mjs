@@ -114,18 +114,72 @@ test("the attachment starter is the same with the multi-file workspace on", () =
   assert.equal(question.entrypoint, "main.cpp");
 });
 
-test("a starter the server sends is never replaced by an attachment", () => {
+test("a starter the server sends is used whenever no attachment is the entrypoint", () => {
   const legacy = {
     filename: "solution.cpp",
     source: "int main() {}\n",
     sha256: "1".repeat(64),
     size_bytes: 14,
   };
-  for (const multi of [false, true]) {
-    const question = toCandidateQuestion(pack({ starter: legacy, multi_file_enabled: multi }), 0);
-    assert.equal(question.starter_code, "int main() {}\n");
-    assert.equal(question.starter_filename, "solution.cpp");
-    assert.equal(question.cxxprobe.starter.content, "int main() {}\n");
+  const headers = [file("a.hpp", "struct A {};\n"), file("b.hpp", "struct B {};\n")];
+  const shapes = [
+    { starter_files: [], entrypoint: null },
+    { starter_files: undefined },
+    { starter_files: headers, entrypoint: null, compilation_units: [] },
+    { starter_files: headers, entrypoint: "gone.cpp", compilation_units: [] },
+    { starter_files: [file("main.cpp", STARTER)], entrypoint: null, compilation_units: [] },
+  ];
+  for (const shape of shapes) {
+    for (const multi of [false, true]) {
+      const question = toCandidateQuestion(
+        pack({ ...shape, starter: legacy, multi_file_enabled: multi }),
+        0
+      );
+      assert.equal(question.starter_code, "int main() {}\n");
+      assert.equal(question.starter_filename, "solution.cpp");
+      assert.equal(question.cxxprobe.starter.content, "int main() {}\n");
+    }
+  }
+});
+
+test("the entrypoint attachment wins over the legacy starter, as the baseline does", () => {
+  // services/packages.py fills `starter` from the alphabetically first
+  // declared C++ file, so main.cpp + helper.hpp gives starter = helper.hpp,
+  // while api/routes/bench_rounds.py measures the baseline from the
+  // attachment named by `entrypoint`.
+  const helper = "inline int helper() { return 1; }\n";
+  const question = toCandidateQuestion(
+    pack({
+      starter_files: [file("helper.hpp", helper), file("main.cpp", STARTER)],
+      entrypoint: "main.cpp",
+      compilation_units: ["main.cpp"],
+      starter: { filename: "helper.hpp", source: helper, sha256: "2".repeat(64), size_bytes: 34 },
+    }),
+    0
+  );
+  assert.equal(question.starter_code, STARTER);
+  assert.equal(question.starter_filename, "main.cpp");
+  assert.equal(question.cxxprobe.starter.content, STARTER);
+  assert.equal(question.cxxprobe.starter.filename, "main.cpp");
+});
+
+test("a legacy starter with no source counts as absent", () => {
+  for (const source of ["", undefined]) {
+    const starter = { filename: "solution.cpp", source, sha256: "1".repeat(64), size_bytes: 0 };
+    const single = toCandidateQuestion(
+      pack({
+        starter,
+        starter_files: [file("solo.cpp", STARTER)],
+        entrypoint: null,
+        compilation_units: [],
+      }),
+      0
+    );
+    assert.equal(single.starter_code, STARTER);
+    assert.equal(single.starter_filename, "solo.cpp");
+    const none = toCandidateQuestion(pack({ starter, starter_files: [], entrypoint: null }), 0);
+    assert.equal(none.starter_code, null);
+    assert.equal(none.cxxprobe.starter, null);
   }
 });
 

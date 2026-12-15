@@ -36,22 +36,29 @@ const MB = 1024 * 1024;
  * `entrypoint` naming the one that compiles. Reading only `starter` left a
  * problem authored the second way opening on the generic template.
  *
- * A `starter` the server sends always wins. Without one, the file is the
- * server's own `entrypoint`, which is also the file a benchmark baseline is
- * measured from (`api/routes/bench_rounds.py`), or the only attachment when
- * there is exactly one. Several attachments with no entrypoint among them
- * give no way to tell which is the starter, so none is chosen.
+ * The file is the attachment the server's own `entrypoint` names, because
+ * that is the file a benchmark baseline is measured from
+ * (`api/routes/bench_rounds.py`). The legacy `starter` comes next: ams-api
+ * fills it from the alphabetically first declared C++ file
+ * (`services/packages.py`), so with main.cpp and helper.hpp it is the header.
+ * Then the only attachment when there is exactly one. Several attachments
+ * with no entrypoint among them give no way to tell which is the starter, so
+ * none is chosen. A file with no source counts as absent.
  */
 function singleFileStarter(
   projection: ProblemProjection
-): { filename: string; source: string } | null {
-  if (projection.starter) return projection.starter;
+): { filename: string; source: string; sha256: string; size_bytes: number } | null {
   const files = projection.starter_files ?? [];
-  const chosen =
-    files.find((file) => file.path === projection.entrypoint) ??
-    (files.length === 1 ? files[0] : undefined);
-  if (!chosen || !chosen.content) return null;
-  return { filename: chosen.path.split("/").pop() || chosen.path, source: chosen.content };
+  const entry = files.find((file) => file.path === projection.entrypoint && file.content);
+  if (!entry && projection.starter?.source) return projection.starter;
+  const chosen = entry ?? (files.length === 1 ? files[0] : undefined);
+  if (!chosen?.content) return null;
+  return {
+    filename: chosen.path.split("/").pop() || chosen.path,
+    source: chosen.content,
+    sha256: chosen.sha256,
+    size_bytes: chosen.size_bytes,
+  };
 }
 
 export function toCandidateQuestion(
@@ -132,14 +139,14 @@ export function toCandidateQuestion(
         size_bytes: projection.statement.size_bytes,
         content: projection.statement.markdown,
       },
-      starter: projection.starter
+      starter: starter
         ? {
-            path: `${projection.label}/${projection.starter.filename}`,
-            filename: projection.starter.filename,
+            path: `${projection.label}/${starter.filename}`,
+            filename: starter.filename,
             language: "cpp",
-            sha256: projection.starter.sha256,
-            size_bytes: projection.starter.size_bytes,
-            content: projection.starter.source,
+            sha256: starter.sha256,
+            size_bytes: starter.size_bytes,
+            content: starter.source,
           }
         : null,
       // `path` is prefixed with the label so it sits in the same namespace as
