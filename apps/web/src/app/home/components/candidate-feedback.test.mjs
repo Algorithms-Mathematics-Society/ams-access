@@ -30,7 +30,7 @@ function extract(path, names, bindings) {
     ...Object.values(bindings)
   );
 }
-function approvalHarness({ request, latest, storageFails = false } = {}) {
+function approvalHarness({ latest } = {}) {
   const session = { id: "session", contest_id: "contest" };
   const state = {};
   const calls = [];
@@ -39,7 +39,6 @@ function approvalHarness({ request, latest, storageFails = false } = {}) {
     recoveryEpochRef: { current: 0 },
     recoveryCurrent: (id, epoch) => refs.current?.id === id && epoch === 0,
     resumeInFlightRef: { current: false },
-    resumeRequestInFlightRef: { current: false },
     resumePollInFlightRef: { current: false },
     resumeConsumeInFlightRef: { current: false },
     activeSessionRef: refs,
@@ -57,79 +56,23 @@ function approvalHarness({ request, latest, storageFails = false } = {}) {
       refs.current = value;
     },
     appendSecurityEvent() {},
-    getOrCreateDeviceId: () => "device",
-    requestResume: async () => {
-      calls.push("request");
-      return request();
-    },
     latestResumeRequest: async () => latest(),
     consumeApprovedResume: async () => {
       calls.push("consume");
     },
-    localStorage: {
-      setItem() {
-        if (storageFails) throw Error("full");
-      },
-    },
+    localStorage: { setItem() {} },
     ACTIVE_SESSION_KEY: "session",
     approvalMessage,
     mergeResumeRequestIntoSession,
   };
   return {
-    ...extract("../page.tsx", ["submitResumeRequest", "refreshResumeRequest"], bindings),
+    ...extract("../page.tsx", ["refreshResumeRequest"], bindings),
     state,
     calls,
     session,
     refs,
   };
 }
-
-test("rapid approval requests share one write and honor returned state", async () => {
-  let resolve;
-  const h = approvalHarness({
-    request: () =>
-      new Promise((r) => {
-        resolve = r;
-      }),
-  });
-  const first = h.submitResumeRequest(h.session);
-  await h.submitResumeRequest(h.session);
-  assert.deepEqual(h.calls, ["request"]);
-  assert.equal(h.state.busy, true);
-  resolve({ uid: "request", status: "approved", created_at: "2026-10-24T10:00:00Z" });
-  await first;
-  assert.match(h.state.message, /approved/i);
-  assert.equal(h.state.busy, false);
-});
-
-test("accepted request remains acknowledged if local recovery write fails", async () => {
-  const h = approvalHarness({
-    storageFails: true,
-    request: async () => ({
-      uid: "request",
-      status: "pending",
-      created_at: "2026-10-24T10:00:00Z",
-    }),
-  });
-  await h.submitResumeRequest(h.session);
-  assert.equal(h.state.session.resume_request_id, "request");
-  assert.match(h.state.message, /request was received/);
-  assert.match(h.state.message, /could not be saved/);
-  assert.equal(h.state.busy, false);
-});
-
-test("unacknowledged write never claims request received and releases retry", async () => {
-  const h = approvalHarness({
-    request: async () => {
-      throw Error("lost response");
-    },
-  });
-  await h.submitResumeRequest(h.session);
-  assert.match(h.state.message, /could not be confirmed/);
-  assert.equal(h.state.unavailable, true);
-  assert.equal(h.state.busy, false);
-  assert.equal(h.state.session, undefined);
-});
 
 test("failed and missing approval reads keep uncertainty distinct from pending", async () => {
   for (const latest of [
@@ -154,21 +97,6 @@ test("approved background read never consumes approval", async () => {
   assert.equal(h.state.unavailable, false);
   assert.match(h.state.message, /Choose Resume/);
   assert.deepEqual(h.calls, []);
-});
-
-test("late approval response does not replace another session", async () => {
-  let resolve;
-  const h = approvalHarness({
-    request: () =>
-      new Promise((r) => {
-        resolve = r;
-      }),
-  });
-  const pending = h.submitResumeRequest(h.session);
-  h.refs.current = { id: "new-session", contest_id: "other" };
-  resolve({ uid: "old-request", status: "approved" });
-  await pending;
-  assert.equal(h.state.session, undefined);
 });
 
 test("preflight rescan has one owner and recovers after rejection", async () => {

@@ -32,7 +32,6 @@ import {
   listContests,
   logout,
   noteListServerTime,
-  requestResume,
   restoreToken,
   serverNow,
 } from "@/lib/proctor-api";
@@ -231,7 +230,6 @@ export default function HomePage() {
   const resumeInFlightRef = useRef(false);
   const entryNavigationRef = useRef(false);
   const resumePollInFlightRef = useRef(false);
-  const resumeRequestInFlightRef = useRef(false);
   // Invalidate responses that started before sign-out or this Home visit ended.
   const recoveryEpochRef = useRef(0);
   const scanGenerationRef = useRef(0);
@@ -826,54 +824,6 @@ export default function HomePage() {
   }
   const refreshResumeRequestRef = useRef(refreshResumeRequest);
   refreshResumeRequestRef.current = refreshResumeRequest;
-
-  async function submitResumeRequest(session: ActiveSession) {
-    if (!session.id || resumeRequestInFlightRef.current) return;
-    resumeRequestInFlightRef.current = true;
-    const epoch = recoveryEpochRef.current;
-    setResumeBusy(true);
-    setApprovalUnavailable(false);
-    setResumeStatus("Sending your re-entry request…");
-    appendSecurityEvent("SESSION: Resume approval requested");
-    try {
-      const created = await requestResume(session.id, {
-        deviceFingerprint: getOrCreateDeviceId(),
-        reason: "The app was closed or crashed and is rejoining.",
-      });
-      if (!recoveryCurrent(session.id, epoch)) return;
-      const request = {
-        id: created.uid,
-        status: created.status,
-        requested_at: created.created_at,
-        review_note: created.review_note,
-      };
-      const nextSession = mergeResumeRequestIntoSession(session, request);
-      if (activeSessionRef.current?.id !== session.id) return;
-      setActiveSession(nextSession);
-      let persisted = true;
-      try {
-        localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(nextSession));
-      } catch {
-        persisted = false;
-      }
-      setResumeStatus(
-        approvalMessage(created.status, created.review_note) +
-          (persisted
-            ? ""
-            : " The request was received, but its recovery details could not be saved on this device. Keep the app open and ask your invigilator for help.")
-      );
-    } catch {
-      if (recoveryCurrent(session.id, epoch)) {
-        setApprovalUnavailable(true);
-        setResumeStatus(
-          "Delivery of the re-entry request could not be confirmed. Choose Resume to check the current server status before trying again."
-        );
-      }
-    } finally {
-      if (recoveryCurrent(session.id, epoch)) setResumeBusy(false);
-      resumeRequestInFlightRef.current = false;
-    }
-  }
 
   async function validateStoredActiveSession(session: ActiveSession, mode: "hydrate" | "resume") {
     if (!session.id) {

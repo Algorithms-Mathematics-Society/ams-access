@@ -97,80 +97,6 @@ test("a superseded account refresh stops receipt reads even if its last lookup r
   assert.deepEqual(h.applied, []);
   assert.equal(h.receipts.has(h.key("finished")), true);
 });
-const requestStart = source.indexOf("  async function submitResumeRequest(");
-const requestEnd = source.indexOf("\n  async function validateStoredActiveSession(", requestStart);
-assert.ok(requestStart >= 0 && requestEnd > requestStart);
-const requestCode = ts.transpileModule(source.slice(requestStart, requestEnd), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022 },
-}).outputText;
-
-function approvalRequestHarness() {
-  const calls = [],
-    writes = [],
-    states = [];
-  let resolve, reject;
-  const context = {
-    approvalMessage,
-    setApprovalUnavailable() {},
-    activeSessionRef: { current: { id: "A" } },
-    resumeRequestInFlightRef: { current: false },
-    recoveryEpochRef: { current: 0 },
-    recoveryCurrent: (_id, epoch) => epoch === context.recoveryEpochRef.current,
-    setResumeBusy() {},
-    setResumeStatus: (status) => states.push(status),
-    appendSecurityEvent() {},
-    getOrCreateDeviceId: () => "synthetic-device",
-    requestResume: (id) => {
-      calls.push(id);
-      return new Promise((yes, no) => {
-        resolve = yes;
-        reject = no;
-      });
-    },
-    mergeResumeRequestIntoSession: (session, request) => ({
-      ...session,
-      resume_request_id: request.id,
-    }),
-    ACTIVE_SESSION_KEY: "session",
-    localStorage: { setItem: (...args) => writes.push(args) },
-    setActiveSession: (session) => states.push(session),
-  };
-  vm.runInNewContext(requestCode, context);
-  return {
-    calls,
-    writes,
-    states,
-    context,
-    submit: () => context.submitResumeRequest({ id: "A", contest_id: "contest" }),
-    complete: () => resolve({ uid: "request", status: "PENDING" }),
-    fail: () => reject(new Error("offline")),
-  };
-}
-
-test("rapid approval-request retries send one mutation and permit retry after failure", async () => {
-  const h = approvalRequestHarness();
-  const first = h.submit();
-  const burst = Array.from({ length: 1000 }, () => h.submit());
-  assert.equal(h.calls.length, 1);
-  h.fail();
-  await first;
-  await Promise.all(burst);
-  const retry = h.submit();
-  assert.equal(h.calls.length, 2);
-  h.complete();
-  await retry;
-  assert.equal(h.writes.length, 1);
-});
-
-test("approval response arriving after sign-out cannot publish state or keep the guard locked", async () => {
-  const h = approvalRequestHarness();
-  const pending = h.submit();
-  h.context.recoveryEpochRef.current++;
-  h.complete();
-  await pending;
-  assert.equal(h.writes.length, 0);
-  assert.equal(h.context.resumeRequestInFlightRef.current, false);
-});
 const start = source.lastIndexOf(
   "  useEffect(() => {",
   source.indexOf("    // The token outlives the page:")
@@ -528,7 +454,6 @@ for (const [name, status] of [
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText;
     const entered = [];
-    const requested = [];
     const context = {
       activeSession: { id: "saved", contest_id: "contest" },
       resumeBusy: false,
@@ -542,11 +467,15 @@ for (const [name, status] of [
         resume_request_status: status,
       }),
       openPreflight: (contestId, type) => entered.push([contestId, type]),
-      submitResumeRequest: async (session) => requested.push(session.id),
     };
     vm.runInNewContext(code, context);
     await context.handleResumeActiveSession();
-    assert.deepEqual(requested, [], "no organizer approval request is filed from Home");
+    // Home has no way to file one: the only caller of requestResume is the setup gate.
+    assert.doesNotMatch(
+      source,
+      /\brequestResume\b/,
+      "no organizer approval request is filed from Home"
+    );
     assert.deepEqual(entered, [["contest", "resume"]]);
     assert.equal(context.resumeInFlightRef.current, false);
   });
@@ -571,7 +500,6 @@ test("Resume leaves a pending approval request alone", async () => {
       resume_request_status: "PENDING",
     }),
     openPreflight: () => calls.push("enter"),
-    submitResumeRequest: async () => calls.push("request"),
   };
   vm.runInNewContext(code, context);
   await context.handleResumeActiveSession();
