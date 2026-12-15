@@ -124,7 +124,7 @@ import { useFocusTrap } from "./components/hooks";
 import { BootScreen, ContestLoadErrorScreen, entryWaitPhase } from "./components/GateScreens";
 import { teamRoundUnresolved, teamRoundWaitCopy } from "./team-entry-view";
 import { finishLockNotice } from "./finish-lock";
-import { dialogEscapeFocus, escapeReachesPage } from "./escape-ownership";
+import { escapeReachesPage, watchDialogEscape } from "./escape-ownership";
 import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay";
 import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip } from "./components/FooterTrustStrip";
@@ -4607,15 +4607,10 @@ export default function ContestPageClient() {
     }
     window.addEventListener("keydown", blockShortcuts, { capture: true });
     // The native hook follows focus into and out of open dialogs (V-10).
-    const focusIn = (e: FocusEvent) => dialogEscapeFocus(e.target);
-    const focusOut = (e: FocusEvent) => dialogEscapeFocus(e.relatedTarget);
-    document.addEventListener("focusin", focusIn);
-    document.addEventListener("focusout", focusOut);
+    const stopDialogEscape = watchDialogEscape(document);
     return () => {
       window.removeEventListener("keydown", blockShortcuts, { capture: true });
-      document.removeEventListener("focusin", focusIn);
-      document.removeEventListener("focusout", focusOut);
-      dialogEscapeFocus(null);
+      stopDialogEscape();
     };
   }, []);
 

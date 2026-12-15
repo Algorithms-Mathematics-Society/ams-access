@@ -110,3 +110,65 @@ test("focus inside an open native dialog lets the native hook pass Escape; leavi
     globalThis.window = previousWindow;
   }
 });
+
+// Review item 4: Contest information focuses its heading before showModal()
+// opens the dialog, so no focus event follows the opening. The watcher must
+// re-check focus when any dialog opens or closes.
+test("a dialog that takes focus before it opens still gets Escape from the native hook", async () => {
+  const { watchDialogEscape } = await import("./escape-ownership.ts");
+  const previousWindow = globalThis.window;
+  const previousObserver = globalThis.MutationObserver;
+  const calls = [];
+  globalThis.window = {
+    __TAURI__: { core: { invoke: async (command, args) => calls.push([command, args.blocked]) } },
+  };
+  let observerCallback;
+  let observed;
+  globalThis.MutationObserver = class {
+    constructor(callback) {
+      observerCallback = callback;
+    }
+    observe(target, options) {
+      observed = options;
+    }
+    disconnect() {
+      observerCallback = null;
+    }
+  };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const dialog = { open: false };
+  const heading = { closest: (s) => (s === "dialog[open]" && dialog.open ? {} : null) };
+  const listeners = {};
+  const doc = {
+    activeElement: null,
+    documentElement: {},
+    addEventListener: (type, fn) => (listeners[type] = fn),
+    removeEventListener: (type) => delete listeners[type],
+  };
+  try {
+    const stop = watchDialogEscape(doc);
+    assert.deepEqual(observed.attributeFilter, ["open"]);
+    // Focus moves to the heading first, while the dialog is still closed.
+    doc.activeElement = heading;
+    listeners.focusin({ target: heading });
+    await flush();
+    const before = calls.length;
+    // Then showModal() sets the open attribute: no focus event follows.
+    dialog.open = true;
+    observerCallback([]);
+    await flush();
+    assert.deepEqual(calls.at(-1), ["set_escape_blocked", false]);
+    assert.ok(calls.length > before);
+    // Closing re-blocks even though focus has not moved yet.
+    dialog.open = false;
+    observerCallback([]);
+    await flush();
+    assert.deepEqual(calls.at(-1), ["set_escape_blocked", true]);
+    stop();
+    assert.equal(observerCallback, null);
+    assert.equal(listeners.focusin, undefined);
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.MutationObserver = previousObserver;
+  }
+});

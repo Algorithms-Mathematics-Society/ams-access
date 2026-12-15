@@ -98,3 +98,28 @@ export function dialogEscapeFocus(target: EventTarget | null) {
   dialogFocused = focused;
   syncNativeEscape();
 }
+
+/**
+ * Keep the native hook in step with focus inside open dialogs, also when a
+ * dialog opens or closes without a focus event: Contest information focuses
+ * its heading before showModal() opens it (PR #537 review, item 4). Returns
+ * the cleanup.
+ */
+export function watchDialogEscape(doc: Document): () => void {
+  const focusIn = (e: FocusEvent) => dialogEscapeFocus(e.target);
+  const focusOut = (e: FocusEvent) => dialogEscapeFocus(e.relatedTarget);
+  const observer = new MutationObserver(() => dialogEscapeFocus(doc.activeElement));
+  observer.observe(doc.documentElement, {
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["open"],
+  });
+  doc.addEventListener("focusin", focusIn);
+  doc.addEventListener("focusout", focusOut);
+  return () => {
+    observer.disconnect();
+    doc.removeEventListener("focusin", focusIn);
+    doc.removeEventListener("focusout", focusOut);
+    dialogEscapeFocus(null);
+  };
+}
