@@ -478,10 +478,9 @@ test("a successful backup becomes the confirmed copy and clears the one in fligh
   r.type("A", "v1");
   r.tick();
   await flush();
-  assert.deepEqual(answerBuffer.readRecords(r.context.localStorage, "s1", "A").inFlight, {
-    revision: 5,
-    fingerprint: "cpp\nv1",
-  });
+  assert.deepEqual(answerBuffer.readRecords(r.context.localStorage, "s1", "A").sent, [
+    { revision: 5, fingerprint: "cpp\nv1" },
+  ]);
   r.puts[0].resolve({ source: "v1", language: "cpp", client_revision: 5 });
   await flush();
   assert.deepEqual(answerBuffer.readRecords(r.context.localStorage, "s1", "A"), {
@@ -711,4 +710,84 @@ test("a finished session clears only the drafts the server already holds", () =>
   assert.ok(answerBuffer.read(store, "s1", "E"));
   assert.ok(answerBuffer.read(store, "s1", "F"));
   assert.deepEqual(answerBuffer.readRecords(store, "s1", "D"), {});
+});
+
+// Tester pass 2, V18. A buffer revision above the server's proves only that
+// this device tried to send. Server at 4; device A sends 5 (fails), types,
+// sends 6 (fails); device B saves newer text at 5. Back on A, the server's 5
+// is not a copy A knows, so it opens and A's text is kept aside.
+async function failedSend(r) {
+  r.tick();
+  await flush();
+  r.puts.at(-1).reject(new ApiError(0));
+  await flush();
+}
+function deviceAt4() {
+  const r = room(["A"]);
+  r.context.draftRevisionsRef.current.A = 4;
+  answerBuffer.noteConfirmed(r.context.localStorage, "s1", "A", {
+    revision: 4,
+    fingerprint: "cpp\nS4",
+  });
+  r.context.serverDraftRef.current.A = "cpp\nS4";
+  return r;
+}
+
+test("two failed sends on A, then B saves newer at 5: B's copy opens and A's text is kept", async () => {
+  const a = deviceAt4();
+  a.type("A", "A old");
+  await failedSend(a);
+  a.type("A", "A typed before the move");
+  await failedSend(a);
+  a.type("A", "A final before the move");
+  assert.equal(a.buffer("A").revision, 6);
+  const opened = a.restore({ A: { source: "B newer", language: "cpp", client_revision: 5 } });
+  assert.equal(opened.A.workspace.files[0].content, "B newer");
+  assert.equal(
+    answerBuffer.readKept(a.context.localStorage, "s1", "A").files[0].content,
+    "A final before the move"
+  );
+});
+
+test("failed sends with no other device still open this device's newer text", async () => {
+  const a = deviceAt4();
+  a.type("A", "A old");
+  await failedSend(a);
+  a.type("A", "A newer");
+  await failedSend(a);
+  const opened = a.restore({ A: { source: "S4", language: "cpp", client_revision: 4 } });
+  assert.equal(opened.A.workspace.files[0].content, "A newer");
+});
+
+test("a send that landed with its reply lost, then a failed one, still opens this device's text", async () => {
+  const a = deviceAt4();
+  a.type("A", "A sent");
+  a.tick();
+  await flush();
+  a.puts[0].reject(new ApiError(0)); // it landed; the reply was lost
+  await flush();
+  a.type("A", "A after");
+  await failedSend(a);
+  const opened = a.restore({ A: { source: "A sent", language: "cpp", client_revision: 5 } });
+  assert.equal(opened.A.workspace.files[0].content, "A after");
+});
+
+test("an older app's buffer above the server keeps the old rule", () => {
+  const a = room(["A"]);
+  a.context.draftRevisionsRef.current.A = 6;
+  a.type("A", "old app text");
+  const opened = a.restore({ A: { source: "server", language: "cpp", client_revision: 5 } });
+  assert.equal(opened.A.workspace.files[0].content, "old app text");
+});
+
+test("records of another session do not change the choice", async () => {
+  const a = room(["A"]);
+  a.context.draftRevisionsRef.current.A = 6;
+  a.type("A", "this session's text");
+  answerBuffer.noteConfirmed(a.context.localStorage, "other", "A", {
+    revision: 5,
+    fingerprint: "cpp\nB",
+  });
+  const opened = a.restore({ A: { source: "B", language: "cpp", client_revision: 5 } });
+  assert.equal(opened.A.workspace.files[0].content, "this session's text");
 });

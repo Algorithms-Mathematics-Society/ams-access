@@ -155,13 +155,17 @@ export type DraftCopy = { revision: number; fingerprint: string };
  *
  * - `confirmed`: the last copy the server is known to hold: the one opened on
  *   restore, or the one a backup reply returned.
- * - `inFlight`: the copy a backup PUT sent and has not had a reply for. It may
- *   have landed (a lost reply) or not (a failure).
+ * - `sent`: the copies backup PUTs sent since then without a reply, one per
+ *   revision (the latest few). Each may have landed (a lost reply) or not.
  *
  * The revision counter is per candidate, not per device, so two devices can
- * hold the same revision. See `serverIsOurs`.
+ * hold the same revision, and a buffer above the server's revision proves
+ * only that this device tried to send. See `serverIsOurs`.
  */
-export type DraftRecords = { confirmed?: DraftCopy; inFlight?: DraftCopy };
+export type DraftRecords = { confirmed?: DraftCopy; sent?: DraftCopy[] };
+
+/** How many unanswered sends are remembered. */
+const SENT_KEPT = 8;
 
 function recordsKey(sessionId: string, questionId: string): string {
   return `${RECORDS_PREFIX}:${sessionId}:${questionId}`;
@@ -182,8 +186,11 @@ export function readRecords(
   try {
     const parsed = JSON.parse(store.getItem(recordsKey(sessionId, questionId)) ?? "null");
     const confirmed = copyOf(parsed?.confirmed);
-    const inFlight = copyOf(parsed?.inFlight);
-    return { ...(confirmed ? { confirmed } : {}), ...(inFlight ? { inFlight } : {}) };
+    // `inFlight` was this record's single unanswered send before `sent`.
+    const sent = (Array.isArray(parsed?.sent) ? parsed.sent : [parsed?.inFlight])
+      .map(copyOf)
+      .filter((copy: DraftCopy | undefined): copy is DraftCopy => copy !== undefined);
+    return { ...(confirmed ? { confirmed } : {}), ...(sent.length ? { sent } : {}) };
   } catch {
     return {};
   }
@@ -202,16 +209,18 @@ function writeRecords(
   }
 }
 
-/** Before a backup PUT: the copy now in flight. */
+/** Before a backup PUT: the copy now sent, beside the earlier unanswered ones. */
 export function noteSend(
   store: KeyValueStore,
   sessionId: string,
   questionId: string,
   copy: DraftCopy
 ): void {
+  const records = readRecords(store, sessionId, questionId);
+  const sent = (records.sent ?? []).filter((earlier) => earlier.revision !== copy.revision);
   writeRecords(store, sessionId, questionId, {
-    ...readRecords(store, sessionId, questionId),
-    inFlight: copy,
+    ...records,
+    sent: [...sent, copy].slice(-SENT_KEPT),
   });
 }
 
@@ -226,23 +235,35 @@ export function noteConfirmed(
 }
 
 /**
- * Whether the server's copy at its revision is this device's own: the one it
- * last knew the server to hold, or the one it sent. True: the buffer is that
- * copy plus later typing. False: a record exists for that revision and the
- * server holds neither, so another device wrote it. Null: nothing is known for
- * that revision (no records: an older version; or records for other
- * revisions, as when this device's send never landed), and the old rule holds.
+ * Whether the server's copy is one this device knows: the copy it last knew
+ * the server to hold, or one it sent.
+ *
+ * True: the buffer is that copy plus later typing, so it is the newer one.
+ * False: the server holds a copy this device does not know at a revision it
+ * has a record for, or above every revision it knows: another device wrote it,
+ * and it is newer than anything this device can show was accepted. Null: the
+ * records say nothing about it (none at all, an older version; or only sends
+ * above the server's revision, which never landed), and the old rule holds.
  */
 export function serverIsOurs(
   records: DraftRecords,
   serverRevision: number,
   serverFingerprint: string
 ): boolean | null {
-  const copies = [records.confirmed, records.inFlight].filter(
-    (copy): copy is DraftCopy => copy?.revision === serverRevision
-  );
+  const copies = [...(records.confirmed ? [records.confirmed] : []), ...(records.sent ?? [])];
   if (copies.length === 0) return null;
-  return copies.some((copy) => copy.fingerprint === serverFingerprint);
+  if (
+    copies.some(
+      (copy) => copy.revision === serverRevision && copy.fingerprint === serverFingerprint
+    )
+  )
+    return true;
+  if (
+    copies.some((copy) => copy.revision >= serverRevision) &&
+    !copies.some((copy) => copy.revision === serverRevision)
+  )
+    return null;
+  return false;
 }
 
 function keptKey(sessionId: string, questionId: string): string {
@@ -319,7 +340,10 @@ export function chooseRestore(
   if (!buffered) return serverDraft ? "server" : "none";
   if (!serverDraft) return "buffer";
 
-  if (buffered.revision > serverDraft.client_revision) return "buffer";
+  // A buffer ahead of the server proves only that this device tried to send:
+  // when the server holds a copy this device does not know, it is newer.
+  if (buffered.revision > serverDraft.client_revision)
+    return serverIsOurs === false ? "server" : "buffer";
   if (buffered.revision < serverDraft.client_revision) return "server";
 
   // Same revision. Identical content is the common case — a clean save — and

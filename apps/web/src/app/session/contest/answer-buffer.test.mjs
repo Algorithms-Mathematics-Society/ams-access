@@ -161,9 +161,19 @@ test("at the same revision a server copy from another device wins", () => {
   assert.equal(chooseRestore(buffered, draft(), false), "server");
   // Identical content is still the clean case, whoever wrote it.
   assert.equal(chooseRestore(answer(), draft(), false), "same");
-  // Revision order is unchanged.
+  // A buffer ahead proves only that this device tried to send (tester V18):
+  // a server copy this device does not know wins; with nothing known, the old
+  // revision order holds.
   assert.equal(
     chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), false),
+    "server"
+  );
+  assert.equal(
+    chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), null),
+    "buffer"
+  );
+  assert.equal(
+    chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), true),
     "buffer"
   );
 });
@@ -179,7 +189,15 @@ test("the records say whether the server's copy at its revision is this device's
   assert.equal(serverIsOurs(records, 5, "cpp\nC5"), true, "the copy in flight landed");
   assert.equal(serverIsOurs(records, 5, "cpp\nother"), false, "another device wrote 5");
   assert.equal(serverIsOurs(records, 4, "cpp\nother"), false);
-  assert.equal(serverIsOurs(records, 6, "cpp\nother"), null, "nothing known about 6");
+  assert.equal(serverIsOurs(records, 6, "cpp\nother"), false, "above every copy known: foreign");
+  // Only sends above the server's revision, which never landed: nothing known.
+  assert.equal(serverIsOurs({ sent: [{ revision: 5, fingerprint: "x" }] }, 4, "cpp\ny"), null);
+  // Older records with a single in-flight copy are still read.
+  store.setItem(
+    "ams_contest_answer_records:s:C",
+    JSON.stringify({ inFlight: { revision: 3, fingerprint: "f" } })
+  );
+  assert.deepEqual(readRecords(store, "s", "C"), { sent: [{ revision: 3, fingerprint: "f" }] });
   // A reply confirms and clears the copy in flight.
   noteConfirmed(store, "s", "A", { revision: 5, fingerprint: "cpp\nC5" });
   assert.deepEqual(readRecords(store, "s", "A"), {
