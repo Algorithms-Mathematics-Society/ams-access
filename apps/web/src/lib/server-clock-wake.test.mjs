@@ -346,3 +346,49 @@ test("Home's wake refresh is the Refresh button's load, jittered, and passes a 4
   const load = home.slice(home.indexOf("const loadContests = useCallback("));
   assert.match(load.slice(0, load.indexOf("finally {")), /return error;/);
 });
+
+// Re-review: a wake during a manual Refresh found loadContests busy, got
+// undefined back and counted that as a re-anchor, so the clock stayed behind
+// until the next sleep. A skipped load must read as "not anchored yet".
+test("a wake that finds Refresh already running asks again on the normal backoff", async (t) => {
+  const home = readFileSync(new URL("../app/home/page.tsx", import.meta.url), "utf8");
+  const from = home.indexOf("  const loadContests = useCallback(");
+  const to = home.indexOf("\n  );", from) + "\n  );".length;
+  const effectStart = home.indexOf("  useEffect(", home.indexOf("const loadContestsRef"));
+  const effectEnd = home.indexOf("\n    []\n  );", effectStart) + "\n    []\n  );".length;
+  assert.ok(from > 0 && to > from && effectStart > 0 && effectEnd > effectStart);
+  const code = ts.transpileModule(
+    `${home.slice(from, to)}\nloadContestsRef.current = loadContests;\n${home.slice(effectStart, effectEnd)}`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
+  ).outputText;
+  const clock = clocks(t, 0);
+  const asked = [];
+  const context = {
+    useCallback: (fn) => fn,
+    useEffect: (effect) => effect(),
+    invitedContestsQuery: {},
+    appendSecurityEvent() {},
+    contestRefreshInFlightRef: { current: true },
+    loadContestsRef: { current: null },
+    watchClockAfterSleep: (reanchor) => {
+      const stop = watchClockAfterSleep(async () => {
+        asked.push(clock.state.mono);
+        return reanchor();
+      });
+      t.after(stop);
+      return stop;
+    },
+  };
+  vm.runInNewContext(code, context);
+  clock.sleep(3_600_000);
+  await clock.awake(6_000);
+  assert.equal(asked.length, 1, "the wake found Refresh running");
+  // Refresh finishes; the next load succeeds (stands in for the full load).
+  context.contestRefreshInFlightRef.current = false;
+  context.loadContestsRef.current = async () => undefined;
+  await clock.awake(30_000);
+  assert.ok(asked.length >= 2, "not counted as anchored: asked again");
+  const settled = asked.length;
+  await clock.awake(60_000);
+  assert.equal(asked.length, settled, "and stops once a load has gone through");
+});

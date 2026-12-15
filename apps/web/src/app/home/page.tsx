@@ -417,7 +417,8 @@ export default function HomePage() {
 
   const loadContests = useCallback(
     async (mode: "initial" | "refresh" = "refresh") => {
-      if (contestRefreshInFlightRef.current) return;
+      // Skipped, not done: the wake watcher must not count it as a re-anchor.
+      if (contestRefreshInFlightRef.current) return new Error("refresh in flight");
       contestRefreshInFlightRef.current = true;
       const participant = currentParticipantUid();
       const generation = authGeneration();
