@@ -92,23 +92,29 @@ test("the page renders the gate through these rules", () => {
 // promising automatic entry once the retries are spent.
 function tooEarlyHarness(state) {
   const marker = page.indexOf("// A gate refused as too early keeps the stages' promise");
-  const start = page.indexOf("  useEffect(() => {", marker);
-  const end = page.indexOf("\n  }, [", start);
-  assert.ok(marker > 0 && start > marker && end > start);
-  const code = ts.transpileModule(`${page.slice(start, end)}\n  }, []);`, {
+  const start = page.indexOf("  useEffect(", marker);
+  const close = "}, [tooEarlyGate, isTooEarly, authorizeSetup]);";
+  const end = page.indexOf(close, start) + close.length;
+  assert.ok(marker > 0 && start > marker && end > start + close.length);
+  // Every effect from the marker to the retry effect, with their real deps.
+  const code = ts.transpileModule(page.slice(start, end), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const timers = [];
+  const hooks = [];
   const h = {
     asked: 0,
     timers,
-    // Each render runs the previous effect's cleanup, then the effect.
-    cleanup: undefined,
+    // React's rule: an effect re-runs (after its cleanup) only when a dep changed.
     render() {
-      h.cleanup?.();
+      let index = 0;
       const context = {
-        useEffect: (effect) => {
-          h.cleanup = effect();
+        useEffect: (effect, deps) => {
+          const i = index++;
+          const prev = hooks[i];
+          if (prev && deps.every((dep, k) => Object.is(dep, prev.deps[k]))) return;
+          prev?.cleanup?.();
+          hooks[i] = { deps, cleanup: effect() };
         },
         tooEarlyGate: state.gate,
         isTooEarly: state.isTooEarly,
@@ -117,9 +123,10 @@ function tooEarlyHarness(state) {
         tooEarlyRetryDelay: gate.tooEarlyRetryDelay,
         authorizeSetup: async () => {
           h.asked++;
-          // The server refuses again: the gate goes checking, then too early.
+          // The gate goes checking, then (unless the server admits) too early again.
           state.gate = false;
           h.render();
+          if (state.admit) return void (state.entered = true);
           state.gate = true;
           h.render();
         },
@@ -212,4 +219,30 @@ test("a gate with no check-in window shows no 00:00:00 countdown", () => {
   assert.equal(prefix(true, true, 0, clock), "", "nothing rather than Opens in 00:00:00");
   assert.equal(prefix(true, true, 90_000, clock), "Opens in 90s. ");
   assert.equal(prefix(true, false, 90_000, clock), "");
+});
+
+// Re-review of the follow-up: the counter lived for the whole page, so once
+// spent (say the first contest fetch failed) a countdown that later appeared
+// and reached zero was never followed by a retry. A countdown, or a new
+// contest answer, starts a fresh budget; a plain re-render does not.
+test("a countdown that appears after the retries are spent still lets the candidate in", () => {
+  const state = { gate: true, isTooEarly: false, contestIndex: null, ref: { current: 0 } };
+  const h = tooEarlyHarness(state);
+  h.render();
+  assert.deepEqual(h.drain(), [5_000, 15_000, 30_000]);
+  h.render();
+  assert.deepEqual(h.drain(), [], "spent, and a re-render with the same answer does not reset it");
+  // A fresh contest answer: check-in is still ahead, so a countdown shows.
+  state.contestIndex = { phase: "before_window" };
+  state.isTooEarly = true;
+  h.render();
+  assert.deepEqual(h.drain(), [], "the countdown owns the wait");
+  // The countdown poll sees check-in open; this time the server admits.
+  state.contestIndex = { phase: "verification" };
+  state.isTooEarly = false;
+  state.admit = true;
+  h.render();
+  assert.deepEqual(h.drain(), [5_000]);
+  assert.equal(state.entered, true);
+  assert.equal(h.asked, 4);
 });

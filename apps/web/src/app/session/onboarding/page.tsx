@@ -1682,6 +1682,10 @@ export default function OnboardingPage() {
   // server again after 5, 15, 30 s (setup-gate.ts), then leave it to Retry.
   const tooEarlyGate = setupGate.kind === "unavailable" && setupGate.reason === "too_early";
   const tooEarlyTriesRef = useRef(0);
+  // A countdown, or a new contest answer, starts a fresh budget.
+  useEffect(() => {
+    tooEarlyTriesRef.current = 0;
+  }, [isTooEarly, contestIndex]);
   useEffect(() => {
     const delay = tooEarlyGate && !isTooEarly ? tooEarlyRetryDelay(tooEarlyTriesRef.current) : null;
     if (delay === null) return;
