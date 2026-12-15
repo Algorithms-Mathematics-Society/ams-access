@@ -47,7 +47,7 @@ import { ProctorApiError, currentToken, listContests, logout } from "@/lib/proct
 import { clearQueryCache } from "@/lib/api-client";
 import { openExternal } from "@/lib/open-external";
 import { STORAGE_KEYS } from "@/constants/storage-keys";
-import { isDraftKey } from "@/app/session/contest/answer-buffer";
+import { isDraftKey } from "@/app/session/contest/draft-keys";
 
 type Gate = "checking" | "update" | "confirm" | "signed-in" | "welcome";
 

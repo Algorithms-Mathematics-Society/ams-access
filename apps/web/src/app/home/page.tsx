@@ -76,7 +76,7 @@ import { Button as AstryxButton } from "@astryxdesign/core/Button";
 import { Banner } from "@astryxdesign/core/Banner";
 import { AccessDialog } from "@/components/AccessDialog";
 import { HelpRequestModal } from "@/components/HelpRequestModal";
-import { isBufferKey } from "@/app/session/contest/answer-buffer";
+import { isBufferKey } from "@/app/session/contest/draft-keys";
 import { useHomeContestNavigation } from "./components/use-home-contest-navigation";
 import { ContestCalendar } from "./components/ContestCalendar";
 import { ContestsPanel } from "./components/ContestsPanel";

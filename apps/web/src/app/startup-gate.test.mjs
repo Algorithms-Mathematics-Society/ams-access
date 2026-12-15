@@ -122,7 +122,7 @@ function harness(token = true) {
             THEME: "ams_theme",
           },
         };
-      if (name.endsWith("answer-buffer")) return answerBuffer;
+      if (name.endsWith("draft-keys")) return answerBuffer;
       if (name.endsWith("api-base")) return { resolveApiBase: () => "fixture" };
       return new Proxy({}, { get: (_, key) => (key === "default" ? name : key) });
     },

@@ -14,6 +14,14 @@
  * decision logic is testable, following `violation-queue-core.ts`.
  */
 
+import {
+  BUFFER_PREFIX,
+  KEPT_PREFIX,
+  RECORDS_PREFIX,
+  isBufferKey,
+  isDraftKey,
+} from "./draft-keys.ts";
+
 export type KeyValueStore = {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -47,27 +55,13 @@ export type ServerDraft = {
 
 export type RestoreChoice = "buffer" | "server" | "same" | "none";
 
-const PREFIX = "ams_contest_answer_buffer";
+const PREFIX = BUFFER_PREFIX;
 
 export function bufferKey(sessionId: string, questionId: string): string {
   return `${PREFIX}:${sessionId}:${questionId}`;
 }
 
-const RECORDS_PREFIX = "ams_contest_answer_records";
-const KEPT_PREFIX = "ams_contest_answer_kept";
-
-/** Whether a storage key holds work that may exist only on this device: a
- * buffered answer, or one kept aside when a newer server copy was opened (see
- * `keep`). Sign-out uses this to find such work before deleting it. */
-export function isBufferKey(key: string): boolean {
-  return key.startsWith(`${PREFIX}:`) || key.startsWith(`${KEPT_PREFIX}:`);
-}
-
-/** Any key of the draft family: work (`isBufferKey`) and the records that
- * decide a restore (`readRecords`). They are kept or removed together. */
-export function isDraftKey(key: string): boolean {
-  return isBufferKey(key) || key.startsWith(`${RECORDS_PREFIX}:`);
-}
+export { isBufferKey, isDraftKey };
 
 export function write(
   store: KeyValueStore,
