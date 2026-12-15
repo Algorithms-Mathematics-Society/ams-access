@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isPracticeContest, practiceEntryState, PRACTICE_TICK_MS } from "./practice-card.ts";
+import {
+  isArchivedContest,
+  isPracticeContest,
+  practiceEntryState,
+  PRACTICE_TICK_MS,
+} from "./practice-card.ts";
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -126,6 +131,7 @@ test("a practice card does not re-render on contest boundaries", () => {
     .outputText.replaceAll("export ", "");
   const context = {
     DEFAULT_VERIFICATION_WINDOW_MINUTES: 20,
+    isArchivedContest,
     isPracticeContest,
     practiceEntryState,
     dateTimeFormatter: (options) =>

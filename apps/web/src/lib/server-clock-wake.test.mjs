@@ -9,7 +9,11 @@ import vm from "node:vm";
 import ts from "typescript";
 import { getContest, listContests, noteListServerTime, serverNow } from "./proctor-api.ts";
 import { watchClockAfterSleep } from "./server-clock-wake.ts";
-import { isPracticeContest, practiceEntryState } from "../app/home/components/practice-card.ts";
+import {
+  isArchivedContest,
+  isPracticeContest,
+  practiceEntryState,
+} from "../app/home/components/practice-card.ts";
 
 const flush = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve();
@@ -53,6 +57,7 @@ function entryState() {
     .outputText.replaceAll("export ", "");
   const context = {
     DEFAULT_VERIFICATION_WINDOW_MINUTES: 20,
+    isArchivedContest,
     isPracticeContest,
     practiceEntryState,
     dateTimeFormatter: (options) =>

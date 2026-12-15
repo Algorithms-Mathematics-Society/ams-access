@@ -10,7 +10,12 @@ import type {
   ContestEntryState,
   ContestEntryPhase,
 } from "./types";
-import { PRACTICE_TICK_MS, isPracticeContest, practiceEntryState } from "./practice-card";
+import {
+  PRACTICE_TICK_MS,
+  isArchivedContest,
+  isPracticeContest,
+  practiceEntryState,
+} from "./practice-card";
 import { readinessStatusForOutcome } from "./readiness-status";
 
 export { sessionPolicy };
@@ -379,7 +384,7 @@ export function getContestEntryState(c: InvitedContest, now: number): ContestEnt
   // The API's fifth status. An archived contest is stopped, practice or not,
   // whatever its dates say: the server answers entry with "this contest has
   // ended". Read before the practice rule, which would offer it as startable.
-  const archived = status === "ARCHIVED";
+  const archived = isArchivedContest(c);
   const closed = {
     phase: "ended",
     canEnter: false,
