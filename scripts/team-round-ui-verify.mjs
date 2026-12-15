@@ -1517,6 +1517,8 @@ export const SCENES = {
       "no-board-error",
       {
         team: null,
+        // Nothing has proved a team round yet, so the entry stays neutral (D-01).
+        unresolved: "The exam server has not answered yet. Reconnecting…",
         extra: {
           [`/contests/${CONTEST}/team`]: (route, json) =>
             json({ detail: "Team service is restarting." }, 503),
@@ -1589,6 +1591,7 @@ export const SCENES = {
         "offline-first-load-recovers",
         {
           team: null,
+          unresolved: "Cannot reach the exam server. Reconnecting…",
           extra: fx.extra,
           after: async ({ page }) => {
             await shown(page, "Cannot reach the exam server. Reconnecting…");
@@ -1859,13 +1862,21 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         else parseTeamLobby(options.team);
       }
       const { page, context } = await openScene(`${file}/${name}`, options);
-      await page
-        .getByRole("heading", {
-          level: 1,
-          name: options.team && !options.invalidProjection ? options.team.team.name : "Team lobby",
-          exact: true,
-        })
-        .waitFor({ timeout: 30_000 });
+      // A first poll that fails proves nothing about the round: a solo contest
+      // fails the same way, so no team lobby may be named yet (D-01).
+      if (options.unresolved) {
+        await shown(page, options.unresolved);
+        await shown(page, "Opening your contest…");
+        await absent(page, "Team lobby");
+      } else
+        await page
+          .getByRole("heading", {
+            level: 1,
+            name:
+              options.team && !options.invalidProjection ? options.team.team.name : "Team lobby",
+            exact: true,
+          })
+          .waitFor({ timeout: 30_000 });
       await page.waitForTimeout(1500);
       if (options.enter) {
         // Same path as a candidate: the post-lock action opens the part workspace.

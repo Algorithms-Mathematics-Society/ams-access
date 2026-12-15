@@ -122,6 +122,7 @@ import {
 import { type Question, type ContestMeta } from "./components/questions";
 import { useFocusTrap } from "./components/hooks";
 import { BootScreen, ContestLoadErrorScreen, entryWaitPhase } from "./components/GateScreens";
+import { teamRoundUnresolved, teamRoundWaitCopy } from "./team-entry-view";
 import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay";
 import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip } from "./components/FooterTrustStrip";
@@ -5370,6 +5371,15 @@ export default function ContestPageClient() {
       <BootScreen label="Securing session…" onExit={() => void redirectAfterRelease("/home")} />
     );
   }
+
+  // Until the server proves a team round, a solo contest must not see a team lobby (D-01).
+  if (showTeamLobby && teamRoundUnresolved(lobbyState))
+    return (
+      <BootScreen
+        {...teamRoundWaitCopy(lobbyState)}
+        onExit={() => void redirectAfterRelease("/home")}
+      />
+    );
 
   const renderTeamLobby =
     showTeamLobby ||
