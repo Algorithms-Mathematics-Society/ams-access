@@ -111,3 +111,11 @@ test("the rail strips the label from the title it shows, whatever the label", ()
   assert.equal(titleWithoutLabel("A+B. Sum", "A+B"), "Sum");
   assert.equal(titleWithoutLabel("Paths", "P1"), "Paths");
 });
+
+test("a title that only starts with the label's letter keeps it", () => {
+  assert.equal(titleWithoutLabel("A.I. Ethics", "A"), "A.I. Ethics");
+  assert.equal(titleWithoutLabel("B)x", "B"), "B)x");
+  assert.equal(titleWithoutLabel("A. Sum", "A"), "Sum");
+  assert.equal(titleWithoutLabel("A.", "A"), "");
+  assert.equal(titleWithoutLabel("P1:\tPaths", "P1"), "Paths");
+});

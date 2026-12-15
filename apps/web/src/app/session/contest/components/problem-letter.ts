@@ -35,5 +35,6 @@ export function problemLetter(
 export function titleWithoutLabel(title: string, label: string): string {
   if (!label || !title.startsWith(label)) return title;
   const rest = title.slice(label.length);
-  return /^[.):]/.test(rest) ? rest.slice(1).trimStart() : title;
+  // "A. Sum" strips; "A.I. Ethics" is a title that starts with the letter.
+  return /^[.):](?:\s|$)/.test(rest) ? rest.slice(1).trimStart() : title;
 }
