@@ -5312,13 +5312,17 @@ export default function ContestPageClient() {
     showMediaToggleWarning && !leaveConfirm && !networkOverlayActive && timeUpState === "idle",
     cancelMediaToggle
   );
+  // The neutral entry screen (D-01) renders none of the room's overlays, so
+  // nothing there may hide Help: it is the way to an organizer while it waits.
+  const neutralEntry = showTeamLobby && teamRoundUnresolved(lobbyState);
   const supportChatActive =
     showSupportChat &&
-    !criticalOverlayActive &&
-    !networkOverlayActive &&
-    !showMediaToggleWarning &&
-    !showSupportModal &&
-    timeUpState === "idle";
+    timeUpState === "idle" &&
+    (neutralEntry ||
+      (!criticalOverlayActive &&
+        !networkOverlayActive &&
+        !showMediaToggleWarning &&
+        !showSupportModal));
   const closeSupportChat = useCallback(() => setShowSupportChat(false), []);
   const supportChatDialogRef = useFocusTrap<HTMLDivElement>(supportChatActive, closeSupportChat);
   const supportDialogRef = useFocusTrap<HTMLDivElement>(
@@ -5454,6 +5458,12 @@ export default function ContestPageClient() {
           <Heading level={2} id="support-chat-title">
             Talk to your organizer
           </Heading>
+          {connectionInterrupted && (
+            <Banner
+              status="warning"
+              title="We cannot reach the exam server from this computer. Tell your invigilator in person."
+            />
+          )}
           {content}
         </ContestOverlay>
       )}
@@ -5463,7 +5473,7 @@ export default function ContestPageClient() {
   // Until the server proves a team round, a solo contest must not see a team
   // lobby (D-01). The wait has no end while the probe fails, so it keeps the
   // camera on screen and the same Help as the room.
-  if (showTeamLobby && teamRoundUnresolved(lobbyState))
+  if (neutralEntry)
     return (
       <>
         <BootScreen
