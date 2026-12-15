@@ -58,7 +58,7 @@ export function recordProctorSignal(
   deps: {
     bridge: NativeBridge | undefined;
     session: string | null;
-    enqueue: (session: string, event: Required<ProctorSignal>) => void;
+    enqueue: (session: string, event: Required<ProctorSignal> & { occurred_at: string }) => void;
     now?: () => number;
     newId?: () => string;
     timeoutMs?: number;
@@ -69,13 +69,22 @@ export function recordProctorSignal(
   if (!session) return;
   const { kind, severity, detail } = signal;
   const evidence = { ...signal.evidence, client_event_id: (deps.newId ?? newEventId)() };
+  // When it happened, not when a fallback got round to queueing it.
+  const raisedAt = (deps.now ?? Date.now)();
   let settled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const queue = () => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
-    if (severity) deps.enqueue(session, { kind, severity, detail, evidence });
+    if (severity)
+      deps.enqueue(session, {
+        kind,
+        severity,
+        detail,
+        evidence,
+        occurred_at: new Date(raisedAt).toISOString(),
+      });
   };
   if (!deps.bridge || nativeSession !== session) return queue();
   const bridge = deps.bridge;
@@ -107,7 +116,7 @@ export function recordProctorSignal(
       .invoke("log_proctoring_event", {
         kind,
         detail,
-        timestamp: (deps.now ?? Date.now)(),
+        timestamp: raisedAt,
         payload: severity ? { ...evidence, severity } : evidence,
       })
       .then(() => {

@@ -410,7 +410,11 @@ const sitting = (overrides = {}) => {
   return { native, queued, deps };
 };
 const signal = { kind: "focus_loss", severity: "warning", detail: "d", evidence: { a: 1 } };
-const withId = { ...signal, evidence: { a: 1, client_event_id: "event-1" } };
+const withId = {
+  ...signal,
+  evidence: { a: 1, client_event_id: "event-1" },
+  occurred_at: new Date(1234).toISOString(),
+};
 
 test("a signal goes to the armed native spool with its evidence, severity, time and id, and nowhere else", async () => {
   setNativeStreamSession("session-1");
@@ -560,6 +564,40 @@ test("a claim that fails or hangs queues the signal anyway (a duplicate beats a 
     const queued = await late({ bridge: r.bridge }, tick);
     assert.deepEqual(queued, [["session-1", "event-1"]], claim);
   }
+});
+
+// Review round 2, item 6: the webview copy is stamped with the time the
+// signal was raised, not the time the fallback queued it (3 s or more later).
+test("a queued fallback carries the time the signal was raised", async () => {
+  setNativeStreamSession("session-1");
+  const r = claimingRecorder();
+  const queued = [];
+  let clock = 1_000;
+  recordProctorSignal(signal, {
+    bridge: r.bridge,
+    session: "session-1",
+    enqueue: (_session, event) => queued.push(event.occurred_at),
+    now: () => clock,
+    newId: () => "event-1",
+    timeoutMs: 5,
+    claimTimeoutMs: 5,
+  });
+  clock = 9_000; // the fallback runs much later
+  await tick();
+  assert.deepEqual(queued, [new Date(1_000).toISOString()]);
+  // And through the real queue, which keeps a given occurred_at.
+  const { api } = webviewQueue();
+  const stored = [];
+  api.setActiveSession("session-T");
+  setNativeStreamSession(null);
+  recordProctorSignal(signal, {
+    bridge: undefined,
+    session: "session-T",
+    enqueue: (session, event) => (stored.push(event.occurred_at), api.enqueueFor(session, event)),
+    now: () => 2_000,
+    newId: () => "event-2",
+  });
+  assert.deepEqual(stored, [new Date(2_000).toISOString()]);
 });
 
 test("a routine sample without a severity is recorded natively and never queued", async () => {
