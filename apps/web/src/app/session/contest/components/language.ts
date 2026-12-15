@@ -1,4 +1,4 @@
-import { positionLetters } from "./problem-letter.ts";
+import { positionLetters, problemLetter } from "./problem-letter.ts";
 import type { Question } from "./questions";
 
 /**
@@ -217,7 +217,10 @@ export const LANGUAGE_EXTENSIONS: Record<string, string> = {
  */
 export function questionFileName(question: Question, language: string): string {
   const ext = LANGUAGE_EXTENSIONS[language] ?? "cpp";
-  const fallbackLetter = positionLetters(question.order_index);
+  // The server's label ("B", "P1"), kept to file-name-safe characters.
+  const fallbackLetter =
+    problemLetter(question, question.order_index).replace(/[^A-Za-z0-9_-]/g, "") ||
+    positionLetters(question.order_index);
 
   const letterMatch = /^([A-Z])(?:[.)\]:-]|\s+-|\s)/i.exec(question.title.trim());
   if (letterMatch) return `${letterMatch[1].toUpperCase()}.${ext}`;

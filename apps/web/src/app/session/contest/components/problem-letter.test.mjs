@@ -70,3 +70,28 @@ test("the 27th untitled problem gets a file name made of letters", () => {
   assert.equal(questionFileName(question, "C++17"), "AA.cpp");
   assert.equal(questionFileName({ ...question, order_index: 0 }, "Python3"), "A.py");
 });
+
+test("a file name falls back to the server's label, not the position", () => {
+  assert.equal(
+    questionFileName({ id: "x", label: "B", title: "排序", order_index: 0 }, "C++17"),
+    "B.cpp"
+  );
+  assert.equal(
+    questionFileName({ id: "x", label: "P1", title: "", order_index: 3 }, "Python3"),
+    "P1.py"
+  );
+  // Only file-name-safe characters survive; nothing left means the position.
+  assert.equal(
+    questionFileName({ id: "x", label: "Q/2 ", title: "", order_index: 0 }, "C++17"),
+    "Q2.cpp"
+  );
+  assert.equal(
+    questionFileName({ id: "x", label: "問", title: "", order_index: 2 }, "C++17"),
+    "C.cpp"
+  );
+  // A title with its own letter or Latin words keeps naming the file.
+  assert.equal(
+    questionFileName({ id: "x", label: "B", title: "Bridges", order_index: 0 }, "C++17"),
+    "bridges.cpp"
+  );
+});
