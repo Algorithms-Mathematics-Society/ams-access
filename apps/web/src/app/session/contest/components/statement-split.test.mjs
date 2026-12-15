@@ -128,3 +128,136 @@ test("a statement with no headings is all statement", () => {
     constraints: "",
   });
 });
+
+// Review follow-up. The authoring template is an H1 title, then "##" sections
+// (ams-api services/authoring.py STARTER_STATEMENT). A keyword heading of a
+// different kind re-classifies at any depth; the H1 on the first line is the
+// title and never opens a section.
+const templateBody = [
+  "Some story.",
+  "",
+  "## Input",
+  "Two integers.",
+  "## Output",
+  "Their sum.",
+  "## Examples",
+  "```",
+  "1 2",
+  "```",
+  "## Constraints",
+  "- n <= 10",
+];
+
+test("a title that names a keyword does not open a section", () => {
+  for (const title of ["# Speed Limits", "# Sample Sort"]) {
+    const sections = splitProblemDescription(lines(title, ...templateBody));
+    assert.equal(
+      sections.statement,
+      lines(title, "Some story.", "", "## Input", "Two integers.", "## Output", "Their sum."),
+      title
+    );
+    assert.equal(sections.examples, lines("## Examples", "```", "1 2", "```"), title);
+    assert.equal(sections.constraints, lines("## Constraints", "- n <= 10"), title);
+  }
+});
+
+test("a deeper heading of a different kind re-classifies", () => {
+  const sections = splitProblemDescription(
+    lines("Intro.", "# Examples", "1 2", "## Constraints", "n <= 5", "# Notes", "Read fast.")
+  );
+  assert.equal(sections.examples, lines("# Examples", "1 2"));
+  assert.equal(sections.constraints, lines("## Constraints", "n <= 5"));
+  assert.equal(sections.statement, lines("Intro.", "# Notes", "Read fast."));
+
+  const titled = splitProblemDescription(
+    lines("# Examples", "Story.", "## Constraints", "n <= 5", "# Notes", "Read fast.")
+  );
+  assert.equal(titled.constraints, lines("## Constraints", "n <= 5"));
+  assert.equal(titled.statement, lines("# Examples", "Story.", "# Notes", "Read fast."));
+
+  const nested = splitProblemDescription(
+    lines("Intro.", "## Constraints", "n <= 5", "### Sample 1", "1", "### Notes", "Fast.")
+  );
+  assert.equal(nested.constraints, lines("## Constraints", "n <= 5"));
+  assert.equal(nested.examples, lines("### Sample 1", "1"));
+  // "### Notes" is a sibling of "### Sample 1", so it ends that section.
+  assert.equal(nested.statement, lines("Intro.", "### Notes", "Fast."));
+});
+
+test("keyword headings classify only when the heading is the keyword", () => {
+  const examples = [
+    "Examples",
+    "Example",
+    "Sample Input",
+    "Sample Output",
+    "Samples",
+    "Sample 1",
+    "Example 2",
+    "Examples:",
+    "Sample Input 1:",
+    "Example:",
+  ];
+  const constraints = ["Constraints", "Limits", "Constraints:", "Limits:", "Time Limits"];
+  for (const name of examples) {
+    const s = splitProblemDescription(lines("Intro.", `## ${name}`, "x"));
+    assert.equal(s.examples, lines(`## ${name}`, "x"), name);
+  }
+  for (const name of constraints) {
+    const s = splitProblemDescription(lines("Intro.", `## ${name}`, "x"));
+    assert.equal(s.constraints, lines(`## ${name}`, "x"), name);
+  }
+  for (const name of ["Counterexamples", "Delimiters", "Speed Limits", "Sample Sort", "Notes"]) {
+    const s = splitProblemDescription(lines("Intro.", `## ${name}`, "x"));
+    assert.deepEqual([s.examples, s.constraints], ["", ""], name);
+  }
+});
+
+test("a heading-like line inside a code fence is not a heading", () => {
+  const grid = splitProblemDescription(
+    lines(
+      "Walk the grid.",
+      "## Examples",
+      "### Input",
+      "```",
+      "# . #",
+      "```",
+      "### Output",
+      "~~~",
+      "## 2",
+      "~~~"
+    )
+  );
+  assert.equal(
+    grid.examples,
+    lines("## Examples", "### Input", "```", "# . #", "```", "### Output", "~~~", "## 2", "~~~")
+  );
+  assert.equal(grid.statement, "Walk the grid.");
+
+  const python = splitProblemDescription(
+    lines(
+      "## Task",
+      "Call it like this:",
+      "   ```python",
+      "# example usage",
+      "solve()",
+      "   ```",
+      "## Input",
+      "n",
+      "## Constraints",
+      "n <= 5",
+      "## Examples",
+      "1"
+    )
+  );
+  assert.equal(python.constraints, lines("## Constraints", "n <= 5"));
+  assert.equal(python.examples, lines("## Examples", "1"));
+  assert.match(python.statement, /# example usage/);
+});
+
+test("an unclosed fence keeps the rest in its section without failing", () => {
+  const sections = splitProblemDescription(
+    lines("Intro.", "## Examples", "```", "1 2", "## Constraints", "n <= 5")
+  );
+  assert.equal(sections.examples, lines("## Examples", "```", "1 2", "## Constraints", "n <= 5"));
+  assert.equal(sections.constraints, "");
+});

@@ -183,17 +183,42 @@ export function splitProblemDescription(md: string): Record<ProblemSectionKey, s
   let current: ProblemSectionKey = "statement";
   // The level of the heading that opened the Examples or Constraints section.
   // A deeper heading ("### Input" under "## Examples") is part of that
-  // section; only one at the same or a shallower level can end it.
+  // section unless it names the other kind; only one at the same or a
+  // shallower level can end it.
   let openedAt = 0;
+  // An open code fence: its marker character and length. Nothing inside it
+  // is a heading ("# . #" in a grid sample, "# usage" in a Python snippet).
+  let fence: { char: string; length: number } | null = null;
+  let seenText = false;
 
   for (const line of md.split("\n")) {
-    const heading = /^(#{1,4})\s+(.+)$/.exec(line.trim());
-    if (heading && (current === "statement" || heading[1].length <= openedAt)) {
-      const title = heading[2].toLowerCase();
-      if (/examples?|samples?/.test(title)) current = "examples";
-      else if (/constraints?|limits?/.test(title)) current = "constraints";
-      else current = "statement";
-      openedAt = heading[1].length;
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (
+        marker &&
+        marker[1][0] === fence.char &&
+        marker[1].length >= fence.length &&
+        !marker[2].trim()
+      ) {
+        fence = null;
+      }
+      sections[current].push(line);
+      continue;
+    }
+    if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
+      fence = { char: marker[1][0], length: marker[1].length };
+    }
+    const heading = marker ? null : /^(#{1,4})\s+(.+)$/.exec(line.trim());
+    // The H1 on the first line is the problem's title, not a section.
+    const isTitle = !seenText && heading?.[1].length === 1;
+    if (line.trim()) seenText = true;
+    if (heading && !isTitle) {
+      const level = heading[1].length;
+      const kind = sectionKind(heading[2]);
+      if (current === "statement" || level <= openedAt || (kind && kind !== current)) {
+        current = kind ?? "statement";
+        openedAt = level;
+      }
     }
     sections[current].push(line);
   }
@@ -203,6 +228,23 @@ export function splitProblemDescription(md: string): Record<ProblemSectionKey, s
     examples: sections.examples.join("\n").trim(),
     constraints: sections.constraints.join("\n").trim(),
   };
+}
+
+/** Which tab a heading opens, judged on its whole text ("Sample 1", "Time
+ *  Limits:"), so a title such as "Speed Limits" or "Sample Sort" opens none. */
+function sectionKind(text: string): "examples" | "constraints" | null {
+  const name = text
+    .replace(/\s#+\s*$/, "")
+    .replace(/[:.]\s*$/, "")
+    .trim()
+    .toLowerCase();
+  if (/^(?:examples?|samples?)(?:\s+(?:inputs?|outputs?|tests?|cases?|\d+))*$/.test(name)) {
+    return "examples";
+  }
+  if (/^(?:(?:time|memory|input)\s+(?:and\s+memory\s+)?)?(?:constraints?|limits?)$/.test(name)) {
+    return "constraints";
+  }
+  return null;
 }
 
 export function getAvailableProblemTabs(
