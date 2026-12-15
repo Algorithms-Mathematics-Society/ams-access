@@ -47,7 +47,7 @@ const DEFAULT_TIMEOUT_MS = 20_000;
  * Sized above the measured worst case with room to spare. The waiting is
  * made honest in the UI rather than hidden: see the boot screen's phases.
  */
-const ENTRY_TIMEOUT_MS = 75_000;
+export const ENTRY_TIMEOUT_MS = 75_000;
 
 export class ProctorApiError extends Error {
   // Declared and assigned rather than written as constructor parameter

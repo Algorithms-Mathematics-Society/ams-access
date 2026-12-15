@@ -21,20 +21,19 @@ import { SetupContestContext } from "./components/SetupContestContext";
 import { Spinner } from "./components/ui";
 
 import {
-  applyLockdownConfig,
-  applyOrganizerOverrides,
   collectDeviceState,
   fetchOrganizerOverrides,
   startSecureSession,
   hasNativeBridge,
+  listen,
   browserDeviceState,
-  strictContestPolicy,
   type OrganizerOverride,
 } from "@ams/api-client";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { finishedContestKey } from "@/constants/storage-keys";
 import { readVoiceTeam } from "@/lib/team-voice-api";
 import {
+  ENTRY_TIMEOUT_MS,
   getContest,
   authGeneration,
   currentParticipantUid,
@@ -57,7 +56,7 @@ import { dateTimeFormatter } from "@/lib/date-time-format";
 import { releaseDeviceControls } from "@/lib/release-device-controls";
 import { hasPendingFullscreenWork } from "./components/stages/fullscreen-lifecycle";
 import { decideNetworkLockdown } from "./network-gate";
-import { effectiveReadinessPolicy } from "./effective-policy";
+import { contestPolicy, effectiveReadinessPolicy } from "./effective-policy";
 import { readinessBlockMessage, readinessErrorText } from "./components/labels";
 import { Stage1_Fullscreen } from "./components/stages/Stage1_Fullscreen";
 import { Stage2_MonitorDetection } from "./components/stages/Stage2_MonitorDetection";
@@ -92,6 +91,14 @@ import {
   type SetupAccess,
 } from "./setup-authorization";
 import { markSetupHandoff, clearSetupHandoff } from "./setup-handoff";
+import { watchClockAfterSleep } from "@/lib/server-clock-wake";
+import {
+  setupGateFooter,
+  setupGateTitle,
+  setupRefusal,
+  TOO_EARLY_SPENT,
+  tooEarlyRetryDelay,
+} from "./setup-gate";
 import { approvalMessage } from "@/app/home/components/approval-feedback";
 import { createStageAdvanceController } from "./components/stage-advance";
 import {
@@ -261,7 +268,7 @@ export default function OnboardingPage() {
   type SetupGate =
     | SetupAccess<ProctorSession, ResumeRequest>
     | { kind: "checking" }
-    | { kind: "unavailable"; message: string };
+    | { kind: "unavailable"; message: string; reason?: "too_early" };
   const [setupGate, setSetupGate] = useState<SetupGate>({ kind: "checking" });
   const setupGateRef = useRef<SetupGate>(setupGate);
   setupGateRef.current = setupGate;
@@ -331,6 +338,13 @@ export default function OnboardingPage() {
             }
           }
         } else {
+          // The server never consumes a grant for the attempt an ended session
+          // already holds, so the entry after approval must present a new one.
+          try {
+            clearSetupAttempt(sessionStorage);
+          } catch {
+            // Retired in memory even when the stored copy cannot be removed.
+          }
           // Recovery metadata is presentation only. The next POST still authorizes setup.
           localStorage.setItem(
             "ams_active_session",
@@ -353,7 +367,7 @@ export default function OnboardingPage() {
           epoch === authorizationEpochRef.current &&
           auth === authGeneration()
         )
-          setSetupGate({ kind: "unavailable", message: readinessErrorText(error) });
+          setSetupGate({ kind: "unavailable", ...setupRefusal(error, readinessErrorText(error)) });
       }
     },
     [contestId, dryRun]
@@ -575,10 +589,10 @@ export default function OnboardingPage() {
   }, [currentStage, dryRunComplete, isTestAccount, setupAccessReady]);
 
   const externalDisplayOverride = overrides.some(
-    (o) => o.check_kind === "external_display" && o.expires_at_ms > Date.now()
+    (o) => o.check_kind === "external_display" && o.expires_at_ms > serverNow()
   );
   const cameraOverride = overrides.some(
-    (o) => o.check_kind === "camera" && o.expires_at_ms > Date.now()
+    (o) => o.check_kind === "camera" && o.expires_at_ms > serverNow()
   );
   const effectivePolicy = useMemo(
     () =>
@@ -589,6 +603,7 @@ export default function OnboardingPage() {
         hasContest: Boolean(contestIndex),
         lockdown: contestIndex?.lockdown ?? null,
         overrides,
+        nowMs: serverNow(),
       }),
     [dryRun, platform, contestIndex, overrides]
   );
@@ -690,6 +705,17 @@ export default function OnboardingPage() {
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
   }, [contestWindow]);
+
+  // The pre-start wait is silent, and serverNow() falls behind across a sleep,
+  // so the workspace would open late by the length of the sleep. Re-anchor as
+  // the contest room does on wake.
+  useEffect(() => {
+    if (!readyForStart || !contestId) return;
+    return watchClockAfterSleep(
+      () => getContest(contestId, { includeReference: false }),
+      (handler) => listen("lockdown-event", handler)
+    );
+  }, [readyForStart, contestId]);
 
   /**
    * Whether the server will let this candidate in, right now.
@@ -840,7 +866,9 @@ export default function OnboardingPage() {
       const gate = await wait(
         "contest eligibility check",
         () => evaluateEntryGateFromServer(() => attempts.current(attempt)),
-        15000
+        // Longer than the request it wraps. A deadline that fires first throws
+        // away an answer that is on its way and refuses the retry meanwhile.
+        ENTRY_TIMEOUT_MS + 5000
       );
       const freshIndex = "index" in gate ? gate.index : contestIndex;
       if (freshIndex)
@@ -936,7 +964,8 @@ export default function OnboardingPage() {
               deviceFingerprint: getOrCreateDeviceId(),
               osName: navigator.platform,
             }),
-          60000
+          // Outlasts the request, as the eligibility check does.
+          ENTRY_TIMEOUT_MS + 5000
         );
         assertSetupAuthorization(
           body,
@@ -1173,10 +1202,7 @@ export default function OnboardingPage() {
       // waiver below still wins over them.
       setEntryProgress("Applying contest protection requirements");
       const lockdownConfig = freshIndex?.lockdown ?? null;
-      const policy = applyOrganizerOverrides(
-        applyLockdownConfig(strictContestPolicy(devicePlatform), lockdownConfig),
-        liveOverrides
-      );
+      const policy = contestPolicy(devicePlatform, lockdownConfig, liveOverrides, serverNow());
 
       // Locks the desktop, arms the keyboard intercept and applies egress
       // rules — all native, none of which exist in a browser. Skipped there
@@ -1651,6 +1677,24 @@ export default function OnboardingPage() {
       clearTimeout(id);
     };
   }, [isTooEarly, contestId, tooEarlyPoll]);
+  // A gate refused as too early keeps the stages' promise of automatic entry:
+  // once the poll above sees check-in open (or got no contest answer), ask the
+  // server again after 5, 15, 30 s (setup-gate.ts), then leave it to Retry.
+  const tooEarlyGate = setupGate.kind === "unavailable" && setupGate.reason === "too_early";
+  const tooEarlyTriesRef = useRef(0);
+  // A countdown, or a new contest answer, starts a fresh budget.
+  useEffect(() => {
+    tooEarlyTriesRef.current = 0;
+  }, [isTooEarly, contestIndex]);
+  useEffect(() => {
+    const delay = tooEarlyGate && !isTooEarly ? tooEarlyRetryDelay(tooEarlyTriesRef.current) : null;
+    if (delay === null) return;
+    const id = setTimeout(() => {
+      tooEarlyTriesRef.current++;
+      void authorizeSetup();
+    }, delay);
+    return () => clearTimeout(id);
+  }, [tooEarlyGate, isTooEarly, authorizeSetup]);
   const canRunChecks = setupAccessReady && (isTestAccount || shouldRunChecks(entry));
   // An entry refused as too early leaves its block up; once the poll above sees
   // check-in open, retry it, or the promised automatic entry needs a click.
@@ -1759,16 +1803,16 @@ export default function OnboardingPage() {
               <VStack gap={4} aria-live="polite" data-setup-authorization={setupGate.kind}>
                 <Banner
                   status={setupGate.kind === "unavailable" ? "error" : "info"}
-                  title={
-                    setupGate.kind === "checking"
-                      ? "Checking permission to start setup"
-                      : "Organizer approval before setup"
-                  }
+                  title={setupGateTitle(setupGate)}
                   description={
                     setupGate.kind === "checking"
                       ? "Please keep this app open while the server verifies this entry attempt."
                       : setupGate.kind === "unavailable"
-                        ? setupGate.message
+                        ? `${tooEarlyGate && isTooEarly && verifyOpensInMs > 0 ? `Opens in ${formatCountdown(verifyOpensInMs)}. ` : ""}${
+                            tooEarlyGate && tooEarlyRetryDelay(tooEarlyTriesRef.current) === null
+                              ? TOO_EARLY_SPENT
+                              : setupGate.message
+                          }`
                         : setupGate.kind === "approval"
                           ? setupGate.request
                             ? approvalMessage(
@@ -1814,11 +1858,7 @@ export default function OnboardingPage() {
                     isDisabled={exitingSetup}
                   />
                 </HStack>
-                <Text color="secondary">
-                  Device checks start only after the server permits entry. Return to Home to wait
-                  for automatic approval updates or get help rejoining. Waiting does not pause the
-                  contest clock.
-                </Text>
+                <Text color="secondary">{setupGateFooter(setupGate.kind)}</Text>
               </VStack>
             )}
             {setupAccessReady && policyBlock && (

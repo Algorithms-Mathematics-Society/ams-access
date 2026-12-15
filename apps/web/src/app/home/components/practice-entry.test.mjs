@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isPracticeContest, practiceEntryState, PRACTICE_TICK_MS } from "./practice-card.ts";
+import {
+  isArchivedContest,
+  isPracticeContest,
+  practiceEntryState,
+  PRACTICE_TICK_MS,
+} from "./practice-card.ts";
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -102,3 +107,111 @@ test("a practice card does not re-render on contest boundaries", () => {
   // It has no boundary to cross and no countdown to advance.
   assert.equal(PRACTICE_TICK_MS, 60000);
 });
+
+// A-05. The API's fifth contest status. `effective_status` returns "archived"
+// as stored, the participant list still includes those contests, and
+// `sessions.phase()` treats an archived contest as ENDED "practice or not", so
+// entry is refused with "this contest has ended". The card vocabulary had no
+// such word: an archived practice contest stayed startable and a contest
+// archived before its start kept counting down to check-in.
+{
+  const { readFileSync } = await import("node:fs");
+  const { default: vm } = await import("node:vm");
+  const { default: ts } = await import("typescript");
+  // utils.ts imports through the "@/" alias, which node cannot resolve, so the
+  // real decision is sliced out and given its real dependencies.
+  const source = readFileSync(new URL("./utils.ts", import.meta.url), "utf8");
+  const start = source.indexOf("export function formatDurationUntil(");
+  const end = source.indexOf("export function getScheduledContestTickDelay(");
+  assert.ok(start >= 0 && end > start);
+  const code = ts
+    .transpileModule(source.slice(start, end), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    })
+    .outputText.replaceAll("export ", "");
+  const context = {
+    DEFAULT_VERIFICATION_WINDOW_MINUTES: 20,
+    isArchivedContest,
+    isPracticeContest,
+    practiceEntryState,
+    dateTimeFormatter: (options) =>
+      new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" }),
+    Intl,
+    Date,
+    Number,
+    String,
+    Math,
+  };
+  vm.runInNewContext(`${code}; globalThis.out = getContestEntryState;`, context);
+  const getContestEntryState = context.out;
+
+  const now = Date.parse("2026-12-15T09:00:00Z");
+  const base = {
+    id: "c",
+    title: "t",
+    description: null,
+    org_name: "AMS",
+    question_count: 3,
+    verification_window_minutes: 20,
+    is_practice: false,
+  };
+  const archivedCases = {
+    "practice, archived after the round": {
+      is_practice: true,
+      start_at: "2026-11-01T00:00:00Z",
+      end_at: "2026-11-02T00:00:00Z",
+    },
+    "practice, archived, with dates nobody maintained": {
+      is_practice: true,
+      start_at: "",
+      end_at: "",
+    },
+    "graded, archived three hours before its start": {
+      start_at: "2026-12-15T12:00:00Z",
+      end_at: "2026-12-15T14:00:00Z",
+    },
+    "graded, archived inside its check-in window": {
+      start_at: "2026-12-15T09:10:00Z",
+      end_at: "2026-12-15T11:00:00Z",
+    },
+    "graded, archived mid-contest": {
+      start_at: "2026-12-15T08:00:00Z",
+      end_at: "2026-12-15T11:00:00Z",
+    },
+  };
+  for (const [name, fields] of Object.entries(archivedCases)) {
+    // The API sends lower case; the comparison must not depend on it.
+    for (const status of ["archived", "ARCHIVED"]) {
+      test(`an archived contest reads as ended and cannot be entered: ${name} (${status})`, () => {
+        const state = getContestEntryState({ ...base, ...fields, status }, now);
+        const shown = `${state.statusLabel} / ${state.ctaLabel} / ${state.timingLabel}`;
+        assert.equal(state.phase, "ended", shown);
+        assert.equal(state.canEnter, false, shown);
+        assert.equal(state.statusLabel, "ENDED", shown);
+        assert.doesNotMatch(shown, /opens in|starts in|Start practice|Begin Verification/, shown);
+        assert.match(state.actionHelper, /closed/);
+      });
+    }
+  }
+
+  test("contests that are not archived keep their card state", () => {
+    const window = { start_at: "2026-12-15T12:00:00Z", end_at: "2026-12-15T14:00:00Z" };
+    assert.equal(
+      getContestEntryState({ ...base, ...window, is_practice: true, status: "scheduled" }, now)
+        .ctaLabel,
+      "Start practice"
+    );
+    assert.equal(
+      getContestEntryState({ ...base, ...window, status: "scheduled" }, now).phase,
+      "too_early"
+    );
+    const ended = getContestEntryState({ ...base, ...window, status: "ended" }, now);
+    assert.equal(ended.phase, "ended");
+    assert.match(ended.timingLabel, /^ended at /);
+  });
+
+  test("an archived card explains itself instead of the practice or results line", () => {
+    const cards = readFileSync(new URL("./ContestCards.tsx", import.meta.url), "utf8");
+    assert.match(cards, /const showHelper =[^;]*"ARCHIVED"/);
+  });
+}
