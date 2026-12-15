@@ -81,3 +81,32 @@ test("a trap without a dismiss callback (announcement, receipt) is not marked", 
     assert.equal(ref.current.attributes.size, 0);
     assert.deepEqual(owners, []);
   }));
+
+test("focus inside an open native dialog lets the native hook pass Escape; leaving it re-blocks", async () => {
+  const { dialogEscapeFocus } = await import("./escape-ownership.ts");
+  const previousWindow = globalThis.window;
+  const calls = [];
+  globalThis.window = {
+    __TAURI__: { core: { invoke: async (command, args) => calls.push([command, args.blocked]) } },
+  };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  try {
+    const inDialog = { closest: (s) => (s === "dialog[open]" ? {} : null) };
+    const outside = { closest: () => null };
+    dialogEscapeFocus(inDialog);
+    await flush();
+    assert.deepEqual(calls.at(-1), ["set_escape_blocked", false]);
+    const count = calls.length;
+    dialogEscapeFocus(inDialog); // moving within the dialog: no extra native call
+    await flush();
+    assert.equal(calls.length, count);
+    dialogEscapeFocus(outside);
+    await flush();
+    assert.deepEqual(calls.at(-1), ["set_escape_blocked", true]);
+    dialogEscapeFocus(null);
+    await flush();
+    assert.equal(calls.length, count + 1);
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});

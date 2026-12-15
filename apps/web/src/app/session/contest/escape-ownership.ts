@@ -1,13 +1,15 @@
 // The native keyboard hook consumes bare Escape unless an in-app control owns it.
 // Serialize writes so an editor blur/teardown cannot re-block an open popover.
 let editorFocused = false;
+// Focus inside an open native dialog (V-10); see dialogEscapeFocus below.
+let dialogFocused = false;
 const ordinaryOwners = new Set<symbol>();
 let nativeWrite = Promise.resolve();
 
 function syncNativeEscape() {
   nativeWrite = nativeWrite
     .then(async () => {
-      const blocked = !editorFocused && ordinaryOwners.size === 0;
+      const blocked = !editorFocused && !dialogFocused && ordinaryOwners.size === 0;
       type TauriGlobal = {
         core: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
       };
@@ -81,3 +83,18 @@ export function escapeReachesPage(e: EscapeEvent): boolean {
 
 /** Read by screen readers on the editor (its accessible description). */
 export const EDITOR_KEYS_HINT = "Tab indents code. To leave the editor, press Escape, then Tab.";
+
+/**
+ * Tell the native hook whether focus now sits in an open native dialog
+ * (Leave workspace, contest information, editor dialogs). Their own handler
+ * decides what Escape does, and a "required" one stays open, so while focus
+ * is inside one Escape is let through, the same rule the page blocker uses
+ * (V-10). The contest calls this from focusin and focusout.
+ */
+export function dialogEscapeFocus(target: EventTarget | null) {
+  const el = target as { closest?: (selector: string) => unknown } | null;
+  const focused = typeof el?.closest === "function" && el.closest("dialog[open]") != null;
+  if (focused === dialogFocused) return;
+  dialogFocused = focused;
+  syncNativeEscape();
+}
