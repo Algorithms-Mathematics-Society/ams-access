@@ -37,6 +37,8 @@ function harness() {
     draftBackupFlightRef: { current: false },
     draftBackupOffRef: { current: false },
     heldDraftsRef: { current: new Set() },
+    unsavedOnDeviceRef: { current: [] },
+    serverRevisionsRef: { current: {} },
     serverDraftRef: { current: {} },
     draftRevisionsRef: { current: {} },
     localStorage: {},
@@ -141,6 +143,8 @@ function room(labels, store = new Map()) {
     draftBackupFlightRef: { current: false },
     draftBackupOffRef: { current: false },
     heldDraftsRef: { current: new Set() },
+    unsavedOnDeviceRef: { current: [] },
+    serverRevisionsRef: { current: {} },
     serverDraftRef: { current: {} },
     draftRevisionsRef: { current: {} },
     localStorage: {

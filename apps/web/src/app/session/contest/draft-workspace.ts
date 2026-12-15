@@ -163,6 +163,41 @@ export function restoreProblem(
   return { workspace, kept, held };
 }
 
+/**
+ * The room's restore for the whole paper: `restoreProblem` for every problem,
+ * and the set of held problems rebuilt from the results (a problem is held
+ * only for the restore that held it).
+ */
+export function restorePaper(
+  store: KeyValueStore,
+  sessionId: string,
+  items: readonly {
+    id: string;
+    mainName: string;
+    buffered?: BufferedAnswer | null;
+    server: ServerDraft | null;
+    fingerprint: string | undefined;
+  }[],
+  held: Set<string>
+) {
+  held.clear();
+  const results: Record<string, ReturnType<typeof restoreProblem>> = {};
+  for (const item of items) {
+    const result = restoreProblem(
+      store,
+      sessionId,
+      item.id,
+      item.mainName,
+      item.buffered === undefined ? read(store, sessionId, item.id) : item.buffered,
+      item.server,
+      item.fingerprint
+    );
+    if (result.held) held.add(item.id);
+    results[item.id] = result;
+  }
+  return results;
+}
+
 /** How often the device buffer is backed up to the server, when it changed. */
 export const DRAFT_BACKUP_MS = 45_000;
 

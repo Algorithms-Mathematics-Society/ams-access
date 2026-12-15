@@ -38,14 +38,14 @@ test("the kept-code notice names what happened and restores or discards on reque
 
 // Review F2: when the code could not be stored aside it exists only in this
 // window, and the notice says so.
-test("code held only in memory is offered with a plain warning", () => {
+test("code that could not be set aside is offered with a plain warning", () => {
   const banner = exported.KeptDraftNotice({
     onRestore: () => {},
     onDismiss: () => {},
     onlyInMemory: true,
   });
-  assert.match(banner.props.description, /could not be stored on this device/);
-  assert.match(banner.props.description, /only until this window closes/);
+  assert.match(banner.props.description, /could not be set aside on this device/);
+  assert.match(banner.props.description, /not saved here until you restore it or dismiss/);
   assert.equal(banner.props.endContent.props.label, "Restore the text from this device");
 });
 
@@ -61,4 +61,16 @@ test("a locked editor offers no restore and says the code stays kept", () => {
   });
   assert.equal(banner.props.endContent, undefined);
   assert.match(banner.props.description, /editor is locked/);
+});
+
+// V23: Restore put the code in the editor but the device write failed.
+test("a failed Restore says the code is shown, not yet saved, and still kept", () => {
+  const banner = exported.KeptDraftNotice({
+    onRestore: () => {},
+    onDismiss: () => {},
+    restoreFailed: true,
+  });
+  assert.match(banner.props.description, /in the editor but could not be saved on this device yet/);
+  assert.match(banner.props.description, /stays kept here/);
+  assert.match(banner.props.description, /Restore again to retry/);
 });

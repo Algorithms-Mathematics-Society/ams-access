@@ -6,28 +6,35 @@ import { Button } from "@astryxdesign/core/Button";
  * code this device held (a newer copy saved from elsewhere won). That code is
  * kept aside, not dropped, until the candidate restores or dismisses it.
  *
- * `onlyInMemory`: storing it aside failed (storage full or blocked), so it
- * exists only in this window, and the problem is not saved on this device
- * until the candidate chooses. `locked`: after the bell the editor cannot be
- * changed, so there is no restore; the code stays kept.
+ * `onlyInMemory`: setting it aside failed (storage full or blocked), so the
+ * problem is not saved on this device until the candidate chooses.
+ * `restoreFailed`: Restore put it in the editor but writing it to this device
+ * failed; it stays kept and Restore retries. `locked`: after the bell the
+ * editor cannot be changed, so there is no restore; the code stays kept.
  */
 export function KeptDraftNotice({
   onRestore,
   onDismiss,
   onlyInMemory = false,
+  restoreFailed = false,
   locked = false,
 }: {
   onRestore: () => void;
   onDismiss: () => void;
   onlyInMemory?: boolean;
+  restoreFailed?: boolean;
   locked?: boolean;
 }) {
-  const kept = onlyInMemory
-    ? "It could not be stored on this device, so it is held only until this window closes, and this problem is not saved on this device until you choose."
-    : "It is kept until you dismiss this notice.";
+  const kept = restoreFailed
+    ? "It is in the editor but could not be saved on this device yet, so it stays kept here."
+    : onlyInMemory
+      ? "It could not be set aside on this device, so this problem is not saved here until you restore it or dismiss this notice."
+      : "It is kept until you dismiss this notice.";
   const action = locked
     ? "The editor is locked, so it cannot be put back."
-    : "Restore it to put it back in the editor.";
+    : restoreFailed
+      ? "Restore again to retry saving it."
+      : "Restore it to put it back in the editor.";
   return (
     <Banner
       status="warning"

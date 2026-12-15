@@ -62,6 +62,9 @@ function room({ locked = false, held = false } = {}) {
     questions: [{ id: "A" }],
     activeQ: 0,
     editorLocked: locked,
+    markUnsavedOnDevice: (label, unsaved) => {
+      state.unsaved = unsaved ? [label] : [];
+    },
     writeLocalAnswerBuffer: () => {
       state.writes++;
       return true;

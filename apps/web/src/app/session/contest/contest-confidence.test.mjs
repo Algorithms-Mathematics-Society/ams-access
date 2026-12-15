@@ -135,8 +135,10 @@ function finishHarness({
   pending = false,
   finish = async () => ({ ok: true, json: async () => ({}) }),
   withTimeout = (promise) => promise,
+  unsaved = [],
 } = {}) {
   const signals = [];
+  const finalDraft = {};
   const state = {
     active: "session-1",
     last: null,
@@ -157,14 +159,16 @@ function finishHarness({
     setSubmitConfirm() {},
     setShowSupportModal() {},
     setSubmitWarning() {},
-    setFinalDraftSaved() {},
+    setFinalDraftSaved(value) {
+      finalDraft.saved = value;
+    },
     setSubmitError(value) {
       state.error = value;
     },
     setTimeUpState(value) {
       state.phase = value;
     },
-    unsavedOnDeviceRef: { current: [] },
+    unsavedOnDeviceRef: { current: unsaved },
     handleSave: async () => true,
     authHeaders: () => ({}),
     requestFinish,
@@ -194,6 +198,7 @@ function finishHarness({
   };
   return {
     state,
+    finalDraft,
     signals,
     exitInFlightRef,
     leavingWorkspaceRef,
@@ -364,4 +369,35 @@ test("a confirmed finish clears the drafts the server holds; a failed one clears
   });
   await failed.run();
   assert.equal(failed.state.cleared, undefined);
+});
+
+// Review round 5, F2: a held problem (its code only in memory) is counted as
+// not saved on this device on every surface that reads that state, including
+// when it is not the problem on screen.
+test("a held problem off screen makes Finish report the drafts as not saved", async () => {
+  const held = finishHarness({ unsaved: ["B"] });
+  await held.run();
+  assert.equal(held.finalDraft.saved, false);
+  const clean = finishHarness();
+  await clean.run();
+  assert.equal(clean.finalDraft.saved, true);
+});
+
+test("the Finish review and the reconnect banner name a held problem as not saved", () => {
+  const from = clientSource.indexOf("            finishDraftStatus={");
+  const expression = clientSource
+    .slice(
+      from + "            finishDraftStatus={".length,
+      clientSource.indexOf("            finishDraftNeedsAttention=", from)
+    )
+    .trim()
+    .replace(/}$/, "");
+  const status = (unsavedOnDevice) =>
+    new Function("unsavedOnDevice", "questions", `return ${expression};`)(unsavedOnDevice, [
+      { id: "A", title: "Alpha" },
+      { id: "B", title: "Beta" },
+    ]);
+  assert.match(status(["B"]), /^Not saved on this device: Beta\./);
+  assert.equal(status([]), "Drafts: Saved on this device.");
+  assert.match(connectionDraftAssurance(["B"].length === 0), /could not be saved on this device/);
 });

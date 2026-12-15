@@ -188,7 +188,7 @@ import {
   createDraftSaveQueue,
   draftBackup,
   clearSettledDrafts,
-  restoreProblem,
+  restorePaper,
   skipsDraftBackup,
   stopsDraftBackup,
 } from "./draft-workspace";
@@ -741,11 +741,16 @@ export default function ContestPageClient() {
   // than the server's draft, so the candidate can be told.
   const [restoredFromDevice, setRestoredFromDevice] = useState<string[]>([]);
   // Code this device held that a restore did not open (see `keep`).
-  const [keptDrafts, setKeptDrafts] = useState<Record<string, BufferedAnswer>>({});
+  const [keptDrafts, setKeptDrafts] = useState<
+    Record<string, BufferedAnswer & { restoreFailed?: boolean }>
+  >({});
   // Problems whose losing text could not be stored aside: it lives only in
   // `keptDrafts`, so nothing writes or backs up the problem until the
   // candidate restores or dismisses it.
   const heldDraftsRef = useRef<Set<string>>(new Set());
+  // The highest draft revision the server has been seen to hold, per problem,
+  // this session (the restore's draft list and every backup reply).
+  const serverRevisionsRef = useRef<Record<string, number>>({});
   // Problems whose latest local write failed (quota, blocked storage). Their
   // only copy is the in-memory editor. The ref is read by the finish path,
   // which runs after awaits and would otherwise see a stale closure.
@@ -2036,7 +2041,7 @@ export default function ContestPageClient() {
       const restoredActiveFiles: Record<string, string> = {};
       const restoredEntrypoints: Record<string, string> = {};
       const keptOnDevice: Record<string, BufferedAnswer> = {};
-      heldDraftsRef.current.clear();
+      const restoreItems: Parameters<typeof restorePaper>[2][number][] = [];
       // A first offline draft may have no server row at all. Enumerate the paper.
       for (const question of questions) {
         const buffered = readAnswerBuffer(localStorage, live.uid, question.id);
@@ -2058,18 +2063,26 @@ export default function ContestPageClient() {
                       .map((file) => file.path),
                 })
               : `${server.language}\n${server.source}`;
-        // Every problem, not only the one on screen: see `restoreProblem`.
-        const { workspace, kept, held } = restoreProblem(
-          localStorage,
-          live.uid,
-          question.id,
-          question.starter_filename ?? questionFileName(question, "C++23"),
+        if (server) serverRevisionsRef.current[question.id] = server.client_revision;
+        restoreItems.push({
+          id: question.id,
+          mainName: question.starter_filename ?? questionFileName(question, "C++23"),
           buffered,
           server,
-          server ? serverDraftRef.current[question.id] : undefined
-        );
-        if (held) heldDraftsRef.current.add(question.id);
-        else heldDraftsRef.current.delete(question.id);
+          fingerprint: server ? serverDraftRef.current[question.id] : undefined,
+        });
+      }
+      // Every problem, not only the one on screen: see `restorePaper`.
+      const restoredPaper = restorePaper(
+        localStorage,
+        live.uid,
+        restoreItems,
+        heldDraftsRef.current
+      );
+      for (const question of questions) {
+        const { workspace, kept, held } = restoredPaper[question.id];
+        // Held: its code exists only in memory (see `restoreProblem`).
+        if (held) markUnsavedOnDevice(question.id, true);
         if (kept) keptOnDevice[question.id] = kept;
         if (workspace) {
           const files = question.multi_file_enabled
@@ -2753,26 +2766,35 @@ export default function ContestPageClient() {
     if (!sessionId) return false;
     const qId = questions[activeQ]?.id;
     if (!qId) return false;
-    if (heldDraftsRef.current.has(qId)) return false;
     const draft = activeDraftSnapshot();
-    const saved = writeAnswerBuffer(localStorage, sessionId, qId, {
-      language: draft.language,
-      // Every tab, not just the active one. Scratch tabs were persisted
-      // nowhere at all — not locally and not on the server, which only ever
-      // receives the active file.
-      files: draft.files,
-      activeFileId: draft.fileId,
-      ...(questions[activeQ]?.multi_file_enabled ? { entrypoint: draft.entrypoint } : {}),
-      savedAtMs: Date.now(),
-      revision: draftRevisionsRef.current[qId] ?? 0,
-    });
-    const previous = unsavedOnDeviceRef.current;
-    if (previous.includes(qId) === saved) {
-      const next = saved ? previous.filter((id) => id !== qId) : [...previous, qId];
-      unsavedOnDeviceRef.current = next;
-      setUnsavedOnDevice(next);
-    }
+    // A held problem's buffer is left alone; the edit is not saved on this
+    // device, and is counted so (Finish, banners, backup).
+    const saved =
+      !heldDraftsRef.current.has(qId) &&
+      writeAnswerBuffer(localStorage, sessionId, qId, {
+        language: draft.language,
+        // Every tab, not just the active one. Scratch tabs were persisted
+        // nowhere at all — not locally and not on the server, which only ever
+        // receives the active file.
+        files: draft.files,
+        activeFileId: draft.fileId,
+        ...(questions[activeQ]?.multi_file_enabled ? { entrypoint: draft.entrypoint } : {}),
+        savedAtMs: Date.now(),
+        revision: draftRevisionsRef.current[qId] ?? 0,
+      });
+    markUnsavedOnDevice(qId, !saved);
     return saved;
+  }
+
+  // The problems whose latest code is not in their device buffer. The backup
+  // skips them: their buffer is not what the candidate has or chose. Only a
+  // successful buffer write takes a problem off this list.
+  function markUnsavedOnDevice(questionId: string, unsaved: boolean) {
+    const previous = unsavedOnDeviceRef.current;
+    if (previous.includes(questionId) === unsaved) return;
+    const next = unsaved ? [...previous, questionId] : previous.filter((id) => id !== questionId);
+    unsavedOnDeviceRef.current = next;
+    setUnsavedOnDevice(next);
   }
 
   function dismissKeptDraft(questionId: string) {
@@ -2805,11 +2827,23 @@ export default function ContestPageClient() {
       [questionId]: { language: kept.language, content: activeContent(kept) },
     }));
     heldDraftsRef.current.delete(questionId);
-    writeAnswerBuffer(localStorage, sessionId, questionId, {
-      ...kept,
+    const saved = writeAnswerBuffer(localStorage, sessionId, questionId, {
+      language: kept.language,
+      files: kept.files,
+      activeFileId: kept.activeFileId,
+      ...(entrypoint ? { entrypoint } : {}),
       savedAtMs: Date.now(),
       revision: draftRevisionsRef.current[questionId] ?? 0,
     });
+    markUnsavedOnDevice(questionId, !saved);
+    // The kept copy is deleted only once the restored code is in the buffer.
+    if (!saved) {
+      setKeptDrafts((previous) => ({
+        ...previous,
+        [questionId]: { ...kept, restoreFailed: true },
+      }));
+      return;
+    }
     dismissKeptDraft(questionId);
   }
 
@@ -3972,11 +4006,22 @@ export default function ContestPageClient() {
           if (cancelled || draftBackupOffRef.current) return;
           // Held after a restore (see `restoreProblem`): untouched until the
           // candidate chooses.
-          if (heldDraftsRef.current.has(question.id)) continue;
+          // and a problem whose buffer does not hold its latest code (a buffer
+          // write failed; see `markUnsavedOnDevice`).
+          if (
+            heldDraftsRef.current.has(question.id) ||
+            unsavedOnDeviceRef.current.includes(question.id)
+          )
+            continue;
           const buffered = readAnswerBuffer(localStorage, sessionId, question.id);
-          // Never a buffer older than the copy the server is known to hold.
+          // Never a buffer older than a copy the server is known to hold: the
+          // highest revision seen this session, or the confirmed record.
           const confirmed = readDraftRecords(localStorage, sessionId, question.id).confirmed;
-          if (buffered && confirmed && buffered.revision < confirmed.revision) continue;
+          const seen = Math.max(
+            serverRevisionsRef.current[question.id] ?? 0,
+            confirmed?.revision ?? 0
+          );
+          if (buffered && buffered.revision < seen) continue;
           const next = draftBackup(
             buffered,
             serverDraftRef.current[question.id],
@@ -4011,6 +4056,10 @@ export default function ContestPageClient() {
             // copy when ours was stale; the next tick then supersedes it.
             draftRevisionsRef.current[question.id] = Math.max(
               draftRevisionsRef.current[question.id] ?? 0,
+              saved.client_revision
+            );
+            serverRevisionsRef.current[question.id] = Math.max(
+              serverRevisionsRef.current[question.id] ?? 0,
               saved.client_revision
             );
             serverDraftRef.current[question.id] =
@@ -6040,6 +6089,7 @@ export default function ContestPageClient() {
                       onRestore={() => restoreKeptDraft(currentQId)}
                       onDismiss={() => dismissKeptDraft(currentQId)}
                       onlyInMemory={heldDraftsRef.current.has(currentQId)}
+                      restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}
                       locked={editorLocked}
                     />
                   )}

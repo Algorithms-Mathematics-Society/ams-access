@@ -33,6 +33,7 @@ const handlers = ts.transpileModule(
     "handleResetCode",
     "activeDraftSnapshot",
     "writeLocalAnswerBuffer",
+    "markUnsavedOnDevice",
     "doSave",
     "handleSave",
     "triggerRun",
