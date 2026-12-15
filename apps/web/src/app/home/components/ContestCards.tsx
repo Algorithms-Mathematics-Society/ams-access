@@ -376,7 +376,9 @@ export const ActiveContestCard = memo(
       return entryState.timingLabel;
     })();
 
-    const showHelper = ["blocked", "metadata_unavailable", "draft"].includes(entryState.phase);
+    const showHelper =
+      ["blocked", "metadata_unavailable", "draft"].includes(entryState.phase) ||
+      String(c.status).toUpperCase() === "ARCHIVED";
 
     const statusColor =
       entryState.phase === "live" && !c.is_practice && !finished
