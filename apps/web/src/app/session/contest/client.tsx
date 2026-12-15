@@ -803,6 +803,14 @@ export default function ContestPageClient() {
   }, []);
   const [blockedApps, setBlockedApps] = useState<string[]>([]);
   const cameraVideoRef = useRef<HTMLVideoElement>(null);
+  // The <video> mounts only once the lobby or the paper is on screen, which a
+  // slow or failing team probe delays. Kept in state so the stream is bound to
+  // whichever element is mounted, whenever it mounts (PR #537 review).
+  const [cameraVideoEl, setCameraVideoEl] = useState<HTMLVideoElement | null>(null);
+  const bindCameraVideo = useCallback((el: HTMLVideoElement | null) => {
+    cameraVideoRef.current = el;
+    setCameraVideoEl(el);
+  }, []);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   // Set once the exam is over: no retry or reconnect may reopen the camera.
@@ -4404,15 +4412,20 @@ export default function ContestPageClient() {
   }, [bellRung, cameraStream, cameraVideoReady, contestPhase, sessionId]);
 
   useEffect(() => {
-    if (!cameraStream || !cameraVideoRef.current) return;
+    if (!cameraStream) return;
+    // No element on screen means nothing is showing the camera: say so.
+    if (!cameraVideoEl) {
+      setCameraVideoReady(false);
+      return;
+    }
     let cancelled = false;
-    void attachVideoStream(cameraVideoRef.current, cameraStream).then((ready) => {
+    void attachVideoStream(cameraVideoEl, cameraStream).then((ready) => {
       if (!cancelled) setCameraVideoReady(ready);
     });
     return () => {
       cancelled = true;
     };
-  }, [cameraCollapsed, cameraStream]);
+  }, [cameraCollapsed, cameraStream, cameraVideoEl]);
 
   useEffect(() => {
     if (!cameraStream) return;
@@ -5407,7 +5420,7 @@ export default function ContestPageClient() {
       teamVoice={desktopTeamRoom && lobbyState.status !== "solo"}
       presenceStatus={presenceStatus}
       onPickCamera={handlePickCamera}
-      cameraVideoRef={cameraVideoRef}
+      cameraVideoRef={bindCameraVideo}
       cameraStream={cameraStream}
       cameraError={cameraError}
       sidebarCollapsed={sidebarCollapsed}

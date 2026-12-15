@@ -9,6 +9,7 @@
  */
 import assert from "node:assert/strict";
 import { runMacOnboardingRecoveryScenes } from "./mac-onboarding-recovery-ui.mjs";
+import { runCameraBindingScenes } from "./camera-binding-ui.mjs";
 import { parseTeamLobby } from "../apps/web/src/lib/team-lobby.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1842,12 +1843,14 @@ export const SCENES = {
 if (import.meta.url === `file://${process.argv[1]}`) {
   // `--all` runs every scene group in one browser, which is what CI does.
   const all = process.argv.includes("--all");
+  // `--camera` runs only the camera-binding scenes (also part of `--all`).
+  const cameraOnly = process.argv.includes("--camera");
   const only = process.argv[process.argv.indexOf("--file") + 1];
   assert(
-    all || SCENES[only],
+    all || cameraOnly || SCENES[only],
     `Pass --all or --file with one of: ${Object.keys(SCENES).join(", ")}`
   );
-  const groups = all ? Object.entries(SCENES) : [[only, SCENES[only]]];
+  const groups = all ? Object.entries(SCENES) : cameraOnly ? [] : [[only, SCENES[only]]];
   const scenes = groups.flatMap(([file, list]) =>
     list.map(([name, options]) => [file, name, options])
   );
@@ -1856,6 +1859,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (all) {
       summary.push(...(await runMacOnboardingRecoveryScenes({ browser, base, capture, audit })));
     }
+    if (all || cameraOnly)
+      summary.push(
+        ...(await runCameraBindingScenes({ openScene, lobbyBoard, contest: CONTEST, capture }))
+      );
     for (const [file, name, options] of scenes) {
       if (options.team) {
         if (options.invalidProjection) assert.throws(() => parseTeamLobby(options.team));
