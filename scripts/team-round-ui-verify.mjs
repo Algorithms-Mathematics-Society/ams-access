@@ -1877,7 +1877,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         await absent(page, "Team lobby");
         // The candidate can still reach an organizer, and is still on camera.
         await page.getByRole("button", { name: "Help", exact: true }).waitFor();
-        await page.waitForFunction(() => Boolean(document.querySelector("video")?.srcObject));
+        await page.waitForFunction(() => {
+          const tile = document.querySelector("#contest-camera-preview")?.getBoundingClientRect();
+          return (
+            Boolean(document.querySelector("video")?.srcObject) &&
+            Boolean(tile && tile.height > 0 && tile.top >= 0 && tile.bottom <= innerHeight)
+          );
+        });
       } else
         await page
           .getByRole("heading", {
