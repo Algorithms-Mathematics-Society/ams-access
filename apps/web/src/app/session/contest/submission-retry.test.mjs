@@ -6,6 +6,7 @@ import { attemptLimitError } from "./attempt-limits.ts";
 import { toAttemptRecords } from "./attempt-adapter.ts";
 import {
   submitRefusal,
+  submitRetryDelayMs,
   SUBMIT_NOT_COUNTED_MESSAGE,
   SUBMIT_NOT_STORED_MESSAGE,
   SUBMIT_UNKNOWN_MESSAGE,
@@ -46,6 +47,16 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     setResultSelections: () => {},
     toAttemptRecords,
     submitRefusal,
+    submitRetryDelayMs,
+    // Timers are injected: the replay after a bare 503 waits, and a test that
+    // does not hold the timer lets it fire at once.
+    delays: [],
+    setTimeout: (fn, ms) => {
+      state.delays.push(ms);
+      fn();
+      return 0;
+    },
+    activeProblemRef: { current: "A" },
     exitInFlightRef: { current: false },
     submitKeyRef: { current: null },
     acknowledgedSubmitKeysRef: { current: {} },
@@ -666,4 +677,102 @@ test("B-02 a storage failure on the first send of a key still retires it", async
   assert.equal(f.state.error, SUBMIT_NOT_STORED_MESSAGE);
   assert.equal(f.state.submitKeyRef.current, null);
   assert.equal(f.shared.store.has(RETRY_KEY), false);
+});
+
+// B-02 follow-up: the replay after a bare 503 waits instead of firing at once.
+function held(f) {
+  const timers = [];
+  f.state.setTimeout = (fn, ms) => {
+    timers.push({ fn, ms });
+    return timers.length;
+  };
+  return timers;
+}
+const settle = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
+
+test("B-02 the replay waits about 1.5 s, or the server's Retry-After capped at 5 s", async () => {
+  for (const [retryAfter, wait] of [
+    [undefined, 1500],
+    [3, 3000],
+    [30, 5000],
+  ]) {
+    const f = fixture();
+    const api = amsApi(f);
+    api.queueUp = true;
+    const post = f.state.submitSolution;
+    let first = true;
+    f.state.submitSolution = async (...args) => {
+      if (first) {
+        first = false;
+        const error = new f.state.ProctorApiError("Request failed (503).");
+        error.status = 503;
+        error.code = "";
+        error.detail = retryAfter === undefined ? null : { retry_after: retryAfter };
+        throw error;
+      }
+      return post(...args);
+    };
+    await f.submit();
+    assert.deepEqual(f.state.delays, [wait]);
+    assert.equal(api.posts.length, 1, "the replay itself reached the API");
+    assert.equal(api.live().length, 1);
+  }
+});
+
+test("B-02 Submit stays busy while the replay waits", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.front = ["dropped"];
+  const timers = held(f);
+  const busy = [];
+  f.state.setIsSubmitting = (value) => busy.push(value);
+  const pending = f.submit();
+  await settle();
+  assert.equal(timers.length, 1);
+  assert.equal(api.posts.length, 1, "nothing is replayed before the wait ends");
+  assert.deepEqual(busy, [true]);
+  assert.equal(f.state.submitInFlightRef.current, true);
+  timers[0].fn();
+  await pending;
+  assert.equal(api.posts.length, 2);
+  assert.deepEqual(busy, [true, false]);
+  assert.equal(api.live().length, 1);
+});
+
+test("B-02 an unmount during the wait sends nothing and sets no message", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.front = ["dropped"];
+  const timers = held(f);
+  const errors = [];
+  f.state.setSubmissionError = (error) => errors.push(error);
+  const pending = f.submit();
+  await settle();
+  f.state.submissionRefreshRef.current.active = false;
+  f.state.submissionRefreshRef.current = null;
+  timers[0].fn();
+  await pending;
+  assert.equal(api.posts.length, 1);
+  assert.deepEqual(errors, [null]);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
+
+test("B-02 a problem switch during the wait sends nothing and keeps the key", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.front = ["dropped"];
+  const timers = held(f);
+  const pending = f.submit();
+  await settle();
+  f.state.activeProblemRef.current = "B";
+  timers[0].fn();
+  await pending;
+  assert.equal(api.posts.length, 1);
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
 });

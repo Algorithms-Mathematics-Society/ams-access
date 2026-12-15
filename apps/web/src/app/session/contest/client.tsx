@@ -95,6 +95,7 @@ import {
   isUiBlockingPending,
   shouldPollVerdicts,
   submitRefusal,
+  submitRetryDelayMs,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
   shouldAutoExpandAttempt,
@@ -1216,6 +1217,8 @@ export default function ContestPageClient() {
    * never by the panel that rendered the rows.
    */
   const activeQLabel = questions[activeQ]?.id ?? "";
+  const activeProblemRef = useRef(activeQLabel);
+  activeProblemRef.current = activeQLabel;
   const submissionsList = useMemo(
     () => attemptsForProblem(allSubmissionsList, activeQLabel),
     [allSubmissionsList, activeQLabel]
@@ -2908,6 +2911,15 @@ export default function ContestPageClient() {
         // once more cannot create a second attempt and usually settles it.
         if (caught instanceof ProctorApiError && submitRefusal(caught).probe) {
           earlierUnknown = true;
+          // Not at once: it would meet whatever refused the first. Submit stays
+          // busy meanwhile. Gone from the room or the problem by then: no send,
+          // the key is kept for the next press.
+          await new Promise((resume) => setTimeout(resume, submitRetryDelayMs(caught)));
+          if (!submissionOwner?.active || submissionOwner !== submissionRefreshRef.current) return;
+          if (activeProblemRef.current !== qId) {
+            setSubmissionError(submitRefusal(caught).message);
+            return;
+          }
           try {
             created = await post();
           } catch (second) {

@@ -138,6 +138,19 @@ export const SUBMIT_NOT_STORED_MESSAGE =
 export const SUBMIT_UNKNOWN_MESSAGE =
   "The judge could not be reached, and this attempt may not have been recorded. Press Submit again in a moment: it retries this same attempt and cannot create a second one.";
 
+/**
+ * How long to wait before the one replay of a key after an unexplained 503.
+ * Sent at once, it met the same overload or restart that refused the first.
+ * The server's Retry-After (seconds, in `detail.retry_after`) is honoured up to
+ * 5 s, so a press is never held long; without one, about 1.5 s.
+ */
+export function submitRetryDelayMs(error: { detail?: Record<string, unknown> | null }): number {
+  const seconds = error.detail?.retry_after;
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+    ? Math.min(5000, seconds * 1000)
+    : 1500;
+}
+
 export function submitRefusal(
   error: {
     status?: number;
