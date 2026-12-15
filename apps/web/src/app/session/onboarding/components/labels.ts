@@ -46,27 +46,36 @@ export function readinessErrorText(error: unknown): string {
  * session.") rather than an opaque code. Returns null when `raw` is not a
  * readiness report, so callers can fall back to the original error text.
  */
-export function readinessBlockMessage(raw: string): string | null {
+function blockingChecks(raw: string): ReadinessCheck[] {
   let report: ReadinessReport;
   try {
     report = JSON.parse(raw) as ReadinessReport;
   } catch {
-    return null;
+    return [];
   }
-  if (!report || report.decision !== "blocked" || !Array.isArray(report.checks)) {
-    return null;
-  }
-  const blocking = report.checks.filter((c): c is ReadinessCheck => !!c && c.blocking === true);
+  return report?.decision === "blocked" && Array.isArray(report.checks)
+    ? report.checks.filter((c): c is ReadinessCheck => !!c && c.blocking === true)
+    : [];
+}
+
+export function readinessBlockMessage(raw: string): string | null {
+  const blocking = blockingChecks(raw);
   if (blocking.length === 0) return null;
   const lines = blocking.map((c) => {
     const label = checkKindLabel(c.kind);
-    return c.detail ? `${label} — ${c.detail}` : label;
+    return c.detail ? `${label} \u2014 ${c.detail}` : label;
   });
   return `Your device isn't ready for a secured contest:\n${lines.join("\n")}`;
 }
 
+/** The kinds of the blocking checks in a Blocked report; empty for anything else. */
+export function readinessBlockKinds(raw: string): string[] {
+  return blockingChecks(raw).map((c) => c.kind);
+}
+
 // The setup stage (STAGES id) each blocking check kind re-tests at entry.
-const BLOCKED_ROW: Record<string, number> = {
+// Kinds no setup stage tests (clock, platform, remote desktop) get their own row.
+export const BLOCKED_ROW: Record<string, number> = {
   external_display: 2,
   keyboard_lockdown: 3,
   restricted_apps: 5,
@@ -76,17 +85,15 @@ const BLOCKED_ROW: Record<string, number> = {
   network_lockdown: 10,
 };
 
-/** Setup results with every row a blocked entry names marked failed, so the
- * review cannot say "Application Check: Ready" beside "OBS Studio is running"
- * (D-06). Reads the lines readinessBlockMessage wrote. */
+/** Setup results with every row the blocking report names marked failed, so
+ * the review cannot say "Application Check: Ready" beside "OBS Studio is
+ * running" (D-06). Reads the report's check kinds, never its wording. */
 export function markBlockedChecks(
   results: Record<number, StageStatus>,
-  message?: string | null
+  kinds: string[]
 ): Record<number, StageStatus> {
   const next = { ...results };
-  for (const line of message?.split("\n") ?? [])
-    for (const kind in BLOCKED_ROW)
-      if (line.startsWith(CHECK_KIND_LABELS[kind])) next[BLOCKED_ROW[kind]] = "fail";
+  for (const kind of kinds) if (BLOCKED_ROW[kind]) next[BLOCKED_ROW[kind]] = "fail";
   return next;
 }
 

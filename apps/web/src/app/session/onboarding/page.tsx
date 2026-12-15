@@ -57,7 +57,11 @@ import { releaseDeviceControls } from "@/lib/release-device-controls";
 import { hasPendingFullscreenWork } from "./components/stages/fullscreen-lifecycle";
 import { decideNetworkLockdown } from "./network-gate";
 import { contestPolicy, effectiveReadinessPolicy } from "./effective-policy";
-import { readinessBlockMessage, readinessErrorText } from "./components/labels";
+import {
+  readinessBlockKinds,
+  readinessBlockMessage,
+  readinessErrorText,
+} from "./components/labels";
 import { Stage1_Fullscreen } from "./components/stages/Stage1_Fullscreen";
 import { Stage2_MonitorDetection } from "./components/stages/Stage2_MonitorDetection";
 import { Stage3_KeyboardLockdown } from "./components/stages/Stage3_KeyboardLockdown";
@@ -244,6 +248,8 @@ export default function OnboardingPage() {
   const [transitioning, setTransitioning] = useState(false);
   const [entryProgress, setEntryProgress] = useState("Checking contest eligibility");
   const [policyBlock, setPolicyBlock] = useState<string | null>(null);
+  // [message, kinds]: the blocking check kinds travel with their message.
+  const [blockReport, setBlockReport] = useState<[string, string[]]>();
   const [faceReviewSaveFailed, setFaceReviewSaveFailed] = useState(false);
   // The server's own view of the window, including `phase`. The entry gate is
   // derived from this rather than from local clock arithmetic.
@@ -1360,6 +1366,7 @@ export default function OnboardingPage() {
       // Windows-only external_display / remote_server blocks surface their
       // detail strings instead of a raw JSON blob.
       const msg = readinessBlockMessage(rawMsg) ?? rawMsg;
+      setBlockReport([msg, readinessBlockKinds(rawMsg)]);
       setCurrentStage(REVIEW_STAGE);
       setTransitioning(false);
       setReadyForStart(false);
@@ -2284,6 +2291,7 @@ export default function OnboardingPage() {
                               blockReason={policyBlock || entryBlockedMessage}
                               platform={platform}
                               action={retryEntry}
+                              blockedKinds={blockReport?.[0] === policyBlock ? blockReport[1] : []}
                             />
                           )}
                         </>

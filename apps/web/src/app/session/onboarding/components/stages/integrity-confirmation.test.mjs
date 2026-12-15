@@ -138,6 +138,7 @@ new Function(
   }).outputText
 )(() => ({}), labelsExports);
 
+let lastBlockReport;
 function catchLaunchError(error) {
   const ast = ts.createSourceFile(
     "page.tsx",
@@ -176,6 +177,10 @@ function catchLaunchError(error) {
     setPolicyBlock: (message) => {
       result = message;
     },
+    readinessBlockKinds: labelsExports.readinessBlockKinds,
+    setBlockReport: (report) => {
+      lastBlockReport = report;
+    },
   };
   let result;
   new Function(...Object.keys(context), code)(...Object.values(context));
@@ -197,6 +202,8 @@ test("actual launch catch preserves and translates the JSON string rejected by T
   // Rust Result<_, String> rejects with a string, not a JavaScript Error.
   const message = await Promise.reject(report).catch(catchLaunchError);
   assert.match(message, /Keyboard lockdown — Windows keyboard interception did not engage/);
+  // The kinds travel with the message they belong to (review item 6).
+  assert.deepEqual(lastBlockReport, [message, ["keyboard_lockdown"]]);
   assert.doesNotMatch(message, /Readiness policy blocked contest launch/);
   const banner = render({ blocked: true, blockReason: message }).find(
     (node) => node.type === "Banner"
@@ -353,9 +360,10 @@ test("explicitly delayed check rows still wait and cancel their timer on unmount
 
 test("blocked review offers the retry beside the reason and marks the check that blocked (D-06)", () => {
   const reason =
-    "Your device isn't ready for a secured contest:\nRestricted applications \u2014 OBS Studio is running";
+    "Your device isn't ready for a secured contest:\nRestricted applications — OBS Studio is running";
   const retry = element("Button", { label: "Retry contest entry" });
-  const tree = render({ blocked: true, blockReason: reason, action: retry });
+  const props = { blocked: true, blockReason: reason, blockedKinds: ["restricted_apps"] };
+  const tree = render({ ...props, action: retry });
   const banner = tree.find((node) => node.type === "Banner");
   assert.ok(
     nodes(banner.props.endContent).includes(retry),
@@ -371,26 +379,45 @@ test("blocked review offers the retry beside the reason and marks the check that
   assert.equal(row("Application Check").props.status, "fail");
   assert.equal(row("Secure Full-Screen").props.status, "pass");
   // Without a retry to offer, no button appears and nothing takes focus.
-  const plain = render({ blocked: true, blockReason: reason }).find((n) => n.type === "Banner");
+  const plain = render(props).find((n) => n.type === "Banner");
   assert.ok(!nodes(plain.props.endContent).some((node) => node.type === "Button"));
   assert.doesNotThrow(() => plain.props.endContent.props.ref({ querySelector: () => null }));
+  // A Retry that arrives after the banner mounted gets a fresh holder, so its
+  // ref runs again and it still takes focus once (review item 6).
+  assert.notEqual(plain.props.endContent.props.key, banner.props.endContent.props.key);
   // Not blocked: nothing in the banner.
   assert.equal(render().find((n) => n.type === "Banner").props.endContent, undefined);
 });
 
-test("a reason that names no setup check leaves every row as setup found it", () => {
-  for (const blockReason of [
-    "This contest has ended.",
-    "Your device isn't ready for a secured contest:\nDevice clock \u2014 skewed",
-    undefined,
-  ]) {
-    const tree = render({ blocked: true, blockReason });
-    for (const node of tree.filter((n) => n.type === "CheckLine"))
-      assert.equal(node.props.status, "pass", `${blockReason}: ${node.props.label}`);
+test("rows follow the report's check kinds, not the wording of the reason (review item 6)", () => {
+  // Rows are marked from kinds, whatever the text says.
+  const odd = render({ blocked: true, blockReason: "anything", blockedKinds: ["restricted_apps"] });
+  assert.equal(
+    odd.find((n) => n.type === "CheckLine" && n.props.label === "Application Check").props.status,
+    "fail"
+  );
+  // Kinds no setup row re-tests appear as their own failed rows.
+  const tree = render({
+    blocked: true,
+    blockReason: "x",
+    blockedKinds: ["clock_integrity", "platform", "remote_server"],
+  });
+  const failed = tree.filter((n) => n.type === "CheckLine" && n.props.status === "fail");
+  assert.deepEqual(
+    failed.map((n) => n.props.label),
+    ["Device clock", "Platform compatibility", "Remote-desktop session"]
+  );
+  // A server-side refusal (contest window, check-in) names no device check:
+  // every row stays as setup found it, and no row is added.
+  for (const blockedKinds of [[], undefined]) {
+    const server = render({ blocked: true, blockReason: "This contest has ended.", blockedKinds });
+    const lines = server.filter((n) => n.type === "CheckLine");
+    assert.equal(lines.length, 2);
+    assert.ok(lines.every((n) => n.props.status === "pass"));
   }
-  // And a review that is not blocked never marks anything, whatever the text.
-  const tree = render({ blockReason: "Restricted applications \u2014 x" });
-  assert.ok(tree.filter((n) => n.type === "CheckLine").every((n) => n.props.status === "pass"));
+  // A review that is not blocked never marks anything.
+  const open = render({ blockedKinds: ["restricted_apps"] });
+  assert.ok(open.filter((n) => n.type === "CheckLine").every((n) => n.props.status === "pass"));
 });
 
 test("each blocking check kind marks the setup row that re-tests it", () => {
@@ -411,9 +438,27 @@ test("each blocking check kind marks the setup row that re-tests it", () => {
     network: "Connection Check",
     network_lockdown: "Connection Check",
   };
-  for (const [kind, row] of Object.entries(expected)) {
-    const line = `${reviewLabels.checkKindLabel(kind)} \u2014 detail`;
-    const marked = reviewLabels.markBlockedChecks({}, `Your device isn't ready:\n${line}`);
-    assert.deepEqual(marked, { [stages[row]]: "fail" }, kind);
-  }
+  for (const [kind, row] of Object.entries(expected))
+    assert.deepEqual(reviewLabels.markBlockedChecks({}, [kind]), { [stages[row]]: "fail" }, kind);
+});
+
+test("the blocking kinds are read from the readiness report itself", () => {
+  const report = JSON.stringify({
+    decision: "blocked",
+    checks: [
+      { kind: "restricted_apps", blocking: true, detail: "OBS Studio is running\nand Discord" },
+      { kind: "camera", blocking: false },
+      { kind: "clock_integrity", blocking: true },
+    ],
+  });
+  assert.deepEqual(reviewLabels.readinessBlockKinds(report), [
+    "restricted_apps",
+    "clock_integrity",
+  ]);
+  for (const raw of [
+    "fixture: lockdown could not be engaged",
+    "",
+    JSON.stringify({ decision: "allowed", checks: [] }),
+  ])
+    assert.deepEqual(reviewLabels.readinessBlockKinds(raw), []);
 });
