@@ -97,80 +97,6 @@ test("a superseded account refresh stops receipt reads even if its last lookup r
   assert.deepEqual(h.applied, []);
   assert.equal(h.receipts.has(h.key("finished")), true);
 });
-const requestStart = source.indexOf("  async function submitResumeRequest(");
-const requestEnd = source.indexOf("\n  async function validateStoredActiveSession(", requestStart);
-assert.ok(requestStart >= 0 && requestEnd > requestStart);
-const requestCode = ts.transpileModule(source.slice(requestStart, requestEnd), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022 },
-}).outputText;
-
-function approvalRequestHarness() {
-  const calls = [],
-    writes = [],
-    states = [];
-  let resolve, reject;
-  const context = {
-    approvalMessage,
-    setApprovalUnavailable() {},
-    activeSessionRef: { current: { id: "A" } },
-    resumeRequestInFlightRef: { current: false },
-    recoveryEpochRef: { current: 0 },
-    recoveryCurrent: (_id, epoch) => epoch === context.recoveryEpochRef.current,
-    setResumeBusy() {},
-    setResumeStatus: (status) => states.push(status),
-    appendSecurityEvent() {},
-    getOrCreateDeviceId: () => "synthetic-device",
-    requestResume: (id) => {
-      calls.push(id);
-      return new Promise((yes, no) => {
-        resolve = yes;
-        reject = no;
-      });
-    },
-    mergeResumeRequestIntoSession: (session, request) => ({
-      ...session,
-      resume_request_id: request.id,
-    }),
-    ACTIVE_SESSION_KEY: "session",
-    localStorage: { setItem: (...args) => writes.push(args) },
-    setActiveSession: (session) => states.push(session),
-  };
-  vm.runInNewContext(requestCode, context);
-  return {
-    calls,
-    writes,
-    states,
-    context,
-    submit: () => context.submitResumeRequest({ id: "A", contest_id: "contest" }),
-    complete: () => resolve({ uid: "request", status: "PENDING" }),
-    fail: () => reject(new Error("offline")),
-  };
-}
-
-test("rapid approval-request retries send one mutation and permit retry after failure", async () => {
-  const h = approvalRequestHarness();
-  const first = h.submit();
-  const burst = Array.from({ length: 1000 }, () => h.submit());
-  assert.equal(h.calls.length, 1);
-  h.fail();
-  await first;
-  await Promise.all(burst);
-  const retry = h.submit();
-  assert.equal(h.calls.length, 2);
-  h.complete();
-  await retry;
-  assert.equal(h.writes.length, 1);
-});
-
-test("approval response arriving after sign-out cannot publish state or keep the guard locked", async () => {
-  const h = approvalRequestHarness();
-  const pending = h.submit();
-  h.context.recoveryEpochRef.current++;
-  h.complete();
-  await pending;
-  assert.equal(h.writes.length, 0);
-  assert.equal(h.context.resumeRequestInFlightRef.current, false);
-});
 const start = source.lastIndexOf(
   "  useEffect(() => {",
   source.indexOf("    // The token outlives the page:")
@@ -189,7 +115,7 @@ function hydrate({ deniedRead, session, deniedRemoval = false } = {}) {
       cleanup = effect();
     },
     restoreToken() {},
-    clearSetupAttempt() {},
+    releaseWindowSetupAttempt() {},
     clearSetupHandoff() {},
     sessionStorage: {},
     setDisplayName: (value) => {
@@ -507,6 +433,77 @@ test("Resume routes a verified approval to the early setup gate without consumin
   assert.deepEqual(consumed, ["contest"]);
   assert.equal(polled, 0);
   assert.equal(context.resumeInFlightRef.current, false);
+});
+
+// A-01. ams-api open_session re-admits a live session from the same device
+// without organizer approval (adopts_attempt), and reopens practice freely.
+// Home cannot know which rule applies, so Resume must ask the setup gate, which
+// offers the approval request only when the server answers
+// REENTRY_APPROVAL_REQUIRED. Filing a request from Home parked candidates on
+// "Waiting for organizer approval" while the contest clock ran.
+for (const [name, status] of [
+  ["no request on record", undefined],
+  ["an earlier grant already used", "consumed"],
+  ["an earlier request rejected", "REJECTED"],
+  ["an earlier request expired", "EXPIRED"],
+]) {
+  test(`Resume on a live verified session goes to the setup gate, not an approval request: ${name}`, async () => {
+    const start = source.indexOf("  async function handleResumeActiveSession() {");
+    const end = source.indexOf("\n  function handleSignOut()", start);
+    const code = ts.transpileModule(source.slice(start, end), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const entered = [];
+    const context = {
+      activeSession: { id: "saved", contest_id: "contest" },
+      resumeBusy: false,
+      resumeInFlightRef: { current: false },
+      setResumeStatus() {},
+      setResumeVerification() {},
+      validateStoredActiveSession: async () => ({
+        id: "saved",
+        contest_id: "contest",
+        status: "active",
+        resume_request_status: status,
+      }),
+      openPreflight: (contestId, type) => entered.push([contestId, type]),
+    };
+    vm.runInNewContext(code, context);
+    await context.handleResumeActiveSession();
+    // Home has no way to file one: the only caller of requestResume is the setup gate.
+    assert.doesNotMatch(
+      source,
+      /\brequestResume\b/,
+      "no organizer approval request is filed from Home"
+    );
+    assert.deepEqual(entered, [["contest", "resume"]]);
+    assert.equal(context.resumeInFlightRef.current, false);
+  });
+}
+
+test("Resume leaves a pending approval request alone", async () => {
+  const start = source.indexOf("  async function handleResumeActiveSession() {");
+  const end = source.indexOf("\n  function handleSignOut()", start);
+  const code = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const calls = [];
+  const context = {
+    activeSession: { id: "saved", contest_id: "contest" },
+    resumeBusy: false,
+    resumeInFlightRef: { current: false },
+    setResumeStatus() {},
+    setResumeVerification() {},
+    validateStoredActiveSession: async () => ({
+      id: "saved",
+      contest_id: "contest",
+      resume_request_status: "PENDING",
+    }),
+    openPreflight: () => calls.push("enter"),
+  };
+  vm.runInNewContext(code, context);
+  await context.handleResumeActiveSession();
+  assert.deepEqual(calls, []);
 });
 
 test("a late approval poll cannot reset Resume state during explicit Resume validation", async () => {

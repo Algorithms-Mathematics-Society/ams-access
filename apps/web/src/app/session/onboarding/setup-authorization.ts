@@ -86,6 +86,20 @@ export function clearSetupAttempt(storage: Storage): void {
   }
 }
 
+/** Home's mount. Returning Home ends the attempt this window owned, so a
+ * later entry is authorized afresh. A relaunched app arrives with an empty
+ * window: there the machine's copy is the attempt the server still holds, and
+ * it must survive Home for Resume to replay it. */
+export function releaseWindowSetupAttempt(storage: Storage): void {
+  let owned = true;
+  try {
+    owned = storage.getItem(SETUP_ATTEMPT_KEY) !== null;
+  } catch {
+    /* Unreadable: treat as owned and clear. */
+  }
+  if (owned) clearSetupAttempt(storage);
+}
+
 export type AuthorizedSession = {
   uid: string;
   contest_uid: string;
