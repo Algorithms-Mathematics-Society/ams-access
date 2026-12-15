@@ -19,7 +19,10 @@ type WakeEvent = { kind?: string } | null | undefined;
 
 export function watchClockAfterSleep(
   reanchor: () => Promise<unknown>,
-  listenWake?: (handler: (event: WakeEvent) => void) => Promise<() => void>
+  listenWake?: (handler: (event: WakeEvent) => void) => Promise<() => void>,
+  /** Up to this long a random wait first, so a hall woken together does not ask at once. */
+  jitterMs = 0,
+  random = Math.random
 ): () => void {
   let wall = Date.now();
   let mono = performance.now();
@@ -30,6 +33,11 @@ export function watchClockAfterSleep(
   const ask = () => {
     if (busy || stopped) return;
     busy = true;
+    if (jitterMs) setTimeout(run, random() * jitterMs);
+    else run();
+  };
+  const run = () => {
+    if (stopped) return;
     reanchor()
       .then(
         () => {
@@ -37,7 +45,9 @@ export function watchClockAfterSleep(
           mono = performance.now();
           failures = 0;
         },
-        () => {
+        (error) => {
+          // Signed out: asking again cannot help. Leaving is not this watcher's job.
+          if ((error as { status?: number } | null)?.status === 401) stopped = true;
           // The network is often not back yet right after a wake. Keep asking,
           // less often each time, for as long as the clocks still disagree.
           failures++;

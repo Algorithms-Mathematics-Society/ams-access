@@ -406,14 +406,6 @@ export default function HomePage() {
     { enabled: identityHydrated, staleMs: 30_000, retries: 0 }
   );
 
-  // The cards run on serverNow(), which falls behind while the machine sleeps
-  // and Home asks the server nothing by itself. Repeat the list load after a
-  // sleep: its fetcher re-anchors the clock and the fresh rows restart each
-  // card's tick.
-  const refetchContestsRef = useRef(invitedContestsQuery.mutate);
-  refetchContestsRef.current = invitedContestsQuery.mutate;
-  useEffect(() => watchClockAfterSleep(() => refetchContestsRef.current()), []);
-
   useEffect(() => {
     if (invitedContestsQuery.data) {
       setContests(invitedContestsQuery.data);
@@ -467,11 +459,12 @@ export default function HomePage() {
             "SESSION: Contest list refresh completed (" + data.length + " records)"
           );
         }
-      } catch {
+      } catch (error) {
         if (mode === "refresh" && authGeneration() === generation) {
           setSessionsError("Could not refresh sessions. Check your connection and try again.");
           appendSecurityEvent("SESSION: Contest list refresh failed", "error");
         }
+        return error;
       } finally {
         contestRefreshInFlightRef.current = false;
         setContestsLoading(false);
@@ -483,6 +476,25 @@ export default function HomePage() {
   const refreshContests = useCallback(() => {
     void loadContests();
   }, [loadContests]);
+  // The cards run on serverNow(), which falls behind while the machine sleeps
+  // and Home asks the server nothing by itself. After a sleep, repeat the
+  // Refresh button's load (its fetcher re-anchors the clock, and it reconciles
+  // finished receipts), after up to 3 s so a hall woken together does not ask
+  // at once. Its failure goes to the watcher, which stops on a 401.
+  const loadContestsRef = useRef(loadContests);
+  loadContestsRef.current = loadContests;
+  useEffect(
+    () =>
+      watchClockAfterSleep(
+        async () => {
+          const error = await loadContestsRef.current();
+          if (error) throw error;
+        },
+        undefined,
+        3_000
+      ),
+    []
+  );
   const contestsWithFinishStatus = useMemo(() => {
     const participant = identityHydrated ? currentParticipantUid() : null;
     if (!participant) return contests;

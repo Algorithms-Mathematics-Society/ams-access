@@ -15,11 +15,11 @@ const flush = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve();
 };
 
-function clocks(t, wall, mono = 1_000) {
+function clocks(t, wall, mono = 1_000, apis = ["setInterval"]) {
   const state = { wall, mono };
   t.mock.method(Date, "now", () => state.wall);
   t.mock.method(performance, "now", () => state.mono);
-  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.timers.enable({ apis });
   return {
     state,
     // Awake: both clocks and the timers advance together.
@@ -241,14 +241,103 @@ test("Home and the pre-start wait both install the wake watcher", () => {
     new URL("../app/session/onboarding/page.tsx", import.meta.url),
     "utf8"
   );
-  // Home repeats the list load, whose fetcher anchors the clock. No lockdown
+  // Home repeats the Refresh button's load (see the test below). No lockdown
   // runs on Home, so the native wake event is never raised there.
-  assert.match(home, /watchClockAfterSleep\(\s*\(\) => refetchContestsRef\.current\(\)/);
-  assert.match(home, /refetchContestsRef\.current = invitedContestsQuery\.mutate;/);
+  assert.match(home, /watchClockAfterSleep\(/);
   // The wait re-asks the contest endpoint its own eligibility check used, and
   // also listens for the native wake event raised under lockdown.
   assert.match(
     onboarding,
     /watchClockAfterSleep\(\s*\(\) => getContest\(contestId, \{ includeReference: false \}\),\s*\(handler\) => listen\("lockdown-event", handler\)/
   );
+});
+
+// A-02 follow-up. Home's wake refetch called the query's mutate directly, so
+// it skipped the finished-receipt check the Refresh button runs; a 401 was
+// asked about again about every 65 s for ever; and a hall of laptops woken
+// together asked in the same second.
+test("a 401 stops the wake retries: a signed-out device is not asked about for ever", async (t) => {
+  const clock = clocks(t, 0);
+  let asked = 0;
+  const stop = watchClockAfterSleep(async () => {
+    asked++;
+    throw Object.assign(new Error("invalid or expired token"), { status: 401 });
+  });
+  t.after(stop);
+  clock.sleep(3_600_000);
+  await clock.awake(15 * 60_000);
+  assert.equal(asked, 1);
+});
+
+test("a wake-triggered request waits a random 0 to 3 s first", async (t) => {
+  for (const [roll, delayMs] of [
+    [0, 0],
+    [0.5, 1_500],
+    [0.999, 2_997],
+  ]) {
+    const clock = clocks(t, 0, 1_000, ["setInterval", "setTimeout"]);
+    const asked = [];
+    let handler;
+    const stop = watchClockAfterSleep(
+      async () => void asked.push(clock.state.mono),
+      async (next) => {
+        handler = next;
+        return () => {};
+      },
+      3_000,
+      () => roll
+    );
+    await flush();
+    const woke = clock.state.mono;
+    handler({ kind: "system_woke" });
+    if (delayMs > 0) {
+      t.mock.timers.tick(delayMs - 1);
+      await flush();
+      assert.deepEqual(asked, [], `roll ${roll}: not before ${delayMs} ms`);
+    }
+    clock.state.mono = woke + delayMs;
+    t.mock.timers.tick(delayMs > 0 ? 1 : 0);
+    await flush();
+    assert.deepEqual(asked, [woke + delayMs], `roll ${roll}: asked once at ${delayMs} ms`);
+    stop();
+    t.mock.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test("Home's wake refresh is the Refresh button's load, jittered, and passes a 401 to the watcher", async () => {
+  const home = readFileSync(new URL("../app/home/page.tsx", import.meta.url), "utf8");
+  const start = home.indexOf("  useEffect(", home.indexOf("const loadContestsRef"));
+  const end = home.indexOf("\n    []\n  );", start) + "\n    []\n  );".length;
+  assert.ok(home.indexOf("const loadContestsRef") > 0 && start > 0 && end > start + 20);
+  assert.match(home, /loadContestsRef\.current = loadContests;/);
+  const code = ts.transpileModule(home.slice(start, end), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let installed;
+  const calls = [];
+  const expired = Object.assign(new Error("invalid or expired token"), { status: 401 });
+  let result;
+  const context = {
+    useEffect: (effect) => effect(),
+    watchClockAfterSleep: (reanchor, listenWake, jitterMs) => {
+      installed = { reanchor, listenWake, jitterMs };
+      return () => {};
+    },
+    loadContestsRef: {
+      current: async (mode) => {
+        calls.push(mode);
+        return result;
+      },
+    },
+  };
+  vm.runInNewContext(code, context);
+  assert.equal(installed.jitterMs, 3_000);
+  await installed.reanchor();
+  assert.deepEqual(calls, [undefined], "the same call the Refresh button makes");
+  result = expired;
+  await assert.rejects(installed.reanchor(), (error) => error === expired);
+  // And the load hands its failure back, which it did not before.
+  const load = home.slice(home.indexOf("const loadContests = useCallback("));
+  assert.match(load.slice(0, load.indexOf("finally {")), /return error;/);
 });
