@@ -412,7 +412,19 @@ test("a line indented four spaces is code, not a heading", () => {
 
 test("a long run of spaces in a heading line is read in linear time", () => {
   const long = " ".repeat(32000);
-  for (const md of [`# ${long}x\ry`, `Intro.\n## ${long}x\ry`, `Intro.\n## Examples${long}\r`]) {
+  // Review round 4: a heading with a tail or separator after a long run of
+  // spaces, dashes or " - " (the reviewer's two inputs first).
+  const wide = " ".repeat(50_000);
+  for (const md of [
+    `# ${long}x\ry`,
+    `Intro.\n## ${long}x\ry`,
+    `Intro.\n## Examples${long}\r`,
+    `Intro.\n## Foo${wide}: bar\nx`,
+    `Intro.\n## Sample${wide}for x\ny`,
+    `Intro.\n## Foo${"-".repeat(50_000)}: bar\nx`,
+    `Intro.\n## Foo${" - ".repeat(50_000)}bar\nx`,
+    `Intro.\n## Sample${wide}for${wide}the first test\ny`,
+  ]) {
     const started = performance.now();
     splitProblemDescription(md);
     assert.ok(performance.now() - started < 500, "took too long");

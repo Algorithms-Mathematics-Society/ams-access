@@ -318,8 +318,11 @@ const ORDINAL_TAIL =
 function headingKind(text: string, words: string[]): "examples" | "constraints" | null {
   const kind = sectionKind(words);
   if (kind) return kind;
-  const head = text.split(/:|\s[-\u2013\u2014]\s/)[0].replace(ORDINAL_TAIL, "");
-  return head === text ? null : sectionKind(headingWords(head));
+  // Whitespace runs collapsed first, so the separator and tail patterns below
+  // never rescan a long run of spaces (review round 4: 50,000 spaces took 10 s).
+  const flat = text.replace(/\s+/g, " ");
+  const head = flat.split(/:|\s[-\u2013\u2014]\s/)[0].replace(ORDINAL_TAIL, "");
+  return head === flat ? null : sectionKind(headingWords(head));
 }
 
 /** "Explanation", "Walkthrough": no keyword, but part of the samples. */
