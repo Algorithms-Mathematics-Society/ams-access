@@ -233,6 +233,7 @@ import {
   readRecords as readDraftRecords,
   write as writeAnswerBuffer,
   type BufferedAnswer,
+  type KeptAnswer,
 } from "./answer-buffer";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss";
 import { attemptLimitError, runCooldownMessage } from "./attempt-limits";
@@ -742,7 +743,7 @@ export default function ContestPageClient() {
   const [restoredFromDevice, setRestoredFromDevice] = useState<string[]>([]);
   // Code this device held that a restore did not open (see `keep`).
   const [keptDrafts, setKeptDrafts] = useState<
-    Record<string, BufferedAnswer & { restoreFailed?: boolean }>
+    Record<string, KeptAnswer & { restoreFailed?: boolean }>
   >({});
   // Problems whose losing text could not be stored aside: it lives only in
   // `keptDrafts`, so nothing writes or backs up the problem until the
@@ -2040,7 +2041,7 @@ export default function ContestPageClient() {
       const restoredFiles: Record<string, EditorFile[]> = {};
       const restoredActiveFiles: Record<string, string> = {};
       const restoredEntrypoints: Record<string, string> = {};
-      const keptOnDevice: Record<string, BufferedAnswer> = {};
+      const keptOnDevice: Record<string, KeptAnswer> = {};
       const restoreItems: Parameters<typeof restorePaper>[2][number][] = [];
       // A first offline draft may have no server row at all. Enumerate the paper.
       for (const question of questions) {
@@ -4032,10 +4033,10 @@ export default function ContestPageClient() {
       try {
         for (const question of questions) {
           if (cancelled || draftBackupOffRef.current) return;
-          // Held after a restore (see `restoreProblem`): untouched until the
-          // candidate chooses.
-          // and a problem whose buffer does not hold its latest code (a buffer
-          // write failed; see `markUnsavedOnDevice`).
+          // Skipped: a problem held after a restore (see `restoreProblem`),
+          // untouched until the candidate chooses, and a problem whose buffer
+          // does not hold its latest code (a buffer write failed; see
+          // `markUnsavedOnDevice`).
           if (
             heldDraftsRef.current.has(question.id) ||
             unsavedOnDeviceRef.current.includes(question.id)
@@ -6124,6 +6125,7 @@ export default function ContestPageClient() {
                       onDismiss={() => dismissKeptDraft(currentQId)}
                       onlyInMemory={heldDraftsRef.current.has(currentQId)}
                       restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}
+                      replacedEarlier={keptDrafts[currentQId]?.replacedEarlier === true}
                       locked={editorLocked}
                     />
                   )}

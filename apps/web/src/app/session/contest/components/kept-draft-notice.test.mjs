@@ -74,3 +74,19 @@ test("a failed Restore says the code is shown, not yet saved, and still kept", (
   assert.match(banner.props.description, /stays kept here/);
   assert.match(banner.props.description, /Restore again to retry/);
 });
+
+// Review round 5, F6: only one copy is kept; when it replaced an earlier one,
+// the notice says so rather than claiming the earlier code is still kept.
+test("a kept copy that replaced an earlier one says so", () => {
+  const banner = exported.KeptDraftNotice({
+    onRestore: () => {},
+    onDismiss: () => {},
+    replacedEarlier: true,
+  });
+  assert.match(
+    banner.props.description,
+    /replaces code kept from an earlier restore, which is no longer kept/
+  );
+  const plain = exported.KeptDraftNotice({ onRestore: () => {}, onDismiss: () => {} });
+  assert.doesNotMatch(plain.props.description, /earlier restore/);
+});

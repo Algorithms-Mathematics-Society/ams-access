@@ -120,7 +120,7 @@ test("the notice is wired to the problem on screen and to the room's handlers", 
   )(
     { createElement: (type, props) => ({ type, props }) },
     "KeptDraftNotice",
-    { B: {} },
+    { B: { replacedEarlier: true } },
     "B",
     (label) => calls.push(["restore", label]),
     (label) => calls.push(["dismiss", label]),
@@ -129,6 +129,7 @@ test("the notice is wired to the problem on screen and to the room's handlers", 
   );
   assert.equal(element.type, "KeptDraftNotice");
   assert.equal(element.props.onlyInMemory, true);
+  assert.equal(element.props.replacedEarlier, true);
   assert.equal(element.props.locked, true);
   element.props.onRestore();
   element.props.onDismiss();
@@ -136,4 +137,13 @@ test("the notice is wired to the problem on screen and to the room's handlers", 
     ["restore", "B"],
     ["dismiss", "B"],
   ]);
+});
+
+// Mutation N26: Restore from a held problem releases the hold, so the
+// restored code is saved and backed up again.
+test("Restore of a held problem releases the hold", () => {
+  const r = room({ held: true });
+  r.api.restoreKeptDraft("A");
+  assert.equal(r.context.heldDraftsRef.current.has("A"), false);
+  assert.equal(answerBuffer.read(r.store, "s1", "A").files[0].content, "device code");
 });

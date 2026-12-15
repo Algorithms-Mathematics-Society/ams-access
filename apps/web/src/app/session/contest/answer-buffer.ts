@@ -277,22 +277,37 @@ export function keep(
   store: KeyValueStore,
   sessionId: string,
   questionId: string,
-  answer: BufferedAnswer
+  answer: BufferedAnswer,
+  /** It replaces different code kept by an earlier restore (only one copy is
+   * kept: the newest); the notice says so. */
+  replacedEarlier = false
 ): boolean {
   try {
-    store.setItem(keptKey(sessionId, questionId), JSON.stringify(answer));
+    store.setItem(
+      keptKey(sessionId, questionId),
+      JSON.stringify(replacedEarlier ? { ...answer, replacedEarlier } : answer)
+    );
     return true;
   } catch {
     return false;
   }
 }
 
+export type KeptAnswer = BufferedAnswer & { replacedEarlier?: true };
+
 export function readKept(
   store: KeyValueStore,
   sessionId: string,
   questionId: string
-): BufferedAnswer | null {
-  return readAt(store, keptKey(sessionId, questionId));
+): KeptAnswer | null {
+  const kept = readAt(store, keptKey(sessionId, questionId));
+  if (!kept) return null;
+  try {
+    const raw = JSON.parse(store.getItem(keptKey(sessionId, questionId)) ?? "null");
+    return raw?.replacedEarlier === true ? { ...kept, replacedEarlier: true } : kept;
+  } catch {
+    return kept;
+  }
 }
 
 export function clearKept(store: KeyValueStore, sessionId: string, questionId: string): void {

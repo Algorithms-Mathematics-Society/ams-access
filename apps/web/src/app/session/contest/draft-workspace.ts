@@ -141,8 +141,14 @@ export function restoreProblem(
   let kept = readKept(store, sessionId, questionId);
   let held = false;
   if (workspace?.superseded && buffered) {
-    held = !keep(store, sessionId, questionId, buffered);
-    kept = buffered;
+    // One copy is kept, the newest. Replacing different code kept by an
+    // earlier restore is recorded, so the notice can say so.
+    const replacedEarlier =
+      kept !== null &&
+      JSON.stringify(kept.files.map((file) => [file.name, file.content])) !==
+        JSON.stringify(buffered.files.map((file) => [file.name, file.content]));
+    held = !keep(store, sessionId, questionId, buffered, replacedEarlier);
+    kept = replacedEarlier ? { ...buffered, replacedEarlier: true } : buffered;
   }
   if (!held && server && serverFingerprint !== undefined && workspace && !workspace.recovered) {
     held = !write(store, sessionId, questionId, {
@@ -201,14 +207,14 @@ export function restorePaper(
 /** How often the device buffer is backed up to the server, when it changed. */
 export const DRAFT_BACKUP_MS = 45_000;
 
-/** What to back up for one problem, or null when the server already holds it.
- * `fingerprint` is what the caller records once the server accepts it. */
 /** What the server would hold for this buffer; null when it is not a valid
  * workspace to send. */
 function bufferFingerprint(buffered: BufferedAnswer, multiFile: boolean): string | null {
   return draftPayload(buffered, multiFile)?.fingerprint ?? null;
 }
 
+/** What to back up for one problem, or null when the server already holds it.
+ * `fingerprint` is what the caller records once the server accepts it. */
 export function draftBackup(
   buffered: BufferedAnswer | null,
   serverHolds: string | undefined,
@@ -287,6 +293,8 @@ export function clearSettledDrafts(
   const cleared: string[] = [];
   for (const question of questions) {
     if (held.has(question.id) || readKept(store, sessionId, question.id)) continue;
+    // A backup still in flight may yet land: not settled.
+    if (readRecords(store, sessionId, question.id).sent?.length) continue;
     const buffered = read(store, sessionId, question.id);
     if (buffered) {
       const fingerprint = bufferFingerprint(buffered, question.multi_file_enabled === true);

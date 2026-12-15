@@ -17,12 +17,15 @@ export function KeptDraftNotice({
   onDismiss,
   onlyInMemory = false,
   restoreFailed = false,
+  replacedEarlier = false,
   locked = false,
 }: {
   onRestore: () => void;
   onDismiss: () => void;
   onlyInMemory?: boolean;
   restoreFailed?: boolean;
+  /** Only one copy is kept: this one replaced different code kept earlier. */
+  replacedEarlier?: boolean;
   locked?: boolean;
 }) {
   const kept = restoreFailed
@@ -40,7 +43,7 @@ export function KeptDraftNotice({
       status="warning"
       container="section"
       title="Newer saved code was opened"
-      description={`This device had different code for this problem. ${kept} ${action}`}
+      description={`This device had different code for this problem. ${kept}${replacedEarlier ? " It replaces code kept from an earlier restore, which is no longer kept." : ""} ${action}`}
       isDismissable
       onDismiss={onDismiss}
       endContent={

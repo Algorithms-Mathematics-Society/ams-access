@@ -791,3 +791,112 @@ test("records of another session do not change the choice", async () => {
   const opened = a.restore({ A: { source: "B", language: "cpp", client_revision: 5 } });
   assert.equal(opened.A.workspace.files[0].content, "this session's text");
 });
+
+// Review round 5, F6: a second restore that supersedes again must not drop
+// the copy kept by the first without saying so. The newest device code is
+// kept, and the kept copy says it replaced an earlier one.
+test("a second superseding restore keeps the newest device code and says it replaced one", () => {
+  const r = room(["A"]);
+  r.context.draftRevisionsRef.current.A = 2;
+  r.type("A", "K1 first attempt");
+  r.restore({ A: { source: "S1 other device", language: "cpp", client_revision: 4 } });
+  const first = answerBuffer.readKept(r.context.localStorage, "s1", "A");
+  assert.equal(first.files[0].content, "K1 first attempt");
+  assert.equal(first.replacedEarlier, undefined);
+  r.type("A", "S1 other device + typing here");
+  const second = r.restore({
+    A: { source: "S2 other device again", language: "cpp", client_revision: 6 },
+  });
+  assert.equal(second.A.kept.files[0].content, "S1 other device + typing here");
+  assert.equal(second.A.kept.replacedEarlier, true);
+  assert.equal(answerBuffer.readKept(r.context.localStorage, "s1", "A").replacedEarlier, true);
+});
+
+// Mutation N3: when the buffer write at restore fails, no confirmed record is
+// written (the buffer does not hold the server's copy).
+test("a restore whose buffer write fails writes no confirmed record", () => {
+  const store = new Map();
+  const blocked = {
+    get: (key) => store.get(key),
+    set: (key, value) => {
+      if (key.startsWith("ams_contest_answer_buffer:") && store.has(key))
+        throw new Error("QuotaExceededError");
+      return store.set(key, value);
+    },
+    delete: (key) => store.delete(key),
+  };
+  const r = room(["A"], blocked);
+  r.context.draftRevisionsRef.current.A = 2;
+  r.type("A", "device text");
+  const opened = r.restore({ A: { source: "server newer", language: "cpp", client_revision: 5 } });
+  assert.equal(opened.A.held, true);
+  assert.ok(answerBuffer.readKept(r.context.localStorage, "s1", "A"), "the kept copy was stored");
+  assert.deepEqual(answerBuffer.readRecords(r.context.localStorage, "s1", "A"), {});
+});
+
+// Mutations N23, N25: the held set is rebuilt by each restore of the paper.
+test("each restore rebuilds the set of held problems", () => {
+  const map = new Map();
+  let failKeep = true;
+  const store = {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      if (failKeep && key.startsWith("ams_contest_answer_kept:"))
+        throw new Error("QuotaExceededError");
+      map.set(key, String(value));
+    },
+    removeItem: (key) => map.delete(key),
+  };
+  const put = (id, text, revision) =>
+    answerBuffer.write(store, "s1", id, {
+      language: "cpp",
+      files: [{ id: `${id}:main`, name: `${id}.cpp`, content: text }],
+      activeFileId: `${id}:main`,
+      savedAtMs: 0,
+      revision,
+    });
+  put("A", "a device", 1);
+  put("B", "b device", 1);
+  const item = (id) => ({
+    id,
+    mainName: `${id}.cpp`,
+    server: { source: `${id} server`, language: "cpp", client_revision: 3 },
+    fingerprint: `cpp\n${id} server`,
+  });
+  const held = new Set(["Z"]);
+  draftWorkspace.restorePaper(store, "s1", [item("A"), item("B")], held);
+  assert.deepEqual([...held].sort(), ["A", "B"], "a stale entry survived the restore");
+  failKeep = false;
+  draftWorkspace.restorePaper(store, "s1", [item("A"), item("B")], held);
+  assert.deepEqual([...held], [], "problems no longer held stayed held");
+});
+
+// Review round 5, F6: a problem with a backup still in flight is not settled
+// (type Y, its PUT goes out, undo to X, finish confirmed: X must not be
+// cleared while Y may still land).
+test("a finished session keeps a problem whose backup is still in flight", () => {
+  const map = new Map();
+  const store = {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+  };
+  answerBuffer.write(store, "s1", "A", {
+    language: "cpp",
+    files: [{ id: "A:main", name: "A.cpp", content: "X" }],
+    activeFileId: "A:main",
+    savedAtMs: 0,
+    revision: 3,
+  });
+  answerBuffer.noteConfirmed(store, "s1", "A", { revision: 3, fingerprint: "cpp\nX" });
+  answerBuffer.noteSend(store, "s1", "A", { revision: 4, fingerprint: "cpp\nY" });
+  const cleared = draftWorkspace.clearSettledDrafts(
+    store,
+    "s1",
+    [{ id: "A" }],
+    { A: "cpp\nX" },
+    new Set()
+  );
+  assert.deepEqual(cleared, []);
+  assert.ok(answerBuffer.read(store, "s1", "A"));
+});
