@@ -26,7 +26,7 @@ import { partialCreditZeroed } from "@/app/session/contest/family-summary";
 import { verdictColor, verdictLabel, isTerminalVerdict } from "@/lib/verdict";
 import { BackToHomeButton } from "@/components/BackToHomeButton";
 import { ResultsLoading } from "./components/ResultsLoading";
-import { resultRows, type ProblemRow } from "./results-rows";
+import { attemptHeading, resultRows, type ProblemRow } from "./results-rows";
 
 function resolveSessionId(contestId: string): string | null {
   for (const key of [STORAGE_KEYS.LAST_SESSION, STORAGE_KEYS.ACTIVE_SESSION]) {
@@ -234,7 +234,7 @@ function ResultsView({ contestId }: { contestId: string }) {
   );
 }
 
-function AttemptSummary({ attempt }: { attempt: AttemptRecord }) {
+function AttemptSummary({ attempt, heading }: { attempt: AttemptRecord; heading: string }) {
   const state = attemptState(attempt);
   const verdict = attempt.final_verdict;
   return (
@@ -245,7 +245,7 @@ function AttemptSummary({ attempt }: { attempt: AttemptRecord }) {
         </Text>
         {verdict && <Text type="supporting">{state}</Text>}
         <Text type="supporting">
-          Attempt {attempt.attempt_no} · {new Date(attempt.created_at).toLocaleString()}
+          {heading} · {new Date(attempt.created_at).toLocaleString()}
         </Text>
       </HStack>
       {attempt.testcases.length > 0 && (
@@ -278,14 +278,17 @@ const ProblemResult = memo(function ProblemResult({ row }: { row: ProblemRow }) 
           </Text>
         </HStack>
         {latest ? (
-          <AttemptSummary attempt={latest} />
+          <AttemptSummary attempt={latest} heading={attemptHeading(latest, row.incomplete)} />
         ) : row.incomplete ? (
           <Text color="secondary">History not loaded. Refresh to try again.</Text>
         ) : (
           <Text color="secondary">Not submitted</Text>
         )}
         {earlier.length > 0 && (
-          <Collapsible defaultIsOpen={false} trigger={`Earlier attempts (${earlier.length})`}>
+          <Collapsible
+            defaultIsOpen={false}
+            trigger={`Earlier attempts (${row.incomplete ? "at least " : ""}${earlier.length})`}
+          >
             <VStack
               as="ol"
               gap={4}
@@ -294,7 +297,10 @@ const ProblemResult = memo(function ProblemResult({ row }: { row: ProblemRow }) 
             >
               {earlier.map((attempt) => (
                 <VStack as="li" key={attempt.id}>
-                  <AttemptSummary attempt={attempt} />
+                  <AttemptSummary
+                    attempt={attempt}
+                    heading={attemptHeading(attempt, row.incomplete, false)}
+                  />
                 </VStack>
               ))}
             </VStack>
