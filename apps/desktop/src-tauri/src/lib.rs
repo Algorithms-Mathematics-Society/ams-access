@@ -4804,7 +4804,8 @@ mod event_integration_tests {
             webview_record_outcome(false),
             Err(EVENT_NOT_BOUND.to_string())
         );
-        let source = include_str!("lib.rs");
+        // A Windows checkout has CRLF line endings.
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
         let command = &source[source.find("async fn log_proctoring_event(").unwrap()..];
         let command = &command[..command.find("\n}\n").unwrap()];
         assert!(command.contains("webview_record_outcome(bound)"));
@@ -4979,7 +4980,8 @@ mod event_integration_tests {
     // every row, so an incident written to both was two flags.
     #[test]
     fn no_incident_is_recorded_in_both_streams() {
-        let source = include_str!("lib.rs");
+        // A Windows checkout has CRLF line endings.
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
         let source = &source[..source.find("mod event_integration_tests").unwrap()];
         let violation = concat!("record_", "violation(");
         let proctoring = concat!("record_", "proctoring_event(");
