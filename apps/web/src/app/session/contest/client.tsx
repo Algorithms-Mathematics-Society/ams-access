@@ -3180,7 +3180,6 @@ export default function ContestPageClient() {
       return;
     }
     exitInFlightRef.current = true;
-    rememberEntryAttempt();
     setSubmitConfirm(false);
     setShowSupportModal(false);
     setSubmitError(null);
@@ -3222,14 +3221,11 @@ export default function ContestPageClient() {
             )
           ),
       });
-    let receipt = sessionId ? await finish() : { confirmed: false, draftSaved: false };
-    // Abandoned, but the contest is running again (extended): enter it again
-    // with the room's own entry request, then finish that, so the receipt is
-    // about a session that was actually handed in.
-    if (receipt.reopenable && !leavingWorkspaceRef.current) {
-      const reopened = await replayEntry().catch(() => null);
-      if (reopened?.status === "active" && !leavingWorkspaceRef.current) receipt = await finish();
-    }
+    // Abandoned in a contest running again: the receipt says so. Finishing
+    // never enters the session again: the device is released right after,
+    // and a session reopened then left unfinished would be active with no
+    // proctoring. The candidate re-enters through setup instead.
+    const receipt = sessionId ? await finish() : { confirmed: false, draftSaved: false };
     // Leaving retains recovery for normal server reconciliation. A late finish
     // reply must not clear another session or navigate back into this workspace.
     if (leavingWorkspaceRef.current) return;
@@ -3299,26 +3295,13 @@ export default function ContestPageClient() {
     if (sittingOverRef.current || exitInFlightRef.current || leavingWorkspaceRef.current) return;
     reopenerRef.current?.(live, replayEntry);
   };
-  // The entry attempt as Finish found it. The exit teardown revokes the
-  // setup handoff, and a Retry finish on the "running" receipt still has to
-  // enter the extended contest again to hand the session in.
-  const exitEntryAttemptRef = useRef<string | null>(null);
-  function rememberEntryAttempt() {
-    exitEntryAttemptRef.current =
-      (sessionId ? readSetupHandoff(sessionStorage, contestId, sessionId)?.entryAttemptId : null) ??
-      exitEntryAttemptRef.current;
-  }
   /** The entry gate's own idempotent request: same attempt, same device. */
   async function replayEntry() {
-    // After the exit teardown only Finish gets here (the heartbeat's reopen
-    // stops when the sitting is over), with the attempt Finish remembered.
-    const entryAttemptId =
-      (sessionId ? readSetupHandoff(sessionStorage, contestId, sessionId)?.entryAttemptId : null) ??
-      (sittingOverRef.current ? exitEntryAttemptRef.current : null);
-    if (!entryAttemptId) throw new Error("No entry attempt to replay");
+    const handoff = sessionId ? readSetupHandoff(sessionStorage, contestId, sessionId) : null;
+    if (!handoff) throw new Error("No entry attempt to replay");
     const reopened = await startSession({
       contestUid: contestId,
-      entryAttemptId,
+      entryAttemptId: handoff.entryAttemptId,
       deviceFingerprint: getOrCreateDeviceId(),
     });
     // Draft backup turned itself off on the closed session's first 409.
@@ -6297,12 +6280,12 @@ export default function ContestPageClient() {
           {timeUpState === "running" && (
             <VStack gap={4}>
               <Heading level={2} id="contest-ended-title">
-                The contest is running again
+                Your session was closed by the server
               </Heading>
               <Text color="secondary">
-                The contest was extended, and your session could not be reopened to finish it, so it
-                is not finished. Press Retry finish to hand it in, or go back to Home and enter the
-                contest again to keep working.
+                The server closed your session when the contest ended, and the contest has since
+                been extended. Everything you submitted before then counts. To keep working, go back
+                to Home and enter the contest again: setup turns proctoring back on.
               </Text>
             </VStack>
           )}
@@ -6353,7 +6336,7 @@ export default function ContestPageClient() {
           )}
           {timeUpState !== "submitting" && (
             <HStack gap={3} wrap="wrap">
-              {(timeUpState === "error" || timeUpState === "running") && (
+              {timeUpState === "error" && (
                 <Button label="Retry finish" variant="primary" onClick={handleSubmitConfirmed} />
               )}
               <Button

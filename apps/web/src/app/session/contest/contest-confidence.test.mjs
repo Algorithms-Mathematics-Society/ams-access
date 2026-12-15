@@ -180,10 +180,13 @@ function finishHarness({
     window: {},
     stopNativeRecording() {},
     finishReceiptView,
-    rememberEntryAttempt() {},
     replayEntry: async () => {
       state.reentries = (state.reentries ?? 0) + 1;
       return replayEntryAnswer();
+    },
+    startSession: async () => {
+      state.entries = (state.entries ?? 0) + 1;
+      return { status: "active" };
     },
     runExitTeardown: async (preserve) => {
       state.releases++;
@@ -449,42 +452,41 @@ test("an unreadable 200 releases the device, keeps the session to resume and off
   assert.equal(h.exitInFlightRef.current, false);
 });
 
-test("abandoned in a contest running again: enter it again, then finish that", async () => {
-  const answers = [{ status: "abandoned", phase: "running" }, { status: "submitted" }];
+// Review round 3, F5: finishing never enters the session again. The device is
+// released right after the finish; a session reopened then, and left
+// unfinished, would be active with no lockdown, camera or recording.
+test("abandoned in a contest running again: no re-entry, not finished, not marked finished", async () => {
   const h = finishHarness({
-    finish: async () => ({ ok: true, json: async () => answers.shift() }),
-  });
-  await h.run();
-  assert.equal(h.state.reentries, 1);
-  assert.equal(h.state.calls, 2);
-  assert.equal(h.state.phase, "submitted");
-});
-
-test("abandoned in a contest running again, and it cannot be entered: not finished, not marked finished", async () => {
-  const h = finishHarness({
-    replayEntryAnswer: async () => {
-      throw Error("REENTRY_APPROVAL_REQUIRED");
-    },
     finish: async () => ({
       ok: true,
       json: async () => ({ status: "abandoned", phase: "running" }),
     }),
   });
   await h.run();
-  assert.equal(h.state.reentries, 1);
+  assert.equal(h.state.reentries, undefined, "no POST /participant/sessions from Finish");
+  assert.equal(h.state.entries ?? 0, 0);
   assert.equal(h.state.calls, 1);
   assert.equal(h.state.phase, "running");
-  // The resume record stays (Home offers Resume, not a Finished card), and
-  // Retry finish is armed.
+  // The resume record stays: Home offers re-entry, not a Finished card.
   assert.equal(h.state.active, "session-1");
   assert.equal(h.state.last, null);
-  assert.equal(h.exitInFlightRef.current, false);
+});
+
+test("Finish and the exit teardown never send the entry request", () => {
+  for (const name of ["handleSubmitConfirmed", "runExitTeardown", "redirectAfterRelease"]) {
+    const body = new RegExp(`function ${name}\\([\\s\\S]*?\\n  \\}\\n`).exec(clientSource)?.[0];
+    assert.ok(body, name);
+    assert.doesNotMatch(body, /replayEntry|startSession|rememberEntryAttempt/, name);
+  }
 });
 
 test("the receipts for an ended or extended session say what happened, and claim no finish", () => {
   for (const [state, says] of [
     ["terminated", /invigilator ended your session/],
-    ["running", /not finished.*Retry finish.*enter the contest again/],
+    [
+      "running",
+      /closed your session when the contest ended.*submitted before then counts.*Home and enter the contest again/,
+    ],
   ]) {
     const block = new RegExp(
       `timeUpState === "${state}" && \\(([\\s\\S]*?)\\n          \\)\\}`
@@ -494,10 +496,9 @@ test("the receipts for an ended or extended session say what happened, and claim
     assert.match(copy, says);
     assert.doesNotMatch(copy, /finish confirmed|acknowledged|\u2014/i);
   }
-  assert.match(
-    clientSource,
-    /\(timeUpState === "error" \|\| timeUpState === "running"\) && \(\s*<Button label="Retry finish"/
-  );
+  // Retry finish is for an unconfirmed finish only, never the "running" receipt.
+  assert.match(clientSource, /\{timeUpState === "error" && \(\s*<Button label="Retry finish"/);
+  assert.equal(clientSource.match(/<Button label="Retry finish"/g)?.length, 1);
 });
 
 test("a session closed by the server ends the sitting without claiming a confirmation or offering a retry", async () => {
