@@ -356,6 +356,52 @@ test("a pending submission outside the newest 200 is re-read until it settles", 
   assert.deepEqual(server.calls, ["*"]);
 });
 
+test("a pending row its own problem's full history no longer holds is not re-read for ever", async () => {
+  const server = historyServer();
+  server.add("A", null);
+  Object.assign(server.all.at(-1), { status: "queued", verdict: null });
+  for (let i = 0; i < 200; i++) server.add("B", "WA");
+  const history = newSubmissionHistory();
+  const refresh = () => refreshSubmissionHistory(history, ["A", "B"], 200, server.list);
+  await refresh();
+  // 200 newer attempts on A itself: A's own reply no longer holds the row.
+  for (let i = 0; i < 200; i++) server.add("A", "WA");
+  for (let i = 0; i < 200; i++) server.add("B", "WA");
+  server.calls.length = 0;
+  await refresh();
+  assert.deepEqual(server.calls, ["*", "A"], "read once more");
+  server.calls.length = 0;
+  await refresh();
+  await refresh();
+  assert.deepEqual(server.calls, ["*", "*"], "nothing more can be learned from A's history");
+});
+
+test("re-reads take every problem in turn even as the list changes", async () => {
+  const server = historyServer();
+  const pending = (label) => {
+    server.add(label, null);
+    Object.assign(server.all.at(-1), { status: "queued", verdict: null });
+    return server.all.at(-1);
+  };
+  const a = pending("A");
+  pending("B");
+  pending("C");
+  for (let i = 0; i < 200; i++) server.add("D", "WA");
+  const history = newSubmissionHistory();
+  const refresh = () => refreshSubmissionHistory(history, ["A", "B", "C", "D"], 200, server.list);
+  await refresh();
+  server.calls.length = 0;
+  Object.assign(a, { status: "completed", verdict: "AC" });
+  await refresh(); // A, which settles: the list shrinks to B, C
+  await refresh();
+  await refresh();
+  // A counter over the shrinking list went to C and skipped B.
+  assert.deepEqual(
+    server.calls.filter((call) => call !== "*"),
+    ["A", "B", "C"]
+  );
+});
+
 test("a re-read that fails leaves the rest of the refresh intact", async () => {
   const server = historyServer();
   server.add("A", null);

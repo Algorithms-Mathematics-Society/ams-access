@@ -116,12 +116,16 @@ export function toAttemptRecords(submissions: SubmissionResult[]): AttemptRecord
 export type SubmissionHistory = {
   rows: Map<string, SubmissionResult>;
   backfilled: Set<string>;
-  /** Turn counter for re-reading problems with a pending row (V-03). */
-  recheck: number;
+  /** The problem last re-read for a pending row (V-03); the next is the one
+   * after it in paper order, so a changing list cannot skip one. */
+  lastRecheck: string | null;
+  /** Pending rows no read can reach any more: their problem's own reply was
+   * full and did not hold them. Not re-read again. */
+  unreachable: Set<string>;
 };
 
 export function newSubmissionHistory(): SubmissionHistory {
-  return { rows: new Map(), backfilled: new Set(), recheck: 0 };
+  return { rows: new Map(), backfilled: new Set(), lastRecheck: null, unreachable: new Set() };
 }
 
 /**
@@ -142,6 +146,8 @@ export function newSubmissionHistory(): SubmissionHistory {
  * read again, in turn, one request per refresh; the verdict poll's cadence
  * (`shouldPollVerdicts`) keeps refreshing while the row is pending, and the
  * re-reads stop once it settles. A failed re-read is left to the next refresh.
+ * A row its own problem's full reply no longer holds cannot be reached by any
+ * read, so it is not re-read again; it keeps the last status read.
  *
  * What is left: more than `limit` submissions on a single problem, read after
  * a restart. The API has no way to page past that.
@@ -172,14 +178,28 @@ export async function refreshSubmissionHistory(
   }
   if (!asked) {
     const inPage = new Set(page.map((row) => row.uid));
-    const stale = problemLabels.filter((label) =>
-      [...history.rows.values()].some(
-        (row) => row.problem_label === label && !inPage.has(row.uid) && isPendingStatus(row.status)
-      )
-    );
+    const waiting = (label: string) =>
+      [...history.rows.values()].filter(
+        (row) =>
+          row.problem_label === label &&
+          !inPage.has(row.uid) &&
+          !history.unreachable.has(row.uid) &&
+          isPendingStatus(row.status)
+      );
+    const stale = problemLabels.filter((label) => waiting(label).length > 0);
     if (stale.length) {
+      const after = problemLabels.indexOf(history.lastRecheck ?? "");
+      const label = stale.find((candidate) => problemLabels.indexOf(candidate) > after) ?? stale[0];
+      history.lastRecheck = label;
       try {
-        fold(await list(stale[history.recheck++ % stale.length]));
+        const own = await list(label);
+        fold(own);
+        // A full reply without the row: nothing more can be learned about it.
+        if (own.length >= limit) {
+          const held = new Set(own.map((row) => row.uid));
+          for (const row of waiting(label))
+            if (!held.has(row.uid)) history.unreachable.add(row.uid);
+        }
       } catch {
         // Tried again on the next refresh.
       }
