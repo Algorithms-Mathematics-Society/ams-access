@@ -5,6 +5,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { invoke } from "@ams/api-client";
+import { flushNativeEvents } from "@/lib/native-events";
 
 /** Signed-out screens only. Native also refuses this action during an exam. */
 export function MacQuitButton() {
@@ -34,6 +35,8 @@ export function MacQuitButton() {
     setBusy(true);
     setError(null);
     try {
+      // Send what the native spool holds first (bounded): quitting stops the uploader.
+      await flushNativeEvents(window.__TAURI__);
       await invoke("quit_macos_when_idle");
     } catch (cause) {
       if (mounted.current)

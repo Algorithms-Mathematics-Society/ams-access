@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { recordProctorSignal, setNativeStreamSession } from "./proctor-signal.ts";
 
 import {
   PRESENCE_EVIDENCE_MAX_MS,
@@ -74,6 +75,13 @@ function mountPresenceEffect(pendingKind, sessionIdRef = { current: "synthetic-s
       calls.close++;
     },
   };
+  const bridge = {
+    core: {
+      invoke: async (_command, event) => {
+        calls.events.push(event);
+      },
+    },
+  };
   vm.runInNewContext(presenceEffect, {
     useEffect(fn) {
       cleanup = fn();
@@ -97,20 +105,20 @@ function mountPresenceEffect(pendingKind, sessionIdRef = { current: "synthetic-s
       return 1;
     },
     clearTimeout() {},
-    window: {
-      __TAURI__: {
-        core: {
-          invoke: async (_command, event) => {
-            calls.events.push(event);
-          },
-        },
-      },
-    },
+    window: { __TAURI__: bridge },
     console: { info() {} },
     sessionIdRef,
-    enqueueViolation(session, event) {
-      calls.queued.push({ session, event });
-    },
+    sittingOverRef: { current: false },
+    // The real recorder: one record per signal, by the native spool.
+    recordProctorSignal,
+    signalDeps: () => (
+      setNativeStreamSession("session-1"),
+      {
+        bridge,
+        session: "session-1",
+        enqueue: (_session, event) => calls.queued.push({ event }),
+      }
+    ),
     setObjectHint() {},
     setPresenceStatus() {},
     setFramingHint() {},
@@ -194,24 +202,26 @@ for (const kind of ["presence", "object"]) {
     await flushPresence();
     h.reject();
     await flushPresence();
+    // C-05: recorded once. The native spool uploads it, so the webview
+    // queue must not carry a second copy to the same route.
     assert.equal(h.calls.events.length, 1);
-    assert.equal(h.calls.queued.length, 1);
-    assert.equal(h.calls.queued[0].session, "synthetic-session");
+    assert.equal(h.calls.queued.length, 0);
     assert.equal(
-      h.calls.queued[0].event.kind,
+      h.calls.events[0].kind,
       kind === "presence" ? "presence_monitor_unavailable" : "object_monitor_unavailable"
     );
-    assert.equal(h.calls.queued[0].event.severity, "info");
+    assert.equal(h.calls.events[0].payload.severity, "info");
     h.tick();
     await flushPresence();
+    // C-05: recorded once. The native spool uploads it, so the webview
+    // queue must not carry a second copy to the same route.
     assert.equal(h.calls.events.length, 1);
-    assert.equal(h.calls.queued.length, 1);
-    assert.equal(h.calls.queued[0].session, "synthetic-session");
+    assert.equal(h.calls.queued.length, 0);
     assert.equal(
-      h.calls.queued[0].event.kind,
+      h.calls.events[0].kind,
       kind === "presence" ? "presence_monitor_unavailable" : "object_monitor_unavailable"
     );
-    assert.equal(h.calls.queued[0].event.severity, "info");
+    assert.equal(h.calls.events[0].payload.severity, "info");
     h.cleanup();
   });
   test(`${kind} late success after stream replacement releases only obsolete models`, async () => {

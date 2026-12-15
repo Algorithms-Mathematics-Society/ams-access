@@ -36,7 +36,33 @@ export function submissionComparison(current: SourceSnapshot, submitted?: Source
     : "Code or language changed since submission";
 }
 
-export type FinishReceipt = { confirmed: boolean; draftSaved: boolean };
+/**
+ * `confirmed`: the server says the session is submitted. Nothing else counts.
+ * `closedByServer`: the session was closed when the contest ended (abandoned,
+ * contest over), so this request changed nothing and a retry never will.
+ * `reopenable`: abandoned, but the contest is running again (extended): the
+ * session can be entered again, and was not finished.
+ * `terminated`: an invigilator ended the session; finishing changed nothing.
+ * None of these: the answer was missing, unreadable or unexpected.
+ */
+export type FinishReceipt = {
+  confirmed: boolean;
+  draftSaved: boolean;
+  closedByServer?: true;
+  reopenable?: true;
+  terminated?: true;
+};
+
+/** What the finish receipt shows. A settled sitting offers no retry and no resume. */
+export function finishReceiptView(receipt: FinishReceipt): {
+  view: "submitted" | "closed" | "terminated" | "running" | "error";
+  settled: boolean;
+} {
+  if (receipt.confirmed) return { view: "submitted", settled: true };
+  if (receipt.closedByServer) return { view: "closed", settled: true };
+  if (receipt.terminated) return { view: "terminated", settled: true };
+  return { view: receipt.reopenable ? "running" : "error", settled: false };
+}
 
 /** Finishing acknowledges the session only; it never proves a failed draft save succeeded. */
 export async function requestFinish(deps: {
@@ -56,8 +82,24 @@ export async function requestFinish(deps: {
     if (deps.isCancelled?.()) return { confirmed: false, draftSaved };
     try {
       const response = await deps.finish();
-      if (response.ok) return { confirmed: true, draftSaved };
       const body = await response.json().catch(() => null);
+      if (response.ok) {
+        // Finish answers 200 for any session and only turns an active one
+        // into submitted, so only a submitted answer confirms. The server has
+        // answered: asking again would get the same answer.
+        const read = (key: string) =>
+          body && typeof body === "object" && key in body
+            ? (body as Record<string, unknown>)[key]
+            : null;
+        const status = read("status");
+        if (status === "submitted") return { confirmed: true, draftSaved };
+        if (status === "terminated") return { confirmed: false, terminated: true, draftSaved };
+        if (status === "abandoned")
+          return read("phase") === "running"
+            ? { confirmed: false, reopenable: true, draftSaved }
+            : { confirmed: false, closedByServer: true, draftSaved };
+        return { confirmed: false, draftSaved };
+      }
       const code = body && typeof body === "object" && "code" in body ? body.code : undefined;
       if (code === "SESSION_ALREADY_SUBMITTED") return { confirmed: true, draftSaved };
       // A deadline being over does not acknowledge this request or its drafts.

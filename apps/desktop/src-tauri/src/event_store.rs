@@ -1,6 +1,7 @@
 //! Durable, session-bound event spool. Legacy/unbound files are preserved but
-//! never guessed to belong to the next session. Network payloads and event
-//! hashes are unchanged; the local envelope is removed before upload.
+//! never guessed to belong to the next session. Spooled lines and event
+//! hashes are unchanged; on upload the local envelope is removed and each
+//! event is given the field names the server reads (see `wire_event`).
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -63,6 +64,70 @@ fn valid_event(event: &Value, stream: EventStream) -> bool {
         && object.get("hash").is_none_or(Value::is_string)
         && object.get("prev_hash").is_none_or(Value::is_string)
         && (!matches!(stream, EventStream::Proctoring) || object.contains_key("payload"))
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` for a Unix time in milliseconds.
+fn rfc3339_utc(unix_ms: u64) -> String {
+    let (secs, millis) = (unix_ms / 1000, unix_ms % 1000);
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// Give a spooled event the names the server's event schema reads.
+///
+/// The spool records `payload` and `ts`; the server reads `evidence`,
+/// `occurred_at` and `severity` and ignores everything else, so native rows
+/// used to arrive with no evidence and no client time. The payload moves to
+/// `evidence` unchanged, joined by the chain hash and sequence as a stable id
+/// (`client_event_id`, `client_seq`): uploads are at-least-once, and that id
+/// would let the server recognise a retried batch. It does not do so today
+/// (ams-api stores every event it receives). `kind`, `detail`, `ts` and the
+/// chain fields stay as recorded.
+fn wire_event(event: &mut Value) {
+    let Some(object) = event.as_object_mut() else {
+        return;
+    };
+    let mut evidence = match object.remove("payload") {
+        Some(Value::Object(payload)) => payload,
+        Some(Value::Null) | None => serde_json::Map::new(),
+        Some(other) => serde_json::Map::from_iter([("payload".to_owned(), other)]),
+    };
+    if let Some(severity) = evidence.get("severity").and_then(Value::as_str) {
+        if matches!(severity, "info" | "warning" | "critical") {
+            object.insert("severity".into(), severity.into());
+        }
+    }
+    // An id the webview gave the signal wins: it is the id the recorder and
+    // the webview claim (claim_for_webview), so only one of them sends it.
+    if let Some(hash) = object.get("hash").filter(|hash| hash.is_string()) {
+        if !evidence.contains_key("client_event_id") {
+            evidence.insert("client_event_id".into(), hash.clone());
+        }
+    }
+    if let Some(seq) = object.get("seq").filter(|seq| seq.is_u64()) {
+        evidence.insert("client_seq".into(), seq.clone());
+    }
+    // A webview signal carries the time it was raised (`frontend_ts`), which
+    // its webview copy, if any, also carries; otherwise the arrival time.
+    let raised = evidence.get("frontend_ts").and_then(Value::as_u64);
+    if let Some(ts) = raised.or_else(|| object.get("ts").and_then(Value::as_u64)) {
+        object.insert("occurred_at".into(), rfc3339_utc(ts).into());
+    }
+    object.insert("evidence".into(), Value::Object(evidence));
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -284,6 +349,7 @@ impl EventStore {
                             "stream".into(),
                             serde_json::to_value(envelope.stream).map_err(invalid)?,
                         );
+                        wire_event(&mut event);
                         event
                     }
                     _ => {
@@ -952,6 +1018,98 @@ mod tests {
         let decoded: Value = serde_json::from_slice(&batch.body).unwrap();
         assert_eq!(decoded["events"], Value::Array(batch.events));
     }
+    // C-05: the server's event schema reads `evidence`, `occurred_at` and
+    // `severity`. The spool's own names (`payload`, `ts`) were ignored, so
+    // every native row arrived without its evidence or its time.
+    #[test]
+    fn wire_events_carry_the_evidence_time_and_stable_id_the_server_reads() {
+        let fixture = Fixture::new();
+        let store = fixture.store("run");
+        let binding = binding("session");
+        let at = 1_797_328_800_123_u64; // 2026-12-15T10:00:00.123Z
+        for (stream, event) in [
+            (
+                EventStream::Proctoring,
+                json!({"kind":"focus_loss","detail":"window_blur","ts":at,"seq":4,
+                    "prev_hash":"h3","hash":"h4",
+                    "payload":{"source":"window_blur","severity":"warning"}}),
+            ),
+            (
+                EventStream::Violation,
+                json!({"kind":"blocked_app_started","detail":"discord","ts":at,"seq":5,
+                    "prev_hash":"h4","hash":"h5"}),
+            ),
+            (
+                EventStream::Proctoring,
+                json!({"kind":"focus_lost","detail":"alt-tab","ts":at,"seq":6,"hash":"h6",
+                    "payload":{"source":"kiosk","severity":"medium"}}),
+            ),
+            (
+                EventStream::Proctoring,
+                json!({"kind":"note","detail":"","ts":at,"payload":"free text"}),
+            ),
+        ] {
+            store.append(Some(&binding), stream, &event).unwrap();
+        }
+        let batch = pending(&store, &binding);
+        let decoded: Value = serde_json::from_slice(&batch.body).unwrap();
+        assert_eq!(decoded["events"], Value::Array(batch.events.clone()));
+        let sent = &batch.events;
+        assert_eq!(
+            sent[0],
+            json!({"kind":"focus_loss","detail":"window_blur","ts":at,"seq":4,
+                "prev_hash":"h3","hash":"h4","stream":"proctoring",
+                "severity":"warning","occurred_at":"2026-12-15T10:00:00.123Z",
+                "evidence":{"source":"window_blur","severity":"warning",
+                    "client_event_id":"h4","client_seq":4}})
+        );
+        // A violation line has no payload: its evidence is the stable id.
+        assert_eq!(
+            sent[1]["evidence"],
+            json!({"client_event_id":"h5","client_seq":5})
+        );
+        assert!(sent[1].get("severity").is_none());
+        // Only a severity the server knows is claimed; the rest keep its default.
+        assert!(sent[2].get("severity").is_none());
+        assert_eq!(sent[2]["evidence"]["severity"], "medium");
+        // Evidence must be an object or the whole batch is refused.
+        assert_eq!(sent[3]["evidence"], json!({"payload":"free text"}));
+        assert!(sent.iter().all(|event| event.get("payload").is_none()));
+    }
+    // The webview gives a signal its own id when it may also queue it (a slow
+    // or failed native write); that id must survive so both copies match.
+    #[test]
+    fn a_webview_event_id_is_kept_over_the_chain_hash() {
+        let mut event = json!({"kind":"focus_loss","detail":"","ts":1,"seq":2,"hash":"h2",
+            "payload":{"client_event_id":"webview-1"}});
+        wire_event(&mut event);
+        assert_eq!(event["evidence"]["client_event_id"], "webview-1");
+        assert_eq!(event["evidence"]["client_seq"], 2);
+    }
+    // Review round 3, nit: both copies of a webview signal carry the time it
+    // was raised, not the time the native write arrived.
+    #[test]
+    fn a_webview_signal_occurred_when_it_was_raised() {
+        let mut event = json!({"kind":"focus_loss","detail":"","ts":1_797_328_803_000_u64,
+            "payload":{"frontend_ts":1_797_328_800_123_u64}});
+        wire_event(&mut event);
+        assert_eq!(event["occurred_at"], "2026-12-15T10:00:00.123Z");
+        let mut native = json!({"kind":"focus_lost","detail":"","ts":1_797_328_800_123_u64});
+        wire_event(&mut native);
+        assert_eq!(native["occurred_at"], "2026-12-15T10:00:00.123Z");
+    }
+    #[test]
+    fn rfc3339_utc_matches_known_instants() {
+        for (ms, text) in [
+            (0, "1970-01-01T00:00:00.000Z"),
+            (951_782_400_000, "2000-02-29T00:00:00.000Z"),
+            (1_709_210_096_007, "2024-02-29T12:34:56.007Z"),
+            (1_767_225_599_999, "2025-12-31T23:59:59.999Z"),
+            (4_107_542_400_000, "2100-03-01T00:00:00.000Z"),
+        ] {
+            assert_eq!(rfc3339_utc(ms), text);
+        }
+    }
     #[test]
     fn cached_append_detects_replaced_file_and_preserves_partial_tail() {
         let fixture = Fixture::new();
@@ -1050,8 +1208,17 @@ mod tests {
         }
         let batch = pending(&store, &a);
         assert_eq!(batch.events.len(), 2);
+        // The recorded fields travel as recorded; `payload` travels under the
+        // name the server reads (C-05, see `wire_event`).
         let mut first = batch.events[0].clone();
-        first.as_object_mut().unwrap().remove("stream");
+        let sent = first.as_object_mut().unwrap();
+        sent.remove("stream");
+        sent.remove("occurred_at");
+        assert_eq!(
+            sent.remove("evidence").unwrap(),
+            json!({"client_event_id":"event-0","client_seq":0})
+        );
+        sent.insert("payload".into(), Value::Null);
         assert_eq!(first, event(0));
         assert_ne!(
             event_identity(&event(0)).unwrap(),

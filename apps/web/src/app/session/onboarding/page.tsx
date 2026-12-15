@@ -1142,17 +1142,8 @@ export default function OnboardingPage() {
           relaxed: isGatingRelaxed(),
         });
 
-        // Recorded before the block check, not after — the blocked case is the
-        // one an invigilator actually needs to read.
-        if (gate.violation) {
-          await attempts.runAdvisory(
-            attempt,
-            "network violation recording",
-            () => invoke("log_violation", { kind: gate.eventKind, detail: gate.detail }),
-            5000,
-            "network violation recording timed out"
-          );
-        }
+        // Recorded before the block check, not after: the blocked case is the
+        // one an invigilator actually needs to read. One record (C-05).
         await attempts.runAdvisory(
           attempt,
           "network event recording",
@@ -1163,6 +1154,7 @@ export default function OnboardingPage() {
               payload: {
                 allowed_domains: [getNetworkLockdownAllowlistHost()],
                 platform: devicePlatform ?? null,
+                ...(gate.violation && { severity: "warning" }),
               },
             }),
           5000,
@@ -1243,30 +1235,17 @@ export default function OnboardingPage() {
           5000
         );
         if (!lockEngaged) {
-          await Promise.all([
-            attempts.runAdvisory(
-              attempt,
-              "lockdown failure violation",
-              () =>
-                invoke("log_violation", {
-                  kind: "lockdown_failed",
-                  detail: "is_lockdown_engaged returned false after start_secure_session",
-                }),
-              5000,
-              "lockdown failure violation recording timed out"
-            ),
-            attempts.runAdvisory(
-              attempt,
-              "lockdown failure event",
-              () =>
-                invoke("log_proctoring_event", {
-                  kind: "lockdown_failed",
-                  detail: "Desktop protections did not engage after secure session start.",
-                }),
-              5000,
-              "lockdown failure event recording timed out"
-            ),
-          ]);
+          await attempts.runAdvisory(
+            attempt,
+            "lockdown failure event",
+            () =>
+              invoke("log_proctoring_event", {
+                kind: "lockdown_failed",
+                detail: "Desktop protections did not engage after secure session start.",
+              }),
+            5000,
+            "lockdown failure event recording timed out"
+          );
           throw new Error(
             "Desktop protections did not engage. Retry setup; if this continues, restore system settings and ask your invigilator for help."
           );
