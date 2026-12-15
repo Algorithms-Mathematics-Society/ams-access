@@ -18,7 +18,7 @@
  * offline. This is already in the editor.
  */
 
-import { ensureSyntaxTree, indentRange, indentUnit } from "@codemirror/language";
+import { ensureSyntaxTree, indentRange, indentUnit, language } from "@codemirror/language";
 import { ChangeSet, EditorState } from "@codemirror/state";
 import type { ChangeSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -62,13 +62,21 @@ function outdentAccessSpecifiers(state: EditorState): ChangeSpec[] {
   return changes;
 }
 
+/** A submission's source limit (ams-api SourceInput); larger text is left as is. */
+const MAX_FORMAT_CHARS = 256_000;
+
 /** Indentation changes for a whole document, grammar rules plus the one
  *  correction above, composed so they land as a single undo step. */
 function formatChanges(state: EditorState): ChangeSet {
-  // A standalone state has no background parser. Under load, or beyond the
-  // initial viewport, indentRange otherwise silently sees an incomplete tree.
-  // Bound foreground work; retain the original text if parsing cannot finish.
-  if (!ensureSyntaxTree(state, state.doc.length, 100)) return state.changes([]);
+  // A standalone state has no background parser, so beyond the initial
+  // viewport indentRange would see an incomplete tree. Parse to the end first.
+  // Bounded by the document, not by wall time: a single 100 ms budget made the
+  // result depend on machine load (under load the formatter silently returned
+  // the input unformatted). Each slice resumes the same parse, so this ends.
+  // No grammar (plain text) means no parse to wait for and nothing to format.
+  if (!state.facet(language) || state.doc.length > MAX_FORMAT_CHARS) return state.changes([]);
+  for (let slice = 0; !ensureSyntaxTree(state, state.doc.length, 50); slice++)
+    if (slice > 10_000) return state.changes([]); // unreachable in practice: a safety stop
   state = state.update({}).state; // publish the completed parser context to the state
   const indented = indentRange(state, 0, state.doc.length);
   const after = state.update({ changes: indented }).state;

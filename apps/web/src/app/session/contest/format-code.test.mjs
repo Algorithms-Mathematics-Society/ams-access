@@ -73,3 +73,20 @@ test("formats a function beyond the initial parser viewport", () => {
   assert.equal(output.slice(0, prefix.length), prefix);
   assert.equal(output.slice(prefix.length), "int main() {\n    return 0;\n}");
 });
+
+// The flaky case above, made deterministic: on a loaded machine the wall clock
+// runs ahead of the parser. The formatter gave the parser 100 ms of wall time,
+// then silently returned the input unformatted, so its output depended on
+// machine load. Here every clock read jumps a second, as a stalled machine does.
+test("formatting does not depend on how fast the machine is", (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => (now += 1_000));
+  const prefix = "// padding to exceed the initial parser viewport\n".repeat(500);
+  const input = prefix + "int main() {\nreturn 0;\n}";
+  const output = formatSource(input, CPP);
+  assert.equal(output.slice(prefix.length), "int main() {\n    return 0;\n}");
+});
+
+test("text with no grammar comes back untouched, without waiting on a parser", () => {
+  assert.equal(formatSource("int main() {\nreturn 0;\n}", []), "int main() {\nreturn 0;\n}");
+});
