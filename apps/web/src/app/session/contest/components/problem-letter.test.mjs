@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { positionLetters, problemLetter } from "./problem-letter.ts";
+import { positionLetters, problemLetter, titleWithoutLabel } from "./problem-letter.ts";
 import { questionFileName } from "./language.ts";
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
@@ -94,4 +94,20 @@ test("a file name falls back to the server's label, not the position", () => {
     questionFileName({ id: "x", label: "B", title: "Bridges", order_index: 0 }, "C++17"),
     "bridges.cpp"
   );
+});
+
+test("a label that is not a string falls back to the position", () => {
+  for (const label of [7, {}, [], true]) {
+    assert.equal(problemLetter({ label }, 1), "B");
+  }
+});
+
+test("the rail strips the label from the title it shows, whatever the label", () => {
+  assert.equal(titleWithoutLabel("P1. Paths", "P1"), "Paths");
+  assert.equal(titleWithoutLabel("B) Bridges", "B"), "Bridges");
+  assert.equal(titleWithoutLabel("AA: Late", "AA"), "Late");
+  assert.equal(titleWithoutLabel("Bridges", "B"), "Bridges");
+  assert.equal(titleWithoutLabel("P10. Paths", "P1"), "P10. Paths");
+  assert.equal(titleWithoutLabel("A+B. Sum", "A+B"), "Sum");
+  assert.equal(titleWithoutLabel("Paths", "P1"), "Paths");
 });

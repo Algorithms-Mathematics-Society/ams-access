@@ -23,8 +23,17 @@ export function positionLetters(position: number): string {
 
 /** The server's label when there is one, the position's letters otherwise. */
 export function problemLetter(
-  question: { label?: string | null } | null | undefined,
+  question: { label?: unknown } | null | undefined,
   position: number
 ): string {
-  return question?.label?.trim() || positionLetters(position);
+  const label = question?.label;
+  return (typeof label === "string" && label.trim()) || positionLetters(position);
+}
+
+/** The title without a leading copy of the label ("P1. Paths" under label
+ *  "P1" shows as "Paths"), so the rail does not name the problem twice. */
+export function titleWithoutLabel(title: string, label: string): string {
+  if (!label || !title.startsWith(label)) return title;
+  const rest = title.slice(label.length);
+  return /^[.):]/.test(rest) ? rest.slice(1).trimStart() : title;
 }
