@@ -615,6 +615,21 @@ test("a routine sample without a severity is recorded natively and never queued"
   assert.deepEqual(h.native, [{ faces: 1, client_event_id: "event-1" }]);
 });
 
+// Review round 2, nit: before the room's configure resolves (setup already
+// armed the same session), routine samples still reach the native spool.
+test("a routine sample is written natively even before the room's own configure resolves", async () => {
+  setNativeStreamSession(null);
+  const sample = { kind: "presence_ok", detail: "ok", evidence: { faces: 1 } };
+  const h = sitting();
+  recordProctorSignal(sample, h.deps);
+  await flush();
+  assert.deepEqual(
+    h.native.map(([command]) => command),
+    ["log_proctoring_event"]
+  );
+  assert.deepEqual(h.queued, []);
+});
+
 test("a signal raised with no session running (after Finish) records nothing anywhere", async () => {
   setNativeStreamSession("session-1");
   const h = sitting({ session: null });

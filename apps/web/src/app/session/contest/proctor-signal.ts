@@ -86,7 +86,10 @@ export function recordProctorSignal(
         occurred_at: new Date(raisedAt).toISOString(),
       });
   };
-  if (!deps.bridge || nativeSession !== session) return queue();
+  // A routine sample (no severity) has no webview copy, so it is written
+  // natively even before the room's own configure resolves: setup armed the
+  // same session already, and an unbound write is refused, not uploaded.
+  if (!deps.bridge || (severity && nativeSession !== session)) return queue();
   const bridge = deps.bridge;
   timer = setTimeout(() => {
     if (settled) return;
