@@ -591,3 +591,21 @@ test("the receipt for a session closed by the server is truthful and calm", () =
   // Restoration retry after a closed session must not resurrect its recovery record.
   assert.doesNotMatch(clientSource, /runExitTeardown\(timeUpState !== "submitted"\)/);
 });
+
+// Merge with #536: only `submitted` confirms a finish. Every other answer
+// (terminated, closed by the server, still running, an error) leaves the
+// drafts on this device.
+test("drafts are cleared only when the server says the session is submitted", async () => {
+  const answers = {
+    submitted: { ok: true, json: async () => ({ status: "submitted" }) },
+    terminated: { ok: true, json: async () => ({ status: "terminated" }) },
+    closed: { ok: true, json: async () => ({ status: "abandoned", phase: "ended" }) },
+    running: { ok: true, json: async () => ({ status: "active", phase: "running" }) },
+    error: { ok: false, json: async () => ({ detail: { code: "SOMETHING" } }) },
+  };
+  for (const [name, answer] of Object.entries(answers)) {
+    const h = finishHarness({ finish: async () => answer });
+    await h.run();
+    assert.equal(h.state.cleared, name === "submitted" ? 1 : undefined, name);
+  }
+});
