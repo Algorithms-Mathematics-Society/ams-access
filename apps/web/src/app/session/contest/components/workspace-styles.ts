@@ -136,7 +136,7 @@ export const CONTEST_STYLES = `
 [data-contest-page] .pb-body blockquote { border-left:var(--spacing-1) solid var(--color-border-emphasized); margin:var(--spacing-3) 0; padding:var(--spacing-1) var(--spacing-4); }
 [data-contest-page] .pb-body hr { border:0; border-top:var(--border-width) solid var(--color-border); margin:var(--spacing-4) 0; }
 [data-contest-page] .pb-body table { display:block; overflow-x:auto; border-collapse:collapse; max-width:100%; margin:var(--spacing-3) 0; font-size:var(--font-size-sm); }
-[data-contest-page] .pb-body th,[data-contest-page] .pb-body td { border:var(--border-width) solid var(--color-border); padding:var(--spacing-2) var(--spacing-3); text-align:left; }
+[data-contest-page] .pb-body th,[data-contest-page] .pb-body td { border:var(--border-width) solid var(--color-border); padding:var(--spacing-2) var(--spacing-3); text-align:left; overflow-wrap:normal; }
 [data-contest-page] .pb-body th { background:var(--color-background-card); color:var(--color-text-primary); font-weight:var(--font-weight-semibold); }
 [data-contest-page] .pb-body .katex { color:var(--color-text-primary); }
 [data-contest-page] .pb-body .katex-display { margin:var(--spacing-3) 0; overflow-x:auto; overflow-y:hidden; padding:var(--spacing-0-5) 0; }
