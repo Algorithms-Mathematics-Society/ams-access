@@ -121,7 +121,10 @@ fn wire_event(event: &mut Value) {
     if let Some(seq) = object.get("seq").filter(|seq| seq.is_u64()) {
         evidence.insert("client_seq".into(), seq.clone());
     }
-    if let Some(ts) = object.get("ts").and_then(Value::as_u64) {
+    // A webview signal carries the time it was raised (`frontend_ts`), which
+    // its webview copy, if any, also carries; otherwise the arrival time.
+    let raised = evidence.get("frontend_ts").and_then(Value::as_u64);
+    if let Some(ts) = raised.or_else(|| object.get("ts").and_then(Value::as_u64)) {
         object.insert("occurred_at".into(), rfc3339_utc(ts).into());
     }
     object.insert("evidence".into(), Value::Object(evidence));
@@ -1082,6 +1085,18 @@ mod tests {
         wire_event(&mut event);
         assert_eq!(event["evidence"]["client_event_id"], "webview-1");
         assert_eq!(event["evidence"]["client_seq"], 2);
+    }
+    // Review round 3, nit: both copies of a webview signal carry the time it
+    // was raised, not the time the native write arrived.
+    #[test]
+    fn a_webview_signal_occurred_when_it_was_raised() {
+        let mut event = json!({"kind":"focus_loss","detail":"","ts":1_797_328_803_000_u64,
+            "payload":{"frontend_ts":1_797_328_800_123_u64}});
+        wire_event(&mut event);
+        assert_eq!(event["occurred_at"], "2026-12-15T10:00:00.123Z");
+        let mut native = json!({"kind":"focus_lost","detail":"","ts":1_797_328_800_123_u64});
+        wire_event(&mut native);
+        assert_eq!(native["occurred_at"], "2026-12-15T10:00:00.123Z");
     }
     #[test]
     fn rfc3339_utc_matches_known_instants() {
