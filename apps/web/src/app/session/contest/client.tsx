@@ -265,6 +265,7 @@ import { rememberLoginNotice } from "@/lib/login-notice";
 import {
   MAX_CUSTOM_CASES,
   type CustomCase,
+  type SentCase,
   canRun as canRunCustom,
   newCase,
   toWire,
@@ -609,6 +610,8 @@ export default function ContestPageClient() {
     filename: string;
     problemTitle?: string;
     workspaceFingerprint?: string;
+    /** The custom cases this run was given (B-14). */
+    cases?: SentCase[];
   };
   const [runSources, setRunSources] = useState<
     Record<string, Partial<Record<"all" | "custom", RunSourceSnapshot | null>>>
@@ -2515,6 +2518,7 @@ export default function ContestPageClient() {
           workspaceFingerprint: runWorkspace
             ? workspaceFingerprint(runDraft.language, runWorkspace)
             : undefined,
+          cases: useCustomCases ? toWire(casesOverride ?? customCases) : undefined,
         },
         mode
       );
@@ -5017,6 +5021,7 @@ export default function ContestPageClient() {
       tests: testsFor(runSlices.custom),
       status: runStatusFor(runSlices.custom),
       sourceChanged: runSourceChanged("custom"),
+      sentCases: runSources[runQuestionKey]?.custom?.cases,
     },
   };
   const runProgressPhase = runError

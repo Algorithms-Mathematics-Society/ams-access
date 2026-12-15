@@ -42,7 +42,8 @@ function harness() {
         };
       if (name === "@/lib/date-time-format")
         return { dateTimeFormatter: (options) => new Intl.DateTimeFormat(undefined, options) };
-      if (name === "../custom-cases") return { sendable: () => [] };
+      if (name === "../custom-cases")
+        return { ranCaseExamples: () => [], casesChangedSinceRun: () => false };
       return new Proxy({}, { get: (_, key) => key });
     },
   };

@@ -1,6 +1,6 @@
 import { dateTimeFormatter } from "@/lib/date-time-format";
 import type { CompilerDiagnostic } from "../compiler-diagnostics";
-import { sendable } from "../custom-cases";
+import { casesChangedSinceRun, ranCaseExamples, type SentCase } from "../custom-cases";
 import { memo, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { TabList, Tab } from "@astryxdesign/core/TabList";
 import { ChevronUp, ChevronDown } from "lucide-react";
@@ -166,6 +166,8 @@ export interface TerminalPanelProps {
       status: RunStatusView;
     };
     custom: {
+      /** The cases this run was given, for the pane to show beside its rows. */
+      sentCases?: SentCase[];
       sourceChanged?: boolean;
       result: any;
       error: string | null;
@@ -248,22 +250,13 @@ export function TerminalPanel({
   // and with different input it would show an expectation belonging to an
   // entirely different case. A candidate who does supply expected output
   // still gets it: that arrives on the row itself.
-  const customExamples = useMemo(() => {
-    // Stand the candidate's own cases in for worked examples. `TestcaseOut`
-    // carries neither `input` nor `expected`, so without this the panel had
-    // nothing to show and fell through to the statement's example by
-    // position -- printing its answer as "Expected" for input the candidate
-    // typed. Labels mirror `toWire` exactly, including its `sendable`
-    // filter, so `exampleFor` joins by label rather than by position.
-    return sendable(customCases).map((c, index) => ({
-      label: `Case ${index + 1}`,
-      input: c.input,
-      // null means they never asked for a verdict, so there is nothing to
-      // expect. Left undefined rather than "", which would render an empty
-      // Expected block.
-      output: c.expected ?? undefined,
-    }));
-  }, [customCases]);
+  // Stand the candidate's own cases in for worked examples: the ones this run
+  // was given, not the ones on screen now. See `ranCaseExamples`.
+  const sentCases = runViews.custom.sentCases;
+  const customExamples = useMemo(
+    () => ranCaseExamples(sentCases, customCases),
+    [sentCases, customCases]
+  );
   // Attempts-list filter (ALL / FAILED / PASSED). Judged attempts split on the
   // final verdict; still-judging attempts only appear under ALL.
   const attemptMatchesFilter = (sub: SubmissionAttemptRecord) => {
@@ -453,6 +446,14 @@ export function TerminalPanel({
                   container="section"
                   title="Code changed since this run"
                   description="These results belong to the earlier code. Run the active file again to check your changes."
+                />
+              )}
+              {custom && view.result && casesChangedSinceRun(sentCases, customCases) && (
+                <Banner
+                  status="warning"
+                  container="section"
+                  title="Test cases changed since this run"
+                  description="These results show the cases as they were when you ran them. Run again to check the cases above."
                 />
               )}
               {/* The run's own status, distinct from a verdict: "Couldn't
