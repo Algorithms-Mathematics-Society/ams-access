@@ -25,7 +25,14 @@ function transpile(text) {
 
 let heartbeatEffect;
 const lifted = new Map();
-const BELL = ["handleContestExpiry", "handleSave", "doSave", "writeLocalAnswerBuffer"];
+// `markUnsavedOnDevice` is the save's bookkeeping (#535).
+const BELL = [
+  "handleContestExpiry",
+  "handleSave",
+  "doSave",
+  "writeLocalAnswerBuffer",
+  "markUnsavedOnDevice",
+];
 (function visit(node) {
   if (
     ts.isCallExpression(node) &&
@@ -38,7 +45,7 @@ const BELL = ["handleContestExpiry", "handleSave", "doSave", "writeLocalAnswerBu
   ts.forEachChild(node, visit);
 })(ast);
 assert.ok(heartbeatEffect, "contest heartbeat effect must exist");
-assert.equal(lifted.size, 5, "bell handlers must exist");
+assert.equal(lifted.size, 6, "bell handlers must exist");
 
 /** One render of the room: the bell handler closed over `context`. */
 function render(context) {
