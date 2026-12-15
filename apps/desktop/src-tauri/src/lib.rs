@@ -3244,8 +3244,19 @@ async fn log_proctoring_event(
         return Err("Event exceeds recorder input limit".into());
     }
     let ts = unix_ts_ms();
+    let claim = event_payload
+        .get("client_event_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
     event_recorder()?
         .submit(move || {
+            // The webview may have given up waiting and queued this signal
+            // itself (see `claim_for_webview`): then this copy is not written.
+            if let Some(id) = &claim {
+                if !claim_event(id, EventClaim::Recorder) {
+                    return Err(EVENT_CLAIMED_BY_WEBVIEW.into());
+                }
+            }
             // Ordered with configure_event_stream on the same recorder queue.
             let bound = event_record_binding()
                 .lock()
@@ -3257,6 +3268,41 @@ async fn log_proctoring_event(
         .await
 }
 const EVENT_NOT_BOUND: &str = "Recorded locally only: no session is armed for upload";
+const EVENT_CLAIMED_BY_WEBVIEW: &str = "Not recorded: the webview queued this signal itself";
+
+/// Who delivers a webview signal that carries a `client_event_id`: the
+/// native recorder or the webview's own queue. The first claim wins, so a
+/// native write that lands after the webview gave up waiting, and the
+/// webview's fallback, never both reach the server.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EventClaim {
+    Recorder,
+    Webview,
+}
+static EVENT_CLAIMS: Mutex<VecDeque<(String, EventClaim)>> = Mutex::new(VecDeque::new());
+// Claims only matter for the few seconds a native write can lag; keep a
+// bounded window of recent ids.
+const EVENT_CLAIM_LIMIT: usize = 4096;
+fn claim_event(id: &str, claimant: EventClaim) -> bool {
+    let mut claims = EVENT_CLAIMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, owner)) = claims.iter().find(|(claimed, _)| claimed == id) {
+        return *owner == claimant;
+    }
+    if claims.len() >= EVENT_CLAIM_LIMIT {
+        claims.pop_front();
+    }
+    claims.push_back((id.to_owned(), claimant));
+    true
+}
+/// The webview's native write is late: may the webview queue it instead?
+/// True when the webview now owns the signal (the recorder will not write
+/// it); false when the recorder already took it (the native copy stands).
+#[tauri::command]
+fn claim_for_webview(id: String) -> bool {
+    claim_event(&id, EventClaim::Webview)
+}
 /// A webview record written while no session is armed stays a local trace
 /// and is never uploaded: report that, so the caller delivers the signal
 /// another way (the webview queue) instead of believing it was sent.
@@ -4346,6 +4392,7 @@ pub fn run() {
             get_battery_status,
             configure_event_stream,
             flush_event_stream,
+            claim_for_webview,
             end_proctoring_watchers,
             stop_event_recording,
             get_lockdown_restore_status,
@@ -5049,6 +5096,34 @@ mod event_integration_tests {
         let command = &source[source.find("async fn log_proctoring_event(").unwrap()..];
         let command = &command[..command.find("\n}\n").unwrap()];
         assert!(command.contains("webview_record_outcome(bound)"));
+    }
+
+    // Review round 2, item 5a: one copy of a late native write, decided by
+    // whoever claims the signal's id first.
+    #[test]
+    fn a_signal_is_delivered_by_whoever_claims_it_first() {
+        // The recorder ran first: the webview's late claim loses, the native
+        // copy stands, and the recorder may write it again (idempotent).
+        assert!(claim_event("claim-recorder-first", EventClaim::Recorder));
+        assert!(!claim_for_webview("claim-recorder-first".into()));
+        assert!(claim_event("claim-recorder-first", EventClaim::Recorder));
+        // The webview claimed first: the recorder must not write it.
+        assert!(claim_for_webview("claim-webview-first".into()));
+        assert!(!claim_event("claim-webview-first", EventClaim::Recorder));
+        assert!(claim_for_webview("claim-webview-first".into()));
+        // Bounded.
+        for n in 0..EVENT_CLAIM_LIMIT + 10 {
+            claim_event(&format!("claim-bulk-{n}"), EventClaim::Recorder);
+        }
+        assert!(EVENT_CLAIMS.lock().unwrap().len() <= EVENT_CLAIM_LIMIT);
+        // The recorder side is wired into the webview's write.
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let command = &source[source.find("async fn log_proctoring_event(").unwrap()..];
+        let command = &command[..command.find("\n}\n").unwrap()];
+        let claim = command
+            .find("claim_event(id, EventClaim::Recorder)")
+            .unwrap();
+        assert!(claim < command.find("record_proctoring_event_now(").unwrap());
     }
 
     #[test]

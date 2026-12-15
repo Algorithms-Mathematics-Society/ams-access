@@ -26,8 +26,10 @@ export function setNativeStreamSession(session: string | null): void {
   nativeSession = session;
 }
 
-/** How long a native write may take before the webview queue takes the signal. */
+/** How long a native write may take before the webview asks to take the signal. */
 export const NATIVE_WRITE_TIMEOUT_MS = 3000;
+/** How long that claim may take before the webview queues the signal anyway. */
+export const NATIVE_CLAIM_TIMEOUT_MS = 1000;
 
 const newEventId = () =>
   globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -41,10 +43,15 @@ const newEventId = () =>
  * armed, the native spool is the way: it is durable across a crash and
  * already uploads every record, evidence and severity in the payload. The
  * webview queue takes the signal instead, for that same session, when there
- * is no armed native stream, when the native write fails, or when it has not
- * finished within `NATIVE_WRITE_TIMEOUT_MS`. Both copies carry one
- * `client_event_id`, so a native write that lands after the timeout can be
- * matched to its queued twin on the server.
+ * is no armed native stream or when the native write fails.
+ *
+ * A native write still pending after `NATIVE_WRITE_TIMEOUT_MS` is settled by
+ * a claim on the signal's `client_event_id` (`claim_for_webview`): if the
+ * webview wins, it queues the signal and the recorder will not write it; if
+ * the recorder already took it, the native copy stands and nothing is
+ * queued (unless that write then fails). Only when the claim itself fails or
+ * hangs does the webview queue anyway: a possible duplicate (the server does
+ * not de-duplicate) is better than a lost signal.
  */
 export function recordProctorSignal(
   signal: ProctorSignal,
@@ -55,6 +62,7 @@ export function recordProctorSignal(
     now?: () => number;
     newId?: () => string;
     timeoutMs?: number;
+    claimTimeoutMs?: number;
   }
 ): void {
   const { session } = deps;
@@ -70,9 +78,32 @@ export function recordProctorSignal(
     if (severity) deps.enqueue(session, { kind, severity, detail, evidence });
   };
   if (!deps.bridge || nativeSession !== session) return queue();
-  timer = setTimeout(queue, deps.timeoutMs ?? NATIVE_WRITE_TIMEOUT_MS);
+  const bridge = deps.bridge;
+  timer = setTimeout(() => {
+    if (settled) return;
+    let answered = false;
+    const unanswered = setTimeout(
+      () => answered || ((answered = true), queue()),
+      deps.claimTimeoutMs ?? NATIVE_CLAIM_TIMEOUT_MS
+    );
+    const answer = (won: unknown) => {
+      if (answered) return;
+      answered = true;
+      clearTimeout(unanswered);
+      // false: the recorder holds it, so wait for its write (a failure still
+      // queues). Anything else: the webview owns the signal now.
+      if (won !== false) queue();
+    };
+    try {
+      bridge.core
+        .invoke("claim_for_webview", { id: evidence.client_event_id })
+        .then(answer, () => answer(true));
+    } catch {
+      answer(true);
+    }
+  }, deps.timeoutMs ?? NATIVE_WRITE_TIMEOUT_MS);
   try {
-    void deps.bridge.core
+    void bridge.core
       .invoke("log_proctoring_event", {
         kind,
         detail,

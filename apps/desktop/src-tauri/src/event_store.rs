@@ -94,7 +94,8 @@ fn rfc3339_utc(unix_ms: u64) -> String {
 /// used to arrive with no evidence and no client time. The payload moves to
 /// `evidence` unchanged, joined by the chain hash and sequence as a stable id
 /// (`client_event_id`, `client_seq`): uploads are at-least-once, and that id
-/// is what lets a retried batch be recognised. `kind`, `detail`, `ts` and the
+/// would let the server recognise a retried batch. It does not do so today
+/// (ams-api stores every event it receives). `kind`, `detail`, `ts` and the
 /// chain fields stay as recorded.
 fn wire_event(event: &mut Value) {
     let Some(object) = event.as_object_mut() else {
@@ -110,8 +111,8 @@ fn wire_event(event: &mut Value) {
             object.insert("severity".into(), severity.into());
         }
     }
-    // An id the webview gave the signal wins: the same id travels on the
-    // webview queue if this write is late, so the two copies can be matched.
+    // An id the webview gave the signal wins: it is the id the recorder and
+    // the webview claim (claim_for_webview), so only one of them sends it.
     if let Some(hash) = object.get("hash").filter(|hash| hash.is_string()) {
         if !evidence.contains_key("client_event_id") {
             evidence.insert("client_event_id".into(), hash.clone());

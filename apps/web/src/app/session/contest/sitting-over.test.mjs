@@ -393,7 +393,7 @@ test("stopNativeRecording asks the desktop to stop recording and tolerates no br
 });
 
 // C-05, the helper itself. Every signal carries one client_event_id, so a
-// native write and a webview copy of the same signal can be matched.
+// native write and the webview can claim it (only one of them sends it).
 const sitting = (overrides = {}) => {
   const native = [];
   const queued = [];
@@ -459,29 +459,107 @@ test("without an armed native stream, or when the native write fails, the webvie
   }
 });
 
-test("a native write that hangs falls back after the timeout, once, with the same id", async () => {
-  setNativeStreamSession("session-1");
-  let land;
-  const h = sitting({
-    bridge: {
-      core: {
-        invoke: (command, args) => (
-          h.native.push([command, args]),
-          new Promise((resolve) => (land = resolve))
-        ),
+// Review round 2, item 5a: a native write still pending at the timeout is
+// settled by a claim on its id, so exactly one copy reaches the server in
+// every interleaving the claim can decide. The fake recorder below keeps the
+// same first-claim-wins registry as lib.rs (claim_event / claim_for_webview).
+function claimingRecorder({ claim = "answer" } = {}) {
+  const claims = new Map();
+  const persisted = [];
+  let job;
+  const take = (id, who) => {
+    if (claims.has(id)) return claims.get(id) === who;
+    claims.set(id, who);
+    return true;
+  };
+  const bridge = {
+    core: {
+      invoke: (command, args) => {
+        if (command === "claim_for_webview") {
+          if (claim === "reject") return Promise.reject(Error("old build"));
+          if (claim === "hang") return new Promise(() => {});
+          return Promise.resolve(take(args.id, "webview"));
+        }
+        // log_proctoring_event: the recorder job runs when the test says so.
+        return new Promise((resolve, reject) => {
+          job = {
+            claim: () => take(args.payload.client_event_id, "recorder"),
+            finish: (ok = true) => {
+              if (!take(args.payload.client_event_id, "recorder"))
+                return reject(Error("Not recorded: the webview queued this signal itself"));
+              if (!ok) return reject(Error("append audit event: disk full"));
+              persisted.push(args.payload.client_event_id);
+              resolve();
+            },
+          };
+        });
       },
     },
+  };
+  return { bridge, persisted, job: () => job };
+}
+const late = async (deps, run) => {
+  const queued = [];
+  recordProctorSignal(signal, {
+    session: "session-1",
+    enqueue: (session, event) => queued.push([session, event.evidence.client_event_id]),
+    newId: () => "event-1",
     timeoutMs: 5,
+    claimTimeoutMs: 5,
+    ...deps,
   });
-  recordProctorSignal(signal, h.deps);
-  await new Promise((done) => setTimeout(done, 20));
-  assert.deepEqual(h.queued, [["session-1", withId]]);
-  // The native write lands late: no second webview copy. Both copies carry
-  // event-1, so the server can match them (it does not de-duplicate yet).
-  land();
-  await flush();
-  assert.equal(h.queued.length, 1);
-  assert.equal(h.native[0][1].payload.client_event_id, "event-1");
+  await run();
+  await new Promise((done) => setTimeout(done, 30));
+  return queued;
+};
+const tick = () => new Promise((done) => setTimeout(done, 20));
+
+test("the native write finishes before the timeout: the native copy only", async () => {
+  setNativeStreamSession("session-1");
+  const r = claimingRecorder();
+  const queued = await late({ bridge: r.bridge }, async () => r.job().finish());
+  assert.deepEqual([r.persisted, queued], [["event-1"], []]);
+});
+
+test("the webview claims first: it queues the signal and the recorder does not write it", async () => {
+  setNativeStreamSession("session-1");
+  const r = claimingRecorder();
+  const queued = await late({ bridge: r.bridge }, async () => {
+    await tick(); // the timer fires and the claim is won
+    r.job().finish(); // the recorder job runs late
+  });
+  assert.deepEqual([r.persisted, queued], [[], [["session-1", "event-1"]]]);
+});
+
+test("the recorder already holds it: the native copy stands and nothing is queued", async () => {
+  setNativeStreamSession("session-1");
+  const r = claimingRecorder();
+  const queued = await late({ bridge: r.bridge }, async () => {
+    r.job().claim(); // the recorder has started writing
+    await tick(); // the timer fires; the claim is lost
+    r.job().finish();
+  });
+  assert.deepEqual([r.persisted, queued], [["event-1"], []]);
+});
+
+test("the recorder held it and then failed to write: the webview queues it once", async () => {
+  setNativeStreamSession("session-1");
+  const r = claimingRecorder();
+  const queued = await late({ bridge: r.bridge }, async () => {
+    r.job().claim();
+    await tick();
+    r.job().finish(false);
+  });
+  assert.deepEqual([r.persisted, queued], [[], [["session-1", "event-1"]]]);
+});
+
+test("a claim that fails or hangs queues the signal anyway (a duplicate beats a loss)", async () => {
+  setNativeStreamSession("session-1");
+  for (const claim of ["reject", "hang"]) {
+    const r = claimingRecorder({ claim });
+    const queued = await late({ bridge: r.bridge }, tick);
+    assert.deepEqual(queued, [["session-1", "event-1"]], claim);
+  }
 });
 
 test("a routine sample without a severity is recorded natively and never queued", async () => {
