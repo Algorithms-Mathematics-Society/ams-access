@@ -36,6 +36,7 @@ function harness() {
     DRAFT_BACKUP_MS: 30000,
     draftBackupFlightRef: { current: false },
     draftBackupOffRef: { current: false },
+    heldDraftsRef: { current: new Set() },
     serverDraftRef: { current: {} },
     draftRevisionsRef: { current: {} },
     localStorage: {},
@@ -53,6 +54,7 @@ function harness() {
     skipsDraftBackup: draftWorkspace.skipsDraftBackup,
     noteDraftSend: () => {},
     noteDraftConfirmed: () => {},
+    readDraftRecords: () => ({}),
     useEffect: (f) => {
       cleanup = f();
     },
@@ -129,8 +131,7 @@ test("the next backup sends the draft after a transient network failure", async 
 
 // B-13: the real effect with the real buffer and backup modules, several
 // problems, and one PUT per call that the test settles by hand.
-function room(labels) {
-  const store = new Map();
+function room(labels, store = new Map()) {
   const puts = [];
   let tick;
   const context = {
@@ -139,6 +140,7 @@ function room(labels) {
     DRAFT_BACKUP_MS: 45000,
     draftBackupFlightRef: { current: false },
     draftBackupOffRef: { current: false },
+    heldDraftsRef: { current: new Set() },
     serverDraftRef: { current: {} },
     draftRevisionsRef: { current: {} },
     localStorage: {
@@ -155,6 +157,7 @@ function room(labels) {
     skipsDraftBackup: draftWorkspace.skipsDraftBackup,
     noteDraftSend: answerBuffer.noteSend,
     noteDraftConfirmed: answerBuffer.noteConfirmed,
+    readDraftRecords: answerBuffer.readRecords,
     useEffect: (f) => void f(),
     setInterval: (f) => {
       tick = f;
@@ -173,10 +176,38 @@ function room(labels) {
       savedAtMs: 0,
       revision: context.draftRevisionsRef.current[label] ?? 0,
     });
+  // The room's restore (client.tsx): the real per-problem function, for every
+  // problem on the paper, with the fingerprints the room computes.
+  const restore = (servers) => {
+    const opened = {};
+    for (const label of labels) {
+      const server = servers[label] ?? null;
+      const fingerprint = server ? `${server.language}\n${server.source}` : undefined;
+      if (fingerprint) context.serverDraftRef.current[label] = fingerprint;
+      const buffered = answerBuffer.read(context.localStorage, "s1", label);
+      context.draftRevisionsRef.current[label] = Math.max(
+        buffered?.revision ?? 0,
+        server?.client_revision ?? 0
+      );
+      const result = draftWorkspace.restoreProblem(
+        context.localStorage,
+        "s1",
+        label,
+        `${label}.cpp`,
+        buffered,
+        server,
+        fingerprint
+      );
+      if (result.held) context.heldDraftsRef.current.add(label);
+      opened[label] = result;
+    }
+    return opened;
+  };
   return {
     context,
     puts,
     type,
+    restore,
     tick: () => tick(),
     buffer: (label) => answerBuffer.read(context.localStorage, "s1", label),
   };
@@ -452,4 +483,142 @@ test("a successful backup becomes the confirmed copy and clears the one in fligh
   assert.deepEqual(answerBuffer.readRecords(r.context.localStorage, "s1", "A"), {
     confirmed: { revision: 5, fingerprint: "cpp\nv1" },
   });
+});
+
+// Review F1 on 8dfefa4. Device A backed up problem B at revision 3; on device
+// D newer B code was saved at 5. Back on A, the restore opens D's copy for B,
+// a problem not on screen. A's stale buffer for B must not be backed up over it.
+test("a newer server copy opened for a problem not on screen is not overwritten by the stale buffer", async () => {
+  const a = room(["A", "B"]);
+  a.context.draftRevisionsRef.current.B = 2;
+  a.type("B", "B old from device A");
+  a.tick();
+  await flush();
+  a.puts[0].resolve({ source: "B old from device A", language: "cpp", client_revision: 3 });
+  await flush();
+  const opened = a.restore({
+    B: { source: "B newest from device D", language: "cpp", client_revision: 5 },
+  });
+  assert.equal(opened.B.workspace.files[0].content, "B newest from device D");
+  // The buffer now holds what opened, at the server's revision.
+  assert.equal(a.buffer("B").files[0].content, "B newest from device D");
+  assert.equal(a.buffer("B").revision, 5);
+  assert.equal(
+    answerBuffer.readKept(a.context.localStorage, "s1", "B").files[0].content,
+    "B old from device A"
+  );
+  a.tick();
+  await flush();
+  assert.deepEqual(
+    a.puts.slice(1).map((put) => put.label),
+    [],
+    "the backup sent the stale buffer over the newer copy"
+  );
+});
+
+test("the backup never sends a buffer older than the copy the server is known to hold", async () => {
+  const r = room(["A"]);
+  r.context.draftRevisionsRef.current.A = 2;
+  r.type("A", "stale text at 2");
+  answerBuffer.noteConfirmed(r.context.localStorage, "s1", "A", {
+    revision: 5,
+    fingerprint: "cpp\nnewer",
+  });
+  r.context.serverDraftRef.current.A = "cpp\nnewer";
+  r.tick();
+  await flush();
+  assert.equal(r.puts.length, 0);
+});
+
+test("a restore of five problems rewrites every opened buffer and backs up only the newer ones", async () => {
+  const labels = ["A", "B", "C", "D", "E"];
+  const r = room(labels);
+  // This device's buffers: A ahead of the server, B behind, C equal and the
+  // same, D tied with another device's copy, E with no server copy.
+  const at = (label, revision, text) => {
+    r.context.draftRevisionsRef.current[label] = revision;
+    r.type(label, text);
+  };
+  at("A", 6, "A device newer");
+  at("B", 2, "B device older");
+  at("C", 4, "C same");
+  at("D", 5, "D device");
+  answerBuffer.noteSend(r.context.localStorage, "s1", "D", {
+    revision: 5,
+    fingerprint: "cpp\nD device",
+  });
+  at("E", 1, "E only here");
+  const servers = {
+    A: { source: "A server", language: "cpp", client_revision: 5 },
+    B: { source: "B server newer", language: "cpp", client_revision: 4 },
+    C: { source: "C same", language: "cpp", client_revision: 4 },
+    D: { source: "D other device", language: "cpp", client_revision: 5 },
+  };
+  const opened = r.restore(servers);
+  const text = (label) => opened[label].workspace.files[0].content;
+  assert.deepEqual(labels.map(text), [
+    "A device newer",
+    "B server newer",
+    "C same",
+    "D other device",
+    "E only here",
+  ]);
+  // Buffers hold what opened; server copies at the server's revision.
+  assert.deepEqual(
+    labels.map((label) => [r.buffer(label).files[0].content, r.buffer(label).revision]),
+    [
+      ["A device newer", 6],
+      ["B server newer", 4],
+      ["C same", 4],
+      ["D other device", 5],
+      ["E only here", 1],
+    ]
+  );
+  // Records: the server copies opened are confirmed.
+  const confirmed = (label) =>
+    answerBuffer.readRecords(r.context.localStorage, "s1", label).confirmed;
+  assert.deepEqual(confirmed("B"), { revision: 4, fingerprint: "cpp\nB server newer" });
+  assert.deepEqual(confirmed("D"), { revision: 5, fingerprint: "cpp\nD other device" });
+  assert.equal(confirmed("A"), undefined);
+  // Kept copies only where a different device text lost.
+  const kept = (label) =>
+    answerBuffer.readKept(r.context.localStorage, "s1", label)?.files[0].content;
+  assert.deepEqual(labels.map(kept), [
+    undefined,
+    "B device older",
+    undefined,
+    "D device",
+    undefined,
+  ]);
+  // The next tick backs up the work only this device has: A and E.
+  r.tick();
+  await flush();
+  assert.equal(r.puts[0].label, "A");
+  r.puts[0].resolve({ source: "A device newer", language: "cpp", client_revision: 7 });
+  await flush();
+  assert.equal(r.puts[1].label, "E");
+  r.puts[1].resolve({ source: "E only here", language: "cpp", client_revision: 2 });
+  await flush();
+  assert.deepEqual(
+    r.puts.map((put) => put.label),
+    ["A", "E"]
+  );
+});
+
+// Review F5 (M9): the restore records the opened server copy as confirmed, so
+// typing after it is this device's own work on the next start.
+test("typing after a restore that opened another device's copy survives a crash", async () => {
+  const r = room(["A"]);
+  r.context.draftRevisionsRef.current.A = 4;
+  r.type("A", "A5");
+  r.tick();
+  await flush();
+  r.puts[0].reject(new ApiError(0)); // in flight {5, A5}, never landed
+  await flush();
+  const x = { source: "X", language: "cpp", client_revision: 5 }; // B wrote X at 5
+  r.restore({ A: x });
+  assert.equal(answerBuffer.readKept(r.context.localStorage, "s1", "A").files[0].content, "A5");
+  r.type("A", "Y"); // typed after the restore, then the app dies
+  const reopened = r.restore({ A: x });
+  assert.equal(reopened.A.workspace.files[0].content, "Y");
 });

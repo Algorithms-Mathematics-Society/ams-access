@@ -1,8 +1,15 @@
 import {
   activeContent,
   chooseRestore,
+  keep,
+  noteConfirmed,
+  readKept,
+  readRecords,
   sameContent,
+  serverIsOurs,
+  write,
   type BufferedAnswer,
+  type KeyValueStore,
   type BufferedFile,
   type ServerDraft,
 } from "./answer-buffer.ts";
@@ -98,6 +105,60 @@ export function restoreDraftWorkspace(
     recovered: false,
     superseded,
   };
+}
+
+/**
+ * One problem's restore, as the room runs it for every problem on the paper.
+ *
+ * When the server's copy opens, the device buffer is rewritten with it at the
+ * server's revision. The buffer used to be rewritten only for the problem on
+ * screen, so for any other problem the backup sent the stale buffer over the
+ * newer copy that had just won. A different buffer that lost is kept aside
+ * first (`keep`); if that cannot be stored, nothing is rewritten and the
+ * problem is `held`: the room keeps the text in memory, offers it back, and
+ * neither writes nor backs up that problem until the candidate chooses.
+ */
+export function restoreProblem(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string,
+  mainName: string,
+  buffered: BufferedAnswer | null,
+  server: ServerDraft | null,
+  serverFingerprint: string | undefined
+) {
+  const ours =
+    server && serverFingerprint !== undefined
+      ? serverIsOurs(
+          readRecords(store, sessionId, questionId),
+          server.client_revision,
+          serverFingerprint
+        )
+      : null;
+  const workspace = restoreDraftWorkspace(questionId, mainName, buffered, server, ours);
+  let kept = readKept(store, sessionId, questionId);
+  let held = false;
+  if (workspace?.superseded && buffered) {
+    held = !keep(store, sessionId, questionId, buffered);
+    kept = buffered;
+  }
+  if (!held && server && serverFingerprint !== undefined && workspace && !workspace.recovered) {
+    held = !write(store, sessionId, questionId, {
+      language: workspace.language,
+      files: workspace.files,
+      activeFileId: workspace.activeFileId,
+      ...(workspace.entrypoint ? { entrypoint: workspace.entrypoint } : {}),
+      savedAtMs: Date.now(),
+      revision: server.client_revision,
+    });
+    // Only once the buffer holds it: typing from here builds on that copy.
+    if (!held)
+      noteConfirmed(store, sessionId, questionId, {
+        revision: server.client_revision,
+        fingerprint: serverFingerprint,
+      });
+  }
+  return { workspace, kept, held };
 }
 
 /** How often the device buffer is backed up to the server, when it changed. */
