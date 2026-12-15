@@ -83,8 +83,8 @@ test("after a 401 exit, the next participant inherits none of the previous one's
   assert.equal(currentToken(), null);
   assert.equal(cacheClears, 1, "the cached contest list carries no identity");
   // Gone at the exit itself: nothing about A is needed to sign A back in.
+  // The session records stay, marked as A's, until the next sign-in.
   for (const key of [
-    STORAGE_KEYS.LAST_SESSION,
     STORAGE_KEYS.DISPLAY_NAME,
     STORAGE_KEYS.ACTIVE_CONTEST,
     STORAGE_KEYS.ACTIVE_CONTEST_TITLE,
@@ -98,6 +98,21 @@ test("after a 401 exit, the next participant inherits none of the previous one's
   assert.equal(localStorage.getItem(STORAGE_KEYS.DEVICE_ID), "device-1");
   assert.equal(localStorage.getItem(bufferKey("session-of-A", "P1")), "draft of A");
 });
+
+// Review item 3: the room's 401, then Home's "Sign in" button, is two expired
+// exits in a row; the second has no token and must not erase whose records
+// these are.
+for (const next of [A, B])
+  test(`401 in the room, Back to home, Sign in: ${next === A ? "the same participant keeps" : "someone else does not get"} the session records`, async () => {
+    candidateAFinished();
+    endParticipantSession("expired", clearCache); // in the room
+    endParticipantSession("expired", clearCache); // Home's Sign in button
+    await signIn(next);
+    const kept = next === A;
+    assert.equal(Boolean(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION)), kept);
+    assert.equal(Boolean(localStorage.getItem(STORAGE_KEYS.LAST_SESSION)), kept);
+    assert.equal(localStorage.getItem(bufferKey("session-of-A", "P1")), "draft of A");
+  });
 
 test("the same participant signing back in after a 401 keeps the session to resume and their drafts", async () => {
   candidateAFinished();

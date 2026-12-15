@@ -212,6 +212,11 @@ const PARTICIPANT_RECORD_KEYS: readonly string[] = [
 ];
 // Whose resume record an expired sign-in left behind.
 const RESUME_OWNER_KEY = "ams_resume_owner";
+// The session records an expired sign-in keeps for the same participant.
+const SESSION_RECORD_KEYS: readonly string[] = [
+  STORAGE_KEYS.ACTIVE_SESSION,
+  STORAGE_KEYS.LAST_SESSION,
+];
 
 /**
  * The one way a participant stops being signed in on this device. Every
@@ -223,8 +228,9 @@ const RESUME_OWNER_KEY = "ams_resume_owner";
  * - `replaced`: someone else signs them out at the launch gate. Their unsent
  *   drafts stay: the person at the keyboard cannot answer for them.
  * - `expired`: the server refused the token. The same person usually signs
- *   straight back in, so the session to resume and the drafts stay, marked
- *   with their owner; `studentLogin` drops the record for anyone else.
+ *   straight back in, so the session records (resume and last finished) and
+ *   the drafts stay, marked with their owner; `studentLogin` drops them for
+ *   anyone else, or when the owner is unknown.
  *
  * `clearCache` drops cached responses, whose keys carry no identity.
  */
@@ -245,7 +251,7 @@ export function endParticipantSession(
         key === STORAGE_KEYS.THEME ||
         (kind !== "signed-out" && isBufferKey(key)) ||
         (kind === "expired" &&
-          (key === STORAGE_KEYS.ACTIVE_SESSION || !PARTICIPANT_RECORD_KEYS.includes(key)));
+          (SESSION_RECORD_KEYS.includes(key) || !PARTICIPANT_RECORD_KEYS.includes(key)));
       if (kept) continue;
       try {
         store.removeItem(key);
@@ -253,8 +259,15 @@ export function endParticipantSession(
         // Keep clearing other keys if this one is blocked.
       }
     }
-    if (kind === "expired" && store.getItem(STORAGE_KEYS.ACTIVE_SESSION))
-      store.setItem(RESUME_OWNER_KEY, owner ?? "");
+    // Marked only with a known owner, and never re-marked: a second expired
+    // exit (Home's "Sign in" after the room's 401) has no token to read.
+    if (
+      kind === "expired" &&
+      owner &&
+      !store.getItem(RESUME_OWNER_KEY) &&
+      SESSION_RECORD_KEYS.some((key) => store.getItem(key))
+    )
+      store.setItem(RESUME_OWNER_KEY, owner);
   } catch {
     // Storage may refuse even enumeration; the token is already gone.
   }
