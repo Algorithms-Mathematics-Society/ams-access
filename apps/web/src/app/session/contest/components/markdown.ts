@@ -256,6 +256,8 @@ const EXAMPLE_WORDS = new Set([
   ...EXPLANATION_WORDS,
   ...["input", "inputs", "output", "outputs", "i", "o", "io", "test", "tests", "case", "cases"],
   ...["testcase", "testcases", "data", "and", "with", "worked", "of", "notes", "note"],
+  // Interactive problems: "Sample interaction", "Example interaction".
+  ...["interaction", "interactions"],
 ]);
 const CONSTRAINT_KEYS = ["constraint", "constraints", "limit", "limits"];
 const CONSTRAINT_WORDS = new Set([
@@ -311,7 +313,7 @@ const ORDINAL_TAIL =
 
 /** sectionKind, plus headings with a descriptive tail (V17): "Time Limit: 2
  *  seconds", "Sample 1 - small case", "Constraints - Easy Version", "Sample
- *  Input for the first test". The head before the first colon or spaced dash
+ *  Input for the first test". The head before the first colon, comma or spaced dash
  *  (hyphen, en or em dash) decides whatever the tail says, so a head that
  *  does not qualify ("Speed Limits: Part 2", "Sorting - Sample Sort") still
  *  opens nothing. */
@@ -321,7 +323,7 @@ function headingKind(text: string, words: string[]): "examples" | "constraints" 
   // Whitespace runs collapsed first, so the separator and tail patterns below
   // never rescan a long run of spaces (review round 4: 50,000 spaces took 10 s).
   const flat = text.replace(/\s+/g, " ");
-  const head = flat.split(/:|\s[-\u2013\u2014]\s/)[0].replace(ORDINAL_TAIL, "");
+  const head = flat.split(/[:,]|\s[-\u2013\u2014]\s/)[0].replace(ORDINAL_TAIL, "");
   return head === flat ? null : sectionKind(headingWords(head));
 }
 

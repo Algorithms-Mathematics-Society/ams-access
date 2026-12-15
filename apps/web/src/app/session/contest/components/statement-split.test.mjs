@@ -437,6 +437,11 @@ test("a long run of spaces in a heading line is read in linear time", () => {
 // says, and a qualifying heading may end "for the first test".
 const describedHeadings = {
   examples: [
+    // Review round 4: interactive problems name their samples "interaction".
+    "Sample interaction",
+    "Example interaction",
+    "Sample Interactions",
+    "Example Interaction 1",
     "Sample Input for the first test",
     "Sample Output for the first test",
     "Sample 1 - small case",
@@ -446,6 +451,10 @@ const describedHeadings = {
     "Sample Input for the 2nd test",
   ],
   constraints: [
+    // Review round 4: a comma separates head and tail like a colon.
+    "Constraints, Easy Version",
+    "Constraints, Hard Version",
+    "Time Limit, per test",
     "Time Limit: 2 seconds",
     "Memory Limit: 256 MB",
     "Constraints - Easy Version",
@@ -454,6 +463,9 @@ const describedHeadings = {
   ],
   none: [
     "Sorting - Sample Sort",
+    "Sorting, Sample Sort",
+    "Speed Limits, Part 2",
+    "Interaction",
     "Speed Limits: Part 2",
     "Speed Limits",
     "Sample Sort",
