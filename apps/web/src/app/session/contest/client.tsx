@@ -4949,7 +4949,7 @@ export default function ContestPageClient() {
       ? "An invigilator ended this session."
       : "This session has already been submitted."
     : sessionReopen !== "idle"
-      ? reopenNotice(sessionReopen)
+      ? reopenNotice(sessionReopen, unsavedOnDevice.length === 0)
       : bellRung
         ? bellNotice()
         : !paperIsOpen({ endsAtMs: null, phase: contestPhase })

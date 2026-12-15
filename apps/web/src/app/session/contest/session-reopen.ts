@@ -43,9 +43,16 @@ export function createSessionReopener(onChange: (state: ReopenState) => void) {
   };
 }
 
-export function reopenNotice(state: ReopenState): string | null {
+export function reopenNotice(state: ReopenState, savedOnDevice: boolean): string | null {
   if (state === "idle") return null;
+  // Only a device save that succeeded is described as safe (V-05). With
+  // unsaved work the candidate is not sent out of the room to re-enter.
+  const saved = savedOnDevice
+    ? "Your code is saved on this device."
+    : "Your latest code is not saved on this device yet: keep this window open.";
   return state === "reopening"
-    ? "The contest is running again. Reconnecting your session. Your code is saved on this device."
-    : "The contest is running again, but your session could not be reopened yet. AMS Access keeps trying every minute. To rejoin now, choose Leave workspace and enter the contest again from Home. Your code is saved on this device.";
+    ? `The contest is running again. Reconnecting your session. ${saved}`
+    : savedOnDevice
+      ? `The contest is running again, but your session could not be reopened yet. AMS Access keeps trying every minute. To rejoin now, choose Leave workspace and enter the contest again from Home. ${saved}`
+      : `The contest is running again, but your session could not be reopened yet. AMS Access keeps trying every minute. ${saved} Ask an invigilator before you leave.`;
 }

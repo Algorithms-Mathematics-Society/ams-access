@@ -65,7 +65,10 @@ test("the heartbeat hands every reply to the reopener, which the room locks on",
     /const editorLocked =[^;]*sessionReopen !== "idle"/,
     "an abandoned session in a running contest must not leave an unlocked editor"
   );
-  assert.match(source, /sessionReopen !== "idle"\s*\? reopenNotice\(sessionReopen\)/);
+  assert.match(
+    source,
+    /sessionReopen !== "idle"\s*\? reopenNotice\(sessionReopen, unsavedOnDevice\.length === 0\)/
+  );
   // The replay is the entry gate's own request: same route, same attempt id.
   assert.match(source, /reopenerRef\.current\?\.\(live, replayEntry\)/);
   const replay = /async function replayEntry\(\) \{[\s\S]*?\n  \}\n/.exec(source)?.[0] ?? "";
@@ -130,16 +133,54 @@ test("the ordinary end of a contest is not a reopen, and a server that revives t
 });
 
 test("the candidate is told what is happening and how to get back in", () => {
-  assert.equal(reopenNotice("idle"), null);
-  assert.match(reopenNotice("reopening"), /running again/i);
-  assert.match(reopenNotice("reopening"), /reconnecting your session/i);
-  const failed = reopenNotice("failed");
+  assert.equal(reopenNotice("idle", true), null);
+  assert.match(reopenNotice("reopening", true), /running again/i);
+  assert.match(reopenNotice("reopening", true), /reconnecting your session/i);
+  const failed = reopenNotice("failed", true);
   assert.match(failed, /could not be reopened/i);
   assert.match(failed, /keeps trying/i);
   assert.match(failed, /Leave workspace.*enter the contest again/i);
-  for (const notice of [reopenNotice("reopening"), failed]) {
+  for (const notice of [reopenNotice("reopening", true), failed]) {
     assert.match(notice, /saved on this device/i);
     assert.doesNotMatch(notice, /abandon|409|\u2014/i);
+  }
+});
+
+// V-05: a device write that failed is never called saved, and a candidate
+// with unsaved work is not sent out of the room to re-enter.
+test("with unsaved work on the device, the reopen notices make no safety claim and do not send the candidate out", () => {
+  for (const state of ["reopening", "failed"]) {
+    const notice = reopenNotice(state, false);
+    assert.doesNotMatch(notice, /Your code is saved on this device/);
+    assert.match(notice, /not saved on this device/);
+    assert.doesNotMatch(notice, /Leave workspace/);
+    assert.doesNotMatch(notice, /\u2014/);
+  }
+});
+
+test("the room passes its real device-save state into the reopen notice", () => {
+  const expression = /const judgingUnavailableReason =[\s\S]*?;\n/.exec(source)?.[0];
+  assert.ok(expression);
+  const js = ts.transpileModule(expression, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  for (const state of ["reopening", "failed"]) {
+    const context = {
+      sessionEnded: null,
+      sessionReopen: state,
+      bellRung: false,
+      contestPhase: "running",
+      editorLocked: true,
+      unsavedOnDevice: ["A"],
+      reopenNotice,
+      paperIsOpen: () => true,
+      bellNotice: () => "",
+      connectionDraftAssurance: () => "",
+    };
+    const value = new Function(...Object.keys(context), `${js}; return judgingUnavailableReason;`)(
+      ...Object.values(context)
+    );
+    assert.doesNotMatch(value, /Your code is saved on this device/);
   }
 });
 
