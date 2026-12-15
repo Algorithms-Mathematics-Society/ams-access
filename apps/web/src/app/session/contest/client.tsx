@@ -3045,7 +3045,9 @@ export default function ContestPageClient() {
         setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
         return;
       }
-      if (stale) setArmedReplay(null);
+      // Any press past this point settles the announcement for this problem,
+      // whether it replays the earlier code or sends the editor's.
+      setArmedReplay((current) => (current === qId ? null : current));
       // The settle window runs from the latest send whose outcome is unknown.
       // Recorded before every send (a crash mid-send leaves it unknown), and
       // put back when the API answers that send with a refusal (below).
@@ -5189,7 +5191,13 @@ export default function ContestPageClient() {
     judgingPending: submissionsList.some((s) =>
       isUiBlockingPending(s.status, s.created_at, serverNow())
     ),
-    armedReplay: armedReplay === currentQId,
+    // Derived on every render: an announced kept key for this problem whose
+    // code differs from the editor's.
+    armedReplay:
+      armedReplay === currentQId &&
+      submitKeyRef.current?.problemLabel === currentQId &&
+      submitKeyRef.current.idempotencyKey === staleReplayConfirmedRef.current?.key &&
+      submitKeyRef.current.source !== currentCode,
   });
   const runStatusLabelMap: Record<RunVerdict, string> = {
     QUEUED: "Queued",

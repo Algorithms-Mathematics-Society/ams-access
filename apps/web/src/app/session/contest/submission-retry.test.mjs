@@ -69,7 +69,7 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     activeProblemRef: { current: "A" },
     staleReplayConfirmedRef: { current: null },
     setArmedReplay: (label) => {
-      state.armedReplay = label;
+      state.armedReplay = typeof label === "function" ? label(state.armedReplay) : label;
     },
     SUBMIT_STALE_CONFIRM_MESSAGE,
     editorNote,
@@ -1314,4 +1314,35 @@ test("a replay sent 4 minutes after the first send still holds the key at 6 minu
   f.shared.now = T0 + 6 * 60_000;
   await f.submit();
   assert.equal(committed.length, 1, committed.map((r) => r.key).join(", "));
+});
+
+// Review round 5, F3: the reviewer's probe. A press under "Send earlier code
+// again" that finds the window over retires the key and sends the editor's
+// code; the label must not outlive the key.
+test("the armed label does not outlive the kept key it describes", async () => {
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    if (f.posts.length === 1) throw new Error("Request never arrived");
+    return {
+      uid: `attempt-${f.posts.length}`,
+      ...payload,
+      problem_label: payload.problemLabel,
+      status: "queued",
+      created_at: new Date(f.shared.now).toISOString(),
+      testcases: [],
+    };
+  };
+  f.state.listMySubmissions = async () => [];
+  await f.submit();
+  f.state.editorFiles = [{ id: "main", content: "answer two" }];
+  f.shared.now = T0 + 60_000;
+  await f.submit();
+  assert.equal(f.state.armedReplay, "A");
+  f.shared.now = T0 + 6 * 60_000;
+  await f.submit();
+  assert.equal(f.posts.at(-1).source, "answer two");
+  assert.equal(f.state.armedReplay, null);
 });

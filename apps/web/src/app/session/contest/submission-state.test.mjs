@@ -275,6 +275,9 @@ test("the Judging lock is measured on the server clock, whatever the device cloc
     submissionsList: [makeAttempt({ status: "QUEUED", created_at: createdAt })],
     armedReplay: null,
     currentQId: "A",
+    submitKeyRef: { current: null },
+    staleReplayConfirmedRef: { current: null },
+    currentCode: "",
   });
   assert.equal(button.label, "Judging…");
   assert.equal(button.disabled, true);
@@ -399,4 +402,43 @@ test("shouldPollVerdicts skips rows marked unreachable", async () => {
   assert.equal(shouldPollVerdicts([stuck], "B", NOW, new Set(["old"])), 0);
   assert.equal(shouldPollVerdicts([stuck], "A", NOW, new Set()), 2000);
   assert.equal(shouldPollVerdicts([stuck], "A", NOW), 2000);
+});
+
+// Review round 5, F3 (and mutation N10): "Send earlier code again" is derived
+// from the room's state on every render: an announced kept key for this
+// problem whose code differs from the editor's.
+test("the armed label shows only while an announced kept key differs from the editor", async () => {
+  const { readFileSync } = await import("node:fs");
+  const vm = await import("node:vm");
+  const ts = (await import("typescript")).default;
+  const { deriveSubmitButton } = await import("./submit-button.ts");
+  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const from = client.indexOf("  const submitButton = deriveSubmitButton({");
+  const to = client.indexOf("\n  });", from) + "\n  });".length;
+  const { outputText } = ts.transpileModule(`${client.slice(from, to)}\nsubmitButton;`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  });
+  const label = (overrides) =>
+    vm.runInNewContext(outputText, {
+      deriveSubmitButton,
+      isUiBlockingPending,
+      serverNow: () => 0,
+      isSubmitting: false,
+      submissionError: null,
+      sessionId: "s1",
+      isEditorEmpty: false,
+      submissionsList: [],
+      armedReplay: "A",
+      currentQId: "A",
+      submitKeyRef: { current: { problemLabel: "A", idempotencyKey: "k", source: "earlier" } },
+      staleReplayConfirmedRef: { current: { key: "k", at: 0 } },
+      currentCode: "edited",
+      ...overrides,
+    }).label;
+  assert.equal(label({}), "Send earlier code again");
+  assert.equal(label({ currentQId: "B" }), "Submit", "another problem");
+  assert.equal(label({ currentCode: "earlier" }), "Submit", "edited back to the kept code");
+  assert.equal(label({ submitKeyRef: { current: null } }), "Submit", "the key was retired");
+  assert.equal(label({ staleReplayConfirmedRef: { current: null } }), "Submit", "not announced");
+  assert.equal(label({ armedReplay: null }), "Submit");
 });
