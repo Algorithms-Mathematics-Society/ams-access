@@ -13,6 +13,8 @@ import {
   SUBMIT_NOT_COUNTED_MESSAGE,
   SUBMIT_NOT_STORED_MESSAGE,
   SUBMIT_UNKNOWN_MESSAGE,
+  SUBMIT_STALE_CONFIRM_MESSAGE,
+  editorNote,
 } from "./submission-state.ts";
 
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -64,6 +66,9 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
       return 0;
     },
     activeProblemRef: { current: "A" },
+    staleReplayConfirmedRef: { current: null },
+    SUBMIT_STALE_CONFIRM_MESSAGE,
+    editorNote,
     // The server clock, and the per-problem history read the handler uses to
     // settle a key whose earlier send has an unknown outcome (V-02).
     serverNow: () => shared.now ?? Date.now(),
@@ -300,6 +305,10 @@ for (const dimension of ["source", "problem", "language", "session"]) {
     if (dimension === "session") f.state.sessionId = "session-2";
     await f.submit();
     if (dimension === "source" || dimension === "language") {
+      // The first press only says the earlier code will be re-sent.
+      assert.equal(f.posts.length, 1);
+      assert.equal(f.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+      await f.submit();
       assert.equal(f.posts[0].idempotencyKey, f.posts[1].idempotencyKey);
       assert.equal(f.posts[1].source, f.posts[0].source);
       assert.equal(f.posts[1].language, f.posts[0].language);
@@ -589,7 +598,9 @@ test("B-02 while the outcome stays unknown the same key is replayed, across edit
   again.front = ["dropped", "dropped"];
   resumed.state.editorFiles[0].content = "newer edits";
   await resumed.submit();
-  assert.equal(resumed.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.equal(resumed.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+  await resumed.submit();
+  assert.equal(resumed.state.error, SUBMIT_UNKNOWN_MESSAGE + editorNote(true));
   await resumed.submit();
   assert.deepEqual([...again.keys(), ...api.keys()], ["key-1", "key-1"]);
   assert.equal(again.rows.size, 1, "four presses and replays, one submission");
@@ -1085,3 +1096,94 @@ for (const body of [null, {}, { uid: "a", status: null }, { uid: "a", status: 7 
     assert.equal(f.accepted.size, 1);
     assert.equal(f.state.submitKeyRef.current, null);
   });
+
+// Review item 4: a kept key re-sends the code it was minted with. When the
+// editor has changed since, the candidate is told before that earlier code is
+// sent again, and every outcome says the code now in the editor was not sent.
+const NOT_SENT = /The code now in the editor was not submitted\./;
+const SEND_IT = /Press Submit to send it\./;
+
+test("a stale replay is announced before the earlier code is sent, then confirmed", async () => {
+  const f = fixture();
+  await f.submit(); // accepted, reply lost: key-1 kept with "answer one"
+  f.state.editorFiles[0].content = "edited since";
+  await f.submit();
+  assert.equal(f.posts.length, 1, "nothing is sent on the announcing press");
+  assert.equal(f.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+  await f.submit();
+  assert.equal(f.posts[1].idempotencyKey, "key-1");
+  assert.equal(f.posts[1].source, "answer one");
+  assert.match(f.state.error, /Confirmed an earlier submission request/);
+  assert.match(f.state.error, NOT_SENT);
+  assert.match(f.state.error, SEND_IT);
+  await f.submit();
+  assert.equal(f.posts[2].idempotencyKey, "key-2");
+  assert.equal(f.posts[2].source, "edited since");
+  assert.equal(f.accepted.size, 2);
+});
+
+test("a stale replay that stays unknown says the editor's code was not sent", async () => {
+  const f = fixture();
+  await f.submit();
+  f.state.editorFiles[0].content = "edited since";
+  refusing(f, 409, "session is abandoned, not accepting submissions");
+  await f.submit(); // announced
+  await f.submit(); // sent, refused, kept
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+  assert.ok(f.state.error.startsWith(SUBMIT_UNKNOWN_MESSAGE));
+  assert.match(f.state.error, NOT_SENT);
+  assert.doesNotMatch(f.state.error, SEND_IT, "Submit replays the earlier code first");
+});
+
+test("a stale replay the server answers as failed says Submit now sends the editor's code", async () => {
+  const f = fixture();
+  await f.submit();
+  const api = amsApi(f);
+  api.rows.set("key-1", { uid: "sub-0", status: "failed" });
+  f.state.editorFiles[0].content = "edited since";
+  await f.submit();
+  await f.submit();
+  assert.ok(f.state.error.startsWith(SUBMIT_NOT_COUNTED_MESSAGE));
+  assert.match(f.state.error, NOT_SENT);
+  assert.match(f.state.error, SEND_IT);
+});
+
+test("an old stale key with no row in history sends the editor's code without asking", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  const post = f.state.submitSolution;
+  let lost = true;
+  f.state.submitSolution = async (...args) => {
+    if (lost) {
+      lost = false;
+      f.posts.push({ ...args[1] });
+      throw new Error("Request never arrived");
+    }
+    return post(...args);
+  };
+  await f.submit();
+  f.state.loseResponse = false;
+  f.state.listMySubmissions = async () => [];
+  f.state.editorFiles[0].content = "edited since";
+  f.shared.now += 6 * 60_000;
+  await f.submit();
+  assert.deepEqual(
+    f.posts.map((p) => [p.idempotencyKey, p.source]),
+    [
+      ["key-1", "answer one"],
+      ["key-2", "edited since"],
+    ]
+  );
+  assert.equal(f.state.error, null);
+});
+
+test("an old stale key whose history cannot be read is announced first", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  await f.submit(); // accepted, reply lost
+  f.state.editorFiles[0].content = "edited since";
+  f.shared.now += 6 * 60_000; // history unavailable in this fixture
+  await f.submit();
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+});

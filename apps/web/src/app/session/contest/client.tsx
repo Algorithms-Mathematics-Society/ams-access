@@ -100,6 +100,8 @@ import {
   isSubmitReceipt,
   keptKeyIsOld,
   SUBMIT_UNKNOWN_MESSAGE,
+  SUBMIT_STALE_CONFIRM_MESSAGE,
+  editorNote,
   uncertainRowPresent,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
@@ -763,6 +765,8 @@ export default function ContestPageClient() {
     before?: string[];
   } | null>(null);
   const acknowledgedSubmitKeysRef = useRef<Record<string, string>>({});
+  // The kept key whose earlier code the candidate was told would be re-sent.
+  const staleReplayConfirmedRef = useRef<string | null>(null);
   // Guards finish/teardown against duplicate clicks and submissions during exit.
   // Failed acknowledgements reset it so the candidate can explicitly retry.
   const exitInFlightRef = useRef(false);
@@ -2828,6 +2832,9 @@ export default function ContestPageClient() {
       [questions[activeQ].id]: { source: "submission" },
     }));
 
+    // Set when this press replays a kept key whose code differs from the
+    // editor's: every outcome then says the editor's code was not sent.
+    let stale = false;
     try {
       const qId = questions[activeQ].id;
       const draft = snapshot;
@@ -2928,17 +2935,18 @@ export default function ContestPageClient() {
       // A lost response must not make changed code (or another problem) reuse
       // the original attempt. Send the same snapshot used to select the key.
       const request = previousRequest;
-      if (
-        recoveredRetry &&
+      stale =
+        earlierUnknown &&
         (request.language !== submittedSource.language ||
           request.source !== submittedSource.source ||
           JSON.stringify(request.sourceFiles ?? null) !==
             JSON.stringify(submittedSource.sourceFiles ?? null) ||
-          request.entrypoint !== submittedSource.entrypoint)
-      ) {
-        setSubmissionError(
-          "Retrying your earlier unconfirmed submission. Your newer edits remain in the workspace."
-        );
+          request.entrypoint !== submittedSource.entrypoint);
+      // Say what will be sent before the earlier code is sent again.
+      if (stale && staleReplayConfirmedRef.current !== request.idempotencyKey) {
+        staleReplayConfirmedRef.current = request.idempotencyKey;
+        setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
+        return;
       }
       const post = () => {
         // Before every send: the settle window runs from the latest one.
@@ -2978,7 +2986,7 @@ export default function ContestPageClient() {
           await new Promise((resume) => setTimeout(resume, submitRetryDelayMs(refused)));
           if (!submissionOwner?.active || submissionOwner !== submissionRefreshRef.current) return;
           if (activeProblemRef.current !== qId) {
-            setSubmissionError(submitRefusal(refused).message);
+            setSubmissionError(submitRefusal(refused).message + (stale ? editorNote(true) : ""));
             return;
           }
           try {
@@ -3005,13 +3013,13 @@ export default function ContestPageClient() {
               localStorage.setItem(retryKey, JSON.stringify({ acknowledged: true }));
             }
           }
-          setSubmissionError(refusal.message);
+          setSubmissionError(refusal.message + (stale ? editorNote(!refusal.retireKey) : ""));
           return;
         }
       }
       // A success reply that names no row may still have created one (V-02).
       if (!isSubmitReceipt(created)) {
-        setSubmissionError(SUBMIT_UNKNOWN_MESSAGE);
+        setSubmissionError(SUBMIT_UNKNOWN_MESSAGE + (stale ? editorNote(true) : ""));
         return;
       }
 
@@ -3035,9 +3043,10 @@ export default function ContestPageClient() {
         setSubmissionError(
           "Submission accepted, but this device could not clear its retry record. A retry after restart may return this attempt; ask an invigilator if you need another."
         );
-      else if (recoveredRetry)
+      else if (recoveredRetry || stale)
         setSubmissionError(
-          "Confirmed an earlier submission request. Check the attempt list before submitting again."
+          "Confirmed an earlier submission request. Check the attempt list before submitting again." +
+            (stale ? editorNote(false) : "")
         );
       setSubmittedSources((prev) => ({
         ...prev,
@@ -3067,7 +3076,9 @@ export default function ContestPageClient() {
         setTestResults((previous) => ({ ...previous, [receipt.id]: receipt.testcases }));
       }
     } catch (err: any) {
-      setSubmissionError(err.message || "An unexpected error occurred.");
+      setSubmissionError(
+        (err.message || "An unexpected error occurred.") + (stale ? editorNote(true) : "")
+      );
       return;
     } finally {
       setIsSubmitting(false);

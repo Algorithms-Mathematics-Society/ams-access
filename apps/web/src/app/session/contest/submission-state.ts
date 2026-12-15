@@ -159,6 +159,19 @@ export const SUBMIT_NOT_STORED_MESSAGE =
 export const SUBMIT_UNKNOWN_MESSAGE =
   "The exam server did not confirm this submission. Press Submit again in a moment: it will not be counted twice.";
 
+/** Shown, with nothing sent, before a kept key re-sends code that differs
+ * from the editor's: a kept key always re-sends the code it was minted with. */
+export const SUBMIT_STALE_CONFIRM_MESSAGE =
+  "Your earlier submission of this problem was not confirmed. Press Submit again to send that earlier code once more: it cannot be counted twice. The code now in the editor is not sent until the earlier submission is settled.";
+
+/** Added to every outcome of a replay whose code differs from the editor's.
+ * `kept`: the earlier key is still kept, so the next press replays it again. */
+export function editorNote(kept: boolean): string {
+  return kept
+    ? " The code now in the editor was not submitted."
+    : " The code now in the editor was not submitted. Press Submit to send it.";
+}
+
 /**
  * How long to wait before the one replay of a key after an unexplained 503.
  * Sent at once, it met the same overload or restart that refused the first.
