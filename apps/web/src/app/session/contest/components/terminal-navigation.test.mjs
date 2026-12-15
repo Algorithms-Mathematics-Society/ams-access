@@ -348,3 +348,18 @@ test("all rows passing so far does not read as final while judging", () => {
   });
   assert.match(h.text(), /All visible tests passed\./);
 });
+
+// Audit D-04: on a problem with no sample tests, a Run is checked against
+// the hidden tests (ams-api `_sample_only`, deliberate). The pane must say so
+// rather than tell the candidate to check against sample cases.
+test("a problem with no samples says what Run checks", () => {
+  const h = harness();
+  h.render({ resultSelection: { source: "run" }, sampleExamples: [] });
+  assert.match(h.results().emptyHint, /no sample tests/);
+  assert.match(h.results().emptyHint, /hidden tests/);
+  assert.match(h.results().emptyHint, /not a submission/);
+  assert.equal(h.results().noSamples, true);
+  h.render({ sampleExamples: [{ input: "1", output: "1" }] });
+  assert.equal(h.results().emptyHint, "Run your code to check it against the sample cases.");
+  assert.equal(h.results().noSamples, false);
+});

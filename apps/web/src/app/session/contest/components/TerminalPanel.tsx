@@ -237,6 +237,8 @@ export function TerminalPanel({
     setActiveTab(resultSelection?.source === "run" ? runMode : "all");
   }, [resultSelection, problemLabel, runMode]);
 
+  // Loaded and empty: the problem has no sample tests (audit D-04).
+  const noSamples = Array.isArray(sampleExamples) && sampleExamples.length === 0;
   const viewingRun = (resultSelection?.source ?? (latestAttempt ? "submission" : "run")) === "run";
   // The custom tab is always about the run that was started from it. A
   // submission's results belong under "Test Result", not beneath the inputs
@@ -536,11 +538,14 @@ export function TerminalPanel({
                 points={!showRun && cpScoring === "ioi" ? (latestAttempt?.score ?? null) : null}
                 failureNote={latestAttempt?.error_message}
                 stale={showRun && Boolean(view.sourceChanged)}
+                noSamples={noSamples}
                 emptyHint={
                   custom
                     ? "Run your custom cases to see their output."
                     : showRun
-                      ? "Run your code to check it against the sample cases."
+                      ? noSamples
+                        ? "This problem has no sample tests. Run checks your code against the hidden tests and is not a submission; Submit to score."
+                        : "Run your code to check it against the sample cases."
                       : "Nothing submitted for this problem yet."
                 }
                 onRunAsCustom={custom ? undefined : onRunSampleAsCustom}

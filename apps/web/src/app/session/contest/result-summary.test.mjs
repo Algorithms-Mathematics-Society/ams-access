@@ -222,3 +222,18 @@ test("a failed judging shows the server's sentence and never contradicts it", ()
   const terminal = readFileSync(new URL("./components/TerminalPanel.tsx", import.meta.url), "utf8");
   assert.match(terminal, /failureNote=\{latestAttempt\?\.error_message\}/);
 });
+
+// Audit D-04: a Run on a problem with no samples comes back with the hidden
+// set's verdict and no rows. It is explained, and no runtime of 0 ms is shown.
+test("a no-sample Run says it was checked against the hidden tests and is not a submission", () => {
+  const run = renderedPanel({ verdict: "AC", runtimeMs: 0, tests: [], noSamples: true });
+  assert.match(run, /no sample tests/);
+  assert.match(run, /checked against the hidden tests and is not a submission/);
+  assert.match(run, /Submit to score/);
+  assert.doesNotMatch(run, /Runtime: 0 ms/);
+  const withSamples = renderedPanel({ verdict: "AC", runtimeMs: 12, tests: [] });
+  assert.doesNotMatch(withSamples, /hidden tests/);
+  // A submission is never described as a Run.
+  const submitted = renderedPanel({ verdict: "AC", submitted: true, tests: [], noSamples: true });
+  assert.doesNotMatch(submitted, /not a submission/);
+});
