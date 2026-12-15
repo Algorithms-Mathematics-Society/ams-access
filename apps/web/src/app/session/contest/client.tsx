@@ -2922,10 +2922,11 @@ export default function ContestPageClient() {
           // Not at once: it would meet whatever refused the first. Submit stays
           // busy meanwhile. Gone from the room or the problem by then: no send,
           // the key is kept for the next press.
-          await new Promise((resume) => setTimeout(resume, submitRetryDelayMs(caught)));
+          const refused = caught;
+          await new Promise((resume) => setTimeout(resume, submitRetryDelayMs(refused)));
           if (!submissionOwner?.active || submissionOwner !== submissionRefreshRef.current) return;
           if (activeProblemRef.current !== qId) {
-            setSubmissionError(submitRefusal(caught).message);
+            setSubmissionError(submitRefusal(refused).message);
             return;
           }
           try {
