@@ -3052,6 +3052,7 @@ export default function ContestPageClient() {
       // Recorded before every send (a crash mid-send leaves it unknown), and
       // put back when the API answers that send with a refusal (below).
       let beforeThisSend = request.lastSentAt;
+      let thisSendAt: number | undefined;
       const recordSend = (at: number | undefined) => {
         request.lastSentAt = at;
         try {
@@ -3060,9 +3061,25 @@ export default function ContestPageClient() {
           // The key itself is stored; only the window would start earlier.
         }
       };
+      // Undo this send's record after the API refused it, only while the
+      // stored record still describes this very send (same key, this send's
+      // time) and this screen still owns submissions: a newer screen's later
+      // uncertain send must keep its own window.
+      const putBack = () => {
+        if (!submissionOwner?.active || submissionOwner !== submissionRefreshRef.current) return;
+        try {
+          const stored = JSON.parse(localStorage.getItem(retryKey) ?? "null");
+          if (stored?.idempotencyKey !== request.idempotencyKey || stored.lastSentAt !== thisSendAt)
+            return;
+        } catch {
+          return;
+        }
+        recordSend(beforeThisSend);
+      };
       const post = () => {
         beforeThisSend = request.lastSentAt;
-        recordSend(serverNow());
+        thisSendAt = serverNow();
+        recordSend(thisSendAt);
         return submitSolution(request.sessionId, {
           problemLabel: request.problemLabel,
           language: request.language,
@@ -3109,7 +3126,7 @@ export default function ContestPageClient() {
           let refusal = submitRefusal(refused, earlierUnknown);
           // A refused replay: a finished request that made no row.
           if (refusal.resolve) {
-            recordSend(beforeThisSend);
+            putBack();
             const last = request.lastSentAt ?? request.sentAt;
             refusal = {
               ...refusal,

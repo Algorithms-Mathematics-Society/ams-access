@@ -1372,3 +1372,96 @@ test("the announcement guard is timed on the monotonic clock, not the server's",
   await f.submit();
   assert.equal(f.posts.length, 2);
 });
+
+// Review round 5, F5: the put-back after a refused send is a compare-and-set.
+// The reviewer's probe: a late refusal from an earlier mount must not rewind
+// a newer uncertain send made by the next mount.
+test("a late refusal from an earlier mount does not rewind a newer uncertain send", async () => {
+  const shared = { accepted: new Map(), posts: [], store: new Map(), nextKey: 0 };
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  shared.now = T0;
+  const a = fixture(shared);
+  let answerA;
+  a.state.submitSolution = async (_s, payload) => {
+    shared.posts.push({ ...payload });
+    if (shared.posts.length === 1) throw new Error("Request never arrived");
+    return new Promise((_ok, fail) => {
+      answerA = fail;
+    });
+  };
+  await a.submit();
+  shared.now = T0 + 4 * 60_000;
+  const pendingA = a.submit();
+  await Promise.resolve();
+  const b = fixture(shared);
+  shared.now = T0 + 4 * 60_000 + 20_000;
+  b.state.submitSolution = async (_s, payload) => {
+    shared.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await b.submit();
+  const afterB = JSON.parse(shared.store.get(RETRY_KEY)).lastSentAt;
+  assert.equal(afterB, T0 + 4 * 60_000 + 20_000);
+  const refusal = new a.state.ProctorApiError("Too many submissions");
+  refusal.status = 429;
+  refusal.code = "";
+  answerA(refusal);
+  await pendingA;
+  assert.equal(JSON.parse(shared.store.get(RETRY_KEY)).lastSentAt, afterB);
+});
+
+// Mutation N12: after an unexplained 503 the automatic replay is refused; the
+// put-back restores the time of that 503's send, not the time before it.
+test("a refused replay after a bare 503 keeps the 503's send as the last uncertain one", async () => {
+  const f = fixture();
+  const sendTimes = [];
+  let calls = 0;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    sendTimes.push(JSON.parse(f.shared.store.get(RETRY_KEY)).lastSentAt);
+    const error = new f.state.ProctorApiError(
+      calls++ === 0 ? "Request failed (503)." : "contest is not running"
+    );
+    error.status = calls === 1 ? 503 : 409;
+    error.code = "";
+    throw error;
+  };
+  await f.submit();
+  assert.equal(f.posts.length, 2);
+  assert.notEqual(sendTimes[0], sendTimes[1]);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).lastSentAt, sendTimes[0]);
+});
+
+test("a refusal answered after the submission owner changed does not touch the record", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  const before = f.shared.store.get(RETRY_KEY);
+  let answer;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    return new Promise((_ok, fail) => {
+      answer = fail;
+    });
+  };
+  f.shared.now += 60_000;
+  const pending = f.submit();
+  await Promise.resolve();
+  const sent = f.shared.store.get(RETRY_KEY);
+  assert.notEqual(sent, before);
+  f.state.submissionRefreshRef.current = {
+    active: true,
+    sessionId: "session-1",
+    accepted: new Map(),
+  };
+  const refusal = new f.state.ProctorApiError("Too many submissions");
+  refusal.status = 429;
+  refusal.code = "";
+  answer(refusal);
+  await pending;
+  assert.equal(f.shared.store.get(RETRY_KEY), sent, "an obsolete screen rewound the record");
+});
