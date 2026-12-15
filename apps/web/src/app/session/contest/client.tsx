@@ -5367,15 +5367,16 @@ export default function ContestPageClient() {
     showMediaToggleWarning && !leaveConfirm && !networkOverlayActive && timeUpState === "idle",
     cancelMediaToggle
   );
-  // The neutral entry screen (D-01) shows only a pending announcement and the
-  // camera warning of the room's overlays, so only those may hide Help there:
-  // it is the way to an organizer while it waits.
+  // The neutral entry screen (D-01) shows only the camera warning of the
+  // room's overlays, so only that may hide Help there: it is the way to an
+  // organizer while it waits. Announcements are not shown there (known
+  // difference, follow-up PR): they load with the contest, after the probe.
   const neutralEntry = showTeamLobby && teamRoundUnresolved(lobbyState);
   const supportChatActive =
     showSupportChat &&
     timeUpState === "idle" &&
     (neutralEntry
-      ? !announcementActive && !showMediaToggleWarning
+      ? !showMediaToggleWarning
       : !criticalOverlayActive &&
         !networkOverlayActive &&
         !showMediaToggleWarning &&
@@ -5527,14 +5528,6 @@ export default function ContestPageClient() {
     />
   );
 
-  const announcementOverlay = pendingAnnouncement && timeUpState === "idle" && (
-    <AnnouncementOverlay
-      announcement={pendingAnnouncement}
-      onAcknowledge={acknowledgeCurrent}
-      busy={ackBusy}
-      dialogRef={announcementDialogRef}
-    />
-  );
   const mediaToggleWarning = showMediaToggleWarning && (
     <ContestOverlay labelId="media-toggle-warning-title" dialogRef={mediaWarningDialogRef}>
       <VStack gap={3}>
@@ -5576,7 +5569,6 @@ export default function ContestPageClient() {
             {cameraTile}
           </div>
         </BootScreen>
-        {announcementOverlay}
         {mediaToggleWarning}
       </>,
       false
@@ -6292,7 +6284,14 @@ export default function ContestPageClient() {
       {/* Above the rest: whatever else is on screen, a postponement is the
           thing the candidate most needs to read. Suppressed only once the
           paper is over, when the finish receipt owns the screen. */}
-      {announcementOverlay}
+      {pendingAnnouncement && timeUpState === "idle" && (
+        <AnnouncementOverlay
+          announcement={pendingAnnouncement}
+          onAcknowledge={acknowledgeCurrent}
+          busy={ackBusy}
+          dialogRef={announcementDialogRef}
+        />
+      )}
 
       {mediaToggleWarning}
 

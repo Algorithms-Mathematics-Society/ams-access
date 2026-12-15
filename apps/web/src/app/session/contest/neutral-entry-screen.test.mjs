@@ -19,18 +19,13 @@ let neutral;
   ts.forEachChild(node, visit);
 })(ast);
 
-test("the neutral screen shows a pending announcement and the camera warning, as the lobby did", () => {
+test("the neutral screen shows the camera warning its tile can raise", () => {
   assert.ok(neutral, "the neutral entry screen's return exists");
   const screen = neutral.thenStatement.getText(ast);
-  assert.match(screen, /\{announcementOverlay\}/, "pending announcement");
-  assert.match(screen, /\{mediaToggleWarning\}/, "camera-off warning its tile can raise");
-  // The announcement stays undismissable: it is a contest overlay with no
-  // dismiss callback, so the Escape rule (escape-ownership.ts) never lets
-  // Escape reach it.
-  assert.match(
-    source,
-    /useFocusTrap<HTMLDivElement>\(\s*announcementActive && timeUpState === "idle"\s*\)/
-  );
+  assert.match(screen, /\{mediaToggleWarning\}/, "camera-off warning");
+  // Known difference (round 4): announcements load with the contest, which
+  // waits for the team probe, so the neutral screen does not render them.
+  assert.doesNotMatch(screen, /Announcement/i);
 });
 
 test("Help is one keyed instance on every screen, so typed text survives the hand-over", () => {
