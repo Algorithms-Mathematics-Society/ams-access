@@ -1159,17 +1159,23 @@ fn flush_spool_on_exit(store: Option<&'static event_store::EventStore>, limit: D
     let Some(store) = store else {
         return;
     };
+    run_bounded_on_own_thread(limit, move || {
+        tauri::async_runtime::block_on(async {
+            if let Ok(client) = event_upload_client() {
+                flush_all_backlogs(&client, store, limit).await;
+            }
+        })
+    });
+}
+/// Runs `work` on its own thread and waits for it at most `limit` plus a
+/// small margin; a panic in it is contained. The work is abandoned, not
+/// cancelled, when the wait ends.
+fn run_bounded_on_own_thread(limit: Duration, work: impl FnOnce() + Send + 'static) {
     let (done, finished) = std::sync::mpsc::channel::<()>();
     let spawned = std::thread::Builder::new()
         .name("ams-exit-event-flush".into())
         .spawn(move || {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                tauri::async_runtime::block_on(async {
-                    if let Ok(client) = event_upload_client() {
-                        flush_all_backlogs(&client, store, limit).await;
-                    }
-                })
-            }));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
             let _ = done.send(());
         });
     if spawned.is_ok() {
@@ -3313,22 +3319,38 @@ async fn log_proctoring_event(
         .map(str::to_owned);
     event_recorder()?
         .submit(move || {
-            // The webview may have given up waiting and queued this signal
-            // itself (see `claim_for_webview`): then this copy is not written.
-            if let Some(id) = &claim {
-                if !claim_event(id, EventClaim::Recorder) {
-                    return Err(EVENT_CLAIMED_BY_WEBVIEW.into());
-                }
-            }
             // Ordered with configure_event_stream on the same recorder queue.
             let bound = event_record_binding()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_some();
-            record_proctoring_event_now(Some(&app), &event_kind, &event_detail, event_payload, ts)?;
-            webview_record_outcome(bound)
+            write_webview_event(claim.as_deref(), bound, || {
+                record_proctoring_event_now(
+                    Some(&app),
+                    &event_kind,
+                    &event_detail,
+                    event_payload,
+                    ts,
+                )
+            })
         })
         .await
+}
+/// The recorder's side of a webview write: claim the signal (the webview may
+/// have given up waiting and queued it itself, see `claim_for_webview`; then
+/// nothing is written), persist it, and say whether it will be uploaded.
+fn write_webview_event(
+    claim: Option<&str>,
+    bound: bool,
+    persist: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if let Some(id) = claim {
+        if !claim_event(id, EventClaim::Recorder) {
+            return Err(EVENT_CLAIMED_BY_WEBVIEW.into());
+        }
+    }
+    persist()?;
+    webview_record_outcome(bound)
 }
 const EVENT_NOT_BOUND: &str = "Recorded locally only: no session is armed for upload";
 const EVENT_CLAIMED_BY_WEBVIEW: &str = "Not recorded: the webview queued this signal itself";
@@ -3363,8 +3385,11 @@ fn claim_event(id: &str, claimant: EventClaim) -> bool {
 /// True when the webview now owns the signal (the recorder will not write
 /// it); false when the recorder already took it (the native copy stands).
 #[tauri::command]
-fn claim_for_webview(id: String) -> bool {
-    claim_event(&id, EventClaim::Webview)
+async fn claim_for_webview(id: String) -> bool {
+    claim_for_webview_now(&id)
+}
+fn claim_for_webview_now(id: &str) -> bool {
+    claim_event(id, EventClaim::Webview)
 }
 /// A webview record written while no session is armed stays a local trace
 /// and is never uploaded: report that, so the caller delivers the signal
@@ -4821,6 +4846,12 @@ mod event_integration_tests {
     }
     /// Answers 202 after `delay`, or never (`None`).
     async fn events_endpoint_after(delay: Option<Duration>) -> (String, Arc<AtomicU64>) {
+        events_endpoint_answering(delay, 202).await
+    }
+    async fn events_endpoint_answering(
+        delay: Option<Duration>,
+        status: u16,
+    ) -> (String, Arc<AtomicU64>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -4864,9 +4895,10 @@ mod event_integration_tests {
                             return;
                         };
                         tokio::time::sleep(delay).await;
-                        let _ = socket
-                            .write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
-                            .await;
+                        let answer = format!(
+                            "HTTP/1.1 {status} Fixture\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        );
+                        let _ = socket.write_all(answer.as_bytes()).await;
                         return;
                     }
                 });
@@ -5159,7 +5191,7 @@ mod event_integration_tests {
         let source = include_str!("lib.rs").replace("\r\n", "\n");
         let command = &source[source.find("async fn log_proctoring_event(").unwrap()..];
         let command = &command[..command.find("\n}\n").unwrap()];
-        assert!(command.contains("webview_record_outcome(bound)"));
+        assert!(command.contains("write_webview_event(claim.as_deref(), bound,"));
     }
 
     // Review round 2, item 5a: one copy of a late native write, decided by
@@ -5169,25 +5201,17 @@ mod event_integration_tests {
         // The recorder ran first: the webview's late claim loses, the native
         // copy stands, and the recorder may write it again (idempotent).
         assert!(claim_event("claim-recorder-first", EventClaim::Recorder));
-        assert!(!claim_for_webview("claim-recorder-first".into()));
+        assert!(!claim_for_webview_now("claim-recorder-first"));
         assert!(claim_event("claim-recorder-first", EventClaim::Recorder));
         // The webview claimed first: the recorder must not write it.
-        assert!(claim_for_webview("claim-webview-first".into()));
+        assert!(claim_for_webview_now("claim-webview-first"));
         assert!(!claim_event("claim-webview-first", EventClaim::Recorder));
-        assert!(claim_for_webview("claim-webview-first".into()));
+        assert!(claim_for_webview_now("claim-webview-first"));
         // Bounded.
         for n in 0..EVENT_CLAIM_LIMIT + 10 {
             claim_event(&format!("claim-bulk-{n}"), EventClaim::Recorder);
         }
         assert!(EVENT_CLAIMS.lock().unwrap().len() <= EVENT_CLAIM_LIMIT);
-        // The recorder side is wired into the webview's write.
-        let source = include_str!("lib.rs").replace("\r\n", "\n");
-        let command = &source[source.find("async fn log_proctoring_event(").unwrap()..];
-        let command = &command[..command.find("\n}\n").unwrap()];
-        let claim = command
-            .find("claim_event(id, EventClaim::Recorder)")
-            .unwrap();
-        assert!(claim < command.find("record_proctoring_event_now(").unwrap());
     }
 
     // Review round 2, item 8: the watcher sink itself honours the flag (the
@@ -5356,6 +5380,89 @@ mod event_integration_tests {
         EVENT_DRAINS.lock().unwrap().clear();
     }
 
+    // Review round 3, F6 (N1): behaviour, not text. The webview claimed the
+    // signal first: the recorder's write for that id is refused and nothing
+    // is persisted. A signal the recorder claims first is written once.
+    #[test]
+    fn the_recorder_writes_nothing_the_webview_has_claimed() {
+        let persisted = std::cell::Cell::new(0);
+        let persist = || {
+            persisted.set(persisted.get() + 1);
+            Ok(())
+        };
+        assert!(claim_for_webview_now("n1-webview-first"));
+        assert_eq!(
+            write_webview_event(Some("n1-webview-first"), true, persist),
+            Err(EVENT_CLAIMED_BY_WEBVIEW.to_string())
+        );
+        assert_eq!(persisted.get(), 0);
+        assert_eq!(
+            write_webview_event(Some("n1-recorder-first"), true, persist),
+            Ok(())
+        );
+        assert!(!claim_for_webview_now("n1-recorder-first"));
+        assert_eq!(persisted.get(), 1);
+        // Unbound: written locally, reported as not sent.
+        assert_eq!(
+            write_webview_event(None, false, persist),
+            Err(EVENT_NOT_BOUND.to_string())
+        );
+    }
+
+    // N9: a drain past its window is pruned (clock injected).
+    #[test]
+    fn a_drain_past_its_window_is_dropped() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        let config = arm("https://exam.invalid", "expiry");
+        configure_event_stream_now(String::new(), None, None, None, false);
+        let now = Instant::now();
+        prune_drains(now);
+        assert_eq!(EVENT_DRAINS.lock().unwrap().len(), 1);
+        prune_drains(now + EVENT_DRAIN_WINDOW + Duration::from_secs(1));
+        assert!(drained(&config.binding).is_none());
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    // N10: a drain whose token the server refuses (401) ends.
+    #[test]
+    fn a_drain_refused_with_401_ends() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        tauri::async_runtime::block_on(async {
+            let (url, requests) = events_endpoint_answering(Some(Duration::ZERO), 401).await;
+            let store = spooled_store("drain-401");
+            let config = arm(&url, "drain-401");
+            spool(store, &config, 1);
+            configure_event_stream_now(String::new(), None, None, None, false);
+            assert!(drained(&config.binding).is_some());
+            assert!(!drain_backlog(&reqwest::Client::new(), store).await);
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            assert!(
+                drained(&config.binding).is_none(),
+                "a dead token ends the drain"
+            );
+        });
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    // N11: the exit never waits on its flush past the bound, even when the
+    // work itself never ends.
+    #[test]
+    fn the_exit_wait_is_bounded_even_if_the_work_never_ends() {
+        let started = Instant::now();
+        run_bounded_on_own_thread(Duration::from_millis(100), || {
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        assert!(started.elapsed() < Duration::from_millis(900));
+        let started = Instant::now();
+        run_bounded_on_own_thread(Duration::from_secs(3), || panic!("contained"));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a panic ends the wait at once"
+        );
+    }
+
     #[test]
     fn a_flush_never_holds_an_exit_for_more_than_five_seconds() {
         assert_eq!(flush_limit(None), Duration::from_secs(3));
@@ -5462,6 +5569,7 @@ mod event_integration_tests {
         }
         let dropped = Arc::new(AtomicBool::new(false));
         let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
             .build()
             .unwrap();
         runtime.block_on(async {
@@ -5497,7 +5605,12 @@ mod event_integration_tests {
                 false,
             );
             configure_event_stream_now(String::new(), None, None, None, true);
-            assert!(upload.await.is_none());
+            // Bounded, so a lease that is never revoked fails here at once.
+            let cancelled = tokio::time::timeout(Duration::from_secs(1), upload).await;
+            assert!(
+                matches!(cancelled, Ok(None)),
+                "re-arming revokes the drain's request"
+            );
             assert!(dropped.load(Ordering::SeqCst));
             assert!(while_event_lease_active(&second, async {
                 panic!("revoked request must not start")

@@ -324,6 +324,52 @@ test("a process scan still running when the exit teardown starts reports nothing
   assert.equal(blocked, null, "no blocked-app overlay over the finish receipt");
 });
 
+// Review round 3, F6 (K6e): the room never sends an incident to a session
+// path it does not have. A scan before hydration and one after, through the
+// real scan effect, share one reporter as the room does.
+test("no incident is ever posted to /sessions/unregistered/", async () => {
+  const urls = [];
+  const reporter = createBlockedAppIncidents();
+  const scanOnce = async (sessionId) => {
+    const intervals = [];
+    runEffect('"scan_processes"', {
+      entryReady: true,
+      contestId: "contest-1",
+      sessionId,
+      sittingOverRef: { current: false },
+      processScanInFlightRef: { current: false },
+      activeViolationDetailRef: { current: "" },
+      blockedAppIncidentsRef: { current: reporter },
+      withTimeout: (promise) => promise,
+      setBlockedApps() {},
+      setProctoringOk() {},
+      postJsonKeepalive: async (url) => (urls.push(url), { ok: true }),
+      authHeaders: () => ({}),
+      API_URL: "https://fixture.invalid",
+      Date,
+      setInterval: (fn) => (intervals.push(fn), 1),
+      clearInterval() {},
+      window: {
+        __TAURI__: {
+          core: {
+            invoke: (command) =>
+              Promise.resolve(
+                command === "scan_processes" ? { found: ["discord"], clean: false } : undefined
+              ),
+          },
+        },
+      },
+    });
+    await flush();
+  };
+  await scanOnce(null); // before the solo load sets the session id
+  assert.deepEqual(urls, []);
+  await scanOnce("session-1");
+  assert.deepEqual(urls, ["https://fixture.invalid/participant/sessions/session-1/incidents"]);
+  assert.ok(urls.every((url) => !url.includes("/sessions/unregistered/")));
+  assert.doesNotMatch(findEffect('"scan_processes"'), /unregistered/);
+});
+
 test("the exit teardown ends the sitting before it releases the camera or the device", async () => {
   const order = [];
   const sittingOverRef = { current: false };
@@ -596,6 +642,15 @@ test("the recorder holds it and its write never finishes: the webview queues it 
     await new Promise((done) => setTimeout(done, 80));
   });
   assert.deepEqual([r.persisted, queued], [[], [["session-1", "event-1"]]]);
+});
+
+// Review round 3, F6 (JN3): a rejected claim queues at once, not only when
+// the claim timeout passes.
+test("a rejected claim queues the signal at once", async () => {
+  setNativeStreamSession("session-1");
+  const r = claimingRecorder({ claim: "reject" });
+  const queued = await late({ bridge: r.bridge, claimTimeoutMs: 10_000 }, tick);
+  assert.deepEqual(queued, [["session-1", "event-1"]]);
 });
 
 test("a claim that fails or hangs queues the signal anyway (a duplicate beats a loss)", async () => {
