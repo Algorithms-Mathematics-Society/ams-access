@@ -374,14 +374,44 @@ console.log("benchmark profile cache passes");
   assert.equal(waiting.label, "Waiting to start");
   assert.match(queued.text, /^Being measured\./);
   assert.equal(queued.label, "Measuring");
-  for (const name of ["SoloBenchmarks.tsx", "TeamBenchmarks.tsx"]) {
+  // Each panel's run detail, rendered for an open run in either status.
+  const solo = await import("./solo-benchmarks.ts");
+  for (const name of ["SoloBenchmarks", "TeamBenchmarks"]) {
     const panel = readFileSync(
-      new URL(`../app/session/contest/components/${name}`, import.meta.url),
+      new URL(`../app/session/contest/components/${name}.tsx`, import.meta.url),
       "utf8"
     );
-    assert.match(panel, /\{openRunCaption\(run\.status\)\.text\}/, name);
-    assert.match(panel, /label=\{openRunCaption\(run\.status\)\.label\}/, name);
-    assert.doesNotMatch(panel, /run\.status === "queued"\s*\? "Waiting/, name);
+    const exported = {};
+    new Function(
+      "require",
+      "exports",
+      ts.transpileModule(`${panel}\nexports.RunDetailForTest = RunDetail;`, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+      }).outputText
+    )((module) => {
+      if (module === "react") return react;
+      if (module === "react/jsx-runtime")
+        return {
+          jsx: (type, props) => ({ type, props }),
+          jsxs: (type, props) => ({ type, props }),
+        };
+      if (module.includes("team-benchmarks")) return helpers;
+      if (module.includes("solo-benchmarks")) return solo;
+      return new Proxy({}, { get: (_, key) => String(key) });
+    }, exported);
+    for (const status of ["waiting", "queued"]) {
+      const tree = exported.RunDetailForTest({
+        run: { status, revision: 1, parts: [], speedup: null },
+        profile: null,
+        profiling: false,
+      });
+      const bar = nodes(tree).find((node) => node.type === "ProgressBar");
+      const caption = nodes(tree).find(
+        (node) => node.type === "Text" && node.props?.children === openRunCaption(status).text
+      );
+      assert.equal(bar?.props.label, openRunCaption(status).label, `${name} ${status}`);
+      assert.ok(caption, `${name} ${status}: caption not shown`);
+    }
   }
   console.log("open run captions match the server's statuses");
 }

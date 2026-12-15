@@ -242,16 +242,41 @@ test("a Run that ends ILE keeps its verdict instead of becoming a judge failure"
 // on the server's clock. A device clock four minutes fast used to drop the lock
 // one second after a submit; four minutes slow held a stuck row for seven.
 test("the Judging lock is measured on the server clock, whatever the device clock says", async () => {
-  const { readFileSync } = await import("node:fs");
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
-  const clocks = [...client.matchAll(/isUiBlockingPending\([^;]*?,\s*([\w.]+\(\))\s*\)/g)];
-  assert.deepEqual(
-    clocks.map((m) => m[1]),
-    ["serverNow()"]
-  );
-
   const serverNow = Date.parse("2026-12-15T10:00:01Z");
   const createdAt = "2026-12-15T10:00:00Z";
+
+  // The room's own Submit button expression, run with a device clock four
+  // minutes fast and a server clock one second after the submission.
+  const { readFileSync } = await import("node:fs");
+  const vm = await import("node:vm");
+  const ts = (await import("typescript")).default;
+  const { deriveSubmitButton } = await import("./submit-button.ts");
+  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const from = client.indexOf("  const submitButton = deriveSubmitButton({");
+  const to = client.indexOf("\n  });", from) + "\n  });".length;
+  assert.ok(from >= 0 && to > from);
+  const { outputText } = ts.transpileModule(`${client.slice(from, to)}\nsubmitButton;`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  });
+  const fastDate = class extends Date {
+    static now() {
+      return serverNow + 4 * 60_000;
+    }
+  };
+  const button = vm.runInNewContext(outputText, {
+    Date: fastDate,
+    deriveSubmitButton,
+    isUiBlockingPending,
+    serverNow: () => serverNow,
+    isSubmitting: false,
+    submissionError: null,
+    sessionId: "s1",
+    isEditorEmpty: false,
+    submissionsList: [makeAttempt({ status: "QUEUED", created_at: createdAt })],
+  });
+  assert.equal(button.label, "Judging…");
+  assert.equal(button.disabled, true);
+
   assert.equal(isUiBlockingPending("QUEUED", createdAt, serverNow), true);
   // What the two skewed device clocks would have answered: the bug.
   assert.equal(isUiBlockingPending("QUEUED", createdAt, serverNow + 4 * 60_000), false);
