@@ -4526,6 +4526,8 @@ export default function ContestPageClient() {
           2500,
           "Process scan timed out"
         );
+        // Finish was pressed while the scan ran: the machine is theirs again.
+        if (sittingOverRef.current) return;
         if (!result.clean && result.found.length > 0) {
           const detail = result.found
             .map((f) => f.toLowerCase())

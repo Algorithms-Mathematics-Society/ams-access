@@ -270,6 +270,49 @@ for (const over of [true, false]) {
   });
 }
 
+test("a process scan still running when the exit teardown starts reports nothing", async () => {
+  const c = channels();
+  const sittingOverRef = { current: false };
+  let answer;
+  const bridge = {
+    core: {
+      invoke: (command, args) => {
+        c.native.push([command, args?.kind ?? null]);
+        return command === "scan_processes"
+          ? new Promise((resolve) => (answer = resolve))
+          : Promise.resolve();
+      },
+    },
+  };
+  let blocked = null;
+  runEffect('"scan_processes"', {
+    entryReady: true,
+    contestId: "contest-1",
+    sessionId: "session-1",
+    sittingOverRef,
+    processScanInFlightRef: { current: false },
+    activeViolationDetailRef: { current: "" },
+    withTimeout: (promise) => promise,
+    setBlockedApps: (apps) => (blocked = apps),
+    setProctoringOk() {},
+    postJsonKeepalive: c.postJsonKeepalive,
+    authHeaders: () => ({}),
+    API_URL: "https://fixture.invalid",
+    Date,
+    setInterval: () => 1,
+    clearInterval() {},
+    window: { __TAURI__: bridge },
+  });
+  await flush();
+  assert.ok(answer, "the scan is waiting on the native answer");
+  sittingOverRef.current = true; // Finish pressed; the device is being released.
+  answer({ found: ["discord"], clean: false });
+  await flush();
+  assert.deepEqual(c.posted, [], "no incident for an app opened after the finish");
+  assert.deepEqual(c.native, [["scan_processes", null]], "no violation either");
+  assert.equal(blocked, null, "no blocked-app overlay over the finish receipt");
+});
+
 test("the exit teardown ends the sitting before it releases the camera or the device", async () => {
   const order = [];
   const sittingOverRef = { current: false };
