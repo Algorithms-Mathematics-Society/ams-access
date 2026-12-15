@@ -94,6 +94,7 @@ import {
   isPendingSubmissionStatus,
   isUiBlockingPending,
   shouldPollVerdicts,
+  VERDICT_POLL_MS,
   submitRefusal,
   submitRetryDelayMs,
   normalizeAttemptForRunResult,
@@ -1232,10 +1233,17 @@ export default function ContestPageClient() {
     const due = () => shouldPollVerdicts(allSubmissionsList, activeQLabel, serverNow());
     if (!due()) return;
 
+    // One interval at the fast step; a slower rate skips steps (B-09).
+    let waited = 0;
     const interval = setInterval(() => {
-      if (due()) fetchSubmissions();
-      else clearInterval(interval);
-    }, 2000);
+      const every = due();
+      waited += VERDICT_POLL_MS;
+      if (!every) clearInterval(interval);
+      else if (waited >= every) {
+        waited = 0;
+        fetchSubmissions();
+      }
+    }, VERDICT_POLL_MS);
 
     return () => clearInterval(interval);
   }, [allSubmissionsList, activeQLabel, fetchSubmissions]);

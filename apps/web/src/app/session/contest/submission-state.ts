@@ -72,29 +72,39 @@ export function isUiBlockingPending(
   return nowMs - created < maxAgeMs;
 }
 
+/** The verdict poll's step, and the slower rate for a long-pending row elsewhere. */
+export const VERDICT_POLL_MS = 2000;
+export const VERDICT_SLOW_POLL_MS = 15_000;
+
 /**
- * Whether the verdict poll should be running.
+ * How often the verdict poll should fetch, in ms; 0 when it should not run.
  *
  * It used to look only at the problem on screen. Submit on A, move to B, and
  * A's row stayed queued in the rail and the solved count until the next switch
  * or submit, however long ago the judge had answered.
  *
- * The problem on screen is polled for as long as it has a pending row, as
- * before. A pending row elsewhere is polled only while it is recent, on the
- * server's clock: one stuck row on a problem the candidate has left must not
- * turn into a request every two seconds for the rest of the session.
+ * The problem on screen is polled every 2 s for as long as it has a pending
+ * row, as before. A pending row elsewhere is polled every 2 s while it is
+ * recent on the server's clock (3 minutes), then about every 15 s until it
+ * settles: a slow judge's verdict still arrives, and one stuck row on a
+ * problem the candidate has left is not a request every two seconds.
  */
 export function shouldPollVerdicts(
   attempts: readonly SubmissionAttemptRecord[],
   activeProblemLabel: string,
   nowMs: number
-): boolean {
-  return attempts.some(
-    (attempt) =>
-      isPendingSubmissionStatus(attempt.status) &&
-      (attempt.problem_id === activeProblemLabel ||
-        isUiBlockingPending(attempt.status, attempt.created_at, nowMs))
-  );
+): number {
+  let every = 0;
+  for (const attempt of attempts) {
+    if (!isPendingSubmissionStatus(attempt.status)) continue;
+    if (
+      attempt.problem_id === activeProblemLabel ||
+      isUiBlockingPending(attempt.status, attempt.created_at, nowMs)
+    )
+      return VERDICT_POLL_MS;
+    every = VERDICT_SLOW_POLL_MS;
+  }
+  return every;
 }
 
 /**

@@ -312,12 +312,17 @@ function pollHarness(attempts, activeLabel, nowMs) {
     `function render(questions, activeQ, allSubmissionsList, sessionId) {${source.slice(from, to)}}`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }
   );
-  const poll = { fetches: 0, timers: new Map(), now: nowMs };
+  const poll = { fetches: 0, timers: new Map(), now: nowMs, cleanups: [] };
   let nextTimer = 0;
   const context = {
     useMemo: (fn) => fn(),
+    useRef: (current) => ({ current }),
     // Mount effects only; the first one is the fetch on a problem switch.
-    useEffect: (effect) => effect(),
+    useEffect: (effect) => {
+      const cleanup = effect();
+      if (cleanup) poll.cleanups.push(cleanup);
+    },
+    VERDICT_POLL_MS: submissionState.VERDICT_POLL_MS,
     attemptsForProblem,
     isPendingSubmissionStatus,
     shouldPollVerdicts,
@@ -337,7 +342,9 @@ function pollHarness(attempts, activeLabel, nowMs) {
     "session-1"
   );
   poll.fetches = 0; // discount the switch fetch
+  // One tick is one 2 s step of the interval.
   poll.tick = () => [...poll.timers.values()].forEach((fn) => fn());
+  poll.unmount = () => poll.cleanups.forEach((cleanup) => cleanup());
   return poll;
 }
 const NOW = Date.parse("2026-12-15T10:00:00Z");
@@ -358,19 +365,42 @@ test("a verdict pending on another problem keeps arriving while the candidate wo
   assert.equal(pollHarness([onA("COMPLETED")], "B", NOW).timers.size, 0);
 });
 
-test("a stuck submission on another problem does not poll for the rest of the session", () => {
-  // Old and still queued on A while the candidate is on B: left to the next
-  // switch or submit, as before.
-  assert.equal(pollHarness([onA("QUEUED", 10 * 60_000)], "B", NOW).timers.size, 0);
-  // It goes stale while being polled: the poll stops itself.
-  const poll = pollHarness([onA("QUEUED", 60_000)], "B", NOW);
+test("a verdict pending on another problem keeps arriving after 3 minutes, every 15 s", () => {
+  // Old and still queued on A while the candidate is on B: one interval,
+  // fetching about every 15 s, not every 2 s.
+  const old = pollHarness([onA("QUEUED", 10 * 60_000)], "B", NOW);
+  assert.equal(old.timers.size, 1, "an old pending row on another problem was never fetched again");
+  for (let step = 0; step < 7; step++) old.tick();
+  assert.equal(old.fetches, 0, "fetched faster than every 15 s");
+  old.tick();
+  assert.equal(old.fetches, 1);
+  for (let step = 0; step < 8; step++) old.tick();
+  assert.equal(old.fetches, 2);
+  assert.equal(old.timers.size, 1, "one poller, not one per rate");
+
+  // A recent row is fetched every 2 s, then slows down once 3 minutes old.
+  const row = onA("QUEUED", 60_000);
+  const poll = pollHarness([row], "B", NOW);
   poll.tick();
-  assert.equal(poll.fetches, 1);
+  poll.tick();
+  assert.equal(poll.fetches, 2);
   poll.now = NOW + 10 * 60_000;
+  for (let step = 0; step < 7; step++) poll.tick();
+  assert.equal(poll.fetches, 2);
   poll.tick();
-  assert.equal(poll.fetches, 1);
+  assert.equal(poll.fetches, 3);
+  // Settled: the poll stops itself.
+  row.status = "COMPLETED";
+  poll.tick();
   assert.equal(poll.timers.size, 0);
-  // The problem on screen is polled for as long as it is pending, as before.
+  assert.equal(poll.fetches, 3);
+
+  // Unmount clears it.
+  const unmounted = pollHarness([onA("QUEUED", 10 * 60_000)], "B", NOW);
+  unmounted.unmount();
+  assert.equal(unmounted.timers.size, 0);
+
+  // The problem on screen is polled every 2 s for as long as it is pending.
   const active = pollHarness([onA("RUNNING", 10 * 60_000)], "A", NOW);
   assert.equal(active.timers.size, 1);
   active.tick();

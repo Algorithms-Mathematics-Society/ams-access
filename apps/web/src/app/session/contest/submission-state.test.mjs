@@ -321,23 +321,29 @@ test("submitRefusal retires a key only on an answer that is final for that key",
   }
 });
 
-// B-09: when the verdict poll runs.
-test("shouldPollVerdicts follows the problem on screen and recent submissions elsewhere", async () => {
+// B-09: how often the verdict poll fetches: 2 s, 15 s, or not at all (0).
+test("shouldPollVerdicts: 2 s on screen and for 3 minutes elsewhere, then 15 s until settled", async () => {
   const { shouldPollVerdicts } = await import("./submission-state.ts");
   const NOW = Date.parse("2026-12-15T10:00:00Z");
   const row = (problem, status, ageMs) =>
     makeAttempt({ problem_id: problem, status, created_at: new Date(NOW - ageMs).toISOString() });
-  assert.equal(shouldPollVerdicts([], "A", NOW), false);
-  assert.equal(shouldPollVerdicts([row("A", "COMPLETED", 1_000)], "A", NOW), false);
-  assert.equal(shouldPollVerdicts([row("A", "QUEUED", 1_000)], "B", NOW), true);
+  assert.equal(shouldPollVerdicts([], "A", NOW), 0);
+  assert.equal(shouldPollVerdicts([row("A", "COMPLETED", 1_000)], "A", NOW), 0);
+  assert.equal(shouldPollVerdicts([row("A", "COMPLETED", 1_000)], "B", NOW), 0);
+  assert.equal(shouldPollVerdicts([row("A", "QUEUED", 1_000)], "B", NOW), 2000);
   assert.equal(
     shouldPollVerdicts([row("A", "RUNNING", JUDGING_LOCKOUT_MAX_MS - 1)], "B", NOW),
-    true
+    2000
   );
-  assert.equal(shouldPollVerdicts([row("A", "RUNNING", JUDGING_LOCKOUT_MAX_MS)], "B", NOW), false);
-  assert.equal(shouldPollVerdicts([row("A", "RUNNING", 60 * 60_000)], "A", NOW), true);
-  // A row with no readable time is polled only on its own problem.
+  assert.equal(shouldPollVerdicts([row("A", "RUNNING", JUDGING_LOCKOUT_MAX_MS)], "B", NOW), 15000);
+  assert.equal(shouldPollVerdicts([row("A", "RUNNING", 60 * 60_000)], "A", NOW), 2000);
+  // The fastest reason wins when there are several.
+  assert.equal(
+    shouldPollVerdicts([row("A", "RUNNING", 60 * 60_000), row("B", "QUEUED", 1_000)], "C", NOW),
+    2000
+  );
+  // A row with no readable time: 2 s on its own problem, 15 s elsewhere.
   const undated = makeAttempt({ problem_id: "A", status: "QUEUED", created_at: "" });
-  assert.equal(shouldPollVerdicts([undated], "B", NOW), false);
-  assert.equal(shouldPollVerdicts([undated], "A", NOW), true);
+  assert.equal(shouldPollVerdicts([undated], "B", NOW), 15000);
+  assert.equal(shouldPollVerdicts([undated], "A", NOW), 2000);
 });
