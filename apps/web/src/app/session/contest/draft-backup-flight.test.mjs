@@ -622,3 +622,38 @@ test("typing after a restore that opened another device's copy survives a crash"
   const reopened = r.restore({ A: x });
   assert.equal(reopened.A.workspace.files[0].content, "Y");
 });
+
+// Review F2: when the losing text cannot be stored aside (storage full or
+// blocked for that key), it is offered from memory and nothing touches the
+// problem's buffer, records or backup until the candidate chooses.
+test("a restore whose kept copy cannot be stored holds the problem untouched", async () => {
+  const store = new Map();
+  const blocked = {
+    get: (key) => store.get(key),
+    set: (key, value) => {
+      if (key.startsWith("ams_contest_answer_kept:")) throw new Error("QuotaExceededError");
+      return store.set(key, value);
+    },
+    delete: (key) => store.delete(key),
+  };
+  const r = room(["A", "B"], blocked);
+  r.context.draftRevisionsRef.current.B = 2;
+  r.type("B", "device text");
+  const records = JSON.stringify(answerBuffer.readRecords(r.context.localStorage, "s1", "B"));
+  const opened = r.restore({ B: { source: "server newer", language: "cpp", client_revision: 5 } });
+  assert.equal(opened.B.held, true);
+  assert.equal(opened.B.kept.files[0].content, "device text", "offered from memory");
+  assert.equal(opened.B.workspace.files[0].content, "server newer");
+  assert.equal(r.buffer("B").files[0].content, "device text", "buffer left alone");
+  assert.equal(
+    JSON.stringify(answerBuffer.readRecords(r.context.localStorage, "s1", "B")),
+    records
+  );
+  r.tick();
+  await flush();
+  assert.deepEqual(
+    r.puts.map((put) => put.label),
+    [],
+    "a held problem is not backed up"
+  );
+});

@@ -35,3 +35,30 @@ test("the kept-code notice names what happened and restores or discards on reque
   assert.deepEqual(calls, ["restore", "dismiss"]);
   assert.doesNotMatch(`${banner.props.title} ${banner.props.description}`, /\u2014/);
 });
+
+// Review F2: when the code could not be stored aside it exists only in this
+// window, and the notice says so.
+test("code held only in memory is offered with a plain warning", () => {
+  const banner = exported.KeptDraftNotice({
+    onRestore: () => {},
+    onDismiss: () => {},
+    onlyInMemory: true,
+  });
+  assert.match(banner.props.description, /could not be stored on this device/);
+  assert.match(banner.props.description, /only until this window closes/);
+  assert.equal(banner.props.endContent.props.label, "Restore the text from this device");
+});
+
+// Review F6: after the bell the editor is locked; Restore must not rewrite it,
+// and the code stays kept.
+test("a locked editor offers no restore and says the code stays kept", () => {
+  const banner = exported.KeptDraftNotice({
+    onRestore: () => {
+      throw new Error("restored into a locked editor");
+    },
+    onDismiss: () => {},
+    locked: true,
+  });
+  assert.equal(banner.props.endContent, undefined);
+  assert.match(banner.props.description, /editor is locked/);
+});

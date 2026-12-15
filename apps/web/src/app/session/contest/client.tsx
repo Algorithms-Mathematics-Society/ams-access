@@ -2778,7 +2778,8 @@ export default function ContestPageClient() {
   // at the room's revision, so the next backup sends it.
   function restoreKeptDraft(questionId: string) {
     const kept = keptDrafts[questionId];
-    if (!kept || !sessionId) return;
+    // After the bell the editor is not changed; the code stays kept.
+    if (!kept || !sessionId || editorLocked) return;
     setQuestionFiles((previous) => ({ ...previous, [questionId]: kept.files }));
     setQuestionActiveFile((previous) => ({ ...previous, [questionId]: kept.activeFileId }));
     const { entrypoint } = kept;
@@ -5987,6 +5988,8 @@ export default function ContestPageClient() {
                     <KeptDraftNotice
                       onRestore={() => restoreKeptDraft(currentQId)}
                       onDismiss={() => dismissKeptDraft(currentQId)}
+                      onlyInMemory={heldDraftsRef.current.has(currentQId)}
+                      locked={editorLocked}
                     />
                   )}
                   {!networkOverlayActive && (!browserOnline || connection !== "online") && (
