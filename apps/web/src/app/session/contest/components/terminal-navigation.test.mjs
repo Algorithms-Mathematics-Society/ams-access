@@ -314,3 +314,37 @@ test("the Attempts summary does not promise test rows that are already listed", 
   h.render({ latestAttemptTests: [], latestAttemptPassed: 0, testResults: {} });
   assert.match(h.text(), /will appear here when the judge returns them/);
 });
+
+// Review item 7: every row back so far passed, but the attempt is still being
+// judged: that is not a final "all passed".
+test("all rows passing so far does not read as final while judging", () => {
+  const h = harness();
+  const attempt = {
+    id: "s1",
+    attempt_no: 1,
+    problem_id: "A",
+    status: "RUNNING",
+    final_verdict: null,
+  };
+  const tests = [{ testcase_no: 1, verdict: "AC" }];
+  h.choose("attempts");
+  h.render({
+    resultSelection: { source: "submission" },
+    latestAttempt: attempt,
+    latestAttemptTests: tests,
+    latestAttemptPassed: 1,
+    latestAttemptFirstFailed: null,
+    latestAttemptPending: true,
+    submissionsList: [attempt],
+    testResults: { s1: tests },
+  });
+  h.choose("attempts");
+  h.render();
+  assert.doesNotMatch(h.text(), /All visible tests passed\./);
+  assert.match(h.text(), /All tests back so far passed\. Judging is still in progress\./);
+  h.render({
+    latestAttempt: { ...attempt, status: "COMPLETED", final_verdict: "AC" },
+    latestAttemptPending: false,
+  });
+  assert.match(h.text(), /All visible tests passed\./);
+});

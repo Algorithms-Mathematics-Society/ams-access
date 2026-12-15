@@ -621,7 +621,9 @@ export function TerminalPanel({
                 ) : latestAttemptTests?.length &&
                   latestAttemptPassed === latestAttemptTests.length ? (
                   <Text type="supporting" style={{ color: "var(--color-text-green)" }}>
-                    All visible tests passed.
+                    {latestAttemptPending
+                      ? "All tests back so far passed. Judging is still in progress."
+                      : "All visible tests passed."}
                   </Text>
                 ) : (
                   <Text type="supporting" color="secondary">
