@@ -230,21 +230,43 @@ export function splitProblemDescription(md: string): Record<ProblemSectionKey, s
   };
 }
 
-/** Which tab a heading opens, judged on its whole text ("Sample 1", "Time
- *  Limits:"), so a title such as "Speed Limits" or "Sample Sort" opens none. */
+const EXAMPLE_KEYS = ["sample", "samples", "example", "examples"];
+const EXAMPLE_WORDS = new Set([
+  ...EXAMPLE_KEYS,
+  ...["input", "inputs", "output", "outputs", "i", "o", "io", "test", "tests", "case", "cases"],
+  ...["testcase", "testcases", "data", "and", "with", "explanation", "explanations", "explained"],
+]);
+const CONSTRAINT_KEYS = ["constraint", "constraints", "limit", "limits"];
+const CONSTRAINT_WORDS = new Set([
+  ...CONSTRAINT_KEYS,
+  ...["time", "memory", "input", "output", "and", "subtask", "subtasks", "scoring", "general"],
+  ...["problem", "the"],
+]);
+
+/** Which tab a heading opens. It must name the kind ("Sample", "Limits") and
+ *  every other word must belong to that kind's vocabulary ("Sample Test
+ *  Cases", "Time and Memory Limits"), so a title such as "Speed Limits",
+ *  "Sample Sort" or "Example of a Bad Idea" opens none. */
 function sectionKind(text: string): "examples" | "constraints" | null {
-  const name = text
+  const words = text
     .replace(/\s#+\s*$/, "")
-    .replace(/[:.]\s*$/, "")
-    .trim()
-    .toLowerCase();
-  if (/^(?:examples?|samples?)(?:\s+(?:inputs?|outputs?|tests?|cases?|\d+))*$/.test(name)) {
-    return "examples";
+    .replace(/[*_`]/g, "")
+    .toLowerCase()
+    .split(/[\s/&,-]+/)
+    .map((word) => word.replace(/[:.]+$/, ""))
+    .filter((word) => word && !/^[#(]?\d+\)?$/.test(word));
+  const fits = (keys: string[], vocabulary: Set<string>) =>
+    words.some((word) => keys.includes(word)) && words.every((word) => vocabulary.has(word));
+  const examples = fits(EXAMPLE_KEYS, EXAMPLE_WORDS);
+  const constraints = fits(CONSTRAINT_KEYS, CONSTRAINT_WORDS);
+  if (examples && constraints) {
+    // Both vocabularies fit: the keyword that comes first decides.
+    const first = words.find(
+      (word) => EXAMPLE_KEYS.includes(word) || CONSTRAINT_KEYS.includes(word)
+    );
+    return first && EXAMPLE_KEYS.includes(first) ? "examples" : "constraints";
   }
-  if (/^(?:(?:time|memory|input)\s+(?:and\s+memory\s+)?)?(?:constraints?|limits?)$/.test(name)) {
-    return "constraints";
-  }
-  return null;
+  return examples ? "examples" : constraints ? "constraints" : null;
 }
 
 export function getAvailableProblemTabs(

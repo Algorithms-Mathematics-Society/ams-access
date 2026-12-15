@@ -261,3 +261,73 @@ test("an unclosed fence keeps the rest in its section without failing", () => {
   assert.equal(sections.examples, lines("## Examples", "```", "1 2", "## Constraints", "n <= 5"));
   assert.equal(sections.constraints, "");
 });
+
+// Review follow-up 2. A heading opens a tab when it names the kind and every
+// other word is part of that kind's vocabulary ("Sample Test Cases", "Time
+// and Memory Limits"), so real statements keep their tabs while titles such
+// as "Speed Limits" or "Example of a Bad Idea" stay in the statement.
+const headingTable = {
+  examples: [
+    "Examples",
+    "Example",
+    "Samples",
+    "Sample Input",
+    "Sample Output",
+    "Sample 1",
+    "Example 2",
+    "Examples:",
+    "Sample Input 1:",
+    "Example #2",
+    "Sample (3)",
+    "**Sample Tests**",
+    "Sample Tests",
+    "Sample Test Cases",
+    "Sample Cases",
+    "Example Input",
+    "Example Output",
+    "Input/Output Example",
+    "Sample Input and Output",
+    "Sample I/O",
+    "Examples and Explanation",
+    "Sample Explanation",
+    "Example ##",
+  ],
+  constraints: [
+    "Constraints",
+    "Limits",
+    "Constraints:",
+    "Limits:",
+    "Time Limits",
+    "Input Constraints",
+    "Output Constraints",
+    "Time Limit",
+    "Memory Limit",
+    "Time and Memory Limits",
+    "Time & Memory Limits",
+    "Constraints and Subtasks",
+    "Limits and Constraints",
+    "_Constraints_",
+  ],
+  none: [
+    "Speed Limits",
+    "Sample Sort",
+    "Counterexamples",
+    "Delimiters",
+    "Limits of Computation",
+    "Example of a Bad Idea",
+    "Notes",
+    "Input",
+    "Input and Output",
+    "Sample Notes",
+  ],
+};
+
+test("heading vocabulary: which headings open which tab", () => {
+  for (const [kind, names] of Object.entries(headingTable)) {
+    for (const name of names) {
+      const s = splitProblemDescription(lines("Intro.", `## ${name}`, "x"));
+      const got = s.examples !== "" ? "examples" : s.constraints !== "" ? "constraints" : "none";
+      assert.equal(got, kind, `"${name}"`);
+    }
+  }
+});
