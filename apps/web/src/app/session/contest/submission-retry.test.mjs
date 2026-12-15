@@ -1465,3 +1465,70 @@ test("a refusal answered after the submission owner changed does not touch the r
   await pending;
   assert.equal(f.shared.store.get(RETRY_KEY), sent, "an obsolete screen rewound the record");
 });
+
+// Tester pass 2, V24: the history read for an old kept key is awaited before
+// a new key is minted and sent. If the screen stopped owning submissions
+// meanwhile (a problem switch, a remount, another candidate), nothing is sent.
+test("an owner change during the old key's history read sends nothing", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  f.shared.now += 6 * 60_000;
+  let answer;
+  f.state.listMySubmissions = () =>
+    new Promise((resolve) => {
+      answer = resolve;
+    });
+  const pending = f.submit();
+  await Promise.resolve();
+  f.state.submissionRefreshRef.current.active = false;
+  f.state.submissionRefreshRef.current = {
+    active: true,
+    sessionId: "session-1",
+    accepted: new Map(),
+  };
+  answer([]);
+  await pending;
+  assert.equal(f.posts.length, 1, "an obsolete handler sent a submission");
+  assert.equal(
+    JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey,
+    "key-1",
+    "the key was not retired"
+  );
+});
+
+test("a reply that arrives after the owner changed writes no outcome", async () => {
+  const f = fixture();
+  let answer;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    return new Promise((resolve) => {
+      answer = resolve;
+    });
+  };
+  const errors = [];
+  f.state.setSubmissionError = (value) => errors.push(value);
+  const pending = f.submit();
+  await Promise.resolve();
+  f.state.submissionRefreshRef.current = {
+    active: true,
+    sessionId: "session-1",
+    accepted: new Map(),
+  };
+  answer({
+    uid: "attempt-1",
+    problem_label: "A",
+    status: "queued",
+    created_at: new Date().toISOString(),
+    testcases: [],
+  });
+  await pending;
+  assert.deepEqual(errors, [null], "only the press's own reset");
+  assert.equal(f.state.allSubmissionsList.length, 0);
+  // The key is kept: the next press replays it and the server returns the row.
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});

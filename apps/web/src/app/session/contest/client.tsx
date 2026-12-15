@@ -2914,6 +2914,9 @@ export default function ContestPageClient() {
     }
     submitInFlightRef.current = true;
     const submissionOwner = submissionRefreshRef.current;
+    // Whether this press's screen still owns submissions (see each await).
+    const owned = () =>
+      Boolean(submissionOwner?.active) && submissionOwner === submissionRefreshRef.current;
 
     setIsSubmitting(true);
     setSubmissionError(null);
@@ -3004,6 +3007,7 @@ export default function ContestPageClient() {
         // this press is a new attempt with the code in the editor (V-02).
         const kept = previousRequest;
         const rows = await listMySubmissions(kept.sessionId, kept.problemLabel).catch(() => null);
+        if (!owned()) return;
         if (rows && !uncertainRowPresent(rows, kept)) {
           acknowledgedSubmitKeysRef.current[retryKey] = kept.idempotencyKey;
           previousRequest = mint();
@@ -3098,6 +3102,9 @@ export default function ContestPageClient() {
       try {
         created = await post();
       } catch (first) {
+        // After every await: a screen that no longer owns submissions sends
+        // and writes nothing; the kept key settles on the next press.
+        if (!owned()) return;
         let caught = first;
         // An unexplained 503 leaves the outcome unknown. Sending the same key
         // once more cannot create a second attempt and usually settles it.
@@ -3108,7 +3115,7 @@ export default function ContestPageClient() {
           // the key is kept for the next press.
           const refused = caught;
           await new Promise((resume) => setTimeout(resume, submitRetryDelayMs(refused)));
-          if (!submissionOwner?.active || submissionOwner !== submissionRefreshRef.current) return;
+          if (!owned()) return;
           if (activeProblemRef.current !== qId) {
             setSubmissionError(submitRefusal(refused).message + (stale ? editorNote(true) : ""));
             return;
@@ -3118,6 +3125,7 @@ export default function ContestPageClient() {
           } catch (second) {
             if (second instanceof ProctorApiError) caught = second;
           }
+          if (!owned()) return;
         }
         if (!created) {
           if (!(caught instanceof ProctorApiError)) throw caught;
@@ -3153,6 +3161,7 @@ export default function ContestPageClient() {
           return;
         }
       }
+      if (!owned()) return;
       // A success reply that names no row may still have created one (V-02).
       if (!isSubmitReceipt(created)) {
         setSubmissionError(SUBMIT_UNKNOWN_MESSAGE + (stale ? editorNote(true) : ""));
