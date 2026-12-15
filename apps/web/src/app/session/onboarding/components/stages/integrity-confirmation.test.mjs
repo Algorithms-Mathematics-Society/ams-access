@@ -485,3 +485,16 @@ test("review guidance keeps asking for help as an addition, and names what is ve
     "AMS Access applied and restored the desktop controls it could verify. Linux cannot confirm every shortcut, so setup records a warning; contest entry applies the available controls again."
   );
 });
+
+test("a report naming the same kind twice still gives every extra row its own key", () => {
+  const tree = render({
+    blocked: true,
+    blockReason: "x",
+    blockedKinds: ["clock_integrity", "clock_integrity"],
+  });
+  const keys = tree
+    .filter((n) => n.type === "CheckLine" && n.props.status === "fail")
+    .map((n) => n.props.key);
+  assert.equal(keys.length, 2);
+  assert.equal(new Set(keys).size, 2);
+});

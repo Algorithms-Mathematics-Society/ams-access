@@ -125,8 +125,8 @@ export function Stage12_IntegrityConfirmation({
         {/* Blocked checks no setup row re-tests (clock, platform, remote desktop). */}
         {kinds
           .filter((kind) => !BLOCKED_ROW[kind])
-          .map((kind) => (
-            <CheckLine key={kind} label={checkKindLabel(kind)} status="fail" />
+          .map((kind, index) => (
+            <CheckLine key={`${index}-${kind}`} label={checkKindLabel(kind)} status="fail" />
           ))}
         {items.map(({ label, stage }) => (
           <VStack
