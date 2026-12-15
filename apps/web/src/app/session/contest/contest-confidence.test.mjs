@@ -175,6 +175,8 @@ function finishHarness({
       signals.push(init.signal);
       return finish();
     },
+    window: {},
+    stopNativeRecording() {},
     runExitTeardown: async (preserve) => {
       state.releases++;
       if (!preserve) {

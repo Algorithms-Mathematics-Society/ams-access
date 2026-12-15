@@ -127,6 +127,7 @@ import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip } from "./components/FooterTrustStrip";
 import { footerCameraStatus } from "./camera-status";
 import { nextPresenceEvidenceDelay, presenceUnavailableEvent } from "./presence-evidence";
+import { recordProctorSignal, stopNativeRecording } from "./proctor-signal";
 import { TopBar } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
 import { QuestionRail } from "./components/QuestionRail";
@@ -195,7 +196,6 @@ import { AnnouncementOverlay } from "./components/AnnouncementOverlay";
 import { releaseCandidateQuestionAssets } from "./candidate-question-projection";
 import { mergeAttemptTestResults, toAttemptRecords } from "./attempt-adapter";
 import {
-  enqueue as enqueueViolation,
   flush as flushViolationQueue,
   flushBeforeExit as flushViolationsBeforeExit,
   report as reportViolation,
@@ -294,6 +294,9 @@ const SAVE_TIMEOUT_MS = 10_000;
 // unreachable). Backoff doubles from 2 s to a 15 s cap; after this many the
 // gate keeps its Retry button and stops polling on its own.
 const MAX_AUTO_LOAD_RETRIES = 20;
+
+// Where a proctoring signal goes: see `recordProctorSignal`.
+const signalDeps = () => ({ bridge: window.__TAURI__, queue: reportViolation });
 
 function isContestEditorTheme(value: string | null): value is ContestEditorThemeId {
   return Boolean(value && CONTEST_EDITOR_THEMES.some((theme) => theme.id === value));
@@ -874,6 +877,10 @@ export default function ContestPageClient() {
   // been handed is a cost nobody gets anything for.
   const sessionIdRef = useRef<string | null>(null);
   sessionIdRef.current = sessionId;
+  // Set when the exit teardown starts. From then on the device is being
+  // released and the receipt shown, so no detector may record anything more
+  // against this session. A ref: listeners and timers read it when they fire.
+  const sittingOverRef = useRef(false);
   // Detectors that sit far from this component -- the paste handler inside
   // CodeMirror, the window focus listener -- report against this rather than
   // having a session id threaded down to them.
@@ -1237,6 +1244,8 @@ export default function ContestPageClient() {
   }, [submissionsList]);
 
   function logMediaToggle(type: "camera" | "mic", enabled: boolean, cause = "by contestant") {
+    // Releasing the camera at exit also drops the microphone track.
+    if (sittingOverRef.current) return;
     const timestamp = new Date().toISOString();
     const detail = `${type === "camera" ? "Camera" : "Microphone"} turned ${enabled ? "on" : "off"} ${cause}`;
     // Server-side incident record — organizers/admins see when and what changed.
@@ -2978,6 +2987,11 @@ export default function ContestPageClient() {
     preserveSession = false,
     startedExitPhoto?: Promise<void>
   ): Promise<boolean> {
+    // The sitting ends here, before anything is released: a detector that
+    // fires during or after the release must not flag a finished candidate.
+    // What the queue already holds still leaves with the exit photo below.
+    sittingOverRef.current = true;
+    setViolationSession(null);
     try {
       clearSetupHandoff(sessionStorage);
     } catch {
@@ -3199,6 +3213,10 @@ export default function ContestPageClient() {
       // Keep the workspace locked, but allow an explicit bounded finish retry.
       // An unconfirmed request must retain Home's Resume recovery record.
       if (!settled) exitInFlightRef.current = false;
+      // The device is released and the receipt stays on screen, possibly for
+      // hours on an unattended machine. Native watchers (sleep, focus) must
+      // stop attributing to this session; what they recorded so far uploads.
+      stopNativeRecording(window.__TAURI__);
       setTimeUpState(receipt.confirmed ? "submitted" : settled ? "closed" : "error");
     }
   }
@@ -3848,6 +3866,7 @@ export default function ContestPageClient() {
     if (!entryReady || !window.__TAURI__ || bellRung) return;
     let cancelled = false;
     const look = async () => {
+      if (sittingOverRef.current) return;
       try {
         const count = (await window.__TAURI__?.core.invoke("count_monitors")) as number;
         if (cancelled || typeof count !== "number") return;
@@ -3938,7 +3957,9 @@ export default function ContestPageClient() {
     const unlisten = listen<{ kind: string; detail: string; payload?: { slept_secs?: number } }>(
       "lockdown-event",
       (event) => {
-        if (cancelled || event?.kind !== "system_woke") return;
+        // After the exit a sleep is not an incident. Delivery is not stopped:
+        // incidents queued before the exit keep their retry window.
+        if (cancelled || sittingOverRef.current || event?.kind !== "system_woke") return;
         // performance.now() can pause during Mac sleep. Refresh the server
         // anchor immediately through the existing single-flight heartbeat.
         retryBeatRef.current?.();
@@ -3975,12 +3996,14 @@ export default function ContestPageClient() {
   // sample was unavailable; camera acquisition remains owned by the bounded
   // acquisition effect above, and detector loading remains in the stream path.
   useEffect(() => {
-    if (cameraStream || !sessionId) return;
+    // The exit teardown releases the camera, which would otherwise start this
+    // loop on the finish receipt and flag the candidate for as long as it shows.
+    if (cameraStream || !sessionId || sittingOverRef.current) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const tick = () => {
-      if (cancelled) return;
+      if (cancelled || sittingOverRef.current) return;
       const event = presenceUnavailableEvent(contestId);
       void window.__TAURI__?.core
         .invoke("log_proctoring_event", { ...event, timestamp: Date.now() })
@@ -4072,6 +4095,8 @@ export default function ContestPageClient() {
       payload: Record<string, unknown>,
       severity?: "info" | "warning" | "critical"
     ) => {
+      // A sample still in flight when the exit teardown starts.
+      if (sittingOverRef.current) return;
       // Browser-hosted dev has no Tauri bridge, so every one of these calls
       // is a no-op there -- which is how phone detection could be debugged
       // for an hour with the one event that explains it going nowhere.
@@ -4080,30 +4105,14 @@ export default function ContestPageClient() {
         console.info(`[proctor] ${kind}: ${detail}`, payload);
         return;
       }
-      void window.__TAURI__.core
-        .invoke("log_proctoring_event", {
-          kind,
-          detail,
-          timestamp: Date.now(),
-          payload: { ...payload, contest_id: contestId },
-        })
-        .catch(() => {});
 
-      // The upload half, which never existed. `enqueue` had no callers at
-      // all: the queue, its batching, its offline persistence and its tests
-      // were all complete, and nothing ever put an event in it. Every
-      // proctoring event ever recorded stayed on the candidate's own
-      // machine, so `proctor.violations` had no rows and the invigilation
-      // page had nothing to draw.
-      const session = sessionIdRef.current;
-      if (severity && session) {
-        enqueueViolation(session, {
-          kind,
-          severity,
-          detail,
-          evidence: { ...payload, contest_id: contestId },
-        });
-      }
+      // One record, one way out (see `recordProctorSignal`). This used to
+      // write to the native spool and, for anomalies, to the webview queue as
+      // well; both upload to the same route, so each anomaly arrived twice.
+      recordProctorSignal(
+        { kind, severity, detail, evidence: { ...payload, contest_id: contestId } },
+        signalDeps()
+      );
     };
 
     async function tick() {
@@ -4482,7 +4491,7 @@ export default function ContestPageClient() {
     };
 
     async function scan() {
-      if (processScanInFlightRef.current) return;
+      if (sittingOverRef.current || processScanInFlightRef.current) return;
       processScanInFlightRef.current = true;
       try {
         const result = await withTimeout(
@@ -4614,27 +4623,23 @@ export default function ContestPageClient() {
   useEffect(() => {
     if (!entryReady) return;
     const reportFocusLoss = (detail: "document_hidden" | "window_blur") => {
+      // The candidate's own machine again: the device has been released.
+      if (sittingOverRef.current) return;
       const now = Date.now();
       if (now - lastFocusLossRef.current < 1000) return;
       lastFocusLossRef.current = now;
-      try {
-        void window.__TAURI__?.core.invoke("log_violation", {
+      // Leaving the exam window is the least ambiguous signal this app
+      // produces. Recorded once: it used to go to the native spool and to
+      // the webview queue, and both upload, so one alt-tab was two flags.
+      recordProctorSignal(
+        {
           kind: "focus_loss",
+          severity: "warning",
           detail,
-        });
-      } catch {
-        // Tauri not available (browser/dev); ignore.
-      }
-      // Uploaded as well as recorded locally. Leaving the exam window is the
-      // least ambiguous signal this app produces -- there is no innocent
-      // reading of it that a reviewer needs a model's opinion about -- and it
-      // went no further than the candidate's own machine.
-      reportViolation({
-        kind: "focus_loss",
-        severity: "warning",
-        detail,
-        evidence: { source: detail, contest_id: contestId },
-      });
+          evidence: { source: detail, contest_id: contestId },
+        },
+        signalDeps()
+      );
     };
 
     const onVisibilityChange = () => {
@@ -4657,6 +4662,7 @@ export default function ContestPageClient() {
   // focus-loss effect so one gesture logs at most once.
   useEffect(() => {
     const reportStatementCopy = (verb: "copy" | "cut") => {
+      if (sittingOverRef.current) return;
       const selection = window.getSelection();
       if (!selection || selection.isCollapsed) return;
       const anchor = selection.anchorNode;
@@ -4667,18 +4673,8 @@ export default function ContestPageClient() {
       if (now - lastStatementCopyRef.current < 1000) return;
       lastStatementCopyRef.current = now;
 
-      try {
-        void window.__TAURI__?.core.invoke("log_proctoring_event", {
-          kind: "clipboard_copy",
-          detail: `Statement ${verb}`,
-          timestamp: Date.now(),
-          payload: {
-            source: "statement",
-            len: String(selection).length,
-            severity: "medium",
-          },
-        });
-        reportViolation({
+      recordProctorSignal(
+        {
           kind: "clipboard_copy",
           severity: "warning",
           detail: `Statement ${verb}`,
@@ -4687,10 +4683,9 @@ export default function ContestPageClient() {
             length: String(selection).length,
             contest_id: contestId,
           },
-        });
-      } catch {
-        // Tauri not available (browser/dev); ignore.
-      }
+        },
+        signalDeps()
+      );
     };
 
     const onCopy = () => reportStatementCopy("copy");

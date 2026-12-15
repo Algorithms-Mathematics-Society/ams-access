@@ -561,6 +561,8 @@ function contestExitFixture(fail = "", browser = false, hang = "") {
       error = message;
     },
     setRestoreStatus() {},
+    sittingOverRef: { current: false },
+    setViolationSession() {},
     router: { replace: (path) => calls.push(`redirect:${path}`) },
     window: browser
       ? {}

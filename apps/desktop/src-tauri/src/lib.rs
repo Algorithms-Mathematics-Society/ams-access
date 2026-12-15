@@ -570,6 +570,47 @@ fn configure_event_stream_now(
     *config = next;
 }
 
+/// The sitting is over and the device released (the finish receipt is on
+/// screen): attribute nothing more to this session. Native watchers keep
+/// running for as long as the app does (sleep, focus), and a finished
+/// candidate using their own machine is not an incident.
+///
+/// Unlike disarming, the upload configuration and its lease are kept, so
+/// everything recorded before this point is still delivered.
+#[tauri::command]
+async fn stop_event_recording() -> Result<(), String> {
+    event_recorder()?
+        .submit(|| {
+            stop_event_recording_now();
+            Ok(())
+        })
+        .await
+}
+fn stop_event_recording_now() {
+    let _scope = EVENT_RECORD_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut recording = event_record_binding()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(previous) = recording.take() else {
+        return;
+    };
+    if let Some(store) = EVENT_STORE.get() {
+        if let Err(error) = store.close_binding(&previous) {
+            note_event_error("close finished event run", error);
+        }
+    }
+    violation_log()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+    proctoring_log()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
 // Poll revocation before delivery so an already revoked lease never starts a
 // request. Dropping the request future cancels pending I/O; bytes already sent
 // cannot be recalled, so acknowledgement is independently guarded below.
@@ -884,7 +925,8 @@ fn execute_kiosk_action(
             severity,
             detail,
         } => {
-            record_violation(Some(app), event, &detail);
+            // One record per incident. Both streams upload to the same
+            // route, so writing to both sent every report twice.
             record_proctoring_event(
                 Some(app),
                 event,
@@ -901,7 +943,6 @@ fn execute_kiosk_action(
             duration_ms,
         } => {
             let detail = format!("away {}s", duration_ms / 1000);
-            record_violation(Some(app), "focus_resumed", &detail);
             record_proctoring_event(
                 Some(app),
                 "focus_resumed",
@@ -3633,11 +3674,6 @@ async fn save_face_image(
         let reason = rejection_reason
             .clone()
             .unwrap_or_else(|| "invalid_capture".to_string());
-        record_violation(
-            Some(&app),
-            "face_capture_rejected",
-            &format!("save_face_image rejected index {index}: {reason}"),
-        );
         record_proctoring_event(
             Some(&app),
             "face_capture_rejected",
@@ -4021,6 +4057,7 @@ pub fn run() {
             get_top_safe_inset,
             get_battery_status,
             configure_event_stream,
+            stop_event_recording,
             get_lockdown_restore_status,
             retry_lockdown_restore,
             discard_keyboard_recovery,
@@ -4204,13 +4241,12 @@ pub fn run() {
 
                 // Sink for security events raised from background lockdown
                 // threads (Accessibility revoked mid-exam, screen sharing
-                // detected, tap re-enabled). Persists to the violation +
-                // proctoring logs and notifies the webview so the frontend
+                // detected, tap re-enabled). Persists once, to the
+                // proctoring log, and notifies the webview so the frontend
                 // can react live if it subscribes to "lockdown-event".
                 use tauri::Emitter;
                 let handle = app.handle().clone();
                 platform_rs::macos::set_lockdown_event_callback(move |kind, detail| {
-                    record_violation(Some(&handle), kind, detail);
                     record_proctoring_event(
                         Some(&handle),
                         kind,
@@ -4252,9 +4288,6 @@ pub fn run() {
                 let handle = app.handle().clone();
                 platform_rs::macos::set_power_event_callback(move |kind, detail, payload| {
                     let sleeping = kind == "system_sleep";
-                    if sleeping {
-                        record_violation(Some(&handle), kind, detail);
-                    }
                     let mut proctoring = payload.clone();
                     proctoring["source"] = serde_json::json!("platform_power");
                     record_proctoring_event(Some(&handle), kind, detail, proctoring);
@@ -4275,13 +4308,12 @@ pub fn run() {
             }
             // Linux: sink for native lockdown events (the X11 focus-loss
             // watchdog). Mirrors the macOS registration — persist to the
-            // violation + proctoring logs and notify the webview.
+            // proctoring log (once) and notify the webview.
             #[cfg(target_os = "linux")]
             {
                 use tauri::Emitter;
                 let handle = app.handle().clone();
                 platform_rs::linux::set_lockdown_event_callback(move |kind, detail| {
-                    record_violation(Some(&handle), kind, detail);
                     record_proctoring_event(
                         Some(&handle),
                         kind,
@@ -4491,12 +4523,66 @@ mod event_integration_tests {
             .next_batch(&fresh.binding, 200, event_store::MAX_BATCH_BYTES)
             .unwrap()
             .is_none());
+        // C-02: finishing stops attribution but not delivery. Evidence spooled
+        // before the finish still uploads under the same lease; nothing
+        // recorded afterwards is bound to the finished session.
+        store
+            .append(
+                Some(&fresh.binding),
+                event_store::EventStream::Violation,
+                &serde_json::json!({"seq":1,"kind":"focus","detail":"before finish","ts":2}),
+            )
+            .unwrap();
+        stop_event_recording_now();
+        assert!(event_record_binding().lock().unwrap().is_none());
+        let finished = event_sync_config().lock().unwrap().clone().unwrap();
+        assert!(Arc::ptr_eq(&finished.lease, &fresh.lease));
+        assert!(!*finished.lease.borrow());
+        let backlog = store
+            .next_batch(&fresh.binding, 200, event_store::MAX_BATCH_BYTES)
+            .unwrap()
+            .unwrap();
+        assert_eq!(backlog.events.len(), 1);
+        assert_eq!(backlog.events[0]["detail"], "before finish");
+        assert!(acknowledge_current_event_batch(&store, &finished, &backlog).unwrap());
+        stop_event_recording_now(); // Retry finish: idempotent.
+        assert!(event_sync_config().lock().unwrap().is_some());
         // Explicit sign-out clears both recording scope and credentials.
         configure_event_stream_now(String::new(), None, None, None, false);
         assert!(event_sync_config().lock().unwrap().is_none());
         assert!(event_record_binding().lock().unwrap().is_none());
         assert!(!acknowledge_current_event_batch(&store, &fresh, &batch).unwrap());
         std::fs::remove_dir_all(root).unwrap();
+    }
+    // C-05: both streams upload to the same route and the server counts
+    // every row, so an incident written to both was two flags.
+    #[test]
+    fn no_incident_is_recorded_in_both_streams() {
+        let source = include_str!("lib.rs");
+        let source = &source[..source.find("mod event_integration_tests").unwrap()];
+        let violation = concat!("record_", "violation(");
+        let proctoring = concat!("record_", "proctoring_event(");
+        let mut twins = Vec::new();
+        for (at, _) in source.match_indices(violation) {
+            let line = source[..at].lines().count();
+            let after = &source[at..];
+            let Some(end) = after.find(';') else { continue };
+            // The same incident again, as the next statement or the one after
+            // the closing brace of a guard around the first.
+            let next = after[end + 1..].trim_start().trim_start_matches('}');
+            if next.trim_start().starts_with(proctoring) {
+                twins.push(line);
+            }
+        }
+        assert!(
+            twins.is_empty(),
+            "recorded twice near lib.rs lines {twins:?}"
+        );
+        // Sleep is the one with statements between its two records.
+        assert!(!source.contains(concat!(
+            "record_",
+            "violation(Some(&handle), kind, detail);\n                    }"
+        )));
     }
     #[test]
     fn chain_digest_keeps_the_existing_wire_definition() {
