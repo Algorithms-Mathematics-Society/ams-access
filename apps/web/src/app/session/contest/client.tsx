@@ -136,6 +136,7 @@ import {
 } from "./proctor-signal";
 import { createSessionReopener, reopenNotice, type ReopenState } from "./session-reopen";
 import { scheduleAutoFinish } from "./auto-finish";
+import { createBlockedAppIncidents } from "./blocked-app-incidents";
 import { TopBar } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
 import { QuestionRail } from "./components/QuestionRail";
@@ -4542,6 +4543,9 @@ export default function ContestPageClient() {
     return () => clearInterval(interval);
   }, [blockedApps.length, cameraStream, cameraVideoReady]);
 
+  // Survives the scan effect re-running when the session id arrives.
+  const blockedAppIncidentsRef = useRef<ReturnType<typeof createBlockedAppIncidents> | null>(null);
+  blockedAppIncidentsRef.current ??= createBlockedAppIncidents();
   // Periodic process scan — every 5s, log + alert on violation
   useEffect(() => {
     if (!entryReady) return;
@@ -4574,88 +4578,53 @@ export default function ContestPageClient() {
         );
         // Finish was pressed while the scan ran: the machine is theirs again.
         if (sittingOverRef.current) return;
-        if (!result.clean && result.found.length > 0) {
-          const detail = result.found
-            .map((f) => f.toLowerCase())
-            .sort()
-            .join(", ");
-          setBlockedApps(result.found.map((f) => prettyName[f.toLowerCase()] ?? f));
-          setProctoringOk(false);
-          if (detail !== activeViolationDetailRef.current) {
-            const previousDetail = activeViolationDetailRef.current;
-            if (previousDetail) {
-              // Use keepalive fetch (not beacon) so the auth header is sent.
-              void postJsonKeepalive(
-                `${API_URL}/participant/sessions/${sessionId ?? "unregistered"}/incidents`,
+        // Server incidents: only under the real session, and marked reported
+        // only once the server took them (see `blocked-app-incidents.ts`).
+        const blocked = !result.clean && result.found.length > 0;
+        const detail = blocked
+          ? result.found
+              .map((f) => f.toLowerCase())
+              .sort()
+              .join(", ")
+          : "";
+        void blockedAppIncidentsRef.current?.(
+          sessionId,
+          detail,
+          result.found.join(", "),
+          async (session, category, message) =>
+            // Keepalive fetch (not beacon) so the auth header is sent.
+            (
+              await postJsonKeepalive(
+                `${API_URL}/participant/sessions/${session}/incidents`,
                 {
-                  category: "blocked_app_resolved",
-                  message: previousDetail,
+                  category,
+                  message,
                   diagnostics: {
                     timestamp: new Date().toISOString(),
                     contest_id: contestId,
-                    session_id: sessionId ?? "unregistered",
+                    session_id: session,
                   },
                   contact: "",
                   contest_uid: contestId,
                 },
                 { headers: authHeaders() }
-              ).catch(() => {});
-              await invoke("log_violation", {
-                kind: "blocked_app_resolved",
-                detail: previousDetail,
-              });
-            }
-
-            activeViolationDetailRef.current = detail;
-            // Use keepalive fetch (not beacon) so the auth header is sent.
-            void postJsonKeepalive(
-              `${API_URL}/participant/sessions/${sessionId ?? "unregistered"}/incidents`,
-              {
-                category: "blocked_app_started",
-                message: result.found.join(", "),
-                diagnostics: {
-                  timestamp: new Date().toISOString(),
-                  contest_id: contestId,
-                  session_id: sessionId ?? "unregistered",
-                },
-                contact: "",
-                contest_uid: contestId,
-              },
-              { headers: authHeaders() }
-            ).catch(() => {});
+              )
+            ).ok
+        );
+        // The local trace and the overlay follow every change, session or not.
+        const previousDetail = activeViolationDetailRef.current;
+        if (detail !== previousDetail) {
+          activeViolationDetailRef.current = detail;
+          if (previousDetail)
+            await invoke("log_violation", { kind: "blocked_app_resolved", detail: previousDetail });
+          if (blocked)
             await invoke("log_violation", {
               kind: "blocked_app_started",
               detail: result.found.join(", "),
             });
-          }
-        } else {
-          const previousDetail = activeViolationDetailRef.current;
-          if (previousDetail) {
-            activeViolationDetailRef.current = "";
-            // Use keepalive fetch (not beacon) so the auth header is sent.
-            void postJsonKeepalive(
-              `${API_URL}/participant/sessions/${sessionId ?? "unregistered"}/incidents`,
-              {
-                category: "blocked_app_resolved",
-                message: previousDetail,
-                diagnostics: {
-                  timestamp: new Date().toISOString(),
-                  contest_id: contestId,
-                  session_id: sessionId ?? "unregistered",
-                },
-                contact: "",
-                contest_uid: contestId,
-              },
-              { headers: authHeaders() }
-            ).catch(() => {});
-            await invoke("log_violation", {
-              kind: "blocked_app_resolved",
-              detail: previousDetail,
-            });
-          }
-          setBlockedApps([]);
-          setProctoringOk(true);
         }
+        setBlockedApps(blocked ? result.found.map((f) => prettyName[f.toLowerCase()] ?? f) : []);
+        setProctoringOk(!blocked);
       } catch {
         // Tauri not available or scan timed out; keep the last known state.
       } finally {

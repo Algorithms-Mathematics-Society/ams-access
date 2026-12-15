@@ -14,6 +14,7 @@ import {
   stopNativeRecording,
 } from "./proctor-signal.ts";
 import { LEGACY_STORAGE_KEY, ViolationQueue } from "../../../lib/violation-queue-core.ts";
+import { createBlockedAppIncidents } from "./blocked-app-incidents.ts";
 
 const ts = createRequire(import.meta.url)("typescript");
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -153,6 +154,7 @@ for (const over of [true, false]) {
       sittingOverRef,
       processScanInFlightRef: { current: false },
       activeViolationDetailRef: { current: "" },
+      blockedAppIncidentsRef: { current: createBlockedAppIncidents() },
       withTimeout: (promise) => promise,
       setBlockedApps() {},
       setProctoringOk() {},
@@ -300,6 +302,7 @@ test("a process scan still running when the exit teardown starts reports nothing
     sittingOverRef,
     processScanInFlightRef: { current: false },
     activeViolationDetailRef: { current: "" },
+    blockedAppIncidentsRef: { current: createBlockedAppIncidents() },
     withTimeout: (promise) => promise,
     setBlockedApps: (apps) => (blocked = apps),
     setProctoringOk() {},
