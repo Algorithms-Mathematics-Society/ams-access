@@ -75,9 +75,10 @@ const MAX_FORMAT_CHARS = 256_000;
  *  whatever the clock says, so they stay deterministic. Repository templates
  *  are 53 to 334 characters; setter starters have no client-side bound. */
 const STARTER_UNBUDGETED_CHARS = 32_000;
-/** The editor's Format command is budgeted above this size: pathological
- *  nesting under 32,000 characters still took 1.4 to 3.2 s unbudgeted. */
-const EDITOR_UNBUDGETED_CHARS = 8_000;
+/** The editor's Format command is budgeted at every size: a candidate's own
+ *  pathological code froze it for seconds even under 8,000 characters. Only
+ *  starters need the always-format path. */
+const EDITOR_UNBUDGETED_CHARS = 0;
 /** Parse and indentation together, on the main thread, for larger files. */
 const FORMAT_BUDGET_MS = 1_500;
 /** Deeply nested input asks for huge indentation strings; never build them. */

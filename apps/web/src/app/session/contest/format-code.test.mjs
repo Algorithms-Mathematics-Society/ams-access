@@ -180,3 +180,24 @@ test("deep nesting in a small file is refused with a message that is true for it
     "This code is too deeply nested or too large to format. Your code was not changed."
   );
 });
+
+// Round 3 nit 1: below 8,000 characters the editor path was still unbudgeted,
+// and a candidate's own pathological code ("f(a<b," repeated) froze it for
+// seconds. The editor's Format is budgeted at every size now.
+const templateLike = (n) => "int main(){" + "f(a<b,".repeat(n) + "c>d);}";
+
+test("the editor's Format is budgeted at every size, even a small file", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 1_000));
+  const view = fakeView(templateLike(1_000)); // 6 KB
+  assert.equal(formatView(view), "too-large");
+});
+
+test("pathological template-like code returns within the budget in real time", () => {
+  for (const n of [800, 1_000, 1_250]) {
+    const started = performance.now();
+    formatView(fakeView(templateLike(n)));
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 2_500, `${n}: ${Math.round(elapsed)} ms`);
+  }
+});
