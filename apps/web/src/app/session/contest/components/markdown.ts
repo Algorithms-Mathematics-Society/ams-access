@@ -192,7 +192,9 @@ export function splitProblemDescription(md: string): Record<ProblemSectionKey, s
   let seenText = false;
 
   for (const line of md.split("\n")) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    // Matched without a CRLF statement's trailing "\r"; the raw line is kept.
+    const text = line.endsWith("\r") ? line.slice(0, -1) : line;
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
     if (fence) {
       if (
         marker &&
@@ -208,14 +210,21 @@ export function splitProblemDescription(md: string): Record<ProblemSectionKey, s
     if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
       fence = { char: marker[1][0], length: marker[1].length };
     }
-    const heading = marker ? null : /^(#{1,4})\s+(.+)$/.exec(line.trim());
+    const heading = marker ? null : atxHeading(text);
     // The H1 on the first line is the problem's title, not a section.
-    const isTitle = !seenText && heading?.[1].length === 1;
-    if (line.trim()) seenText = true;
+    const isTitle = !seenText && heading?.level === 1;
+    if (text.trim()) seenText = true;
     if (heading && !isTitle) {
-      const level = heading[1].length;
-      const kind = sectionKind(heading[2]);
-      if (current === "statement" || level <= openedAt || (kind && kind !== current)) {
+      const { level } = heading;
+      const words = headingWords(heading.text);
+      const kind = sectionKind(words);
+      // "## Explanation" after "## Sample Output" belongs with the samples.
+      const explainsSamples =
+        current === "examples" && level === openedAt && !kind && isExplanation(words);
+      if (
+        !explainsSamples &&
+        (current === "statement" || level <= openedAt || (kind && kind !== current))
+      ) {
         current = kind ?? "statement";
         openedAt = level;
       }
@@ -230,43 +239,78 @@ export function splitProblemDescription(md: string): Record<ProblemSectionKey, s
   };
 }
 
+/** An ATX heading: up to 3 spaces of indent (4 is indented code), 1 to 4
+ *  #s, then a space or tab. Parsed without a backtracking pattern so a long
+ *  run of spaces stays linear. */
+function atxHeading(line: string): { level: number; text: string } | null {
+  const open = /^ {0,3}(#{1,4})[ \t]/.exec(line);
+  if (!open) return null;
+  const text = line.slice(open[0].length).trim();
+  return text ? { level: open[1].length, text } : null;
+}
+
 const EXAMPLE_KEYS = ["sample", "samples", "example", "examples"];
+const EXPLANATION_WORDS = ["explanation", "explanations", "explained", "walkthrough"];
 const EXAMPLE_WORDS = new Set([
   ...EXAMPLE_KEYS,
+  ...EXPLANATION_WORDS,
   ...["input", "inputs", "output", "outputs", "i", "o", "io", "test", "tests", "case", "cases"],
-  ...["testcase", "testcases", "data", "and", "with", "explanation", "explanations", "explained"],
+  ...["testcase", "testcases", "data", "and", "with", "worked", "of", "notes", "note"],
 ]);
 const CONSTRAINT_KEYS = ["constraint", "constraints", "limit", "limits"];
 const CONSTRAINT_WORDS = new Set([
   ...CONSTRAINT_KEYS,
   ...["time", "memory", "input", "output", "and", "subtask", "subtasks", "scoring", "general"],
-  ...["problem", "the"],
+  ...["problem", "the", "per", "test", "tests", "additional", "resource", "resources"],
+  ...["execution", "format", "for", "on", "data", "notes", "note"],
 ]);
+
+/** A heading's words, lower case, without emphasis, closing #s, anything in
+ *  parentheses, trailing punctuation or numbering (1, 1a, 2.1, #2, i to xx).
+ *  Split on spaces, slashes, ampersands, commas and dashes, so a dash tail
+ *  ("Sample 1 - explanation") is judged word by word like the rest. */
+function headingWords(text: string): string[] {
+  return text
+    .replace(/\s#+$/, "")
+    .replace(/[*_`]/g, "")
+    .replace(/\([^()]*\)/g, " ")
+    .toLowerCase()
+    .split(/[\s/&,\-\u2013\u2014]+/)
+    .map((word) => word.replace(/[:.;]+$/, ""))
+    .filter(
+      (word) =>
+        word &&
+        !/^#?\d+[a-z]?$/.test(word) &&
+        !/^\d+(?:\.\d+)+$/.test(word) &&
+        !/^(?:x{1,2}|x?(?:ix|iv|v?i{1,3}|v))$/.test(word)
+    );
+}
 
 /** Which tab a heading opens. It must name the kind ("Sample", "Limits") and
  *  every other word must belong to that kind's vocabulary ("Sample Test
- *  Cases", "Time and Memory Limits"), so a title such as "Speed Limits",
- *  "Sample Sort" or "Example of a Bad Idea" opens none. */
-function sectionKind(text: string): "examples" | "constraints" | null {
-  const words = text
-    .replace(/\s#+\s*$/, "")
-    .replace(/[*_`]/g, "")
-    .toLowerCase()
-    .split(/[\s/&,-]+/)
-    .map((word) => word.replace(/[:.]+$/, ""))
-    .filter((word) => word && !/^[#(]?\d+\)?$/.test(word));
-  const fits = (keys: string[], vocabulary: Set<string>) =>
-    words.some((word) => keys.includes(word)) && words.every((word) => vocabulary.has(word));
-  const examples = fits(EXAMPLE_KEYS, EXAMPLE_WORDS);
-  const constraints = fits(CONSTRAINT_KEYS, CONSTRAINT_WORDS);
-  if (examples && constraints) {
-    // Both vocabularies fit: the keyword that comes first decides.
-    const first = words.find(
-      (word) => EXAMPLE_KEYS.includes(word) || CONSTRAINT_KEYS.includes(word)
-    );
-    return first && EXAMPLE_KEYS.includes(first) ? "examples" : "constraints";
+ *  Cases", "Time limit per test"), so a title such as "Speed Limits",
+ *  "Sample Sort" or "Example of a Bad Idea" opens none. A heading naming
+ *  both kinds ("Examples and Constraints") goes by its first keyword. */
+function sectionKind(words: string[]): "examples" | "constraints" | null {
+  const has = (keys: string[]) => words.some((word) => keys.includes(word));
+  const only = (vocabulary: Set<string>) => words.every((word) => vocabulary.has(word));
+  const examples = has(EXAMPLE_KEYS);
+  const constraints = has(CONSTRAINT_KEYS);
+  if (examples && !constraints) return only(EXAMPLE_WORDS) ? "examples" : null;
+  if (constraints && !examples) return only(CONSTRAINT_WORDS) ? "constraints" : null;
+  if (!examples || !words.every((w) => EXAMPLE_WORDS.has(w) || CONSTRAINT_WORDS.has(w))) {
+    return null;
   }
-  return examples ? "examples" : constraints ? "constraints" : null;
+  const first = words.find((word) => EXAMPLE_KEYS.includes(word) || CONSTRAINT_KEYS.includes(word));
+  return first && EXAMPLE_KEYS.includes(first) ? "examples" : "constraints";
+}
+
+/** "Explanation", "Walkthrough": no keyword, but part of the samples. */
+function isExplanation(words: string[]): boolean {
+  return (
+    words.some((word) => EXPLANATION_WORDS.includes(word)) &&
+    words.every((word) => EXAMPLE_WORDS.has(word))
+  );
 }
 
 export function getAvailableProblemTabs(

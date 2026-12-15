@@ -318,9 +318,43 @@ const headingTable = {
     "Notes",
     "Input",
     "Input and Output",
-    "Sample Notes",
+    "Explanation",
   ],
 };
+// Review follow-up 3: more real headings, with numbering, parentheses and
+// dash tails ("Sample 1 - explanation", also with an en or em dash).
+headingTable.examples.push(
+  "Sample Test(s)",
+  "Examples (explained)",
+  "Example 1 (explained)",
+  "Sample 1 - explanation",
+  "Sample 1 \u2013 explanation",
+  "Sample 1 \u2014 explanation",
+  "Worked Example",
+  "Example Walkthrough",
+  "Examples and Notes",
+  "Explanation of Sample 1",
+  "Example 1 of 3",
+  "Example 2.1",
+  "Sample 1a",
+  "Example II",
+  "Examples and Constraints"
+);
+headingTable.constraints.push(
+  "Constraints (Subtask 1)",
+  "Constraints for Subtask 2",
+  "Additional Constraints",
+  "Resource Limits",
+  "Time limit per test",
+  "Memory limit per test",
+  "Input Format and Constraints",
+  "Constraints on Input",
+  "Input Data Constraints",
+  "Constraints & Notes",
+  "Limits (per test)",
+  "Execution limits",
+  "Constraints and Examples"
+);
 
 test("heading vocabulary: which headings open which tab", () => {
   for (const [kind, names] of Object.entries(headingTable)) {
@@ -329,5 +363,51 @@ test("heading vocabulary: which headings open which tab", () => {
       const got = s.examples !== "" ? "examples" : s.constraints !== "" ? "constraints" : "none";
       assert.equal(got, kind, `"${name}"`);
     }
+  }
+});
+
+test("an explanation heading beside the samples stays with them", () => {
+  const sections = splitProblemDescription(
+    lines(
+      "Intro.",
+      "## Sample Input",
+      "1 2",
+      "## Sample Output",
+      "3",
+      "## Explanation",
+      "1 + 2 = 3.",
+      "## Notes",
+      "Fast input."
+    )
+  );
+  assert.equal(
+    sections.examples,
+    lines("## Sample Input", "1 2", "## Sample Output", "3", "## Explanation", "1 + 2 = 3.")
+  );
+  assert.equal(sections.statement, lines("Intro.", "## Notes", "Fast input."));
+});
+
+test("a statement with CRLF line ends still sees its fences", () => {
+  const sections = splitProblemDescription(
+    "# T\r\nIntro.\r\n## Examples\r\n```\r\n# . #\r\n## 2\r\n```\r\n## Constraints\r\nn\r\n"
+  );
+  assert.equal(sections.examples, "## Examples\r\n```\r\n# . #\r\n## 2\r\n```");
+  assert.equal(sections.constraints, "## Constraints\r\nn");
+  assert.equal(sections.statement, "# T\r\nIntro.");
+});
+
+test("a line indented four spaces is code, not a heading", () => {
+  const sections = splitProblemDescription(lines("Intro.", "    # Examples", "x"));
+  assert.deepEqual([sections.examples, sections.constraints], ["", ""]);
+  const shallow = splitProblemDescription(lines("Intro.", "   ## Examples", "x"));
+  assert.equal(shallow.examples, lines("## Examples", "x"), "3 spaces is still a heading");
+});
+
+test("a long run of spaces in a heading line is read in linear time", () => {
+  const long = " ".repeat(32000);
+  for (const md of [`# ${long}x\ry`, `Intro.\n## ${long}x\ry`, `Intro.\n## Examples${long}\r`]) {
+    const started = performance.now();
+    splitProblemDescription(md);
+    assert.ok(performance.now() - started < 500, "took too long");
   }
 });
