@@ -40,7 +40,9 @@ import {
   useRef,
   useCallback,
   useMemo,
+  Fragment,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import { invoke, listen, type RestoreStatus } from "@ams/api-client";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -5312,17 +5314,19 @@ export default function ContestPageClient() {
     showMediaToggleWarning && !leaveConfirm && !networkOverlayActive && timeUpState === "idle",
     cancelMediaToggle
   );
-  // The neutral entry screen (D-01) renders none of the room's overlays, so
-  // nothing there may hide Help: it is the way to an organizer while it waits.
+  // The neutral entry screen (D-01) shows only a pending announcement and the
+  // camera warning of the room's overlays, so only those may hide Help there:
+  // it is the way to an organizer while it waits.
   const neutralEntry = showTeamLobby && teamRoundUnresolved(lobbyState);
   const supportChatActive =
     showSupportChat &&
     timeUpState === "idle" &&
-    (neutralEntry ||
-      (!criticalOverlayActive &&
+    (neutralEntry
+      ? !announcementActive && !showMediaToggleWarning
+      : !criticalOverlayActive &&
         !networkOverlayActive &&
         !showMediaToggleWarning &&
-        !showSupportModal));
+        !showSupportModal);
   const closeSupportChat = useCallback(() => setShowSupportChat(false), []);
   const supportChatDialogRef = useFocusTrap<HTMLDivElement>(supportChatActive, closeSupportChat);
   const supportDialogRef = useFocusTrap<HTMLDivElement>(
@@ -5458,7 +5462,7 @@ export default function ContestPageClient() {
           <Heading level={2} id="support-chat-title">
             Talk to your organizer
           </Heading>
-          {connectionInterrupted && (
+          {neutralEntry && connectionInterrupted && (
             <Banner
               status="warning"
               title="We cannot reach the exam server from this computer. Tell your invigilator in person."
@@ -5470,11 +5474,44 @@ export default function ContestPageClient() {
     />
   );
 
+  const announcementOverlay = pendingAnnouncement && timeUpState === "idle" && (
+    <AnnouncementOverlay
+      announcement={pendingAnnouncement}
+      onAcknowledge={acknowledgeCurrent}
+      busy={ackBusy}
+      dialogRef={announcementDialogRef}
+    />
+  );
+  const mediaToggleWarning = showMediaToggleWarning && (
+    <ContestOverlay labelId="media-toggle-warning-title" dialogRef={mediaWarningDialogRef}>
+      <VStack gap={3}>
+        <Heading level={2} id="media-toggle-warning-title">
+          This action will be logged.
+        </Heading>
+        <Text color="secondary">
+          Turning off your camera or microphone may affect proctoring validation.
+        </Text>
+      </VStack>
+      <HStack gap={3} justify="end" wrap="wrap">
+        <Button label="Cancel" variant="secondary" onClick={cancelMediaToggle} />
+        <Button label="Continue" variant="primary" onClick={confirmMediaToggle} />
+      </HStack>
+    </ContestOverlay>
+  );
+  // One Help instance, keyed, beside whichever screen is up: typed text
+  // survives the hand-over from the neutral screen to the room.
+  const withHelp = (screen: ReactNode, withIncidentReport: boolean) => (
+    <>
+      <Fragment key="screen">{screen}</Fragment>
+      <Fragment key="help">{helpRequest(withIncidentReport)}</Fragment>
+    </>
+  );
+
   // Until the server proves a team round, a solo contest must not see a team
   // lobby (D-01). The wait has no end while the probe fails, so it keeps the
   // camera on screen and the same Help as the room.
   if (neutralEntry)
-    return (
+    return withHelp(
       <>
         <BootScreen
           {...teamRoundWaitCopy(lobbyState)}
@@ -5486,18 +5523,21 @@ export default function ContestPageClient() {
             {cameraTile}
           </div>
         </BootScreen>
-        {helpRequest(false)}
-      </>
+        {announcementOverlay}
+        {mediaToggleWarning}
+      </>,
+      false
     );
 
   if (loading && !renderTeamLobby) {
     const phase = entryWaitPhase(bootWaitedMs);
-    return (
+    return withHelp(
       <BootScreen
         label={phase.label}
         detail={phase.detail}
         onExit={() => void redirectAfterRelease("/home")}
-      />
+      />,
+      false
     );
   }
 
@@ -5520,7 +5560,7 @@ export default function ContestPageClient() {
     );
   }
 
-  return (
+  const room = (
     <AppShell
       height="fill"
       contentPadding={0}
@@ -6199,31 +6239,9 @@ export default function ContestPageClient() {
       {/* Above the rest: whatever else is on screen, a postponement is the
           thing the candidate most needs to read. Suppressed only once the
           paper is over, when the finish receipt owns the screen. */}
-      {pendingAnnouncement && timeUpState === "idle" && (
-        <AnnouncementOverlay
-          announcement={pendingAnnouncement}
-          onAcknowledge={acknowledgeCurrent}
-          busy={ackBusy}
-          dialogRef={announcementDialogRef}
-        />
-      )}
+      {announcementOverlay}
 
-      {showMediaToggleWarning && (
-        <ContestOverlay labelId="media-toggle-warning-title" dialogRef={mediaWarningDialogRef}>
-          <VStack gap={3}>
-            <Heading level={2} id="media-toggle-warning-title">
-              This action will be logged.
-            </Heading>
-            <Text color="secondary">
-              Turning off your camera or microphone may affect proctoring validation.
-            </Text>
-          </VStack>
-          <HStack gap={3} justify="end" wrap="wrap">
-            <Button label="Cancel" variant="secondary" onClick={cancelMediaToggle} />
-            <Button label="Continue" variant="primary" onClick={confirmMediaToggle} />
-          </HStack>
-        </ContestOverlay>
-      )}
+      {mediaToggleWarning}
 
       {timeUpState !== "idle" && (
         <ContestOverlay
@@ -6342,8 +6360,6 @@ export default function ContestPageClient() {
           )}
         </ContestOverlay>
       )}
-
-      {helpRequest(true)}
 
       {showSupportModal && (
         <ContestOverlay labelId="support-modal-title" dialogRef={supportDialogRef} wide>
@@ -6484,4 +6500,5 @@ export default function ContestPageClient() {
       <style>{CONTEST_STYLES}</style>
     </AppShell>
   );
+  return withHelp(room, true);
 }

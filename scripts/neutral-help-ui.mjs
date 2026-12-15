@@ -87,6 +87,43 @@ export async function runNeutralHelpScenes({ openScene, contest, session, captur
     summary.push({ scene, findings });
     await context.close();
   }
+  // Text typed in Help survives the hand-over from the neutral screen to the
+  // room (one Help instance), and the room's Help carries no network banner.
+  {
+    const scene = "NeutralHelp/draft-survives-handover";
+    let solo = false;
+    const { page, context } = await openScene(scene, {
+      team: null,
+      extra: {
+        [team]: (route, json) =>
+          solo
+            ? json({ detail: "this contest is not a team round" }, 404)
+            : json({ detail: "down" }, 503),
+      },
+    });
+    await page.getByRole("button", { name: "Help", exact: true }).click();
+    const box = page.locator("#support-chat-title").locator("xpath=..").locator("textarea");
+    await box.waitFor();
+    await box.fill("My camera light is off");
+    solo = true;
+    await advance(page, 6);
+    await page.locator(".cm-content").first().waitFor({ timeout: 30_000 });
+    const after = await page.evaluate(() => ({
+      open: Boolean(document.querySelector("#support-chat-title")),
+      text: document.querySelector("#support-chat-title")?.parentElement?.querySelector("textarea")
+        ?.value,
+      banner: document.body.innerText.includes("We cannot reach the exam server"),
+    }));
+    await capture(page, "neutral-help-draft-survives-handover");
+    const findings = [
+      !after.open && "Help closed at the hand-over",
+      after.text !== "My camera light is off" && `draft lost: ${JSON.stringify(after.text)}`,
+      after.banner && "the room's Help shows the network banner",
+    ].filter(Boolean);
+    console.log(`HELP ${findings.length ? "FAIL" : "OK  "} ${scene} ${JSON.stringify(after)}`);
+    summary.push({ scene, findings });
+    await context.close();
+  }
   // At a small window the camera tile must not cover the screen's buttons.
   for (const viewport of [
     { width: 390, height: 640 },
