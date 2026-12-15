@@ -1661,6 +1661,15 @@ export default function OnboardingPage() {
   }, [canRunChecks, transitioning, policyBlock, finalizeSecureStart]);
   const entryBlockedMessage = isTestAccount ? null : blockedMessage(entry);
   const showWaitLock = currentStage === FINAL_STAGE && readyForStart;
+  // The review card shows it beside the reason, where the candidate is looking (D-06).
+  const retryEntry = entryRetryAvailable ? (
+    <Button
+      label={faceReviewSaveFailed ? "Retry saving review request" : "Retry contest entry"}
+      variant="secondary"
+      isDisabled={transitioning}
+      onClick={() => void finalizeSecureStart()}
+    />
+  ) : undefined;
 
   // Frame budget: 1120px page, 248px progress rail, 40px gutter and a
   // flexible check panel. Below 960px, progress becomes a compact top region.
@@ -1817,18 +1826,7 @@ export default function OnboardingPage() {
                 status="error"
                 title="Setup needs your attention"
                 role="alert"
-                endContent={
-                  entryRetryAvailable ? (
-                    <Button
-                      label={
-                        faceReviewSaveFailed ? "Retry saving review request" : "Retry contest entry"
-                      }
-                      variant="secondary"
-                      isDisabled={transitioning}
-                      onClick={() => void finalizeSecureStart()}
-                    />
-                  ) : undefined
-                }
+                endContent={currentStage === REVIEW_STAGE ? undefined : retryEntry}
                 description={
                   <Text style={{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}>
                     {policyBlock}
@@ -2242,6 +2240,7 @@ export default function OnboardingPage() {
                               blocked={Boolean(policyBlock) || Boolean(entryBlockedMessage)}
                               blockReason={policyBlock || entryBlockedMessage}
                               platform={platform}
+                              action={retryEntry}
                             />
                           )}
                         </>

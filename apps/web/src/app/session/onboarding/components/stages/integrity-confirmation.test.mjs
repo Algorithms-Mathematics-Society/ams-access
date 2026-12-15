@@ -23,12 +23,27 @@ const component = ts.transpileModule(componentSource, {
     jsxFactory: "element",
   },
 }).outputText;
+const support = {
+  REVIEW_STAGE: 12,
+  STAGES: [
+    { id: 1, label: "Secure Full-Screen" },
+    { id: 5, label: "Application Check" },
+  ],
+};
+// The review marks the rows a blocking report names; it reads the report with labels.ts.
+const reviewLabels = {};
+new Function(
+  "require",
+  "exports",
+  ts.transpileModule(readFileSync(new URL("../labels.ts", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+)(() => support, reviewLabels);
 const exports = {};
 new Function("require", "exports", "element", component)(
   (name) => {
-    if (name === "../../support") {
-      return { REVIEW_STAGE: 12, STAGES: [{ id: 1, label: "Secure Full-Screen" }] };
-    }
+    if (name === "../../support") return support;
+    if (name === "../labels") return reviewLabels;
     return new Proxy({}, { get: (_, key) => key });
   },
   exports,
@@ -43,7 +58,7 @@ function nodes(node) {
 function render(props = {}) {
   return nodes(
     exports.Stage12_IntegrityConfirmation({
-      results: { 1: "pass" },
+      results: { 1: "pass", 5: "pass" },
       onPass() {},
       ...props,
     })
@@ -239,7 +254,11 @@ test("readiness error copy does not blame advisory platform warnings for a real 
 
 test("Mac advisory review preserves the exact warning without claiming entry is guaranteed", () => {
   const detail = "Microphone access was declined; continue without microphone.";
-  const tree = render({ platform: "macos", results: { 1: "warn" }, warningDetails: { 1: detail } });
+  const tree = render({
+    platform: "macos",
+    results: { 1: "warn", 5: "pass" },
+    warningDetails: { 1: detail },
+  });
   const summary = tree.find((node) => node.type === "Banner");
   assert.match(summary.props.title, /advisory warning/);
   assert.match(text(summary.props.description), /entry requirements are checked/);
@@ -247,7 +266,7 @@ test("Mac advisory review preserves the exact warning without claiming entry is 
   assert.ok(tree.some((node) => node.type === "Button" && node.props.label === "Continue"));
   const repaired = render({
     platform: "macos",
-    results: { 1: "pass" },
+    results: { 1: "pass", 5: "pass" },
     warningDetails: { 1: detail },
   });
   assert.ok(!repaired.some((node) => text(node) === detail));
@@ -330,4 +349,71 @@ test("explicitly delayed check rows still wait and cancel their timer on unmount
   assert.ok(h.render());
   cleanup();
   assert.equal(h.timers.size, 0);
+});
+
+test("blocked review offers the retry beside the reason and marks the check that blocked (D-06)", () => {
+  const reason =
+    "Your device isn't ready for a secured contest:\nRestricted applications \u2014 OBS Studio is running";
+  const retry = element("Button", { label: "Retry contest entry" });
+  const tree = render({ blocked: true, blockReason: reason, action: retry });
+  const banner = tree.find((node) => node.type === "Banner");
+  assert.ok(
+    nodes(banner.props.endContent).includes(retry),
+    "the action sits in the blocked banner"
+  );
+  // Revealed once when the block appears: the page is often scrolled to where Continue was.
+  let focused = false;
+  banner.props.endContent.props.ref({ querySelector: () => ({ focus: () => (focused = true) }) });
+  assert.equal(focused, true, "the retry takes focus, which scrolls it into view");
+  const row = (label) =>
+    tree.find((node) => node.type === "CheckLine" && node.props.label === label);
+  // The application check passed during setup, but entry was refused for it.
+  assert.equal(row("Application Check").props.status, "fail");
+  assert.equal(row("Secure Full-Screen").props.status, "pass");
+  // Without a retry to offer, no button appears and nothing takes focus.
+  const plain = render({ blocked: true, blockReason: reason }).find((n) => n.type === "Banner");
+  assert.ok(!nodes(plain.props.endContent).some((node) => node.type === "Button"));
+  assert.doesNotThrow(() => plain.props.endContent.props.ref({ querySelector: () => null }));
+  // Not blocked: nothing in the banner.
+  assert.equal(render().find((n) => n.type === "Banner").props.endContent, undefined);
+});
+
+test("a reason that names no setup check leaves every row as setup found it", () => {
+  for (const blockReason of [
+    "This contest has ended.",
+    "Your device isn't ready for a secured contest:\nDevice clock \u2014 skewed",
+    undefined,
+  ]) {
+    const tree = render({ blocked: true, blockReason });
+    for (const node of tree.filter((n) => n.type === "CheckLine"))
+      assert.equal(node.props.status, "pass", `${blockReason}: ${node.props.label}`);
+  }
+  // And a review that is not blocked never marks anything, whatever the text.
+  const tree = render({ blockReason: "Restricted applications \u2014 x" });
+  assert.ok(tree.filter((n) => n.type === "CheckLine").every((n) => n.props.status === "pass"));
+});
+
+test("each blocking check kind marks the setup row that re-tests it", () => {
+  // The real stage table, read from support.ts so a renumbering fails here.
+  const supportSource = readFileSync(new URL("../../support.ts", import.meta.url), "utf8");
+  const stages = Object.fromEntries(
+    [...supportSource.matchAll(/\{ id: (\d+), label: "([^"]+)"/g)].map(([, id, label]) => [
+      label,
+      +id,
+    ])
+  );
+  const expected = {
+    external_display: "Display Check",
+    keyboard_lockdown: "Keyboard Setup",
+    restricted_apps: "Application Check",
+    camera: "Camera Setup",
+    microphone: "Microphone Check",
+    network: "Connection Check",
+    network_lockdown: "Connection Check",
+  };
+  for (const [kind, row] of Object.entries(expected)) {
+    const line = `${reviewLabels.checkKindLabel(kind)} \u2014 detail`;
+    const marked = reviewLabels.markBlockedChecks({}, `Your device isn't ready:\n${line}`);
+    assert.deepEqual(marked, { [stages[row]]: "fail" }, kind);
+  }
 });

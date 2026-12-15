@@ -1,5 +1,5 @@
 import { type ReadinessCheck, type ReadinessReport } from "@ams/api-client";
-import { STAGES } from "../support";
+import { STAGES, type StageStatus } from "../support";
 
 // ─── Readiness check-kind labels ──────────────────────────────────────────────
 //
@@ -63,6 +63,31 @@ export function readinessBlockMessage(raw: string): string | null {
     return c.detail ? `${label} — ${c.detail}` : label;
   });
   return `Your device isn't ready for a secured contest:\n${lines.join("\n")}`;
+}
+
+// The setup stage (STAGES id) each blocking check kind re-tests at entry.
+const BLOCKED_ROW: Record<string, number> = {
+  external_display: 2,
+  keyboard_lockdown: 3,
+  restricted_apps: 5,
+  camera: 6,
+  microphone: 9,
+  network: 10,
+  network_lockdown: 10,
+};
+
+/** Setup results with every row a blocked entry names marked failed, so the
+ * review cannot say "Application Check: Ready" beside "OBS Studio is running"
+ * (D-06). Reads the lines readinessBlockMessage wrote. */
+export function markBlockedChecks(
+  results: Record<number, StageStatus>,
+  message?: string | null
+): Record<number, StageStatus> {
+  const next = { ...results };
+  for (const line of message?.split("\n") ?? [])
+    for (const kind in BLOCKED_ROW)
+      if (line.startsWith(CHECK_KIND_LABELS[kind])) next[BLOCKED_ROW[kind]] = "fail";
+  return next;
 }
 
 // ─── Progress indicator labels ────────────────────────────────────────────────
