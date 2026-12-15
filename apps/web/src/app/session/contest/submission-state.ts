@@ -136,7 +136,7 @@ export const SUBMIT_NOT_COUNTED_MESSAGE =
 export const SUBMIT_NOT_STORED_MESSAGE =
   "Your code could not be stored, so nothing was submitted. Press Submit to try again.";
 export const SUBMIT_UNKNOWN_MESSAGE =
-  "The judge could not be reached, and this attempt may not have been recorded. Press Submit again in a moment: it retries this same attempt and cannot create a second one.";
+  "The exam server did not confirm this submission. Press Submit again in a moment: it will not be counted twice.";
 
 /**
  * How long to wait before the one replay of a key after an unexplained 503.

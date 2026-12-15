@@ -300,6 +300,12 @@ test("submitRefusal retires a key only on an answer that is final for that key",
     SUBMIT_UNKNOWN_MESSAGE,
   ])
     assert.doesNotMatch(text, /was recorded|\u2014/);
+  // The unknown case is a pool or proxy failure as often as a judge one: it
+  // names the exam server, says the submission was not confirmed, and that a
+  // second press cannot count twice.
+  assert.match(SUBMIT_UNKNOWN_MESSAGE, /exam server did not confirm this submission/);
+  assert.match(SUBMIT_UNKNOWN_MESSAGE, /not be counted twice/);
+  assert.doesNotMatch(SUBMIT_UNKNOWN_MESSAGE, /judge/i);
   for (const status of [400, 403, 404, 409, 413, 422, 429])
     assert.deepEqual(submitRefusal({ status, message: "contest is not running" }), {
       retireKey: true,
