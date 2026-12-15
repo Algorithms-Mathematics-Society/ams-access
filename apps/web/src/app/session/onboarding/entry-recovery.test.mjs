@@ -137,6 +137,7 @@ function fixture({ enumerateDevices, collectDeviceState, overrides = {} }) {
     setReadyForStart() {},
     router: { push: (path) => state.navigation.push(path) },
     setTimeout,
+    ENTRY_TIMEOUT_MS: 75_000,
     serverNow: () => 0,
     startSession: async () => {
       state.sessions += 1;

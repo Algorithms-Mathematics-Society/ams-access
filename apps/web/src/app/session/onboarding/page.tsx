@@ -36,6 +36,7 @@ import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { finishedContestKey } from "@/constants/storage-keys";
 import { readVoiceTeam } from "@/lib/team-voice-api";
 import {
+  ENTRY_TIMEOUT_MS,
   getContest,
   authGeneration,
   currentParticipantUid,
@@ -861,7 +862,9 @@ export default function OnboardingPage() {
       const gate = await wait(
         "contest eligibility check",
         () => evaluateEntryGateFromServer(() => attempts.current(attempt)),
-        15000
+        // Longer than the request it wraps. A deadline that fires first throws
+        // away an answer that is on its way and refuses the retry meanwhile.
+        ENTRY_TIMEOUT_MS + 5000
       );
       const freshIndex = "index" in gate ? gate.index : contestIndex;
       if (freshIndex)
