@@ -97,6 +97,10 @@ import {
   VERDICT_POLL_MS,
   submitRefusal,
   submitRetryDelayMs,
+  findUncertainSubmission,
+  isSubmitReceipt,
+  SUBMIT_UNKNOWN_MESSAGE,
+  UNCERTAIN_SEND_SETTLED_MS,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
   shouldAutoExpandAttempt,
@@ -749,6 +753,9 @@ export default function ContestPageClient() {
     entrypoint?: string;
     compilationUnits?: string[];
     idempotencyKey: string;
+    /** Server time of the first send, and the rows the problem had then (V-02). */
+    sentAt?: number;
+    before?: string[];
   } | null>(null);
   const acknowledgedSubmitKeysRef = useRef<Record<string, string>>({});
   // Guards finish/teardown against duplicate clicks and submissions during exit.
@@ -2867,6 +2874,10 @@ export default function ContestPageClient() {
           problemLabel: qId,
           ...submittedSource,
           idempotencyKey: newIdempotencyKey(),
+          sentAt: serverNow(),
+          before: allSubmissionsList
+            .filter((attempt) => attempt.problem_id === qId)
+            .map((attempt) => attempt.id),
         };
         earlierUnknown = false;
       }
@@ -2937,22 +2948,46 @@ export default function ContestPageClient() {
         }
         if (!created) {
           if (!(caught instanceof ProctorApiError)) throw caught;
+          const refused = caught;
           // See `submitRefusal` for when a key is retired and when it is kept.
-          const refusal = submitRefusal(caught, earlierUnknown);
-          if (refusal.retireKey) {
-            submitKeyRef.current = null;
-            acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
-            try {
-              localStorage.removeItem(retryKey);
-            } catch {
-              localStorage.setItem(retryKey, JSON.stringify({ acknowledged: true }));
-            }
+          let refusal = submitRefusal(refused, earlierUnknown);
+          if (refusal.resolve) {
+            // Only history can settle an earlier unknown send (V-02).
+            const rows = await listMySubmissions(request.sessionId, request.problemLabel).catch(
+              () => null
+            );
+            const found = rows && findUncertainSubmission(rows, request);
+            if (found) {
+              created = found;
+              recoveredRetry = true;
+            } else if (
+              rows &&
+              typeof request.sentAt === "number" &&
+              serverNow() - request.sentAt >= UNCERTAIN_SEND_SETTLED_MS
+            )
+              refusal = submitRefusal(refused);
           }
-          setSubmissionError(refusal.message);
-          // A row the server kept as FAILED belongs in Attempts.
-          if (caught.status === 503) void fetchSubmissions();
-          return;
+          if (!created) {
+            if (refusal.retireKey) {
+              submitKeyRef.current = null;
+              acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
+              try {
+                localStorage.removeItem(retryKey);
+              } catch {
+                localStorage.setItem(retryKey, JSON.stringify({ acknowledged: true }));
+              }
+            }
+            setSubmissionError(refusal.message);
+            // A row the server kept as FAILED belongs in Attempts.
+            if (refused.status === 503) void fetchSubmissions();
+            return;
+          }
         }
+      }
+      // A success reply that names no row may still have created one (V-02).
+      if (!isSubmitReceipt(created)) {
+        setSubmissionError(SUBMIT_UNKNOWN_MESSAGE);
+        return;
       }
 
       // Accepted, so this click is finished with. The next one is a new

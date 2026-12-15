@@ -142,8 +142,11 @@ function fixture(overrides = {}) {
     newIdempotencyKey: () => "submit-1",
     submitSolution: async (_session, payload) => {
       state.submitPayload = payload;
-      return { uid: "submission-1" };
+      return { uid: "submission-1", status: "queued" };
     },
+    serverNow: () => 0,
+    allSubmissionsList: [],
+    isSubmitReceipt: (value) => typeof value?.uid === "string" && typeof value.status === "string",
     setSubmittedSources: () => {},
     setResultSelections: () => {},
     submissionRefreshRef: { current: null },

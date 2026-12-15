@@ -7,6 +7,9 @@ import { toAttemptRecords } from "./attempt-adapter.ts";
 import {
   submitRefusal,
   submitRetryDelayMs,
+  findUncertainSubmission,
+  isSubmitReceipt,
+  UNCERTAIN_SEND_SETTLED_MS,
   SUBMIT_NOT_COUNTED_MESSAGE,
   SUBMIT_NOT_STORED_MESSAGE,
   SUBMIT_UNKNOWN_MESSAGE,
@@ -48,6 +51,10 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     toAttemptRecords,
     submitRefusal,
     submitRetryDelayMs,
+    findUncertainSubmission,
+    isSubmitReceipt,
+    SUBMIT_UNKNOWN_MESSAGE,
+    UNCERTAIN_SEND_SETTLED_MS,
     // Timers are injected: the replay after a bare 503 waits, and a test that
     // does not hold the timer lets it fire at once.
     delays: [],
@@ -57,6 +64,12 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
       return 0;
     },
     activeProblemRef: { current: "A" },
+    // The server clock, and the per-problem history read the handler uses to
+    // settle a key whose earlier send has an unknown outcome (V-02).
+    serverNow: () => shared.now ?? Date.now(),
+    listMySubmissions: async () => {
+      throw new Error("history unavailable");
+    },
     exitInFlightRef: { current: false },
     submitKeyRef: { current: null },
     acknowledgedSubmitKeysRef: { current: {} },
@@ -776,3 +789,154 @@ test("B-02 a problem switch during the wait sends nothing and keeps the key", as
   assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
   assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
 });
+
+// V-02: a key whose earlier send has an unknown outcome is retired only by a
+// 202 for it, a `submission_failed` for it, or proof from history. ams-api
+// answers 409 for a closed or abandoned session before its idempotency lookup
+// (participant.py `submit_from_session`), and an abandoned session can be
+// reactivated, so a 409 on a replay says nothing about the first send.
+function refusing(f, status, message) {
+  const post = f.state.submitSolution;
+  const server = { refuse: true };
+  f.state.submitSolution = async (...args) => {
+    if (server.refuse) {
+      f.posts.push({ ...args[1] });
+      const error = new f.state.ProctorApiError(message);
+      error.status = status;
+      error.code = "";
+      throw error;
+    }
+    return post(...args);
+  };
+  return server;
+}
+const visibleRows = (f) => async (_session, label) =>
+  [...f.accepted.values()]
+    .filter((row) => row.problem_label === label)
+    .map(({ uid, problem_label, language, status, created_at }) => ({
+      uid,
+      problem_label,
+      language,
+      status,
+      created_at,
+      testcases: [],
+    }));
+
+test("V-02 a lost reply, a 409 while the session is closed, then re-entry: one submission", async () => {
+  const f = fixture();
+  await f.submit(); // accepted on the server, reply lost
+  const server = refusing(f, 409, "session is abandoned, not accepting submissions");
+  await f.submit();
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+  // The session is reactivated (contest extension) and the candidate presses again.
+  server.refuse = false;
+  await f.submit();
+  assert.deepEqual(
+    f.posts.map((post) => post.idempotencyKey),
+    ["key-1", "key-1", "key-1"]
+  );
+  assert.equal(f.accepted.size, 1);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+});
+
+test("V-02 a 409 after a lost reply adopts the row history shows for that send", async () => {
+  const f = fixture();
+  await f.submit();
+  refusing(f, 409, "session is abandoned, not accepting submissions");
+  f.state.listMySubmissions = visibleRows(f);
+  await f.submit();
+  assert.equal(f.state.submitKeyRef.current, null);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+  assert.equal(f.state.allSubmissionsList.length, 1);
+  assert.equal(f.state.allSubmissionsList[0].id, "attempt-1");
+  assert.match(f.state.error, /Confirmed an earlier submission request/);
+});
+
+test("V-02 history rows from before the uncertain send are not taken for it", async () => {
+  const f = fixture();
+  f.state.loseResponse = false;
+  await f.submit(); // key-1 accepted and confirmed
+  f.state.allSubmissionsList = f.state.allSubmissionsList.map((row) => ({ ...row }));
+  // key-2 never reaches the server; its replay meets a closed session.
+  const post = f.state.submitSolution;
+  let lost = true;
+  f.state.submitSolution = async (...args) => {
+    if (lost) {
+      lost = false;
+      f.posts.push({ ...args[1] });
+      throw new Error("Response lost");
+    }
+    return post(...args);
+  };
+  await f.submit();
+  refusing(f, 409, "session is abandoned, not accepting submissions");
+  f.state.listMySubmissions = visibleRows(f);
+  await f.submit();
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-2");
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+});
+
+test("V-02 a refusal of a first send still retires its key", async () => {
+  const f = fixture();
+  refusing(f, 409, "session is abandoned, not accepting submissions");
+  await f.submit();
+  assert.equal(f.state.submitKeyRef.current, null);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+  assert.equal(f.state.error, "session is abandoned, not accepting submissions");
+});
+
+test("V-02 a refusal is final once history proves the uncertain send left no row", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  const post = f.state.submitSolution;
+  let lost = true;
+  f.state.submitSolution = async (...args) => {
+    if (lost) {
+      lost = false;
+      f.posts.push({ ...args[1] });
+      throw new Error("Request never arrived");
+    }
+    return post(...args);
+  };
+  await f.submit();
+  refusing(f, 422, "language is not allowed");
+  f.state.listMySubmissions = visibleRows(f);
+  // Too soon: the first request may still be in flight. Kept.
+  f.shared.now += 10_000;
+  await f.submit();
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  // A minute on, an empty history is proof: the refusal stands.
+  f.shared.now += 60_000;
+  await f.submit();
+  assert.equal(f.state.submitKeyRef.current, null);
+  assert.equal(f.state.error, "language is not allowed");
+});
+
+for (const body of [null, {}, { uid: "a", status: null }, { uid: "a", status: 7 }])
+  test(`V-02 a malformed success reply keeps the key: ${JSON.stringify(body)}`, async () => {
+    const f = fixture();
+    f.state.loseResponse = false;
+    const post = f.state.submitSolution;
+    let garbled = true;
+    f.state.submitSolution = async (...args) => {
+      const row = await post(...args);
+      if (garbled) {
+        garbled = false;
+        return body;
+      }
+      return row;
+    };
+    await f.submit();
+    assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+    assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+    await f.submit();
+    assert.deepEqual(
+      f.posts.map((post) => post.idempotencyKey),
+      ["key-1", "key-1"]
+    );
+    assert.equal(f.accepted.size, 1);
+    assert.equal(f.state.submitKeyRef.current, null);
+  });

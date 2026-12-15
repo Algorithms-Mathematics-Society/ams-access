@@ -132,14 +132,24 @@ export function shouldPollVerdicts(
  * None of the three means "your attempt was recorded and will be judged",
  * which is what all three used to be reported as.
  *
- * `submission_storage_unavailable` is final only when it answers the first send
- * of the key. If an earlier send of the same key ended unknown (a timeout, a
- * network error, a bare 5xx), that request may still be queued in front of the
- * API and store the row after this answer, so the key is kept
- * (`earlierUnknown`): retiring it made the next press a second counted
- * submission, after the candidate was told nothing had been submitted.
+ * One rule for a key whose earlier send ended unknown (a timeout, a network
+ * error, a bare 5xx, a garbled success reply: `earlierUnknown`): it is retired
+ * only by a 202 for it, a `submission_failed` for it, or proof from history.
+ * Any other refusal, `submission_storage_unavailable` and the 4xx list below
+ * included, says nothing about that earlier send: the request may still be
+ * queued in front of the API and store the row afterwards, and ams-api answers
+ * 409 for a closed or abandoned session before its idempotency lookup, while
+ * an abandoned session can be reactivated. Retiring the key there made the next
+ * press a second counted submission. So the key is kept, the outcome is
+ * reported as unknown, and `resolve` asks the caller to read history: see
+ * `findUncertainSubmission` and `UNCERTAIN_SEND_SETTLED_MS`.
  */
-export type SubmitRefusal = { retireKey: boolean; probe: boolean; message: string };
+export type SubmitRefusal = {
+  retireKey: boolean;
+  probe: boolean;
+  message: string;
+  resolve?: boolean;
+};
 
 export const SUBMIT_NOT_COUNTED_MESSAGE =
   "The judge could not take that submission, and it was not counted. Press Submit to send your code again. If this repeats, contact an invigilator.";
@@ -172,21 +182,66 @@ export function submitRefusal(
   if (error.status === 503) {
     if (error.code === "submission_failed")
       return { retireKey: true, probe: false, message: SUBMIT_NOT_COUNTED_MESSAGE };
-    if (error.code === "submission_storage_unavailable")
-      return earlierUnknown
-        ? { retireKey: false, probe: false, message: SUBMIT_UNKNOWN_MESSAGE }
-        : { retireKey: true, probe: false, message: SUBMIT_NOT_STORED_MESSAGE };
-    return { retireKey: false, probe: true, message: SUBMIT_UNKNOWN_MESSAGE };
+    if (error.code !== "submission_storage_unavailable")
+      return { retireKey: false, probe: true, message: SUBMIT_UNKNOWN_MESSAGE };
   }
-  return {
-    // A definitive rejection did not create an attempt. Anything else (a 500,
-    // a 502, a status this list does not know) is uncertain: keep the key.
-    retireKey: [400, 403, 404, 409, 413, 422, 429].includes(error.status ?? 0),
-    probe: false,
-    // 409 is a closed session, 429 a rate limit; both already carry a sentence
-    // written for a candidate, so it is passed through.
-    message: error.message || "The submission was not accepted.",
-  };
+  const refusal =
+    error.status === 503
+      ? { retireKey: true, probe: false, message: SUBMIT_NOT_STORED_MESSAGE }
+      : {
+          // A definitive rejection did not create an attempt. Anything else (a
+          // 500, a 502, a status this list does not know) is uncertain: keep
+          // the key.
+          retireKey: [400, 403, 404, 409, 413, 422, 429].includes(error.status ?? 0),
+          probe: false,
+          // 409 is a closed session, 429 a rate limit; both already carry a
+          // sentence written for a candidate, so it is passed through.
+          message: error.message || "The submission was not accepted.",
+        };
+  return refusal.retireKey && earlierUnknown
+    ? { retireKey: false, probe: false, message: SUBMIT_UNKNOWN_MESSAGE, resolve: true }
+    : refusal;
+}
+
+/** A 2xx reply to Submit that names the row it created. Anything else (no
+ * body, a body without a uid or a status) leaves the outcome unknown. */
+export function isSubmitReceipt(value: unknown): value is { uid: string; status: string } {
+  const receipt = value as { uid?: unknown; status?: unknown } | null;
+  return (
+    typeof receipt?.uid === "string" && receipt.uid !== "" && typeof receipt.status === "string"
+  );
+}
+
+/** How long after an uncertain send an empty history counts as proof that it
+ * left no row. Before that the request may still be on its way to the API. */
+export const UNCERTAIN_SEND_SETTLED_MS = 60_000;
+
+/**
+ * The row an uncertain send created, if history shows one. The submissions
+ * list carries no idempotency key or source, so the row is matched by what it
+ * does carry: the same problem and language, created at or after the send (on
+ * the server's clock, with 2 s of slack), and not one of the rows that problem
+ * already had when the key was minted. No other key is minted for the problem
+ * while this one is kept, so on this device such a row can only be this send.
+ */
+export function findUncertainSubmission<
+  Row extends { uid: string; problem_label: string; language: string; created_at: string },
+>(
+  rows: readonly Row[],
+  request: { problemLabel: string; language: string; sentAt?: number; before?: string[] }
+): Row | null {
+  const sentAt = request.sentAt;
+  if (typeof sentAt !== "number") return null;
+  const before = new Set(request.before ?? []);
+  const matches = rows.filter(
+    (row) =>
+      row.problem_label === request.problemLabel &&
+      row.language === request.language &&
+      !before.has(row.uid) &&
+      Date.parse(row.created_at) >= sentAt - 2000
+  );
+  matches.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  return matches[0] ?? null;
 }
 
 export function normalizeSubmissionVerdict(attempt: SubmissionAttemptRecord): RunVerdict {
