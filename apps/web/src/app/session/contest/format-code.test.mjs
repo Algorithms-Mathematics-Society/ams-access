@@ -90,3 +90,50 @@ test("formatting does not depend on how fast the machine is", (t) => {
 test("text with no grammar comes back untouched, without waiting on a parser", () => {
   assert.equal(formatSource("int main() {\nreturn 0;\n}", []), "int main() {\nreturn 0;\n}");
 });
+
+// Review item 3: the parse-to-the-end loop had no real bound. Large or
+// pathological files are now bounded by a 1.5 s budget (parse and indentation
+// together, measured with performance.now) and reported as too large; small
+// files, starters among them, always format fully whatever the clock says.
+import { tryFormatSource, FORMAT_TOO_LARGE } from "./format-code.ts";
+
+const realistic = (size) => {
+  const fn = (i) =>
+    `int f${i}(vector<int>& a, int n) {\nint s = 0;\nfor (int j = 0; j < n; ++j) {\nif (a[j] % 2 == 0) {\ns += a[j];\n}\n}\nreturn s;\n}\n`;
+  let s = "#include <bits/stdc++.h>\nusing namespace std;\n";
+  for (let i = 0; s.length < size; i++) s += fn(i);
+  return s;
+};
+
+test("a large file that cannot finish inside the budget is left unchanged and reported", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 400));
+  const source = realistic(120_000);
+  assert.equal(tryFormatSource(source, CPP), null);
+  assert.equal(formatSource(source, CPP), source);
+  assert.match(FORMAT_TOO_LARGE, /too large to format/);
+});
+
+test("small files format fully even when the clock says the budget is long gone", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 10_000));
+  const starter = "#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\nreturn 0;\n}\n";
+  assert.equal(
+    tryFormatSource(starter, CPP),
+    "#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    return 0;\n}\n"
+  );
+});
+
+for (const [name, source] of [
+  ["nested braces on one line", "int main() " + "{".repeat(127_000) + "}".repeat(127_000)],
+  ["one brace per line", "int main()\n" + "{\n".repeat(63_000) + "}\n".repeat(63_000)],
+  ["nested braces, small", "int main()\n" + "{\n".repeat(8_000) + "}\n".repeat(8_000)],
+]) {
+  test(`pathological input returns within the budget: ${name}`, () => {
+    const started = performance.now();
+    const result = tryFormatSource(source, CPP);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 3_000, `${name} took ${Math.round(elapsed)} ms`);
+    assert.ok(result === null || typeof result === "string");
+  });
+}

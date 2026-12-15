@@ -5,7 +5,7 @@ import { canNavigateDiagnostic, type DiagnosticNavigation } from "./compiler-dia
 import { report as reportViolation } from "@/lib/violation-queue";
 import { toLanguageId } from "./components/language";
 import { editorLockExtensions } from "./editor-lock";
-import { CONTEST_INDENT_UNIT, formatView } from "./format-code";
+import { CONTEST_INDENT_UNIT, FORMAT_TOO_LARGE, formatView } from "./format-code";
 import { EDITOR_KEYS_HINT, setEditorEscapeFocused } from "./escape-ownership";
 import {
   DEFAULT_EDITOR_PREFERENCES,
@@ -538,11 +538,20 @@ function createContestEditorTheme(themeId: ContestEditorThemeId): Extension {
  * `registerAllowedClipboard` below: one editor is mounted at a time.
  */
 let activeView: EditorView | null = null;
+/** The mounted pane's transient notice, so a refused format is never silent. */
+let activeNotice: ((text: string) => void) | null = null;
+
+/** Format a view; a file too large to format says so in the editor's notice. */
+function formatWithNotice(view: EditorView): boolean {
+  const result = formatView(view);
+  if (result === "too-large") activeNotice?.(FORMAT_TOO_LARGE);
+  return result === true;
+}
 
 /** Format whatever is in the editor. False when there is nothing mounted or
  *  nothing to change, which the caller uses to stay quiet. */
 export function formatActiveEditor(): boolean {
-  return activeView ? formatView(activeView) : false;
+  return activeView ? formatWithNotice(activeView) : false;
 }
 
 /// Fire-and-forget proctoring event to the native audit log. Metadata only —
@@ -683,7 +692,7 @@ function createEditorExtensions(
         key: "Mod-s",
         preventDefault: true,
         run: (view) => {
-          formatView(view);
+          formatWithNotice(view);
           // Handled either way. Returning false would let the keypress fall
           // through to the browser.
           return true;
@@ -736,17 +745,17 @@ export default function EditorPane({
 
   // Transient, non-accusatory notice shown when an external paste is soft-blocked.
   // Auto-dismisses; never blocks typing.
-  const [pasteNotice, setPasteNotice] = useState(false);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const pasteNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     problemIdRef.current = problemId;
   }, [problemId]);
 
-  const showPasteNotice = () => {
-    setPasteNotice(true);
+  const showPasteNotice = (text = "Pasting external content is disabled during the exam.") => {
+    setPasteNotice(text);
     if (pasteNoticeTimerRef.current) clearTimeout(pasteNoticeTimerRef.current);
-    pasteNoticeTimerRef.current = setTimeout(() => setPasteNotice(false), 3000);
+    pasteNoticeTimerRef.current = setTimeout(() => setPasteNotice(null), 3000);
   };
   const showPasteNoticeRef = useRef(showPasteNotice);
   showPasteNoticeRef.current = showPasteNotice;
@@ -793,6 +802,7 @@ export default function EditorPane({
     });
     viewRef.current = view;
     activeView = view;
+    activeNotice = (text) => showPasteNoticeRef.current(text);
     documentTextRef.current = currentCode;
 
     // Seed the correct language on recreation — the memoised extensions carry the
@@ -804,7 +814,10 @@ export default function EditorPane({
     return () => {
       view.destroy();
       if (viewRef.current === view) viewRef.current = null;
-      if (activeView === view) activeView = null;
+      if (activeView === view) {
+        activeView = null;
+        activeNotice = null;
+      }
       // The destroyed view never fires blur; release its Escape ownership.
       // An open ordinary popover retains its own ownership until it closes.
       setEditorEscapeFocused(false);
@@ -932,7 +945,7 @@ export default function EditorPane({
             whiteSpace: "nowrap",
           }}
         >
-          Pasting external content is disabled during the exam.
+          {pasteNotice}
         </div>
       )}
     </div>
