@@ -8,9 +8,9 @@ import { fileURLToPath } from "node:url";
 import { basename, join, relative } from "node:path";
 
 import { STORAGE_KEYS, finishedContestKey } from "../constants/storage-keys.ts";
-import { bufferKey } from "../app/session/contest/answer-buffer.ts";
+import { bufferKey, isBufferKey } from "../app/session/contest/answer-buffer.ts";
 import { currentParticipantUid, currentToken, setToken, studentLogin } from "./proctor-api.ts";
-import { endParticipantSession } from "./participant-exit.ts";
+import { BUFFER_KEY_PREFIX, endParticipantSession } from "./participant-exit.ts";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -251,7 +251,8 @@ test("every disarm of the native uploader awaits a bounded flush first", () => {
 // Review round 2, item 8: the setup screen never signs anyone out, and its
 // route budget has about 2 KB left. Keep the shared cleanup out of the
 // modules setup loads (reverting 04527c1 would pass the budget by 23 bytes).
-test("the setup screen does not load the sign-out cleanup", () => {
+/** Every source module `entry` loads, relative to src/. */
+function loadedBy(entry) {
   const src = fileURLToPath(new URL("..", import.meta.url));
   const resolve = (from, spec) => {
     const base = spec.startsWith("@/")
@@ -279,7 +280,7 @@ test("the setup screen does not load the sign-out cleanup", () => {
     return null;
   };
   const seen = new Set();
-  const queue = [join(src, "app/session/onboarding/page.tsx")];
+  const queue = [join(src, entry)];
   while (queue.length) {
     const file = queue.pop();
     if (seen.has(file)) continue;
@@ -290,7 +291,31 @@ test("the setup screen does not load the sign-out cleanup", () => {
       if (next && !seen.has(next)) queue.push(next);
     }
   }
-  const loaded = [...seen].map((file) => relative(src, file).replaceAll("\\", "/"));
+  return [...seen].map((file) => relative(src, file).replaceAll("\\", "/"));
+}
+
+test("the setup screen does not load the sign-out cleanup", () => {
+  const loaded = loadedBy("app/session/onboarding/page.tsx");
   assert.ok(loaded.includes("lib/proctor-api.ts"), "the walk reaches proctor-api");
   assert.ok(!loaded.includes("lib/participant-exit.ts"), "setup must not load participant-exit");
+});
+
+// Integration with #535 (tester V25): the launch route has about 1 KB of
+// budget left. The cleanup's draft-key test must not pull the whole answer
+// buffer module (drafts, restore choice) onto the launch screen.
+test("the launch screen does not load the answer buffer module", () => {
+  const loaded = loadedBy("app/page.tsx");
+  assert.ok(loaded.includes("lib/participant-exit.ts"), "the walk reaches the cleanup");
+  assert.ok(!loaded.includes("app/session/contest/answer-buffer.ts"));
+});
+
+test("the cleanup recognises exactly the draft keys the answer buffer writes", () => {
+  assert.ok(bufferKey("session-1", "A").startsWith(BUFFER_KEY_PREFIX));
+  for (const key of [
+    bufferKey("s", "q"),
+    `${BUFFER_KEY_PREFIX}x`,
+    "ams_contest_answer_buffer",
+    "ams_other",
+  ])
+    assert.equal(key.startsWith(BUFFER_KEY_PREFIX), isBufferKey(key), key);
 });

@@ -1,4 +1,3 @@
-import { isBufferKey } from "../app/session/contest/answer-buffer.ts";
 import { STORAGE_KEYS } from "../constants/storage-keys.ts";
 import {
   PARTICIPANT_RECORD_KEYS,
@@ -7,6 +6,10 @@ import {
   currentParticipantUid,
   logout,
 } from "./proctor-api.ts";
+
+/** The answer buffer's key prefix (answer-buffer.ts `bufferKey`), kept here
+ * so the launch screen does not load the whole buffer module for it. */
+export const BUFFER_KEY_PREFIX = "ams_contest_answer_buffer:";
 
 function deviceStorage(): Storage | null {
   try {
@@ -52,7 +55,7 @@ export function endParticipantSession(
         !key.startsWith("ams_") ||
         key === STORAGE_KEYS.DEVICE_ID ||
         key === STORAGE_KEYS.THEME ||
-        (kind !== "signed-out" && isBufferKey(key)) ||
+        (kind !== "signed-out" && key.startsWith(BUFFER_KEY_PREFIX)) ||
         (kind === "expired" &&
           (SESSION_RECORD_KEYS.includes(key) || !PARTICIPANT_RECORD_KEYS.includes(key)));
       if (kept) continue;
