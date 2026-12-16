@@ -320,7 +320,7 @@ export function TeamBenchmarks({
                         fontVariantNumeric: "tabular-nums",
                       }}
                     >
-                      {item.median === null ? "—" : formatDuration(item.median)}
+                      {item.median === null ? "-" : formatDuration(item.median)}
                     </Text>
                   }
                   endContent={<Badge variant={tone(item)} label={benchmarkStatus(item)} />}
@@ -533,11 +533,11 @@ function RunDetail({
       <HStack gap={6} wrap="wrap">
         <Stat
           label={run.pending ? "provisional median" : "median"}
-          value={run.median === null ? "—" : formatDuration(run.median)}
+          value={run.median === null ? "-" : formatDuration(run.median)}
         />
-        <Stat label="IQR" value={run.iqr === null ? "—" : formatDuration(run.iqr)} />
-        <Stat label="repetitions" value={run.repetitions?.toString() ?? "—"} />
-        <Stat label="instructions" value={run.instructions?.toLocaleString() ?? "—"} />
+        <Stat label="IQR" value={run.iqr === null ? "-" : formatDuration(run.iqr)} />
+        <Stat label="repetitions" value={run.repetitions?.toString() ?? "-"} />
+        <Stat label="instructions" value={run.instructions?.toLocaleString() ?? "-"} />
       </HStack>
       {!!parts.length && (
         <VStack gap={2}>

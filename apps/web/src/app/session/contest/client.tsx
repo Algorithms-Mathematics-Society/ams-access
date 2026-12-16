@@ -630,7 +630,7 @@ export default function ContestPageClient() {
     activeContestIdRef.current = contest?.id ?? null;
   }, [contest?.id]);
   // The server's own view of where we are in the contest window. Outranks any
-  // deadline arithmetic done here — see `isBell`.
+  // deadline arithmetic done here, see `isBell`.
   const [contestPhase, setContestPhase] = useState<ClockPhase>("running");
   // True once the contest is over. The editor goes read-only and Run/Submit
   // stop; nothing is auto-submitted.
@@ -720,7 +720,7 @@ export default function ContestPageClient() {
   const runResultAttemptId = runSlices[runMode].attemptId;
   const runError = runSlices[runMode].error;
   const runTimedOut = runSlices[runMode].timedOut;
-  // Set when the judge hasn't returned a verdict within the polling window — the
+  // Set when the judge hasn't returned a verdict within the polling window, the
   // submission is still queued (distinct from a hard connection error).
   // The candidate's own cases, per question. Local only, exactly like the
   // code itself -- there is no server copy of a draft any more, and a test
@@ -833,14 +833,14 @@ export default function ContestPageClient() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   // Non-blocking warning surfaced after the candidate has been unlocked/exited but
   // we could NOT confirm the final save/submit landed (their work is buffered
-  // locally). The exit teardown still runs — they are never trapped.
+  // locally). The exit teardown still runs: they are never trapped.
   const [submitWarning, setSubmitWarning] = useState<string | null>(null);
   const [submitConfirm, setSubmitConfirm] = useState(false);
   const [leaveConfirm, setLeaveConfirm] = useState(false);
   const [leaveDraftSaved, setLeaveDraftSaved] = useState(false);
   const leavingWorkspaceRef = useRef(false);
   const [proctoringOk, setProctoringOk] = useState(true);
-  // Drives the full-screen soft-block/grace-period ONLY — a cheap, fast (1s)
+  // Drives the full-screen soft-block/grace-period ONLY, a cheap, fast (1s)
   // camera-stream-health check, NOT real face detection. Left untouched here.
   const [faceStatus, setFaceStatus] = useState<"ok" | "away" | "unknown">("unknown");
   // Presence is sampled and logged for the invigilator; it is deliberately
@@ -865,7 +865,7 @@ export default function ContestPageClient() {
   // caught up to it yet. The load above adopts this as its baseline.
   const lastStatementRevisionRef = useRef(0);
   const referenceFetchInFlightRef = useRef(false);
-  // Set when the *server* says this session is over — terminated by an
+  // Set when the *server* says this session is over, terminated by an
   // invigilator, or finished elsewhere. Distinct from the bell.
   const [sessionEnded, setSessionEnded] = useState<"terminated" | "submitted" | null>(null);
   // The browser's hint AND the server's silence. Either alone is wrong: the
@@ -956,7 +956,7 @@ export default function ContestPageClient() {
   const [softBlockActive, setSoftBlockActive] = useState(false);
   const prevCameraStatusRef = useRef<{ cameraOk: boolean; blockedCount: number } | null>(null);
   // Camera defaults ON (permission was granted during onboarding); microphone
-  // defaults OFF — contestants opt in once inside the contest area. Refs mirror
+  // defaults OFF, contestants opt in once inside the contest area. Refs mirror
   // the state so stream (re)acquisition applies the current toggle, and every
   // change is audit-logged for organizers (see applyMediaToggle).
   const [cameraEnabled, setCameraEnabled] = useState(true);
@@ -1028,7 +1028,7 @@ export default function ContestPageClient() {
   } | null>(null);
   // Deferred terminal-collapse feature. Shrink-to-tab-strip; the editor (flex:1) reclaims the
   // freed height automatically. Output is NEVER silently hidden on the exam: auto-expand is the
-  // primary guarantee, the unread dot is the fallback. All of this only READS run state — the
+  // primary guarantee, the unread dot is the fallback. All of this only READS run state, the
   // three renderers, isRunSubmission, and the run/submit handlers are untouched.
   const [terminalCollapsed, setTerminalCollapsed] = useState(false);
   const [terminalUnread, setTerminalUnread] = useState(false);
@@ -1046,7 +1046,7 @@ export default function ContestPageClient() {
   const [testResultFilter, setTestResultFilter] = useState<"all" | "failed" | "passed">("all");
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Terminal-collapse effects (state/refs declared above; placed here so isSubmitting is in
-  // scope). All READ run state only — no renderer/handler/isRunSubmission is touched.
+  // scope). All READ run state only: no renderer/handler/isRunSubmission is touched.
   // Mirror collapsed state into a ref (so the result effect reads it without re-running on every
   // collapse), and clear the unread dot the moment the panel is expanded/viewed.
   useEffect(() => {
@@ -1061,10 +1061,10 @@ export default function ContestPageClient() {
       runVisitRef.current += 1;
     };
   }, [sessionId]);
-  // PRIMARY — auto-expand ONCE per NEW attempt result, keyed on the runResultAttemptId
+  // PRIMARY, auto-expand ONCE per NEW attempt result, keyed on the runResultAttemptId
   // transition (a new id), NOT on runResult presence. A candidate who reads the output and
   // deliberately re-collapses stays collapsed until the NEXT run's result. A same-attempt status
-  // update (e.g. QUEUED -> verdict) does NOT re-expand — it lights the unread dot (FALLBACK) if
+  // update (e.g. QUEUED -> verdict) does NOT re-expand: it lights the unread dot (FALLBACK) if
   // collapsed, so they still get a signal that their result landed.
   useEffect(() => {
     if (runResultAttemptId && runResultAttemptId !== lastResultExpandIdRef.current) {
@@ -1079,7 +1079,7 @@ export default function ContestPageClient() {
       if (terminalCollapsedRef.current) setTerminalUnread(true);
     }
   }, [runResultAttemptId, runResult]);
-  // Submit lands in Attempts — open the panel once when a submit is initiated.
+  // Submit lands in Attempts, open the panel once when a submit is initiated.
   useEffect(() => {
     if (isSubmitting && !prevSubmittingRef.current) setTerminalCollapsed(false);
     prevSubmittingRef.current = isSubmitting;
@@ -1302,7 +1302,7 @@ export default function ContestPageClient() {
    *
    * Derived, so it cannot disagree with the problem on screen. The old stored
    * version needed a `submissionsListQId` beside it to say which problem it
-   * described — and that guard was only ever consulted by the Submit button,
+   * described, and that guard was only ever consulted by the Submit button,
    * never by the panel that rendered the rows.
    */
   const activeQLabel = questions[activeQ]?.id ?? "";
@@ -1363,7 +1363,7 @@ export default function ContestPageClient() {
     if (sittingOverRef.current) return;
     const timestamp = new Date().toISOString();
     const detail = `${type === "camera" ? "Camera" : "Microphone"} turned ${enabled ? "on" : "off"} ${cause}`;
-    // Server-side incident record — organizers/admins see when and what changed.
+    // Server-side incident record, organizers/admins see when and what changed.
     // Use keepalive fetch (not beacon) so the Authorization + X-Device-Id headers
     // are sent; media toggles are user-initiated so we're not on the unload path.
     void postJsonKeepalive(
@@ -1383,7 +1383,7 @@ export default function ContestPageClient() {
       },
       { headers: authHeaders() }
     ).catch(() => {});
-    // Local persistent audit trail (proctoring-events.jsonl) — survives offline.
+    // Local persistent audit trail (proctoring-events.jsonl), survives offline.
     void window.__TAURI__?.core
       .invoke("log_proctoring_event", {
         kind: "media_toggle",
@@ -1420,7 +1420,7 @@ export default function ContestPageClient() {
       }
     } else {
       // Without a live audio track (denied, or no device) the microphone
-      // cannot be on — never report or audit-log a state that isn't real.
+      // cannot be on, never report or audit-log a state that isn't real.
       const hasLiveAudio = cameraStreamRef.current
         ?.getAudioTracks()
         .some((t) => t.readyState === "live");
@@ -1492,7 +1492,7 @@ export default function ContestPageClient() {
   function handleToggleMedia(type: "camera" | "mic", value: boolean) {
     const enabled = type === "camera" ? cameraEnabledRef : micEnabledRef;
     if (enabled.current === value) return;
-    // The one-time confirmation only applies when turning a device OFF —
+    // The one-time confirmation only applies when turning a device OFF,
     // enabling the (default-off) microphone needs no proctoring warning.
     if (pendingMediaToggleRef.current) return;
     if (!hasToggledMediaRef.current && !value) {
@@ -1806,7 +1806,7 @@ export default function ContestPageClient() {
 
   // stable fallback so useCountdown's effect doesn't restart on every render
   // Whether any server clock answer has arrived. Distinguishes "no deadline"
-  // from "no answer yet" — both leave endsAtMs null, and conflating them
+  // from "no answer yet", both leave endsAtMs null, and conflating them
   // showed a practice contest a broken-looking clock for its whole duration.
   const [clockSynced, setClockSynced] = useState(false);
 
@@ -1877,8 +1877,8 @@ export default function ContestPageClient() {
     ) {
       const mockEnd = new Date(Date.now() + 5400000).toISOString();
       const titles: Record<string, string> = {
-        "mock-contest-dev": "AMS Internal — Dev Test",
-        "mock-contest-scheduled": "AMS Internal — Scheduled Test",
+        "mock-contest-dev": "AMS Internal: Dev Test",
+        "mock-contest-scheduled": "AMS Internal: Scheduled Test",
       };
       const mockMeta: ContestMeta = {
         id: contestId,
@@ -1957,8 +1957,8 @@ export default function ContestPageClient() {
     }
 
     (async () => {
-      // `getSession` validates ownership server-side — someone else's session
-      // is a 404, not a 403 — and syncs the clock offset as a side effect.
+      // `getSession` validates ownership server-side, someone else's session
+      // is a 404, not a 403, and syncs the clock offset as a side effect.
       const live = await getSession(stored.id);
       if (!isCurrentLoad()) return;
       unauthorizedAtRef.current = null;
@@ -2062,7 +2062,7 @@ export default function ContestPageClient() {
       setSelectedLanguage("C++23");
       setContestPhase(index.phase);
       // `Date.parse(null)` is NaN, which compares false against everything and
-      // would have quietly meant "never rings" — right answer, no reasoning.
+      // would have quietly meant "never rings", right answer, no reasoning.
       // A practice contest has no end, so it has no bell, and saying so
       // explicitly is what keeps that true if the comparison ever changes.
       setClockSynced(true);
@@ -2435,7 +2435,7 @@ export default function ContestPageClient() {
   function handleCodeChange(value: string) {
     if (teamPartReadOnly) return;
     setHasUnsavedChanges(true);
-    // An edit must NOT clear a real save failure — see save-edit-state.ts. A
+    // An edit must NOT clear a real save failure, see save-edit-state.ts. A
     // stale "Not saved" only clears when the next real save attempt runs
     // (autosave re-fires ~600ms after this edit since hasUnsavedChanges stays
     // true), and handleSave clears + re-evaluates it from that attempt's
@@ -2572,8 +2572,8 @@ export default function ContestPageClient() {
   }
 
   // `casesOverride` exists because this reads `customCases` out of the render
-  // closure. A caller that has just queued a state update — "run this sample
-  // as my own" does exactly that — would otherwise send the list as it was
+  // closure. A caller that has just queued a state update, "run this sample
+  // as my own" does exactly that, would otherwise send the list as it was
   // before its own case was added.
   async function triggerRun(useCustomCases = false, casesOverride?: CustomCase[]) {
     if (!questions[activeQ] || !sessionId || isRunning) return;
@@ -2619,7 +2619,7 @@ export default function ContestPageClient() {
     if (runVisit !== runVisitRef.current) return;
 
     // Dispatch the run. Unscored, judged against the samples only, and at a
-    // higher priority than submissions — feedback that arrives after the
+    // higher priority than submissions, feedback that arrives after the
     // contest is not feedback.
     let attemptId: string | null = null;
     try {
@@ -2773,7 +2773,7 @@ export default function ContestPageClient() {
           }
         }
       } catch {
-        // transient network error — keep polling
+        // transient network error, keep polling
       }
     }
 
@@ -2782,7 +2782,7 @@ export default function ContestPageClient() {
     if (runVisit !== runVisitRef.current) return;
     setIsRunning(false);
     patchRun(mode, { error: null, timedOut: true });
-    // The timed-out state stays visible in the run pane — the run is never an
+    // The timed-out state stays visible in the run pane, the run is never an
     // attempts row to navigate to.
   }
 
@@ -2812,7 +2812,7 @@ export default function ContestPageClient() {
   // private mode) must never throw into the save/submit/exit paths, but they
   // are returned and recorded: this buffer is the only copy of the draft.
   //
-  // Unlike before, this is *read back* — see `restoreAnswer` in the bootstrap.
+  // Unlike before, this is *read back*, see `restoreAnswer` in the bootstrap.
   // It previously wrote a key nothing consulted, while the UI told candidates
   // their work was saved locally.
   function writeLocalAnswerBuffer(): boolean {
@@ -2942,7 +2942,7 @@ export default function ContestPageClient() {
   // on restart, so a crash or reload recovers the code without the network
   // being involved at all.
   //
-  // What it buys is that a flaky connection can no longer put "Save failed —
+  // What it buys is that a flaky connection can no longer put "Save failed,
   // retry before submitting" in front of someone mid-contest about code that
   // was never actually at risk. So work can still follow the candidate to a
   // spare machine, a silent background backup (below) copies the buffer to
@@ -3325,7 +3325,7 @@ export default function ContestPageClient() {
   }
 
   // Exit teardown: release every OS-level lock and stop proctoring. This MUST run
-  // on every exit path — confirmed or not — so a network failure can never trap a
+  // on every exit path, confirmed or not, so a network failure can never trap a
   // candidate inside the locked-down shell. Every step is failure-tolerant.
   async function runExitTeardown(
     preserveSession = false,
@@ -3596,7 +3596,7 @@ export default function ContestPageClient() {
    * It used to auto-submit and tear the session down. Two problems with that:
    * a half-finished attempt got judged on the candidate's behalf, and a
    * failed final submit still rendered under the heading "You're all done".
-   * The contest ending is not an instruction to send work — the server
+   * The contest ending is not an instruction to send work, the server
    * refuses submissions past the deadline anyway (409), so anything sent here
    * could only fail.
    *
@@ -3770,7 +3770,7 @@ export default function ContestPageClient() {
         // Through the shared session, so the track onboarding already opened
         // is adopted rather than the device being closed and reopened across
         // the navigation. On a webcam slow to hand its handle back, that
-        // second open is what surfaced as NotReadableError — a candidate
+        // second open is what surfaced as NotReadableError, a candidate
         // arriving at the contest with a dead camera that had worked a minute
         // earlier, and a message telling them to check their settings.
         const stream = await withTimeout(cameraSession.ensure(), 8000, "Camera request timed out");
@@ -3825,7 +3825,7 @@ export default function ContestPageClient() {
         // `NotFound` belongs here. A camera unplugged mid-exam fails the
         // retry with NotFoundError, which was not in this list, so the one
         // scheduled attempt gave up and monitoring stayed down until the
-        // candidate reloaded — behind a soft-block overlay with no button.
+        // candidate reloaded, behind a soft-block overlay with no button.
         // Retrying costs nothing: permission is already granted, so a failed
         // open is silent, and `cameraSession` reopens on replug anyway.
         const shouldRetry =
@@ -3887,7 +3887,7 @@ export default function ContestPageClient() {
       unsubscribe();
       if (retryTimer) clearTimeout(retryTimer);
       // The stream is not stopped here. It belongs to `cameraSession`, and
-      // this effect re-runs on `loading` — tearing the device down on a
+      // this effect re-runs on `loading`, tearing the device down on a
       // re-render is the failure this whole module exists to prevent.
       cameraStreamRef.current = null;
       setCameraVideoReady(false);
@@ -4009,7 +4009,7 @@ export default function ContestPageClient() {
     };
 
     /**
-     * Liveness — and the only way the app learns anything changed.
+     * Liveness, and the only way the app learns anything changed.
      *
      * This was `fetch(...).catch(() => {})`, so the response was discarded.
      * A candidate whose session an invigilator had terminated kept typing
@@ -4083,7 +4083,7 @@ export default function ContestPageClient() {
           expiryHandlerRef.current();
         } else {
           // A locally rung bell is provisional. The server, on a clock just
-          // re-synced from this response, says time remains — so it does.
+          // re-synced from this response, says time remains, so it does.
           setBellRung(false);
         }
 
@@ -4353,7 +4353,7 @@ export default function ContestPageClient() {
     }, 30_000);
     return () => clearInterval(id);
   }, [sessionId, bellRung]);
-  // `navigator.onLine` is a hint, not a fact — it is true on a captive portal
+  // `navigator.onLine` is a hint, not a fact: it is true on a captive portal
   // and true when the wifi is up but the exam server is unreachable. It is
   // combined with the heartbeat's own verdict below.
   useEffect(() => {
@@ -4473,7 +4473,7 @@ export default function ContestPageClient() {
   // ── Periodic presence verification (jittered 30–90 s) ──────────────────────
   // Samples the live camera with BlazeFace and logs presence_ok /
   // face_missing / multiple_faces proctoring events (thumbnails only on
-  // anomalies — see lib/presence-monitor.ts for the retention notes). Uses a
+  // anomalies, see lib/presence-monitor.ts for the retention notes). Uses a
   // detached <video> bound to the stream so sampling is independent of the
   // camera panel being collapsed. Deliberately does NOT drive faceStatus (the
   // block/grace-period signal), and since the footer stopped reporting
@@ -4898,7 +4898,7 @@ export default function ContestPageClient() {
       //
       // `cameraStream.active` is true while *any* track survives, so a stream
       // reduced to its microphone still read as a working camera. And
-      // `isVideoRendering` only asks whether a frame was ever decoded — a
+      // `isVideoRendering` only asks whether a frame was ever decoded, a
       // muted track leaves the last one on screen indefinitely, so a camera
       // claimed by another application looked healthy while the picture had
       // been frozen for ten minutes. Both together said "fine" about a
@@ -4927,7 +4927,7 @@ export default function ContestPageClient() {
   // Survives the scan effect re-running when the session id arrives.
   const blockedAppIncidentsRef = useRef<ReturnType<typeof createBlockedAppIncidents> | null>(null);
   blockedAppIncidentsRef.current ??= createBlockedAppIncidents();
-  // Periodic process scan — every 5s, log + alert on violation
+  // Periodic process scan, every 5s, log + alert on violation
   useEffect(() => {
     if (!entryReady) return;
     const tauriCore = window.__TAURI__?.core;
@@ -5046,7 +5046,7 @@ export default function ContestPageClient() {
     };
   }, []);
 
-  // Focus-loss proctoring — when the locked window is hidden/blurred (alt-tab,
+  // Focus-loss proctoring, when the locked window is hidden/blurred (alt-tab,
   // minimize, another window, virtual-desktop switch), log a violation. This is
   // the immediate signal; a native backstop exists elsewhere. Debounced so one
   // switch (which can fire both blur and visibilitychange) logs at most once.
@@ -5085,10 +5085,10 @@ export default function ContestPageClient() {
     };
   }, [entryReady]);
 
-  // Statement copy proctoring (F6) — copying *out of the problem statement* is a
+  // Statement copy proctoring (F6), copying *out of the problem statement* is a
   // weak cheating signal (e.g. pasting it into an external tool), so log it as a
   // medium-severity event. We never block it (candidates legitimately copy sample
-  // I/O), and never record the copied text — metadata only. Debounced like the
+  // I/O), and never record the copied text, metadata only. Debounced like the
   // focus-loss effect so one gesture logs at most once.
   useEffect(() => {
     const reportStatementCopy = (verb: "copy" | "cut") => {
@@ -5167,7 +5167,7 @@ export default function ContestPageClient() {
   /**
    * Run one of the problem's own sample cases as a custom case.
    *
-   * The judge never returns stdout for the problem's own tests — its
+   * The judge never returns stdout for the problem's own tests: its
    * `CaseDetail` type structurally cannot carry it, so a hidden case's output
    * cannot exist anywhere in the system. That guarantee is worth keeping, and
    * it is also why a candidate who failed sample 2 could not see what their
@@ -5275,10 +5275,10 @@ export default function ContestPageClient() {
   );
   // Why Run and Submit are unavailable, if they are. This used to hold
   // "C++23 judging is not available in this release" for every cxxprobe
-  // problem — the third copy of that block, and the one that actually kept
+  // problem, the third copy of that block, and the one that actually kept
   // the buttons disabled after the two inline guards were removed.
   // The editor goes read-only on a *sustained* outage, not the first dropped
-  // packet — see `heartbeat-policy`. Locking a whole exam hall on one lost
+  // packet, see `heartbeat-policy`. Locking a whole exam hall on one lost
   // packet would be a self-inflicted incident.
   // Connectivity is reported, never enforced: see `shouldLockEditor`. The
   // editor locks for reasons that are actually about the sitting -- the bell,
@@ -5325,7 +5325,7 @@ export default function ContestPageClient() {
     saving: false,
     hasUnsavedChanges: false,
   });
-  // Submit button state = SUBMIT only (never autosave) — see submit-button.ts.
+  // Submit button state = SUBMIT only (never autosave), see submit-button.ts.
   const submitButton = deriveSubmitButton({
     isSubmitting,
     submissionError,
@@ -5377,7 +5377,7 @@ export default function ContestPageClient() {
         }
       : slice.timedOut
         ? {
-            // Verdict not back yet — the submission is still queued on the judge.
+            // Verdict not back yet, the submission is still queued on the judge.
             label: "Still running…",
             color: "var(--color-text-yellow)",
             bg: "color-mix(in srgb, var(--color-text-yellow) 10%, transparent)",
@@ -5572,7 +5572,7 @@ export default function ContestPageClient() {
         map[q.id] = {
           label: "Saved",
           shortLabel: "Saved",
-          // A muted green — distinct from the bright AC token so "saved" never
+          // A muted green, distinct from the bright AC token so "saved" never
           // reads as "accepted" in the nav.
           color: "color-mix(in srgb, var(--verdict-ac) 55%, var(--text-dim))",
           bg: "color-mix(in srgb, var(--verdict-ac) 8%, transparent)",
@@ -5819,8 +5819,8 @@ export default function ContestPageClient() {
     );
   }
 
-  // SECURITY: while the lockdown probe is pending — or while bouncing an
-  // unlocked direct-entry back to onboarding — render a neutral securing screen.
+  // SECURITY: while the lockdown probe is pending, or while bouncing an
+  // unlocked direct-entry back to onboarding, render a neutral securing screen.
   // Never flash the contest UI before lockdown is confirmed engaged.
   if (!entryReady && timeUpState === "idle") {
     return (
