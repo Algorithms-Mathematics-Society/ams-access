@@ -35,7 +35,7 @@ import {
   restoreToken,
   serverNow,
 } from "@/lib/proctor-api";
-import { endParticipantSession, hasOwnUnsentWork } from "@/lib/participant-exit";
+import { beginSignOut, endParticipantSession, hasOwnUnsentWork } from "@/lib/participant-exit";
 
 // ── Types ──────────────────────────────────────────────────────
 import type {
@@ -1107,7 +1107,9 @@ export default function HomePage() {
     recoveryEpochRef.current += 1;
     // Storage is not the session: `router.push` keeps module state, so the
     // in-memory token and cached responses must be dropped explicitly, and
-    // before touching storage, which can throw.
+    // before touching storage, which can throw. Who is leaving is read first:
+    // the cleanup below removes their sessions' drafts.
+    beginSignOut();
     logout();
     clearQueryCache();
     try {

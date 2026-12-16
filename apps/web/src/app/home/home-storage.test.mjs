@@ -321,6 +321,7 @@ test("sign-out prevents an earlier verification response from restoring saved re
   h.context.signOutInFlightRef = { current: false };
   h.context.setConfirmDiscardOpen = () => {};
   h.context.setSigningOut = () => {};
+  h.context.beginSignOut = () => {};
   h.context.logout = () => {};
   h.context.clearQueryCache = () => {};
   h.context.hasNativeBridge = () => false;
@@ -666,6 +667,7 @@ function signOutHarness() {
     setSigningOut() {},
     setActiveNav() {},
     setResumeStatus() {},
+    beginSignOut() {},
     logout() {
       calls.logout++;
     },

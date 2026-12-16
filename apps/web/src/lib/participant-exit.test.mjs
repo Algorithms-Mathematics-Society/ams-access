@@ -18,9 +18,12 @@ import { currentParticipantUid, currentToken, setToken, studentLogin } from "./p
 import {
   BUFFER_KEY_PREFIX,
   endParticipantSession,
+  beginSignOut,
   hasOwnUnsentWork,
+  markSessionOwner,
   ownSessionIds,
 } from "./participant-exit.ts";
+import { logout } from "./proctor-api.ts";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -487,4 +490,76 @@ test("a replaced exit keeps the submission retry key; the owner's sign-out remov
   localStorage.setItem(PENDING_A, pendingOfA);
   endParticipantSession("signed-out", clearCache);
   assert.equal(localStorage.getItem(PENDING_A), null, "A's own sign-out keeps A's retry key");
+});
+
+// Review of #541, should-fix 2: the active and last session records name
+// one or two sessions; a candidate's earlier sittings were nobody's, so
+// their drafts survived that candidate's own sign-out with no warning. The
+// room records an owner per session (participant id only); ownership is the
+// recorded owner, or the session records as before. Sessions written by
+// v5.10.0 or earlier have no owner and are neither warned about nor deleted.
+const familiesWithRetry = [
+  ...families,
+  ["retry", (session, problem) => `ams_pending_submission:${session}:${problem}`],
+];
+function sitting(session) {
+  markSessionOwner(session);
+  for (const [, key] of familiesWithRetry) localStorage.setItem(key(session, "P1"), session);
+  localStorage.setItem(
+    STORAGE_KEYS.ACTIVE_SESSION,
+    JSON.stringify({ id: session, contest_id: "contest" })
+  );
+}
+const left = (session) =>
+  familiesWithRetry.map(([, key]) => localStorage.getItem(key(session, "P1"))).filter(Boolean)
+    .length;
+// Home's sign-out drops the token before its cleanup runs.
+function homeSignOut() {
+  beginSignOut();
+  logout();
+  endParticipantSession("signed-out", clearCache);
+}
+
+test("three sittings each: a sign-out warns about and removes every sitting of its own", async () => {
+  for (const [, key] of familiesWithRetry) localStorage.setItem(key("legacy", "P1"), "v5.10");
+  await signIn(A);
+  for (const session of ["A1", "A2", "A3"]) sitting(session);
+  endParticipantSession("replaced", clearCache);
+  for (const session of ["A1", "A2", "A3"]) assert.equal(left(session), 4, session);
+  await signIn(B);
+  assert.equal(hasOwnUnsentWork(localStorage, B), false, "B warned about A's sittings");
+  for (const session of ["B1", "B2", "B3"]) sitting(session);
+  assert.deepEqual([...ownSessionIds(localStorage, B)].sort(), ["B1", "B2", "B3"]);
+  assert.equal(hasOwnUnsentWork(localStorage, B), true);
+  homeSignOut();
+  for (const session of ["B1", "B2", "B3"]) {
+    assert.equal(left(session), 0, `B's ${session} survived B's sign-out`);
+    assert.equal(localStorage.getItem(`ams_session_owner:${session}`), null);
+  }
+  for (const session of ["A1", "A2", "A3"]) assert.equal(left(session), 4, `A's ${session}`);
+  // A comes back: no session records name A's sittings, the owners do.
+  await signIn(A);
+  assert.deepEqual([...ownSessionIds(localStorage, A)].sort(), ["A1", "A2", "A3"]);
+  assert.equal(hasOwnUnsentWork(localStorage, A), true);
+  homeSignOut();
+  for (const session of ["A1", "A2", "A3"]) {
+    assert.equal(left(session), 0, `A's ${session} survived A's sign-out`);
+    assert.equal(localStorage.getItem(`ams_session_owner:${session}`), null);
+  }
+  // Written before owners were recorded: nobody's, so it stays.
+  assert.equal(left("legacy"), 4);
+});
+
+test("an owner entry goes with its session's last key, and is never overwritten", async () => {
+  await signIn(A);
+  markSessionOwner("A1");
+  await signIn(B);
+  markSessionOwner("A1");
+  assert.equal(localStorage.getItem("ams_session_owner:A1"), A);
+  // No work left for A1: the next exit removes its entry.
+  endParticipantSession("replaced", clearCache);
+  assert.equal(localStorage.getItem("ams_session_owner:A1"), null);
+  // Without a token nothing is recorded.
+  markSessionOwner("nobody");
+  assert.equal(localStorage.getItem("ams_session_owner:nobody"), null);
 });

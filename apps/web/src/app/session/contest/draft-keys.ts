@@ -8,6 +8,8 @@ export const RECORDS_PREFIX = "ams_contest_answer_records";
 export const KEPT_PREFIX = "ams_contest_answer_kept";
 /** A Submit whose outcome is unknown: its request and idempotency key. */
 export const PENDING_PREFIX = "ams_pending_submission";
+/** Whose a session is on this device: `prefix:session` holds a participant id. */
+export const OWNER_PREFIX = "ams_session_owner";
 
 /** Whether a storage key holds work that may exist only on this device: a
  * buffered answer, or one kept aside when a newer server copy was opened.

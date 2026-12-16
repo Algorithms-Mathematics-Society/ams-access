@@ -30,7 +30,7 @@ import {
   setToken,
   uploadIdentityPhoto,
 } from "./proctor-api.ts";
-import { endParticipantSession, hasOwnUnsentWork } from "./participant-exit.ts";
+import { beginSignOut, endParticipantSession, hasOwnUnsentWork } from "./participant-exit.ts";
 
 const TOKEN_KEY = "ams_participant_token_v5";
 const EXPIRY_KEY = "ams_participant_token_expires_at_v5";
@@ -243,6 +243,7 @@ function homeSignOutHandler(context, name = "signOut") {
     signOutInFlightRef: { current: false },
     isBufferKey,
     hasOwnUnsentWork,
+    beginSignOut,
     currentParticipantUid: () => null,
     window: {},
     flushNativeEvents: async () => {},

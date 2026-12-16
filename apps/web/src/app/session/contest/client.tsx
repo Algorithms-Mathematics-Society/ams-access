@@ -310,7 +310,7 @@ import {
   storedDeviceId,
   uploadIdentityPhoto,
 } from "@/lib/proctor-api";
-import { endParticipantSession } from "@/lib/participant-exit";
+import { endParticipantSession, markSessionOwner } from "@/lib/participant-exit";
 import { Info, ShieldCheck, Shield, Wifi, WifiOff, Save } from "lucide-react";
 import { rememberLoginNotice } from "@/lib/login-notice";
 import {
@@ -4164,6 +4164,12 @@ export default function ContestPageClient() {
     };
     // Recheck immediately on reconnect; ignore the previous connection's replies.
   }, [sessionId, contestId, contest?.id, router, browserOnline]);
+
+  // Whose this session's drafts and retry keys are on this device, so a
+  // shared machine's sign-out removes them for their owner only.
+  useEffect(() => {
+    if (sessionId && entryReady) markSessionOwner(sessionId);
+  }, [sessionId, entryReady]);
 
   // Background backup of the device buffer to the server, only for problems
   // whose answer changed since the server last accepted one. It never blocks
