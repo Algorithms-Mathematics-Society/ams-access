@@ -1,5 +1,7 @@
 import { dateTimeFormatter } from "@/lib/date-time-format";
 import type { CompilerDiagnostic } from "../compiler-diagnostics";
+import { attemptLanguageLabel } from "./language";
+import { memoryLabel } from "../memory-label";
 import { casesChangedSinceRun, ranCaseExamples, type SentCase } from "../custom-cases";
 import { memo, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { TabList, Tab } from "@astryxdesign/core/TabList";
@@ -26,71 +28,6 @@ import { isPublicSample, outputText } from "../execution-output";
 import { failedTestNote, failedTestTitle } from "../result-summary";
 import { emptyRunHint } from "../run-hint";
 import type { VerdictCode } from "@/lib/verdict";
-
-// Used only by the Attempts list's language chip, moved here verbatim
-// (module scope) since this was its sole call site in client.tsx.
-const LANGUAGE_META = {
-  c: {
-    ext: "c",
-    name: "C",
-    starter: `#include <stdio.h>
-
-int main() {
-    // Write your C solution here
-    return 0;
-}`,
-  },
-  cpp17: {
-    ext: "cpp",
-    name: "C++17",
-    starter: `#include <iostream>
-using namespace std;
-
-int main() {
-    ios::sync_with_stdio(false);
-    cin.tie(nullptr);
-    // Write your C++17 solution here
-    return 0;
-}`,
-  },
-  cpp20: {
-    ext: "cpp",
-    name: "C++20",
-    starter: `#include <iostream>
-using namespace std;
-
-int main() {
-    ios::sync_with_stdio(false);
-    cin.tie(nullptr);
-    // Write your C++20 solution here
-    return 0;
-}`,
-  },
-  python3: {
-    ext: "py",
-    name: "Python 3",
-    starter: `import sys
-
-def solve():
-    # Write your Python 3 solution here
-    pass
-
-if __name__ == '__main__':
-    solve()`,
-  },
-  pypy3: {
-    ext: "py",
-    name: "PyPy 3",
-    starter: `import sys
-
-def solve():
-    # Write your PyPy 3 solution here
-    pass
-
-if __name__ == '__main__':
-    solve()`,
-  },
-};
 
 type RunStatusView = {
   label: string;
@@ -602,11 +539,11 @@ export function TerminalPanel({
                       ? `${latestAttempt.runtime_ms}ms`
                       : "Runtime N/A"}
                   </Text>
-                  <Text type="supporting" color="secondary">
-                    {latestAttempt.memory_kb != null
-                      ? `${Math.round(latestAttempt.memory_kb / 1024)}MB`
-                      : "Memory N/A"}
-                  </Text>
+                  {memoryLabel(latestAttempt.memory_kb) && (
+                    <Text type="supporting" color="secondary">
+                      {memoryLabel(latestAttempt.memory_kb)}
+                    </Text>
+                  )}
                 </HStack>
                 {latestAttemptFirstFailed ? (
                   <Banner
@@ -617,8 +554,8 @@ export function TerminalPanel({
                         {latestAttemptFirstFailed.verdict ?? "Failed"}
                         {latestAttemptFirstFailed.runtime_ms != null &&
                           ` · ${latestAttemptFirstFailed.runtime_ms}ms`}
-                        {latestAttemptFirstFailed.memory_kb != null &&
-                          ` · ${Math.round(latestAttemptFirstFailed.memory_kb / 1024)}MB`}
+                        {memoryLabel(latestAttemptFirstFailed.memory_kb) &&
+                          ` · ${memoryLabel(latestAttemptFirstFailed.memory_kb)}`}
                         {failedTestNote(latestAttemptFirstFailed) &&
                           ` · ${failedTestNote(latestAttemptFirstFailed)}`}
                       </Text>
@@ -654,7 +591,7 @@ export function TerminalPanel({
                   {problemLabel ? `No attempts on ${problemLabel} yet` : "No attempts yet"}
                 </Text>
                 <Text type="supporting" color="secondary">
-                  Press Submit Solution to send your code to the judge. This list shows only{" "}
+                  Press Submit to send your code to the judge. This list shows only{" "}
                   {problemLabel ? `problem ${problemLabel}` : "this problem"}. Each attempt is
                   scored independently.
                 </Text>
@@ -748,7 +685,7 @@ const AttemptRow = memo(function AttemptRow({
           />
           <Text type="supporting">Attempt #{sub.attempt_no}</Text>
           <Text type="supporting" color="secondary">
-            {LANGUAGE_META[sub.language as keyof typeof LANGUAGE_META]?.name || sub.language}
+            {attemptLanguageLabel(sub.language)}
           </Text>
           <Text type="supporting" color="secondary" hasTabularNumbers>
             {createdAtLabel}
@@ -773,9 +710,11 @@ const AttemptRow = memo(function AttemptRow({
                 <Text type="supporting" color="secondary">
                   Runtime: {sub.runtime_ms !== null ? `${sub.runtime_ms} ms` : "N/A"}
                 </Text>
-                <Text type="supporting" color="secondary">
-                  Memory: {sub.memory_kb !== null ? `${sub.memory_kb} KB` : "N/A"}
-                </Text>
+                {memoryLabel(sub.memory_kb) && (
+                  <Text type="supporting" color="secondary">
+                    Memory: {memoryLabel(sub.memory_kb)}
+                  </Text>
+                )}
                 <Text type="supporting" color="secondary">
                   Score: {sub.score}
                 </Text>
@@ -805,9 +744,9 @@ const AttemptRow = memo(function AttemptRow({
                             {tr.runtime_ms}ms
                           </Text>
                         )}
-                        {tr.memory_kb != null && (
+                        {memoryLabel(tr.memory_kb) && (
                           <Text type="supporting" color="secondary" hasTabularNumbers>
-                            {Math.round(tr.memory_kb / 1024)}MB
+                            {memoryLabel(tr.memory_kb)}
                           </Text>
                         )}
                       </HStack>

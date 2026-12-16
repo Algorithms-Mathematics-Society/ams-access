@@ -4,6 +4,10 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { emptyRunHint } from "../run-hint.ts";
+import * as summary from "../result-summary.ts";
+import * as language from "./language.ts";
+import { memoryLabel } from "../memory-label.ts";
+import { deriveSubmitButton } from "../submit-button.ts";
 
 const compiled = ts.transpileModule(
   readFileSync(new URL("./TerminalPanel.tsx", import.meta.url), "utf8"),
@@ -44,6 +48,9 @@ function harness() {
       if (name === "@/lib/date-time-format")
         return { dateTimeFormatter: (options) => new Intl.DateTimeFormat(undefined, options) };
       if (name === "../run-hint") return { emptyRunHint };
+      if (name === "../memory-label") return { memoryLabel };
+      if (name === "./language") return language;
+      if (name === "../result-summary") return summary;
       if (name === "../custom-cases")
         return { ranCaseExamples: () => [], casesChangedSinceRun: () => false };
       return new Proxy({}, { get: (_, key) => key });
@@ -88,6 +95,7 @@ function harness() {
     choose(tab) {
       selected = tab;
     },
+    json: () => JSON.stringify(tree),
     tab: () => selected,
     results: () => all("ResultsPanel")[0]?.props,
     buttons: () => all("Button"),
@@ -364,4 +372,96 @@ test("a problem with no samples says what Run checks", () => {
   h.render({ sampleExamples: [{ input: "1", output: "1" }] });
   assert.equal(h.results().emptyHint, "Run your code to check it against the sample cases.");
   assert.equal(h.results().noSamples, false);
+});
+
+const submitLabel = deriveSubmitButton({
+  isSubmitting: false,
+  submissionError: null,
+  hasSession: true,
+  editorEmpty: false,
+  judgingPending: false,
+}).label;
+
+test("the empty Attempts list names the button by its real label", () => {
+  const h = harness();
+  h.render();
+  h.choose("attempts");
+  h.render();
+  assert.match(h.text(), new RegExp(`Press ${submitLabel} to send`));
+  assert.doesNotMatch(h.text(), /Submit Solution/);
+});
+
+const attemptProps = (over = {}) => ({
+  sub: {
+    id: "a1",
+    attempt_no: 1,
+    status: "COMPLETED",
+    final_verdict: "AC",
+    language: "cpp17",
+    created_at: "2026-11-15T10:00:00Z",
+    runtime_ms: 3,
+    memory_kb: 2048,
+    score: 0,
+    ...over,
+  },
+  isExpanded: true,
+  tests: undefined,
+  testResultFilter: "all",
+  toggleExpandAttempt: () => {},
+});
+
+test("attempt memory is never 0 MB: nothing when unmeasured, < 1 MB when tiny", () => {
+  const h = harness();
+  h.attempt(attemptProps({ memory_kb: 0 }));
+  assert.doesNotMatch(h.text(), /Memory|0 ?MB|0 KB|N\/A.*N\/A/);
+  h.attempt(attemptProps({ memory_kb: null }));
+  assert.doesNotMatch(h.text(), /Memory/);
+  h.attempt(attemptProps({ memory_kb: 300 }));
+  assert.match(h.text(), /Memory: < 1 MB/);
+  h.attempt(attemptProps({ memory_kb: 5120 }));
+  assert.match(h.text(), /Memory: 5 MB/);
+});
+
+test("the latest-attempt summary and the failed-test line follow the same memory rule", () => {
+  const h = harness();
+  const attempt = {
+    id: "a1",
+    status: "COMPLETED",
+    final_verdict: "WA",
+    memory_kb: 0,
+    runtime_ms: 4,
+  };
+  const base = {
+    latestAttempt: attempt,
+    latestAttemptPending: false,
+    latestAttemptTests: [{ verdict: "WA" }],
+    latestAttemptPassed: 0,
+    latestAttemptFirstFailed: { verdict: "WA", memory_kb: 100 },
+    submissionsList: [attempt],
+  };
+  h.render(base);
+  h.choose("attempts");
+  h.render(base);
+  assert.doesNotMatch(h.text(), /0 ?MB|Memory N\/A/);
+  assert.match(h.json(), /< 1 MB/);
+  h.render({ latestAttempt: { ...attempt, memory_kb: 300 } });
+  assert.match(h.text(), /< 1 MB/);
+  h.render({ latestAttempt: { ...attempt, memory_kb: 7168 } });
+  assert.match(h.text(), /7 MB/);
+});
+
+test("attempt chips show the picker's label, falling back to the raw id", () => {
+  const h = harness();
+  for (const [id, label] of [
+    ["cpp17", "C++17"],
+    ["cpp23", "C++23"],
+    ["python3", "Python3"],
+    ["java21", "Java21"],
+    ["cpp", "C++17"],
+    ["c", "C"],
+    ["brainfuck", "brainfuck"],
+  ]) {
+    h.attempt(attemptProps({ language: id }));
+    assert.ok(h.text().includes(`Attempt #1${label}`), `${id} -> ${label}: ${h.text()}`);
+  }
 });

@@ -23,6 +23,8 @@ const context = {
     if (name === "../result-summary") return summary;
     if (name === "../execution-output") return output;
     if (name === "../rule-language") return language;
+    if (name === "../memory-label")
+      return { memoryLabel: (kb) => (kb > 0 ? `${Math.round(kb / 1024)} MB` : null) };
     if (name === "../family-summary") return { GATE_KIND };
     return {};
   },
