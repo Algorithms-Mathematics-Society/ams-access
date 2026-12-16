@@ -1542,3 +1542,21 @@ test("under storage pressure the records still fit and no notice is shown", asyn
   assert.equal(opened.A.workspace.files[0].content, `${code} and more`);
   assert.equal(opened.A.kept, null, "a record that did not fit showed a notice");
 });
+
+// Mutation A2 on the repeat rule: only the latest unanswered send is repeated.
+// Code X sent at 1 and Y at 2, neither answered, then the candidate undoes back
+// to X: that is new code after Y, sent above it, never at X's old revision.
+test("code undone to an earlier unanswered send goes out above the latest send", async () => {
+  const r = room(["A"]);
+  r.type("A", "X");
+  await failedSend(r);
+  r.type("A", "Y");
+  await failedSend(r);
+  r.type("A", "X");
+  r.tick();
+  await flush();
+  assert.deepEqual(
+    r.puts.map((put) => put.body.clientRevision),
+    [1, 2, 3]
+  );
+});
