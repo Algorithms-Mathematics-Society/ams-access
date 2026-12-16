@@ -5780,8 +5780,14 @@ export default function ContestPageClient() {
   );
   // No focus trap: the candidate is still typing, and this must not take
   // the keyboard away to tell them to look up.
+  // Paused under a critical overlay (an announcement): a dismissible trap
+  // there would let Escape through the native rule (review of #541).
   const mediaWarningDialogRef = useFocusTrap<HTMLDivElement>(
-    showMediaToggleWarning && !leaveConfirm && !networkOverlayActive && timeUpState === "idle",
+    showMediaToggleWarning &&
+      !leaveConfirm &&
+      !networkOverlayActive &&
+      !criticalOverlayActive &&
+      timeUpState === "idle",
     cancelMediaToggle
   );
   // The neutral entry screen (D-01) shows only a pending announcement and the

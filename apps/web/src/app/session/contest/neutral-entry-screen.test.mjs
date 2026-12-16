@@ -60,3 +60,13 @@ test("only the neutral screen's Help says the exam server cannot be reached", ()
   const guard = source.lastIndexOf("{", banner);
   assert.match(source.slice(guard, banner), /neutralEntry && connectionInterrupted/);
 });
+
+// Review of #541, nit 4c: under a pending announcement the camera-off
+// warning's trap stayed active, and as a dismissible dialog it let Escape
+// through the native rule. It pauses while a critical overlay is up.
+test("the camera-off warning's trap pauses under a critical overlay", () => {
+  const start = source.indexOf("const mediaWarningDialogRef = useFocusTrap<HTMLDivElement>(");
+  const call = source.slice(start, source.indexOf(");", start));
+  assert.match(call, /!criticalOverlayActive/);
+  assert.match(call, /cancelMediaToggle/);
+});
