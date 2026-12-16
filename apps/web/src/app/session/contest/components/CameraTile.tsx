@@ -28,7 +28,7 @@ export interface CameraTileProps {
   presenceStatus?: "presence_ok" | "face_missing" | "multiple_faces";
 }
 
-// ALWAYS MOUNTED — visibility is a display toggle (below), never a mount
+// ALWAYS MOUNTED, visibility is a display toggle (below), never a mount
 // conditional. A webcam teardown mid-exam is a candidate-facing failure; the
 // <video> element and its bound MediaStream must never unmount.
 // What the border says, at a glance and without reading anything.
@@ -146,9 +146,7 @@ export function CameraTile({
         <Button
           type="button"
           label={cameraEnabled ? "Turn camera off" : "Turn camera on"}
-          tooltip={
-            cameraEnabled ? "Camera on — click to turn off" : "Camera off — click to turn on"
-          }
+          tooltip={cameraEnabled ? "Camera on: click to turn off" : "Camera off: click to turn on"}
           variant="secondary"
           size="sm"
           isIconOnly
@@ -195,7 +193,7 @@ export function CameraTile({
                   : "Turn microphone on"
             }
             tooltip={
-              micEnabled ? "Microphone on — click to turn off" : "Microphone off — click to turn on"
+              micEnabled ? "Microphone on: click to turn off" : "Microphone off: click to turn on"
             }
             {...micTip}
             variant="secondary"

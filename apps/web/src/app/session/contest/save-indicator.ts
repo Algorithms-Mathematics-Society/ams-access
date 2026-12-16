@@ -1,4 +1,4 @@
-// Save-indicator derivation — CONFIRMED, never optimistic. "All changes saved"
+// Save-indicator derivation, CONFIRMED, never optimistic. "All changes saved"
 // is returned ONLY for the post-server-200 state (no error, not saving, nothing
 // unsaved). A proctored exam where a lying "Saved" hides a failed save = lost
 // answer; the test locks that invariant. See design 2026-07-03 §3 / §5 2b.
@@ -22,7 +22,7 @@ export type SaveIndicator = {
 export function deriveSaveIndicator(state: SaveIndicatorState): SaveIndicator {
   if (state.saveError) {
     return {
-      label: "Couldn't save — retrying",
+      label: "Couldn't save, retrying",
       color: "var(--color-text-red)",
       bg: "var(--color-error-muted)",
       border: "color-mix(in srgb, var(--color-error) 28%, transparent)",
@@ -62,7 +62,7 @@ export type FooterSaveView = {
   label: string;
 };
 
-// Footer save indicator — its own compact presentation (shorter labels, different
+// Footer save indicator: its own compact presentation (shorter labels, different
 // colors than the main indicator), but the STATE CLASSIFICATION is driven off the
 // same `icon` discriminant `deriveSaveIndicator` returns, so the footer can never
 // drift from the tested "never falsely Saved" invariant above.

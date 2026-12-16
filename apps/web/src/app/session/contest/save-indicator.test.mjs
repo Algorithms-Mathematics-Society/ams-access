@@ -35,7 +35,7 @@ test("a failed/timed-out save surfaces a distinct NOT-saved state (error wins ov
   const ind = deriveSaveIndicator(
     S({ saveError: "Save failed", saving: true, hasUnsavedChanges: true })
   );
-  assert.equal(ind.label, "Couldn't save — retrying");
+  assert.equal(ind.label, "Couldn't save, retrying");
   assert.equal(ind.icon, "error");
 });
 
@@ -46,8 +46,8 @@ test("precedence: saving beats unsaved; each maps to its icon", () => {
   assert.equal(deriveSaveIndicator(S({ hasUnsavedChanges: true })).label, "Saving…");
 });
 
-test("SAFETY: footerSaveView — the footer's own presentation must not drift from the tested discriminant", () => {
-  // "Saved" may appear ONLY for icon "saved" — every other icon must read as not-saved.
+test("SAFETY: footerSaveView: the footer's own presentation must not drift from the tested discriminant", () => {
+  // "Saved" may appear ONLY for icon "saved", every other icon must read as not-saved.
   for (const icon of ["error", "loading", "pending"]) {
     assert.notEqual(
       footerSaveView(icon).label,

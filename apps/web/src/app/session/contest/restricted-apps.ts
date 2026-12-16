@@ -1,8 +1,8 @@
 /**
  * What to call the apps a readiness scan flagged.
  *
- * Two problems, both from the same screenshot. Discord runs six processes —
- * a main process, a GPU process and four renderers — and the scan reports
+ * Two problems, both from the same screenshot. Discord runs six processes,
+ * a main process, a GPU process and four renderers, and the scan reports
  * each one, so the dialog read `discord, discord, discord, discord, discord,
  * discord`. Six identical words tell a candidate nothing except that
  * something is wrong, and imply six things to close.
@@ -79,7 +79,7 @@ export function trayHint(advisory: string[] | undefined | null): string | null {
       : `${deduped.slice(0, -1).join(", ")} and ${deduped[deduped.length - 1]}`;
   return (
     `${subject} ${deduped.length === 1 ? "keeps" : "keep"} running in the system tray after ` +
-    `the window is closed. This does not stop you entering — it is only recorded. ` +
+    `the window is closed. This does not stop you entering: it is only recorded. ` +
     `To clear it, right-click the tray icon near the clock and choose Quit.`
   );
 }

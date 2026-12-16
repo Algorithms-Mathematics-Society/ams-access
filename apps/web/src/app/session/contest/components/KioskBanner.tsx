@@ -15,7 +15,7 @@ type ResumePayload = {
 
 /**
  * Non-blocking toast shown when the exam window regains foreground after a
- * focus-loss / lock episode. Informational only — no input capture, no action.
+ * focus-loss / lock episode. Informational only: no input capture, no action.
  * Reacts to the Windows-only `focus_resumed` event and to macOS
  * `system_woke`, after the Mac slept mid-exam (lid closed, power key).
  */
@@ -29,7 +29,7 @@ export function KioskBanner() {
   // window has just come back from losing focus or from a lock screen, where
   // timers are throttled to seconds or suspended entirely. A dropped timeout
   // left the banner on screen for the rest of the exam, covering the
-  // statement, with no way to dismiss it — `pointerEvents: none` means a
+  // statement, with no way to dismiss it, `pointerEvents: none` means a
   // candidate cannot even click it away.
   const [toast, setToast] = useState<{ text: string; expiresAt: number } | null>(null);
 
@@ -42,7 +42,7 @@ export function KioskBanner() {
         const mins = Math.round((p.payload?.slept_secs ?? 0) / 60);
         const span = mins < 1 ? "less than a minute" : `${mins} minute${mins === 1 ? "" : "s"}`;
         setToast({
-          text: `Your computer was asleep for ${span} — logged`,
+          text: `Your computer was asleep for ${span}. Logged`,
           expiresAt: Date.now() + VISIBLE_MS,
         });
         return;
@@ -51,8 +51,8 @@ export function KioskBanner() {
       const secs = Math.round((p.duration_ms ?? 0) / 1000);
       setToast({
         text: p.ever_locked
-          ? `Your screen was locked — ${secs}s logged`
-          : `You left the exam window — ${secs}s logged`,
+          ? `Your screen was locked: ${secs}s logged`
+          : `You left the exam window: ${secs}s logged`,
         expiresAt: Date.now() + VISIBLE_MS,
       });
     })

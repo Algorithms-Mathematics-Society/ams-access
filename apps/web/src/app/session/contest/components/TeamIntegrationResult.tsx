@@ -128,7 +128,7 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
                   />
                 );
               if (detail.substitutions.length && detail.integration_verdict === "AC")
-                return <Badge variant="success" label="Credited \u2014 absences excused" />;
+                return <Badge variant="success" label="Credited: absences excused" />;
               return verdict(detail.integration_verdict);
             })()}
           </HStack>
