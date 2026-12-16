@@ -341,6 +341,17 @@ export function keep(
   });
 }
 
+/** Whether keeping `answer` would drop the oldest stored copy. */
+export function keepWouldDrop(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string,
+  answer: BufferedAnswer
+): boolean {
+  const list = readKeptList(store, sessionId, questionId);
+  return list.copies.filter((copy) => !sameAnswer(copy, answer)).length >= KEPT_CAP;
+}
+
 export function readKept(
   store: KeyValueStore,
   sessionId: string,

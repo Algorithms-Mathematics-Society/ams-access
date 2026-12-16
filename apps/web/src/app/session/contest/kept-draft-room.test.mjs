@@ -57,6 +57,7 @@ function room({ locked = false, held = false } = {}) {
     activeContent: answerBuffer.activeContent,
     writeAnswerBuffer: answerBuffer.write,
     keepDraft: answerBuffer.keep,
+    keepWouldDrop: answerBuffer.keepWouldDrop,
     readKeptDraft: answerBuffer.readKept,
     dropNewestKeptDraft: answerBuffer.dropNewestKept,
     swapKeptDraft: answerBuffer.swapKept,
@@ -279,8 +280,11 @@ test("a successful Restore clears the problem's not-saved mark", () => {
 
 // Review of 39743e4: Restore of a copy held only in memory kept the editor's
 // code with `keep`, which drops the oldest stored copy when three are kept.
-// Restore never drops a stored copy: with no room it changes nothing.
-test("Restore of a held copy never drops a stored kept copy", () => {
+// Review of #541: refusing that every time ("Restore again to retry") left
+// no way forward. With the list full, the first press says so and changes
+// nothing; the notice's one action then discards the oldest stored copy and
+// completes the Restore. Nothing is dropped without that press.
+test("Restore of a held copy with three copies stored asks, then makes room", () => {
   const r = room({ held: true });
   for (const text of ["K2", "K3"]) answerBuffer.keep(r.store, "s1", "A", copyOf(text));
   assert.deepEqual(keptTexts(r.store), ["K3", "K2", "device code"]);
@@ -289,13 +293,24 @@ test("Restore of a held copy never drops a stored kept copy", () => {
   r.api.restoreKeptDraft("A");
   assert.deepEqual(keptTexts(r.store), ["K3", "K2", "device code"], "a stored copy was dropped");
   assert.equal(r.state.questionFiles.A[0].content, "editor code", "nothing changed");
-  assert.equal(r.state.keptDrafts.A.restoreFailed, true);
-  // With room on the list, the same Restore goes through.
-  answerBuffer.dropNewestKept(r.store, "s1", "A");
-  r.state.keptDrafts = { A: { ...copyOf("memory only", 3), inMemory: true } };
+  assert.equal(r.state.keptDrafts.A.listFull, true, "the list is full, not the storage");
+  // The explicit action: the oldest stored copy goes, the Restore completes.
   r.api.restoreKeptDraft("A");
   assert.equal(r.state.questionFiles.A[0].content, "memory only");
-  assert.deepEqual(keptTexts(r.store), ["editor code", "K2", "device code"]);
+  assert.deepEqual(keptTexts(r.store), ["editor code", "K3", "K2"]);
+  assert.equal(r.context.heldDraftsRef.current.has("A"), false);
+});
+
+test("a held-copy Restore that storage refuses is not taken for a full list", () => {
+  const r = room({ held: true });
+  r.state.keptDrafts = { A: { ...copyOf("memory only", 3), inMemory: true } };
+  r.store.setItem = () => {
+    throw new Error("QuotaExceededError");
+  };
+  r.api.restoreKeptDraft("A");
+  assert.equal(r.state.keptDrafts.A.restoreFailed, true);
+  assert.notEqual(r.state.keptDrafts.A.listFull, true);
+  assert.deepEqual(keptTexts(r.store), ["device code"]);
 });
 
 // Review of 39743e4: with device storage full, the room says that discarding

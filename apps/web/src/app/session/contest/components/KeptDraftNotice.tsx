@@ -27,6 +27,7 @@ export function KeptDraftNotice({
   hidden = false,
   onlyInMemory = false,
   restoreFailed = false,
+  listFull = false,
   more = 0,
   droppedOldest = false,
   locked = false,
@@ -39,6 +40,9 @@ export function KeptDraftNotice({
   hidden?: boolean;
   onlyInMemory?: boolean;
   restoreFailed?: boolean;
+  /** A held copy's Restore needs the oldest of the full list discarded; the
+   * Restore action then does that (the room's next press makes room). */
+  listFull?: boolean;
   /** How many older kept copies there are besides this one. */
   more?: number;
   /** The oldest kept copy was dropped to stay within the cap. */
@@ -59,12 +63,14 @@ export function KeptDraftNotice({
         <Button label={`Show kept code (${copies})`} variant="ghost" size="sm" onClick={onShow} />
       </div>
     );
-  const storageShort = restoreFailed || onlyInMemory;
-  const title = restoreFailed
-    ? "Restore failed: nothing was changed"
-    : onlyInMemory
-      ? "Other code for this problem is not saved on this device"
-      : `Other code for this problem is kept${copies > 1 ? ` (${copies} copies)` : ""}`;
+  const storageShort = (restoreFailed && !listFull) || onlyInMemory;
+  const title = listFull
+    ? "Three earlier copies are already kept"
+    : restoreFailed
+      ? "Restore failed: nothing was changed"
+      : onlyInMemory
+        ? "Other code for this problem is not saved on this device"
+        : `Other code for this problem is kept${copies > 1 ? ` (${copies} copies)` : ""}`;
   const kept = onlyInMemory
     ? "Code for this problem that is not in the editor could not be set aside on this device, so this problem is not saved here until you restore it or discard it."
     : "Code for this problem that is not in the editor is kept on this device.";
@@ -72,10 +78,13 @@ export function KeptDraftNotice({
   const dropped = droppedOldest ? " The oldest kept copy was dropped to make room." : "";
   const action = locked
     ? " The editor is locked, so it cannot be put back."
-    : restoreFailed
-      ? " Restore could not save it on this device, so nothing was changed and it stays kept. Restore again to retry."
-      : " Restore swaps it with the code in the editor, which is kept in its place. Hide keeps it and puts this notice away.";
-  const space = storageShort ? " Discarding kept copies frees space on this device." : "";
+    : listFull
+      ? " To restore it, the code in the editor must be kept too, and three earlier copies already are. Discard oldest and restore discards the oldest of them, then restores this copy. Nothing is discarded until you press it."
+      : restoreFailed
+        ? " Restore could not save it on this device, so nothing was changed and it stays kept. Restore again to retry."
+        : " Restore swaps it with the code in the editor, which is kept in its place. Hide keeps it and puts this notice away.";
+  const space =
+    storageShort && !listFull ? " Discarding kept copies frees space on this device." : "";
   return (
     <Banner
       // Remounted on a failure so its details open then, not only at first.
@@ -87,7 +96,12 @@ export function KeptDraftNotice({
       endContent={
         <>
           {locked ? null : (
-            <Button label="Restore" variant="secondary" size="sm" onClick={onRestore} />
+            <Button
+              label={listFull ? "Discard oldest and restore" : "Restore"}
+              variant="secondary"
+              size="sm"
+              onClick={onRestore}
+            />
           )}
           <Button label="Hide" variant="ghost" size="sm" onClick={onHide} />
         </>

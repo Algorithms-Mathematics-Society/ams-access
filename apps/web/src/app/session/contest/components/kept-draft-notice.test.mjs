@@ -136,3 +136,22 @@ test("the notice counts kept copies and says when the oldest was dropped", () =>
   assert.match(detailText(notice({ more: 1 })), /1 older copy is kept too/);
   assert.doesNotMatch(detailText(notice()), /older|dropped|frees space/);
 });
+
+// Review of #541: a held copy with three copies stored. The notice says the
+// list is full (not the storage) and offers the one action that makes room.
+test("with three copies stored, the notice offers to discard the oldest and restore", () => {
+  const calls = [];
+  const banner = notice({
+    onlyInMemory: true,
+    restoreFailed: true,
+    listFull: true,
+    more: 2,
+    onRestore: () => calls.push("make room"),
+  });
+  assert.equal(banner.props.title, "Three earlier copies are already kept");
+  assert.equal(action(banner, "Restore"), undefined);
+  action(banner, "Discard oldest and restore").props.onClick();
+  assert.deepEqual(calls, ["make room"]);
+  assert.match(detailText(banner), /Nothing is discarded until you press it/);
+  assert.doesNotMatch(detailText(banner), /Restore again to retry|frees space/);
+});

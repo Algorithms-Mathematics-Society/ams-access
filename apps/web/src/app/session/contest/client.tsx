@@ -252,6 +252,7 @@ import {
   clear as clearAnswerBuffer,
   dropNewestKept as dropNewestKeptDraft,
   keep as keepDraft,
+  keepWouldDrop,
   noteConfirmed as noteDraftConfirmed,
   noteSend as noteDraftSend,
   read as readAnswerBuffer,
@@ -786,7 +787,7 @@ export default function ContestPageClient() {
   const [restoredFromDevice, setRestoredFromDevice] = useState<string[]>([]);
   // Code this device held that a restore did not open (see `keep`).
   const [keptDrafts, setKeptDrafts] = useState<
-    Record<string, KeptAnswer & { restoreFailed?: boolean }>
+    Record<string, KeptAnswer & { restoreFailed?: boolean; listFull?: boolean }>
   >({});
   // Problems whose kept-code notice the candidate put away (nothing discarded).
   const [hiddenKeptNotices, setHiddenKeptNotices] = useState<string[]>([]);
@@ -2915,16 +2916,23 @@ export default function ContestPageClient() {
         savedAtMs: Date.now(),
         revision,
       });
-    // Restore never drops a stored copy: with the list full, nothing changes.
+    // Restore never drops a stored copy unasked: with the list full the first
+    // press only says so; the notice's next action ("Discard oldest and
+    // restore") is the press that makes room.
     const restored = kept.inMemory
-      ? keepDraft(localStorage, sessionId, questionId, current, false) && writeRestored(kept)
+      ? keepDraft(localStorage, sessionId, questionId, current, kept.listFull === true) &&
+        writeRestored(kept)
         ? kept
         : null
       : swapKeptDraft(localStorage, sessionId, questionId, current, writeRestored);
     if (!restored) {
+      const listFull =
+        kept.inMemory === true &&
+        !kept.listFull &&
+        keepWouldDrop(localStorage, sessionId, questionId, current);
       setKeptDrafts((previous) => ({
         ...previous,
-        [questionId]: { ...kept, restoreFailed: true },
+        [questionId]: { ...kept, restoreFailed: true, listFull },
       }));
       return;
     }
@@ -6378,6 +6386,7 @@ export default function ContestPageClient() {
                       }
                       onlyInMemory={heldDraftsRef.current.has(currentQId)}
                       restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}
+                      listFull={keptDrafts[currentQId]?.listFull === true}
                       more={keptDrafts[currentQId]?.more ?? 0}
                       droppedOldest={keptDrafts[currentQId]?.droppedOldest === true}
                       locked={editorLocked}
