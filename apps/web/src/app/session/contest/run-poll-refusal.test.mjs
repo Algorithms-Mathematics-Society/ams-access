@@ -23,7 +23,7 @@ test("pollRun stops on a refusal and reuses the room's sign-in check", () => {
   );
   assert.match(body, /classifyRunPollError\(/);
   assert.match(body, /authRefusedRef\.current\(/);
-  assert.match(body, /signInCheckMessage\("Run"\)/);
+  assert.match(body, /signInCheckMessage\("Run", questions, unsavedOnDeviceRef\.current\)/);
   assert.match(body, /RUN_GONE_MESSAGE/);
   assert.match(src, /RUN_GONE_LABEL/);
 });

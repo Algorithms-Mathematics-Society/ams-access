@@ -63,7 +63,12 @@ function harness() {
     previousSession,
     cleanup;
   const context = {
-    questions: [{ id: "A" }, { id: "B" }],
+    questions: [
+      { id: "A", title: "Two Sums" },
+      { id: "B", title: "Paths" },
+    ],
+    // The problems whose latest code the device refused to store.
+    unsavedOnDeviceRef: { current: [] },
     useState(initial) {
       const index = cursor++;
       if (!(index in slots)) slots[index] = initial;
@@ -357,5 +362,24 @@ test("a 401 on Run goes to the room's sign-in check", async () => {
   h.render();
   await h.render().triggerRun();
   assert.equal(h.context.authRefused.length, 1);
-  assert.equal(h.render().runSlices.all.error, signInCheckMessage("Run"));
+  assert.equal(h.render().runSlices.all.error, signInCheckMessage("Run", h.context.questions, []));
+  assert.match(h.render().runSlices.all.error, /your code stays on this device/);
+});
+
+// Supplemental S4: when the device refused a problem's latest code, a 401 on
+// Run names that editor code as not saved instead of promising it is kept.
+test("a 401 on Run does not promise code the device refused", async () => {
+  const h = harness();
+  h.context.unsavedOnDeviceRef.current = ["A"];
+  const e = new h.context.ProctorApiError("invalid or expired token");
+  e.status = 401;
+  h.context.runAgainstSamples = async () => {
+    throw e;
+  };
+  h.render();
+  await h.render().triggerRun();
+  const error = h.render().runSlices.all.error;
+  assert.doesNotMatch(error, /stays on this device/);
+  assert.match(error, /The code in the editor for Two Sums is not saved on this device/);
+  assert.match(error, /press Run again\.$/);
 });

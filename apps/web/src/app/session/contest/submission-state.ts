@@ -191,9 +191,29 @@ export const SUBMIT_EARLIER_SETTLED_MESSAGE =
 
 /** A 401 on Submit or Run (D-07). The room rechecks the sign-in at once and,
  * if it has expired, signs out through its one exit, which keeps the drafts
- * and the submission's retry key for the same candidate signing back in. */
-export function signInCheckMessage(action: "Submit" | "Run"): string {
-  return `The exam server did not accept your sign-in. Checking it again now: if it has expired, you will be asked to sign in again, and your code stays on this device. If this screen stays open, press ${action} again.`;
+ * and the submission's retry key for the same candidate signing back in.
+ *
+ * It promises only what is stored (supplemental S4): `unsavedIds` are the
+ * problems whose latest code the device refused, so their editor code is
+ * named as not saved. A Submit's own code is in its retry record. */
+export function signInCheckMessage(
+  action: "Submit" | "Run",
+  problems: readonly { id: string; title: string }[],
+  unsavedIds: readonly string[]
+): string {
+  const check =
+    "The exam server did not accept your sign-in. Checking it again now: if it has expired, you will be asked to sign in again";
+  const again = `If this screen stays open, press ${action} again.`;
+  const unsaved = problems.filter((p) => unsavedIds.includes(p.id)).map((p) => p.title);
+  if (unsavedIds.length === 0) return `${check}, and your code stays on this device. ${again}`;
+  const which = unsaved.length
+    ? `the code in the editor for ${unsaved.join(", ")}`
+    : "some code in the editor";
+  const kept =
+    action === "Submit"
+      ? `The code you submitted stays on this device, but ${which}`
+      : `${which[0].toUpperCase()}${which.slice(1)}`;
+  return `${check}. ${kept} is not saved on this device. ${again}`;
 }
 
 /** What a Submit press sends: the code and, for a multi-file problem, its files. */
