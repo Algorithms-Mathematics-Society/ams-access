@@ -790,8 +790,9 @@ export default function ContestPageClient() {
   const [keptDrafts, setKeptDrafts] = useState<
     Record<string, KeptAnswer & { restoreFailed?: boolean; listFull?: boolean }>
   >({});
-  // Problems whose kept-code notice the candidate put away (nothing discarded).
-  const [hiddenKeptNotices, setHiddenKeptNotices] = useState<string[]>([]);
+  // The kept copy whose notice the candidate put away, per problem (nothing
+  // discarded). A copy offered later is another object: its notice shows.
+  const [hiddenKeptNotices, setHiddenKeptNotices] = useState<Record<string, unknown>>({});
   // Problems whose losing text could not be stored aside: it lives only in
   // `keptDrafts`, so nothing writes or backs up the problem until the
   // candidate restores or dismisses it.
@@ -6395,10 +6396,15 @@ export default function ContestPageClient() {
                     <KeptDraftNotice
                       onRestore={() => restoreKeptDraft(currentQId)}
                       onDismiss={() => dismissKeptDraft(currentQId)}
-                      hidden={hiddenKeptNotices.includes(currentQId)}
-                      onHide={() => setHiddenKeptNotices((ids) => [...ids, currentQId])}
+                      hidden={hiddenKeptNotices[currentQId] === keptDrafts[currentQId]}
+                      onHide={() =>
+                        setHiddenKeptNotices((hidden) => ({
+                          ...hidden,
+                          [currentQId]: keptDrafts[currentQId],
+                        }))
+                      }
                       onShow={() =>
-                        setHiddenKeptNotices((ids) => ids.filter((id) => id !== currentQId))
+                        setHiddenKeptNotices((hidden) => ({ ...hidden, [currentQId]: undefined }))
                       }
                       onlyInMemory={heldDraftsRef.current.has(currentQId)}
                       restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}

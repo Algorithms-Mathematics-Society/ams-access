@@ -1,5 +1,26 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { InternationalizationProvider } from "@astryxdesign/core/i18n";
+
+// The details toggle says what it opens (its default name is "Expand").
+const DETAILS_NAMES = {
+  en: {
+    "@astryx.banner.expand": "Show details of the kept code",
+    "@astryx.banner.collapse": "Hide details of the kept code",
+  },
+};
+
+// Focus follows the candidate's action once the notice has re-rendered:
+// to "Show kept code" after Hide, into the notice after Show, and to the
+// editor when the last copy was discarded.
+function focusNext(selector: string) {
+  requestAnimationFrame(() =>
+    (
+      document.querySelector<HTMLElement>(selector) ??
+      document.querySelector<HTMLElement>(".cm-content")
+    )?.focus()
+  );
+}
 
 /**
  * Shown when this device keeps code for a problem that the editor does not
@@ -53,6 +74,7 @@ export function KeptDraftNotice({
   if (hidden)
     return (
       <div
+        data-kept-notice="hidden"
         style={{
           display: "flex",
           justifyContent: "flex-end",
@@ -60,7 +82,15 @@ export function KeptDraftNotice({
           paddingInline: "var(--spacing-2)",
         }}
       >
-        <Button label={`Show kept code (${copies})`} variant="ghost" size="sm" onClick={onShow} />
+        <Button
+          label={`Show kept code (${copies})`}
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            onShow?.();
+            focusNext("[data-kept-notice=shown] button");
+          }}
+        />
       </div>
     );
   const storageShort = (restoreFailed && !listFull) || onlyInMemory;
@@ -86,39 +116,60 @@ export function KeptDraftNotice({
   const space =
     storageShort && !listFull ? " Discarding kept copies frees space on this device." : "";
   return (
-    <Banner
-      // Remounted on a failure so its details open then, not only at first.
-      key={storageShort ? "open" : "folded"}
-      status="warning"
-      container="section"
-      title={title}
-      defaultIsExpanded={storageShort}
-      endContent={
-        <>
-          {locked ? null : (
+    <div data-kept-notice="shown" style={{ display: "contents" }}>
+      <InternationalizationProvider locale="en" overrides={DETAILS_NAMES}>
+        <Banner
+          // Remounted on a failure so its details open then, not only at first.
+          key={storageShort ? "open" : "folded"}
+          status="warning"
+          container="section"
+          title={title}
+          defaultIsExpanded={storageShort}
+          endContent={
+            <>
+              {locked ? null : (
+                <Button
+                  label={listFull ? "Discard oldest and restore" : "Restore"}
+                  variant="secondary"
+                  size="sm"
+                  onClick={onRestore}
+                />
+              )}
+              <Button
+                label="Hide"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  onHide?.();
+                  focusNext("[data-kept-notice=hidden] button");
+                }}
+              />
+            </>
+          }
+        >
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              columnGap: "var(--spacing-3)",
+              rowGap: "var(--spacing-1)",
+            }}
+          >
+            <span>{`${kept}${older}${dropped}${action}${space} Discard this copy deletes it.`}</span>
             <Button
-              label={listFull ? "Discard oldest and restore" : "Restore"}
-              variant="secondary"
+              label="Discard this copy"
+              variant="ghost"
               size="sm"
-              onClick={onRestore}
+              onClick={() => {
+                onDismiss();
+                // The next copy is offered in place; after the last, the editor.
+                focusNext("[data-kept-notice=shown] button");
+              }}
             />
-          )}
-          <Button label="Hide" variant="ghost" size="sm" onClick={onHide} />
-        </>
-      }
-    >
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          columnGap: "var(--spacing-3)",
-          rowGap: "var(--spacing-1)",
-        }}
-      >
-        <span>{`${kept}${older}${dropped}${action}${space} Discard this copy deletes it.`}</span>
-        <Button label="Discard this copy" variant="ghost" size="sm" onClick={onDismiss} />
-      </div>
-    </Banner>
+          </div>
+        </Banner>
+      </InternationalizationProvider>
+    </div>
   );
 }

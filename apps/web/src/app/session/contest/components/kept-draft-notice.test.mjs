@@ -14,6 +14,10 @@ const js = ts.transpileModule(
   }
 ).outputText;
 const exported = {};
+// The notice moves focus after a frame; tests that do not look at focus
+// let that frame never come.
+const noFrame = () => 0;
+globalThis.requestAnimationFrame = noFrame;
 new Function("require", "exports", js)((name) => {
   if (name === "react/jsx-runtime")
     return {
@@ -24,8 +28,15 @@ new Function("require", "exports", js)((name) => {
   return new Proxy({}, { get: (_, key) => String(key) });
 }, exported);
 
-const notice = (props = {}) =>
+// The notice's Banner, inside its focus wrapper and the provider that
+// names the details toggle.
+const render = (props = {}) =>
   exported.KeptDraftNotice({ onRestore: () => {}, onDismiss: () => {}, ...props });
+const notice = (props = {}) => {
+  let node = render(props);
+  while (node && node.type !== "Banner" && !props.hidden) node = node.props.children;
+  return node;
+};
 const list = (node) => [node].flat(Infinity).filter(Boolean);
 // The header's actions, and everything in the folded details.
 const actions = (banner) => list(banner.props.endContent.props.children);
@@ -154,4 +165,45 @@ test("with three copies stored, the notice offers to discard the oldest and rest
   assert.deepEqual(calls, ["make room"]);
   assert.match(detailText(banner), /Nothing is discarded until you press it/);
   assert.doesNotMatch(detailText(banner), /Restore again to retry|frees space/);
+});
+
+// Review of #541, nit 4b: focus landed on the page body after Hide, Show
+// and the last Discard; and the details toggle was only named "Expand".
+test("focus follows Hide, Show and the last Discard, and the toggle says what it opens", () => {
+  const focused = [];
+  const present = new Set();
+  globalThis.requestAnimationFrame = (fn) => fn();
+  globalThis.document = {
+    querySelector: (selector) =>
+      present.has(selector) ? { focus: () => focused.push(selector) } : null,
+  };
+  try {
+    const outer = render();
+    assert.equal(outer.props["data-kept-notice"], "shown");
+    const provider = outer.props.children;
+    assert.equal(
+      provider.props.overrides.en["@astryx.banner.expand"],
+      "Show details of the kept code"
+    );
+    present.add("[data-kept-notice=hidden] button");
+    action(notice(), "Hide").props.onClick();
+    present.clear();
+    present.add("[data-kept-notice=shown] button");
+    const hidden = render({ hidden: true });
+    list(hidden.props.children)
+      .find((node) => node.type === "Button")
+      .props.onClick();
+    // The last copy discarded: no notice left, so the editor.
+    present.clear();
+    present.add(".cm-content");
+    discard(notice()).props.onClick();
+    assert.deepEqual(focused, [
+      "[data-kept-notice=hidden] button",
+      "[data-kept-notice=shown] button",
+      ".cm-content",
+    ]);
+  } finally {
+    globalThis.requestAnimationFrame = noFrame;
+    delete globalThis.document;
+  }
 });

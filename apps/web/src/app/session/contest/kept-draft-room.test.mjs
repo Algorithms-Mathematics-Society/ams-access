@@ -146,9 +146,9 @@ test("dismissing discards the kept code and lets a held problem save again", () 
   assert.equal(r.state.writes, 1, "what is on screen is saved on this device");
 });
 
-test("the notice is wired to the problem on screen and to the room's handlers", () => {
-  const calls = [];
-  const element = new Function(
+// The notice as the room renders it, from the room's own state.
+function renderNotice(state, calls) {
+  return new Function(
     "React",
     "KeptDraftNotice",
     "keptDrafts",
@@ -163,15 +163,24 @@ test("the notice is wired to the problem on screen and to the room's handlers", 
   )(
     { createElement: (type, props) => ({ type, props }) },
     "KeptDraftNotice",
-    { B: { more: 2, droppedOldest: true } },
+    state.keptDrafts,
     "B",
     (label) => calls.push(["restore", label]),
     (label) => calls.push(["dismiss", label]),
     { current: new Set(["B"]) },
     true,
-    ["A"],
-    (update) => calls.push(["hidden", update(["A"])])
+    state.hidden,
+    (update) => {
+      state.hidden = update(state.hidden);
+    }
   );
+}
+
+test("the notice is wired to the problem on screen and to the room's handlers", () => {
+  const calls = [];
+  const copyOfB = { more: 2, droppedOldest: true };
+  const state = { keptDrafts: { B: copyOfB }, hidden: { A: {} } };
+  const element = renderNotice(state, calls);
   assert.equal(element.type, "KeptDraftNotice");
   assert.equal(element.props.onlyInMemory, true);
   assert.equal(element.props.more, 2);
@@ -180,15 +189,24 @@ test("the notice is wired to the problem on screen and to the room's handlers", 
   assert.equal(element.props.hidden, false, "A's choice does not hide B's notice");
   element.props.onRestore();
   element.props.onDismiss();
-  // Hide and Show change only whether B's notice is out of the way.
-  element.props.onHide();
-  element.props.onShow();
   assert.deepEqual(calls, [
     ["restore", "B"],
     ["dismiss", "B"],
-    ["hidden", ["A", "B"]],
-    ["hidden", ["A"]],
   ]);
+});
+
+// Mutant K6 and review of #541, nit 4b: Hide puts B's notice away for the
+// copy on screen; Show brings it back; a copy kept later shows again.
+test("Hide holds for the copy it hid, and a copy kept later shows again", () => {
+  const state = { keptDrafts: { B: { more: 0 } }, hidden: {} };
+  renderNotice(state, []).props.onHide();
+  assert.equal(renderNotice(state, []).props.hidden, true);
+  assert.ok("A" in state.hidden === false);
+  renderNotice(state, []).props.onShow();
+  assert.equal(renderNotice(state, []).props.hidden, false);
+  renderNotice(state, []).props.onHide();
+  state.keptDrafts = { B: { more: 1 } };
+  assert.equal(renderNotice(state, []).props.hidden, false, "a new copy stayed hidden");
 });
 
 // Mutation N26: Restore from a held problem releases the hold, so the
