@@ -183,6 +183,13 @@ export function heldKeyMessage(minutesLeft: number): string {
 export const SUBMIT_SWITCHED_MESSAGE =
   "Nothing was sent: you moved to another problem while this submission was being checked. Press Submit again to send it.";
 
+/** A 401 on Submit or Run (D-07). The room rechecks the sign-in at once and,
+ * if it has expired, signs out through its one exit, which keeps the drafts
+ * and the submission's retry key for the same candidate signing back in. */
+export function signInCheckMessage(action: "Submit" | "Run"): string {
+  return `The exam server did not accept your sign-in. Checking it again now: if it has expired, you will be asked to sign in again, and your code stays on this device. If this screen stays open, press ${action} again.`;
+}
+
 /** What a Submit press sends: the code and, for a multi-file problem, its files. */
 export type SendableDraft = {
   language: string;

@@ -114,6 +114,7 @@ import {
   replayArmed,
   sendableDraft,
   SUBMIT_SWITCHED_MESSAGE,
+  signInCheckMessage,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
   shouldAutoExpandAttempt,
@@ -863,6 +864,9 @@ export default function ContestPageClient() {
   // when the browser thinks it is online and the server is still
   // unreachable -- a captive portal, or a network joined seconds ago.
   const retryBeatRef = useRef<() => void>(() => {});
+  // The heartbeat's AUTH-1 handling of a 401, for a 401 on Submit or Run
+  // (D-07): rechecked at once, signed out through the room's one exit.
+  const authRefusedRef = useRef<(caught: ProctorApiError) => void>(() => {});
   const referenceRevisionRef = useRef(0);
   // What the paper on screen was built from. Zero until the first load
   // records one, so an opening heartbeat never counts as a correction.
@@ -2696,6 +2700,9 @@ export default function ContestPageClient() {
         tick();
       } else if (caught instanceof ProctorApiError && caught.status === 503) {
         patchRun(mode, { error: "The judge is temporarily unavailable. Try Run again shortly." });
+      } else if (caught instanceof ProctorApiError && caught.status === 401) {
+        authRefusedRef.current(caught);
+        patchRun(mode, { error: signInCheckMessage("Run") });
       } else if (caught instanceof ProctorApiError && caught.status >= 400) {
         // The server said why (a closed session, a validation error, a server
         // fault with its reference). "Could not reach the judge" was untrue.
@@ -3212,6 +3219,12 @@ export default function ContestPageClient() {
           // claimed as this send's (V-02, see `uncertainRowPresent`).
           // A row the server kept as FAILED belongs in Attempts too.
           if (refusal.resolve || refused.status === 503) void fetchSubmissions();
+          // A 401 keeps the key (not a final answer for it) and goes to the
+          // room's sign-in check rather than showing the server's words.
+          if (refused.status === 401) {
+            authRefusedRef.current(refused);
+            refusal = { ...refusal, message: signInCheckMessage("Submit") };
+          }
           if (refusal.retireKey) {
             if (submitKeyRef.current === request) submitKeyRef.current = null;
             acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
@@ -4130,6 +4143,9 @@ export default function ContestPageClient() {
       });
     };
     retryBeatRef.current = retry;
+    authRefusedRef.current = (caught) => {
+      if (!cancelled && !authExpired) unauthorized(caught);
+    };
     // A browser "offline" hint suppresses only the immediate request. The
     // minute poll still checks for recovery if an online event never arrives.
     if (browserOnline) void beat();
@@ -4140,6 +4156,7 @@ export default function ContestPageClient() {
       if (announcementTimer !== null) clearTimeout(announcementTimer);
       if (statementTimer !== null) clearTimeout(statementTimer);
       if (retryBeatRef.current === retry) retryBeatRef.current = () => {};
+      authRefusedRef.current = () => {};
       clearInterval(id);
       if (recheckTimer) clearTimeout(recheckTimer);
     };

@@ -127,6 +127,18 @@ test("the same participant signing back in after a 401 keeps the session to resu
   assert.equal(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), null);
 });
 
+// D-07: Submit's 401 goes through this exit. The submission's retry key
+// (an attempt whose reply may be lost) stays for the same person signing back
+// in, with their drafts, so a resent Submit cannot count twice.
+test("a 401 exit keeps the submission retry key and the drafts", () => {
+  candidateAFinished();
+  const retry = "ams_pending_submission:session-of-A:P1";
+  localStorage.setItem(retry, '{"idempotencyKey":"k"}');
+  endParticipantSession("expired", clearCache);
+  assert.equal(localStorage.getItem(retry), '{"idempotencyKey":"k"}');
+  assert.equal(localStorage.getItem(bufferKey("session-of-A", "P1")), "draft of A");
+});
+
 test("a resume record whose owner is unknown is never handed to whoever signs in next", async () => {
   candidateAFinished();
   // An undecodable token, or records left by a build that did not mark them.

@@ -65,6 +65,7 @@ function harness(random = 0.5) {
   const intervals = [];
   const timers = [];
   const retryBeatRef = { current: () => {} };
+  const authRefusedRef = { current: () => {} };
   const referenceRevisionRef = { current: 0 };
   const referenceFetchInFlightRef = { current: false };
   // Announcements ride the same heartbeat and the same staggered-refresh
@@ -98,6 +99,7 @@ function harness(random = 0.5) {
     sessionId: "session-A",
     contestId: "contest-A",
     retryBeatRef,
+    authRefusedRef,
     referenceRevisionRef,
     referenceFetchInFlightRef,
     seenRevisionRef,
@@ -165,6 +167,8 @@ function harness(random = 0.5) {
     activeContestIdRef,
     ProctorApiError,
     retryBeatRef,
+    authRefusedRef,
+    clock,
     state,
     start(browserOnline) {
       const scope = { ...bindings, browserOnline, contest: state.contest };
@@ -647,4 +651,32 @@ test("3000 repeated manual retries share one pending heartbeat and do not replay
   h.retryBeatRef.current();
   assert.equal(h.requests.length, 2);
   assert.equal(h.state.browserOnline, false, "late response must not update a closed room");
+});
+
+// D-07: a 401 from Submit or Run reaches the same AUTH-1 handling as the
+// heartbeat's own: rechecked after the pause, signed out on a second 401
+// through the room's one exit, and nothing after the room is gone.
+test("a 401 from Submit or Run is rechecked and signs out through the room's exit", async () => {
+  const h = harness();
+  const stop = h.start(true);
+  h.requests[0].resolve(live());
+  await flush();
+  h.authRefusedRef.current(new h.ProctorApiError(401));
+  await h.confirmUnauthorized();
+  assert.deepEqual(h.redirects, ["/login"]);
+  stop();
+  assert.doesNotThrow(() => h.authRefusedRef.current(new h.ProctorApiError(401)));
+});
+
+test("a 401 from Submit after the heartbeat's own 401 confirms the sign-out at once", async () => {
+  const h = harness();
+  const stop = h.start(true);
+  h.requests[0].reject(new h.ProctorApiError(401));
+  await flush();
+  assert.deepEqual(h.redirects, []);
+  h.clock.now += AUTH_RECHECK_MS;
+  h.authRefusedRef.current(new h.ProctorApiError(401));
+  await flush();
+  assert.deepEqual(h.redirects, ["/login"]);
+  stop();
 });

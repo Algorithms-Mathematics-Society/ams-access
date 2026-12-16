@@ -23,6 +23,7 @@ import {
   sendableDraft,
   SUBMIT_SWITCHED_MESSAGE,
   isUiBlockingPending,
+  signInCheckMessage,
 } from "./submission-state.ts";
 import { deriveSubmitButton } from "./submit-button.ts";
 import { workspaceFromFiles } from "./source-workspace.ts";
@@ -85,6 +86,14 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     replayDiffers,
     sendableDraft,
     SUBMIT_SWITCHED_MESSAGE,
+    signInCheckMessage,
+    // The room's 401 handling (the heartbeat's AUTH-1 recheck and exit).
+    authRefused: [],
+    authRefusedRef: {
+      current: (caught) => {
+        state.authRefused.push(caught);
+      },
+    },
     // The one-second guard after an announcement is timed on this clock, not
     // the server's (review round 5, F4). By default it follows the test clock.
     performance: { now: () => shared.perf ?? state.serverNow() },
@@ -1863,4 +1872,38 @@ test("the retry record a label reads is the one a press would replay", () => {
   assert.equal(replayArmed("k1", rec, sendableDraft("py3", "x", null)), true, "language counts");
   assert.equal(replayArmed("k2", rec, sendableDraft("cpp17", "y", null)), false);
   assert.equal(replayDiffers(rec, sendableDraft("cpp17", "x", null)), false);
+});
+
+// D-07: a 401 on Submit showed the raw "invalid or expired token", left the
+// button as it was, and the sign-out came only at the next heartbeat about a
+// minute later. It now goes to the room's own 401 handling at once, and the
+// submission's retry key stays for the same candidate signing back in.
+test("a 401 on Submit goes to the room's sign-in check and keeps the retry key", async () => {
+  const f = fixture();
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    const e = new f.state.ProctorApiError("invalid or expired token");
+    e.status = 401;
+    throw e;
+  };
+  await f.submit();
+  assert.equal(f.state.authRefused.length, 1, "the room's 401 handling was not told");
+  assert.equal(f.state.authRefused[0].status, 401);
+  assert.equal(f.state.error, signInCheckMessage("Submit"));
+  assert.doesNotMatch(f.state.error, /invalid or expired token/);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+  assert.equal(f.state.submitInFlightRef.current, false);
+});
+
+test("other refusals do not go to the sign-in check", async () => {
+  for (const status of [403, 409, 500]) {
+    const f = fixture();
+    f.state.submitSolution = async () => {
+      const e = new f.state.ProctorApiError("refused");
+      e.status = status;
+      throw e;
+    };
+    await f.submit();
+    assert.equal(f.state.authRefused.length, 0, `status ${status}`);
+  }
 });

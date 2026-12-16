@@ -875,6 +875,7 @@ test("heartbeat 401 uses the actual release handler before redirect", async () =
     // ask for one immediately. Bound as a plain box: this test is about the
     // 401 path, not about who else can trigger a heartbeat.
     retryBeatRef: { current: () => {} },
+    authRefusedRef: { current: () => {} },
     // A first 401 already seen long ago, so this one confirms the sign-out
     // (see auth-loss.ts); the provisional first one is covered there.
     unauthorizedAtRef: { current: 0 },
