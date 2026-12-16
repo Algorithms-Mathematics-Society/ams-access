@@ -1,4 +1,4 @@
-# Problem panel organization — 2026-10-02
+# Problem panel organization, 2026-10-02
 
 Presentation-only refinement of the contest problem panel using Astryx's detail-page and metadata patterns. No client state, save logic, API, backend, or native implementation was changed.
 

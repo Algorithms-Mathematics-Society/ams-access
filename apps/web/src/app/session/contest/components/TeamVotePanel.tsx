@@ -153,7 +153,7 @@ export function TeamVotePanel({
               as a space -- "1 teammate ." with a gap before the stop. */}
             {`Waiting on ${vote.needed - vote.votes} ${
               vote.needed - vote.votes === 1 ? "teammate" : "teammates"
-            }. If someone did not come, ask an invigilator to mark them absent — the count then drops to the people who did.`}
+            }. If someone did not come, ask an invigilator to mark them absent. The count then drops to the people who did.`}
           </Text>
         )}
       {meAbsent ? (

@@ -27,7 +27,7 @@ import { type SubmitButtonView } from "../submit-button";
 import { AccessDialog } from "@/components/AccessDialog";
 
 // Module-scope so identity + the lazy chunk stay stable across renders (same
-// target module as before the move — only the relative import path changed).
+// target module as before the move, only the relative import path changed).
 const EditorPane = dynamic(() => import("../editor-pane"), {
   ssr: false,
   loading: () => (
@@ -483,7 +483,7 @@ export function EditorPanel({
             {...{
               title:
                 judgingUnavailableReason ??
-                "Runs your code against the sample tests only — does not count toward your score.",
+                "Runs your code against the sample tests only. Does not count toward your score.",
             }}
           />
           <Button

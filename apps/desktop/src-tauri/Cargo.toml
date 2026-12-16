@@ -17,7 +17,7 @@ path = "src/main.rs"
 [dependencies]
 # NOTE: the "devtools" feature is intentionally NOT enabled. Tauri turns
 # DevTools on automatically for debug builds, so `pnpm tauri dev` still has
-# them — but enabling the feature would also compile DevTools into RELEASE
+# them, but enabling the feature would also compile DevTools into RELEASE
 # (lockdown) builds, letting a candidate open the inspector and drive
 # window.__TAURI__ directly. Keep it off so release bundles ship without it.
 tauri = { version = "2", features = [] }

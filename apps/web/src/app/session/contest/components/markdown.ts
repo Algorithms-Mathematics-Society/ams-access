@@ -9,13 +9,13 @@ export type ProblemAssetContext = {
   assets: ReadonlyArray<{ path: string; object_url: string }>;
 };
 
-// Configure marked once at module level — pays cost on first import, never again.
+// Configure marked once at module level, pays cost on first import, never again.
 marked.use({ breaks: true, gfm: true });
 
 // Opaque sentinels used to lift code and math out of the markdown before marked
 // runs, then re-inject them after sanitization. They contain no markdown-active
 // (_ * ` [ ] $) or HTML-active characters, so marked and DOMPurify pass them
-// through verbatim. (HTML comments would be stripped by DOMPurify — don't use them.)
+// through verbatim. (HTML comments would be stripped by DOMPurify, don't use them.)
 export const MATH_TOKEN = (n: number) => `@@AMSMATH${n}@@`;
 export const CODE_TOKEN = (n: number) => `@@AMSCODE${n}@@`;
 
@@ -87,8 +87,8 @@ function bindProjectionAssets(html: string, context: ProblemAssetContext): strin
 export function parseDescription(md: string, assetContext?: ProblemAssetContext): string {
   // SECURITY: problem statements are untrusted (backend / contest-authored, and
   // could be tampered with in transit) and are rendered into the privileged
-  // Tauri webview via dangerouslySetInnerHTML. Sanitize the marked() output —
-  // stripping <script>, inline event handlers, and javascript:/data: URLs —
+  // Tauri webview via dangerouslySetInnerHTML. Sanitize the marked() output,
+  // stripping <script>, inline event handlers, and javascript:/data: URLs,
   // before it can reach the DOM, so injected markup cannot reach window.__TAURI__.
   // DOMPurify needs a DOM; during static prerender (Node) there is none, but
   // contest content is only ever fetched and rendered in the browser, so the
@@ -115,7 +115,7 @@ export function parseDescription(md: string, assetContext?: ProblemAssetContext)
     return CODE_TOKEN(i);
   });
 
-  // 2. Extract math — display $$...$$ before inline $...$ so a $$ pair is not
+  // 2. Extract math, display $$...$$ before inline $...$ so a $$ pair is not
   //    misread as two empty inline delimiters. Each fragment is pre-rendered to
   //    sanitized KaTeX HTML and replaced with an inert token.
   working = working.replace(/\$\$([\s\S]+?)\$\$/g, (_m, tex: string) => {

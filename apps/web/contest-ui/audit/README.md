@@ -1,4 +1,4 @@
-# Contest page review — 2026-10-02
+# Contest page review, 2026-10-02
 
 Completed the requested subagent-driven review and fixed verified frontend defects. The existing Astryx layout, restrained accent, backend contracts, judging behavior and native protections are preserved.
 

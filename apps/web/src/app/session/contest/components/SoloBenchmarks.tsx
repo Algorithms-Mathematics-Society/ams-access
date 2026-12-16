@@ -341,7 +341,7 @@ export function SoloBenchmarks({
                         fontVariantNumeric: "tabular-nums",
                       }}
                     >
-                      {item.median === null ? "—" : formatDuration(item.median)}
+                      {item.median === null ? "-" : formatDuration(item.median)}
                     </Text>
                   }
                   endContent={<Badge variant={tone(item)} label={benchmarkStatus(item)} />}
@@ -558,7 +558,7 @@ function RunDetail({
               {"\n\n"}
               The benchmark runs on its own hidden input, far larger than the sample tests. An
               optimization can pass every test and still diverge here, usually at a boundary the
-              small cases never reach — an overflow, or a shortcut that only holds for small input.
+              small cases never reach: an overflow, or a shortcut that only holds for small input.
             </Text>
           }
         />
@@ -578,15 +578,15 @@ function RunDetail({
         />
         <Stat
           label={run.pending ? "provisional median" : "median"}
-          value={run.median === null ? "—" : formatDuration(run.median)}
+          value={run.median === null ? "-" : formatDuration(run.median)}
         />
         <Stat
           label="starter"
-          value={run.baselineMedian === null ? "—" : formatDuration(run.baselineMedian)}
+          value={run.baselineMedian === null ? "-" : formatDuration(run.baselineMedian)}
         />
-        <Stat label="IQR" value={run.iqr === null ? "—" : formatDuration(run.iqr)} />
-        <Stat label="repetitions" value={run.repetitions?.toString() ?? "—"} />
-        <Stat label="instructions" value={run.instructions?.toLocaleString() ?? "—"} />
+        <Stat label="IQR" value={run.iqr === null ? "-" : formatDuration(run.iqr)} />
+        <Stat label="repetitions" value={run.repetitions?.toString() ?? "-"} />
+        <Stat label="instructions" value={run.instructions?.toLocaleString() ?? "-"} />
       </HStack>
     </VStack>
   );

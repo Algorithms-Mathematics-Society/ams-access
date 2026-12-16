@@ -2,7 +2,7 @@
 // verdict reads identically here, in the trust strip, and on the results page.
 // (CE is a distinct violet, not WA-red; RUNNING is blue so purple stays the
 // primary-action accent.) The BG/BORDER tints are DERIVED from those same tokens
-// via color-mix — re-hueing a verdict in globals.css updates every surface at
+// via color-mix, re-hueing a verdict in globals.css updates every surface at
 // once, with no second hardcoded copy to drift out of sync.
 export const VERDICT_COLORS: Record<string, string> = {
   AC: "var(--verdict-ac)",

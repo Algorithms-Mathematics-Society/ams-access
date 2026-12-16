@@ -19,7 +19,7 @@ thread_local! {
 
 /// CreateProcess flag that suppresses the console window of a child process.
 /// Without it, every console helper we shell out to (tasklist, reg, netsh,
-/// taskkill, systeminfo) flashes a black cmd window — and because the live scan
+/// taskkill, systeminfo) flashes a black cmd window, and because the live scan
 /// and the kill-shield run on tight loops, those windows flicker continuously.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -118,9 +118,9 @@ const RESTRICTED: &[&str] = &[
     "autohotkey64.exe",
     "charles.exe",
     "fiddler.exe",
-    // Interception / tunnel tools — no legitimate exam use (F15). VPN clients and
+    // Interception / tunnel tools: no legitimate exam use (F15). VPN clients and
     // Burp (runs under javaw.exe) are intentionally NOT here: VPN needs the
-    // organizer-override design and Burp needs behavioral detection — both are
+    // organizer-override design and Burp needs behavioral detection, both are
     // deferred to the network-cluster slice.
     "mitmproxy.exe",
     "mitmdump.exe",
@@ -137,7 +137,7 @@ const RESTRICTED: &[&str] = &[
 const ADVISORY: &[&str] = &["discord.exe", "slack.exe", "whatsapp.exe", "telegram.exe"];
 
 /// Processes whose mere presence is sufficient to declare active screen capture.
-/// Game Bar and nvcontainer are intentionally absent — they are gated in
+/// Game Bar and nvcontainer are intentionally absent: they are gated in
 /// detect_screen_capture() Layers 2 and 3 with additional registry checks to
 /// avoid false positives on gaming PCs.
 const CAPTURE_PROCESSES: &[&str] = &[
@@ -188,7 +188,7 @@ const CAPTURE_PROCESSES: &[&str] = &[
 
 /// True when the process token is elevated (UAC "Administrator").
 ///
-/// Token query, not `net session` — that command depends on the LanmanServer
+/// Token query, not `net session`: that command depends on the LanmanServer
 /// service and reports "not admin" on machines where the service is disabled,
 /// which would hard-block readiness for a candidate who IS elevated.
 pub fn is_elevated() -> bool {
@@ -222,7 +222,7 @@ pub fn is_elevated() -> bool {
 ///
 /// This is the single most consequential fact about a Store build, because
 /// **a packaged app can never be elevated**. MSIX has no equivalent of the
-/// `requireAdministrator` manifest the installer build embeds — packaged
+/// `requireAdministrator` manifest the installer build embeds, packaged
 /// processes always run as the invoking user, and there is no capability that
 /// buys it back. So on a Store build `netsh advfirewall` fails and there is no
 /// network lockdown, by construction rather than by accident.
@@ -258,7 +258,7 @@ pub fn is_packaged() -> bool {
 pub const RELAUNCH_MARKER: &str = "--ams-relaunched";
 
 /// Relaunch this executable elevated via the `runas` shell verb. This raises
-/// the standard one-click UAC consent prompt — the candidate never has to
+/// the standard one-click UAC consent prompt, the candidate never has to
 /// find the exe and right-click "Run as administrator" themselves. The elevated
 /// instance is started with [`RELAUNCH_MARKER`] so it won't try to elevate again.
 ///
@@ -438,7 +438,7 @@ pub fn detect_screen_capture() -> bool {
         }
     }
 
-    // Layer 2: Game Bar — only flag if it survived kill-shield AND DVR is still enabled.
+    // Layer 2: Game Bar, only flag if it survived kill-shield AND DVR is still enabled.
     // Game Bar processes are NOT in CAPTURE_PROCESSES (Layer 1) so this check is reachable.
     // Rationale: gamebar.exe runs for GPU overlay on many gaming PCs; its presence alone
     // is not a capture signal. DVR-enabled + running = active capture threat.
@@ -455,7 +455,7 @@ pub fn detect_screen_capture() -> bool {
         return true;
     }
 
-    // Layer 3: nvcontainer.exe — hosts many NVIDIA services (telemetry, driver IPC, etc.)
+    // Layer 3: nvcontainer.exe, hosts many NVIDIA services (telemetry, driver IPC, etc.)
     // Only flag when the dedicated ShadowPlay capture registry key is enabled.
     if ps.contains("nvcontainer")
         && reg_dword_nonzero(
@@ -745,7 +745,7 @@ pub fn detect_remote_desktop() -> bool {
         return true;
     }
 
-    // Method 2: SM_REMOTESESSION — non-zero in any WTS/RDP remote session
+    // Method 2: SM_REMOTESESSION, non-zero in any WTS/RDP remote session
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
         if GetSystemMetrics(SM_REMOTESESSION) != 0 {
@@ -754,7 +754,7 @@ pub fn detect_remote_desktop() -> bool {
     }
 
     // Method 3: Known third-party remote agents not already in RESTRICTED
-    // (belt-and-suspenders — RESTRICTED kill-shield covers these too)
+    // (belt-and-suspenders, RESTRICTED kill-shield covers these too)
     let ps = hidden_command("tasklist")
         .args(["/FO", "CSV", "/NH"])
         .bounded_checked_output()
@@ -783,7 +783,7 @@ pub fn detect_remote_desktop() -> bool {
 /// Resolve the attached monitor count, absorbing a transient failure.
 ///
 /// `read` returns the raw `SM_CMONITORS` value (`<= 0` on failure). Returns the
-/// first positive count, or `0` — the "could not verify" sentinel — if every
+/// first positive count, or `0`, the "could not verify" sentinel, if every
 /// attempt fails. `backoff(attempt)` is invoked between attempts (real sleep in
 /// production, a no-op in tests). Pure: no Win32, so it is unit-testable.
 fn resolve_monitor_count(
@@ -836,7 +836,7 @@ pub fn detect_external_displays() -> core_rs::exam::DisplayScan {
 }
 
 /// Best-effort: true when an *active* display path uses a wireless or virtual
-/// output technology. Conservative — any QueryDisplayConfig failure returns
+/// output technology. Conservative, any QueryDisplayConfig failure returns
 /// false (we never manufacture a wireless signal we can't prove).
 fn detect_wireless_display() -> bool {
     use windows::Win32::Devices::Display::{
@@ -1153,7 +1153,7 @@ static INJECTED_LAST_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Register the host callback invoked when an injected keystroke is blocked.
 ///
-/// `callback(kind, detail)` is invoked from the keyboard hook thread — it must be
+/// `callback(kind, detail)` is invoked from the keyboard hook thread: it must be
 /// cheap and non-blocking. Only the first registration per process wins.
 pub fn set_injected_input_callback<F>(f: F)
 where
@@ -1651,7 +1651,7 @@ pub fn is_foreground_window(hwnd_raw: isize) -> bool {
 /// restrict default LoadLibrary resolution to the application + System32 + user
 /// directories (DEFAULT_DIRS), excluding the insecure CWD and %PATH%. Call ONCE
 /// at process start, before any non-system DLL is loaded. Best-effort; failures
-/// are non-fatal. Note: only affects DLLs loaded after this call — the exe's
+/// are non-fatal. Note: only affects DLLs loaded after this call, the exe's
 /// static imports are already resolved by the loader (see the /DEPENDENTLOADFLAG
 /// linker flag in the desktop crate's build.rs for loader-level coverage).
 pub fn harden_dll_search_path() {
@@ -1662,7 +1662,7 @@ pub fn harden_dll_search_path() {
 
     unsafe {
         // Remove the current working directory from the legacy DLL search order.
-        // CRITICAL: pass an EMPTY string, NOT null — SetDllDirectory(null) RESTORES
+        // CRITICAL: pass an EMPTY string, NOT null, SetDllDirectory(null) RESTORES
         // the default (CWD-included) order; only "" removes the CWD.
         let empty: [u16; 1] = [0];
         let _ = SetDllDirectoryW(PCWSTR(empty.as_ptr()));
@@ -1935,7 +1935,7 @@ static CLIPBOARD_EVENT_CALLBACK: OnceLock<ClipboardEventCallback> = OnceLock::ne
 /// Thread id of the clipboard pump thread, or 0 when not running. Used by
 /// `stop_clipboard_monitor` to PostThreadMessage(WM_QUIT) into the pump.
 static CLIPBOARD_THREAD_ID: AtomicU32 = AtomicU32::new(0);
-/// Last clipboard sequence number we processed — dedup for the duplicate
+/// Last clipboard sequence number we processed, dedup for the duplicate
 /// WM_CLIPBOARDUPDATE messages Windows can deliver for a single change.
 static CLIPBOARD_LAST_SEQ: AtomicU32 = AtomicU32::new(0);
 /// The exam window HWND (as isize) so the stateless wndproc can compare it
@@ -1951,7 +1951,7 @@ static CLIPBOARD_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// Register the host callback invoked on every classified clipboard event.
 ///
 /// `callback(kind, detail, payload_json)` is invoked from the clipboard pump
-/// thread's wndproc — it must be cheap and non-blocking. Only the first
+/// thread's wndproc: it must be cheap and non-blocking. Only the first
 /// registration per process wins; later calls are ignored.
 pub fn set_clipboard_event_callback<F>(callback: F)
 where
@@ -2063,7 +2063,7 @@ pub fn start_clipboard_monitor(hwnd_raw: isize) {
                     }
                 }
 
-                // Pump exited (WM_QUIT) or was skipped — tear down.
+                // Pump exited (WM_QUIT) or was skipped, tear down.
                 let _ = RemoveClipboardFormatListener(hwnd);
                 let _ = DestroyWindow(hwnd);
                 let _: HWND = hwnd; // keep hwnd typed for clarity
@@ -2121,10 +2121,10 @@ unsafe extern "system" fn clipboard_wndproc(
         let foreground_is_exam = !fg.0.is_null() && fg == exam;
         // A genuinely-different app is focused (non-null AND not the exam). NULL
         // foreground happens transiently during the lock/desktop switch, so we do
-        // NOT escalate to "external write" on it — that would spam false highs.
+        // NOT escalate to "external write" on it: that would spam false highs.
         let foreground_other_app = !fg.0.is_null() && fg != exam;
 
-        // Metadata only — never OpenClipboard to read contents.
+        // Metadata only, never OpenClipboard to read contents.
         let fmt = if IsClipboardFormatAvailable(CF_BITMAP.0 as u32).is_ok()
             || IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok()
         {

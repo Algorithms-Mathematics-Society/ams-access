@@ -4,7 +4,7 @@
 
   Identity is substituted at package time from Partner Center values rather
   than committed, because `Publisher` must match the certificate the Store
-  signs with *byte for byte* — a wrong string is a submission rejection, and a
+  signs with *byte for byte*, a wrong string is a submission rejection, and a
   guessed one is a package that installs nowhere. See build-msix.ps1.
 
   The important asymmetry with the installer build: there is no
@@ -51,7 +51,7 @@
     <!--
       runFullTrust is what lets a packaged Win32 app do anything beyond the
       sandbox: keyboard hooks, capture protection, enumerating processes. It is
-      a restricted capability, so Store submission asks what it is for — the
+      a restricted capability, so Store submission asks what it is for, the
       answer is proctoring, and it is the same capability every packaged
       desktop app declares.
 

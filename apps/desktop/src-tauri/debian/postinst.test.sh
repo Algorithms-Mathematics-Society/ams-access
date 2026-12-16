@@ -49,7 +49,7 @@ sys.exit(int(os.environ.get("UDEV_EXIT", "0")))
 
     rule = root / "etc/udev/rules.d/70-ams-access-camera.rules"
     expected = (
-        "# AMS Access — grant session user access to webcam for proctoring camera check.\n"
+        "# AMS Access, grant session user access to webcam for proctoring camera check.\n"
         'SUBSYSTEM=="video4linux", TAG+="uaccess"\n'
     )
 

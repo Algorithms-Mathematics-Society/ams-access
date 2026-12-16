@@ -1,4 +1,4 @@
-# Contest behavior audit — 2026-10-02
+# Contest behavior audit, 2026-10-02
 
 Independent source audit focused on question/file navigation, draft writes, recovery, execution feedback, finishing, and support. No backend/native/API contract changes.
 

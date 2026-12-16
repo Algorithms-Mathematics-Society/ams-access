@@ -10,7 +10,7 @@ const FLAG_FN: u64 = 0x0080_0000;
 // macOS virtual key codes (from <Carbon/Carbon.h> HIToolbox/Events.h)
 const VK_TAB: i64 = 48;
 const VK_SPACE: i64 = 49;
-const VK_BACKTICK: i64 = 50; // ` / ~ — Cmd+` cycles windows
+const VK_BACKTICK: i64 = 50; // ` / ~, Cmd+` cycles windows
 const VK_ESCAPE: i64 = 53;
 const VK_H: i64 = 4;
 const VK_M: i64 = 46;
@@ -19,7 +19,7 @@ const VK_W: i64 = 13;
 const VK_3: i64 = 20; // Cmd+Shift+3 screenshot
 const VK_4: i64 = 21; // Cmd+Shift+4 screenshot
 const VK_5: i64 = 23; // Cmd+Shift+5 screenshot
-const VK_F: i64 = 3; // f key — Ctrl+Cmd+F toggles fullscreen
+const VK_F: i64 = 3; // f key, Ctrl+Cmd+F toggles fullscreen
 const VK_F3: i64 = 99; // Mission Control (default binding)
 const VK_F4: i64 = 118; // Launchpad
 const VK_UP: i64 = 126; // Ctrl+Up = Mission Control
@@ -104,7 +104,7 @@ pub(super) fn should_block_key(kc: i64, flags: u64, policy: Policy) -> bool {
         VK_SPACE if (opt && !ctrl) || fn_only => true,
         // Cmd+Option+Esc (Force Quit dialog)
         VK_ESCAPE if cmd && opt => true,
-        // Bare Escape — skipped when Monaco is focused so editor can dismiss suggestions
+        // Bare Escape, skipped when Monaco is focused so editor can dismiss suggestions
         VK_ESCAPE if !cmd && !ctrl && !opt && !shift && policy.escape_blocked => true,
         // Cmd+Shift+3/4/5/6 (screenshots, recording, Touch Bar capture)
         VK_3 | VK_4 | VK_5 | VK_6 if cmd && shift => true,
@@ -112,7 +112,7 @@ pub(super) fn should_block_key(kc: i64, flags: u64, policy: Policy) -> bool {
         VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT if ctrl => true,
         // Cmd+Opt+D (show/hide the Dock)
         VK_D if cmd && opt => true,
-        // Ctrl+Cmd+F (fullscreen toggle — would exit AMS fullscreen)
+        // Ctrl+Cmd+F (fullscreen toggle, would exit AMS fullscreen)
         VK_F if cmd && ctrl => true,
         // Globe shortcuts: Quick Note, emoji, Dock, Notification Center,
         // Control Center, fullscreen, desktop, dictation, menu bar

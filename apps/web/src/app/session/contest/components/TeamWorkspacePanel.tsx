@@ -59,7 +59,7 @@ export function Roster({ board }: { board: TeamLobbyBoard }) {
                 whiteSpace: "nowrap",
               }}
             >
-              {part.title ?? "—"}
+              {part.title ?? "-"}
             </Text>
             <Text
               type="supporting"

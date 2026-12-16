@@ -137,7 +137,7 @@ fn unix_ts_ms() -> u64 {
 // This is tamper-EVIDENCE, not prevention: a candidate who fully controls the
 // machine can rewrite the on-disk spool, but the server already holds what it
 // received, so any divergence is detectable. Unforgeable integrity additionally
-// needs a server-ISSUED per-session key (HMAC) held only in memory — that is the
+// needs a server-ISSUED per-session key (HMAC) held only in memory: that is the
 // backend half of this fix and is documented in fable-sec-june-12.md (SEC-4).
 struct EventChainState {
     seq: u64,
@@ -459,7 +459,7 @@ struct EventSyncConfig {
     binding: event_store::SessionBinding,
     api_url: String,
     session_id: String,
-    /// Participant bearer token. Every session endpoint requires it — this
+    /// Participant bearer token. Every session endpoint requires it: this
     /// app cannot hold the platform's internal secret, because it runs on a
     /// machine the candidate controls and anything shipped inside it is
     /// theirs.
@@ -1312,7 +1312,7 @@ fn execute_kiosk_action(
 /// `netsh advfirewall`; everything else in the proctoring surface runs as a
 /// normal user, and `requireAdministrator` costs a UAC prompt on *every*
 /// launch rather than one at install. Builds that do not want the firewall
-/// must therefore not try to elevate and must not call netsh — otherwise they
+/// must therefore not try to elevate and must not call netsh, otherwise they
 /// raise the prompt this exists to remove, and then get refused anyway.
 //
 // Compared as bytes rather than with `matches!(.., Some("1"))`: matching on
@@ -1332,13 +1332,13 @@ const WANTS_FIREWALL: bool = match option_env!("AMS_FIREWALL_BUILD") {
 /// Not `std::env::consts::OS`. Policy has to tell an ordinary unelevated
 /// release apart from a build that asked for elevation and did not get it,
 /// and `"windows"` cannot say which. Both the home screen and the onboarding
-/// gate read this, so the two cannot disagree about what machine they are on
-/// — they did, and the home screen hard-failed the platform check on every
+/// gate read this, so the two cannot disagree about what machine they are on.
+/// They did, and the home screen hard-failed the platform check on every
 /// no-firewall build because it was reading the coarse value.
 ///
 /// Three states, not two. A Store build is unelevated *by construction* and
 /// no amount of clicking will change that, whereas `windows_no_admin` is a
-/// machine where elevation was possible and did not happen — one is a known
+/// machine where elevation was possible and did not happen, one is a known
 /// property of the build, the other is a candidate an invigilator may be
 /// able to help. Collapsing them would make the console unable to tell a
 /// deliberately reduced client from a failed setup.
@@ -1347,7 +1347,7 @@ const WANTS_FIREWALL: bool = match option_env!("AMS_FIREWALL_BUILD") {
 ///   windows_msix     a Store build. Can never elevate, so never a firewall.
 ///   windows          elevated: a firewall build, running as intended.
 ///   windows_no_admin a firewall build that did NOT get elevation. This is
-///                    the only one that is a *problem* — the candidate was
+///                    the only one that is a *problem*, the candidate was
 ///                    meant to have a firewall and does not.
 ///
 /// A default (no-firewall) build reports `windows_no_firewall` rather than
@@ -1573,7 +1573,7 @@ fn evaluate_session_readiness(
 /// Name what the macOS scan found in the display and remote-access rows.
 ///
 /// core-rs only sees a count and a bool, so its detail says "2 displays
-/// detected" or "Remote access detected" — true, but a candidate cannot act
+/// detected" or "Remote access detected", true, but a candidate cannot act
 /// on it without knowing which display or which tool. The cached scan has the
 /// names. It is used only when it agrees with the device state being
 /// evaluated: a scan from a different moment must not describe this one.
@@ -1617,7 +1617,7 @@ fn enrich_report(report: &mut ReadinessReport, device_state: &DeviceState) {
                     let mut detail = format!("Close: {}", cache.remote_tools.join(", "));
                     if builtin {
                         detail.push_str(
-                            " — turn built-in sharing off in System Settings → General → Sharing",
+                            ": turn built-in sharing off in System Settings → General → Sharing",
                         );
                     }
                     detail
@@ -1680,7 +1680,7 @@ async fn start_secure_session(
     let _ = lockdown_config;
 
     // Delivered before the block check, not after. A blocked report is the
-    // one an invigilator actually needs — it is what they read off the
+    // one an invigilator actually needs: it is what they read off the
     // console to decide whether to waive a check. Returning early first
     // meant the only reports the platform ever saw were the ones where
     // nothing had gone wrong.
@@ -1700,8 +1700,8 @@ async fn start_secure_session(
 
 /// Short-term readiness attestation: deliver the full evaluated report to the
 /// backend so the server has a durable record of what this device claimed at
-/// the entry gate (`POST /contests/:id/readiness-reports`). The server — not
-/// this client — decides whether to gate session activation on it, so
+/// the entry gate (`POST /contests/:id/readiness-reports`). The server, not
+/// this client, decides whether to gate session activation on it, so
 /// delivery is best-effort here: a failure is logged as a proctoring event
 /// (and will reach the organizer via the event stream) but never blocks entry
 /// client-side. Long-term this becomes a device-key-signed report; see
@@ -1723,7 +1723,7 @@ async fn deliver_readiness_report(
         return;
     };
     // The endpoint is authenticated, so without a token there is nothing to
-    // deliver. Reporting it as a failure would be misleading — nobody tried.
+    // deliver. Reporting it as a failure would be misleading, nobody tried.
     let Some(token) = token.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
         return;
     };
@@ -1747,7 +1747,7 @@ async fn deliver_readiness_report(
         .filter_map(|check| serde_json::to_value(&check.kind).ok())
         .collect();
 
-    // Checks this platform cannot run at all — reported separately because
+    // Checks this platform cannot run at all, reported separately because
     // they are neither passes nor failures. Without this the tri-state exists
     // in the client and dies here: the invigilation screen would show a Linux
     // machine as clean, which is exactly the fiction the tri-state removed.
@@ -2249,7 +2249,7 @@ fn native_install_network_helper(app: tauri::AppHandle) -> Result<(), String> {
 /// Return the list of apps that TCC has granted `kTCCServiceScreenCapture` on macOS.
 ///
 /// The frontend cross-references this with RESTRICTED + the live process scan.
-/// An empty vec on non-macOS is not a signal — only macOS uses TCC.
+/// An empty vec on non-macOS is not a signal, only macOS uses TCC.
 #[tauri::command]
 fn get_screen_capture_permitted_apps() -> Vec<String> {
     #[cfg(target_os = "macos")]
@@ -2295,7 +2295,7 @@ fn process_elevated() -> bool {
 
 /// Relaunch the app elevated via the standard one-click UAC consent prompt
 /// (Windows only). On success the unelevated instance exits and the elevated
-/// one takes over — the candidate never touches the OS manually.
+/// one takes over, the candidate never touches the OS manually.
 /// Errors with "uac_declined" if the candidate dismisses the prompt.
 #[tauri::command]
 fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
@@ -2506,7 +2506,7 @@ async fn check_network_stability(host: String, api_url: Option<String>) -> Netwo
 }
 
 /// Measure device-clock skew (server − local, ms) from the HTTP `Date` header
-/// of any response from the contest API — every response carries one per
+/// of any response from the contest API, every response carries one per
 /// RFC 9110, regardless of status code. Granularity is one second plus up to
 /// one RTT of error, which is far finer than the 120 s readiness bound.
 /// Returns `None` when no trustworthy signal could be obtained.
@@ -2585,7 +2585,7 @@ fn quit_macos_when_idle(app: tauri::AppHandle) -> Result<(), String> {
 fn get_platform() -> serde_json::Value {
     serde_json::json!({
         // `os` stays the bare OS for anything that just wants to know it is
-        // Windows. `label` is the one policy must use — see platform_label.
+        // Windows. `label` is the one policy must use, see platform_label.
         // The home screen read `os` and so never learned this was a
         // no-firewall build, which left the platform check required+blocking
         // and painted it red for every ordinary contestant.
@@ -2803,7 +2803,7 @@ impl lockdown_lifecycle::Operations for DesktopOperations {
             // animation later. Engaging simple fullscreen before the animation
             // finished let it restore the title bar, frame and window level
             // afterwards, so the exam ended up windowed and not on top. This
-            // all happens before `lock_desktop`, which restarts the Dock —
+            // all happens before `lock_desktop`, which restarts the Dock,
             // the process that runs fullscreen transitions.
             if native_fullscreen {
                 window
@@ -3059,7 +3059,7 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
 
             // F6: native clipboard monitor. Subscribes to WM_CLIPBOARDUPDATE and
             // emits classified clipboard events (image capture / external write /
-            // write) as proctoring audit events. Metadata only — never reads
+            // write) as proctoring audit events. Metadata only, never reads
             // clipboard contents. Register the callback once, then start the
             // message-only-window monitor for the exam HWND.
             let cb_app = app.clone();
@@ -3196,7 +3196,7 @@ async fn unlock_desktop(app: tauri::AppHandle) -> Result<(), String> {
 
 /// Read-only probe: is a real exam lockdown engaged with its required protections?
 ///
-/// The contest UI uses this as a defense-in-depth chokepoint — no real
+/// The contest UI uses this as a defense-in-depth chokepoint: no real
 /// (non-dry-run) proctored session may render the contest unless lockdown is
 /// engaged. Read-only: it never mutates state or touches the OS.
 #[tauri::command]
@@ -3508,7 +3508,7 @@ async fn enable_network_lockdown(
     {
         // A build that never asked for elevation cannot raise a firewall, so say
         // so instead of resolving every allowlist host and then handing netsh a
-        // command it will refuse. `false` is the existing "not applied" answer —
+        // command it will refuse. `false` is the existing "not applied" answer,
         // the caller already treats it as advisory, because this has always been
         // best-effort on machines where it could not engage.
         #[cfg(target_os = "windows")]
@@ -3664,7 +3664,7 @@ async fn disable_network_lockdown() -> Result<bool, String> {
 }
 
 /// Where face captures land. One definition, because the purge below has to
-/// agree with the writer exactly — a purge pointed at the wrong directory
+/// agree with the writer exactly, a purge pointed at the wrong directory
 /// silently does nothing, which is indistinguishable from working.
 fn face_capture_dir() -> String {
     if cfg!(target_os = "windows") {
@@ -3679,7 +3679,7 @@ fn face_capture_dir() -> String {
 
 /// Delete the face captures this machine has accumulated.
 ///
-/// Nothing ever uploads these — there is no endpoint and no reviewer, so the
+/// Nothing ever uploads these: there is no endpoint and no reviewer, so the
 /// only thing they can do after a session is sit on a contestant's disk. They
 /// were never cleaned up, so every rehearsal and every exam left another set
 /// behind indefinitely.
@@ -3700,7 +3700,7 @@ fn purge_face_captures() {
     }
 }
 
-/// Result returned by `save_face_image` — includes backend image validation outcome.
+/// Result returned by `save_face_image`, includes backend image validation outcome.
 #[derive(Serialize)]
 struct FaceSaveResult {
     path: String,
@@ -4319,7 +4319,7 @@ pub fn run() {
 
     // Auto-elevate on Windows: full exam lockdown (firewall, registry, taskkill)
     // requires Administrator. Rather than make the candidate discover the Resolve
-    // flow, raise the standard one-click UAC prompt up front — before any window
+    // flow, raise the standard one-click UAC prompt up front, before any window
     // exists, so there's no flash of an unelevated UI. Runs at most once per
     // launch chain:
     //   • already elevated            → nothing to do.
@@ -4336,19 +4336,19 @@ pub fn run() {
     {
         let relaunched = std::env::args().any(|a| a == platform_rs::windows::RELAUNCH_MARKER);
         // A packaged (MSIX/Store) build is never elevated and never can be, so
-        // prompting would be a UAC dialog that cannot succeed — and a `runas`
+        // prompting would be a UAC dialog that cannot succeed, and a `runas`
         // relaunch of a packaged exe either fails or starts a second instance
         // outside the package, which is worse than not trying.
         let packaged = platform_rs::windows::is_packaged();
         // And a build with no firewall has nothing to elevate *for*. Without
         // this the default build would prompt on every launch while the
-        // manifest says asInvoker — the worst of both, since the prompt would
+        // manifest says asInvoker, the worst of both, since the prompt would
         // buy nothing.
         if WANTS_FIREWALL && !packaged && !relaunched && !platform_rs::windows::is_elevated() {
             match platform_rs::windows::relaunch_as_admin() {
                 Ok(()) => std::process::exit(0),
                 Err(e) => eprintln!(
-                    "auto-elevation skipped ({e}); continuing unelevated — readiness \
+                    "auto-elevation skipped ({e}); continuing unelevated, readiness \
                      will offer Relaunch as Administrator"
                 ),
             }
@@ -4497,7 +4497,7 @@ pub fn run() {
             event_recorder().map_err(std::io::Error::other)?;
             drop(shutting_down);
             // Anything left in the face-capture directory belongs to a run
-            // that did not shut down cleanly — a crash, a kill, a power cut.
+            // that did not shut down cleanly, a crash, a kill, a power cut.
             // Teardown cannot clear those, so startup does. See
             // purge_face_captures.
             purge_face_captures();
@@ -4572,7 +4572,7 @@ pub fn run() {
                             true
                         });
                     })
-                    .expect("with_webview failed — camera/mic permission handler not registered");
+                    .expect("with_webview failed, camera/mic permission handler not registered");
                 }
             }
             // Grant media only to the bundled Windows origin (or the configured
@@ -4656,7 +4656,7 @@ pub fn run() {
                     .map_err(std::io::Error::other)?;
             }
             // On macOS, WKWebView's getUserMedia() does NOT trigger the macOS TCC
-            // permission dialog on its own — only a native AVCaptureDevice.requestAccess
+            // permission dialog on its own, only a native AVCaptureDevice.requestAccess
             // call does. Fire it here so the system dialog appears on first launch
             // and the app is registered in System Settings → Privacy → Camera.
             // Optional microphone permission is requested at its onboarding stage.
@@ -4732,7 +4732,7 @@ pub fn run() {
                 platform_rs::macos::install_power_observers();
             }
             // Linux: sink for native lockdown events (the X11 focus-loss
-            // watchdog). Mirrors the macOS registration — persist to the
+            // watchdog). Mirrors the macOS registration, persist to the
             // proctoring log (once) and notify the webview.
             #[cfg(target_os = "linux")]
             {
@@ -4769,22 +4769,22 @@ pub fn run() {
                 {
                     // unlock_desktop covers keyboard intercept, the kill-shield /
                     // workspace-watchdog threads (via SHIELD_ACTIVE=false), and the
-                    // disabled touchpad — not just the keyboard.
+                    // disabled touchpad, not just the keyboard.
                     platform_rs::linux::unlock_desktop();
-                    // Firewall rules must be cleared even on crash — intentional persistence
+                    // Firewall rules must be cleared even on crash, intentional persistence
                     let _ = LINUX_NETWORK.close(platform_rs::linux::disable_network_lockdown);
                 }
                 #[cfg(target_os = "windows")]
                 {
                     // unlock_desktop covers keyboard, sleep prevention, registry, shield, game bar
                     platform_rs::windows::close_desktop_on_exit();
-                    // Firewall rules must be cleared even on crash — intentional persistence
+                    // Firewall rules must be cleared even on crash, intentional persistence
                     let _ = platform_rs::windows::close_network_lockdown_on_exit();
                 }
                 #[cfg(target_os = "macos")]
                 {
                     // unlock_desktop covers keyboard intercept, the persisted
-                    // trackpad gesture prefs, and the caffeinate child — not
+                    // trackpad gesture prefs, and the caffeinate child, not
                     // just the event tap.
                     platform_rs::macos::unlock_desktop();
                     let _ = platform_rs::macos::disable_network_lockdown();

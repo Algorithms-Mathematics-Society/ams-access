@@ -1,6 +1,6 @@
 // Autosave delay policy. Split into two knobs so a snappy warm-save debounce
 // (AUTOSAVE_DEBOUNCE_MS) is DECOUPLED from the failure-retry backoff base
-// (SAVE_RETRY_BASE_DELAY_MS) — trimming the debounce must not make retries
+// (SAVE_RETRY_BASE_DELAY_MS), trimming the debounce must not make retries
 // hammer harder. See design 2026-07-03-contest-save-latency-and-region §5 2c.
 
 /** First-attempt debounce floor: fire the save ~600ms after typing stops. */

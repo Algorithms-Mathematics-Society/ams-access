@@ -92,7 +92,7 @@ test("isUiBlockingPending age-bounds the Judging… lockout", () => {
   assert.equal(isUiBlockingPending("QUEUED", "not-a-date", NOW), false);
 });
 
-test("resolveRunResultRefresh is strictly id-keyed — never adopts another attempt (the cross-write regression pin)", () => {
+test("resolveRunResultRefresh is strictly id-keyed, never adopts another attempt (the cross-write regression pin)", () => {
   const prevRun = {
     id: "run-1",
     attempt_no: 1,
@@ -121,7 +121,7 @@ test("resolveRunResultRefresh is strictly id-keyed — never adopts another atte
   assert.notEqual(out.status, "WA"); // the old bug asserted impossible
   assert.notEqual(out.runtime_ms, 340);
 
-  // Sensitivity: the id-match arm DOES refresh — same id, later verdict.
+  // Sensitivity: the id-match arm DOES refresh, same id, later verdict.
   const withRunRow = [
     ...submitsOnly,
     makeAttempt({

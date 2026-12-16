@@ -9,7 +9,7 @@ test("SAFETY: an edit preserves a prior save failure (sticky, not cleared by typ
   assert.equal(
     saveErrorAfterEdit(failure),
     failure,
-    "a non-empty failure string must SURVIVE an edit — clearing it would repaint a" +
+    "a non-empty failure string must SURVIVE an edit, clearing it would repaint a" +
       " genuine 'Not saved' warning to a benign 'Saving…' the moment the candidate types"
   );
 });
@@ -19,7 +19,7 @@ test("an edit introduces no spurious error when there was none", () => {
 });
 
 test("integration: the preserved error still renders as NOT-saved after an edit", () => {
-  const failure = "Save failed — your work is saved locally and will retry automatically.";
+  const failure = "Save failed. Your work is saved locally and will retry automatically.";
   const afterEdit = saveErrorAfterEdit(failure);
   const indicator = deriveSaveIndicator({
     saveError: afterEdit,
@@ -28,5 +28,5 @@ test("integration: the preserved error still renders as NOT-saved after an edit"
     hasUnsavedChanges: true,
   });
   assert.equal(indicator.icon, "error");
-  assert.equal(indicator.label, "Couldn't save — retrying");
+  assert.equal(indicator.label, "Couldn't save, retrying");
 });

@@ -2,7 +2,7 @@
  * How a submission was actually marked.
  *
  * The judge runs three independent families and the scoreboard treats them
- * very differently — behaviour is weighted 3x, I/O 2x, and **symbolic is a
+ * very differently, behaviour is weighted 3x, I/O 2x, and **symbolic is a
  * gate**: a single violation zeroes that problem's entire partial credit,
  * however well the code runs. None of this reached the candidate. The
  * projection has carried `families` (weights, counts, and the symbolic rule
@@ -18,7 +18,7 @@ import type { SymbolicRule, TestcaseResult } from "@/lib/proctor-api";
 /** Mirrors `GATE_KIND` in ams-api's `services/scoreboard.py`. */
 export const GATE_KIND = "symbolic";
 
-/** Mirrors `TESTCASE_WEIGHTS` there. Only a fallback — a problem's own
+/** Mirrors `TESTCASE_WEIGHTS` there. Only a fallback, a problem's own
  * projection carries its weights, and those win. Showing a candidate a weight
  * the board does not use is worse than showing none. */
 export const FALLBACK_WEIGHTS: Record<string, number> = { behavior: 3, io: 2 };
@@ -69,7 +69,7 @@ export function familyBreakdown(testcases: TestcaseResult[]): FamilyResult[] {
   }));
 }
 
-/** The symbolic cases that failed — the rules this submission broke. */
+/** The symbolic cases that failed, the rules this submission broke. */
 export function symbolicViolations(testcases: TestcaseResult[]): TestcaseResult[] {
   return testcases.filter(
     (testcase) => (testcase.kind || "io") === GATE_KIND && !isPass(testcase.verdict)
@@ -87,7 +87,7 @@ export function partialCreditZeroed(testcases: TestcaseResult[]): boolean {
 }
 
 /** A rule's explanation, falling back to the pattern when the setter wrote
- * none — "you may not use `std::vector`" is still better than silence. */
+ * none, "you may not use `std::vector`" is still better than silence. */
 export function ruleText(rule: SymbolicRule): string {
   if (rule.message.trim()) return rule.message;
   return rule.kind === "must_not_include"

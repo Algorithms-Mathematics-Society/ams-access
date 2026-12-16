@@ -738,7 +738,7 @@ fn handler(kind: &'static str, detail: &'static str, refocus: bool) -> Handler {
     })
 }
 
-/// Record focus loss, Space changes and session switches during lockdown —
+/// Record focus loss, Space changes and session switches during lockdown,
 /// the fallback for whatever the presentation options and keyboard tap could
 /// not block. Idempotent while installed. NSNotificationCenter is
 /// thread-safe, and the handlers run on the main queue.

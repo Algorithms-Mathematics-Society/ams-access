@@ -9,21 +9,14 @@
  *   simd           → ~25–50 ms/frame for BlazeFace (vs 200–900 ms on CPU)
  *   plain          → safe fallback for older CPUs
  *
- * The copy is idempotent — files are only written when the source differs
+ * The copy is idempotent, files are only written when the source differs
  * (size + SHA-256 check), so re-runs are fast.
  *
  * Usage:
  *   node scripts/setup-tfjs-wasm.mjs          # always run
  *   node scripts/setup-tfjs-wasm.mjs --check  # exit 1 if public/ is stale
  */
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-} from "fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "fs";
 import { createHash } from "crypto";
 import { dirname, join, relative } from "path";
 import { fileURLToPath } from "url";
@@ -40,22 +33,15 @@ function findWasmSrc() {
   if (existsSync(direct)) return direct;
 
   // 2. Workspace root hoisted
-  const workspaceHoisted = join(
-    root,
-    "../../node_modules/@tensorflow/tfjs-backend-wasm/dist"
-  );
+  const workspaceHoisted = join(root, "../../node_modules/@tensorflow/tfjs-backend-wasm/dist");
   if (existsSync(workspaceHoisted)) return workspaceHoisted;
 
-  // 3. pnpm content-addressable store — scan for the versioned entry
+  // 3. pnpm content-addressable store, scan for the versioned entry
   const pnpmStore = join(root, "../../node_modules/.pnpm");
   if (existsSync(pnpmStore)) {
     for (const entry of readdirSync(pnpmStore)) {
       if (!entry.startsWith("@tensorflow+tfjs-backend-wasm")) continue;
-      const candidate = join(
-        pnpmStore,
-        entry,
-        "node_modules/@tensorflow/tfjs-backend-wasm/dist"
-      );
+      const candidate = join(pnpmStore, entry, "node_modules/@tensorflow/tfjs-backend-wasm/dist");
       if (existsSync(candidate)) return candidate;
     }
   }
@@ -94,7 +80,7 @@ if (checkOnly) {
   const stale = wasmFiles.filter((f) => !isIdentical(join(src, f), join(dest, f)));
   if (stale.length > 0) {
     console.error(
-      `TF.js WASM check: ${stale.length} stale file(s) — run node scripts/setup-tfjs-wasm.mjs`
+      `TF.js WASM check: ${stale.length} stale file(s). Run node scripts/setup-tfjs-wasm.mjs`
     );
     process.exit(1);
   }

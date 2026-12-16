@@ -53,7 +53,7 @@ export type Question = {
   memory_limit_mb?: number | null;
   cxxprobe?: CXXProbeQuestionProjection | null;
 
-  // Contract v2. Worked examples, and the marking scheme — including the
+  // Contract v2. Worked examples, and the marking scheme, including the
   // symbolic rules, which are a gate that zeroes the problem's partial credit.
   // Both have been on the wire since v2 and rendered nowhere.
   samples?: { label?: string; input: string; output: string }[];

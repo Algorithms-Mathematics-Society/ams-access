@@ -36,7 +36,7 @@ export const LANGUAGE_ID_MAP: Record<string, string> = {
 };
 
 // Languages the judge worker actually handles. Go and Rust are not yet
-// implemented in runner.go — filter them from the UI until they are.
+// implemented in runner.go, filter them from the UI until they are.
 export const WORKER_SUPPORTED_LANGUAGES = new Set([
   "C",
   "C++17",
@@ -186,7 +186,7 @@ export function defaultStarterFor(language: string): string {
 }
 
 /**
- * Returns true if content has never been meaningfully edited — i.e. it still
+ * Returns true if content has never been meaningfully edited, i.e. it still
  * matches any of the known default starters or is empty. Safe to replace when
  * the user switches languages.
  */

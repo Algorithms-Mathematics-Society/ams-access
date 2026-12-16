@@ -7,7 +7,7 @@
  * an answer key one API response away.
  *
  * None of that applies to a *sample*. The candidate already has its input and
- * its expected output — they are printed in the statement. So the result pane
+ * its expected output: they are printed in the statement. So the result pane
  * does not need the judge to send them; it needs to find the example it
  * already has and put it next to the verdict.
  *
@@ -42,7 +42,7 @@ function normalise(label: string | undefined): string {
  * The example behind one judged case, or null when nothing matches it.
  *
  * `sampleIndex` is the case's position among the *sample* cases, not among
- * all of them — a problem whose first two cases are symbolic rules still has
+ * all of them, a problem whose first two cases are symbolic rules still has
  * its first sample as example one.
  */
 export function exampleFor(

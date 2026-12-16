@@ -62,9 +62,9 @@ const RESTRICTED: &[&str] = &[
     "strace",
     "gdb",
     "lldb",
-    // `xdotool` is deliberately NOT restricted. This app spawns it itself —
+    // `xdotool` is deliberately NOT restricted. This app spawns it itself,
     // five call sites, every 250ms from the workspace watchdog and every 500ms
-    // from the focus watchdog — and `spawn_kill_shield` matches on the exe
+    // from the focus watchdog, and `spawn_kill_shield` matches on the exe
     // basename, so listing it here meant the lockdown SIGKILLed its own
     // watchdog mid-probe. It then surfaced as "blocked application detected:
     // xdotool" in the candidate's contest room, flipped proctoring red, and
@@ -98,7 +98,7 @@ const RESTRICTED: &[&str] = &[
     "peek",
     "byzanz",
     "byzanz-record",
-    // NOTE: `ffmpeg` is intentionally NOT listed — it is spawned as a decode
+    // NOTE: `ffmpeg` is intentionally NOT listed: it is spawned as a decode
     // worker by browsers/Electron/the Tauri webview itself, so a basename match
     // would kill the exam UI. Detecting recording specifically needs cmdline
     // arg inspection (`-f x11grab`/`v4l2`/`kmsgrab`), a separate follow-up.
@@ -141,7 +141,7 @@ fn lower_basename(path: &str) -> String {
 /// AND the real executable from `readlink /proc/<pid>/exe`. The `/proc/exe` link
 /// is the kernel's record of the actual binary, which argv[0] spoofing cannot
 /// forge, so checking both catches a process that lies in its cmdline. NOTE:
-/// renaming the binary on disk evades both basenames — blocklists are advisory;
+/// renaming the binary on disk evades both basenames, blocklists are advisory;
 /// this is defense-in-depth, not a guarantee. `/proc/<pid>/exe` is only readable
 /// for same-user (or root) processes; an unreadable link is skipped.
 fn proc_identity_names(pid: u32) -> Vec<String> {
@@ -169,7 +169,7 @@ fn proc_identity_names(pid: u32) -> Vec<String> {
 }
 
 /// Return the first RESTRICTED entry that exactly matches any of `names`
-/// (each already a lowercase basename). Pure — unit tested.
+/// (each already a lowercase basename). Pure, unit tested.
 fn match_restricted(names: &[String]) -> Option<&'static str> {
     RESTRICTED
         .iter()
@@ -277,7 +277,7 @@ fn saved() -> &'static Mutex<HashMap<String, String>> {
 /// settings, which are *permanent*.
 ///
 /// That combination had a specific, ugly failure: the app is killed mid-exam
-/// (SIGKILL, OOM, a WebKitGTK fault — none of which run our teardown), the
+/// (SIGKILL, OOM, a WebKitGTK fault, none of which run our teardown), the
 /// candidate reboots to recover, and the backup is gone. Super, Alt+Tab,
 /// Alt+F4, screenshot and the touchpad stay disabled *permanently*, with no
 /// in-app recovery left. On a laptop with no external mouse that is an
@@ -493,7 +493,7 @@ const GNOME_SHORTCUTS: &[(&str, &str, &str)] = &[
     // here, including after a crash.
     ("org.gnome.mutter", "dynamic-workspaces", "false"),
     ("org.gnome.desktop.wm.preferences", "num-workspaces", "1"),
-    // Super key overlay — NOTE: schema is org.gnome.mutter, NOT org.gnome.mutter.keybindings
+    // Super key overlay, NOTE: schema is org.gnome.mutter, NOT org.gnome.mutter.keybindings
     ("org.gnome.mutter", "overlay-key", "''"),
     // Activities / app grid
     ("org.gnome.shell.keybindings", "toggle-overview", "@as []"),
@@ -574,7 +574,7 @@ const GNOME_SHORTCUTS: &[(&str, &str, &str)] = &[
     ),
     // Hot corner: a mouse flick to the top-left opens the Activities overview
     // (a desktop-switch surface) and is NOT a keybinding, so it must be turned
-    // off separately. Boolean key — disable value is `false`.
+    // off separately. Boolean key, disable value is `false`.
     ("org.gnome.desktop.interface", "enable-hot-corners", "false"),
     // Version-dependent families: discover schema/key and writability first.
     (
@@ -878,7 +878,7 @@ const KDE_SHORTCUTS: &[(&str, &str, &str)] = &[
     ("kwin", "ExposeAll", "none"),
     ("kwin", "ExposeClass", "none"),
     ("kwin", "Overview", "none"),
-    // Virtual-desktop switching (the actual desktop-switch vectors — previously
+    // Virtual-desktop switching (the actual desktop-switch vectors, previously
     // unblocked on KDE).
     ("kwin", "Switch to Next Desktop", "none"),
     ("kwin", "Switch to Previous Desktop", "none"),
@@ -1242,7 +1242,7 @@ fn spawn_kill_shield(generation: u64) {
 //
 // Pointer input is preserved. Wayland does not expose global window state to
 // these X11 tools; compositor gestures remain a separate verification gap.
-// On X11 a touchpad swipe can still slip through — the watchdog
+// On X11 a touchpad swipe can still slip through, the watchdog
 // detects the drift and moves the exam window to whichever workspace became active.
 
 fn desktop_pair(output: &std::process::Output) -> Option<(u32, u32)> {
@@ -1361,7 +1361,7 @@ fn spawn_workspace_watchdog(generation: u64) {
 // platform-rs must not depend on tauri, so the desktop shell registers a sink
 // closure here; the focus watchdog raises a `focus_loss` violation through it.
 // This complements the webview blur/visibilitychange signal with an independent,
-// harder-to-suppress native check. X11 only — Wayland does not expose the active
+// harder-to-suppress native check. X11 only, Wayland does not expose the active
 // window to ordinary clients, so there is no equivalent (the watchdog no-ops).
 
 type LockdownEventCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
@@ -1388,7 +1388,7 @@ fn emit_lockdown_event(kind: &str, detail: &str) {
 }
 
 /// All visible X11 window IDs owned by `pid` (empty if xdotool fails). Checking
-/// the active window against the whole SET — not just one id — means a focus
+/// the active window against the whole SET, not just one id, means a focus
 /// change to one of the app's OWN windows (a GTK file dialog, a WebKitGTK
 /// sub-surface) is not mistaken for the candidate switching away.
 fn our_window_ids(pid: &str) -> std::collections::HashSet<u64> {
@@ -1407,7 +1407,7 @@ fn our_window_ids(pid: &str) -> std::collections::HashSet<u64> {
 
 /// Spawn a native focus-loss watchdog (X11 only; no-op on Wayland or if xdotool
 /// is absent). Emits a `focus_loss` violation once per episode when the active
-/// window is none of the app's own windows. Detection only — the workspace
+/// window is none of the app's own windows. Detection only, the workspace
 /// watchdog handles desktop-switch correction; this never steals focus back, so
 /// it can't fight a legitimate system modal.
 fn spawn_focus_watchdog(generation: u64) {
@@ -1829,7 +1829,7 @@ fn clear_session_token_at(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// 16 random bytes from /dev/urandom, hex-encoded (32 chars). Falls back to a
-/// PID+nanos nonce if urandom is unavailable — still unique per session.
+/// PID+nanos nonce if urandom is unavailable, still unique per session.
 fn mint_token() -> String {
     use std::io::Read;
     let mut buf = [0u8; 16];
@@ -1878,7 +1878,7 @@ pub fn network_helper_running() -> bool {
 /// `allowed_ips` may contain BOTH IPv4 and IPv6 literals; the helper splits them
 /// by family. If the helper is not installed/reachable, returns a clear `Err`
 /// so the launch gate can refuse to start the exam (egress would be unrestricted
-/// otherwise — see the Tauri `enable_network_lockdown` command in lib.rs).
+/// otherwise, see the Tauri `enable_network_lockdown` command in lib.rs).
 /// Nameservers this host is configured to use, read from the same files the
 /// caller unions when it builds the allowlist.
 ///
@@ -1946,7 +1946,7 @@ pub fn enable_network_lockdown(allowed_ips: &[String]) -> Result<(), String> {
 
     // Split out the resolvers so the helper can restrict them to DNS ports.
     // They stay in `ips` as well: an older helper ignores `resolvers`, and
-    // dropping them from `ips` would leave that helper with no DNS at all —
+    // dropping them from `ips` would leave that helper with no DNS at all,
     // failing the exam shut rather than merely leaving it as wide as before.
     let nameservers = configured_nameservers();
     let resolvers: Vec<&String> = allowed_ips

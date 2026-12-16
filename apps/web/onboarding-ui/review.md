@@ -16,7 +16,7 @@ The review compares this onboarding slice with `review-baselines/onboarding-ui-b
 - Final preparation and waiting wording reflects the existing `readyForStart` state instead of claiming verification is complete while secure start is still preparing.
 - New Astryx wrappers, responsive media geometry, accessible status presentation and token colors change presentation only.
 
-## Final results — approved for this UI slice
+## Final results, approved for this UI slice
 
 - **137 independent source checks passed**, covering 266 baseline files. Only the 16 onboarding presentation files changed within that protected snapshot.
 - **572 browser checks passed across 97 captured states**: the main five-viewport suite contributes 531 checks and 91 states; the additional 320px permission/fallback suite contributes 41 checks and 6 states. Supplemental bottom-of-page screenshots record actual wheel scrolling and reachable actions.

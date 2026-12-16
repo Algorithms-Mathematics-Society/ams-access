@@ -9,7 +9,7 @@ import { Tooltip } from "@astryxdesign/core/Tooltip";
 
 /** Nanoseconds are unreadable at a glance; the eye wants one unit. */
 function nanos(ns: number): string {
-  if (!Number.isFinite(ns)) return "\u2014";
+  if (!Number.isFinite(ns)) return "-";
   if (ns < 1_000) return `${Math.round(ns)}ns`;
   if (ns < 1_000_000) return `${(ns / 1_000).toFixed(1)}\u00b5s`;
   if (ns < 1_000_000_000) return `${(ns / 1_000_000).toFixed(1)}ms`;
@@ -189,7 +189,7 @@ export default function TeamLiveBoard({
                             >
                               {typeof team.performance?.medianNs === "number"
                                 ? nanos(team.performance.medianNs)
-                                : "\u2014"}
+                                : "-"}
                             </Text>
                             {typeof team.performance?.rank === "number" && (
                               <Text

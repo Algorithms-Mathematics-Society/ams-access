@@ -55,7 +55,7 @@ export function FooterTrustStrip({
     cameraStatus === "on"
       ? "Camera on"
       : cameraStatus === "off"
-        ? "Camera unavailable — reconnect it to continue"
+        ? "Camera unavailable: reconnect it to continue"
         : "Camera starting";
   const saveLabel = draftStatusLabel
     ? `Draft: ${draftStatusLabel}`

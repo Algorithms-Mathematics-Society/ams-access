@@ -1,4 +1,4 @@
-# P1 review — shared theme and primitives
+# P1 review, shared theme and primitives
 
 Reviewed 2026-09-30 against `exectuion-page-wise.md`, AGENTS, the P0 source/state inventory and baseline evidence. The reviewer independently inspected production changes and native rendering, and authored the updated regression tests; the integrating agent separately reviewed those tests.
 

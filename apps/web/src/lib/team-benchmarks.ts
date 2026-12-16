@@ -100,7 +100,7 @@ export function clearFirstMeasurements<T extends BenchmarkRun>(
 const OPEN = new Set(["waiting", "queued"]);
 const SETTLED = new Set(["ok", "noisy", "rejected_host", "lost", "failed_verify"]);
 export function benchmarkStatus(run: BenchmarkRun): string {
-  if (run.pending) return "Re-measuring — not a regression";
+  if (run.pending) return "Re-measuring. Not a regression";
   if (run.superseded) return "Superseded measurement";
   return (
     (

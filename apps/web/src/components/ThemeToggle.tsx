@@ -10,7 +10,7 @@ export function ThemeToggle({ className }: { className?: string }) {
 
   // Until mounted, render a theme-neutral icon so the first client render matches
   // the static HTML (no hydration mismatch, no wrong-icon flicker). The page itself
-  // never flashes — the FOUC script set the class pre-paint.
+  // never flashes, the FOUC script set the class pre-paint.
   const isLight = mounted && theme === "light";
 
   return (

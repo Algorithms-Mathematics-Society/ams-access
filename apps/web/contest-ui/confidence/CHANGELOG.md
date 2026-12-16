@@ -1,4 +1,4 @@
-# Contest confidence first batch — 2026-10-01
+# Contest confidence first batch, 2026-10-01
 
 Scope: the accepted first batch of contestant-facing improvements. Changes are confined to contest frontend components/helpers, test registration, verification scripts and documentation. Backend, API-client implementations, endpoint payloads and native protection code are unchanged.
 

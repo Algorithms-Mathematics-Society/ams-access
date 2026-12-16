@@ -78,7 +78,7 @@ test("negative input still formats as zero", () => {
 
 test("the paper is open only while the contest is running", () => {
   // During verification a session exists and the proctor is arming, but the
-  // statements are withheld — the server 409s. This is what lets the room say
+  // statements are withheld, the server 409s. This is what lets the room say
   // "opens in…" rather than showing a load error.
   assert.equal(paperIsOpen({ endsAtMs: AT, phase: "running" }), true);
   assert.equal(paperIsOpen({ endsAtMs: AT, phase: "verification" }), false);
@@ -88,8 +88,8 @@ test("the paper is open only while the contest is running", () => {
 
 // ── untimed vs unknown ────────────────────────────────────────────────────
 //
-// A null deadline was carrying two meanings — "we have not been told yet" and
-// "there is nothing to tell" — and both rendered as em-dashes. So a practice
+// A null deadline was carrying two meanings, "we have not been told yet" and
+// "there is nothing to tell", and both rendered as em-dashes. So a practice
 // contest, which is deliberately unlimited, showed a broken-looking clock for
 // its entire duration.
 

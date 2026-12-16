@@ -1,4 +1,4 @@
-# Dashboard UI change log — 2026-09-30
+# Dashboard UI change log, 2026-09-30
 
 Scope: the app's `/home` dashboard and its preflight/recovery surfaces. API client, backend, native commands, credentials, routing policy, contest entry gates, session lifecycle and telemetry behavior remain unchanged. Existing unrelated work is preserved.
 
@@ -29,7 +29,7 @@ Review fixes included the initial API error appearing as an empty list; missing-
 
 Final validation results and evidence are recorded in [README.md](README.md) and [review.md](review.md).
 
-## Placement and spacing review — follow-up
+## Placement and spacing review, follow-up
 
 - Measured the original layout at 1440, 1280, 1024, 800, 390 and 320 px wide before editing. Evidence is retained under `spacing-before/`.
 - Moved search into the contest section and made it fill that column. Contest and readiness headings now share a baseline, and the search frame aligns with the readiness card top.
@@ -40,7 +40,7 @@ Final validation results and evidence are recorded in [README.md](README.md) and
 - Removed the preflight header's nested 20/22 px padding. Its label/progress row, full-width title and description now align with the dialog's 24 px content gutter and wrap naturally in narrow windows.
 - Only presentation/composition changed. API calls, effects, entry gates, handlers and native operations remain unchanged. Final measurements and validation are in `spacing-review.md`.
 
-## Minimal dashboard redesign — 2026-09-30
+## Minimal dashboard redesign, 2026-09-30
 
 User-directed visual iteration after the spacing pass. The earlier checklist remained too repetitive and the workspace gave too much prominence to navigation and secondary status information.
 
@@ -54,7 +54,7 @@ User-directed visual iteration after the spacing pass. The earlier checklist rem
 
 Validation and screenshots for this iteration are recorded in `premium-review.md`.
 
-## Calendar, labeled navigation, and Astryx component audit — 2026-09-30
+## Calendar, labeled navigation, and Astryx component audit, 2026-09-30
 
 - Added an Astryx Calendar with a selected-day contest agenda. It reads assigned contests already in memory, uses local dates/times consistently, provides Today and next-contest navigation, excludes untimed practice from dated events, and handles missing dates/loading/stale or unavailable data. Selection never changes eligibility or schedules and makes no requests.
 - Replaced the compact icon rail with a stable 280px labeled LayoutPanel/SideNav. On Home, the calendar sits beneath navigation, leaving contests and readiness visible beside it. At 1024px and below, navigation becomes a drawer and the calendar moves into the main page flow. Main gutters and column gaps are 24px (16px on narrow windows); readiness is 320px at desktop sizes.
@@ -72,7 +72,7 @@ Full catalog mapping and decisions: `component-audit.md`. Final measurements, va
 
 Removed the duplicate purple outline applied by the global focus-visible rule to the dashboard search's inner input. The existing field border now becomes a subtle neutral emphasis on focus, without a glow or layout shift. This is scoped to contest search; other keyboard focus indicators are retained.
 
-## Home usability — 2026-09-30
+## Home usability, 2026-09-30
 
 Home-page UI only. Implemented the seven accepted recommendations with delegated contest, readiness/recovery, and independent usability/layout review:
 
@@ -88,7 +88,7 @@ Changed application files are limited to home/page.tsx and home/components: Cont
 
 Validation and final evidence: [home-usability-review.md](home-usability-review.md).
 
-## Settings Astryx migration — 2026-09-30
+## Settings Astryx migration, 2026-09-30
 
 - Rebuilt Hardware, Permissions, Security and About in the same neutral Astryx style as Home. Short accessible tabs, stable associated panels, token spacing, borderless settings cards, and restrained status color replace bespoke layout and decorative treatments.
 - Hardware uses a responsive camera preview/control arrangement with Selector, MetadataList and Banner; microphone and speaker cards use ProgressBar, Slider and neutral buttons. Camera measurements come from the active track; microphone level is a percentage. Removed the unfinished theme placeholder.
@@ -101,7 +101,7 @@ Validation and final evidence: [home-usability-review.md](home-usability-review.
 
 Final validation and screenshots: [Settings review](settings-review.md).
 
-## Device diagnostics — 2026-09-30
+## Device diagnostics, 2026-09-30
 
 - Matched Device to the neutral Home/Settings Astryx style with a scan summary, divided setup checks and responsive metadata widgets.
 - Added meaningful startup integrity status, honest unmeasured-network copy, stale-result feedback, a Settings shortcut, and collapsed technical detail.
@@ -110,7 +110,7 @@ Final validation and screenshots: [Settings review](settings-review.md).
 - Kept application changes scoped to the two Device components and two exact integration edits. API/backend/native behavior remains unchanged.
 - Two independent subagent reviews found and helped resolve summary omissions. Final validation: 339 tests, typecheck/build, 95 browser assertions, 27 captures, 1,839 contrast samples, 20 source checks and WebKit rendering passed. See [Device review](device-review.md) for evidence and limitations.
 
-## Login Astryx migration — 2026-09-30
+## Login Astryx migration, 2026-09-30
 
 - Replaced the decorative split screen with a form-first responsive layout and useful contest preparation guidance, matching Home/Settings in dark and light themes.
 - Added Astryx fields, neutral action, aligned handle suffix, scoped single focus border, accessible error associations and a clear help area.
@@ -118,7 +118,7 @@ Final validation and screenshots: [Settings review](settings-review.md).
 - Two implementation subagents and one independent reviewer completed the work; suffix alignment and main landmark findings were corrected.
 - Validation: 339 tests, typecheck/build, 143 production browser assertions, 32 captures, 328 contrast samples, 42 source checks and WebKit rendering passed. [Full review](login-review.md).
 
-## Live login timeout investigation — 2026-09-30T18:21:36.326762+00:00
+## Live login timeout investigation, 2026-09-30T18:21:36.326762+00:00
 
 - User reported api.amsaccess.com TIMEOUT on the redesigned Login screen.
 - Direct curl outside the app reproduced the failure. Initial DNS lookup timed out once; subsequent router, public resolver and local-stub queries returned 65.2.229.179 quickly.
@@ -128,7 +128,7 @@ Final validation and screenshots: [Settings review](settings-review.md).
 - Previous browser tests intercepted API requests and therefore did not establish live backend availability. They should not be treated as live sign-in verification.
 - Awaiting API hosting/SSH access from user to investigate server availability and restore connectivity. No fix has been claimed or applied to the server.
 
-## Welcome / Enter workspace migration — 2026-09-30
+## Welcome / Enter workspace migration, 2026-09-30
 
 - Matched the landing page to neutral Astryx Home/Login styling with a centered purpose, monochrome Enter workspace action and short credential reminder.
 - Removed unverified System ready/session-security assertions and the decorative entrance timer; kept the theme control accessible in normal flow.
@@ -136,7 +136,7 @@ Final validation and screenshots: [Settings review](settings-review.md).
 - Subagent implementation and independent review completed. Validation: 339 tests, typecheck/build, 115 browser assertions, 14 captures, 70 contrast samples, 14 source checks and WebKit passed. [Full review](welcome-review.md).
 - This UI change does not resolve or claim to resolve the existing API connectivity outage.
 
-## Landing layout refinement — 2026-10-01
+## Landing layout refinement, 2026-10-01
 
 - Studied Astryx centered-hero and AppShellContentOnly templates and adapted their headline/action/supporting-region structure.
 - Fixed the locally overridden display typography, added responsive 29–42px hero type, regular-weight supporting copy, and a 44px entry target.
@@ -144,7 +144,7 @@ Final validation and screenshots: [Settings review](settings-review.md).
 - Independent review passed. Final verification: 339 tests, production build/typecheck, 143 browser assertions, 14 captures, 168 contrast samples and WebKit dark/light/navigation checks passed. Only WelcomeScreen.tsx changed in application source; 260 protected files unchanged.
 - [Updated review and screenshots](welcome-review.md).
 
-## Claude review corrections — 2026-10-01
+## Claude review corrections, 2026-10-01
 
 - Checked every B/S/D/L finding against the current implementation; retained the original review and recorded individual dispositions in [claude-review-resolution.md](../../../claude-review-resolution.md).
 - Restored the slow-transition token, wired five missing tests, removed obsolete Login CSS, strengthened scoped focus, corrected duplicate main landmarks, clarified credentials/proctoring, and fixed Settings tab semantics, copy and unsupported capability claims.
@@ -153,11 +153,11 @@ Final validation and screenshots: [Settings review](settings-review.md).
 - Retained durable pre-slice baselines, created a local working-tree checkpoint and isolated production builds from the running dev server. Historical reports now state their baseline and time scope.
 - Validation: 344 tests, TypeScript/build, 369 browser assertions/97 captures, 44 independent source assertions and three WebKit route renders passed. Independent screenshot review passed. Existing onboarding dry-run hydration warning and API outage remain documented limitations; fixture testing is not native OS or live sign-in certification.
 
-## Onboarding follow-up — 2026-10-01
+## Onboarding follow-up, 2026-10-01
 
 - Migrated the pre-contest setup route to the same Astryx presentation while preserving check behavior and all backend/native code. Detailed changes and final evidence are maintained in [Onboarding UI](../onboarding-ui/README.md).
 - The earlier documented query-dependent onboarding hydration mismatch is addressed by a mount-only presentation scaffold and checked in the production WebKit run. Historical reports retain their original results.
 
-## 2026-10-02 — Home contest list organization
+## 2026-10-02, Home contest list organization
 
 Refined assigned-contest row padding, boundaries, schedule metadata, timing and action alignment. Astryx components and scoped styles; 177 browser checks and typecheck passed. [Details](contest-polish/README.md).

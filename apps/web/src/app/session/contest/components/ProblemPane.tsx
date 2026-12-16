@@ -103,7 +103,7 @@ export const ProblemPane = memo(function ProblemPane({
                 <IconButton
                   label={marked ? "Marked for later" : "Mark for later"}
                   aria-pressed={marked}
-                  tooltip={marked ? "Marked for later — remove reminder" : "Mark for later"}
+                  tooltip={marked ? "Marked for later: remove reminder" : "Mark for later"}
                   variant="secondary"
                   size="sm"
                   icon={

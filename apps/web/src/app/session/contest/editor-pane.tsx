@@ -384,7 +384,7 @@ const contestEditorThemes: Record<ContestEditorThemeId, ContestEditorTheme> = {
 
 const editorThemeCompartment = new Compartment();
 // Reconfigured at the bell. A compartment rather than recreating the view,
-// like the theme and language above — rebuilding the editor at the moment the
+// like the theme and language above, rebuilding the editor at the moment the
 // contest ends would blow away scroll position, selection and undo history.
 const editableCompartment = new Compartment();
 const languageCompartment = new Compartment();
@@ -555,7 +555,7 @@ export function formatActiveEditor(): boolean {
   return activeView ? formatWithNotice(activeView) : false;
 }
 
-/// Fire-and-forget proctoring event to the native audit log. Metadata only —
+/// Fire-and-forget proctoring event to the native audit log. Metadata only,
 /// never clipboard content. No-op (silently) outside Tauri, like the focus-loss
 /// effect in client.tsx.
 function logClipboardEvent(kind: string, detail: string, payload: Record<string, unknown>) {
@@ -623,7 +623,7 @@ function createEditorExtensions(
           len: sel.length,
           severity: "info",
         });
-        return false; // don't block — let CodeMirror copy normally.
+        return false; // don't block, let CodeMirror copy normally.
       },
       cut: (_event, view) => {
         const sel = view.state.sliceDoc(
@@ -637,7 +637,7 @@ function createEditorExtensions(
           len: sel.length,
           severity: "info",
         });
-        return false; // don't block — let CodeMirror cut normally.
+        return false; // don't block, let CodeMirror cut normally.
       },
       paste: (event, _view): boolean => {
         const text = event.clipboardData?.getData("text/plain") ?? "";
@@ -688,7 +688,7 @@ function createEditorExtensions(
     crosshairCursor(),
     highlightActiveLine(),
     highlightSelectionMatches(),
-    // Language extension + its autocomplete — swapped via compartment on language change
+    // Language extension + its autocomplete, swapped via compartment on language change
     languageCompartment.of(resolveLanguageBundle(language)),
     keymap.of([
       {
@@ -781,7 +781,7 @@ export default function EditorPane({
     selectedLanguageRef.current = selectedLanguage;
   }, [selectedLanguage]);
 
-  // Extensions are created once — language and theme are reconfigured via compartments.
+  // Extensions are created once, language and theme are reconfigured via compartments.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const extensions = useMemo(
     () =>
@@ -812,7 +812,7 @@ export default function EditorPane({
     activeNotice = (text) => showPasteNoticeRef.current(text);
     documentTextRef.current = currentCode;
 
-    // Seed the correct language on recreation — the memoised extensions carry the
+    // Seed the correct language on recreation, the memoised extensions carry the
     // language from mount time; subsequent question/tab switches need the current one.
     view.dispatch({
       effects: languageCompartment.reconfigure(resolveLanguageBundle(selectedLanguageRef.current)),

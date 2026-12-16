@@ -1,6 +1,6 @@
 # Contest UI change log
 
-## 2026-10-01 — Astryx workspace
+## 2026-10-01, Astryx workspace
 
 ### Implemented
 
@@ -31,20 +31,20 @@
 
 See [verification overview](README.md) and [independent review](validation/manual-review.md).
 
-## 2026-10-01 — Contest confidence first batch
+## 2026-10-01, Contest confidence first batch
 
 Implemented the accepted first batch: editor read-only propagation, truthful support feedback, distinct draft/submission status, active-file scope, finish review and acknowledgement receipt, and visible recovery feedback. Independent review also corrected a reproduced stale-save completion race, retry acknowledgement loss and unknown-history wording. These are scoped frontend behavior corrections beyond the preceding presentation-only migration; backend/API/native implementations remain unchanged.
 
 See [detailed change log](confidence/CHANGELOG.md) and [verification](confidence/README.md). Later recommendation batches remain unimplemented.
 
-## 2026-10-02 — Workspace tools and result clarity
+## 2026-10-02, Workspace tools and result clarity
 
 Added the requested personal bookmarks, problem limits, persisted workspace resizing and focus/navigation controls, editor font/wrap preferences, and clearer execution results. Corrected run-result attribution and response adaptation while preserving backend/API/native implementations. Changes and evidence: [workspace tools](tools/README.md).
 
-## 2026-10-02 — Contest regression audit
+## 2026-10-02, Contest regression audit
 
 Completed a delegated behavior audit plus integration/layout review. Fixed outgoing draft-save races, local-only/scratch recovery, invalid local buffers, menu/focus glitches and inconsistent resize bounds. Evidence: [audit report](audit/README.md).
 
-## 2026-10-02 — Problem panel organization
+## 2026-10-02, Problem panel organization
 
 Refined title/bookmark placement, limit metadata, section navigation, inset spacing, borders and scoring rows. Added responsive label/value presentation for narrow panels. Presentation only; 91 browser checks and typecheck passed. [Changes and evidence](problem-panel/README.md).

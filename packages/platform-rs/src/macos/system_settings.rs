@@ -226,8 +226,8 @@ fn value_matches(domain: &str, key: &str, current_host: bool, expected: Option<&
     }
 }
 
-/// Make written preferences take effect. cfprefsd first, so every reader —
-/// including the restarted Dock — starts from what is on disk.
+/// Make written preferences take effect. cfprefsd first, so every reader,
+/// including the restarted Dock, starts from what is on disk.
 fn reload_services(reload: &Reload) {
     let _ = Command::new(KILLALL).arg("cfprefsd").bounded_output();
     if reload.dock {
@@ -379,7 +379,7 @@ fn process_alive(pid: u32) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(1)
 }
 
-/// The snapshot belongs to another live instance of this app — an exam in
+/// The snapshot belongs to another live instance of this app, an exam in
 /// progress, not a leftover. Restoring under it would unlock that exam.
 pub(super) fn owner_alive_elsewhere() -> bool {
     let Some(snapshot) = snapshot_path().and_then(|path| load(&path).ok().flatten()) else {

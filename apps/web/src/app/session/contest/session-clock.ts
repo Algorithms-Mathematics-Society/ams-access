@@ -9,7 +9,7 @@
  *
  * The second rule is subtler. When there is no server clock at all, this
  * reports *no clock* rather than guessing. The previous code fell back to
- * "one hour from page load" and rendered it identically to a real deadline —
+ * "one hour from page load" and rendered it identically to a real deadline,
  * so a candidate whose contest metadata failed to load was shown a confident
  * countdown to a time that meant nothing.
  */
@@ -17,13 +17,13 @@
 export type ClockPhase = "before_window" | "verification" | "running" | "ended";
 
 export type ClockSnapshot = {
-  /** Epoch ms. Null when there is no deadline — see `untimed` for which kind. */
+  /** Epoch ms. Null when there is no deadline, see `untimed` for which kind. */
   endsAtMs: number | null;
   /** The server's own view, which outranks anything derived locally. */
   phase: ClockPhase;
   /**
-   * The server has answered and the answer is "this contest has no deadline"
-   * — a practice contest, which is deliberately unlimited.
+   * The server has answered and the answer is "this contest has no deadline":
+   * a practice contest, which is deliberately unlimited.
    *
    * A third state, because a null `endsAtMs` had been carrying two meanings:
    * "we have not been told yet" and "there is nothing to tell". Both rendered
@@ -46,7 +46,7 @@ export function remainingMs(snapshot: ClockSnapshot, nowMs: number): number | nu
  * `phase` is checked first and on its own: the server saying "ended" is
  * authoritative even if the local deadline has not passed, which is what
  * closes the gap for a client whose clock is behind. A null deadline is *not*
- * a bell — not knowing when the exam ends must never end it.
+ * a bell, not knowing when the exam ends must never end it.
  */
 export function isBell(snapshot: ClockSnapshot, nowMs: number): boolean {
   if (snapshot.phase === "ended") return true;
@@ -70,7 +70,7 @@ export function formatRemaining(ms: number | null): string {
  * Whether the paper should be open.
  *
  * Distinct from `isBell`: during the verification window a session exists and
- * the proctor is arming itself, but the statements are withheld — the server
+ * the proctor is arming itself, but the statements are withheld, the server
  * 409s `getProblem` outside RUNNING, and this is what lets the room say
  * "opens in HH:MM:SS" instead of showing a load error.
  */

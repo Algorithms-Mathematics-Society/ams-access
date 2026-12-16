@@ -1,4 +1,4 @@
-# Contest audit changes — 2026-10-02
+# Contest audit changes, 2026-10-02
 
 - `client.tsx`: immutable per-question save jobs, outgoing file snapshots, all-question workspace recovery, local buffering of unsaved edits and retention of scratch work after acknowledged writes.
 - `draft-workspace.ts` and tests: bounded save queue, recovery precedence, complete workspace restoration, malformed storage coverage.

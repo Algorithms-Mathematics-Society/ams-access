@@ -102,7 +102,7 @@ export function CloseAppButton() {
               releaseRestoreStatus(result)?.items.map((item, index) => (
                 <Text key={index} type="supporting">
                   {item.label}
-                  {item.fix_command ? ` — Recovery: ${item.fix_command}` : ""}
+                  {item.fix_command ? `. Recovery: ${item.fix_command}` : ""}
                 </Text>
               ))}
             <HStack gap={3} wrap="wrap" justify="end">

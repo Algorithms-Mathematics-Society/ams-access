@@ -9,7 +9,7 @@
   `pkexec /bin/sh -c <install-script>`, which uses the built-in
   org.freedesktop.policykit.exec action (always prompts for admin auth). This
   file is provided so a packaged build can optionally register a *dedicated*
-  action — narrower than blanket pkexec — that authorizes only the helper
+  action, narrower than blanket pkexec, that authorizes only the helper
   install. To use it, install this file to
   /usr/share/polkit-1/actions/com.ams.access.networkhelper.policy and invoke
   pkexec against an install wrapper guarded by this action id.

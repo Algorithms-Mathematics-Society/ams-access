@@ -19,7 +19,7 @@ except (ImportError, ValueError) as error:
 if not Gtk.init_check()[0]:
     sys.exit("WebKit RTC probe requires access to the active desktop display.")
 
-window = Gtk.Window(title="AMS Access — local WebKit RTC check")
+window = Gtk.Window(title="AMS Access: local WebKit RTC check")
 window.set_default_size(480, 120)
 view = WebKit2.WebView()
 settings = view.get_settings()

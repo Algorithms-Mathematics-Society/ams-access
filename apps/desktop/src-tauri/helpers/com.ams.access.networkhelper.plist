@@ -34,7 +34,7 @@
     <key>UserName</key>
     <string>root</string>
 
-    <!-- Route daemon output to a fixed log — inspect with: tail -f /var/log/ams-access-helper.log -->
+    <!-- Route daemon output to a fixed log, inspect with: tail -f /var/log/ams-access-helper.log -->
     <key>StandardOutPath</key>
     <string>/var/log/ams-access-helper.log</string>
     <key>StandardErrorPath</key>

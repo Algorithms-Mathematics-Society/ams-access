@@ -1,4 +1,4 @@
-# Dashboard review — 2026-09-30
+# Dashboard review, 2026-09-30
 
 Accepted for this UI-only scope after source, production-build, browser, native-rendering and visual checks.
 

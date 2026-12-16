@@ -4,13 +4,13 @@
 > [the candidate UI guide](../../../apps/web/UI.md). Earlier test totals,
 > screenshots and proposed changes are not a current pass or an active task.
 
-# Dashboard UI — accepted review
+# Dashboard UI, accepted review
 
-Latest app-page follow-up: [Pre-contest onboarding](../onboarding-ui/README.md) — Astryx setup screens, reviewed scrolling/recovery states, and production hydration correction.
+Latest app-page follow-up: [Pre-contest onboarding](../onboarding-ui/README.md), Astryx setup screens, reviewed scrolling/recovery states, and production hydration correction.
 
-Latest update: **[Claude review resolutions](../../../claude-review-resolution.md)** — confirmed defects corrected, 344 tests and 369 browser assertions passed, with independent source/visual review.
+Latest update: **[Claude review resolutions](../../../claude-review-resolution.md)**, confirmed defects corrected, 344 tests and 369 browser assertions passed, with independent source/visual review.
 
-Previous update: **[Welcome Astryx review](welcome-review.md)** — template-guided hero layout with stronger typography, a compact preparation guide and preserved navigation. [Login review](login-review.md) · [Device review](device-review.md) · [Settings review](settings-review.md).
+Previous update: **[Welcome Astryx review](welcome-review.md)**, template-guided hero layout with stronger typography, a compact preparation guide and preserved navigation. [Login review](login-review.md) · [Device review](device-review.md) · [Settings review](settings-review.md).
 
 Completed 2026-09-30. The app is served at **http://localhost:3000** with hot reload; the existing native desktop process remains running.
 
