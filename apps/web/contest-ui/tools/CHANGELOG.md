@@ -1,4 +1,4 @@
-# Contest workspace tools — 2026-10-02
+# Contest workspace tools, 2026-10-02
 
 This implements the next approved contestant-facing batch. Scope is the contest frontend, local preferences, test registration, verification and documentation. Backend/API/native implementations are unchanged.
 

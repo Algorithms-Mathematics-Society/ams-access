@@ -1,4 +1,4 @@
-# Independent review — contest confidence first batch
+# Independent review, contest confidence first batch
 
 Reviewed 1 October 2026 by a verification agent that did not edit application source. **Approved for this frontend batch**, with the limitations below.
 

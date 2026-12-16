@@ -1,4 +1,4 @@
-# Onboarding progress follow-up — 2026-10-01
+# Onboarding progress follow-up, 2026-10-01
 
 The bar's numeric value already updated. Its neutral fill was effectively invisible against the track: RGB 119 versus RGB 118. The fix uses the existing theme's high-contrast foreground variant, with a visible completed-step count and matching accessible value text. The same correction applies to microphone activity and face-capture progress.
 
@@ -13,17 +13,17 @@ The bar's numeric value already updated. Its neutral fill was effectively invisi
 
 ## Accepted verification
 
-| Check | Result |
-| --- | --- |
-| Full regression suite | 362 passed, including 8 progress and 10 transition regression tests |
-| Browser checks | 159 passed; 10 screenshots at 1280×800 and 320×640 |
-| Runtime/console errors | None in accepted run |
-| Progress geometry and contrast | Numeric value matches rendered width at every step; fill/track contrast exceeds 3:1 |
-| Stage transitions | Real completion callbacks exercised with duplicate and late invocations; each advances once |
-| Retry and interruption | Real Run checks again action resets displayed progress; interrupted transition does not leave the new stage dim |
-| Meters | Microphone updates 25→75; face progress renders 45; values match actual fill width |
-| Production build | Passed, including TypeScript; isolated copy preserves live hot reload |
-| Source audit | 133 passed; four existing source files changed from this follow-up baseline, all within onboarding |
+| Check                          | Result                                                                                                          |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| Full regression suite          | 362 passed, including 8 progress and 10 transition regression tests                                             |
+| Browser checks                 | 159 passed; 10 screenshots at 1280×800 and 320×640                                                              |
+| Runtime/console errors         | None in accepted run                                                                                            |
+| Progress geometry and contrast | Numeric value matches rendered width at every step; fill/track contrast exceeds 3:1                             |
+| Stage transitions              | Real completion callbacks exercised with duplicate and late invocations; each advances once                     |
+| Retry and interruption         | Real Run checks again action resets displayed progress; interrupted transition does not leave the new stage dim |
+| Meters                         | Microphone updates 25→75; face progress renders 45; values match actual fill width                              |
+| Production build               | Passed, including TypeScript; isolated copy preserves live hot reload                                           |
+| Source audit                   | 133 passed; four existing source files changed from this follow-up baseline, all within onboarding              |
 
 [Browser manifest](progress-evidence/2026-10-01T17-03-18-993Z/manifest.json) · [Tests](validation/progress-tests.log) · [Source audit](validation/progress-source-review.json) · [Build](progress-validation/build.log)
 

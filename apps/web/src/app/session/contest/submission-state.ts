@@ -327,7 +327,7 @@ export function normalizeSubmissionVerdict(attempt: SubmissionAttemptRecord): Ru
     case "IE":
       return verdict;
     default:
-      // "judging never completed" — the server's own name for it. This was
+      // "judging never completed", the server's own name for it. This was
       // `attempt.status === "FAILED" ? "IE" : "IE"`, a tautology that dressed
       // an unhandled case up as a considered one.
       return "SE";
@@ -354,7 +354,7 @@ export function normalizeAttemptForRunResult(attempt: SubmissionAttemptRecord): 
 /**
  * Refresh the Output panel's run result from a fetched RAW attempts list
  * (runs included). STRICTLY id-keyed: returns the normalized row matching
- * prev.id, else prev unchanged. NO fallback to any other attempt — the old
+ * prev.id, else prev unchanged. NO fallback to any other attempt, the old
  * `?? filtered[0]` fallback displayed the newest SUBMISSION in the run panel
  * (repro-proven misattribution). See design 2026-07-04-runresult-crosswrite-fix.
  */
@@ -372,12 +372,12 @@ export function resolveRunResultRefresh(
  *
  * Exported and pure so it can be tested, and so the room has no reason to keep
  * a *stored* per-problem list. It used to keep one, written by `fetchSubmissions`
- * from whatever `activeQ` was when the request was issued — and a request
+ * from whatever `activeQ` was when the request was issued, and a request
  * outlives the problem it was issued for. Submitting on A arms a 2s poll;
  * switch to B while it is in flight and A's reply lands and repaints B's
  * Attempts panel with A's history. The stored copy even had a
  * `submissionsListQId` beside it recording which problem it described, but only
- * the Submit button ever consulted it — never the panel that drew the rows.
+ * the Submit button ever consulted it, never the panel that drew the rows.
  *
  * Derived state cannot disagree with the problem on screen, so the whole class
  * of bug goes away rather than being guarded against.

@@ -1,6 +1,6 @@
 # Pre-contest onboarding UI change log
 
-## 2026-10-01 — Astryx presentation migration
+## 2026-10-01, Astryx presentation migration
 
 Scope: the onboarding route and its shared presentation components, twelve check/review components, progress and rehearsal summary. Application edits are limited to sixteen existing onboarding files. Backend, API-client, policy/support helpers, security commands, media ownership, face detection, timers and stage advancement are preserved.
 
@@ -14,15 +14,15 @@ Scope: the onboarding route and its shared presentation components, twelve check
 
 ### Stage changes
 
-| Screens | Presentation changes |
-| --- | --- |
-| Fullscreen, display, keyboard | Measured metadata, compact status rows and readable recovery actions; removed unmeasured capability claims. |
-| Environment, apps, virtualization | Clear checking/unavailable/flagged states and wrapping process details; removed fake Linux/x86 metadata. |
-| Camera, face, presence | Responsive previews, aligned guidance and feedback, wrapping fallback action. Face canvas keeps its original 320×240 intrinsic geometry and detection coordinates. |
-| Microphone | Live input activity using Astryx ProgressBar. Removed the invented decibel threshold and unmeasured background-noise claims; access/advance behavior is unchanged. Replaced the built-in dim label after a measured contrast failure. |
-| Connection | Clear progress and helper feedback. Missing latency reads Not measured instead of nullms. Existing probe/helper behavior is unchanged. |
-| Final review and entry | Neutral result labels, accurate blocked/incomplete/warning/success banner, preserved Continue visibility guard. Waiting/preparation wording no longer promises completion before the existing state confirms it. |
-| Rehearsal results | Visible missing results are Not checked; review/transition steps are not presented as measured checks. Preserved the existing Help request payload and actions. |
+| Screens                           | Presentation changes                                                                                                                                                                                                                  |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fullscreen, display, keyboard     | Measured metadata, compact status rows and readable recovery actions; removed unmeasured capability claims.                                                                                                                           |
+| Environment, apps, virtualization | Clear checking/unavailable/flagged states and wrapping process details; removed fake Linux/x86 metadata.                                                                                                                              |
+| Camera, face, presence            | Responsive previews, aligned guidance and feedback, wrapping fallback action. Face canvas keeps its original 320×240 intrinsic geometry and detection coordinates.                                                                    |
+| Microphone                        | Live input activity using Astryx ProgressBar. Removed the invented decibel threshold and unmeasured background-noise claims; access/advance behavior is unchanged. Replaced the built-in dim label after a measured contrast failure. |
+| Connection                        | Clear progress and helper feedback. Missing latency reads Not measured instead of nullms. Existing probe/helper behavior is unchanged.                                                                                                |
+| Final review and entry            | Neutral result labels, accurate blocked/incomplete/warning/success banner, preserved Continue visibility guard. Waiting/preparation wording no longer promises completion before the existing state confirms it.                      |
+| Rehearsal results                 | Visible missing results are Not checked; review/transition steps are not presented as measured checks. Preserved the existing Help request payload and actions.                                                                       |
 
 ### Hydration and accessibility
 
@@ -44,8 +44,7 @@ Scope: the onboarding route and its shared presentation components, twelve check
 
 Accepted verification: 344 tests, TypeScript/production export, 137 source checks, 572 browser assertions across 97 states, 701 passing contrast samples and 13 production WebKit captures. Independent visual review approved the final layout, including wheel-accessible lower actions. See [README](README.md) and [independent review](review.md) for evidence and limits.
 
-
-## 2026-10-01 — Progress and transition follow-up
+## 2026-10-01, Progress and transition follow-up
 
 - The main bar value already changed with completed checks, but the neutral fill (RGB 119) and track (RGB 118) were visually indistinguishable. Applied the existing theme’s high-contrast foreground variant to setup, microphone and face-capture progress. No new brand color or global theme override.
 - Added a visible and accessible completed-step count. Secure entry stays pending at 12/13; the UI does not invent a completed entry.

@@ -117,7 +117,7 @@ function toInvitedContest(contest: ContestSummary): InvitedContest {
     question_count: contest.problems.length,
     verification_window_minutes: contest.verification_window_minutes,
     // Dropped here until now, so the practice card and the graded card were
-    // indistinguishable — a candidate had no way to tell which one counted.
+    // indistinguishable, a candidate had no way to tell which one counted.
     is_practice: contest.is_practice,
   };
 }
@@ -328,7 +328,7 @@ export default function HomePage() {
         // The readiness report is the verdict: it knows the contest policy
         // (restricted apps are advisory on macOS) and the real keyboard
         // permission. This scan only fills checks the report has not reached
-        // yet and refreshes what it measured, without changing severity —
+        // yet and refreshes what it measured, without changing severity,
         // overwriting it made a row flip between "needs action" and advisory,
         // and reported keyboard lockdown as passed without Accessibility.
         const supported =
@@ -383,7 +383,7 @@ export default function HomePage() {
     contestsQueryKey,
     async () => {
       // Whose contests these are comes from the participant token, not from a
-      // `?email=` parameter — the old endpoint took the identity as a query
+      // `?email=` parameter, the old endpoint took the identity as a query
       // string, which made it both spoofable and dependent on an address the
       // platform does not have for a slip-authenticated candidate.
       const contests = await listContests();
@@ -622,18 +622,18 @@ export default function HomePage() {
       const deviceId = getOrCreateDeviceId();
 
       // Live proctor "resolve" channel: organizer-issued override grants
-      // loosen specific checks for this device. Fetch is best-effort — no
+      // loosen specific checks for this device. Fetch is best-effort: no
       // endpoint / offline simply means the base policy applies.
       const overrides = contestId
         ? await fetchOrganizerOverrides(API_URL, contestId, deviceId, participantToken() ?? "")
         : [];
       if (isCancelled()) return;
-      // Pass the OS so platform-conditioned policy applies — without it the gate
+      // Pass the OS so platform-conditioned policy applies, without it the gate
       // used the platform-less defaults and hard-blocked macOS keyboard lockdown
       // (which is meant to be advisory on macOS). Also lets the Windows-only
       // display/RDP checks enforce here, matching the onboarding gate.
       // `label`, not `os`. `os` is the bare "windows", which cannot say
-      // whether this build was meant to raise a firewall — so the policy left
+      // whether this build was meant to raise a firewall, so the policy left
       // the platform check required+blocking and every ordinary unelevated
       // contestant saw a red "Platform compatibility" in Required checks.
       // Falls back to `os` for an older shell that has no `label`.
@@ -658,8 +658,8 @@ export default function HomePage() {
       }
 
       const report = await runSessionReadiness({
-        // Run it. Skipping the probe did not make network readiness advisory —
-        // the policy already does that — it only meant the check had no result,
+        // Run it. Skipping the probe did not make network readiness advisory,
+        // the policy already does that: it only meant the check had no result,
         // which the report then recorded as a failure and the log printed as
         // "FAIL - readiness probe did not return a result". Advisory means it
         // must not *block*, not that it must not be *measured*.

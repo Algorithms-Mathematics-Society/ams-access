@@ -109,7 +109,7 @@ jobs:
             libayatana-appindicator3-dev
 
       # tauri-build validates that frontendDist (apps/web/out) exists at compile
-      # time. The Rust gate does not need real frontend assets — an empty dir is
+      # time. The Rust gate does not need real frontend assets, an empty dir is
       # enough and avoids a full Node/Next build on every Rust-only PR.
       - name: Create placeholder frontend dist
         shell: bash
@@ -171,7 +171,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # Every package's tests, not just @ams/web. The policy-parity test lives
-      # in @ams/api-client and would otherwise never run — which is exactly
+      # in @ams/api-client and would otherwise never run, which is exactly
       # how the Rust and TypeScript policy builders were free to drift.
       - name: Lint (rules of hooks)
         # A hook below an early return is a crash, not a warning: React throws
@@ -286,7 +286,7 @@ jobs:
     # once ran `tauri build`. This runs the real bundler and asserts an
     # installer came out, uploading nothing.
     #
-    # macOS is here even though it is dormant in the release matrix — it is
+    # macOS is here even though it is dormant in the release matrix: it is
     # the only thing that compiles platform-rs/src/macos/mod.rs, and dropping
     # it from both would let that code rot until the Apple agreement lands.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
@@ -559,7 +559,7 @@ jobs:
           name: deb-for-smoke
           path: deb
 
-      - name: Install, verify, remove — on a clean image
+      - name: Install, verify, remove on a clean image
         run: |
           set -eux
           docker run --rm -v "$PWD/deb:/deb:ro" -v "$PWD/scripts:/checks:ro" ubuntu:22.04 bash -eux -c '
@@ -645,7 +645,7 @@ jobs:
   msix:
     # The Store build, packaged for real.
     #
-    # Tauri has no MSIX target, so this is `makeappx` over a staged directory —
+    # Tauri has no MSIX target, so this is `makeappx` over a staged directory,
     # which means nothing about it is verified by the other jobs. It is a
     # separate job rather than a matrix entry on bundle-smoke because it
     # packages with makeappx instead of Tauri's bundler.
@@ -728,7 +728,7 @@ jobs:
           $exe = "target/x86_64-pc-windows-msvc/release/ams-access.exe"
           $text = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($exe))
           if ($text -match "requireAdministrator") {
-            Write-Error "binary requires elevation — asInvoker should be the default"
+            Write-Error "binary requires elevation: asInvoker should be the default"
             exit 1
           }
           if ($text -notmatch "asInvoker") {
@@ -771,7 +771,7 @@ jobs:
           }
           # The blazeface model and the tfjs WASM backends are NOT staged as
           # files. They live in apps/web/public, so the static export carries
-          # them and `frontendDist` compiles them into the executable — which
+          # them and `frontendDist` compiles them into the executable, which
           # is why `resources/` in the package holds an icon and nothing else,
           # and why the exe is ~16 MB rather than ~2 MB.
           #
@@ -787,7 +787,7 @@ jobs:
             $zip2.Dispose()
           }
           if ($exeSize -lt 8MB) {
-            Write-Error "ams-access.exe is only $([math]::Round($exeSize/1MB,1)) MB — too small to contain the embedded frontend (blazeface model, tfjs backends)"
+            Write-Error "ams-access.exe is only $([math]::Round($exeSize/1MB,1)) MB, too small to contain the embedded frontend (blazeface model, tfjs backends)"
             exit 1
           }
           Write-Host "OK: $($names.Count) entries, exe $([math]::Round($exeSize/1MB,1)) MB"

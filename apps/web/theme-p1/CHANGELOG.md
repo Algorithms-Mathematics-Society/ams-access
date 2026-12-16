@@ -1,4 +1,4 @@
-# P1 change log — shared theme and primitives
+# P1 change log, shared theme and primitives
 
 Started 2026-09-30. Status: complete and independently reviewed. Scope: Phase 1 of `exectuion-page-wise.md`. P0 baselines remain immutable; page-specific redesigns continue in P2–P8.
 

@@ -1,4 +1,4 @@
-// Submit-button derivation — SUBMIT state only, decoupled from autosave by
+// Submit-button derivation, SUBMIT state only, decoupled from autosave by
 // construction: SubmitButtonState has NO save field, and the committed test
 // scans this module's source for save identifiers. The save indicators (top
 // pill + footer, via deriveSaveIndicator) own save state; this button never

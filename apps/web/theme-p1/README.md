@@ -4,17 +4,17 @@
 > [the candidate UI guide](../../../apps/web/UI.md). Earlier test totals,
 > screenshots and proposed changes are not a current pass or an active task.
 
-# P1 — shared theme and primitives
+# P1, shared theme and primitives
 
 P1 installs the neutral Access theme, locally bundled Geist fonts, and shared Astryx controls. The native desktop development app uses `http://localhost:3000` with hot reload. Page-specific layout redesigns continue in P2–P8.
 
 ## Change record and review
 
-- [Detailed change log](CHANGELOG.md) — scope, decisions, compatibility fixes, commands and verification.
-- [Theme implementation log](theme-log.md) — canonical palette, CLI generation, cascade and fallback.
-- [Primitive implementation log](primitives-log.md) — shared controls and preserved caller contracts.
-- [Independent review](review.md) — source review, findings, fixes and evidence limits.
-- [Execution plan](../../../exectuion-page-wise.md) — phase status and subsequent work.
+- [Detailed change log](CHANGELOG.md), scope, decisions, compatibility fixes, commands and verification.
+- [Theme implementation log](theme-log.md), canonical palette, CLI generation, cascade and fallback.
+- [Primitive implementation log](primitives-log.md), shared controls and preserved caller contracts.
+- [Independent review](review.md), source review, findings, fixes and evidence limits.
+- [Execution plan](../../../exectuion-page-wise.md), phase status and subsequent work.
 
 ## Implemented
 

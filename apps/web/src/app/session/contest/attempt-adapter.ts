@@ -2,8 +2,8 @@
  * The API's submission shape, in the one the contest room reads.
  *
  * The room was fed `listMySubmissions()` through an `as unknown as` cast. The
- * two types share almost no field names — `uid` vs `id`, `problem_label` vs
- * `problem_id`, `verdict` vs `final_verdict` — so every filter keyed on them
+ * two types share almost no field names, `uid` vs `id`, `problem_label` vs
+ * `problem_id`, `verdict` vs `final_verdict`, so every filter keyed on them
  * matched nothing and the Attempts panel was permanently empty, along with
  * the verdict chips, the question-rail badges, the judging lockout and the
  * late-verdict recovery. TypeScript could not object, because the cast told
@@ -18,7 +18,7 @@
  * error.
  *
  * **`attempt_no` does not exist.** Submissions are contest-scoped server-side
- * and carry no per-problem ordinal, so it is synthesised here — by problem,
+ * and carry no per-problem ordinal, so it is synthesised here, by problem,
  * oldest first.
  */
 

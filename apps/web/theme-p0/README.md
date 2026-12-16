@@ -4,7 +4,7 @@
 > [the candidate UI guide](../../../apps/web/UI.md). Earlier test totals,
 > screenshots and proposed changes are not a current pass or an active task.
 
-# P0 — theme migration preparation
+# P0, theme migration preparation
 
 The app is running at **http://localhost:3000** with Next.js hot reload. P0 establishes the evidence and implementation contract for the neutral GetCracked-inspired theme with minimal purple. The visual theme installation begins in P1.
 

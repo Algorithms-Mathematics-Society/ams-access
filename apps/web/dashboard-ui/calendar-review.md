@@ -22,7 +22,7 @@ The independent subagent reviewed source boundaries and desktop/narrow screensho
 - Responsive layout: 42 checks, 14 screenshots across 1440, 1280, 1024, 800, 390 and 320px widths. Verified calendar grid bounds, narrow readiness controls, shared gutters, action alignment, and minimum 24px Resolve targets.
 - Text contrast: 560 enabled visible samples, minimum 6.51:1. This targeted audit is not a complete accessibility certification.
 - Existing source-preservation checks: 20 passed. Two additional AST comparisons confirm unchanged Help submit payload/transport/response handling and resume approval/verification guards.
-- WebKitGTK 2.52.6: six stages passed on the production export—desktop/narrow dashboard, readiness dialog, Help above readiness, closing Help alone, then closing readiness. Browser fixtures only; native security commands and real permission flows were not invoked.
+- WebKitGTK 2.52.6: six stages passed on the production export: desktop/narrow dashboard, readiness dialog, Help above readiness, closing Help alone, then closing readiness. Browser fixtures only; native security commands and real permission flows were not invoked.
 - Independent subagent source and visual review: approved after the recorded fixes.
 
 No test browser sends requests to a real backend; fixtures exist only inside disposable browser sessions. The only recorded browser exception category is the pre-existing denied-media `NotAllowedError: Permission denied`.

@@ -13,15 +13,15 @@ Completed 2026-09-30. UI-only changes; requests, entry policy, timers, callbacks
 - Navigation becomes a drawer at 1024 px, preserving a useful two-column dashboard at that window width. Narrower layouts wrap without horizontal scrolling.
 - Preflight header now uses the same 24 px gutter as its contents. Label/progress, title and supporting text no longer compete with a fixed-width score block or nested padding.
 
-## Measured desktop difference — 1280 × 800
+## Measured desktop difference, 1280 × 800
 
-| Region | Before | After |
-| --- | ---: | ---: |
+| Region              | Before |  After |
+| ------------------- | -----: | -----: |
 | Contest section top | 257 px | 181 px |
-| Readiness bottom | 884 px | 736 px |
-| Recovery bottom | 919 px | 770 px |
-| Readiness height | 627 px | 555 px |
-| Recovery height | 232 px | 147 px |
+| Readiness bottom    | 884 px | 736 px |
+| Recovery bottom     | 919 px | 770 px |
+| Readiness height    | 627 px | 555 px |
+| Recovery height     | 232 px | 147 px |
 
 The normal two-contest fixture now fits the complete readiness and recovery sections in this desktop viewport, with at least 24 px below them. More contests and longer content remain scrollable.
 
