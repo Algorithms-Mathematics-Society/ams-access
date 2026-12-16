@@ -14,6 +14,11 @@ test("the pre-Run hint says what a Run checks in each case", () => {
     emptyRunHint({ custom: false, showRun: true, noExamples: true, sampleTests: 0 }),
     "This problem has no sample tests. Run checks your code against the hidden tests and is not a submission; Submit to score."
   );
+  // Mutant H1: one marked sample test is enough.
+  assert.match(
+    emptyRunHint({ custom: false, showRun: true, noExamples: true, sampleTests: 1 }),
+    /its sample tests/
+  );
   const marked = emptyRunHint({ custom: false, showRun: true, noExamples: true, sampleTests: 2 });
   assert.doesNotMatch(marked, /hidden tests/);
   assert.match(marked, /sample tests/);

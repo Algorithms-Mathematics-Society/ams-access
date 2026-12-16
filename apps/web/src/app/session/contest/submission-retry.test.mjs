@@ -1921,3 +1921,48 @@ test("other refusals do not go to the sign-in check", async () => {
     assert.equal(f.state.authRefused.length, 0, `status ${status}`);
   }
 });
+
+// Mutants S4, S5 (review of #541): on a multi-file problem a kept request
+// whose files alone, or whose entrypoint alone, differ from the editor's is
+// not the editor's code, so its replay is announced and labelled.
+test("a multi-file replay differs when only its files or only its entrypoint differ", () => {
+  const files = [
+    { path: "main.cpp", content: "int main() {}" },
+    { path: "lib.cpp", content: "int f() { return 1; }" },
+  ];
+  const workspace = (sourceFiles, entrypoint) => ({
+    source_files: sourceFiles,
+    entrypoint,
+    compilation_units: sourceFiles.map((file) => file.path),
+  });
+  const kept = {
+    sessionId: "s",
+    problemLabel: "A",
+    idempotencyKey: "k",
+    ...sendableDraft("cpp17", "int main() {}", workspace(files, "main.cpp")),
+  };
+  assert.equal(
+    replayDiffers(kept, sendableDraft("cpp17", "int main() {}", workspace(files, "main.cpp"))),
+    false
+  );
+  const otherLib = [files[0], { path: "lib.cpp", content: "int f() { return 2; }" }];
+  const onlyFiles = sendableDraft("cpp17", "int main() {}", workspace(otherLib, "main.cpp"));
+  assert.equal(replayDiffers(kept, onlyFiles), true, "only the files differ");
+  assert.equal(replayArmed("k", kept, onlyFiles), true);
+  const onlyEntry = sendableDraft("cpp17", "int main() {}", workspace(files, "lib.cpp"));
+  assert.equal(replayDiffers(kept, onlyEntry), true, "only the entrypoint differs");
+  assert.equal(replayArmed("k", kept, onlyEntry), true);
+});
+
+// Mutant S13: a stored record of another session is never this session's.
+test("a stored retry record of another session is not read as this session's", () => {
+  const record = JSON.stringify({
+    sessionId: "other",
+    problemLabel: "A",
+    language: "cpp17",
+    source: "x",
+    idempotencyKey: "k",
+  });
+  assert.equal(readRetryRecord(record, "s", "A", undefined), null);
+  assert.equal(readRetryRecord(record, "other", "A", undefined)?.idempotencyKey, "k");
+});

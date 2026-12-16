@@ -77,3 +77,36 @@ test("the camera-off warning's trap pauses under a critical overlay", () => {
   assert.match(call, /!criticalOverlayActive/);
   assert.match(call, /cancelMediaToggle/);
 });
+
+// Mutant N5 (review of #541): once the paper is over the finish receipt owns
+// the screen, and a pending announcement is not shown over it.
+test("a pending announcement is not shown once the paper is over", () => {
+  const start = source.indexOf("  const announcementOverlay =");
+  const end = source.indexOf("\n  );", start) + "\n  );".length;
+  assert.ok(start > 0 && end > start);
+  const js = ts.transpileModule(`${source.slice(start, end)}\nreturn announcementOverlay;`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  }).outputText;
+  const render = (timeUpState) =>
+    new Function(
+      "React",
+      "AnnouncementOverlay",
+      "pendingAnnouncement",
+      "timeUpState",
+      "acknowledgeCurrent",
+      "ackBusy",
+      "announcementDialogRef",
+      js
+    )(
+      { createElement: (type, props) => ({ type, props }) },
+      "AnnouncementOverlay",
+      { uid: "a1" },
+      timeUpState,
+      () => {},
+      false,
+      { current: null }
+    );
+  assert.equal(render("idle").type, "AnnouncementOverlay");
+  for (const state of ["submitting", "submitted", "closed", "error"])
+    assert.ok(!render(state), `shown over the finish receipt (${state})`);
+});

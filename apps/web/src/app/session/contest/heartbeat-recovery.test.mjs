@@ -720,3 +720,29 @@ test("an announcement for another loaded contest is still dropped", async () => 
   assert.deepEqual(h.state.announcements, []);
   stop();
 });
+
+// Mutants U4, U5 (review of #541): once the room has signed out, or is gone,
+// a late 401 from Submit or Run neither signs out again nor schedules a check.
+test("a 401 from Submit after the sign-out or after the room is gone does nothing", async () => {
+  const h = harness();
+  const stop = h.start(true);
+  h.requests[0].reject(new h.ProctorApiError(401));
+  await flush();
+  await h.confirmUnauthorized();
+  assert.deepEqual(h.redirects, ["/login"]);
+  h.clock.now += 10 * AUTH_RECHECK_MS;
+  h.authRefusedRef.current(new h.ProctorApiError(401));
+  await flush();
+  assert.deepEqual(h.redirects, ["/login"], "signed out twice");
+  stop();
+  const later = harness();
+  const stopLater = later.start(true);
+  const handler = later.authRefusedRef.current;
+  stopLater();
+  assert.notEqual(later.authRefusedRef.current, handler, "the gone room's handler is still wired");
+  const timers = later.timers.length;
+  later.authRefusedRef.current(new later.ProctorApiError(401));
+  handler(new later.ProctorApiError(401));
+  assert.equal(later.timers.length, timers, "a gone room scheduled a recheck");
+  assert.deepEqual(later.redirects, []);
+});
