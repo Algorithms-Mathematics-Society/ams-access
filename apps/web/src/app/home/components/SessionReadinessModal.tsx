@@ -547,8 +547,8 @@ export function SessionReadinessModal({
                 </Text>
                 <Text color="secondary">
                   Still failing after you turn it on? Quit and reopen AMS Access, since macOS
-                  applies some grants only to a new launch. If it is already on, select it, click –,
-                  add it again with +, then reopen.
+                  applies some grants only to a new launch. If it is already on, select it, click
+                  the minus button, add it again with the plus button, then reopen.
                 </Text>
                 <HStack gap={2} wrap="wrap">
                   <Button

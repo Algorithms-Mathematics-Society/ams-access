@@ -440,3 +440,10 @@ test("resolve support copy reports unavailable or denied clipboard and only ackn
       assert.match(state.notice, mode === "missing" ? /unavailable/ : /denied/);
   }
 });
+
+test("the keyboard-permission hint names the minus and plus buttons without a dash", () => {
+  const modal = readFileSync(new URL("./SessionReadinessModal.tsx", import.meta.url), "utf8");
+  assert.ok(!modal.includes("–"), "no en dash in the readiness modal");
+  assert.match(modal, /click\s+the\s+minus\s+button/);
+  assert.match(modal, /add\s+it\s+again\s+with\s+the\s+plus\s+button/);
+});

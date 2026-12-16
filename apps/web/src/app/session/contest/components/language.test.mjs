@@ -11,6 +11,7 @@ import {
   WORKER_SUPPORTED_LANGUAGES,
   defaultCppStarter,
   defaultStarterFor,
+  attemptLanguageLabel,
   isPristineStarter,
 } from "./language.ts";
 
@@ -60,4 +61,13 @@ test("a touched editor is never overwritten by a language change", () => {
       assert.equal(isPristineStarter(edited), false, JSON.stringify(edited));
     }
   }
+});
+
+test("an attempt's language id gets the picker's label, unknown ids stay as they are", () => {
+  assert.equal(attemptLanguageLabel("cpp17"), "C++17");
+  assert.equal(attemptLanguageLabel("cpp23"), "C++23");
+  assert.equal(attemptLanguageLabel("pypy3"), "PyPy3");
+  assert.equal(attemptLanguageLabel("c"), "C");
+  assert.equal(attemptLanguageLabel("cpp"), "C++17");
+  assert.equal(attemptLanguageLabel("zig"), "zig");
 });

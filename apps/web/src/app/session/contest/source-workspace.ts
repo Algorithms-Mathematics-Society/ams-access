@@ -45,7 +45,7 @@ export function sourceWorkspaceError(
 ): string | null {
   const files = workspace.source_files;
   if (!files.length || files.length > MAX_SOURCE_FILES)
-    return `A workspace needs 1–${MAX_SOURCE_FILES} source files.`;
+    return `A workspace needs 1 to ${MAX_SOURCE_FILES} source files.`;
   const seen = new Set<string>();
   const paths: string[] = [];
   let total = 0;
