@@ -38,7 +38,7 @@ function PreflightCheckItem({
 }) {
   // Same correction as ReadinessItem: "Checking..." means the scan is still
   // running, and nothing else. A check that failed advisorily, or that this
-  // machine cannot run at all, says which — the modal used to show both as
+  // machine cannot run at all, says which, the modal used to show both as
   // though they were still in progress.
   const stateLabel =
     status === "ok"
@@ -124,13 +124,13 @@ export function SessionReadinessModal({
     setEntryWindow({ status: "checking", reason: null });
     // `GET /contests/{uid}/session-window` used to answer this. It is a v1
     // staff route, it was deleted in the v2 migration, and this screen kept
-    // calling it — so every candidate got a 404, the catch below fired, and
+    // calling it, so every candidate got a 404, the catch below fired, and
     // the modal said "Unable to validate contest entry window" over a contest
     // the server was perfectly happy to admit them to. Onboarding was moved
     // onto the participant route; this one was missed.
     //
     // The decision is the server's `phase`, via the same `decideEntry` the
-    // onboarding gate uses — one rule for whether a candidate may enter, not
+    // onboarding gate uses, one rule for whether a candidate may enter, not
     // two that can disagree.
     getContest(contestId, { includeReference: false })
       .then((index) => {
@@ -189,7 +189,7 @@ export function SessionReadinessModal({
         : context.status === "needs_action"
           ? `Fix ${context.failedRequired === 1 ? "1 required check" : `${context.failedRequired} required checks`}`
           : context.status === "advisory_warning"
-            ? "Device ready — review advisory warnings"
+            ? "Device ready: review advisory warnings"
             : "Contest window not open";
 
   const decisionTone =
@@ -218,14 +218,14 @@ export function SessionReadinessModal({
       .every((check) => check.outcome === "unknown");
 
   // Readiness is evaluated natively, so running the client in a browser
-  // produces no report at all and entry could never be offered — which made
+  // produces no report at all and entry could never be offered, which made
   // the contest room untestable outside a packaged build.
   //
   // This cannot fire in a shipped build: the Tauri shell always has the
   // bridge, so `unproctoredDevSession` is false there and entry depends on
-  // the report exactly as before. It is also not a new hole — the contest
+  // the report exactly as before. It is also not a new hole, the contest
   // room already opens its lock gate in this situation, saying so in as many
-  // words ("Tauri unavailable (dev/browser) — no real lockdown exists here"),
+  // words ("Tauri unavailable (dev/browser), no real lockdown exists here"),
   // and the distributed artefact is the desktop app.
   //
   // It is deliberately loud. A session entered this way is unproctored, and
@@ -272,7 +272,7 @@ export function SessionReadinessModal({
   // macOS permission gate: keyboard_lockdown is failing because the user
   // hasn't granted Accessibility (or, when the tap is refused, Input
   // Monitoring) permission. The detail string emitted by core-rs carries the
-  // native method — both substrings are macOS-specific so no explicit platform
+  // native method, both substrings are macOS-specific so no explicit platform
   // check is required. Searched in every check, not only required ones:
   // keyboard lockdown is optional on macOS.
   const keyboardPermissionMissing = useMemo(() => {
@@ -313,7 +313,7 @@ export function SessionReadinessModal({
       if (!check) return `[${prefix}] ${label}: unavailable`;
       // Four outcomes, four words. This printed PASS for `pass` and FAIL for
       // everything else, so an advisory warning and a probe this machine
-      // cannot run both appeared in the log as hard failures — which is how
+      // cannot run both appeared in the log as hard failures, which is how
       // "[NET] Network connectivity: FAIL - readiness probe did not return a
       // result" came to describe a probe that was never run.
       const outcome =
@@ -360,7 +360,7 @@ export function SessionReadinessModal({
     }
   }
 
-  // SECURITY: every contest entry — new OR resume — must route through
+  // SECURITY: every contest entry, new OR resume, must route through
   // onboarding, which is the only path that runs verification and engages the
   // desktop lockdown (lock_desktop via startSecureSession). Sending a resume
   // straight to /session/contest skips the lock and lets a candidate sit in a
@@ -373,7 +373,7 @@ export function SessionReadinessModal({
     router.prefetch(proceedHref);
   }, [proceedHref, router]);
 
-  // §4 — Technical details: smooth height+opacity reveal
+  // §4: Technical details: smooth height+opacity reveal
   const techDetailsContentRef = useRef<HTMLDivElement>(null);
 
   return (
@@ -541,7 +541,7 @@ export function SessionReadinessModal({
                   </Heading>
                 </HStack>
                 <Text color="secondary">
-                  AMS Access needs macOS {permissionPane} permission to lock the keyboard — open
+                  AMS Access needs macOS {permissionPane} permission to lock the keyboard. Open
                   Settings, enable AMS Access under Privacy &amp; Security → {permissionPane}, then
                   re-run the checks.
                 </Text>
@@ -581,7 +581,7 @@ export function SessionReadinessModal({
             </VStack>
           )}
 
-          {/* §4 — Technical details: smooth height+opacity CSS transition */}
+          {/* §4: Technical details: smooth height+opacity CSS transition */}
           <VStack gap={0} style={{ flexShrink: 0 }}>
             <Button
               theme={theme}
@@ -637,7 +637,7 @@ export function SessionReadinessModal({
           <HStack gap={3} wrap="wrap" align="center" justify="end" style={{ flexShrink: 0 }}>
             {canProceed ? (
               onProceed ? (
-                /* §3 — Primary: AMS purple, unified radius (matches Validate / app buttons) */
+                /* §3: Primary: AMS purple, unified radius (matches Validate / app buttons) */
                 <Button theme={theme} variant="primary" onClick={() => void onProceed()}>
                   {primaryActionLabel}
                 </Button>
@@ -689,7 +689,7 @@ export function SessionReadinessModal({
                 {primaryActionLabel}
               </Button>
             )}
-            {/* §3 — Secondary buttons: flat muted text, no border/bg */}
+            {/* §3: Secondary buttons: flat muted text, no border/bg */}
             {scanStatus !== "scanning" && primaryActionLabel !== "Run checks again" && (
               <Button
                 theme={theme}

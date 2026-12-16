@@ -468,7 +468,7 @@ try {
     await until("window.__deviceClipboard.length===1");
     await recordCheck(
       "Copy uses existing support summary and omits credentials",
-      "window.__deviceClipboard[0].startsWith('AMS Access — Support Summary')&&!window.__deviceClipboard[0].includes('p0-local-fixture')"
+      "window.__deviceClipboard[0].startsWith('AMS Access: Support Summary')&&!window.__deviceClipboard[0].includes('p0-local-fixture')"
     );
     await click("Export diagnostic report");
     await until("window.__deviceBlobs.length===1");

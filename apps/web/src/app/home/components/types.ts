@@ -17,7 +17,7 @@ export type InvitedContest = {
   session_finished?: boolean;
   /** A rehearsal on real problems, unscored and with no clock. Distinct from
    *  a "practice run", which is the device check at ?mode=dry-run and opens
-   *  no contest at all — the two must never be labelled the same way. */
+   *  no contest at all, the two must never be labelled the same way. */
   is_practice?: boolean;
 };
 
@@ -30,7 +30,7 @@ export type InvitedContest = {
  * * `warn` became "fail", overstating an advisory check as something the
  *   candidate must fix before entering.
  * * `unavailable` became "checking", so a probe this machine can *never* run
- *   — keyboard lockdown on a tiling WM, say — sat at "Checking..." for ever,
+ *  , keyboard lockdown on a tiling WM, say, sat at "Checking..." for ever,
  *   with the log underneath it reporting the real failure.
  *
  * `checking` now means only what it says: the scan has not finished yet.
@@ -41,7 +41,7 @@ export type ReadinessState = {
   camera: ReadinessStatus;
   mic: ReadinessStatus;
   network: ReadinessStatus;
-  /** Whether egress can be restricted — separate from whether the net works. */
+  /** Whether egress can be restricted, separate from whether the net works. */
   networkLockdown: ReadinessStatus;
   keyboard: ReadinessStatus;
   restrictedApps: ReadinessStatus;
