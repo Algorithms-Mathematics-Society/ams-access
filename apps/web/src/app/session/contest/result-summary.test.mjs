@@ -84,6 +84,8 @@ function renderedPanel(props) {
       if (name === "../result-summary")
         return { resultSummary, candidateCheckFailed, RUN_FAILED_NOTE };
       if (name === "../sample-join") return { sampleOrdinals: () => [], exampleFor: () => null };
+      if (name === "../memory-label")
+        return { memoryLabel: (kb) => (kb > 0 ? `${Math.round(kb / 1024)} MB` : null) };
       if (name === "../family-summary") return { GATE_KIND: "symbolic" };
       return new Proxy({}, { get: (_, key) => String(key) });
     },

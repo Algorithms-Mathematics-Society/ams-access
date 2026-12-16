@@ -27,6 +27,7 @@ import {
   signInCheckMessage,
 } from "./submission-state.ts";
 import { deriveSubmitButton } from "./submit-button.ts";
+import { classifyRunPollError, RUN_GONE_LABEL, RUN_GONE_MESSAGE } from "./run-poll-refusal.ts";
 import { workspaceFromFiles } from "./source-workspace.ts";
 import vm from "node:vm";
 
@@ -438,6 +439,11 @@ test("a failed final Run poll cannot time out a newer visit", async () => {
   const writes = [];
   const context = {
     runVisitRef: { current: 1 },
+    classifyRunPollError,
+    RUN_GONE_LABEL,
+    RUN_GONE_MESSAGE,
+    authRefusedRef: { current: () => {} },
+    signInCheckMessage: () => "sign-in",
     setTimeout: (callback) => callback(),
     getRun: () => {
       polls++;
@@ -458,6 +464,71 @@ test("a failed final Run poll cannot time out a newer visit", async () => {
   rejectRun(new Error("connection lost"));
   await pending;
   assert.deepEqual(writes, []);
+});
+
+// The poll's refusal handling, driven through the real function text.
+async function pollWith(error, delays = [0, 0, 0]) {
+  const start = client.indexOf("  async function pollRun(");
+  const end = client.indexOf("\n  // Recheck the pane", start);
+  const code = ts.transpileModule(client.slice(start, end), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const writes = [];
+  const auth = [];
+  let polls = 0;
+  const context = {
+    runVisitRef: { current: 1 },
+    classifyRunPollError,
+    RUN_GONE_LABEL,
+    RUN_GONE_MESSAGE,
+    authRefusedRef: { current: (caught) => auth.push(caught) },
+    signInCheckMessage: (action) => `sign-in:${action}`,
+    setTimeout: (callback) => callback(),
+    getRun: async () => {
+      polls++;
+      throw error;
+    },
+    setIsRunning: (value) => writes.push(["running", value]),
+    patchRun: (mode, value) => writes.push([mode, value]),
+  };
+  const poll = new Function(...Object.keys(context), `${code}; return pollRun;`)(
+    ...Object.values(context)
+  );
+  await poll("all", "session", "attempt", 1, delays);
+  return { writes, auth, polls };
+}
+const refusal = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
+
+test("a 404 on a Run poll stops, says the result is unavailable and never says still running", async () => {
+  const { writes, polls } = await pollWith(refusal(404));
+  assert.equal(polls, 1);
+  assert.deepEqual(writes, [
+    ["running", false],
+    ["all", { error: RUN_GONE_MESSAGE, errorLabel: RUN_GONE_LABEL, timedOut: false }],
+  ]);
+});
+
+test("a 401 on a Run poll goes through the room's sign-in check and stops", async () => {
+  const caught = refusal(401);
+  const { writes, auth, polls } = await pollWith(caught);
+  assert.equal(polls, 1);
+  assert.deepEqual(auth, [caught]);
+  assert.deepEqual(writes, [
+    ["running", false],
+    ["all", { error: "sign-in:Run", timedOut: false }],
+  ]);
+});
+
+test("a 429, a 5xx and a network error keep polling and end as still running", async () => {
+  for (const error of [refusal(429), refusal(503), new TypeError("Failed to fetch")]) {
+    const { writes, auth, polls } = await pollWith(error);
+    assert.equal(polls, 3, String(error));
+    assert.deepEqual(auth, []);
+    assert.deepEqual(writes, [
+      ["running", false],
+      ["all", { error: null, timedOut: true }],
+    ]);
+  }
 });
 
 test("definitive validation rejection lets corrected code create a fresh attempt", async () => {

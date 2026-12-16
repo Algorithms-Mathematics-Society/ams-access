@@ -123,6 +123,8 @@ import {
   type RunVerdict,
   type SubmissionAttemptRecord,
 } from "./submission-state";
+import { memoryLabel } from "./memory-label";
+import { classifyRunPollError, RUN_GONE_LABEL, RUN_GONE_MESSAGE } from "./run-poll-refusal";
 import {
   parseDescription,
   splitProblemDescription,
@@ -697,6 +699,8 @@ export default function ContestPageClient() {
     result: RunAttempt | null;
     attemptId: string | null;
     error: string | null;
+    /** Heading for `error` when "Run didn’t start" would be untrue. */
+    errorLabel?: string | null;
     timedOut: boolean;
   };
   const EMPTY_RUN: RunSlice = { result: null, attemptId: null, error: null, timedOut: false };
@@ -2790,8 +2794,24 @@ export default function ContestPageClient() {
             return;
           }
         }
-      } catch {
-        // transient network error, keep polling
+      } catch (caught) {
+        const outcome = classifyRunPollError(caught);
+        if (outcome === "transient") continue; // network error, 429, 5xx: it may still finish
+        if (runVisit !== runVisitRef.current) return;
+        // A definitive refusal: more polls cannot change it, and "still
+        // running" would be untrue.
+        setIsRunning(false);
+        if (outcome === "auth") {
+          authRefusedRef.current(caught as ProctorApiError);
+          patchRun(mode, { error: signInCheckMessage("Run"), timedOut: false });
+        } else {
+          patchRun(mode, {
+            error: RUN_GONE_MESSAGE,
+            errorLabel: RUN_GONE_LABEL,
+            timedOut: false,
+          });
+        }
+        return;
       }
     }
 
@@ -5412,7 +5432,7 @@ export default function ContestPageClient() {
       ? {
           // The run never reached a verdict; the message below says why (empty
           // code, cooldown, offline), so the label must not claim it was the network.
-          label: "Run didn’t start",
+          label: slice.errorLabel ?? "Run didn’t start",
           color: "var(--color-text-red)",
           bg: "var(--color-error-muted)",
           border: "color-mix(in srgb, var(--color-error) 28%, transparent)",
@@ -5494,7 +5514,7 @@ export default function ContestPageClient() {
     runResult && runResult.status !== "QUEUED" && runResult.status !== "RUNNING"
       ? [
           runResult.runtime_ms != null ? `${runResult.runtime_ms}ms` : null,
-          runResult.memory_kb != null ? `${Math.round(runResult.memory_kb / 1024)}MB` : null,
+          memoryLabel(runResult.memory_kb),
         ]
           .filter(Boolean)
           .join(" · ")

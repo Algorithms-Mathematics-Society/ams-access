@@ -41,6 +41,20 @@ export function markSessionOwner(sessionId: string, store: Storage | null = devi
   }
 }
 
+/** Sessions the room recorded as `owner`'s (`ams_session_owner:<session>`). */
+function recordedSessionIds(store: Pick<Storage, "getItem">, owner: string | null): Set<string> {
+  const ids = new Set<string>();
+  try {
+    if (owner)
+      for (const key of Object.keys(store))
+        if (key.startsWith(`${OWNER_PREFIX}:`) && store.getItem(key) === owner)
+          ids.add(key.slice(OWNER_PREFIX.length + 1));
+  } catch {
+    // Unreadable storage: no session is known to be theirs.
+  }
+  return ids;
+}
+
 /**
  * The sessions this device ties to `owner`: those the room recorded as
  * theirs, and the active and last session records, which sign-in keeps only
@@ -49,12 +63,8 @@ export function markSessionOwner(sessionId: string, store: Storage | null = devi
  * no known owner here.
  */
 export function ownSessionIds(store: Pick<Storage, "getItem">, owner: string | null): Set<string> {
-  const ids = new Set<string>();
+  const ids = recordedSessionIds(store, owner);
   try {
-    if (owner)
-      for (const key of Object.keys(store))
-        if (key.startsWith(`${OWNER_PREFIX}:`) && store.getItem(key) === owner)
-          ids.add(key.slice(OWNER_PREFIX.length + 1));
     const mark = store.getItem(RESUME_OWNER_KEY);
     if (mark !== null && mark !== owner) return ids;
     for (const key of SESSION_RECORD_KEYS) {
@@ -74,8 +84,28 @@ export function ownSessionIds(store: Pick<Storage, "getItem">, owner: string | n
 // Home's sign-out drops the token before its native cleanup, then exits:
 // who is leaving is read first (`beginSignOut`).
 let leaving: string | null = null;
-export function beginSignOut(): void {
-  leaving = currentParticipantUid();
+export function beginSignOut(): string | null {
+  return (leaving = currentParticipantUid());
+}
+
+/** A sign-out that finished after someone else signed in: removes only the
+ * sessions the room recorded as `owner`'s, never the token, the session
+ * records or anything of whoever is signed in now. */
+export function discardRecordedSessions(
+  owner: string | null,
+  store: Storage | null = deviceStorage()
+): void {
+  // Signed straight back in: the work is theirs again, and may be in use.
+  if (!owner || !store || owner === currentParticipantUid()) return;
+  try {
+    const own = recordedSessionIds(store, owner);
+    for (const key of Object.keys(store)) {
+      if (isSessionWorkKey(key) && own.has(draftSessionId(key) ?? "")) store.removeItem(key);
+    }
+    for (const id of own) store.removeItem(`${OWNER_PREFIX}:${id}`);
+  } catch {
+    // Storage may refuse; the sessions stay for the next sign-in to ignore.
+  }
 }
 
 /** Whether `owner` has work on this device that may exist nowhere else: a

@@ -43,6 +43,8 @@ function harness() {
       if (name === "../result-summary") return { candidateCheckFailed, pointsLabel, resultSummary };
       if (name === "../sample-join")
         return { sampleOrdinals: () => [], exampleFor: () => undefined };
+      if (name === "../memory-label")
+        return { memoryLabel: (kb) => (kb > 0 ? `${Math.round(kb / 1024)} MB` : null) };
       if (name === "../family-summary") return { GATE_KIND: "symbolic" };
       return {};
     },

@@ -9,6 +9,7 @@ import {
   pointsLabel,
   RUN_FAILED_NOTE,
 } from "../result-summary";
+import { memoryLabel } from "../memory-label";
 import { outputText } from "../execution-output";
 import { GATE_KIND } from "../family-summary";
 import { behaviourLanguage, ruleLanguage, shortChip } from "../rule-language";
@@ -307,9 +308,9 @@ export function ResultsPanel({
             Runtime: {runtimeMs} ms
           </Text>
         )}
-        {typeof memoryKb === "number" && memoryKb > 0 && (
+        {memoryLabel(memoryKb) && (
           <Text type="supporting" color="secondary">
-            Memory: {Math.round(memoryKb / 1024)} MB
+            Memory: {memoryLabel(memoryKb)}
           </Text>
         )}
         {judgedCount > 0 && (
