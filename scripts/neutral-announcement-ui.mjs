@@ -10,6 +10,10 @@ import assert from "node:assert/strict";
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The room hears of an announcement on its next heartbeat (every 60 s) and
+// fetches it up to 10 s later: 5 s steps, with room to spare.
+const ANNOUNCEMENT_STEPS = 30;
+
 async function advance(page, times, step = 5_000) {
   for (let i = 0; i < times; i++) {
     await page.clock.runFor(step).catch(() => {});
@@ -54,6 +58,9 @@ export async function runNeutralAnnouncementScenes({ openScene, contest, session
   ]) {
     const scene = `NeutralAnnouncement/${name}`;
     let solo = false;
+    // Held back until Help holds its draft: Help waits behind an announcement,
+    // so one that arrived first would leave nothing to type into.
+    let announced = false;
     const acks = [];
     const fetches = [];
     const heartbeat = () => ({
@@ -68,7 +75,7 @@ export async function runNeutralAnnouncementScenes({ openScene, contest, session
       remaining_ms: 3 * 3600_000,
       ends_at: "2026-12-01T13:00:00Z",
       phase: "running",
-      announcement_revision: 1,
+      ...(announced ? { announcement_revision: 1 } : {}),
     });
     const { page, context } = await openScene(scene, {
       team: null,
@@ -82,7 +89,7 @@ export async function runNeutralAnnouncementScenes({ openScene, contest, session
         [`/sessions/${session}/heartbeat`]: (route, json) => json(heartbeat()),
         [`/contests/${contest}/announcements`]: (route, json) => {
           fetches.push(Date.now());
-          return json([announcement]);
+          return json(announced ? [announcement] : []);
         },
         [`/contests/${contest}/announcements/${announcement.uid}/ack`]: (route) => {
           acks.push(route.request().method());
@@ -109,8 +116,9 @@ export async function runNeutralAnnouncementScenes({ openScene, contest, session
         return invoke(command, args);
       };
     });
+    announced = true;
     let s;
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < ANNOUNCEMENT_STEPS; i++) {
       await advance(page, 1);
       s = await state(page);
       if (s.announcements) break;
@@ -179,6 +187,9 @@ export async function runNeutralAnnouncementScenes({ openScene, contest, session
   for (const withAnnouncement of [false, true]) {
     const scene = `NeutralAnnouncement/camera-warning${withAnnouncement ? "-under-announcement" : "-handover"}`;
     let solo = false;
+    // Held back until the warning is up: a heartbeat that announced from the
+    // start could put the announcement there first, on a slow machine.
+    let announced = false;
     const acks = [];
     const { page, context } = await openScene(scene, {
       team: null,
@@ -200,9 +211,10 @@ export async function runNeutralAnnouncementScenes({ openScene, contest, session
             remaining_ms: 3 * 3600_000,
             ends_at: "2026-12-01T13:00:00Z",
             phase: "running",
-            ...(withAnnouncement ? { announcement_revision: 1 } : {}),
+            ...(announced ? { announcement_revision: 1 } : {}),
           }),
-        [`/contests/${contest}/announcements`]: (route, json) => json([announcement]),
+        [`/contests/${contest}/announcements`]: (route, json) =>
+          json(announced ? [announcement] : []),
         [`/contests/${contest}/announcements/${announcement.uid}/ack`]: (route) => {
           acks.push(1);
           return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*" } });
@@ -237,7 +249,9 @@ export async function runNeutralAnnouncementScenes({ openScene, contest, session
     let w = await warning();
     check(w.open && w.focusInside, `warning on the neutral screen: ${JSON.stringify(w)}`);
     if (withAnnouncement) {
-      for (let i = 0; i < 12 && !(await warning()).announcements; i++) await advance(page, 1);
+      announced = true;
+      for (let i = 0; i < ANNOUNCEMENT_STEPS && !(await warning()).announcements; i++)
+        await advance(page, 1);
       await delay(300);
       w = await warning();
       check(
