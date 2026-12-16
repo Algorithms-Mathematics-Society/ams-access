@@ -3,7 +3,7 @@
  *  Built on `team-benchmarks`, not copied from it: parsing, status wording,
  *  the trend filter and duration formatting are the same measurements either
  *  way, and a second copy would drift from the one the team round is tested
- *  against. What is genuinely different lives here — a run belongs to one
+ *  against. What is genuinely different lives here, a run belongs to one
  *  problem, it is one person's work rather than four people's, and what the
  *  contestant is ranked on is its ratio to the starter they were handed.
  */
@@ -85,7 +85,7 @@ export function bestSpeedup(runs: SoloRun[]): number | null {
 /** "3.4× faster" reads as a result; "0.72×" has to read as a warning, so
  *  slower than the starter is spelled out rather than left to the reader. */
 export function formatSpeedup(speedup: number | null): string {
-  if (speedup === null) return "—";
+  if (speedup === null) return "-";
   if (speedup >= 1)
     return `${speedup.toLocaleString(undefined, {
       maximumFractionDigits: speedup < 10 ? 2 : 1,

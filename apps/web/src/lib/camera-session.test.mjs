@@ -111,7 +111,7 @@ test("a live track is usable and an ended one is not", () => {
 
 test("the camera is opened once and reused across the route change", async () => {
   // The whole point. Onboarding opens it, the contest room asks again, and
-  // the device is never re-opened — which is what used to fail on webcams
+  // the device is never re-opened, which is what used to fail on webcams
   // that are slow to hand the handle back.
   const deps = makeDeps();
   const session = createCameraSession(deps);
@@ -123,7 +123,7 @@ test("the camera is opened once and reused across the route change", async () =>
 });
 
 test("asking for audio later adds a track without reopening the camera", async () => {
-  // Onboarding wants video only — the microphone has its own stage, with its
+  // Onboarding wants video only, the microphone has its own stage, with its
   // own prompt, later on. The contest room wants both. Merging the two into
   // one getUserMedia would move the microphone permission prompt forward.
   const deps = makeDeps();

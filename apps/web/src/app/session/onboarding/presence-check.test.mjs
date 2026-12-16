@@ -69,7 +69,7 @@ test("every verdict has a message that does not blame the candidate", () => {
 });
 
 test("a non-passing verdict always tells the candidate they may continue", () => {
-  // Decision 7 — onboarding records and warns, it never ejects. If this ever
+  // Decision 7, onboarding records and warns, it never ejects. If this ever
   // stops being true the wording has to change with it.
   for (const verdict of ["absent", "unknown"]) {
     assert.match(presenceMessage(verdict), /may continue/, verdict);

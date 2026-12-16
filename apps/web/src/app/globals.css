@@ -437,7 +437,7 @@ html.theme-changing {
   }
 }
 
-/* Modal entrance — settles up from a slightly smaller scale while fading in. */
+/* Modal entrance, settles up from a slightly smaller scale while fading in. */
 @keyframes scaleIn {
   from {
     opacity: 0;
@@ -449,7 +449,7 @@ html.theme-changing {
   }
 }
 
-/* Cold-start loading shells — gentle breath so the label reads as "working",
+/* Cold-start loading shells, gentle breath so the label reads as "working",
    not "stuck". */
 @keyframes loadingPulse {
   0%,
@@ -534,11 +534,11 @@ html.theme-changing {
   gap: 18px;
   background: var(
     --theme-bg
-  ); /* was #0f0f0f — flips to cream in light; dark value is #0F0F0F (identical) */
+  ); /* was #0f0f0f, flips to cream in light; dark value is #0F0F0F (identical) */
   font-family: var(--font-family-code);
   animation: fadeIn var(--transition-standard) both;
 }
-/* Spinner ring — inherits the route tint via currentColor (track is the same
+/* Spinner ring, inherits the route tint via currentColor (track is the same
    hue at low alpha, so only the arc reads as motion). */
 .route-loading-spinner {
   width: 30px;
@@ -592,7 +592,7 @@ html.light:not(.theme-dark-locked) .contest-question-button {
 }
 
 /* ─────────────────────────────────────────────────────────────
-   RESULTS — leaderboard rows + shared buttons
+   RESULTS: leaderboard rows + shared buttons
    ───────────────────────────────────────────────────────────── */
 /* Row hover + a barely-there odd-row stripe to anchor the eye across a wide
    table. The is-me row sets its background inline (from --accent-rgb), so it
@@ -745,7 +745,7 @@ html.light:not(.theme-dark-locked) .contest-question-button {
   outline-offset: 2px;
 }
 
-/* "YOU" chip — promotes the inline marker to a real token. */
+/* "YOU" chip, promotes the inline marker to a real token. */
 .results-you-chip {
   margin-left: 8px;
   display: inline-block;
@@ -866,7 +866,7 @@ html.light:not(.theme-dark-locked) .contest-question-button {
   background: var(--theme-bg);
 }
 
-/* ── Background — neutral monitor vignette (no glow) ── */
+/* ── Background, neutral monitor vignette (no glow) ── */
 .welcome-vignette {
   position: absolute;
   inset: 0;
@@ -991,7 +991,7 @@ html.light:not(.theme-dark-locked) .contest-question-button {
   margin: 18px 0 0;
 }
 
-/* §Technical-Terminal: stark, filled brand-purple CTA — hard edge,
+/* §Technical-Terminal: stark, filled brand-purple CTA, hard edge,
    monospace label, no ambient glow / lift. */
 .welcome-cta {
   display: inline-flex;
@@ -1045,7 +1045,7 @@ html.light:not(.theme-dark-locked) .contest-question-button {
 }
 
 /* ─────────────────────────────────────────────────────────────
-   RESPONSIVE — HOME LAYOUT CHROME
+   RESPONSIVE: HOME LAYOUT CHROME
    ───────────────────────────────────────────────────────────── */
 .home-header {
   padding: 28px 48px 24px;
@@ -1064,7 +1064,7 @@ html.light:not(.theme-dark-locked) .contest-question-button {
 }
 
 /* ─────────────────────────────────────────────────────────────
-   HOME — SIDEBAR NAV BUTTON (replaces inline onMouseEnter/Leave)
+   HOME: SIDEBAR NAV BUTTON (replaces inline onMouseEnter/Leave)
    ───────────────────────────────────────────────────────────── */
 .home-nav-btn {
   background: transparent;
@@ -1079,7 +1079,7 @@ html.light:not(.theme-dark-locked) .contest-question-button {
 }
 
 /* ─────────────────────────────────────────────────────────────
-   CONTEST — KEYFRAMES
+   CONTEST: KEYFRAMES
    ───────────────────────────────────────────────────────────── */
 @keyframes countdown-pulse {
   0%,
@@ -1134,7 +1134,7 @@ html.light:not(.theme-dark-locked) .contest-question-button {
 }
 
 /* ─────────────────────────────────────────────────────────────
-   READINESS TRACE-LOG — [WARN] info affordance + hover tooltip
+   READINESS TRACE-LOG: [WARN] info affordance + hover tooltip
    The banner shows just the bracketed tag + an info icon; the full
    advisory text reveals on hover/focus as a styled popover.
    ───────────────────────────────────────────────────────────── */
@@ -1274,7 +1274,7 @@ html.light:not(.theme-dark-locked) .contest-question-button {
 }
 
 /* The summary's Continue. Explicit, because the stage used to advance on a
-   3.5s timer — including when the candidate was blocked, which turned the
+   3.5s timer, including when the candidate was blocked, which turned the
    block screen into a silent ~9-second retry loop. */
 .onboarding-continue {
   margin-top: 22px;

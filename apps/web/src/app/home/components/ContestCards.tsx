@@ -177,7 +177,8 @@ export const ScheduledContestCard = memo(
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
               <span>
                 {dateTimeFormatter({ month: "short", day: "numeric" }).format(new Date(c.start_at))}{" "}
-                — {dateTimeFormatter({ month: "short", day: "numeric" }).format(new Date(c.end_at))}
+                to{" "}
+                {dateTimeFormatter({ month: "short", day: "numeric" }).format(new Date(c.end_at))}
               </span>
             </div>
 

@@ -1,8 +1,8 @@
 /**
  * Whether a candidate may start onboarding, and why not.
  *
- * This replaces a cluster of local time comparisons — `isTooEarly`,
- * `isAfterStart`, `isEnded`, `localGate` — that between them had two bugs
+ * This replaces a cluster of local time comparisons, `isTooEarly`,
+ * `isAfterStart`, `isEnded`, `localGate`, that between them had two bugs
  * with the same root: they were derived from the *client's* clock against a
  * window fetched from a staff route that 403s for participants.
  *
@@ -10,8 +10,8 @@
  * duration, and the render gate read
  * `!isTooEarly && (!isAfterStart || showWaitLock) && !isEnded`. `showWaitLock`
  * only becomes true at the *last* stage, which you cannot reach if every
- * stage is hidden. So anyone opening onboarding after the start — including
- * **every approved resume**, which routes back through here — saw
+ * stage is hidden. So anyone opening onboarding after the start, including
+ * **every approved resume**, which routes back through here, saw
  * "Join window is closed once contest starts" with no way forward. That
  * contradicted the server, which explicitly permits late entry, and it broke
  * the crash-recovery path the whole resume flow exists for.
@@ -27,7 +27,7 @@ export type EntryDecision =
   | { kind: "too_early"; opensInMs: number }
   /** Inside the verification window: run the checks, but the paper is shut. */
   | { kind: "open" }
-  /** The contest is running. Run the checks — late entry is allowed. */
+  /** The contest is running. Run the checks, late entry is allowed. */
   | { kind: "live" }
   /** Over. Nothing to enter. */
   | { kind: "ended" };
@@ -50,7 +50,7 @@ export function verificationOpensAtMs(window: ContestWindow): number | null {
 
 /**
  * `nowMs` should come from `serverNow()`. It is only used to say *how long*
- * until check-in opens — never to decide whether it has, which is the
+ * until check-in opens, never to decide whether it has, which is the
  * server's `phase`. A candidate who moves their clock changes the countdown
  * they see and nothing else.
  */

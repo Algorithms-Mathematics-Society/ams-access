@@ -2,18 +2,18 @@
  * Single source of truth for contestant-visible readiness state.
  *
  * deriveContestantReadiness() is a pure function that collapses three
- * independent signals — the raw device ReadinessState, the policy
- * ReadinessReport (when available), and the contest entry-window check —
+ * independent signals, the raw device ReadinessState, the policy
+ * ReadinessReport (when available), and the contest entry-window check,
  * into one ContestantReadinessContext. Every surface that needs to show
  * readiness status should call this function rather than branch on its own
  * internal state.
  *
  * Five statuses map directly to the five things a contestant needs to know:
- *   checking         — scans still running, no decision yet
- *   ready            — device eligible, window open (or no window constraint)
- *   needs_action     — required check(s) failed; contestant can act
- *   advisory_warning — required checks pass, optional check(s) flagged
- *   blocked_by_policy — server says no entry (wrong window, ineligible account)
+ *   checking:         scans still running, no decision yet
+ *   ready:            device eligible, window open (or no window constraint)
+ *   needs_action:     required check(s) failed; contestant can act
+ *   advisory_warning: required checks pass, optional check(s) flagged
+ *   blocked_by_policy: server says no entry (wrong window, ineligible account)
  */
 
 import type {
@@ -139,7 +139,7 @@ export function deriveContestantReadiness({
       );
     }
 
-    // All checks pass — build a "ready" message with the richest available context.
+    // All checks pass, build a "ready" message with the richest available context.
     if (activeSession?.updated_at) {
       const ago = formatTimeAgo(activeSession.updated_at, now);
       return make("ready", `Device check complete. Session last verified ${ago}.`);
@@ -153,7 +153,7 @@ export function deriveContestantReadiness({
     return make("ready", "Device check complete.");
   }
 
-  // ── 4. No report — fall back to ReadinessState ─────────────────
+  // ── 4. No report, fall back to ReadinessState ─────────────────
   // The hub baseline scan runs without a contestId (internal_pilot policy)
   // and produces no report, so ReadinessState is the only signal here.
   const failedKeys = (Object.keys(readiness) as (keyof ReadinessState)[]).filter(

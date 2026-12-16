@@ -110,7 +110,7 @@ test("a queued event goes out once the network returns", async () => {
   assert.equal(sent[0].kind, "screen_share_detected");
 });
 
-test("a 5xx keeps the events — the server may recover", async () => {
+test("a 5xx keeps the events, the server may recover", async () => {
   const { queue } = setup(async () => {
     throw new ApiError(500);
   });
@@ -120,7 +120,7 @@ test("a 5xx keeps the events — the server may recover", async () => {
   assert.equal(queue.pendingCount(), 1);
 });
 
-test("a 429 keeps the events — it means slow down, not give up", async () => {
+test("a 429 keeps the events, it means slow down, not give up", async () => {
   const { queue } = setup(async () => {
     throw new ApiError(429);
   });
@@ -132,7 +132,7 @@ test("a 429 keeps the events — it means slow down, not give up", async () => {
 
 test("a permanently rejected batch is dropped so it cannot block the queue", async () => {
   // A malformed event retried forever would stop every later violation from
-  // ever being reported — the queue deadlocks behind one bad record.
+  // ever being reported, the queue deadlocks behind one bad record.
   const { queue } = setup(async () => {
     throw new ApiError(422);
   });

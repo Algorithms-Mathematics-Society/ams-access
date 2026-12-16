@@ -13,7 +13,7 @@ let mustStartFresh = false;
  * relaunch minted a new id against a session the server still had open. That
  * reads as a second attempt: the server asks an organizer to approve it, and
  * the completed-setup handoff never matches, so the contest screen sends the
- * candidate back to setup — verified, with a healthy session, and looping.
+ * candidate back to setup, verified, with a healthy session, and looping.
  * That is what happened to a hall of 128 on 3 December.
  *
  * Mirroring into `localStorage` makes a relaunch a replay. It is a mirror and

@@ -1,4 +1,4 @@
-// Pure theme resolution — NO DOM, NO React, NO imports. Node-testable in isolation.
+// Pure theme resolution, NO DOM, NO React, NO imports. Node-testable in isolation.
 // PARITY: buildInitBody() and resolveThemeFrom() MUST encode the SAME rule. The parity
 // test in theme-core.test.mjs asserts the inline script and this function resolve
 // identically across the full input matrix. Change one => change the other.
@@ -17,7 +17,7 @@ export function resolveThemeFrom(stored: string | null, systemPrefersLight: bool
 /**
  * Body of the pre-paint FOUC script (no IIFE wrapper, so a test can run it via
  * new Function). References the browser globals localStorage/matchMedia/document.
- * Mirrors resolveThemeFrom() — see PARITY note. theme.ts wraps this in an IIFE.
+ * Mirrors resolveThemeFrom(), see PARITY note. theme.ts wraps this in an IIFE.
  */
 export function buildInitBody(storageKey: string): string {
   return (

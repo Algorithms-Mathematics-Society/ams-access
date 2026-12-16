@@ -18,13 +18,13 @@ const revealBlock = (el: HTMLElement | null) => el?.querySelector("button")?.foc
  * This stage was doing two incompatible jobs. The orchestrator set
  * `currentStage(13)` whenever the entry gate or the readiness report blocked,
  * so a blocked candidate saw the red banner rendered *above* a green
- * "All checks passed — ready to begin". And it auto-advanced on a 3.5s timer
+ * "All checks passed, ready to begin". And it auto-advanced on a 3.5s timer
  * regardless, so the flow ran on to stage 14, then 15, then re-evaluated the
  * gate, blocked, and came back here: a silent retry loop about every nine
  * seconds, with no way for the candidate to tell anything was wrong.
  *
  * It no longer advances by itself, and it no longer paints absent results
- * green — a stage that never ran reads "Not run".
+ * green, a stage that never ran reads "Not run".
  */
 export function Stage12_IntegrityConfirmation({
   results: stageResults,
@@ -40,7 +40,7 @@ export function Stage12_IntegrityConfirmation({
   warningDetails?: Record<number, string>;
   onPass(): void;
   /** True when the orchestrator is showing a block. The summary still
-   * renders — it is the useful part — but nothing advances. */
+   * renders, it is the useful part, but nothing advances. */
   blocked?: boolean;
   blockReason?: string | null;
   /** Device platform from `get_platform`; "macos" shows the stay-on-screen warning. */
@@ -52,7 +52,7 @@ export function Stage12_IntegrityConfirmation({
 }) {
   const kinds = blocked ? blockedKinds : [];
   const results = markBlockedChecks(stageResults, kinds);
-  // Every stage before this one — this stage is the summary, and the one
+  // Every stage before this one, this stage is the summary, and the one
   // after it is the secure start, so neither has a result to report.
   const items = STAGES.filter((s) => s.id < REVIEW_STAGE)
     .map((s) => ({

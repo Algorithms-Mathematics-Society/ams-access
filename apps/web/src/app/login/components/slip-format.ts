@@ -15,7 +15,7 @@ export const HANDLE_SUFFIX = "@access";
 /**
  * A handle, e.g. `ayush.s-kqmwd`.
  *
- * Lowercase, because handles are stored lowercase — the previous formatter
+ * Lowercase, because handles are stored lowercase, the previous formatter
  * upper-cased for `AMS-7K3M-QR9T`, which for a handle matches nothing at all.
  *
  * Strip only the documented full-handle suffixes. Keep internal whitespace,

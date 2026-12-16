@@ -9,7 +9,7 @@ import { browserCameraPreferenceStore, type CameraPreferenceStore } from "./came
 // candidate did not ask for, and it is where the flow is most fragile:
 // several USB webcams take seconds to reopen, some refuse entirely while the
 // previous handle is still closing, and on Windows a second open can surface
-// as NotReadableError — at which point the candidate is sitting in front of a
+// as NotReadableError, at which point the candidate is sitting in front of a
 // contest with a dead camera and a "check your camera settings" message about
 // a camera that worked ninety seconds ago.
 //
@@ -18,7 +18,7 @@ import { browserCameraPreferenceStore, type CameraPreferenceStore } from "./came
 //
 // Two events nothing handled before:
 //
-//   - `track.onended` fires when the device disappears — unplugged, claimed by
+//   - `track.onended` fires when the device disappears, unplugged, claimed by
 //     another application, or a laptop lid closing. Without it, a candidate
 //     whose webcam is pulled out during the face scan waits forever on a
 //     preview that will never produce another frame.
@@ -29,7 +29,7 @@ import { browserCameraPreferenceStore, type CameraPreferenceStore } from "./came
 // The video track is reused across acquisitions; audio is acquired separately
 // and grafted on, because onboarding opens video-only (the microphone has its
 // own stage, with its own permission prompt, later in the flow) while the
-// contest room wants both. Reusing the video track is the entire point — it
+// contest room wants both. Reusing the video track is the entire point, it
 // is the one the operating system is slow to hand back.
 
 export type CameraStatus = "idle" | "live" | "lost";
@@ -78,7 +78,7 @@ export type CameraSession = {
   subscribeAudio(listener: AudioListener): () => void;
   /**
    * Stop every track and forget them. This is the *end of the exam*, not a
-   * route change — releasing on unmount is exactly the bug this module fixes.
+   * route change, releasing on unmount is exactly the bug this module fixes.
    */
   release(): void;
 };
@@ -95,8 +95,8 @@ export function isTrackUsable(track: Pick<MediaStreamTrack, "readyState"> | unde
 /** A track that is producing frames *now*.
  *
  * `readyState` alone said yes to a camera that had stopped delivering: a
- * `muted` track — the device claimed by another application, a laptop lid
- * closed, a privacy shutter — stays `live`, and `<video>` goes on showing its
+ * `muted` track, the device claimed by another application, a laptop lid
+ * closed, a privacy shutter, stays `live`, and `<video>` goes on showing its
  * last decoded frame, so every check agreed the camera was fine while the
  * picture had been frozen for ten minutes. That is the failure mode
  * proctoring can least afford, because it looks exactly like a candidate
@@ -206,7 +206,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
     if (next === status) return;
     status = next;
     // A throwing listener must not stop the others from hearing that the
-    // camera died — that is the one message they all need.
+    // camera died, that is the one message they all need.
     for (const listener of [...listeners]) {
       try {
         listener(next);
@@ -231,7 +231,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
 
     // This is the replug. An `ended` handle will never produce another frame
     // however many times it is inspected, so a change in the *device list* is
-    // the only hint that a replacement exists — and the old check returned
+    // the only hint that a replacement exists, and the old check returned
     // early on exactly this case, which is why the camera stayed dead until
     // the page was reloaded, behind a soft block with no button.
     //

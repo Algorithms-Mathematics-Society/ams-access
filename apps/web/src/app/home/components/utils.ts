@@ -204,8 +204,8 @@ export function readinessCheckCopy(kind: ReadinessCheck["kind"]) {
         label: "Network lockdown",
         success: "Egress can be restricted",
         // Says what is and is not wrong. The connection working while lockdown
-        // does not is the common Linux case — the app runs unelevated so the
-        // desktop session works at all — and a candidate told only "network
+        // does not is the common Linux case, the app runs unelevated so the
+        // desktop session works at all, and a candidate told only "network
         // problem" cannot tell that from being offline.
         fail: "Your connection works, but egress cannot be restricted",
       };
@@ -240,7 +240,7 @@ export function readinessCheckCopy(kind: ReadinessCheck["kind"]) {
     // Both are Windows-only entry checks. Without these cases the default
     // branch printed the raw `external_display` / `remote_server` identifiers
     // straight into the candidate's readiness list, next to sentence-case
-    // labels — it read like a leaked internal, and neither name tells a
+    // labels, it read like a leaked internal, and neither name tells a
     // contestant what to actually do about it.
     case "external_display":
       return {
@@ -396,7 +396,7 @@ export function getContestEntryState(c: InvitedContest, now: number): ContestEnt
     disabledTitle: "This contest has ended",
   } as const;
 
-  // Before every time-based branch, including the metadata one — see
+  // Before every time-based branch, including the metadata one, see
   // practice-card.ts for why.
   if (isPracticeContest(c) && !archived) return practiceEntryState();
 
@@ -446,7 +446,7 @@ export function getContestEntryState(c: InvitedContest, now: number): ContestEnt
     };
   }
 
-  // A missing/blank status is UNKNOWN — checked AFTER the time-based ENDED branch
+  // A missing/blank status is UNKNOWN, checked AFTER the time-based ENDED branch
   // above so an ended contest still surfaces its results CTA. For a live/upcoming
   // window we can't confirm eligibility, so show "unavailable" (refresh / contact
   // support), not a hard "blocked". A known-but-unhandled status falls through to

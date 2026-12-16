@@ -69,7 +69,7 @@ function wireOnce(): void {
       }
     });
   } catch {
-    /* non-browser / SSR build — no listeners */
+    /* non-browser / SSR build, no listeners */
   }
 }
 
@@ -86,7 +86,7 @@ export function setTheme(t: Theme): void {
   try {
     localStorage.setItem(KEY, t);
   } catch {
-    /* storage blocked — still apply for this session */
+    /* storage blocked, still apply for this session */
   }
   apply(t);
 }

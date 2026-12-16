@@ -20,7 +20,7 @@ import {
 } from "./verdict";
 
 // NOTE: `color` here must be a full CSS color (e.g. `var(--verdict-ac)`), NOT a bare token name
-// like `"--verdict-ac"` — do not copy-paste with the tint() helper in client.tsx which takes the token alone.
+// like `"--verdict-ac"`, do not copy-paste with the tint() helper in client.tsx which takes the token alone.
 const tint = (color: string, pct: number) => `color-mix(in srgb, ${color} ${pct}%, transparent)`;
 
 // A shape per verdict so the badge never relies on colour alone (~8% of male
@@ -60,7 +60,7 @@ type Props = {
   reveal?: boolean;
 };
 
-// Single rendering of a judge verdict — color + name from lib/verdict.ts so the
+// Single rendering of a judge verdict, color + name from lib/verdict.ts so the
 // exam screen and results page can never drift. Never throws on unknown codes.
 export function VerdictBadge({ code, variant = "full", style, reveal = false }: Props) {
   const color = verdictColor(code);

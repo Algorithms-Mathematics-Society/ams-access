@@ -16,9 +16,9 @@ import { allowlistHostFor, apiBaseForLocation } from "./api-base.ts";
 const PROD = "https://api.amsaccess.com";
 const DEV = "http://localhost:8080";
 
-/** `tauri://localhost` — how Tauri serves the bundle on Linux and macOS. */
+/** `tauri://localhost`, how Tauri serves the bundle on Linux and macOS. */
 const TAURI_UNIX = { protocol: "tauri:", hostname: "localhost", port: "" };
-/** `http://tauri.localhost` — the same thing on Windows. */
+/** `http://tauri.localhost`, the same thing on Windows. */
 const TAURI_WINDOWS = { protocol: "http:", hostname: "tauri.localhost", port: "" };
 /** `next dev` in a browser. */
 const DEV_SERVER = { protocol: "http:", hostname: "localhost", port: "3000" };

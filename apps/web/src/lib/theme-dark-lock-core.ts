@@ -1,4 +1,4 @@
-// Pure route-dark-lock resolution — NO DOM, NO React, NO imports. Node-testable.
+// Pure route-dark-lock resolution, NO DOM, NO React, NO imports. Node-testable.
 // PARITY: buildDarkLockBody() and isRouteDarkLocked() MUST encode the SAME rule (parity test).
 // Session surfaces now inherit the saved app theme. Keep this route policy
 // available for any future surface that cannot yet support both palettes.

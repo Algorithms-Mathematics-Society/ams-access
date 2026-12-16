@@ -1,6 +1,6 @@
 // The CSP and the API base are set in two different files, in two different
 // languages, and nothing connects them. When they drift, every network call in
-// a *release* build is blocked — and `tauri dev` does not reproduce it, because
+// a *release* build is blocked, and `tauri dev` does not reproduce it, because
 // `devCsp` is permissive. That is exactly how the app shipped pointing at a
 // Cloud Run host that no longer exists.
 //
@@ -32,7 +32,7 @@ function connectSrc(csp) {
 // Node has no `window`, so with NEXT_PUBLIC_API_URL unset this is the
 // production branch.
 //
-// It was NOT, however, "the one the shipped bundle takes" — which is what
+// It was NOT, however, "the one the shipped bundle takes", which is what
 // this comment used to claim, and what made the test blind to the very bug it
 // was written for. The release workflow set NEXT_PUBLIC_API_URL from a
 // repository secret, so release builds baked whatever that secret held while
@@ -94,7 +94,7 @@ test("the production API host cannot be overridden by the environment", () => {
   // Stronger than the guard this replaces. `resolveApiBase()` no longer reads
   // NEXT_PUBLIC_API_URL, because Next bakes NEXT_PUBLIC_* at build time and a
   // repository secret therefore overrode the constant in every shipped
-  // installer — with an address left over from a backend migration, which the
+  // installer, with an address left over from a backend migration, which the
   // CSP then blocked as well. It also masked a second bug by short-circuiting
   // before the localhost branch (see api-base.test.mjs).
   //

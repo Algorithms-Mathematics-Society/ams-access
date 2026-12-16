@@ -2,8 +2,8 @@
 //
 // The bug this replaces was a hard block on the recovery path. `isAfterStart`
 // was true for the whole contest, and the render gate hid every stage behind
-// it, so anyone arriving after the start — including **every approved
-// resume**, which routes back through onboarding — hit "Join window is closed
+// it, so anyone arriving after the start, including **every approved
+// resume**, which routes back through onboarding, hit "Join window is closed
 // once contest starts" with no way forward and no way out but Ctrl+Shift+Q.
 //
 // It also contradicted the server, which permits late entry outright.

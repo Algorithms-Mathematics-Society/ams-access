@@ -7,7 +7,7 @@ import { STAGES, type StageStatus } from "../support";
 // readiness report comes back from the Rust evaluator (`start_secure_session`
 // returns Err(JSON-of-report) on a Blocked decision) so the candidate sees a
 // clear message instead of a raw JSON blob or an "unknown" kind. The two
-// Windows-only entry checks — `external_display` and `remote_server` — are
+// Windows-only entry checks, `external_display` and `remote_server`, are
 // included here so they render with a real label and their detail string.
 export const CHECK_KIND_LABELS: Record<string, string> = {
   contest_id: "Contest link",
@@ -109,7 +109,7 @@ export const PHASE_FRIENDLY_NAME: Record<string, string> = {
   Finalizing: "Finishing up",
 };
 
-// Contiguous runs of the same group, in stage order — the candidate-facing "phases".
+// Contiguous runs of the same group, in stage order, the candidate-facing "phases".
 export function computePhases(): { group: string; start: number; end: number }[] {
   const phases: { group: string; start: number; end: number }[] = [];
   for (const s of STAGES) {
