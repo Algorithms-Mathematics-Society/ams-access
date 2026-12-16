@@ -1,4 +1,4 @@
-# AMS Access 5.11.0
+# AMS Access 6.0.0
 
 Windows, Linux and macOS. Check the SHA-256 of your installer against the
 `SHA256SUMS-*.txt` file for your platform before running it.
@@ -6,8 +6,20 @@ Windows, Linux and macOS. Check the SHA-256 of your installer against the
 On Windows the installer is unsigned, so SmartScreen may show "Windows
 protected your PC". Choose **More info**, then **Run anyway**.
 
-This release fixes the problems found in a full review of a solo contest round,
-from signing in to finishing. Upgrade from 5.10.0 before your next contest.
+6.0.0 is the version for the December finals. It contains everything in 5.11.0
+plus one fix, so upgrading from 5.10.0 or 5.11.0 brings all of it.
+
+## New in 6.0.0
+
+- If your sign-in expires while you Submit or Run, the message now says
+  exactly what is saved. When this computer could not save your latest code,
+  it names those problems and says so, and after a Submit it confirms that the
+  code you submitted is kept. Before, it said your code was saved in every case.
+
+# Also in this release: 5.11.0
+
+This fixes the problems found in a full review of a solo contest round, from
+signing in to finishing.
 
 ## Your code is safer
 
