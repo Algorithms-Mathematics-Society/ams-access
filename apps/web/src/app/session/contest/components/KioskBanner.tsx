@@ -42,7 +42,7 @@ export function KioskBanner() {
         const mins = Math.round((p.payload?.slept_secs ?? 0) / 60);
         const span = mins < 1 ? "less than a minute" : `${mins} minute${mins === 1 ? "" : "s"}`;
         setToast({
-          text: `Your computer was asleep for ${span}. Logged`,
+          text: `Your computer was asleep for ${span}. This was logged`,
           expiresAt: Date.now() + VISIBLE_MS,
         });
         return;
