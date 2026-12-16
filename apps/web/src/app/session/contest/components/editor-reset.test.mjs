@@ -95,6 +95,8 @@ function harness({ geometry } = {}) {
         .props.onClick();
       h.render();
     },
+    submit: () =>
+      all("Button").find((node) => String(node.props["aria-label"]).endsWith("for scoring")),
     dialog: () => all("AccessDialog").find((node) => node.props.labelId === "reset-code-dialog"),
     button: (label) => all("Button", h.dialog()).find((node) => node.props.label === label),
     get resets() {
@@ -200,4 +202,20 @@ test("settings geometry reads after render, follows ancestor movement and releas
   h.layout();
   assert.equal(disconnects, 1);
   assert.equal(listeners.size, 0);
+});
+
+// Review round 5, F4: holding Enter on the focused Submit button repeats the
+// click; a repeat is not a decision, so it is dropped, as on the camera
+// toggle (CameraTile).
+test("a held key does not repeat Submit", () => {
+  const h = harness();
+  const press = (event) => {
+    let prevented = false;
+    h.submit().props.onKeyDown({ ...event, preventDefault: () => (prevented = true) });
+    return prevented;
+  };
+  assert.equal(press({ key: "Enter", repeat: true }), true);
+  assert.equal(press({ key: " ", repeat: true }), true);
+  assert.equal(press({ key: "Enter", repeat: false }), false);
+  assert.equal(press({ key: "a", repeat: true }), false);
 });

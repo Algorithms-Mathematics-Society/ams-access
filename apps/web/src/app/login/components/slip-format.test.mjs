@@ -6,8 +6,8 @@
 // and telling them they got it wrong.
 //
 // The handle replaced a printed slip id (`AMS-7K3M-QR9T`). Two things changed
-// that these pin: it is lowercase, not uppercase — the old formatter
-// upper-cased, which for a handle matches nothing — and `@access` is dropped,
+// that these pin: it is lowercase, not uppercase, the old formatter
+// upper-cased, which for a handle matches nothing, and `@access` is dropped,
 // because the field shows it as a fixed suffix and they will paste the whole
 // string from the email regardless.
 

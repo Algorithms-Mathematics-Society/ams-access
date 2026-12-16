@@ -308,8 +308,8 @@ export default function LoginPage() {
         summary="I can't sign in to AMS Access."
         details={{
           source: "login",
-          // The handle is not a secret — it is in their email and on the
-          // invigilator's roster — and it is the one thing that lets a
+          // The handle is not a secret, it is in their email and on the
+          // invigilator's roster, and it is the one thing that lets a
           // support request be matched to a candidate. The password is never
           // included.
           attempted_login_id: loginId.trim() || undefined,

@@ -3,7 +3,7 @@
  * and the real API.
  *
  * All the behaviour lives in `violation-queue-core.ts`, which takes its
- * storage and transport as parameters — the failure modes that matter
+ * storage and transport as parameters, the failure modes that matter
  * (offline, quota exhausted, corrupt storage, concurrent flush) are all
  * awkward to reach through the real ones.
  */
@@ -17,7 +17,7 @@ import {
 } from "./violation-queue-core";
 
 // A queue is bound to one session, but the session id is only known after
-// login — so the queue is created lazily and rebound if the session changes.
+// login, so the queue is created lazily and rebound if the session changes.
 let queue: ViolationQueue | null = null;
 let boundSession: string | null = null;
 
@@ -50,7 +50,7 @@ function forSession(sessionUid: string): ViolationQueue {
   return queue;
 }
 
-/** Record an event locally. Never throws — callers are detectors. */
+/** Record an event locally. Never throws, callers are detectors. */
 export function enqueue(sessionUid: string, event: QueuedEvent): void {
   forSession(sessionUid).enqueue(event);
 }

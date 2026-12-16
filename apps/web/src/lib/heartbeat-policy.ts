@@ -2,7 +2,7 @@
  * How many missed heartbeats mean "offline".
  *
  * Pure, because the judgement is a policy call rather than a network fact and
- * it needs testing without one. `navigator.onLine` is not that fact either —
+ * it needs testing without one. `navigator.onLine` is not that fact either,
  * it is true on a captive portal, and true when the wifi is associated but
  * the exam server is unreachable.
  *
@@ -30,7 +30,7 @@ export function initialHeartbeatState(): HeartbeatState {
   return { consecutiveFailures: 0, lastOkAtMs: null };
 }
 
-/** A success clears the streak outright — the run of failures is what matters,
+/** A success clears the streak outright, the run of failures is what matters,
  * not their total. A candidate on flaky wifi that recovers every other minute
  * is working, not offline. */
 export function onSuccess(_state: HeartbeatState, atMs: number): HeartbeatState {

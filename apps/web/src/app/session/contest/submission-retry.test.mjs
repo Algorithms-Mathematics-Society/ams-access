@@ -4,6 +4,19 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { attemptLimitError } from "./attempt-limits.ts";
 import { toAttemptRecords } from "./attempt-adapter.ts";
+import {
+  submitRefusal,
+  submitRetryDelayMs,
+  isSubmitReceipt,
+  keptKeyIsOld,
+  uncertainRowPresent,
+  SUBMIT_NOT_COUNTED_MESSAGE,
+  SUBMIT_NOT_STORED_MESSAGE,
+  SUBMIT_UNKNOWN_MESSAGE,
+  SUBMIT_STALE_CONFIRM_MESSAGE,
+  editorNote,
+  heldKeyMessage,
+} from "./submission-state.ts";
 
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const start = client.indexOf("  async function handleSubmitSolution()");
@@ -29,6 +42,7 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     questionEntrypoints: {},
     latestActiveDraftRef: { current: null },
     submitInFlightRef: { current: false },
+    submitPressRef: { current: 0 },
     submissionRefreshRef: {
       current: { active: true, sessionId: "session-1", accepted: new Map() },
     },
@@ -39,6 +53,41 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     setTestResults: () => {},
     setResultSelections: () => {},
     toAttemptRecords,
+    submitRefusal,
+    submitRetryDelayMs,
+    isSubmitReceipt,
+    keptKeyIsOld,
+    uncertainRowPresent,
+    SUBMIT_UNKNOWN_MESSAGE,
+    // Timers are injected: the replay after a bare 503 waits, and a test that
+    // does not hold the timer lets it fire at once.
+    delays: [],
+    setTimeout: (fn, ms) => {
+      state.delays.push(ms);
+      fn();
+      return 0;
+    },
+    activeProblemRef: { current: "A" },
+    staleReplayConfirmedRef: { current: null },
+    // The one-second guard after an announcement is timed on this clock, not
+    // the server's (review round 5, F4). By default it follows the test clock.
+    performance: { now: () => shared.perf ?? state.serverNow() },
+    setArmedReplay: (label) => {
+      state.armedReplay = typeof label === "function" ? label(state.armedReplay) : label;
+    },
+    SUBMIT_STALE_CONFIRM_MESSAGE,
+    editorNote,
+    heldKeyMessage,
+    SUBMIT_SETTLE_MS: 5 * 60_000,
+    SUBMISSION_HISTORY_LIMIT: 200,
+    // The server clock, and the per-problem history read the handler uses to
+    // settle a key whose earlier send has an unknown outcome (V-02).
+    // A test that does not set the clock gets one that moves on a little at
+    // every read, as presses by a person are apart in time.
+    serverNow: () => shared.now ?? (shared.clock = (shared.clock ?? Date.now()) + 1100),
+    listMySubmissions: async () => {
+      throw new Error("history unavailable");
+    },
     exitInFlightRef: { current: false },
     submitKeyRef: { current: null },
     acknowledgedSubmitKeysRef: { current: {} },
@@ -269,6 +318,10 @@ for (const dimension of ["source", "problem", "language", "session"]) {
     if (dimension === "session") f.state.sessionId = "session-2";
     await f.submit();
     if (dimension === "source" || dimension === "language") {
+      // The first press only says the earlier code will be re-sent.
+      assert.equal(f.posts.length, 1);
+      assert.equal(f.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+      await f.submit();
       assert.equal(f.posts[0].idempotencyKey, f.posts[1].idempotencyKey);
       assert.equal(f.posts[1].source, f.posts[0].source);
       assert.equal(f.posts[1].language, f.posts[0].language);
@@ -397,4 +450,1232 @@ test("definitive validation rejection lets corrected code create a fresh attempt
   await resumed.submit();
   assert.notEqual(resumed.posts[0].idempotencyKey, resumed.posts[1].idempotencyKey);
   assert.equal(resumed.posts[1].source, "corrected code");
+});
+
+// B-02. ams-api origin/main, api/routes/submissions.py `create_submission`:
+//   a key the server already holds is answered from that row before anything
+//   else: 202 with the row, or 503 {code: "submission_failed"} when it is FAILED;
+//   a storage failure rolls the insert back: 503 {code: "submission_storage_unavailable"};
+//   an enqueue failure commits the row as FAILED: 503 with a bare string.
+// `front` stands for anything between the app and the API that can answer 503
+// by itself, before or after the API handled the request.
+function amsApi(f) {
+  const rows = new Map();
+  const api = { rows, queueUp: false, storageUp: true, front: [], posts: [] };
+  const refuse = (message, code = "") => {
+    const error = new f.state.ProctorApiError(message);
+    error.status = 503;
+    error.code = code;
+    return error;
+  };
+  f.state.fetchSubmissions = async () => {
+    api.refreshes = (api.refreshes ?? 0) + 1;
+  };
+  f.state.submitSolution = async (_sessionId, payload) => {
+    api.posts.push(payload);
+    const front = api.front.shift();
+    if (front === "dropped") throw refuse("Request failed (503).");
+    const answer = () => {
+      const existing = rows.get(payload.idempotencyKey);
+      if (existing) {
+        if (existing.status === "failed")
+          throw refuse(
+            "This submission could not be accepted. Contact an invigilator.",
+            "submission_failed"
+          );
+        return existing;
+      }
+      if (!api.storageUp)
+        throw refuse(
+          "Submission source could not be stored. Please retry.",
+          "submission_storage_unavailable"
+        );
+      const row = {
+        uid: `sub-${rows.size + 1}`,
+        problem_label: payload.problemLabel,
+        language: payload.language,
+        source: payload.source,
+        status: api.queueUp ? "queued" : "failed",
+        created_at: new Date().toISOString(),
+        testcases: [],
+      };
+      rows.set(payload.idempotencyKey, row);
+      if (!api.queueUp) throw refuse("no queue is configured for dispatch");
+      return row;
+    };
+    if (front === "reply-lost") {
+      try {
+        answer();
+      } catch {
+        // The API answered; the reply never arrived.
+      }
+      throw refuse("Request failed (503).");
+    }
+    return answer();
+  };
+  api.live = () => [...rows.values()].filter((row) => row.status !== "failed");
+  api.keys = () => [...new Set(api.posts.map((post) => post.idempotencyKey))];
+  return api;
+}
+const RETRY_KEY = "ams_pending_submission:session-1:A";
+// A refused replay of a kept key (review F4): held, not "press again".
+const HELD_KEY = /an earlier try of it may still be recorded/;
+
+test("B-02 an intake failure is reported as not counted and the next press is a new attempt", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  await f.submit();
+  // One press: the POST, then one replay of the same key that settles it.
+  assert.equal(api.posts.length, 2);
+  assert.deepEqual(api.keys(), ["key-1"]);
+  assert.equal(f.state.error, SUBMIT_NOT_COUNTED_MESSAGE);
+  assert.doesNotMatch(f.state.error, /recorded/);
+  assert.equal(f.state.submitKeyRef.current, null);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+  assert.equal(api.refreshes, 1, "the FAILED row is fetched into Attempts");
+
+  // The queue is repaired; the candidate has fixed a bug meanwhile.
+  api.queueUp = true;
+  f.state.editorFiles[0].content = "answer two";
+  await f.submit();
+  assert.deepEqual(api.keys(), ["key-1", "key-2"]);
+  assert.deepEqual(
+    api.live().map((row) => row.source),
+    ["answer two"]
+  );
+  assert.equal(f.state.allSubmissionsList[0].status, "QUEUED");
+  // And the one after that is again its own attempt.
+  await f.submit();
+  assert.equal(api.live().length, 2);
+});
+
+test("B-02 a problem is never left unsubmittable while intake keeps failing", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  for (let press = 0; press < 3; press++) await f.submit();
+  // Every press was its own attempt, none counted, none stuck on an old key.
+  assert.deepEqual(api.keys(), ["key-1", "key-2", "key-3"]);
+  assert.equal(api.live().length, 0);
+  assert.equal(f.state.error, SUBMIT_NOT_COUNTED_MESSAGE);
+  api.queueUp = true;
+  await f.submit();
+  assert.equal(api.live().length, 1);
+});
+
+test("B-02 a storage failure says nothing was submitted and sends the corrected code next", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.storageUp = false;
+  await f.submit();
+  assert.equal(api.posts.length, 1, "a final answer is not probed");
+  assert.equal(f.state.error, SUBMIT_NOT_STORED_MESSAGE);
+  assert.equal(api.rows.size, 0);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+  api.storageUp = true;
+  f.state.editorFiles[0].content = "corrected code";
+  await f.submit();
+  assert.deepEqual(
+    api.live().map((row) => row.source),
+    ["corrected code"]
+  );
+});
+
+test("B-02 a 503 whose request did arrive is confirmed by the same key, not submitted twice", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.front = ["reply-lost"];
+  await f.submit();
+  assert.deepEqual(api.keys(), ["key-1"]);
+  assert.equal(api.posts.length, 2);
+  assert.equal(api.rows.size, 1);
+  assert.equal(f.state.error, null);
+  assert.equal(f.state.allSubmissionsList.length, 1);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+});
+
+test("B-02 while the outcome stays unknown the same key is replayed, across edits and a remount", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  // The API took the submission; its reply and the replay's were both lost.
+  api.front = ["reply-lost", "dropped"];
+  await f.submit();
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.doesNotMatch(f.state.error, /was recorded/);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+
+  const resumed = fixture(f.shared);
+  const again = amsApi(resumed);
+  again.rows.set("key-1", api.rows.get("key-1"));
+  again.queueUp = true;
+  again.front = ["dropped", "dropped"];
+  resumed.state.editorFiles[0].content = "newer edits";
+  await resumed.submit();
+  assert.equal(resumed.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+  await resumed.submit();
+  assert.equal(resumed.state.error, SUBMIT_UNKNOWN_MESSAGE + editorNote(true));
+  await resumed.submit();
+  assert.deepEqual([...again.keys(), ...api.keys()], ["key-1", "key-1"]);
+  assert.equal(again.rows.size, 1, "four presses and replays, one submission");
+  assert.equal(again.live()[0].source, "answer one");
+  assert.equal(resumed.shared.store.has(RETRY_KEY), false);
+});
+
+test("B-02 a network failure during the replay keeps the key", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  const post = f.state.submitSolution;
+  let calls = 0;
+  f.state.submitSolution = async (...args) => {
+    if (++calls === 2) throw new Error("Network unreachable");
+    return post(...args);
+  };
+  await f.submit();
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.equal(f.state.submitKeyRef.current.idempotencyKey, "key-1");
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+  assert.equal(api.rows.size, 1);
+});
+
+test("B-02 a lost reply for a submission the judge later failed frees the next press", async () => {
+  const f = fixture();
+  await f.submit(); // accepted, response lost: key-1 kept
+  assert.equal(f.state.submitKeyRef.current.idempotencyKey, "key-1");
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.rows.set("key-1", { uid: "sub-0", status: "failed" });
+  await f.submit();
+  assert.equal(api.posts.length, 1);
+  assert.equal(f.state.error, SUBMIT_NOT_COUNTED_MESSAGE);
+  await f.submit();
+  assert.deepEqual(api.keys(), ["key-1", "key-2"]);
+  assert.equal(api.live().length, 1);
+});
+
+// B-02 follow-up: press 1 times out while its request is still queued in front
+// of the API; press 2 sends the same key and the API, which has no row yet,
+// answers `submission_storage_unavailable`; then the first request is handled
+// and stores the row. Retiring the key on press 2 made press 3 a second
+// counted submission, after telling the candidate nothing was submitted.
+function timeout(f) {
+  const error = new f.state.ProctorApiError("The server did not respond in time.");
+  error.status = 0;
+  error.code = "TIMEOUT";
+  return error;
+}
+
+test("B-02 a storage failure after a timed-out send of the same key keeps the key", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  const post = f.state.submitSolution;
+  let stalled = null;
+  f.state.submitSolution = async (sessionId, payload) => {
+    if (!stalled) {
+      stalled = () => post(sessionId, payload);
+      throw timeout(f);
+    }
+    return post(sessionId, payload);
+  };
+  await f.submit();
+  assert.equal(f.state.submitKeyRef.current.idempotencyKey, "key-1");
+  api.storageUp = false;
+  await f.submit();
+  assert.match(f.state.error, HELD_KEY);
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+  // The stalled first request now reaches the API and is stored.
+  api.storageUp = true;
+  await stalled();
+  await f.submit();
+  assert.deepEqual(api.keys(), ["key-1"]);
+  assert.equal(api.live().length, 1, "one press sequence, one counted submission");
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+});
+
+test("B-02 a storage failure on the replay of an unexplained 503 keeps the key", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.storageUp = false;
+  api.front = ["dropped"];
+  await f.submit();
+  assert.equal(api.posts.length, 2);
+  assert.match(f.state.error, HELD_KEY);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
+
+test("B-02 a storage failure on the first send of a key still retires it", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.storageUp = false;
+  await f.submit();
+  assert.equal(f.state.error, SUBMIT_NOT_STORED_MESSAGE);
+  assert.equal(f.state.submitKeyRef.current, null);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+});
+
+// B-02 follow-up: the replay after a bare 503 waits instead of firing at once.
+function held(f) {
+  const timers = [];
+  f.state.setTimeout = (fn, ms) => {
+    timers.push({ fn, ms });
+    return timers.length;
+  };
+  return timers;
+}
+const settle = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
+
+test("B-02 the replay waits about 1.5 s, or the server's Retry-After capped at 5 s", async () => {
+  for (const [retryAfter, wait] of [
+    [undefined, 1500],
+    [3, 3000],
+    [30, 5000],
+  ]) {
+    const f = fixture();
+    const api = amsApi(f);
+    api.queueUp = true;
+    const post = f.state.submitSolution;
+    let first = true;
+    f.state.submitSolution = async (...args) => {
+      if (first) {
+        first = false;
+        const error = new f.state.ProctorApiError("Request failed (503).");
+        error.status = 503;
+        error.code = "";
+        error.detail = retryAfter === undefined ? null : { retry_after: retryAfter };
+        throw error;
+      }
+      return post(...args);
+    };
+    await f.submit();
+    assert.deepEqual(f.state.delays, [wait]);
+    assert.equal(api.posts.length, 1, "the replay itself reached the API");
+    assert.equal(api.live().length, 1);
+  }
+});
+
+test("B-02 Submit stays busy while the replay waits", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.front = ["dropped"];
+  const timers = held(f);
+  const busy = [];
+  f.state.setIsSubmitting = (value) => busy.push(value);
+  const pending = f.submit();
+  await settle();
+  assert.equal(timers.length, 1);
+  assert.equal(api.posts.length, 1, "nothing is replayed before the wait ends");
+  assert.deepEqual(busy, [true]);
+  assert.equal(f.state.submitInFlightRef.current, true);
+  timers[0].fn();
+  await pending;
+  assert.equal(api.posts.length, 2);
+  assert.deepEqual(busy, [true, false]);
+  assert.equal(api.live().length, 1);
+});
+
+test("B-02 an unmount during the wait sends nothing and sets no message", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.front = ["dropped"];
+  const timers = held(f);
+  const errors = [];
+  f.state.setSubmissionError = (error) => errors.push(error);
+  const pending = f.submit();
+  await settle();
+  f.state.submissionRefreshRef.current.active = false;
+  f.state.submissionRefreshRef.current = null;
+  timers[0].fn();
+  await pending;
+  assert.equal(api.posts.length, 1);
+  assert.deepEqual(errors, [null]);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
+
+test("B-02 a problem switch during the wait sends nothing and keeps the key", async () => {
+  const f = fixture();
+  const api = amsApi(f);
+  api.queueUp = true;
+  api.front = ["dropped"];
+  const timers = held(f);
+  const pending = f.submit();
+  await settle();
+  f.state.activeProblemRef.current = "B";
+  timers[0].fn();
+  await pending;
+  assert.equal(api.posts.length, 1);
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
+
+// V-02: a key whose earlier send has an unknown outcome is retired only by a
+// 202 for it, a `submission_failed` for it, or proof from history. ams-api
+// answers 409 for a closed or abandoned session before its idempotency lookup
+// (participant.py `submit_from_session`), and an abandoned session can be
+// reactivated, so a 409 on a replay says nothing about the first send.
+function refusing(f, status, message) {
+  const post = f.state.submitSolution;
+  const server = { refuse: true };
+  f.state.submitSolution = async (...args) => {
+    if (server.refuse) {
+      f.posts.push({ ...args[1] });
+      const error = new f.state.ProctorApiError(message);
+      error.status = status;
+      error.code = "";
+      throw error;
+    }
+    return post(...args);
+  };
+  return server;
+}
+const visibleRows = (f) => async (_session, label) =>
+  [...f.accepted.values()]
+    .filter((row) => row.problem_label === label)
+    .map(({ uid, problem_label, language, status, created_at }) => ({
+      uid,
+      problem_label,
+      language,
+      status,
+      created_at,
+      testcases: [],
+    }));
+
+test("V-02 a lost reply, a 409 while the session is closed, then re-entry: one submission", async () => {
+  const f = fixture();
+  await f.submit(); // accepted on the server, reply lost
+  const server = refusing(f, 409, "session is abandoned, not accepting submissions");
+  await f.submit();
+  assert.match(f.state.error, HELD_KEY);
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+  // The session is reactivated (contest extension) and the candidate presses again.
+  server.refuse = false;
+  await f.submit();
+  assert.deepEqual(
+    f.posts.map((post) => post.idempotencyKey),
+    ["key-1", "key-1", "key-1"]
+  );
+  assert.equal(f.accepted.size, 1);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+});
+
+test("V-02 a 409 after a lost reply shows the listed row but does not claim it", async () => {
+  // The list carries no idempotency key or source, so a matching row cannot be
+  // told apart from one another device made. Keeping the key is always safe.
+  const f = fixture();
+  await f.submit();
+  const server = refusing(f, 409, "session is abandoned, not accepting submissions");
+  f.state.listMySubmissions = visibleRows(f);
+  let refreshes = 0;
+  f.state.fetchSubmissions = async () => {
+    refreshes++;
+  };
+  await f.submit();
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+  assert.match(f.state.error, HELD_KEY);
+  assert.ok(refreshes >= 1, "Attempts is refreshed so the row shows");
+  server.refuse = false;
+  await f.submit();
+  assert.match(f.state.error, /Confirmed an earlier submission request/);
+  assert.equal(f.accepted.size, 1);
+});
+
+test("V-02 history rows from before the uncertain send are not taken for it", async () => {
+  const f = fixture();
+  f.state.loseResponse = false;
+  await f.submit(); // key-1 accepted and confirmed
+  f.state.allSubmissionsList = f.state.allSubmissionsList.map((row) => ({ ...row }));
+  // key-2 never reaches the server; its replay meets a closed session.
+  const post = f.state.submitSolution;
+  let lost = true;
+  f.state.submitSolution = async (...args) => {
+    if (lost) {
+      lost = false;
+      f.posts.push({ ...args[1] });
+      throw new Error("Response lost");
+    }
+    return post(...args);
+  };
+  await f.submit();
+  refusing(f, 409, "session is abandoned, not accepting submissions");
+  f.state.listMySubmissions = visibleRows(f);
+  await f.submit();
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-2");
+  assert.match(f.state.error, HELD_KEY);
+});
+
+test("V-02 a refusal of a first send still retires its key", async () => {
+  const f = fixture();
+  refusing(f, 409, "session is abandoned, not accepting submissions");
+  await f.submit();
+  assert.equal(f.state.submitKeyRef.current, null);
+  assert.equal(f.shared.store.has(RETRY_KEY), false);
+  assert.equal(f.state.error, "session is abandoned, not accepting submissions");
+});
+
+test("V-02 an old kept key with no row in history is retired and the editor's code is sent", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  const post = f.state.submitSolution;
+  let lost = true;
+  f.state.submitSolution = async (...args) => {
+    if (lost) {
+      lost = false;
+      f.posts.push({ ...args[1] });
+      throw new Error("Request never arrived");
+    }
+    return post(...args);
+  };
+  await f.submit();
+  f.state.listMySubmissions = visibleRows(f);
+  f.state.loseResponse = false;
+  // Within five minutes of the last send the key is replayed, not retired.
+  f.shared.now += 4 * 60_000;
+  const early = fixture(f.shared);
+  early.state.listMySubmissions = async () => [];
+  early.state.submitSolution = async (_s, payload) => {
+    early.posts.push(payload);
+    throw new Error("Request never arrived");
+  };
+  await early.submit();
+  // (Both fixtures share one list of POSTs.)
+  assert.deepEqual(
+    early.posts.map((p) => p.idempotencyKey),
+    ["key-1", "key-1"]
+  );
+  // Just past five minutes after that last send, an empty history is proof.
+  f.shared.now += 5 * 60_000 + 1;
+  f.state.submitKeyRef.current = null; // as after a remount: read from storage
+  await f.submit();
+  assert.deepEqual(
+    f.posts.map((p) => p.idempotencyKey),
+    ["key-1", "key-1", "key-2"]
+  );
+  assert.equal(f.accepted.size, 1);
+});
+
+test("V-02 a replay still in flight is not settled by a window counted from the first send", async () => {
+  // The reviewer's probe (submit-settle-window.probe.mjs).
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  const committed = [];
+  let inflight = null;
+  const mode = { v: "lost" };
+  const rowFor = (payload) => ({
+    uid: `row-${payload.idempotencyKey}`,
+    problem_label: payload.problemLabel,
+    language: payload.language,
+    status: "queued",
+    created_at: new Date(f.shared.now).toISOString(),
+    testcases: [],
+    key: payload.idempotencyKey,
+  });
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    if (mode.v === "lost") throw new Error("Request never arrived");
+    if (mode.v === "stuck") {
+      inflight = rowFor(payload);
+      throw new Error("TIMEOUT");
+    }
+    if (mode.v === "closed") {
+      const e = new f.state.ProctorApiError("session is abandoned, not accepting submissions");
+      e.status = 409;
+      e.code = "";
+      throw e;
+    }
+    const existing = committed.find((r) => r.key === payload.idempotencyKey);
+    if (existing) return existing;
+    const row = rowFor(payload);
+    committed.push(row);
+    return row;
+  };
+  f.state.listMySubmissions = async (_s, label) =>
+    committed.filter((r) => r.problem_label === label);
+  await f.submit();
+  f.shared.now = T0 + 90_000;
+  mode.v = "stuck";
+  await f.submit();
+  f.shared.now = T0 + 111_000;
+  mode.v = "closed";
+  await f.submit();
+  committed.push(inflight);
+  mode.v = "open";
+  f.shared.now = T0 + 200_000;
+  await f.submit();
+  assert.equal(committed.length, 1, committed.map((r) => r.key).join(", "));
+});
+
+test("V-02 a row another device made is not claimed as this send", async () => {
+  // The reviewer's probe (submit-wrong-adoption.probe.mjs).
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  let closed = false;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    if (!closed) throw new Error("Request never arrived");
+    const e = new f.state.ProctorApiError("session is completed, not accepting submissions");
+    e.status = 409;
+    e.code = "";
+    throw e;
+  };
+  await f.submit();
+  const other = {
+    uid: "row-from-device-B",
+    problem_label: "A",
+    language: "cpp17",
+    status: "completed",
+    created_at: new Date(T0 + 30_000).toISOString(),
+    testcases: [],
+  };
+  f.state.listMySubmissions = async () => [other];
+  closed = true;
+  f.shared.now = T0 + 40_000;
+  await f.submit();
+  assert.doesNotMatch(f.state.error ?? "", /Confirmed an earlier submission request/);
+  assert.match(f.state.error, HELD_KEY);
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+});
+
+test("V-02 the row match is bounded by the sends, and a corrupt record does not throw", () => {
+  const t = Date.parse("2026-12-15T10:00:00Z");
+  const req = {
+    problemLabel: "A",
+    language: "cpp",
+    sentAt: t,
+    lastSentAt: t + 60_000,
+    before: ["old"],
+  };
+  const at = (ms, extra = {}) => ({
+    uid: `r${ms}`,
+    problem_label: "A",
+    language: "cpp",
+    created_at: new Date(t + ms).toISOString(),
+    ...extra,
+  });
+  assert.equal(uncertainRowPresent([at(-1000)], req), true, "inside the 2 s slack");
+  assert.equal(uncertainRowPresent([at(-3000)], req), false, "before the first send");
+  assert.equal(
+    uncertainRowPresent([at(-1000, { uid: "old" })], req),
+    false,
+    "known before minting"
+  );
+  assert.equal(
+    uncertainRowPresent([at(60_000 + 4 * 60_000)], req),
+    true,
+    "inside the settle window"
+  );
+  assert.equal(uncertainRowPresent([at(60_000 + 6 * 60_000)], req), false, "after it");
+  assert.equal(uncertainRowPresent([at(0, { language: "py" })], req), false);
+  assert.equal(uncertainRowPresent([at(0, { problem_label: "B" })], req), false);
+  // No send time recorded (an older record): presence cannot be ruled out.
+  assert.equal(uncertainRowPresent([], { problemLabel: "A", language: "cpp" }), true);
+  assert.doesNotThrow(() => uncertainRowPresent([at(0)], { ...req, before: "garbage" }));
+  assert.doesNotThrow(() => uncertainRowPresent([at(0)], { ...req, before: [null, 3, {}] }));
+  // Model check S1 (settle equality): a request committing at exactly the end
+  // of the window is still in it; the key is retired only strictly after.
+  assert.equal(keptKeyIsOld(req, t + 60_000 + 299_999), false);
+  assert.equal(keptKeyIsOld(req, t + 60_000 + 300_000), false);
+  assert.equal(keptKeyIsOld(req, t + 60_000 + 300_001), true);
+  assert.equal(uncertainRowPresent([at(60_000 + 299_999)], req), true);
+  assert.equal(uncertainRowPresent([at(60_000 + 300_000)], req), true, "the window is closed");
+  assert.equal(uncertainRowPresent([at(60_000 + 300_001)], req), false);
+  assert.equal(keptKeyIsOld({}, t), false);
+});
+
+for (const body of [null, {}, { uid: "a", status: null }, { uid: "a", status: 7 }])
+  test(`V-02 a malformed success reply keeps the key: ${JSON.stringify(body)}`, async () => {
+    const f = fixture();
+    f.state.loseResponse = false;
+    const post = f.state.submitSolution;
+    let garbled = true;
+    f.state.submitSolution = async (...args) => {
+      const row = await post(...args);
+      if (garbled) {
+        garbled = false;
+        return body;
+      }
+      return row;
+    };
+    await f.submit();
+    assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+    assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+    await f.submit();
+    assert.deepEqual(
+      f.posts.map((post) => post.idempotencyKey),
+      ["key-1", "key-1"]
+    );
+    assert.equal(f.accepted.size, 1);
+    assert.equal(f.state.submitKeyRef.current, null);
+  });
+
+// Review item 4: a kept key re-sends the code it was minted with. When the
+// editor has changed since, the candidate is told before that earlier code is
+// sent again, and every outcome says the code now in the editor was not sent.
+const NOT_SENT = /The code now in the editor was not submitted\./;
+const SEND_IT = /Press Submit to send it\./;
+
+test("a stale replay is announced before the earlier code is sent, then confirmed", async () => {
+  const f = fixture();
+  await f.submit(); // accepted, reply lost: key-1 kept with "answer one"
+  f.state.editorFiles[0].content = "edited since";
+  await f.submit();
+  assert.equal(f.posts.length, 1, "nothing is sent on the announcing press");
+  assert.equal(f.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+  await f.submit();
+  assert.equal(f.posts[1].idempotencyKey, "key-1");
+  assert.equal(f.posts[1].source, "answer one");
+  assert.match(f.state.error, /Confirmed an earlier submission request/);
+  assert.match(f.state.error, NOT_SENT);
+  assert.match(f.state.error, SEND_IT);
+  await f.submit();
+  assert.equal(f.posts[2].idempotencyKey, "key-2");
+  assert.equal(f.posts[2].source, "edited since");
+  assert.equal(f.accepted.size, 2);
+});
+
+test("a stale replay that stays unknown says the editor's code was not sent", async () => {
+  const f = fixture();
+  await f.submit();
+  f.state.editorFiles[0].content = "edited since";
+  refusing(f, 409, "session is abandoned, not accepting submissions");
+  await f.submit(); // announced
+  await f.submit(); // sent, refused, kept
+  assert.equal(f.state.submitKeyRef.current?.idempotencyKey, "key-1");
+  assert.match(f.state.error, HELD_KEY);
+  assert.match(f.state.error, NOT_SENT);
+  assert.doesNotMatch(f.state.error, SEND_IT, "Submit replays the earlier code first");
+});
+
+test("a stale replay the server answers as failed says Submit now sends the editor's code", async () => {
+  const f = fixture();
+  await f.submit();
+  const api = amsApi(f);
+  api.rows.set("key-1", { uid: "sub-0", status: "failed" });
+  f.state.editorFiles[0].content = "edited since";
+  await f.submit();
+  await f.submit();
+  assert.ok(f.state.error.startsWith(SUBMIT_NOT_COUNTED_MESSAGE));
+  assert.match(f.state.error, NOT_SENT);
+  assert.match(f.state.error, SEND_IT);
+});
+
+test("an old stale key with no row in history sends the editor's code without asking", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  const post = f.state.submitSolution;
+  let lost = true;
+  f.state.submitSolution = async (...args) => {
+    if (lost) {
+      lost = false;
+      f.posts.push({ ...args[1] });
+      throw new Error("Request never arrived");
+    }
+    return post(...args);
+  };
+  await f.submit();
+  f.state.loseResponse = false;
+  f.state.listMySubmissions = async () => [];
+  f.state.editorFiles[0].content = "edited since";
+  f.shared.now += 6 * 60_000;
+  await f.submit();
+  assert.deepEqual(
+    f.posts.map((p) => [p.idempotencyKey, p.source]),
+    [
+      ["key-1", "answer one"],
+      ["key-2", "edited since"],
+    ]
+  );
+  assert.equal(f.state.error, null);
+});
+
+test("an old stale key whose history cannot be read is announced first", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  await f.submit(); // accepted, reply lost
+  f.state.editorFiles[0].content = "edited since";
+  f.shared.now += 6 * 60_000; // history unavailable in this fixture
+  await f.submit();
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+});
+
+// Review F3: the announcing press used to return in the same tick, so the
+// second click of a double click replayed the earlier code at once.
+test("a double click on the announcing press does not replay the earlier code", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  f.state.editorFiles = [{ id: "main", content: "answer two" }];
+  await Promise.all([f.submit(), f.submit()]);
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+  assert.equal(f.state.armedReplay, "A", "the armed state belongs to this problem");
+  // Still within a second: ignored.
+  f.shared.now += 500;
+  await f.submit();
+  assert.equal(f.posts.length, 1);
+  // A deliberate press after that sends the earlier code once more.
+  f.shared.now += 1000;
+  await f.submit();
+  assert.equal(f.posts.length, 2);
+  assert.equal(f.posts[1].source, "answer one");
+  assert.equal(f.state.armedReplay, null);
+});
+
+// Review F4: only a send whose outcome is unknown moves the settle window. A
+// replay the API answered with a refusal is a finished request that made no
+// row; it used to restart the window on every press, so a candidate who kept
+// pressing as told never got past an earlier key the server refuses.
+test("replays the API refuses do not keep an earlier key alive for ever", async () => {
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  let refuse = false;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    if (!refuse) throw new Error("Request never arrived");
+    const e = new f.state.ProctorApiError("unsupported language 'cpp17'");
+    e.status = 400;
+    e.code = "";
+    throw e;
+  };
+  f.state.listMySubmissions = async () => [];
+  await f.submit(); // key-1 lost at T0
+  refuse = true;
+  f.shared.now = T0 + 2 * 60_000;
+  await f.submit(); // replay refused
+  assert.equal(f.state.error, heldKeyMessage(3));
+  assert.doesNotMatch(f.state.error, /Press Submit again in a moment/);
+  f.shared.now = T0 + 6 * 60_000;
+  await f.submit(); // window from T0 is over: key-1 retired, key-2 sent (and refused)
+  assert.deepEqual(
+    f.posts.map((p) => p.idempotencyKey),
+    ["key-1", "key-1", "key-2"]
+  );
+  assert.equal(f.state.error, "unsupported language 'cpp17'");
+});
+
+test("the held-key message says how long the earlier try is checked", () => {
+  assert.match(heldKeyMessage(3), /about 3 more minutes/);
+  assert.match(heldKeyMessage(1), /about 1 more minute;/);
+  assert.match(heldKeyMessage(3), /sends the code in the editor/);
+  assert.doesNotMatch(heldKeyMessage(3), /\u2014/);
+});
+
+// Review F5 (S1): the reviewer's probe. A replay sent at 4 minutes and held by
+// the server keeps the key at 6 minutes; removing the "before every send"
+// record of lastSentAt makes this fail.
+test("a replay sent 4 minutes after the first send still holds the key at 6 minutes", async () => {
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  const committed = [];
+  let inflight = null;
+  const mode = { v: "lost" };
+  const rowFor = (payload) => ({
+    uid: `row-${payload.idempotencyKey}`,
+    problem_label: payload.problemLabel,
+    language: payload.language,
+    status: "queued",
+    created_at: new Date(f.shared.now).toISOString(),
+    testcases: [],
+    key: payload.idempotencyKey,
+  });
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    if (mode.v === "lost") throw new Error("Request never arrived");
+    if (mode.v === "stuck") {
+      inflight = rowFor(payload);
+      throw new Error("TIMEOUT");
+    }
+    const existing = committed.find((r) => r.key === payload.idempotencyKey);
+    if (existing) return existing;
+    const row = rowFor(payload);
+    committed.push(row);
+    return row;
+  };
+  // The stuck replay commits just after the history read.
+  f.state.listMySubmissions = async (_s, label) => {
+    const snapshot = committed.filter((r) => r.problem_label === label);
+    if (inflight) {
+      committed.push(inflight);
+      inflight = null;
+    }
+    return snapshot;
+  };
+  await f.submit();
+  f.shared.now = T0 + 4 * 60_000;
+  mode.v = "stuck";
+  await f.submit();
+  mode.v = "open";
+  f.shared.now = T0 + 6 * 60_000;
+  await f.submit();
+  assert.equal(committed.length, 1, committed.map((r) => r.key).join(", "));
+});
+
+// Review round 5, F3: the reviewer's probe. A press under "Send earlier code
+// again" that finds the window over retires the key and sends the editor's
+// code; the label must not outlive the key.
+test("the armed label does not outlive the kept key it describes", async () => {
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    if (f.posts.length === 1) throw new Error("Request never arrived");
+    return {
+      uid: `attempt-${f.posts.length}`,
+      ...payload,
+      problem_label: payload.problemLabel,
+      status: "queued",
+      created_at: new Date(f.shared.now).toISOString(),
+      testcases: [],
+    };
+  };
+  f.state.listMySubmissions = async () => [];
+  await f.submit();
+  f.state.editorFiles = [{ id: "main", content: "answer two" }];
+  f.shared.now = T0 + 60_000;
+  await f.submit();
+  assert.equal(f.state.armedReplay, "A");
+  f.shared.now = T0 + 6 * 60_000;
+  await f.submit();
+  assert.equal(f.posts.at(-1).source, "answer two");
+  assert.equal(f.state.armedReplay, null);
+});
+
+// Review round 5, F4: the second after an announcement is measured on the
+// device's monotonic clock. A server clock correction in that second is not
+// a second passing.
+test("the announcement guard is timed on the monotonic clock, not the server's", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.perf = 1000;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  f.state.editorFiles = [{ id: "main", content: "answer two" }];
+  await f.submit(); // announced
+  f.shared.now += 60_000; // the server clock is corrected forwards
+  f.shared.perf += 200; // a fifth of a second later
+  await f.submit();
+  assert.equal(f.posts.length, 1, "a press 0.2 s after the announcement replayed the earlier code");
+  f.shared.perf += 1000;
+  await f.submit();
+  assert.equal(f.posts.length, 2);
+});
+
+// Review round 5, F5: the put-back after a refused send is a compare-and-set.
+// The reviewer's probe: a late refusal from an earlier mount must not rewind
+// a newer uncertain send made by the next mount.
+test("a late refusal from an earlier mount does not rewind a newer uncertain send", async () => {
+  const shared = { accepted: new Map(), posts: [], store: new Map(), nextKey: 0 };
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  shared.now = T0;
+  const a = fixture(shared);
+  let answerA;
+  a.state.submitSolution = async (_s, payload) => {
+    shared.posts.push({ ...payload });
+    if (shared.posts.length === 1) throw new Error("Request never arrived");
+    return new Promise((_ok, fail) => {
+      answerA = fail;
+    });
+  };
+  await a.submit();
+  shared.now = T0 + 4 * 60_000;
+  const pendingA = a.submit();
+  await Promise.resolve();
+  const b = fixture(shared);
+  shared.now = T0 + 4 * 60_000 + 20_000;
+  b.state.submitSolution = async (_s, payload) => {
+    shared.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await b.submit();
+  const afterB = JSON.parse(shared.store.get(RETRY_KEY)).lastSentAt;
+  assert.equal(afterB, T0 + 4 * 60_000 + 20_000);
+  const refusal = new a.state.ProctorApiError("Too many submissions");
+  refusal.status = 429;
+  refusal.code = "";
+  answerA(refusal);
+  await pendingA;
+  assert.equal(JSON.parse(shared.store.get(RETRY_KEY)).lastSentAt, afterB);
+});
+
+// Mutation N12: after an unexplained 503 the automatic replay is refused; the
+// put-back restores the time of that 503's send, not the time before it.
+test("a refused replay after a bare 503 keeps the 503's send as the last uncertain one", async () => {
+  const f = fixture();
+  const sendTimes = [];
+  let calls = 0;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    sendTimes.push(JSON.parse(f.shared.store.get(RETRY_KEY)).lastSentAt);
+    const error = new f.state.ProctorApiError(
+      calls++ === 0 ? "Request failed (503)." : "contest is not running"
+    );
+    error.status = calls === 1 ? 503 : 409;
+    error.code = "";
+    throw error;
+  };
+  await f.submit();
+  assert.equal(f.posts.length, 2);
+  assert.notEqual(sendTimes[0], sendTimes[1]);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).lastSentAt, sendTimes[0]);
+});
+
+test("a refusal answered after the submission owner changed does not touch the record", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  const before = f.shared.store.get(RETRY_KEY);
+  let answer;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    return new Promise((_ok, fail) => {
+      answer = fail;
+    });
+  };
+  f.shared.now += 60_000;
+  const pending = f.submit();
+  await Promise.resolve();
+  const sent = f.shared.store.get(RETRY_KEY);
+  assert.notEqual(sent, before);
+  f.state.submissionRefreshRef.current = {
+    active: true,
+    sessionId: "session-1",
+    accepted: new Map(),
+  };
+  const refusal = new f.state.ProctorApiError("Too many submissions");
+  refusal.status = 429;
+  refusal.code = "";
+  answer(refusal);
+  await pending;
+  assert.equal(f.shared.store.get(RETRY_KEY), sent, "an obsolete screen rewound the record");
+});
+
+// Tester pass 2, V24: the history read for an old kept key is awaited before
+// a new key is minted and sent. If the screen stopped owning submissions
+// meanwhile (a problem switch, a remount, another candidate), nothing is sent.
+test("an owner change during the old key's history read sends nothing", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  f.shared.now += 6 * 60_000;
+  let answer;
+  f.state.listMySubmissions = () =>
+    new Promise((resolve) => {
+      answer = resolve;
+    });
+  const pending = f.submit();
+  await Promise.resolve();
+  f.state.submissionRefreshRef.current.active = false;
+  f.state.submissionRefreshRef.current = {
+    active: true,
+    sessionId: "session-1",
+    accepted: new Map(),
+  };
+  answer([]);
+  await pending;
+  assert.equal(f.posts.length, 1, "an obsolete handler sent a submission");
+  assert.equal(
+    JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey,
+    "key-1",
+    "the key was not retired"
+  );
+});
+
+test("a reply that arrives after the owner changed writes no outcome", async () => {
+  const f = fixture();
+  let answer;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    return new Promise((resolve) => {
+      answer = resolve;
+    });
+  };
+  const errors = [];
+  f.state.setSubmissionError = (value) => errors.push(value);
+  const pending = f.submit();
+  await Promise.resolve();
+  f.state.submissionRefreshRef.current = {
+    active: true,
+    sessionId: "session-1",
+    accepted: new Map(),
+  };
+  answer({
+    uid: "attempt-1",
+    problem_label: "A",
+    status: "queued",
+    created_at: new Date().toISOString(),
+    testcases: [],
+  });
+  await pending;
+  assert.deepEqual(errors, [null], "only the press's own reset");
+  assert.equal(f.state.allSubmissionsList.length, 0);
+  // The key is kept: the next press replays it and the server returns the row.
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
+
+// R9: a refusal answered after the screen lost ownership writes nothing: the
+// key is not retired and no message is set.
+test("a refusal that arrives after the owner changed retires nothing", async () => {
+  const f = fixture();
+  let answer;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    return new Promise((_ok, fail) => {
+      answer = fail;
+    });
+  };
+  const errors = [];
+  f.state.setSubmissionError = (value) => errors.push(value);
+  const pending = f.submit();
+  await Promise.resolve();
+  f.state.submissionRefreshRef.current = {
+    active: true,
+    sessionId: "session-1",
+    accepted: new Map(),
+  };
+  const refusal = new f.state.ProctorApiError("contest is not running");
+  refusal.status = 409;
+  refusal.code = "";
+  answer(refusal);
+  await pending;
+  assert.deepEqual(errors, [null]);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
+
+// Model check S1 (history saturation, 206 actions): a lost accepted reply
+// whose row has fallen out of the newest 200 rows of that problem was taken
+// as "no row": the key was retired and a second row counted. A full page is
+// not proof of absence; the key is kept.
+test("a full history page without the row does not retire an old kept key", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Response lost");
+  };
+  await f.submit(); // key-1 sent, reply lost (the row exists, outside the page)
+  f.shared.now += 6 * 60_000;
+  const later = Array.from({ length: 200 }, (_, i) => ({
+    uid: `later-${i}`,
+    problem_label: "B",
+    language: "python3",
+    status: "completed",
+    created_at: new Date(f.shared.now - i * 1000).toISOString(),
+    testcases: [],
+  }));
+  f.state.listMySubmissions = async () => later;
+  await f.submit();
+  assert.deepEqual(
+    f.posts.map((p) => p.idempotencyKey),
+    ["key-1", "key-1"],
+    "a full page retired the key"
+  );
+  // A page with room in it is proof: the key is retired.
+  f.state.listMySubmissions = async () => later.slice(0, 5);
+  f.shared.now += 6 * 60_000;
+  await f.submit();
+  assert.equal(f.posts.at(-1).idempotencyKey, "key-2");
+});
+
+// Model check S1 (settle equality, 7 events): at exactly 300,000 ms after the
+// last uncertain send the old key is still in its window and is replayed.
+test("at exactly the end of the settle window the kept key is replayed, not retired", async () => {
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  f.state.listMySubmissions = async () => [];
+  await f.submit();
+  f.shared.now = T0 + 300_000;
+  await f.submit();
+  assert.deepEqual(
+    f.posts.map((p) => p.idempotencyKey),
+    ["key-1", "key-1"]
+  );
+  f.shared.now = T0 + 300_000 + 300_001;
+  await f.submit();
+  assert.equal(f.posts.at(-1).idempotencyKey, "key-2");
+});
+
+// Model check S5 (6 events): a press on A awaits A's history read; the
+// candidate moves to B; the read answers. The handler for A sends nothing.
+test("a history read for A that answers after the move to B sends nothing for A", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  f.shared.now += 6 * 60_000;
+  let answer;
+  f.state.listMySubmissions = () =>
+    new Promise((resolve) => {
+      answer = resolve;
+    });
+  const pending = f.submit();
+  await Promise.resolve();
+  f.state.activeProblemRef.current = "B";
+  answer([]);
+  await pending;
+  assert.equal(f.posts.length, 1, "a fresh POST for A was sent while B was on screen");
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
+
+// Model check S5 (3 events): A's reply arrives while B is on screen. A's
+// result is recorded for A (A's receipt, A's retry record), and nothing that
+// belongs to another press is cleared.
+test("a late reply for A records A's result and leaves other presses' state alone", async () => {
+  const f = fixture();
+  f.state.loseResponse = false;
+  let answer;
+  const post = f.state.submitSolution;
+  f.state.submitSolution = (...args) =>
+    new Promise((resolve) => {
+      answer = () => resolve(post(...args));
+    });
+  const pending = f.submit();
+  await Promise.resolve();
+  f.state.activeProblemRef.current = "B";
+  const otherKey = { problemLabel: "B", idempotencyKey: "key-of-B", sessionId: "session-1" };
+  f.state.submitKeyRef.current = otherKey;
+  // Another press now holds the in-flight flag.
+  f.state.submitPressRef.current += 1;
+  answer();
+  await pending;
+  assert.equal(f.state.allSubmissionsList[0].problem_id, "A", "A's receipt is recorded for A");
+  assert.equal(f.shared.store.has(RETRY_KEY), false, "A's retry record is settled");
+  assert.equal(f.state.submitKeyRef.current, otherKey, "B's key was cleared");
+  assert.equal(f.state.submitInFlightRef.current, true, "another press's busy flag was cleared");
 });

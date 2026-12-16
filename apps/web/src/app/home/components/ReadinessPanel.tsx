@@ -130,7 +130,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
           <VStack as="section" gap={2} aria-label="Advisory checks">
             <HStack gap={2} align="center">
               <StatusDot variant="warning" label="Advisory" />
-              <Text type="supporting">Warnings to review — contest policy determines entry</Text>
+              <Text type="supporting">Warnings to review: contest policy determines entry</Text>
             </HStack>
             <List density="compact" aria-label="Advisory checks">
               {advisoryChecks.map(([key, label]) => (
@@ -149,7 +149,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
         {unavailableChecks.length > 0 && (
           <VStack as="section" gap={2} aria-label="Unverified checks">
             <Text type="supporting">
-              Not verified — review the contest’s required checks before entry
+              Not verified: review the contest’s required checks before entry
             </Text>
             <List density="compact" aria-label="Unverified checks">
               {unavailableChecks.map(([key, label]) => (
@@ -242,7 +242,7 @@ export const ReadinessItem = memo(function ReadinessItem({
       : status === "fail"
         ? "Needs action"
         : status === "warn"
-          ? "Warning — review contest requirements"
+          ? "Warning: review contest requirements"
           : status === "unavailable"
             ? "Not verified on this device"
             : "Checking...";

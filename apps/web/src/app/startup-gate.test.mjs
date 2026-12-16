@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import * as answerBuffer from "./session/contest/answer-buffer.ts";
 import { endParticipantSession } from "../lib/participant-exit.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const code = ts.transpileModule(source, {
@@ -48,6 +49,10 @@ function harness(token = true) {
       ams_device_id: "device",
       ams_theme: "dark",
       "ams_contest_answer_buffer:session-A:p1": "draft",
+      // Kept with the buffer: the records that decide its restore, and code
+      // kept aside when a newer server copy was opened.
+      "ams_contest_answer_records:session-A:p1": "{}",
+      "ams_contest_answer_kept:session-A:p1": "earlier draft",
     },
     {
       getItem: { value: (key) => store[key] ?? null },
@@ -133,8 +138,7 @@ function harness(token = true) {
             THEME: "ams_theme",
           },
         };
-      if (name.endsWith("answer-buffer"))
-        return { isBufferKey: (key) => key.startsWith("ams_contest_answer_buffer:") };
+      if (name.endsWith("draft-keys")) return answerBuffer;
       if (name.endsWith("api-base")) return { resolveApiBase: () => "fixture" };
       return new Proxy({}, { get: (_, key) => (key === "default" ? name : key) });
     },
@@ -208,6 +212,8 @@ test("not you signs the previous candidate out and keeps their drafts and the de
     "ams_device_id",
     "ams_theme",
     "ams_contest_answer_buffer:session-A:p1",
+    "ams_contest_answer_records:session-A:p1",
+    "ams_contest_answer_kept:session-A:p1",
   ]);
 });
 test("required update takes precedence over token and welcome", async () => {

@@ -103,6 +103,111 @@ export function toAttemptRecords(submissions: SubmissionResult[]): AttemptRecord
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 }
 
+/**
+ * Every submission this session has been told about, by uid.
+ *
+ * The history endpoint returns a window (the newest 200 at most), so a list
+ * built from one reply forgets whatever fell out of it: past the window an
+ * accepted problem read as never attempted and attempt numbers stopped
+ * counting. Submissions never leave the server, so the room keeps what it has
+ * seen and folds each reply in. `backfilled` holds the problems whose own
+ * history has been read; see `refreshSubmissionHistory`.
+ */
+export type SubmissionHistory = {
+  rows: Map<string, SubmissionResult>;
+  backfilled: Set<string>;
+  /** The problem last re-read for a pending row (V-03); the next is the one
+   * after it in paper order, so a changing list cannot skip one. */
+  lastRecheck: string | null;
+  /** Pending rows no read can reach any more: their problem's own reply was
+   * full and did not hold them. Not re-read again. */
+  unreachable: Set<string>;
+};
+
+export function newSubmissionHistory(): SubmissionHistory {
+  return { rows: new Map(), backfilled: new Set(), lastRecheck: null, unreachable: new Set() };
+}
+
+/**
+ * One refresh: the session's newest rows, folded into `history`.
+ *
+ * `list()` is the session-wide request and `list(label)` the same request
+ * narrowed to one problem, each answering at most `limit` rows. A full
+ * session-wide reply means older rows may be missing, which is the one time a
+ * per-problem read is needed. Then every problem not yet read is read once, in
+ * order, one request at a time; whether a per-problem reply is itself full is
+ * not looked at. The first read that fails ends the pass, and that problem and
+ * the ones after it are read on a later refresh whose session-wide reply is
+ * again full, so this cannot become a burst.
+ *
+ * A remembered row that is still pending and was not in this reply would
+ * never change: it is outside the newest rows, and its problem was read once.
+ * So when no per-problem read was made above, one problem with such a row is
+ * read again, in turn, one request per refresh; the verdict poll's cadence
+ * (`shouldPollVerdicts`) keeps refreshing while the row is pending, and the
+ * re-reads stop once it settles. A failed re-read is left to the next refresh.
+ * A row its own problem's full reply no longer holds cannot be reached by any
+ * read, so it is not re-read again; it keeps the last status read.
+ *
+ * What is left: more than `limit` submissions on a single problem, read after
+ * a restart. The API has no way to page past that.
+ */
+export async function refreshSubmissionHistory(
+  history: SubmissionHistory,
+  problemLabels: readonly string[],
+  limit: number,
+  list: (problemLabel?: string) => Promise<SubmissionResult[]>
+): Promise<SubmissionResult[]> {
+  const fold = (page: SubmissionResult[]) => {
+    for (const row of page) history.rows.set(row.uid, row);
+  };
+  const page = await list();
+  fold(page);
+  let asked = false;
+  if (page.length >= limit) {
+    for (const label of problemLabels) {
+      if (!label || history.backfilled.has(label)) continue;
+      asked = true;
+      try {
+        fold(await list(label));
+      } catch {
+        break;
+      }
+      history.backfilled.add(label);
+    }
+  }
+  if (!asked) {
+    const inPage = new Set(page.map((row) => row.uid));
+    const waiting = (label: string) =>
+      [...history.rows.values()].filter(
+        (row) =>
+          row.problem_label === label &&
+          !inPage.has(row.uid) &&
+          !history.unreachable.has(row.uid) &&
+          isPendingStatus(row.status)
+      );
+    const stale = problemLabels.filter((label) => waiting(label).length > 0);
+    if (stale.length) {
+      const after = problemLabels.indexOf(history.lastRecheck ?? "");
+      const label = stale.find((candidate) => problemLabels.indexOf(candidate) > after) ?? stale[0];
+      history.lastRecheck = label;
+      try {
+        const own = await list(label);
+        fold(own);
+        // A full reply without the row: nothing more can be learned about it.
+        if (own.length >= limit) {
+          const held = new Set(own.map((row) => row.uid));
+          for (const row of waiting(label))
+            if (!held.has(row.uid)) history.unreachable.add(row.uid);
+        }
+      } catch {
+        // Tried again on the next refresh.
+      }
+    }
+  }
+  return [...history.rows.values()];
+}
+
 /** Reuse results from list refreshes without discarding separately polled runs. */
 export function mergeAttemptTestResults(
   previous: Record<string, TestcaseResult[]>,

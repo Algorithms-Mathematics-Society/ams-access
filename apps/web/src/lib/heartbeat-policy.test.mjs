@@ -2,7 +2,7 @@
 //
 // The bar matters more than the mechanism. Locking the editor on the first
 // missed heartbeat would freeze an entire exam hall the moment its wifi
-// hiccups — a self-inflicted incident, at the worst possible time, affecting
+// hiccups, a self-inflicted incident, at the worst possible time, affecting
 // everyone at once. Three consecutive misses is roughly three minutes of
 // genuine silence.
 

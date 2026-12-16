@@ -39,7 +39,7 @@ test("a probe this machine cannot run is not reported as still checking", () => 
 //
 // Keyboard lockdown, VM detection, restricted apps and platform support are
 // native probes. In a browser they do not exist, exactly as keyboard lockdown
-// does not exist on a tiling window manager — so "4 checks need attention"
+// does not exist on a tiling window manager, so "4 checks need attention"
 // was advice nobody could act on, and it buried the checks that had run.
 
 test("without a native bridge the native-only checks are unavailable, not failed", () => {
@@ -48,7 +48,7 @@ test("without a native bridge the native-only checks are unavailable, not failed
 
 test("with a native bridge present a failed scan still fails closed", () => {
   // The packaged app always has the bridge. If the scan throws there,
-  // something is genuinely wrong and we cannot prove the machine is clean —
+  // something is genuinely wrong and we cannot prove the machine is clean,
   // so this must stay "fail" and must never inherit the browser relaxation.
   assert.equal(nativeCheckFallback(true), "fail");
 });

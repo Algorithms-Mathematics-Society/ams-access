@@ -99,7 +99,7 @@ export async function tauriWindow() {
  * `availableMonitors` is a module-level export of `@tauri-apps/api/window`,
  * not a method on the object `getCurrentWindow()` returns. Calling it as
  * `win.availableMonitors()` therefore threw `undefined is not a function` on
- * every platform — and the caller swallowed that into an empty array, which
+ * every platform, and the caller swallowed that into an empty array, which
  * on Windows is fail-closed and blocked the display check outright. The type
  * declarations asserted the method existed, so nothing caught it. They now
  * describe the real shape.
@@ -194,7 +194,7 @@ export type ContestWindowMeta = {
 
 // Every stage here must *measure something*. Two that did not have been
 // removed: "Preparing Your Session" and "Starting Session" were `setTimeout`
-// chains that printed green passes on a fixed schedule — they would have
+// chains that printed green passes on a fixed schedule, they would have
 // reported a ready session on a machine with no camera, no network and no
 // contest. "Starting Session" was worse than useless: its five-second
 // countdown sat in front of the real lockdown work in the final stage, so the
@@ -241,7 +241,7 @@ export const STAGE_META: Record<number, { checking: string; todo: string | null;
     3: {
       checking: "Keyboard shortcut lockdown",
       todo: null,
-      onFail: "Some shortcuts may remain accessible — recorded, and you may still enter",
+      onFail: "Some shortcuts may remain accessible. This is recorded, and you may still enter",
     },
     4: {
       checking: "Full-screen and keyboard controls",
@@ -256,12 +256,12 @@ export const STAGE_META: Record<number, { checking: string; todo: string | null;
     6: {
       checking: "Camera access and video feed",
       todo: "Allow camera access when your OS asks",
-      onFail: "Camera is required — fix the permission and try again",
+      onFail: "Camera is required: fix the permission and try again",
     },
     7: {
       checking: "Face position and framing, checked on this device",
       todo: "Look directly at the camera and hold still until captured",
-      onFail: "Setup waits until a valid face is captured — contact your proctor if stuck",
+      onFail: "Setup waits until a valid face is captured. Contact your proctor if stuck",
     },
     8: {
       checking: "Live presence via camera feed",
@@ -271,11 +271,11 @@ export const STAGE_META: Record<number, { checking: string; todo: string | null;
     9: {
       checking: "Microphone access and audio signal",
       todo: "Allow microphone access when prompted",
-      onFail: "Microphone is optional — setup continues with an advisory warning",
+      onFail: "Microphone is optional: setup continues with an advisory warning",
     },
     10: {
       checking: "Network connection and response time",
       todo: "Make sure you have a stable internet connection",
-      onFail: "Poor connection is recorded — you may still enter",
+      onFail: "Poor connection is recorded. You may still enter",
     },
   };

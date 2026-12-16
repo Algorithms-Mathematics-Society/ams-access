@@ -4,7 +4,7 @@ import { GeistMono } from "geist/font/mono";
 import { AccessThemeProvider } from "@/components/AccessThemeProvider";
 import { buildThemeBridgeBody } from "@/lib/theme-bridge-core";
 import "./globals.css";
-// KaTeX stylesheet — imported through JS so Next/webpack rewrites its
+// KaTeX stylesheet, imported through JS so Next/webpack rewrites its
 // url(fonts/KaTeX_*.woff2) references and emits the fonts into the static
 // export (_next/static/media), letting the offline exam shell render math.
 import "katex/dist/katex.min.css";

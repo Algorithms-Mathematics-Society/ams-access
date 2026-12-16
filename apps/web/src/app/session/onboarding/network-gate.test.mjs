@@ -37,13 +37,13 @@ test("the ordinary Windows release enters with egress open, and is not blocked",
   assert.equal(out.eventKind, "network_lockdown_not_applicable");
 });
 
-test("a Store build is treated the same — it can never elevate", () => {
+test("a Store build is treated the same, it can never elevate", () => {
   const out = decideNetworkLockdown({ ...base, platform: "windows_msix" });
   assert.equal(out.decision, "advisory");
   assert.equal(out.eventKind, "network_lockdown_not_applicable");
 });
 
-test("neither files a violation — nobody did anything wrong", () => {
+test("neither files a violation, nobody did anything wrong", () => {
   // Every ordinary contestant runs one of these two builds. Filing a
   // violation for each would put the whole cohort in the invigilator's feed
   // on contest day and cost the feed its meaning.
@@ -67,7 +67,7 @@ test("a relaxed dev build proceeds, but still records a violation", () => {
 });
 
 test("an unelevated build that never wanted a firewall is not 'relaxed'", () => {
-  // Both are advisory, so the decision alone cannot tell them apart — the
+  // Both are advisory, so the decision alone cannot tell them apart, the
   // reason has to. A dev machine running the ordinary release must report
   // "nothing was attempted", not "a check was waived".
   const out = decideNetworkLockdown({ ...base, platform: "windows_msix", relaxed: true });
@@ -102,7 +102,7 @@ test("a silent false still gets a detail, so the record is never blank", () => {
   assert.equal(out.detail, "enable_network_lockdown returned false");
 });
 
-test("windows_no_admin — a firewall build refused elevation — is recorded", () => {
+test("windows_no_admin, a firewall build refused elevation, is recorded", () => {
   // The whole point of the three-way split in the native layer. This build was
   // MEANT to have a firewall and does not: someone declined a prompt that was
   // meant to be accepted. It no longer stops them, but it must stay a

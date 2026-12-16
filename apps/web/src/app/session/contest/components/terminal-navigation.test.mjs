@@ -42,7 +42,8 @@ function harness() {
         };
       if (name === "@/lib/date-time-format")
         return { dateTimeFormatter: (options) => new Intl.DateTimeFormat(undefined, options) };
-      if (name === "../custom-cases") return { sendable: () => [] };
+      if (name === "../custom-cases")
+        return { ranCaseExamples: () => [], casesChangedSinceRun: () => false };
       return new Proxy({}, { get: (_, key) => key });
     },
   };
@@ -266,4 +267,99 @@ test("an output-only custom run does not display an Accepted banner", () => {
   });
   assert.equal(h.results().outputOnly, false);
   assert.match(h.text(), /Accepted/);
+});
+
+// B-06 follow-up: test rows that are neither AC nor a candidate failure (a
+// testcase verdict SE) are listed, so the summary must not say they will
+// appear later.
+test("the Attempts summary does not promise test rows that are already listed", () => {
+  const h = harness();
+  const attempt = {
+    id: "s1",
+    attempt_no: 1,
+    problem_id: "A",
+    status: "COMPLETED",
+    final_verdict: "SE",
+  };
+  const tests = [
+    { testcase_no: 1, verdict: "AC" },
+    { testcase_no: 2, verdict: "SE" },
+  ];
+  h.choose("attempts");
+  h.render({
+    resultSelection: { source: "submission" },
+    latestAttempt: attempt,
+    latestAttemptTests: tests,
+    latestAttemptPassed: 1,
+    latestAttemptFirstFailed: null,
+    submissionsList: [attempt],
+    testResults: { s1: tests },
+  });
+  h.choose("attempts");
+  h.render();
+  assert.match(h.text(), /1 \/ 2 passed/);
+  assert.doesNotMatch(h.text(), /will appear here/);
+  assert.match(h.text(), /1 of 2 tests did not get a pass or fail verdict/);
+  assert.doesNotMatch(h.text(), /with its verdict/);
+  // Still being judged, with only some rows back: nothing reads as final.
+  h.render({
+    latestAttempt: { ...attempt, status: "RUNNING", final_verdict: null },
+    latestAttemptPending: true,
+    latestAttemptTests: [{ testcase_no: 1, verdict: "AC" }, { testcase_no: 2 }],
+  });
+  assert.doesNotMatch(h.text(), /did not get a pass or fail verdict/);
+  assert.match(h.text(), /Judging is still in progress/);
+  h.render({ latestAttemptPending: false });
+  // With no rows yet, the promise is still the true thing to say.
+  h.render({ latestAttemptTests: [], latestAttemptPassed: 0, testResults: {} });
+  assert.match(h.text(), /will appear here when the judge returns them/);
+});
+
+// Review item 7: every row back so far passed, but the attempt is still being
+// judged: that is not a final "all passed".
+test("all rows passing so far does not read as final while judging", () => {
+  const h = harness();
+  const attempt = {
+    id: "s1",
+    attempt_no: 1,
+    problem_id: "A",
+    status: "RUNNING",
+    final_verdict: null,
+  };
+  const tests = [{ testcase_no: 1, verdict: "AC" }];
+  h.choose("attempts");
+  h.render({
+    resultSelection: { source: "submission" },
+    latestAttempt: attempt,
+    latestAttemptTests: tests,
+    latestAttemptPassed: 1,
+    latestAttemptFirstFailed: null,
+    latestAttemptPending: true,
+    submissionsList: [attempt],
+    testResults: { s1: tests },
+  });
+  h.choose("attempts");
+  h.render();
+  assert.doesNotMatch(h.text(), /All visible tests passed\./);
+  assert.match(h.text(), /All tests back so far passed\. Judging is still in progress\./);
+  h.render({
+    latestAttempt: { ...attempt, status: "COMPLETED", final_verdict: "AC" },
+    latestAttemptPending: false,
+  });
+  assert.match(h.text(), /All visible tests passed\./);
+});
+
+// Audit D-04: on a problem with no sample tests, a Run is checked against
+// the hidden tests (ams-api `_sample_only`, deliberate). The pane must say so
+// rather than tell the candidate to check against sample cases.
+test("a problem with no samples says what Run checks", () => {
+  const h = harness();
+  h.render({ resultSelection: { source: "run" }, sampleExamples: [] });
+  assert.match(h.results().emptyHint, /no sample tests/);
+  assert.match(h.results().emptyHint, /hidden tests/);
+  assert.match(h.results().emptyHint, /not a submission/);
+  assert.equal(h.results().noSamples, true);
+  h.render({ sampleExamples: [{ input: "1", output: "1" }] });
+  assert.equal(h.results().emptyHint, "Run your code to check it against the sample cases.");
+  assert.equal(h.results().noSamples, false);
 });

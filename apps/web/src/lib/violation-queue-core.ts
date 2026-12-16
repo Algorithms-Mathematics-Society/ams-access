@@ -2,7 +2,7 @@
  * The durable part of proctoring-event delivery, with no dependencies.
  *
  * Exam-centre networks drop. If a violation is reported with a bare `fetch`
- * and that call fails, the record is gone — and the events most likely to
+ * and that call fails, the record is gone, and the events most likely to
  * coincide with a network problem are exactly the ones worth keeping
  * (someone pulling a cable, disabling an adapter, tethering to a phone).
  *
@@ -13,7 +13,7 @@
  * record that nobody knows about.
  *
  * Storage and transport are injected so this can be exercised without a
- * browser or a network — the failure modes that matter here (offline, quota
+ * browser or a network, the failure modes that matter here (offline, quota
  * exhausted, corrupt storage, concurrent flush) are all awkward to reach
  * through the real ones.
  */
@@ -59,7 +59,7 @@ export type SendBatch = (events: StoredEvent[]) => Promise<unknown>;
 export function isPermanentFailure(error: unknown): boolean {
   const status = (error as { status?: number } | null)?.status;
   if (typeof status !== "number") return false;
-  // 429 is a request to slow down, not a refusal — retry it. 401 is about
+  // 429 is a request to slow down, not a refusal, retry it. 401 is about
   // the token, not the batch: the events still belong to this session and go
   // out once the candidate is signed in again.
   return status >= 400 && status < 500 && status !== 429 && status !== 401;
@@ -74,7 +74,7 @@ export class ViolationQueue {
 
   // Fields are declared and assigned rather than using parameter properties:
   // those emit code rather than only types, so Node's strip-only TypeScript
-  // mode — which is what runs these tests — refuses them.
+  // mode, which is what runs these tests, refuses them.
   constructor(
     store: KeyValueStore,
     send: SendBatch,
@@ -156,7 +156,7 @@ export class ViolationQueue {
       return batch.length;
     } catch (error) {
       if (isPermanentFailure(error)) {
-        // The server refused this batch and always will — a malformed event,
+        // The server refused this batch and always will, a malformed event,
         // or a session that no longer accepts them. Retrying forever would
         // block every later event behind it, so drop it and keep going.
         const current = this.read();

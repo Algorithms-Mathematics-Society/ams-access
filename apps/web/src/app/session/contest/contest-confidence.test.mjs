@@ -137,8 +137,10 @@ function finishHarness({
   pending = false,
   finish = async () => ({ ok: true, json: async () => ({ status: "submitted" }) }),
   withTimeout = (promise) => promise,
+  unsaved = [],
 } = {}) {
   const signals = [];
+  const finalDraft = {};
   const state = {
     active: "session-1",
     last: null,
@@ -159,14 +161,16 @@ function finishHarness({
     setSubmitConfirm() {},
     setShowSupportModal() {},
     setSubmitWarning() {},
-    setFinalDraftSaved() {},
+    setFinalDraftSaved(value) {
+      finalDraft.saved = value;
+    },
     setSubmitError(value) {
       state.error = value;
     },
     setTimeUpState(value) {
       state.phase = value;
     },
-    unsavedOnDeviceRef: { current: [] },
+    unsavedOnDeviceRef: { current: unsaved },
     handleSave: async () => true,
     authHeaders: () => ({}),
     requestFinish,
@@ -176,6 +180,15 @@ function finishHarness({
       state.calls++;
       signals.push(init.signal);
       return finish();
+    },
+    // Review F6: settled drafts are cleared only after a confirmed finish.
+    questions: [{ id: "A" }],
+    serverDraftRef: { current: { A: "cpp\nx" } },
+    heldDraftsRef: { current: new Set() },
+    localStorage: {},
+    clearSettledDrafts: (...args) => {
+      state.cleared = (state.cleared ?? 0) + 1;
+      state.clearedArgs = args;
     },
     window: {},
     stopNativeRecording() {},
@@ -198,6 +211,7 @@ function finishHarness({
   };
   return {
     state,
+    finalDraft,
     signals,
     exitInFlightRef,
     leavingWorkspaceRef,
@@ -354,6 +368,51 @@ test("leaving during a failed finish prevents further network attempts", async (
   assert.equal(h.state.calls, 1);
   assert.equal(h.state.releases, 0);
   assert.equal(h.state.active, "session-1");
+});
+
+test("a confirmed finish clears the drafts the server holds; a failed one clears nothing", async () => {
+  const ok = finishHarness();
+  await ok.run();
+  assert.equal(ok.state.cleared, 1);
+  assert.equal(ok.state.clearedArgs[1], "session-1");
+  const failed = finishHarness({
+    finish: async () => {
+      throw Error("offline");
+    },
+  });
+  await failed.run();
+  assert.equal(failed.state.cleared, undefined);
+});
+
+// Review round 5, F2: a held problem (its code only in memory) is counted as
+// not saved on this device on every surface that reads that state, including
+// when it is not the problem on screen.
+test("a held problem off screen makes Finish report the drafts as not saved", async () => {
+  const held = finishHarness({ unsaved: ["B"] });
+  await held.run();
+  assert.equal(held.finalDraft.saved, false);
+  const clean = finishHarness();
+  await clean.run();
+  assert.equal(clean.finalDraft.saved, true);
+});
+
+test("the Finish review and the reconnect banner name a held problem as not saved", () => {
+  const from = clientSource.indexOf("            finishDraftStatus={");
+  const expression = clientSource
+    .slice(
+      from + "            finishDraftStatus={".length,
+      clientSource.indexOf("            finishDraftNeedsAttention=", from)
+    )
+    .trim()
+    .replace(/}$/, "");
+  const status = (unsavedOnDevice) =>
+    new Function("unsavedOnDevice", "questions", `return ${expression};`)(unsavedOnDevice, [
+      { id: "A", title: "Alpha" },
+      { id: "B", title: "Beta" },
+    ]);
+  assert.match(status(["B"]), /^Not saved on this device: Beta\./);
+  assert.equal(status([]), "Drafts: Saved on this device.");
+  assert.match(connectionDraftAssurance(["B"].length === 0), /could not be saved on this device/);
 });
 
 // C-01: ams-api's finish only moves an ACTIVE session to SUBMITTED. Once the
@@ -531,4 +590,22 @@ test("the receipt for a session closed by the server is truthful and calm", () =
   assert.match(closed[1], /\{submitWarning && \(\s*<Banner\s+status="warning"/);
   // Restoration retry after a closed session must not resurrect its recovery record.
   assert.doesNotMatch(clientSource, /runExitTeardown\(timeUpState !== "submitted"\)/);
+});
+
+// Merge with #536: only `submitted` confirms a finish. Every other answer
+// (terminated, closed by the server, still running, an error) leaves the
+// drafts on this device.
+test("drafts are cleared only when the server says the session is submitted", async () => {
+  const answers = {
+    submitted: { ok: true, json: async () => ({ status: "submitted" }) },
+    terminated: { ok: true, json: async () => ({ status: "terminated" }) },
+    closed: { ok: true, json: async () => ({ status: "abandoned", phase: "ended" }) },
+    running: { ok: true, json: async () => ({ status: "active", phase: "running" }) },
+    error: { ok: false, json: async () => ({ detail: { code: "SOMETHING" } }) },
+  };
+  for (const [name, answer] of Object.entries(answers)) {
+    const h = finishHarness({ finish: async () => answer });
+    await h.run();
+    assert.equal(h.state.cleared, name === "submitted" ? 1 : undefined, name);
+  }
 });

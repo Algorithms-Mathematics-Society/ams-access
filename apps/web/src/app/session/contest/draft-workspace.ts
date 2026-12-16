@@ -1,7 +1,18 @@
 import {
   activeContent,
   chooseRestore,
+  clear,
+  keep,
+  noteConfirmed,
+  read,
+  readKept,
+  readRecords,
+  type KeptAnswer,
+  sameContent,
+  serverIsOurs,
+  write,
   type BufferedAnswer,
+  type KeyValueStore,
   type BufferedFile,
   type ServerDraft,
 } from "./answer-buffer.ts";
@@ -52,9 +63,10 @@ export function restoreDraftWorkspace(
   questionId: string,
   mainName: string,
   buffered: BufferedAnswer | null,
-  server: ServerDraft | null
+  server: ServerDraft | null,
+  serverIsOurs: boolean | null = null
 ) {
-  const choice = chooseRestore(buffered, server);
+  const choice = chooseRestore(buffered, server, serverIsOurs);
   if (buffered && (choice === "buffer" || choice === "same")) {
     return {
       files: buffered.files,
@@ -62,11 +74,15 @@ export function restoreDraftWorkspace(
       entrypoint: buffered.entrypoint,
       language: buffered.language,
       recovered: choice === "buffer",
+      superseded: false,
     };
   }
   // A newer server draft, or the only copy (a spare machine, cleared site
   // data), wins the active answer; scratch work has no server copy.
   if (!server) return null;
+  // The buffer that lost differs from what opens: it must not be dropped
+  // silently. The caller keeps it aside and offers it back.
+  const superseded = buffered !== null && !sameContent(buffered, server);
   if (server.source_files?.length && server.entrypoint) {
     const files: BufferedFile[] = server.source_files.map((file) => ({
       id: `${questionId}:source:${file.path}`,
@@ -79,6 +95,7 @@ export function restoreDraftWorkspace(
       entrypoint: server.entrypoint,
       language: server.language,
       recovered: false,
+      superseded,
     };
   }
   const scratch = buffered?.files.filter((file) => file.id !== `${questionId}:main`) ?? [];
@@ -89,11 +106,111 @@ export function restoreDraftWorkspace(
     entrypoint: undefined,
     language: server.language,
     recovered: false,
+    superseded,
   };
+}
+
+/**
+ * One problem's restore, as the room runs it for every problem on the paper.
+ *
+ * When the server's copy opens, the device buffer is rewritten with it at the
+ * server's revision. The buffer used to be rewritten only for the problem on
+ * screen, so for any other problem the backup sent the stale buffer over the
+ * newer copy that had just won. A different buffer that lost is kept aside
+ * first (`keep`); if that cannot be stored, nothing is rewritten and the
+ * problem is `held`: the room keeps the text in memory, offers it back, and
+ * neither writes nor backs up that problem until the candidate chooses.
+ */
+export function restoreProblem(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string,
+  mainName: string,
+  buffered: BufferedAnswer | null,
+  server: ServerDraft | null,
+  serverFingerprint: string | undefined
+) {
+  const ours =
+    server && serverFingerprint !== undefined
+      ? serverIsOurs(
+          readRecords(store, sessionId, questionId),
+          server.client_revision,
+          serverFingerprint
+        )
+      : null;
+  const workspace = restoreDraftWorkspace(questionId, mainName, buffered, server, ours);
+  let kept: KeptAnswer | null = readKept(store, sessionId, questionId);
+  let held = false;
+  if (workspace?.superseded && buffered) {
+    // Kept beside any code kept earlier, never over it (see `keep`). If it
+    // cannot be stored it is offered from memory and the problem is held.
+    held = !keep(store, sessionId, questionId, buffered);
+    kept = held
+      ? { ...buffered, ...(kept ? { more: (kept.more ?? 0) + 1 } : {}), inMemory: true }
+      : readKept(store, sessionId, questionId);
+  }
+  if (!held && server && serverFingerprint !== undefined && workspace && !workspace.recovered) {
+    held = !write(store, sessionId, questionId, {
+      language: workspace.language,
+      files: workspace.files,
+      activeFileId: workspace.activeFileId,
+      ...(workspace.entrypoint ? { entrypoint: workspace.entrypoint } : {}),
+      savedAtMs: Date.now(),
+      revision: server.client_revision,
+    });
+    // Only once the buffer holds it: typing from here builds on that copy.
+    if (!held)
+      noteConfirmed(store, sessionId, questionId, {
+        revision: server.client_revision,
+        fingerprint: serverFingerprint,
+      });
+  }
+  return { workspace, kept, held };
+}
+
+/**
+ * The room's restore for the whole paper: `restoreProblem` for every problem,
+ * and the set of held problems rebuilt from the results (a problem is held
+ * only for the restore that held it).
+ */
+export function restorePaper(
+  store: KeyValueStore,
+  sessionId: string,
+  items: readonly {
+    id: string;
+    mainName: string;
+    buffered?: BufferedAnswer | null;
+    server: ServerDraft | null;
+    fingerprint: string | undefined;
+  }[],
+  held: Set<string>
+) {
+  held.clear();
+  const results: Record<string, ReturnType<typeof restoreProblem>> = {};
+  for (const item of items) {
+    const result = restoreProblem(
+      store,
+      sessionId,
+      item.id,
+      item.mainName,
+      item.buffered === undefined ? read(store, sessionId, item.id) : item.buffered,
+      item.server,
+      item.fingerprint
+    );
+    if (result.held) held.add(item.id);
+    results[item.id] = result;
+  }
+  return results;
 }
 
 /** How often the device buffer is backed up to the server, when it changed. */
 export const DRAFT_BACKUP_MS = 45_000;
+
+/** What the server would hold for this buffer; null when it is not a valid
+ * workspace to send. */
+function bufferFingerprint(buffered: BufferedAnswer, multiFile: boolean): string | null {
+  return draftPayload(buffered, multiFile)?.fingerprint ?? null;
+}
 
 /** What to back up for one problem, or null when the server already holds it.
  * `fingerprint` is what the caller records once the server accepts it. */
@@ -103,6 +220,11 @@ export function draftBackup(
   multiFile = false
 ) {
   if (!buffered) return null;
+  const payload = draftPayload(buffered, multiFile);
+  return payload && payload.fingerprint !== serverHolds ? payload : null;
+}
+
+function draftPayload(buffered: BufferedAnswer, multiFile: boolean) {
   const source = activeContent(buffered);
   const sourceFiles =
     multiFile && buffered.entrypoint
@@ -130,18 +252,55 @@ export function draftBackup(
         compilation_units: compilationUnits ?? [],
       })
     : `${buffered.language}\n${source}`;
-  return fingerprint === serverHolds
-    ? null
-    : {
-        source,
-        language: buffered.language,
-        fingerprint,
-        ...(sourceFiles ? { sourceFiles, entrypoint: buffered.entrypoint, compilationUnits } : {}),
-      };
+  return {
+    source,
+    language: buffered.language,
+    fingerprint,
+    ...(sourceFiles ? { sourceFiles, entrypoint: buffered.entrypoint, compilationUnits } : {}),
+  };
 }
 
 /** A session or contest that no longer accepts drafts stops backups.
  * Transient failures are retried on the next tick. The device copy is primary. */
 export function stopsDraftBackup(status: number): boolean {
   return status === 409;
+}
+
+/** The server refused this one draft (too large, malformed, no such problem).
+ * Sending it again will not help, and it says nothing about the other
+ * problems, so the backup moves on to them. It used to end the whole pass, on
+ * every pass: one refused draft left every later problem without a backup. */
+export function skipsDraftBackup(status: number): boolean {
+  return [400, 404, 413, 422].includes(status);
+}
+
+/**
+ * After the session is confirmed finished: removes the draft keys (buffer,
+ * records, kept copy) of every problem whose buffer the server already holds.
+ * Nothing unconfirmed is cleared: a buffer that differs from the server's copy
+ * or is not a valid workspace, code kept aside, and a held problem all stay,
+ * and Home asks before deleting them. Without this, buffers were never
+ * cleared and Home asked on every sign-out once any contest had been taken.
+ */
+export function clearSettledDrafts(
+  store: KeyValueStore,
+  sessionId: string,
+  questions: readonly { id: string; multi_file_enabled?: boolean }[],
+  serverHolds: Readonly<Record<string, string>>,
+  held: ReadonlySet<string>
+): string[] {
+  const cleared: string[] = [];
+  for (const question of questions) {
+    if (held.has(question.id) || readKept(store, sessionId, question.id)) continue;
+    // A backup still in flight may yet land: not settled.
+    if (readRecords(store, sessionId, question.id).sent?.length) continue;
+    const buffered = read(store, sessionId, question.id);
+    if (buffered) {
+      const fingerprint = bufferFingerprint(buffered, question.multi_file_enabled === true);
+      if (fingerprint === null || fingerprint !== serverHolds[question.id]) continue;
+    }
+    clear(store, sessionId, question.id);
+    cleared.push(question.id);
+  }
+  return cleared;
 }

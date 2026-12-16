@@ -28,6 +28,7 @@ import {
   type DiagnosticNavigation,
 } from "./compiler-diagnostics";
 import { ContestOverlay } from "./components/ContestOverlay";
+import { KeptDraftNotice } from "./components/KeptDraftNotice";
 import { WorkspaceControls } from "./components/WorkspaceControls";
 import { WorkspaceResizeHandle } from "./components/WorkspaceResizeHandle";
 import { boundedPercent, parseQuestionMarks } from "./workspace-preferences";
@@ -95,6 +96,18 @@ import {
   attemptsForProblem,
   isPendingSubmissionStatus,
   isUiBlockingPending,
+  shouldPollVerdicts,
+  VERDICT_POLL_MS,
+  submitRefusal,
+  submitRetryDelayMs,
+  isSubmitReceipt,
+  keptKeyIsOld,
+  SUBMIT_UNKNOWN_MESSAGE,
+  SUBMIT_STALE_CONFIRM_MESSAGE,
+  SUBMIT_SETTLE_MS,
+  editorNote,
+  heldKeyMessage,
+  uncertainRowPresent,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
   shouldAutoExpandAttempt,
@@ -110,6 +123,7 @@ import {
   type ProblemSectionKey,
 } from "./components/markdown";
 import { VERDICT_COLORS, VERDICT_BG, VERDICT_BORDER } from "./components/verdict-styles";
+import { firstFailedTest } from "./result-summary";
 import {
   LANGUAGE_ID_MAP,
   toLanguageId,
@@ -189,7 +203,9 @@ import {
   DRAFT_BACKUP_MS,
   createDraftSaveQueue,
   draftBackup,
-  restoreDraftWorkspace,
+  clearSettledDrafts,
+  restorePaper,
+  skipsDraftBackup,
   stopsDraftBackup,
 } from "./draft-workspace";
 import { readReferenceSheet } from "./reference-sheet";
@@ -209,7 +225,13 @@ import {
 } from "./announcements";
 import { AnnouncementOverlay } from "./components/AnnouncementOverlay";
 import { releaseCandidateQuestionAssets } from "./candidate-question-projection";
-import { mergeAttemptTestResults, toAttemptRecords } from "./attempt-adapter";
+import {
+  mergeAttemptTestResults,
+  newSubmissionHistory,
+  refreshSubmissionHistory,
+  toAttemptRecords,
+  type SubmissionHistory,
+} from "./attempt-adapter";
 import {
   flush as flushViolationQueue,
   flushBeforeExit as flushViolationsBeforeExit,
@@ -221,8 +243,17 @@ import {
 import {
   activeContent,
   clear as clearAnswerBuffer,
+  dropNewestKept as dropNewestKeptDraft,
+  keep as keepDraft,
+  noteConfirmed as noteDraftConfirmed,
+  noteSend as noteDraftSend,
   read as readAnswerBuffer,
+  readKept as readKeptDraft,
+  readRecords as readDraftRecords,
+  swapKept as swapKeptDraft,
   write as writeAnswerBuffer,
+  type BufferedAnswer,
+  type KeptAnswer,
 } from "./answer-buffer";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss";
 import { attemptLimitError, runCooldownMessage } from "./attempt-limits";
@@ -262,6 +293,7 @@ import {
   listAnnouncements,
   listDrafts,
   listMySubmissions,
+  SUBMISSION_HISTORY_LIMIT,
   saveDraft,
   type Draft,
   run as runAgainstSamples,
@@ -277,6 +309,7 @@ import { rememberLoginNotice } from "@/lib/login-notice";
 import {
   MAX_CUSTOM_CASES,
   type CustomCase,
+  type SentCase,
   canRun as canRunCustom,
   newCase,
   toWire,
@@ -630,6 +663,8 @@ export default function ContestPageClient() {
     filename: string;
     problemTitle?: string;
     workspaceFingerprint?: string;
+    /** The custom cases this run was given (B-14). */
+    cases?: SentCase[];
   };
   const [runSources, setRunSources] = useState<
     Record<string, Partial<Record<"all" | "custom", RunSourceSnapshot | null>>>
@@ -742,6 +777,17 @@ export default function ContestPageClient() {
   // Problems whose editor was opened from this device's local buffer rather
   // than the server's draft, so the candidate can be told.
   const [restoredFromDevice, setRestoredFromDevice] = useState<string[]>([]);
+  // Code this device held that a restore did not open (see `keep`).
+  const [keptDrafts, setKeptDrafts] = useState<
+    Record<string, KeptAnswer & { restoreFailed?: boolean }>
+  >({});
+  // Problems whose losing text could not be stored aside: it lives only in
+  // `keptDrafts`, so nothing writes or backs up the problem until the
+  // candidate restores or dismisses it.
+  const heldDraftsRef = useRef<Set<string>>(new Set());
+  // The highest draft revision the server has been seen to hold, per problem,
+  // this session (the restore's draft list and every backup reply).
+  const serverRevisionsRef = useRef<Record<string, number>>({});
   // Problems whose latest local write failed (quota, blocked storage). Their
   // only copy is the in-memory editor. The ref is read by the finish path,
   // which runs after awaits and would otherwise see a stale closure.
@@ -756,6 +802,8 @@ export default function ContestPageClient() {
   const draftBackupOffRef = useRef(false);
   const draftBackupFlightRef = useRef(false);
   const submitInFlightRef = useRef(false);
+  // Which press holds the in-flight flag: only that press releases it.
+  const submitPressRef = useRef(0);
   // Retain an unacknowledged request only for retries of its exact payload.
   const submitKeyRef = useRef<{
     sessionId: string;
@@ -766,8 +814,19 @@ export default function ContestPageClient() {
     entrypoint?: string;
     compilationUnits?: string[];
     idempotencyKey: string;
+    /** Server time of the first and the latest send, and the rows the problem
+     * had when the key was minted. See `uncertainRowPresent`. */
+    sentAt?: number;
+    lastSentAt?: number;
+    before?: string[];
   } | null>(null);
   const acknowledgedSubmitKeysRef = useRef<Record<string, string>>({});
+  // The kept key whose earlier code the candidate was told would be re-sent,
+  // and when (monotonic clock): presses within a second of that are ignored, so
+  // a double click cannot skip the announcement. `armedReplay` is the problem
+  // whose Submit button says what the next press sends.
+  const staleReplayConfirmedRef = useRef<{ key: string; at: number } | null>(null);
+  const [armedReplay, setArmedReplay] = useState<string | null>(null);
   // Guards finish/teardown against duplicate clicks and submissions during exit.
   // Failed acknowledgements reset it so the candidate can explicitly retry.
   const exitInFlightRef = useRef(false);
@@ -1163,6 +1222,7 @@ export default function ContestPageClient() {
     pending: Promise<void> | null;
     queued: Promise<void> | null;
     accepted: Map<string, SubmissionAttemptRecord>;
+    history: SubmissionHistory;
   } | null>(null);
 
   useEffect(() => {
@@ -1172,6 +1232,7 @@ export default function ContestPageClient() {
       pending: null,
       queued: null,
       accepted: new Map<string, SubmissionAttemptRecord>(),
+      history: newSubmissionHistory(),
     };
     submissionRefreshRef.current = owner;
     return () => {
@@ -1194,7 +1255,14 @@ export default function ContestPageClient() {
           if (!isCurrent()) return;
           // This session-wide list excludes Runs. Keep their separate polling
           // and results intact; the active problem's history is derived below.
-          const attempts = toAttemptRecords(await listMySubmissions(sessionId));
+          const attempts = toAttemptRecords(
+            await refreshSubmissionHistory(
+              owner.history,
+              questions.map((question) => question.id),
+              SUBMISSION_HISTORY_LIMIT,
+              (label) => listMySubmissions(sessionId, label)
+            )
+          );
           if (!isCurrent()) return;
           for (const attempt of attempts) owner.accepted.delete(attempt.id);
           // A GET started before acceptance may not contain the new attempt.
@@ -1238,6 +1306,8 @@ export default function ContestPageClient() {
    * never by the panel that rendered the rows.
    */
   const activeQLabel = questions[activeQ]?.id ?? "";
+  const activeProblemRef = useRef(activeQLabel);
+  activeProblemRef.current = activeQLabel;
   const submissionsList = useMemo(
     () => attemptsForProblem(allSubmissionsList, activeQLabel),
     [allSubmissionsList, activeQLabel]
@@ -1248,15 +1318,29 @@ export default function ContestPageClient() {
   }, [activeQ, sessionId, fetchSubmissions]);
 
   useEffect(() => {
-    const hasPending = submissionsList.some((sub) => isPendingSubmissionStatus(sub.status));
-    if (!hasPending) return;
+    const due = () =>
+      shouldPollVerdicts(
+        allSubmissionsList,
+        activeQLabel,
+        serverNow(),
+        submissionRefreshRef.current?.history.unreachable
+      );
+    if (!due()) return;
 
+    // One interval at the fast step; a slower rate skips steps (B-09).
+    let waited = 0;
     const interval = setInterval(() => {
-      fetchSubmissions();
-    }, 2000);
+      const every = due();
+      waited += VERDICT_POLL_MS;
+      if (!every) clearInterval(interval);
+      else if (waited >= every) {
+        waited = 0;
+        fetchSubmissions();
+      }
+    }, VERDICT_POLL_MS);
 
     return () => clearInterval(interval);
-  }, [submissionsList, fetchSubmissions]);
+  }, [allSubmissionsList, activeQLabel, fetchSubmissions]);
 
   const toggleExpandAttempt = useCallback((attemptId: string) => {
     setExpandedAttemptId((current) => (current === attemptId ? null : attemptId));
@@ -2009,6 +2093,8 @@ export default function ContestPageClient() {
       const restoredFiles: Record<string, EditorFile[]> = {};
       const restoredActiveFiles: Record<string, string> = {};
       const restoredEntrypoints: Record<string, string> = {};
+      const keptOnDevice: Record<string, KeptAnswer> = {};
+      const restoreItems: Parameters<typeof restorePaper>[2][number][] = [];
       // A first offline draft may have no server row at all. Enumerate the paper.
       for (const question of questions) {
         const buffered = readAnswerBuffer(localStorage, live.uid, question.id);
@@ -2030,12 +2116,27 @@ export default function ContestPageClient() {
                       .map((file) => file.path),
                 })
               : `${server.language}\n${server.source}`;
-        const workspace = restoreDraftWorkspace(
-          question.id,
-          question.starter_filename ?? questionFileName(question, "C++23"),
+        if (server) serverRevisionsRef.current[question.id] = server.client_revision;
+        restoreItems.push({
+          id: question.id,
+          mainName: question.starter_filename ?? questionFileName(question, "C++23"),
           buffered,
-          server
-        );
+          server,
+          fingerprint: server ? serverDraftRef.current[question.id] : undefined,
+        });
+      }
+      // Every problem, not only the one on screen: see `restorePaper`.
+      const restoredPaper = restorePaper(
+        localStorage,
+        live.uid,
+        restoreItems,
+        heldDraftsRef.current
+      );
+      for (const question of questions) {
+        const { workspace, kept, held } = restoredPaper[question.id];
+        // Held: its code exists only in memory (see `restoreProblem`).
+        if (held) markUnsavedOnDevice(question.id, true);
+        if (kept) keptOnDevice[question.id] = kept;
         if (workspace) {
           const files = question.multi_file_enabled
             ? workspace.files.filter((file) => !file.id.includes(":reference:"))
@@ -2067,6 +2168,7 @@ export default function ContestPageClient() {
       setQuestionEntrypoints(restoredEntrypoints);
       setSavedAnswers(answersMap);
       setRestoredFromDevice(restored);
+      setKeptDrafts(keptOnDevice);
       if (restored.length) setHasUnsavedChanges(true);
 
       setActiveQ(0);
@@ -2540,6 +2642,7 @@ export default function ContestPageClient() {
           workspaceFingerprint: runWorkspace
             ? workspaceFingerprint(runDraft.language, runWorkspace)
             : undefined,
+          cases: useCustomCases ? toWire(casesOverride ?? customCases) : undefined,
         },
         mode
       );
@@ -2717,24 +2820,113 @@ export default function ContestPageClient() {
     const qId = questions[activeQ]?.id;
     if (!qId) return false;
     const draft = activeDraftSnapshot();
-    const saved = writeAnswerBuffer(localStorage, sessionId, qId, {
+    // A held problem's buffer is left alone; the edit is not saved on this
+    // device, and is counted so (Finish, banners, backup).
+    const saved =
+      !heldDraftsRef.current.has(qId) &&
+      writeAnswerBuffer(localStorage, sessionId, qId, {
+        language: draft.language,
+        // Every tab, not just the active one. Scratch tabs were persisted
+        // nowhere at all: not locally and not on the server, which only ever
+        // receives the active file.
+        files: draft.files,
+        activeFileId: draft.fileId,
+        ...(questions[activeQ]?.multi_file_enabled ? { entrypoint: draft.entrypoint } : {}),
+        savedAtMs: Date.now(),
+        revision: draftRevisionsRef.current[qId] ?? 0,
+      });
+    markUnsavedOnDevice(qId, !saved);
+    return saved;
+  }
+
+  // The problems whose latest code is not in their device buffer. The backup
+  // skips them: their buffer is not what the candidate has or chose. Only a
+  // successful buffer write takes a problem off this list.
+  function markUnsavedOnDevice(questionId: string, unsaved: boolean) {
+    const previous = unsavedOnDeviceRef.current;
+    if (previous.includes(questionId) === unsaved) return;
+    const next = unsaved ? [...previous, questionId] : previous.filter((id) => id !== questionId);
+    unsavedOnDeviceRef.current = next;
+    setUnsavedOnDevice(next);
+  }
+
+  // Offers the next kept copy of a problem (the newest still kept), if any.
+  function offerKeptDraft(questionId: string) {
+    const next = sessionId ? readKeptDraft(localStorage, sessionId, questionId) : null;
+    setKeptDrafts((previous) => {
+      const all = { ...previous };
+      if (next) all[questionId] = next;
+      else delete all[questionId];
+      return all;
+    });
+  }
+
+  // Dismiss discards the copy offered, and only that one; an older kept copy
+  // is offered next. A copy held only in memory was never stored.
+  function dismissKeptDraft(questionId: string) {
+    if (sessionId && !keptDrafts[questionId]?.inMemory)
+      dropNewestKeptDraft(localStorage, sessionId, questionId);
+    offerKeptDraft(questionId);
+    // A held problem saves again from here, starting with what is on screen.
+    if (heldDraftsRef.current.delete(questionId) && questions[activeQ]?.id === questionId)
+      writeLocalAnswerBuffer();
+  }
+
+  // Restore swaps the kept code with the code in the editor, which is kept in
+  // its place, so Restore can always be undone (see `swapKept`). Nothing on
+  // screen or on this device changes unless every write succeeds.
+  function restoreKeptDraft(questionId: string) {
+    const kept = keptDrafts[questionId];
+    // After the bell the editor is not changed; the code stays kept.
+    if (!kept || !sessionId || editorLocked) return;
+    const revision = draftRevisionsRef.current[questionId] ?? 0;
+    const draft = activeDraftSnapshot();
+    const current: BufferedAnswer = {
       language: draft.language,
-      // Every tab, not just the active one. Scratch tabs were persisted
-      // nowhere at all — not locally and not on the server, which only ever
-      // receives the active file.
       files: draft.files,
       activeFileId: draft.fileId,
-      ...(questions[activeQ]?.multi_file_enabled ? { entrypoint: draft.entrypoint } : {}),
+      ...(questions[activeQ]?.multi_file_enabled && draft.entrypoint
+        ? { entrypoint: draft.entrypoint }
+        : {}),
       savedAtMs: Date.now(),
-      revision: draftRevisionsRef.current[qId] ?? 0,
-    });
-    const previous = unsavedOnDeviceRef.current;
-    if (previous.includes(qId) === saved) {
-      const next = saved ? previous.filter((id) => id !== qId) : [...previous, qId];
-      unsavedOnDeviceRef.current = next;
-      setUnsavedOnDevice(next);
+      revision,
+    };
+    const writeRestored = (restored: BufferedAnswer) =>
+      writeAnswerBuffer(localStorage, sessionId, questionId, {
+        language: restored.language,
+        files: restored.files,
+        activeFileId: restored.activeFileId,
+        ...(restored.entrypoint ? { entrypoint: restored.entrypoint } : {}),
+        savedAtMs: Date.now(),
+        revision,
+      });
+    const restored = kept.inMemory
+      ? keepDraft(localStorage, sessionId, questionId, current) && writeRestored(kept)
+        ? kept
+        : null
+      : swapKeptDraft(localStorage, sessionId, questionId, current, writeRestored);
+    if (!restored) {
+      setKeptDrafts((previous) => ({
+        ...previous,
+        [questionId]: { ...kept, restoreFailed: true },
+      }));
+      return;
     }
-    return saved;
+    heldDraftsRef.current.delete(questionId);
+    markUnsavedOnDevice(questionId, false);
+    setQuestionFiles((previous) => ({ ...previous, [questionId]: restored.files }));
+    setQuestionActiveFile((previous) => ({ ...previous, [questionId]: restored.activeFileId }));
+    const { entrypoint } = restored;
+    if (entrypoint)
+      setQuestionEntrypoints((previous) => ({ ...previous, [questionId]: entrypoint }));
+    const label = Object.entries(LANGUAGE_ID_MAP).find(([, id]) => id === restored.language)?.[0];
+    if (label) setSelectedLanguage(normalizeLanguageLabel(label));
+    setSavedAnswers((previous) => ({
+      ...previous,
+      [questionId]: { language: restored.language, content: activeContent(restored) },
+    }));
+    // The editor's previous code is now the copy offered: Restore undoes.
+    offerKeptDraft(questionId);
   }
 
   function clearLocalAnswerBuffer(questionId: string) {
@@ -2803,7 +2995,11 @@ export default function ContestPageClient() {
       return;
     }
     submitInFlightRef.current = true;
+    const press = ++submitPressRef.current;
     const submissionOwner = submissionRefreshRef.current;
+    // Whether this press's screen still owns submissions (see each await).
+    const owned = () =>
+      Boolean(submissionOwner?.active) && submissionOwner === submissionRefreshRef.current;
 
     setIsSubmitting(true);
     setSubmissionError(null);
@@ -2812,6 +3008,9 @@ export default function ContestPageClient() {
       [questions[activeQ].id]: { source: "submission" },
     }));
 
+    // Set when this press replays a kept key whose code differs from the
+    // editor's: every outcome then says the editor's code was not sent.
+    let stale = false;
     try {
       const qId = questions[activeQ].id;
       const draft = snapshot;
@@ -2828,6 +3027,8 @@ export default function ContestPageClient() {
       };
       const retryKey = `ams_pending_submission:${sessionId}:${qId}`;
       let previousRequest = submitKeyRef.current;
+      // A kept key was sent before and its outcome is unknown (B-02).
+      let earlierUnknown = true;
       let storedRaw: string | null;
       try {
         storedRaw = localStorage.getItem(retryKey);
@@ -2866,17 +3067,39 @@ export default function ContestPageClient() {
       } catch {
         // Malformed stored data has no usable retry identity.
       }
+      const mint = () => ({
+        sessionId,
+        problemLabel: qId,
+        ...submittedSource,
+        idempotencyKey: newIdempotencyKey(),
+        sentAt: serverNow(),
+        before: allSubmissionsList
+          .filter((attempt) => attempt.problem_id === qId)
+          .map((attempt) => attempt.id),
+      });
       if (
         !previousRequest ||
         previousRequest.sessionId !== sessionId ||
         previousRequest.problemLabel !== qId
       ) {
-        previousRequest = {
-          sessionId,
-          problemLabel: qId,
-          ...submittedSource,
-          idempotencyKey: newIdempotencyKey(),
-        };
+        previousRequest = mint();
+        earlierUnknown = false;
+      } else if (keptKeyIsOld(previousRequest, serverNow())) {
+        // Every send of this key is past the settle window. If history shows
+        // no row any of them could have made, none did: the key is retired and
+        // this press is a new attempt with the code in the editor (V-02).
+        const kept = previousRequest;
+        const rows = await listMySubmissions(kept.sessionId, kept.problemLabel).catch(() => null);
+        // Nothing is sent for a problem the candidate has left (model check S5).
+        if (!owned() || activeProblemRef.current !== qId) return;
+        // A full page may simply not reach back to the row: only a page with
+        // room in it proves there is none (model check S1, saturation).
+        if (rows && rows.length < SUBMISSION_HISTORY_LIMIT && !uncertainRowPresent(rows, kept)) {
+          acknowledgedSubmitKeysRef.current[retryKey] = kept.idempotencyKey;
+          previousRequest = mint();
+          earlierUnknown = false;
+          recoveredRetry = false;
+        }
       }
       // The key must survive a crash after server acceptance but before its
       // response arrives. Refuse the POST if this device cannot retain it.
@@ -2892,21 +3115,62 @@ export default function ContestPageClient() {
       // A lost response must not make changed code (or another problem) reuse
       // the original attempt. Send the same snapshot used to select the key.
       const request = previousRequest;
-      if (
-        recoveredRetry &&
+      stale =
+        earlierUnknown &&
         (request.language !== submittedSource.language ||
           request.source !== submittedSource.source ||
           JSON.stringify(request.sourceFiles ?? null) !==
             JSON.stringify(submittedSource.sourceFiles ?? null) ||
-          request.entrypoint !== submittedSource.entrypoint)
-      ) {
-        setSubmissionError(
-          "Retrying your earlier unconfirmed submission. Your newer edits remain in the workspace."
-        );
+          request.entrypoint !== submittedSource.entrypoint);
+      // Say what will be sent before the earlier code is sent again.
+      const armed = staleReplayConfirmedRef.current;
+      if (stale && armed?.key !== request.idempotencyKey) {
+        staleReplayConfirmedRef.current = { key: request.idempotencyKey, at: performance.now() };
+        setArmedReplay(qId);
+        setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
+        return;
       }
-      let created;
-      try {
-        created = await submitSolution(request.sessionId, {
+      // Within a second of the announcement: a double click, not a decision.
+      if (stale && armed && performance.now() - armed.at < 1000) {
+        setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
+        return;
+      }
+      // Any press past this point settles the announcement for this problem,
+      // whether it replays the earlier code or sends the editor's.
+      setArmedReplay((current) => (current === qId ? null : current));
+      // The settle window runs from the latest send whose outcome is unknown.
+      // Recorded before every send (a crash mid-send leaves it unknown), and
+      // put back when the API answers that send with a refusal (below).
+      let beforeThisSend = request.lastSentAt;
+      let thisSendAt: number | undefined;
+      const recordSend = (at: number | undefined) => {
+        request.lastSentAt = at;
+        try {
+          localStorage.setItem(retryKey, JSON.stringify(request));
+        } catch {
+          // The key itself is stored; only the window would start earlier.
+        }
+      };
+      // Undo this send's record after the API refused it, only while the
+      // stored record still describes this very send (same key, this send's
+      // time) and this screen still owns submissions: a newer screen's later
+      // uncertain send must keep its own window.
+      const putBack = () => {
+        if (!submissionOwner?.active || submissionOwner !== submissionRefreshRef.current) return;
+        try {
+          const stored = JSON.parse(localStorage.getItem(retryKey) ?? "null");
+          if (stored?.idempotencyKey !== request.idempotencyKey || stored.lastSentAt !== thisSendAt)
+            return;
+        } catch {
+          return;
+        }
+        recordSend(beforeThisSend);
+      };
+      const post = () => {
+        beforeThisSend = request.lastSentAt;
+        thisSendAt = serverNow();
+        recordSend(thisSendAt);
+        return submitSolution(request.sessionId, {
           problemLabel: request.problemLabel,
           language: request.language,
           source: request.source,
@@ -2919,19 +3183,59 @@ export default function ContestPageClient() {
             : {}),
           idempotencyKey: request.idempotencyKey,
         });
-      } catch (caught) {
-        if (caught instanceof ProctorApiError && caught.status === 503) {
-          // ams-api answers 503 here only after committing the submission row
-          // and failing to queue it, so the attempt exists. The key is kept,
-          // so pressing Submit again replays this attempt, not a new one.
-          setSubmissionError("Judging is temporarily unavailable; your attempt was recorded.");
-          return;
+      };
+      let created;
+      try {
+        created = await post();
+      } catch (first) {
+        // After every await: a screen that no longer owns submissions sends
+        // and writes nothing; the kept key settles on the next press.
+        if (!owned()) return;
+        let caught = first;
+        // An unexplained 503 leaves the outcome unknown. Sending the same key
+        // once more cannot create a second attempt and usually settles it.
+        if (caught instanceof ProctorApiError && submitRefusal(caught).probe) {
+          earlierUnknown = true;
+          // Not at once: it would meet whatever refused the first. Submit stays
+          // busy meanwhile. Gone from the room or the problem by then: no send,
+          // the key is kept for the next press.
+          const refused = caught;
+          await new Promise((resume) => setTimeout(resume, submitRetryDelayMs(refused)));
+          if (!owned()) return;
+          if (activeProblemRef.current !== qId) {
+            setSubmissionError(submitRefusal(refused).message + (stale ? editorNote(true) : ""));
+            return;
+          }
+          try {
+            created = await post();
+          } catch (second) {
+            if (second instanceof ProctorApiError) caught = second;
+          }
+          if (!owned()) return;
         }
-        if (caught instanceof ProctorApiError) {
-          // A definitive rejection did not create an attempt. Allow corrected
-          // code to use a new key; retain uncertain transport/server failures.
-          if ([400, 403, 404, 409, 413, 422, 429].includes(caught.status)) {
-            submitKeyRef.current = null;
+        if (!created) {
+          if (!(caught instanceof ProctorApiError)) throw caught;
+          const refused = caught;
+          // See `submitRefusal` for when a key is retired and when it is kept.
+          let refusal = submitRefusal(refused, earlierUnknown);
+          // A refused replay: a finished request that made no row.
+          if (refusal.resolve) {
+            putBack();
+            const last = request.lastSentAt ?? request.sentAt;
+            refusal = {
+              ...refusal,
+              message:
+                typeof last === "number"
+                  ? heldKeyMessage((last + SUBMIT_SETTLE_MS - serverNow()) / 60_000)
+                  : refusal.message,
+            };
+          }
+          // A row an earlier send may have made belongs in Attempts; it is not
+          // claimed as this send's (V-02, see `uncertainRowPresent`).
+          // A row the server kept as FAILED belongs in Attempts too.
+          if (refusal.resolve || refused.status === 503) void fetchSubmissions();
+          if (refusal.retireKey) {
+            if (submitKeyRef.current === request) submitKeyRef.current = null;
             acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
             try {
               localStorage.removeItem(retryKey);
@@ -2939,18 +3243,21 @@ export default function ContestPageClient() {
               localStorage.setItem(retryKey, JSON.stringify({ acknowledged: true }));
             }
           }
-          // 409 is a closed session, 429 a rate limit; both already carry a
-          // sentence written for a candidate, so pass it through rather than
-          // mapping it to a worse one here.
-          setSubmissionError(caught.message);
+          setSubmissionError(refusal.message + (stale ? editorNote(!refusal.retireKey) : ""));
           return;
         }
-        throw caught;
+      }
+      if (!owned()) return;
+      // A success reply that names no row may still have created one (V-02).
+      if (!isSubmitReceipt(created)) {
+        setSubmissionError(SUBMIT_UNKNOWN_MESSAGE + (stale ? editorNote(true) : ""));
+        return;
       }
 
       // Accepted, so this click is finished with. The next one is a new
       // attempt and must not be deduplicated against this.
-      submitKeyRef.current = null;
+      // Released only if it is still this press's key, not another problem's.
+      if (submitKeyRef.current === request) submitKeyRef.current = null;
       acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
       let cleanupFailed = false;
       try {
@@ -2968,9 +3275,10 @@ export default function ContestPageClient() {
         setSubmissionError(
           "Submission accepted, but this device could not clear its retry record. A retry after restart may return this attempt; ask an invigilator if you need another."
         );
-      else if (recoveredRetry)
+      else if (recoveredRetry || stale)
         setSubmissionError(
-          "Confirmed an earlier submission request. Check the attempt list before submitting again."
+          "Confirmed an earlier submission request. Check the attempt list before submitting again." +
+            (stale ? editorNote(false) : "")
         );
       setSubmittedSources((prev) => ({
         ...prev,
@@ -3000,11 +3308,16 @@ export default function ContestPageClient() {
         setTestResults((previous) => ({ ...previous, [receipt.id]: receipt.testcases }));
       }
     } catch (err: any) {
-      setSubmissionError(err.message || "An unexpected error occurred.");
+      setSubmissionError(
+        (err.message || "An unexpected error occurred.") + (stale ? editorNote(true) : "")
+      );
       return;
     } finally {
-      setIsSubmitting(false);
-      submitInFlightRef.current = false;
+      // Only the press that holds the flag releases it.
+      if (submitPressRef.current === press) {
+        setIsSubmitting(false);
+        submitInFlightRef.current = false;
+      }
     }
     // Acceptance is complete; history refresh must not block Finish or hold
     // the POST guard, and its completion must not clear a newer request.
@@ -3244,6 +3557,16 @@ export default function ContestPageClient() {
     if (leavingWorkspaceRef.current) return;
     const draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
     setFinalDraftSaved(draftSaved);
+    // Finished for certain: what the server already holds need not stay on
+    // this device. Anything unconfirmed stays (see `clearSettledDrafts`).
+    if (receipt.confirmed && sessionId)
+      clearSettledDrafts(
+        localStorage,
+        sessionId,
+        questions,
+        serverDraftRef.current,
+        heldDraftsRef.current
+      );
     if (!draftSaved)
       setSubmitWarning(
         "The latest draft could not be saved on this device. Previously acknowledged submissions are separate from draft saves."
@@ -3851,23 +4174,54 @@ export default function ContestPageClient() {
   useEffect(() => {
     if (!sessionId || questions.length === 0) return;
     let cancelled = false;
+    // Drafts the server refused (too large, malformed), by fingerprint: sent
+    // again only once they change, not on every tick.
+    const refused: Record<string, string> = {};
     const backup = async () => {
       if (cancelled || draftBackupFlightRef.current) return;
       draftBackupFlightRef.current = true;
       try {
         for (const question of questions) {
           if (cancelled || draftBackupOffRef.current) return;
+          // Skipped: a problem held after a restore (see `restoreProblem`),
+          // untouched until the candidate chooses, and a problem whose buffer
+          // does not hold its latest code (a buffer write failed; see
+          // `markUnsavedOnDevice`).
+          if (
+            heldDraftsRef.current.has(question.id) ||
+            unsavedOnDeviceRef.current.includes(question.id)
+          )
+            continue;
+          const buffered = readAnswerBuffer(localStorage, sessionId, question.id);
+          // Never a buffer older than a copy the server is known to hold: the
+          // highest revision seen this session, or the confirmed record.
+          const confirmed = readDraftRecords(localStorage, sessionId, question.id).confirmed;
+          const seen = Math.max(
+            serverRevisionsRef.current[question.id] ?? 0,
+            confirmed?.revision ?? 0
+          );
+          if (buffered && buffered.revision < seen) continue;
           const next = draftBackup(
-            readAnswerBuffer(localStorage, sessionId, question.id),
+            buffered,
             serverDraftRef.current[question.id],
             question.multi_file_enabled === true
           );
-          if (!next) continue;
+          if (!next || refused[question.id] === next.fingerprint) continue;
+          // B-13: the room takes the sent revision before the PUT goes out, so
+          // every keystroke stored after this point carries at least the
+          // revision the server may commit, whether the reply comes back,
+          // fails, or is lost. The server takes any higher revision later.
+          const clientRevision = (draftRevisionsRef.current[question.id] ?? 0) + 1;
+          draftRevisionsRef.current[question.id] = clientRevision;
+          noteDraftSend(localStorage, sessionId, question.id, {
+            revision: clientRevision,
+            fingerprint: next.fingerprint,
+          });
           try {
             const saved = await saveDraft(sessionId, question.id, {
               source: next.source,
               language: next.language,
-              clientRevision: (draftRevisionsRef.current[question.id] ?? 0) + 1,
+              clientRevision,
               ...(next.sourceFiles
                 ? {
                     sourceFiles: next.sourceFiles,
@@ -3883,6 +4237,10 @@ export default function ContestPageClient() {
               draftRevisionsRef.current[question.id] ?? 0,
               saved.client_revision
             );
+            serverRevisionsRef.current[question.id] = Math.max(
+              serverRevisionsRef.current[question.id] ?? 0,
+              saved.client_revision
+            );
             serverDraftRef.current[question.id] =
               question.multi_file_enabled && saved.source_files?.length && saved.entrypoint
                 ? workspaceFingerprint(saved.language, {
@@ -3895,6 +4253,10 @@ export default function ContestPageClient() {
                         .map((file) => file.path),
                   })
                 : `${saved.language}\n${saved.source}`;
+            noteDraftConfirmed(localStorage, sessionId, question.id, {
+              revision: saved.client_revision,
+              fingerprint: serverDraftRef.current[question.id],
+            });
           } catch (caught) {
             if (
               !cancelled &&
@@ -3902,6 +4264,10 @@ export default function ContestPageClient() {
               stopsDraftBackup(caught.status)
             ) {
               draftBackupOffRef.current = true;
+            }
+            if (caught instanceof ProctorApiError && skipsDraftBackup(caught.status)) {
+              refused[question.id] = next.fingerprint;
+              continue;
             }
             return;
           }
@@ -4968,8 +5334,15 @@ export default function ContestPageClient() {
     // No `submissionsListQId === currentQId` guard any more: the list is
     // derived from the active problem, so it cannot describe another one.
     judgingPending: submissionsList.some((s) =>
-      isUiBlockingPending(s.status, s.created_at, Date.now())
+      isUiBlockingPending(s.status, s.created_at, serverNow())
     ),
+    // Derived on every render: an announced kept key for this problem whose
+    // code differs from the editor's.
+    armedReplay:
+      armedReplay === currentQId &&
+      submitKeyRef.current?.problemLabel === currentQId &&
+      submitKeyRef.current.idempotencyKey === staleReplayConfirmedRef.current?.key &&
+      submitKeyRef.current.source !== currentCode,
   });
   const runStatusLabelMap: Record<RunVerdict, string> = {
     QUEUED: "Queued",
@@ -4981,6 +5354,7 @@ export default function ContestPageClient() {
     RE: "Runtime error",
     CE: "Didn’t compile",
     OLE: "Too much output",
+    ILE: "Idleness limit exceeded",
     SE: "Judging failed",
     IE: "Judge error. Please retry.",
   };
@@ -5058,6 +5432,7 @@ export default function ContestPageClient() {
       tests: testsFor(runSlices.custom),
       status: runStatusFor(runSlices.custom),
       sourceChanged: runSourceChanged("custom"),
+      sentCases: runSources[runQuestionKey]?.custom?.cases,
     },
   };
   const runProgressPhase = runError
@@ -5134,8 +5509,7 @@ export default function ContestPageClient() {
   const latestAttemptPassed = latestAttemptTests
     ? latestAttemptTests.filter((tr: any) => tr.verdict === "AC").length
     : 0;
-  const latestAttemptFirstFailed =
-    latestAttemptTests?.find((tr: any) => tr.verdict !== "AC") ?? null;
+  const latestAttemptFirstFailed = firstFailedTest(latestAttemptTests);
   const submissionsByQuestion = useMemo(() => {
     const grouped: Record<string, any[]> = {};
     for (const sub of allSubmissionsList) {
@@ -5963,6 +6337,17 @@ export default function ContestPageClient() {
                       )}
                     </AnimatePresence>
                   </LazyMotion>
+                  {keptDrafts[currentQId] && (
+                    <KeptDraftNotice
+                      onRestore={() => restoreKeptDraft(currentQId)}
+                      onDismiss={() => dismissKeptDraft(currentQId)}
+                      onlyInMemory={heldDraftsRef.current.has(currentQId)}
+                      restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}
+                      more={keptDrafts[currentQId]?.more ?? 0}
+                      droppedOldest={keptDrafts[currentQId]?.droppedOldest === true}
+                      locked={editorLocked}
+                    />
+                  )}
                   {!networkOverlayActive && (!browserOnline || connection !== "online") && (
                     <Banner
                       status="warning"

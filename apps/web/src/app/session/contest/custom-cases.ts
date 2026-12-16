@@ -51,3 +51,33 @@ export function toWire(cases: CustomCase[]): { label: string; input: string; exp
     ...(c.expected === null ? {} : { expected: c.expected }),
   }));
 }
+
+export type SentCase = ReturnType<typeof toWire>[number];
+
+/**
+ * The input (and expected output) to show beside each row of a custom run.
+ *
+ * `TestcaseOut` carries neither, so the pane joins rows to cases by the
+ * positional label. It joined against the cases as they are now: delete the
+ * first case after a run and the old "Case 1" output sat beside what used to be
+ * the second case's input. `sent` is what that run was actually given, kept
+ * with the run; the present cases are only a fallback for a run with no record.
+ */
+export function ranCaseExamples(sent: SentCase[] | null | undefined, current: CustomCase[]) {
+  return (sent ?? toWire(current)).map((c) => ({
+    label: c.label,
+    input: c.input,
+    // Absent means they never asked for a verdict, so there is nothing to
+    // expect. Left undefined rather than "", which would render an empty
+    // Expected block.
+    output: c.expected,
+  }));
+}
+
+/** Whether the cases on screen are no longer the ones the run was given. */
+export function casesChangedSinceRun(
+  sent: SentCase[] | null | undefined,
+  current: CustomCase[]
+): boolean {
+  return Boolean(sent) && JSON.stringify(sent) !== JSON.stringify(toWire(current));
+}

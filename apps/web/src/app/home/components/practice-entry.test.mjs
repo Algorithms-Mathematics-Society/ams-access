@@ -14,7 +14,7 @@ const NOW = Date.parse("2026-08-15T12:00:00Z");
 
 /**
  * A practice contest as one actually arrives: `is_practice` true, and a window
- * the organiser typed weeks ago. Both facts matter — the stale window is what
+ * the organiser typed weeks ago. Both facts matter, the stale window is what
  * used to make the card unreachable.
  */
 function practice(overrides = {}) {
@@ -74,9 +74,9 @@ test("the practice card shows no countdown and no clock times", () => {
   const state = practiceEntryState();
 
   assert.equal(state.timingLabel, "no time limit");
-  assert.equal(state.contestEndsAt, "—");
-  assert.equal(state.contestStartsAt, "—");
-  assert.equal(state.verificationOpensAt, "—");
+  assert.equal(state.contestEndsAt, "-");
+  assert.equal(state.contestStartsAt, "-");
+  assert.equal(state.verificationOpensAt, "-");
 });
 
 test("no field of the practice card contains a formatted date", () => {

@@ -16,14 +16,14 @@ test("verdictLabel handles pending + unknown + nullish", () => {
   assert.equal(verdictLabel("RUNNING"), "Running");
   assert.equal(verdictLabel("QUEUED"), "Queued");
   assert.equal(verdictLabel("UNATTEMPTED"), "Not attempted");
-  assert.equal(verdictLabel(null), "—");
-  assert.equal(verdictLabel(undefined), "—");
+  assert.equal(verdictLabel(null), "-");
+  assert.equal(verdictLabel(undefined), "-");
   assert.equal(verdictLabel("ZZ"), "ZZ");
 });
 test("verdictShort returns the bare code", () => {
   assert.equal(verdictShort("WA"), "WA");
   assert.equal(verdictShort("AC"), "AC");
-  assert.equal(verdictShort(null), "—");
+  assert.equal(verdictShort(null), "-");
 });
 test("verdictColor maps to --verdict-* tokens", () => {
   assert.ok(verdictColor("AC").includes("--verdict-ac"));

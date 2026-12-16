@@ -6,7 +6,7 @@ type Outcome = "pass" | "warn" | "fail" | "unknown";
 /**
  * One readiness outcome, as the UI should show it.
  *
- * Its own module, with no imports beyond a type, so it can be tested directly —
+ * Its own module, with no imports beyond a type, so it can be tested directly,
  * `utils.ts` reaches through `@/lib` path aliases that a plain `node --test`
  * cannot resolve.
  *
@@ -25,12 +25,11 @@ export function readinessStatusForOutcome(outcome: Outcome): ReadinessStatus {
   return "fail";
 }
 
-
 /** Whether the native bridge exists at all. */
 export function hasNativeBridge(globals: unknown = globalThis): boolean {
   return Boolean(
     (globals as { __TAURI__?: { core?: { invoke?: unknown } } } | undefined)?.__TAURI__?.core
-      ?.invoke,
+      ?.invoke
   );
 }
 
@@ -40,7 +39,7 @@ export function hasNativeBridge(globals: unknown = globalThis): boolean {
  *
  * Two different situations reach here and they deserve different answers.
  *
- * **No native bridge** — the app is being run in a browser, which is how
+ * **No native bridge**, the app is being run in a browser, which is how
  * development and manual testing happen. Keyboard lockdown, VM detection,
  * restricted apps and platform support are not *failing* there; they do not
  * exist there, exactly as keyboard lockdown does not exist on a tiling window
@@ -48,14 +47,14 @@ export function hasNativeBridge(globals: unknown = globalThis): boolean {
  * checks" that no amount of fixing could change, and buried the checks that
  * had really run.
  *
- * **Bridge present but the scan threw** — something genuinely went wrong in
+ * **Bridge present but the scan threw**, something genuinely went wrong in
  * the packaged app. That fails closed, unchanged: we cannot prove the machine
  * is clean, so we do not say it is.
  *
  * This never relaxes anything in a shipped build, because the Tauri shell
  * always has the bridge. A browser cannot sit a proctored contest in any
- * meaningful sense anyway — the contest room says as much where it opens the
- * lock gate ("Tauri unavailable (dev/browser) — no real lockdown exists here").
+ * meaningful sense anyway, the contest room says as much where it opens the
+ * lock gate ("Tauri unavailable (dev/browser), no real lockdown exists here").
  */
 export function nativeCheckFallback(nativeAvailable: boolean): ReadinessStatus {
   return nativeAvailable ? "fail" : "unavailable";

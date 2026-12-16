@@ -33,6 +33,7 @@ const handlers = ts.transpileModule(
     "handleResetCode",
     "activeDraftSnapshot",
     "writeLocalAnswerBuffer",
+    "markUnsavedOnDevice",
     "doSave",
     "handleSave",
     "triggerRun",
@@ -98,6 +99,9 @@ function fixture(overrides = {}) {
       },
     },
     unsavedOnDeviceRef: { current: [] },
+    heldDraftsRef: { current: new Set() },
+    staleReplayConfirmedRef: { current: null },
+    setArmedReplay: () => {},
     draftRevisionsRef: { current: {} },
     setQuestionFiles: (update) => pending.push(update),
     setHasUnsavedChanges: () => {},
@@ -134,6 +138,7 @@ function fixture(overrides = {}) {
     pollRun: async () => {},
     ProctorApiError: class extends Error {},
     submitInFlightRef: { current: false },
+    submitPressRef: { current: 0 },
     exitInFlightRef: { current: false },
     submitKeyRef: { current: null },
     acknowledgedSubmitKeysRef: { current: {} },
@@ -142,8 +147,11 @@ function fixture(overrides = {}) {
     newIdempotencyKey: () => "submit-1",
     submitSolution: async (_session, payload) => {
       state.submitPayload = payload;
-      return { uid: "submission-1" };
+      return { uid: "submission-1", status: "queued" };
     },
+    serverNow: () => 0,
+    allSubmissionsList: [],
+    isSubmitReceipt: (value) => typeof value?.uid === "string" && typeof value.status === "string",
     setSubmittedSources: () => {},
     setResultSelections: () => {},
     submissionRefreshRef: { current: null },
@@ -342,4 +350,17 @@ test("scored Submit rechecks the server deadline at click time", async () => {
   await h.api.handleSubmitSolution();
   assert.equal(h.state.submitPayload, undefined);
   assert.equal(error, "The team submission deadline has passed.");
+});
+
+// Review F2: a problem whose losing text could not be stored aside is held:
+// editing it must not overwrite the device buffer that still holds that text.
+test("a held problem's buffer is not written until the candidate chooses", () => {
+  const { api, entries, state } = fixture();
+  state.heldDraftsRef.current.add("A");
+  assert.equal(api.writeLocalAnswerBuffer(), false);
+  api.handleCodeChange("typed while held");
+  assert.equal(entries.has("session-1:A"), false);
+  state.heldDraftsRef.current.delete("A");
+  api.handleCodeChange("typed after choosing");
+  assert.equal(entries.get("session-1:A").files[0].content, "typed after choosing");
 });

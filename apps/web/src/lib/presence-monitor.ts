@@ -164,7 +164,7 @@ export type PresenceStatus = "presence_ok" | "face_missing" | "multiple_faces";
 export type PresenceSample = {
   status: PresenceStatus;
   faces: number;
-  /** Low-res JPEG data URL — only populated for anomaly samples. */
+  /** Low-res JPEG data URL, only populated for anomaly samples. */
   thumbnail: string | null;
   /** Only meaningful when exactly one face was found. */
   framing: Framing;

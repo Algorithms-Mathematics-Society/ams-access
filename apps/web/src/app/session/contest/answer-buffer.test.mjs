@@ -12,7 +12,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { activeContent, bufferKey, chooseRestore, clear, read, write } from "./answer-buffer.ts";
+import {
+  activeContent,
+  bufferKey,
+  chooseRestore,
+  clear,
+  isBufferKey,
+  isDraftKey,
+  keep,
+  noteConfirmed,
+  noteSend,
+  read,
+  readKept,
+  readRecords,
+  serverIsOurs,
+  write,
+} from "./answer-buffer.ts";
 
 function makeStore(seed = {}) {
   const map = new Map(Object.entries(seed));
@@ -132,6 +147,80 @@ test("different content at the same revision means the write was in flight", () 
     files: [{ id: "main", name: "main.cpp", content: "typed after the last save" }],
   });
   assert.equal(chooseRestore(buffered, draft()), "buffer");
+});
+
+// Two devices can hold the same revision (the counter is per candidate). At
+// equal revision the buffer wins only when the server holds the copy this
+// device's buffer builds on: what it sent at that revision, or what it
+// restored. Otherwise the server copy came from elsewhere and wins.
+test("at the same revision a server copy from another device wins", () => {
+  const buffered = answer({
+    files: [{ id: "main", name: "main.cpp", content: "typed after the last save" }],
+  });
+  assert.equal(chooseRestore(buffered, draft(), true), "buffer");
+  assert.equal(chooseRestore(buffered, draft(), false), "server");
+  // Identical content is still the clean case, whoever wrote it.
+  assert.equal(chooseRestore(answer(), draft(), false), "same");
+  // A buffer ahead proves only that this device tried to send (tester V18):
+  // a server copy this device does not know wins; with nothing known, the old
+  // revision order holds.
+  assert.equal(
+    chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), false),
+    "server"
+  );
+  assert.equal(
+    chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), null),
+    "buffer"
+  );
+  assert.equal(
+    chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), true),
+    "buffer"
+  );
+});
+
+test("the records say whether the server's copy at its revision is this device's own", () => {
+  const store = makeStore();
+  assert.deepEqual(readRecords(store, "s", "A"), {});
+  assert.equal(serverIsOurs({}, 4, "cpp\nx"), null, "no record: as before");
+  noteConfirmed(store, "s", "A", { revision: 4, fingerprint: "cpp\nC4" });
+  noteSend(store, "s", "A", { revision: 5, fingerprint: "cpp\nC5" });
+  const records = readRecords(store, "s", "A");
+  assert.equal(serverIsOurs(records, 4, "cpp\nC4"), true, "the confirmed copy");
+  assert.equal(serverIsOurs(records, 5, "cpp\nC5"), true, "the copy in flight landed");
+  assert.equal(serverIsOurs(records, 5, "cpp\nother"), false, "another device wrote 5");
+  assert.equal(serverIsOurs(records, 4, "cpp\nother"), false);
+  assert.equal(serverIsOurs(records, 6, "cpp\nother"), false, "above every copy known: foreign");
+  // Only sends above the server's revision, which never landed: nothing known.
+  assert.equal(serverIsOurs({ sent: [{ revision: 5, fingerprint: "x" }] }, 4, "cpp\ny"), null);
+  // Older records with a single in-flight copy are still read.
+  store.setItem(
+    "ams_contest_answer_records:s:C",
+    JSON.stringify({ inFlight: { revision: 3, fingerprint: "f" } })
+  );
+  assert.deepEqual(readRecords(store, "s", "C"), { sent: [{ revision: 3, fingerprint: "f" }] });
+  // A reply confirms and clears the copy in flight.
+  noteConfirmed(store, "s", "A", { revision: 5, fingerprint: "cpp\nC5" });
+  assert.deepEqual(readRecords(store, "s", "A"), {
+    confirmed: { revision: 5, fingerprint: "cpp\nC5" },
+  });
+  store.setItem("ams_contest_answer_records:s:B", "{broken");
+  assert.deepEqual(readRecords(store, "s", "B"), {});
+  store.setItem("ams_contest_answer_records:s:B", JSON.stringify({ confirmed: { revision: "4" } }));
+  assert.deepEqual(readRecords(store, "s", "B"), {});
+});
+
+test("code kept aside is work, and clearing a problem's buffer clears its whole family", () => {
+  const store = makeStore();
+  write(store, "s", "A", answer());
+  keep(store, "s", "A", answer({ files: [{ id: "main", name: "main.cpp", content: "kept" }] }));
+  noteConfirmed(store, "s", "A", { revision: 4, fingerprint: "x" });
+  assert.equal(readKept(store, "s", "A").files[0].content, "kept");
+  for (const key of store._map.keys()) assert.equal(isDraftKey(key), true, key);
+  assert.equal(isBufferKey("ams_contest_answer_kept:s:A"), true);
+  assert.equal(isBufferKey("ams_contest_answer_records:s:A"), false);
+  assert.equal(isDraftKey("ams_display_name"), false);
+  clear(store, "s", "A");
+  assert.equal(store._map.size, 0);
 });
 
 test("a backdated buffer cannot overwrite accepted work", () => {

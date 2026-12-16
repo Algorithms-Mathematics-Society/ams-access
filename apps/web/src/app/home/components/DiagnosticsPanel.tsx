@@ -119,7 +119,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
       return;
     }
     const lines = [
-      "AMS Access — Support Summary",
+      "AMS Access: Support Summary",
       `Generated: ${new Date().toLocaleString()}`,
       "",
       `Platform: ${platformInfo ? `${platformInfo.os} ${platformInfo.arch}` : "unknown"}`,

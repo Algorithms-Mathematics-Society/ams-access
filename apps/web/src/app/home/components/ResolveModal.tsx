@@ -84,7 +84,7 @@ function buildFlow(checkKey: string, telemetry?: TelemetryQueryState): ResolveFl
         ],
       };
     case "camera": {
-      // On Windows the usual cause is the OS privacy toggle — deep-link
+      // On Windows the usual cause is the OS privacy toggle, deep-link
       // straight to it so fixing it is one click, not a Settings scavenger hunt.
       const winCamera = platform?.os?.toLowerCase().startsWith("windows") ?? false;
       return {
@@ -194,7 +194,7 @@ function buildFlow(checkKey: string, telemetry?: TelemetryQueryState): ResolveFl
     }
     case "platform": {
       // Windows without elevation is recoverable in one click: the relaunch
-      // command raises the standard UAC consent prompt — no manual
+      // command raises the standard UAC consent prompt, no manual
       // right-click "Run as administrator" needed.
       if (platform?.os?.toLowerCase().startsWith("windows") && platform?.elevated === false) {
         return {
@@ -203,7 +203,7 @@ function buildFlow(checkKey: string, telemetry?: TelemetryQueryState): ResolveFl
             "AMS Access needs Administrator privileges on Windows to enable full exam lockdown (firewall and keyboard protection).",
           steps: [
             "Choose “Yes” on the Windows confirmation prompt that appears.",
-            "The app restarts with the required privileges — then sign in again.",
+            "The app restarts with the required privileges. Then sign in again.",
           ],
           primaryLabel: "Relaunch as Administrator",
           primaryAction: "elevate",
@@ -212,7 +212,7 @@ function buildFlow(checkKey: string, telemetry?: TelemetryQueryState): ResolveFl
               label: "Operating system",
               value: `${platform.os} ${platform.arch}`,
             },
-            { label: "Administrator", value: "No — approval required" },
+            { label: "Administrator", value: "No, approval required" },
           ],
         };
       }

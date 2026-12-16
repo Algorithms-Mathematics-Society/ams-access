@@ -12,14 +12,14 @@ const startFullscreen = createFullscreenLifecycle();
  * Full-screen lockdown.
  *
  * This asked the window to go full-screen, swallowed every error, and then
- * passed on an 800 ms timer — so on a machine where the compositor refused,
+ * passed on an 800 ms timer, so on a machine where the compositor refused,
  * or outside the Tauri shell entirely, it reported the exam window as locked
  * down while the candidate still had a desktop. It is the last stage that was
  * reporting a result it had not measured.
  *
  * Now it asks, then *checks*, and warns rather than passing when the window
- * is not actually full-screen. It still advances — decision 7, onboarding
- * records and warns rather than ejecting — and the later Setup Verification
+ * is not actually full-screen. It still advances, decision 7, onboarding
+ * records and warns rather than ejecting, and the later Setup Verification
  * stage re-reads the same fact, so a machine that drifts back out of
  * full-screen is caught twice.
  *
@@ -101,7 +101,7 @@ export function Stage1_Fullscreen({ onPass, onWarn }: { onPass(): void; onWarn()
             ? "Switching to full-screen..."
             : engaged
               ? "Full-screen mode active"
-              : "Could not confirm full-screen — recorded for your proctor"
+              : "Could not confirm full-screen. This is recorded for your proctor"
         }
         status={!done ? "checking" : engaged ? "pass" : "warn"}
       />

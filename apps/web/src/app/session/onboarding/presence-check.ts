@@ -4,7 +4,7 @@
 // rendered "Presence confirmed" / "Identity verified". It said that with a
 // null stream, with the lens taped over, and with nobody in the room. This
 // module is the decision it should have been making, kept pure so the rules
-// are actually testable — the component around it can only be eyeballed.
+// are actually testable, the component around it can only be eyeballed.
 //
 // A verdict is never "fail" here. Decision 7: onboarding records and warns, it
 // does not eject. `absent`, `multiple` and `unknown` all let the candidate
@@ -20,7 +20,7 @@ export const SAMPLE_INTERVAL_MS = 1300;
 export type PresenceVerdict = "present" | "absent" | "multiple" | "unknown";
 
 /**
- * `null` samples are frames the detector could not read at all — a video
+ * `null` samples are frames the detector could not read at all, a video
  * element with no decodable frame, a missing 2D context. They are not
  * evidence of absence, so they are discarded rather than counted against the
  * candidate; if *every* sample is null we have measured nothing and say so.
@@ -48,10 +48,10 @@ export function presenceMessage(verdict: PresenceVerdict): string {
     case "present":
       return "You are visible to the camera";
     case "absent":
-      return "We could not see you clearly — this is recorded, and you may continue";
+      return "We could not see you clearly. This is recorded, and you may continue";
     case "multiple":
-      return "More than one person was visible — this is recorded for your proctor";
+      return "More than one person was visible. This is recorded for your proctor";
     case "unknown":
-      return "The presence check could not run on this device — recorded, and you may continue";
+      return "The presence check could not run on this device. This is recorded, and you may continue";
   }
 }

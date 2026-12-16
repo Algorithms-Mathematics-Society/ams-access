@@ -2,8 +2,8 @@
  * Headers for authenticated participant requests.
  *
  * This module used to store the token itself, under `ams_candidate_token`.
- * Nothing had written that key since sign-in moved to printed slips — the
- * slip login writes `ams_participant_token` via `proctor-api.ts` — so
+ * Nothing had written that key since sign-in moved to printed slips, the
+ * slip login writes `ams_participant_token` via `proctor-api.ts`, so
  * `authHeaders()` silently returned no `Authorization` and every
  * authenticated route answered 401: the contest room bounced to the login
  * screen, organizer overrides came back empty, and the native event uploader
@@ -26,7 +26,7 @@ const DEVICE_ID_KEY = "ams_device_id";
 /**
  * The stored device id, generating and persisting one on first call.
  *
- * Not the participant's identity — the token is that. This says *which
+ * Not the participant's identity, the token is that. This says *which
  * machine*, which is what readiness waivers are scoped to and what makes a
  * session resumed from somewhere else visible as a finding.
  */

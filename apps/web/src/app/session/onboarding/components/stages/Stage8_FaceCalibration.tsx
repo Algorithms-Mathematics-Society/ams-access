@@ -64,11 +64,11 @@ function FaceCalibrationAttempt({
   stream: MediaStream | null;
   onPass(): void;
   // When true (practice run) the native side should validate the capture for
-  // feedback but NOT persist the image — no session exists to attach it to.
+  // feedback but NOT persist the image, no session exists to attach it to.
   dryRun?: boolean;
   // Equity fallback: after repeated capture rejections (lighting/glasses/skin-tone
   // can defeat the model), let the candidate proceed for manual proctor review
-  // rather than being hard-blocked. Never a silent skip — the parent records it.
+  // rather than being hard-blocked. Never a silent skip, the parent records it.
   onFaceFallback?: (context?: FaceReviewContext) => void;
   onRetry(): void;
   cameraUnavailable?: boolean;
@@ -217,7 +217,7 @@ function FaceCalibrationAttempt({
 
   function resetCaptureAttempt(
     note: string,
-    guidanceText = "Capture failed — reposition and hold still"
+    guidanceText = "Capture failed: reposition and hold still"
   ) {
     capturingRef.current = false;
     holdMsRef.current = 0;
@@ -250,7 +250,7 @@ function FaceCalibrationAttempt({
       // Capture at the stream's own resolution. The canvas used to be a fixed
       // 320x240 against a 640x480 stream, and averaging four pixels into one
       // reduces exactly the variance and edge density the backend validator
-      // thresholds on — the client was degrading the frame and then failing it
+      // thresholds on, the client was degrading the frame and then failing it
       // on the degradation.
       const sourceW = video.videoWidth || cap.width;
       const sourceH = video.videoHeight || cap.height;
@@ -265,8 +265,8 @@ function FaceCalibrationAttempt({
         ctx.drawImage(video, 0, 0, cap.width, cap.height);
         ctx.restore();
 
-        // Measure before submitting. A frame that is merely still settling —
-        // the sensor's auto-exposure has not caught up yet — is retried rather
+        // Measure before submitting. A frame that is merely still settling,
+        // the sensor's auto-exposure has not caught up yet, is retried rather
         // than sent, because a backend rejection is what counts toward the
         // "contact your proctor" escalation, and a warming camera is not a
         // reason to involve a human. Bounded: once the warm-up budget is spent
@@ -332,7 +332,7 @@ function FaceCalibrationAttempt({
               }
               captureAccepted = true;
             } else {
-              // Dev/browser mode — fire-and-forget, no validation.
+              // Dev/browser mode, fire-and-forget, no validation.
               await invoke("save_face_image", { imageData: dataUrl, index: 0, dryRun });
               if (!owns(generation)) return;
               captureAccepted = true;
@@ -347,10 +347,7 @@ function FaceCalibrationAttempt({
                 ? error
                 : "capture_validation_failed";
           setCaptureRejections((n) => n + 1);
-          resetCaptureAttempt(
-            `Capture validation failed: ${message}`,
-            "Capture failed — try again"
-          );
+          resetCaptureAttempt(`Capture validation failed: ${message}`, "Capture failed: try again");
           return;
         }
       }
@@ -360,7 +357,7 @@ function FaceCalibrationAttempt({
     if (!captureAccepted) {
       if (fallbackStartedRef.current) return;
       setCaptureRejections((n) => n + 1);
-      resetCaptureAttempt("Capture could not be validated.", "Capture failed — try again");
+      resetCaptureAttempt("Capture could not be validated.", "Capture failed: try again");
       return;
     }
 
@@ -530,8 +527,8 @@ function FaceCalibrationAttempt({
     // flag required, so a shipping build ignores the key entirely.
     //
     // Keyed on the same `ams_dev_skip_onboarding` flag the orchestrator uses.
-    // It was keyed on finding "tester@ams.local" in `ams_user_email` — a key
-    // nothing has written since sign-in moved to printed slips — so it was
+    // It was keyed on finding "tester@ams.local" in `ams_user_email`, a key
+    // nothing has written since sign-in moved to printed slips, so it was
     // dead code that read as live, in the one stage where a stray devtools
     // value would have skipped face detection outright.
     if (!isGatingRelaxed()) return;
@@ -690,7 +687,7 @@ function FaceCalibrationAttempt({
       else dispose();
       detectorRef.current = null;
       if (videoRef.current) videoRef.current.srcObject = null;
-      // The detector is this stage's to dispose. The camera is not — it
+      // The detector is this stage's to dispose. The camera is not, it
       // belongs to `cameraSession` and the contest room is about to use it.
       localStreamRef.current = null;
     };
@@ -933,7 +930,7 @@ function FaceCalibrationAttempt({
       const dW = s.w * W;
       const dH = s.h * H;
 
-      // Fixed oval guide (symmetric — same mirrored or not)
+      // Fixed oval guide (symmetric, same mirrored or not)
       const oCX = W / 2;
       const oCY = H * 0.48;
       const oRX = W * 0.22;
@@ -1260,8 +1257,8 @@ function FaceCalibrationAttempt({
         </Text>
       )}
 
-      {/* Equity fallback: repeated rejections — or a detector that can't load at
-          all — shouldn't trap a real candidate. */}
+      {/* Equity fallback: repeated rejections, or a detector that can't load at
+          all, shouldn't trap a real candidate. */}
       {!done && (captureRejections >= FACE_FALLBACK_AFTER || reviewAvailable) && (
         <VStack
           style={{
@@ -1303,7 +1300,7 @@ function FaceCalibrationAttempt({
             <Button
               type="button"
               variant="secondary"
-              label="Continue — request a proctor review"
+              label="Continue and request a proctor review"
               onClick={() => {
                 if (!owns(attemptRef.current.generation)) return;
                 outcomeRef.current = "review";
