@@ -16,7 +16,19 @@ import {
   SUBMIT_STALE_CONFIRM_MESSAGE,
   editorNote,
   heldKeyMessage,
+  readRetryRecord,
+  replayDiffers,
+  keptRetryRecord,
+  replayArmed,
+  sendableDraft,
+  SUBMIT_SWITCHED_MESSAGE,
+  SUBMIT_EARLIER_SETTLED_MESSAGE,
+  isUiBlockingPending,
+  signInCheckMessage,
 } from "./submission-state.ts";
+import { deriveSubmitButton } from "./submit-button.ts";
+import { workspaceFromFiles } from "./source-workspace.ts";
+import vm from "node:vm";
 
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const start = client.indexOf("  async function handleSubmitSolution()");
@@ -69,6 +81,21 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     },
     activeProblemRef: { current: "A" },
     staleReplayConfirmedRef: { current: null },
+    // The rendered armed state: the handler reads it from its render's closure.
+    armedReplay: null,
+    readRetryRecord,
+    replayDiffers,
+    sendableDraft,
+    SUBMIT_SWITCHED_MESSAGE,
+    SUBMIT_EARLIER_SETTLED_MESSAGE,
+    signInCheckMessage,
+    // The room's 401 handling (the heartbeat's AUTH-1 recheck and exit).
+    authRefused: [],
+    authRefusedRef: {
+      current: (caught) => {
+        state.authRefused.push(caught);
+      },
+    },
     // The one-second guard after an announcement is timed on this clock, not
     // the server's (review round 5, F4). By default it follows the test clock.
     performance: { now: () => shared.perf ?? state.serverNow() },
@@ -616,6 +643,10 @@ test("B-02 while the outcome stays unknown the same key is replayed, across edit
   assert.equal(resumed.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
   await resumed.submit();
   assert.equal(resumed.state.error, SUBMIT_UNKNOWN_MESSAGE + editorNote(true));
+  // That replay settled the announcement, so the button no longer says the
+  // earlier code is sent: the next press says so again before it is.
+  await resumed.submit();
+  assert.equal(resumed.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
   await resumed.submit();
   assert.deepEqual([...again.keys(), ...api.keys()], ["key-1", "key-1"]);
   assert.equal(again.rows.size, 1, "four presses and replays, one submission");
@@ -1353,9 +1384,21 @@ test("the armed label does not outlive the kept key it describes", async () => {
   await f.submit();
   assert.equal(f.state.armedReplay, "A");
   f.shared.now = T0 + 6 * 60_000;
+  // Review of #541, nit 4a: the label said the earlier code would be sent,
+  // and the press sent the editor's code on a new key. A press that finds
+  // its label no longer true sends nothing, clears it, and says what the
+  // next press will do.
+  const posted = f.posts.length;
+  await f.submit();
+  assert.equal(f.posts.length, posted, "sent under a label that was no longer true");
+  assert.equal(f.state.armedReplay, null);
+  assert.equal(f.state.staleReplayConfirmedRef.current, null);
+  assert.equal(f.state.error, SUBMIT_EARLIER_SETTLED_MESSAGE);
+  assert.equal(f.shared.store.has(RETRY_KEY), false, "the settled key is retired");
+  f.state.error = null;
   await f.submit();
   assert.equal(f.posts.at(-1).source, "answer two");
-  assert.equal(f.state.armedReplay, null);
+  assert.notEqual(f.posts.at(-1).idempotencyKey, f.posts[0].idempotencyKey);
 });
 
 // Review round 5, F4: the second after an announcement is measured on the
@@ -1651,6 +1694,8 @@ test("a history read for A that answers after the move to B sends nothing for A"
   await pending;
   assert.equal(f.posts.length, 1, "a fresh POST for A was sent while B was on screen");
   assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+  // The press is not dropped silently: A keeps a short note of what happened.
+  assert.equal(f.state.error, SUBMIT_SWITCHED_MESSAGE);
 });
 
 // Model check S5 (3 events): A's reply arrives while B is on screen. A's
@@ -1678,4 +1723,246 @@ test("a late reply for A records A's result and leaves other presses' state alon
   assert.equal(f.shared.store.has(RETRY_KEY), false, "A's retry record is settled");
   assert.equal(f.state.submitKeyRef.current, otherKey, "B's key was cleared");
   assert.equal(f.state.submitInFlightRef.current, true, "another press's busy flag was cleared");
+});
+
+// The Submit button as the room renders it, from the same state the handler
+// reads. Extracted from client.tsx so the label tested is the label shown.
+const buttonFrom = client.indexOf("  const submitButton = deriveSubmitButton({");
+const buttonTo = client.indexOf("\n  });", buttonFrom) + "\n  });".length;
+assert.ok(buttonFrom >= 0 && buttonTo > buttonFrom);
+const buttonSource = ts.transpileModule(`${client.slice(buttonFrom, buttonTo)}\nsubmitButton;`, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+function shownLabel(f) {
+  const s = f.state;
+  const qId = s.questions[s.activeQ].id;
+  return vm.runInNewContext(buttonSource, {
+    deriveSubmitButton,
+    isUiBlockingPending,
+    keptRetryRecord,
+    replayArmed,
+    sendableDraft,
+    workspaceFromFiles,
+    serverNow: () => 0,
+    isSubmitting: false,
+    submissionError: s.error ?? null,
+    sessionId: s.sessionId,
+    isEditorEmpty: false,
+    submissionsList: [],
+    armedReplay: s.armedReplay,
+    currentQId: qId,
+    currentQuestion: s.questions[s.activeQ],
+    currentCode: s.editorFiles[0].content,
+    editorFiles: s.editorFiles,
+    questionEntrypoints: s.questionEntrypoints,
+    selectedLanguage: s.selectedLanguage,
+    toLanguageId: s.toLanguageId,
+    localStorage: s.localStorage,
+    acknowledgedSubmitKeysRef: s.acknowledgedSubmitKeysRef,
+    submitKeyRef: s.submitKeyRef,
+    staleReplayConfirmedRef: s.staleReplayConfirmedRef,
+  }).label;
+}
+const ARMED = "Send earlier code again";
+
+// Review of 39743e4, PROBE D5: A's reply is lost and its key kept; the
+// candidate edits A and is told the earlier code will be sent again; submits
+// on B; comes back to A. The button and the next press must say the same.
+test("after a submission on another problem, A's button and A's next press agree", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.perf = 1000;
+  await f.submit(); // A: reply lost, key kept with "answer one"
+  f.state.editorFiles = [{ id: "main", content: "answer two" }];
+  f.shared.now += 1000;
+  await f.submit(); // announced
+  assert.equal(f.posts.length, 1);
+  assert.equal(shownLabel(f), ARMED, "the announcement shows on A");
+  // B
+  f.state.activeProblemRef.current = "B";
+  f.state.activeQ = 1;
+  f.state.editorFiles = [{ id: "main", content: "b code" }];
+  f.shared.now += 5000;
+  f.shared.perf += 5000;
+  assert.notEqual(shownLabel(f), ARMED, "A's announcement is not shown on B");
+  await f.submit();
+  assert.equal(f.posts.at(-1).problemLabel, "B");
+  // Back on A
+  f.state.activeProblemRef.current = "A";
+  f.state.activeQ = 0;
+  f.state.editorFiles = [{ id: "main", content: "answer two" }];
+  f.state.error = null;
+  assert.equal(shownLabel(f), ARMED, "back on A the button still says what the press sends");
+  f.shared.now += 5000;
+  f.shared.perf += 5000;
+  await f.submit();
+  assert.equal(f.posts.at(-1).problemLabel, "A");
+  assert.equal(f.posts.at(-1).source, "answer one", "the press under the label replays A");
+});
+
+// The other half of the same rule: a press under a button that does not say
+// "Send earlier code again" never sends the earlier code; it announces again.
+test("a press under a button that does not show the replay announces again and sends nothing", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.perf = 1000;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await f.submit(); // key-1 lost
+  f.state.editorFiles = [{ id: "main", content: "answer two" }];
+  f.shared.now += 1000;
+  await f.submit(); // announced
+  f.shared.now += 5000;
+  f.shared.perf += 5000;
+  await f.submit(); // the replay, lost again: the key is kept, the label settled
+  assert.equal(f.posts.length, 2);
+  assert.equal(f.posts[1].source, "answer one");
+  assert.notEqual(shownLabel(f), ARMED, "the label was settled by the replay");
+  f.shared.now += 5000;
+  f.shared.perf += 5000;
+  await f.submit();
+  assert.equal(f.posts.length, 2, "the earlier code was sent again under a plain label");
+  assert.equal(f.state.error, SUBMIT_STALE_CONFIRM_MESSAGE);
+  assert.equal(shownLabel(f), ARMED, "the button now says what the next press sends");
+  f.shared.now += 5000;
+  f.shared.perf += 5000;
+  await f.submit();
+  assert.equal(f.posts.length, 3);
+  assert.equal(f.posts[2].source, "answer one");
+});
+
+// Mutant S20: settling a press on B must not clear A's announcement.
+test("a press on B leaves A's armed state alone", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.perf = 1000;
+  await f.submit();
+  f.state.editorFiles = [{ id: "main", content: "answer two" }];
+  f.shared.now += 1000;
+  await f.submit();
+  assert.equal(f.state.armedReplay, "A");
+  f.state.activeProblemRef.current = "B";
+  f.state.activeQ = 1;
+  f.state.editorFiles = [{ id: "main", content: "b code" }];
+  await f.submit();
+  assert.equal(f.state.armedReplay, "A");
+});
+
+test("the retry record a label reads is the one a press would replay", () => {
+  const store = new Map();
+  const storage = { getItem: (k) => store.get(k) ?? null };
+  const rec = {
+    sessionId: "s",
+    problemLabel: "A",
+    language: "cpp17",
+    source: "x",
+    idempotencyKey: "k1",
+  };
+  store.set("ams_pending_submission:s:A", JSON.stringify(rec));
+  assert.equal(keptRetryRecord(storage, "s", "A", {}, null)?.idempotencyKey, "k1");
+  assert.equal(
+    keptRetryRecord(storage, "s", "A", { "ams_pending_submission:s:A": "k1" }, null),
+    null
+  );
+  const held = { ...rec, idempotencyKey: "k2" };
+  assert.equal(
+    keptRetryRecord(storage, "s", "A", { "ams_pending_submission:s:A": "k1" }, held)
+      ?.idempotencyKey,
+    "k2"
+  );
+  assert.equal(keptRetryRecord(storage, "s", "B", {}, held), null, "another problem's key");
+  assert.equal(keptRetryRecord(null, "s", "A", {}, null), null);
+  const throwing = {
+    getItem: () => {
+      throw new Error("blocked");
+    },
+  };
+  assert.equal(keptRetryRecord(throwing, "s", "A", {}, null), null);
+  assert.equal(readRetryRecord("{", "s", "A", undefined), null);
+  assert.equal(replayArmed("k1", rec, sendableDraft("cpp17", "y", null)), true);
+  assert.equal(replayArmed("k1", rec, sendableDraft("cpp17", "x", null)), false);
+  assert.equal(replayArmed("k1", rec, sendableDraft("py3", "x", null)), true, "language counts");
+  assert.equal(replayArmed("k2", rec, sendableDraft("cpp17", "y", null)), false);
+  assert.equal(replayDiffers(rec, sendableDraft("cpp17", "x", null)), false);
+});
+
+// D-07: a 401 on Submit showed the raw "invalid or expired token", left the
+// button as it was, and the sign-out came only at the next heartbeat about a
+// minute later. It now goes to the room's own 401 handling at once, and the
+// submission's retry key stays for the same candidate signing back in.
+test("a 401 on Submit goes to the room's sign-in check and keeps the retry key", async () => {
+  const f = fixture();
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    const e = new f.state.ProctorApiError("invalid or expired token");
+    e.status = 401;
+    throw e;
+  };
+  await f.submit();
+  assert.equal(f.state.authRefused.length, 1, "the room's 401 handling was not told");
+  assert.equal(f.state.authRefused[0].status, 401);
+  assert.equal(f.state.error, signInCheckMessage("Submit"));
+  assert.doesNotMatch(f.state.error, /invalid or expired token/);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+  assert.equal(f.state.submitInFlightRef.current, false);
+});
+
+test("other refusals do not go to the sign-in check", async () => {
+  for (const status of [403, 409, 500]) {
+    const f = fixture();
+    f.state.submitSolution = async () => {
+      const e = new f.state.ProctorApiError("refused");
+      e.status = status;
+      throw e;
+    };
+    await f.submit();
+    assert.equal(f.state.authRefused.length, 0, `status ${status}`);
+  }
+});
+
+// Mutants S4, S5 (review of #541): on a multi-file problem a kept request
+// whose files alone, or whose entrypoint alone, differ from the editor's is
+// not the editor's code, so its replay is announced and labelled.
+test("a multi-file replay differs when only its files or only its entrypoint differ", () => {
+  const files = [
+    { path: "main.cpp", content: "int main() {}" },
+    { path: "lib.cpp", content: "int f() { return 1; }" },
+  ];
+  const workspace = (sourceFiles, entrypoint) => ({
+    source_files: sourceFiles,
+    entrypoint,
+    compilation_units: sourceFiles.map((file) => file.path),
+  });
+  const kept = {
+    sessionId: "s",
+    problemLabel: "A",
+    idempotencyKey: "k",
+    ...sendableDraft("cpp17", "int main() {}", workspace(files, "main.cpp")),
+  };
+  assert.equal(
+    replayDiffers(kept, sendableDraft("cpp17", "int main() {}", workspace(files, "main.cpp"))),
+    false
+  );
+  const otherLib = [files[0], { path: "lib.cpp", content: "int f() { return 2; }" }];
+  const onlyFiles = sendableDraft("cpp17", "int main() {}", workspace(otherLib, "main.cpp"));
+  assert.equal(replayDiffers(kept, onlyFiles), true, "only the files differ");
+  assert.equal(replayArmed("k", kept, onlyFiles), true);
+  const onlyEntry = sendableDraft("cpp17", "int main() {}", workspace(files, "lib.cpp"));
+  assert.equal(replayDiffers(kept, onlyEntry), true, "only the entrypoint differs");
+  assert.equal(replayArmed("k", kept, onlyEntry), true);
+});
+
+// Mutant S13: a stored record of another session is never this session's.
+test("a stored retry record of another session is not read as this session's", () => {
+  const record = JSON.stringify({
+    sessionId: "other",
+    problemLabel: "A",
+    language: "cpp17",
+    source: "x",
+    idempotencyKey: "k",
+  });
+  assert.equal(readRetryRecord(record, "s", "A", undefined), null);
+  assert.equal(readRetryRecord(record, "other", "A", undefined)?.idempotencyKey, "k");
 });

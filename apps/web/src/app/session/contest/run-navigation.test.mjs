@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { signInCheckMessage } from "./submission-state.ts";
 
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
@@ -119,6 +120,13 @@ function harness() {
     isPendingSubmissionStatus: (status) => ["QUEUED", "RUNNING"].includes(status),
     setTestResults() {},
     ProctorApiError: class extends Error {},
+    signInCheckMessage,
+    authRefused: [],
+    authRefusedRef: {
+      current: (caught) => {
+        context.authRefused.push(caught);
+      },
+    },
   };
   vm.runInNewContext(compiled, context);
   return {
@@ -336,4 +344,18 @@ test("a Run result preserves newer errors and unresolved submission failures", a
     await pending;
     assert.equal(h.render().submissionError, "Submission response lost");
   }
+});
+
+// D-07: a 401 on Run goes to the room's sign-in check, not the raw text.
+test("a 401 on Run goes to the room's sign-in check", async () => {
+  const h = harness();
+  const e = new h.context.ProctorApiError("invalid or expired token");
+  e.status = 401;
+  h.context.runAgainstSamples = async () => {
+    throw e;
+  };
+  h.render();
+  await h.render().triggerRun();
+  assert.equal(h.context.authRefused.length, 1);
+  assert.equal(h.render().runSlices.all.error, signInCheckMessage("Run"));
 });

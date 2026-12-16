@@ -57,6 +57,7 @@ function room({ locked = false, held = false } = {}) {
     activeContent: answerBuffer.activeContent,
     writeAnswerBuffer: answerBuffer.write,
     keepDraft: answerBuffer.keep,
+    keepWouldDrop: answerBuffer.keepWouldDrop,
     readKeptDraft: answerBuffer.readKept,
     dropNewestKeptDraft: answerBuffer.dropNewestKept,
     swapKeptDraft: answerBuffer.swapKept,
@@ -145,9 +146,9 @@ test("dismissing discards the kept code and lets a held problem save again", () 
   assert.equal(r.state.writes, 1, "what is on screen is saved on this device");
 });
 
-test("the notice is wired to the problem on screen and to the room's handlers", () => {
-  const calls = [];
-  const element = new Function(
+// The notice as the room renders it, from the room's own state.
+function renderNotice(state, calls) {
+  return new Function(
     "React",
     "KeptDraftNotice",
     "keptDrafts",
@@ -156,28 +157,56 @@ test("the notice is wired to the problem on screen and to the room's handlers", 
     "dismissKeptDraft",
     "heldDraftsRef",
     "editorLocked",
+    "hiddenKeptNotices",
+    "setHiddenKeptNotices",
     `${notice}; return element;`
   )(
     { createElement: (type, props) => ({ type, props }) },
     "KeptDraftNotice",
-    { B: { more: 2, droppedOldest: true } },
+    state.keptDrafts,
     "B",
     (label) => calls.push(["restore", label]),
     (label) => calls.push(["dismiss", label]),
     { current: new Set(["B"]) },
-    true
+    true,
+    state.hidden,
+    (update) => {
+      state.hidden = update(state.hidden);
+    }
   );
+}
+
+test("the notice is wired to the problem on screen and to the room's handlers", () => {
+  const calls = [];
+  const copyOfB = { more: 2, droppedOldest: true };
+  const state = { keptDrafts: { B: copyOfB }, hidden: { A: {} } };
+  const element = renderNotice(state, calls);
   assert.equal(element.type, "KeptDraftNotice");
   assert.equal(element.props.onlyInMemory, true);
   assert.equal(element.props.more, 2);
   assert.equal(element.props.droppedOldest, true);
   assert.equal(element.props.locked, true);
+  assert.equal(element.props.hidden, false, "A's choice does not hide B's notice");
   element.props.onRestore();
   element.props.onDismiss();
   assert.deepEqual(calls, [
     ["restore", "B"],
     ["dismiss", "B"],
   ]);
+});
+
+// Mutant K6 and review of #541, nit 4b: Hide puts B's notice away for the
+// copy on screen; Show brings it back; a copy kept later shows again.
+test("Hide holds for the copy it hid, and a copy kept later shows again", () => {
+  const state = { keptDrafts: { B: { more: 0 } }, hidden: {} };
+  renderNotice(state, []).props.onHide();
+  assert.equal(renderNotice(state, []).props.hidden, true);
+  assert.ok("A" in state.hidden === false);
+  renderNotice(state, []).props.onShow();
+  assert.equal(renderNotice(state, []).props.hidden, false);
+  renderNotice(state, []).props.onHide();
+  state.keptDrafts = { B: { more: 1 } };
+  assert.equal(renderNotice(state, []).props.hidden, false, "a new copy stayed hidden");
 });
 
 // Mutation N26: Restore from a held problem releases the hold, so the
@@ -242,4 +271,84 @@ test("dismissing a copy held only in memory leaves the stored copies", () => {
   r.api.dismissKeptDraft("A");
   assert.equal(answerBuffer.readKept(r.store, "s1", "A").files[0].content, "device code");
   assert.equal(r.state.keptDrafts.A.files[0].content, "device code");
+});
+
+const copyOf = (content, revision = 1) => ({
+  language: "cpp17",
+  files: [{ id: "A:main", name: "main.cpp", content }],
+  activeFileId: "A:main",
+  savedAtMs: 0,
+  revision,
+});
+const keptTexts = (store) => {
+  const raw = JSON.parse(store.getItem("ams_contest_answer_kept:s1:A") ?? "null");
+  return (raw?.copies ?? []).map((copy) => copy.files[0].content);
+};
+
+// Mutant D10: a successful Restore takes the problem off the "not saved on
+// this device" list: the restored code is now in its buffer.
+test("a successful Restore clears the problem's not-saved mark", () => {
+  const r = room();
+  r.state.unsaved = ["A"];
+  r.state.questionFiles.A = [{ id: "A:main", name: "main.cpp", content: "newer edits" }];
+  r.api.restoreKeptDraft("A");
+  assert.equal(answerBuffer.read(r.store, "s1", "A").files[0].content, "device code");
+  assert.deepEqual(r.state.unsaved, []);
+});
+
+// Review of 39743e4: Restore of a copy held only in memory kept the editor's
+// code with `keep`, which drops the oldest stored copy when three are kept.
+// Review of #541: refusing that every time ("Restore again to retry") left
+// no way forward. With the list full, the first press says so and changes
+// nothing; the notice's one action then discards the oldest stored copy and
+// completes the Restore. Nothing is dropped without that press.
+test("Restore of a held copy with three copies stored asks, then makes room", () => {
+  const r = room({ held: true });
+  for (const text of ["K2", "K3"]) answerBuffer.keep(r.store, "s1", "A", copyOf(text));
+  assert.deepEqual(keptTexts(r.store), ["K3", "K2", "device code"]);
+  r.state.keptDrafts = { A: { ...copyOf("memory only", 3), inMemory: true } };
+  r.state.questionFiles.A = [{ id: "A:main", name: "main.cpp", content: "editor code" }];
+  r.api.restoreKeptDraft("A");
+  assert.deepEqual(keptTexts(r.store), ["K3", "K2", "device code"], "a stored copy was dropped");
+  assert.equal(r.state.questionFiles.A[0].content, "editor code", "nothing changed");
+  assert.equal(r.state.keptDrafts.A.listFull, true, "the list is full, not the storage");
+  // The explicit action: the oldest stored copy goes, the Restore completes.
+  r.api.restoreKeptDraft("A");
+  assert.equal(r.state.questionFiles.A[0].content, "memory only");
+  assert.deepEqual(keptTexts(r.store), ["editor code", "K3", "K2"]);
+  assert.equal(r.context.heldDraftsRef.current.has("A"), false);
+});
+
+test("a held-copy Restore that storage refuses is not taken for a full list", () => {
+  const r = room({ held: true });
+  r.state.keptDrafts = { A: { ...copyOf("memory only", 3), inMemory: true } };
+  r.store.setItem = () => {
+    throw new Error("QuotaExceededError");
+  };
+  r.api.restoreKeptDraft("A");
+  assert.equal(r.state.keptDrafts.A.restoreFailed, true);
+  assert.notEqual(r.state.keptDrafts.A.listFull, true);
+  assert.deepEqual(keptTexts(r.store), ["device code"]);
+});
+
+// Review of 39743e4: with device storage full, the room says that discarding
+// kept copies frees space, when there are kept copies to discard.
+test("the storage-full banner says discarding kept copies frees space", () => {
+  const from = client.indexOf("{activeUnsavedOnDevice && (");
+  const to = client.indexOf("/>", from) + 2;
+  assert.ok(from >= 0 && to > from);
+  const js = ts.transpileModule(`const element = ${client.slice(from + 1, to)};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  }).outputText;
+  const render = (keptDrafts) =>
+    new Function(
+      "React",
+      "Banner",
+      "activeUnsavedOnDevice",
+      "keptDrafts",
+      `${js}; return element;`
+    )({ createElement: (type, props) => ({ type, props }) }, "Banner", true, keptDrafts).props
+      .description;
+  assert.match(render({ A: {} }), /Discarding kept copies of your code frees space/);
+  assert.doesNotMatch(render({}), /kept copies/);
 });

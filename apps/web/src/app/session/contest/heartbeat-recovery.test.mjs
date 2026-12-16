@@ -65,6 +65,7 @@ function harness(random = 0.5) {
   const intervals = [];
   const timers = [];
   const retryBeatRef = { current: () => {} };
+  const authRefusedRef = { current: () => {} };
   const referenceRevisionRef = { current: 0 };
   const referenceFetchInFlightRef = { current: false };
   // Announcements ride the same heartbeat and the same staggered-refresh
@@ -98,6 +99,7 @@ function harness(random = 0.5) {
     sessionId: "session-A",
     contestId: "contest-A",
     retryBeatRef,
+    authRefusedRef,
     referenceRevisionRef,
     referenceFetchInFlightRef,
     seenRevisionRef,
@@ -165,6 +167,8 @@ function harness(random = 0.5) {
     activeContestIdRef,
     ProctorApiError,
     retryBeatRef,
+    authRefusedRef,
+    clock,
     state,
     start(browserOnline) {
       const scope = { ...bindings, browserOnline, contest: state.contest };
@@ -647,4 +651,98 @@ test("3000 repeated manual retries share one pending heartbeat and do not replay
   h.retryBeatRef.current();
   assert.equal(h.requests.length, 2);
   assert.equal(h.state.browserOnline, false, "late response must not update a closed room");
+});
+
+// D-07: a 401 from Submit or Run reaches the same AUTH-1 handling as the
+// heartbeat's own: rechecked after the pause, signed out on a second 401
+// through the room's one exit, and nothing after the room is gone.
+test("a 401 from Submit or Run is rechecked and signs out through the room's exit", async () => {
+  const h = harness();
+  const stop = h.start(true);
+  h.requests[0].resolve(live());
+  await flush();
+  h.authRefusedRef.current(new h.ProctorApiError(401));
+  await h.confirmUnauthorized();
+  assert.deepEqual(h.redirects, ["/login"]);
+  stop();
+  assert.doesNotThrow(() => h.authRefusedRef.current(new h.ProctorApiError(401)));
+});
+
+test("a 401 from Submit after the heartbeat's own 401 confirms the sign-out at once", async () => {
+  const h = harness();
+  const stop = h.start(true);
+  h.requests[0].reject(new h.ProctorApiError(401));
+  await flush();
+  assert.deepEqual(h.redirects, []);
+  h.clock.now += AUTH_RECHECK_MS;
+  h.authRefusedRef.current(new h.ProctorApiError(401));
+  await flush();
+  assert.deepEqual(h.redirects, ["/login"]);
+  stop();
+});
+
+// Solo-round follow-up item 5: on the neutral entry screen the contest is not
+// loaded yet (it waits for the team probe), and a pending announcement was
+// never fetched. It is fetched with the session's contest id; a response for
+// a contest other than the one loaded is still dropped.
+test("a pending announcement is fetched before the contest has loaded", async () => {
+  const h = harness();
+  h.activeContestIdRef.current = null;
+  const stop = h.start(true);
+  h.requests[0].resolve({ ...live(), announcement_revision: 1 });
+  await flush();
+  h.runTimers();
+  assert.equal(h.announcementRequests.length, 1, "no fetch while the contest loads");
+  h.announcementRequests[0].resolve([{ uid: "a1" }]);
+  await flush();
+  assert.deepEqual(h.state.announcements, [{ uid: "a1" }]);
+  assert.equal(h.seenRevisionRef.current, 1);
+  stop();
+});
+
+test("an announcement for another loaded contest is still dropped", async () => {
+  const h = harness();
+  h.activeContestIdRef.current = "contest-B";
+  const stop = h.start(true);
+  h.requests[0].resolve({ ...live(), announcement_revision: 1 });
+  await flush();
+  h.runTimers();
+  assert.equal(h.announcementRequests.length, 0);
+  // Loaded meanwhile as another contest: the reply is not this room's.
+  h.activeContestIdRef.current = null;
+  h.retryBeatRef.current();
+  h.requests.at(-1).resolve({ ...live(), announcement_revision: 1 });
+  await flush();
+  h.runTimers();
+  h.activeContestIdRef.current = "contest-B";
+  h.announcementRequests[0].resolve([{ uid: "a1" }]);
+  await flush();
+  assert.deepEqual(h.state.announcements, []);
+  stop();
+});
+
+// Mutants U4, U5 (review of #541): once the room has signed out, or is gone,
+// a late 401 from Submit or Run neither signs out again nor schedules a check.
+test("a 401 from Submit after the sign-out or after the room is gone does nothing", async () => {
+  const h = harness();
+  const stop = h.start(true);
+  h.requests[0].reject(new h.ProctorApiError(401));
+  await flush();
+  await h.confirmUnauthorized();
+  assert.deepEqual(h.redirects, ["/login"]);
+  h.clock.now += 10 * AUTH_RECHECK_MS;
+  h.authRefusedRef.current(new h.ProctorApiError(401));
+  await flush();
+  assert.deepEqual(h.redirects, ["/login"], "signed out twice");
+  stop();
+  const later = harness();
+  const stopLater = later.start(true);
+  const handler = later.authRefusedRef.current;
+  stopLater();
+  assert.notEqual(later.authRefusedRef.current, handler, "the gone room's handler is still wired");
+  const timers = later.timers.length;
+  later.authRefusedRef.current(new later.ProctorApiError(401));
+  handler(new later.ProctorApiError(401));
+  assert.equal(later.timers.length, timers, "a gone room scheduled a recheck");
+  assert.deepEqual(later.redirects, []);
 });

@@ -108,6 +108,14 @@ import {
   editorNote,
   heldKeyMessage,
   uncertainRowPresent,
+  readRetryRecord,
+  keptRetryRecord,
+  replayDiffers,
+  replayArmed,
+  sendableDraft,
+  SUBMIT_SWITCHED_MESSAGE,
+  SUBMIT_EARLIER_SETTLED_MESSAGE,
+  signInCheckMessage,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
   shouldAutoExpandAttempt,
@@ -245,6 +253,7 @@ import {
   clear as clearAnswerBuffer,
   dropNewestKept as dropNewestKeptDraft,
   keep as keepDraft,
+  keepWouldDrop,
   noteConfirmed as noteDraftConfirmed,
   noteSend as noteDraftSend,
   read as readAnswerBuffer,
@@ -303,7 +312,7 @@ import {
   storedDeviceId,
   uploadIdentityPhoto,
 } from "@/lib/proctor-api";
-import { endParticipantSession } from "@/lib/participant-exit";
+import { endParticipantSession, markSessionOwner } from "@/lib/participant-exit";
 import { Info, ShieldCheck, Shield, Wifi, WifiOff, Save } from "lucide-react";
 import { rememberLoginNotice } from "@/lib/login-notice";
 import {
@@ -779,8 +788,11 @@ export default function ContestPageClient() {
   const [restoredFromDevice, setRestoredFromDevice] = useState<string[]>([]);
   // Code this device held that a restore did not open (see `keep`).
   const [keptDrafts, setKeptDrafts] = useState<
-    Record<string, KeptAnswer & { restoreFailed?: boolean }>
+    Record<string, KeptAnswer & { restoreFailed?: boolean; listFull?: boolean }>
   >({});
+  // The kept copy whose notice the candidate put away, per problem (nothing
+  // discarded). A copy offered later is another object: its notice shows.
+  const [hiddenKeptNotices, setHiddenKeptNotices] = useState<Record<string, unknown>>({});
   // Problems whose losing text could not be stored aside: it lives only in
   // `keptDrafts`, so nothing writes or backs up the problem until the
   // candidate restores or dismisses it.
@@ -857,6 +869,9 @@ export default function ContestPageClient() {
   // when the browser thinks it is online and the server is still
   // unreachable -- a captive portal, or a network joined seconds ago.
   const retryBeatRef = useRef<() => void>(() => {});
+  // The heartbeat's AUTH-1 handling of a 401, for a 401 on Submit or Run
+  // (D-07): rechecked at once, signed out through the room's one exit.
+  const authRefusedRef = useRef<(caught: ProctorApiError) => void>(() => {});
   const referenceRevisionRef = useRef(0);
   // What the paper on screen was built from. Zero until the first load
   // records one, so an opening heartbeat never counts as a correction.
@@ -2690,6 +2705,9 @@ export default function ContestPageClient() {
         tick();
       } else if (caught instanceof ProctorApiError && caught.status === 503) {
         patchRun(mode, { error: "The judge is temporarily unavailable. Try Run again shortly." });
+      } else if (caught instanceof ProctorApiError && caught.status === 401) {
+        authRefusedRef.current(caught);
+        patchRun(mode, { error: signInCheckMessage("Run") });
       } else if (caught instanceof ProctorApiError && caught.status >= 400) {
         // The server said why (a closed session, a validation error, a server
         // fault with its reference). "Could not reach the judge" was untrue.
@@ -2900,15 +2918,23 @@ export default function ContestPageClient() {
         savedAtMs: Date.now(),
         revision,
       });
+    // Restore never drops a stored copy unasked: with the list full the first
+    // press only says so; the notice's next action ("Discard oldest and
+    // restore") is the press that makes room.
     const restored = kept.inMemory
-      ? keepDraft(localStorage, sessionId, questionId, current) && writeRestored(kept)
+      ? keepDraft(localStorage, sessionId, questionId, current, kept.listFull === true) &&
+        writeRestored(kept)
         ? kept
         : null
       : swapKeptDraft(localStorage, sessionId, questionId, current, writeRestored);
     if (!restored) {
+      const listFull =
+        kept.inMemory === true &&
+        !kept.listFull &&
+        keepWouldDrop(localStorage, sessionId, questionId, current);
       setKeptDrafts((previous) => ({
         ...previous,
-        [questionId]: { ...kept, restoreFailed: true },
+        [questionId]: { ...kept, restoreFailed: true, listFull },
       }));
       return;
     }
@@ -3014,17 +3040,7 @@ export default function ContestPageClient() {
     try {
       const qId = questions[activeQ].id;
       const draft = snapshot;
-      const submittedSource = {
-        source: draft.source,
-        language: draft.language,
-        ...(submissionWorkspace
-          ? {
-              sourceFiles: submissionWorkspace.source_files,
-              entrypoint: submissionWorkspace.entrypoint,
-              compilationUnits: submissionWorkspace.compilation_units,
-            }
-          : {}),
-      };
+      const submittedSource = sendableDraft(draft.language, draft.source, submissionWorkspace);
       const retryKey = `ams_pending_submission:${sessionId}:${qId}`;
       let previousRequest = submitKeyRef.current;
       // A kept key was sent before and its outcome is unknown (B-02).
@@ -3039,33 +3055,15 @@ export default function ContestPageClient() {
         return;
       }
       let recoveredRetry = false;
-      try {
-        const stored = JSON.parse(storedRaw ?? "null");
-        if (
-          stored &&
-          stored.sessionId === sessionId &&
-          stored.problemLabel === qId &&
-          typeof stored.language === "string" &&
-          typeof stored.source === "string" &&
-          (!stored.sourceFiles ||
-            (Array.isArray(stored.sourceFiles) &&
-              typeof stored.entrypoint === "string" &&
-              Array.isArray(stored.compilationUnits) &&
-              sourceWorkspaceError({
-                source_files: stored.sourceFiles,
-                entrypoint: stored.entrypoint,
-                compilation_units: stored.compilationUnits,
-              }) === null)) &&
-          typeof stored.idempotencyKey === "string" &&
-          stored.idempotencyKey.length > 0 &&
-          stored.idempotencyKey.length <= 64 &&
-          stored.idempotencyKey !== acknowledgedSubmitKeysRef.current[retryKey]
-        ) {
-          previousRequest = stored;
-          recoveredRetry = true;
-        }
-      } catch {
-        // Malformed stored data has no usable retry identity.
+      const stored = readRetryRecord(
+        storedRaw,
+        sessionId,
+        qId,
+        acknowledgedSubmitKeysRef.current[retryKey]
+      );
+      if (stored) {
+        previousRequest = stored;
+        recoveredRetry = true;
       }
       const mint = () => ({
         sessionId,
@@ -3090,12 +3088,32 @@ export default function ContestPageClient() {
         // this press is a new attempt with the code in the editor (V-02).
         const kept = previousRequest;
         const rows = await listMySubmissions(kept.sessionId, kept.problemLabel).catch(() => null);
-        // Nothing is sent for a problem the candidate has left (model check S5).
-        if (!owned() || activeProblemRef.current !== qId) return;
+        // Nothing is sent for a problem the candidate has left (model check S5),
+        // and that problem says so.
+        if (!owned()) return;
+        if (activeProblemRef.current !== qId) {
+          setSubmissionError(SUBMIT_SWITCHED_MESSAGE);
+          return;
+        }
         // A full page may simply not reach back to the row: only a page with
         // room in it proves there is none (model check S1, saturation).
         if (rows && rows.length < SUBMISSION_HISTORY_LIMIT && !uncertainRowPresent(rows, kept)) {
           acknowledgedSubmitKeysRef.current[retryKey] = kept.idempotencyKey;
+          // Under "Send earlier code again" the label is no longer true: send
+          // nothing under it, clear it, and say what the next press does.
+          if (armedReplay === qId && staleReplayConfirmedRef.current?.key === kept.idempotencyKey) {
+            if (submitKeyRef.current?.idempotencyKey === kept.idempotencyKey)
+              submitKeyRef.current = null;
+            try {
+              localStorage.removeItem(retryKey);
+            } catch {
+              // Acknowledged in memory: the next press mints a new key.
+            }
+            staleReplayConfirmedRef.current = null;
+            setArmedReplay(null);
+            setSubmissionError(SUBMIT_EARLIER_SETTLED_MESSAGE);
+            return;
+          }
           previousRequest = mint();
           earlierUnknown = false;
           recoveredRetry = false;
@@ -3115,16 +3133,11 @@ export default function ContestPageClient() {
       // A lost response must not make changed code (or another problem) reuse
       // the original attempt. Send the same snapshot used to select the key.
       const request = previousRequest;
-      stale =
-        earlierUnknown &&
-        (request.language !== submittedSource.language ||
-          request.source !== submittedSource.source ||
-          JSON.stringify(request.sourceFiles ?? null) !==
-            JSON.stringify(submittedSource.sourceFiles ?? null) ||
-          request.entrypoint !== submittedSource.entrypoint);
-      // Say what will be sent before the earlier code is sent again.
+      stale = earlierUnknown && replayDiffers(request, submittedSource);
+      // Say what will be sent before the earlier code is sent again, and send
+      // it only from a button that says so: `armedReplay` is this render's.
       const armed = staleReplayConfirmedRef.current;
-      if (stale && armed?.key !== request.idempotencyKey) {
+      if (stale && (armed?.key !== request.idempotencyKey || armedReplay !== qId)) {
         staleReplayConfirmedRef.current = { key: request.idempotencyKey, at: performance.now() };
         setArmedReplay(qId);
         setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
@@ -3234,6 +3247,12 @@ export default function ContestPageClient() {
           // claimed as this send's (V-02, see `uncertainRowPresent`).
           // A row the server kept as FAILED belongs in Attempts too.
           if (refusal.resolve || refused.status === 503) void fetchSubmissions();
+          // A 401 keeps the key (not a final answer for it) and goes to the
+          // room's sign-in check rather than showing the server's words.
+          if (refused.status === 401) {
+            authRefusedRef.current(refused);
+            refusal = { ...refusal, message: signInCheckMessage("Submit") };
+          }
           if (refusal.retireKey) {
             if (submitKeyRef.current === request) submitKeyRef.current = null;
             acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
@@ -3914,21 +3933,20 @@ export default function ContestPageClient() {
     // once, and leaving the revision unseen on failure so the next
     // heartbeat retries rather than losing a postponement to one bad
     // request.
+    // Fetched with the session's contest id, without waiting for the contest
+    // load: the neutral entry screen shows announcements while the load waits
+    // for the team probe. A loaded contest that is another one drops them.
+    const announcementsFor = () => (activeContestIdRef.current ?? contestId) === contestId;
     const refreshAnnouncements = async () => {
       announcementTimer = null;
-      if (
-        cancelled ||
-        authExpired ||
-        activeContestIdRef.current !== contestId ||
-        announcementFetchInFlightRef.current
-      )
+      if (cancelled || authExpired || !announcementsFor() || announcementFetchInFlightRef.current)
         return;
       if (requestedAnnouncementRevision <= seenRevisionRef.current) return;
       announcementFetchInFlightRef.current = true;
       const expectedRevision = requestedAnnouncementRevision;
       try {
         const payload = await listAnnouncements(contestId);
-        if (cancelled || authExpired || activeContestIdRef.current !== contestId) return;
+        if (cancelled || authExpired || !announcementsFor()) return;
         seenRevisionRef.current = expectedRevision;
         setAnnouncements(readAnnouncements(payload));
       } catch (caught) {
@@ -4152,6 +4170,9 @@ export default function ContestPageClient() {
       });
     };
     retryBeatRef.current = retry;
+    authRefusedRef.current = (caught) => {
+      if (!cancelled && !authExpired) unauthorized(caught);
+    };
     // A browser "offline" hint suppresses only the immediate request. The
     // minute poll still checks for recovery if an online event never arrives.
     if (browserOnline) void beat();
@@ -4162,11 +4183,18 @@ export default function ContestPageClient() {
       if (announcementTimer !== null) clearTimeout(announcementTimer);
       if (statementTimer !== null) clearTimeout(statementTimer);
       if (retryBeatRef.current === retry) retryBeatRef.current = () => {};
+      authRefusedRef.current = () => {};
       clearInterval(id);
       if (recheckTimer) clearTimeout(recheckTimer);
     };
     // Recheck immediately on reconnect; ignore the previous connection's replies.
   }, [sessionId, contestId, contest?.id, router, browserOnline]);
+
+  // Whose this session's drafts and retry keys are on this device, so a
+  // shared machine's sign-out removes them for their owner only.
+  useEffect(() => {
+    if (sessionId && entryReady) markSessionOwner(sessionId);
+  }, [sessionId, entryReady]);
 
   // Background backup of the device buffer to the server, only for problems
   // whose answer changed since the server last accepted one. It never blocks
@@ -5336,13 +5364,28 @@ export default function ContestPageClient() {
     judgingPending: submissionsList.some((s) =>
       isUiBlockingPending(s.status, s.created_at, serverNow())
     ),
-    // Derived on every render: an announced kept key for this problem whose
-    // code differs from the editor's.
+    // Derived on every render from the retry record a press on this problem
+    // would replay (not from the last pressed key, which may be another
+    // problem's): announced for that key, and different from the editor's.
     armedReplay:
       armedReplay === currentQId &&
-      submitKeyRef.current?.problemLabel === currentQId &&
-      submitKeyRef.current.idempotencyKey === staleReplayConfirmedRef.current?.key &&
-      submitKeyRef.current.source !== currentCode,
+      replayArmed(
+        staleReplayConfirmedRef.current?.key,
+        keptRetryRecord(
+          localStorage,
+          sessionId,
+          currentQId,
+          acknowledgedSubmitKeysRef.current,
+          submitKeyRef.current
+        ),
+        sendableDraft(
+          toLanguageId(selectedLanguage),
+          currentCode,
+          currentQuestion?.multi_file_enabled
+            ? workspaceFromFiles(editorFiles, questionEntrypoints[currentQId] ?? "")
+            : null
+        )
+      ),
   });
   const runStatusLabelMap: Record<RunVerdict, string> = {
     QUEUED: "Queued",
@@ -5737,20 +5780,25 @@ export default function ContestPageClient() {
   );
   // No focus trap: the candidate is still typing, and this must not take
   // the keyboard away to tell them to look up.
+  // Paused under a critical overlay (an announcement): a dismissible trap
+  // there would let Escape through the native rule (review of #541).
   const mediaWarningDialogRef = useFocusTrap<HTMLDivElement>(
-    showMediaToggleWarning && !leaveConfirm && !networkOverlayActive && timeUpState === "idle",
+    showMediaToggleWarning &&
+      !leaveConfirm &&
+      !networkOverlayActive &&
+      !criticalOverlayActive &&
+      timeUpState === "idle",
     cancelMediaToggle
   );
-  // The neutral entry screen (D-01) shows only the camera warning of the
-  // room's overlays, so only that may hide Help there: it is the way to an
-  // organizer while it waits. Announcements are not shown there (known
-  // difference, follow-up PR): they load with the contest, after the probe.
+  // The neutral entry screen (D-01) shows only a pending announcement and the
+  // camera warning of the room's overlays, so only those may hide Help there:
+  // it is the way to an organizer while it waits.
   const neutralEntry = showTeamLobby && teamRoundUnresolved(lobbyState);
   const supportChatActive =
     showSupportChat &&
     timeUpState === "idle" &&
     (neutralEntry
-      ? !showMediaToggleWarning
+      ? !announcementActive && !showMediaToggleWarning
       : !criticalOverlayActive &&
         !networkOverlayActive &&
         !showMediaToggleWarning &&
@@ -5918,12 +5966,26 @@ export default function ContestPageClient() {
       </HStack>
     </ContestOverlay>
   );
-  // One Help instance, keyed, beside whichever screen is up: typed text
-  // survives the hand-over from the neutral screen to the room.
+  // Above the rest: whatever else is on screen, a postponement is the thing
+  // the candidate most needs to read. Suppressed only once the paper is over,
+  // when the finish receipt owns the screen.
+  const announcementOverlay = pendingAnnouncement && timeUpState === "idle" && (
+    <AnnouncementOverlay
+      announcement={pendingAnnouncement}
+      onAcknowledge={acknowledgeCurrent}
+      busy={ackBusy}
+      dialogRef={announcementDialogRef}
+    />
+  );
+  // One Help instance, one camera-off warning and one announcement, keyed,
+  // beside whichever screen is up: typed text survives the hand-over from the
+  // neutral screen to the room, and so do the dialogs with their focus traps.
   const withHelp = (screen: ReactNode, withIncidentReport: boolean) => (
     <>
       <Fragment key="screen">{screen}</Fragment>
       <Fragment key="help">{helpRequest(withIncidentReport)}</Fragment>
+      <Fragment key="media">{mediaToggleWarning}</Fragment>
+      <Fragment key="announcement">{announcementOverlay}</Fragment>
     </>
   );
 
@@ -5943,7 +6005,6 @@ export default function ContestPageClient() {
             {cameraTile}
           </div>
         </BootScreen>
-        {mediaToggleWarning}
       </>,
       false
     );
@@ -6341,8 +6402,19 @@ export default function ContestPageClient() {
                     <KeptDraftNotice
                       onRestore={() => restoreKeptDraft(currentQId)}
                       onDismiss={() => dismissKeptDraft(currentQId)}
+                      hidden={hiddenKeptNotices[currentQId] === keptDrafts[currentQId]}
+                      onHide={() =>
+                        setHiddenKeptNotices((hidden) => ({
+                          ...hidden,
+                          [currentQId]: keptDrafts[currentQId],
+                        }))
+                      }
+                      onShow={() =>
+                        setHiddenKeptNotices((hidden) => ({ ...hidden, [currentQId]: undefined }))
+                      }
                       onlyInMemory={heldDraftsRef.current.has(currentQId)}
                       restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}
+                      listFull={keptDrafts[currentQId]?.listFull === true}
                       more={keptDrafts[currentQId]?.more ?? 0}
                       droppedOldest={keptDrafts[currentQId]?.droppedOldest === true}
                       locked={editorLocked}
@@ -6362,7 +6434,7 @@ export default function ContestPageClient() {
                       status="error"
                       container="section"
                       title="Your code is not saved"
-                      description="This device refused to store your draft (storage full or blocked). Your code is still in the editor: do not reload or close this window. Saving is retried on every change."
+                      description={`This device refused to store your draft (storage full or blocked). Your code is still in the editor: do not reload or close this window. Saving is retried on every change.${Object.keys(keptDrafts).length ? " Discarding kept copies of your code frees space on this device." : ""}`}
                     />
                   )}
                   <EditorPanel
@@ -6454,6 +6526,7 @@ export default function ContestPageClient() {
                  need to -- the candidate is reading both a few inches up. */
                     sampleExamples={questions[activeQ]?.samples}
                     cpInteractive={Boolean(questions[activeQ]?.cp?.interactive)}
+                    sampleTestCount={questions[activeQ]?.cp?.sample_count ?? 0}
                     cpScoring={
                       questions[activeQ]?.judge_engine === "cp"
                         ? questions[activeQ]?.cp?.scoring === "ioi"
@@ -6666,19 +6739,8 @@ export default function ContestPageClient() {
         </VStack>
       )}
 
-      {/* Above the rest: whatever else is on screen, a postponement is the
-          thing the candidate most needs to read. Suppressed only once the
-          paper is over, when the finish receipt owns the screen. */}
-      {pendingAnnouncement && timeUpState === "idle" && (
-        <AnnouncementOverlay
-          announcement={pendingAnnouncement}
-          onAcknowledge={acknowledgeCurrent}
-          busy={ackBusy}
-          dialogRef={announcementDialogRef}
-        />
-      )}
-
-      {mediaToggleWarning}
+      {/* The announcement and the camera-off warning are in their own slots
+          beside the room (`withHelp`). */}
 
       {timeUpState !== "idle" && (
         <ContestOverlay

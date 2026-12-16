@@ -24,6 +24,7 @@ import type { CustomCase } from "../custom-cases";
 import { VerdictBadge } from "@/lib/VerdictBadge";
 import { isPublicSample, outputText } from "../execution-output";
 import { failedTestNote, failedTestTitle } from "../result-summary";
+import { emptyRunHint } from "../run-hint";
 import type { VerdictCode } from "@/lib/verdict";
 
 // Used only by the Attempts list's language chip, moved here verbatim
@@ -134,6 +135,8 @@ export interface TerminalPanelProps {
   /** A Polygon (cp-judge) problem: name the failing test, show IOI points. */
   cpScoring?: "icpc" | "ioi" | null;
   cpInteractive?: boolean;
+  /** How many tests the package marks as samples (`cp.sample_count`). */
+  sampleTestCount?: number;
   runError: string | null;
   isEditorEmpty: boolean;
   submissionsList: SubmissionAttemptRecord[];
@@ -208,6 +211,7 @@ export function TerminalPanel({
   sampleExamples,
   cpScoring = null,
   cpInteractive = false,
+  sampleTestCount = 0,
   runError,
   isEditorEmpty,
   submissionsList,
@@ -539,15 +543,12 @@ export function TerminalPanel({
                 failureNote={latestAttempt?.error_message}
                 stale={showRun && Boolean(view.sourceChanged)}
                 noSamples={noSamples}
-                emptyHint={
-                  custom
-                    ? "Run your custom cases to see their output."
-                    : showRun
-                      ? noSamples
-                        ? "This problem has no sample tests. Run checks your code against the hidden tests and is not a submission; Submit to score."
-                        : "Run your code to check it against the sample cases."
-                      : "Nothing submitted for this problem yet."
-                }
+                emptyHint={emptyRunHint({
+                  custom,
+                  showRun,
+                  noExamples: noSamples,
+                  sampleTests: sampleTestCount,
+                })}
                 onRunAsCustom={custom ? undefined : onRunSampleAsCustom}
               />
             </>

@@ -91,6 +91,7 @@ function room() {
       state.unsaved = value;
     },
     keepDraft: answerBuffer.keep,
+    keepWouldDrop: answerBuffer.keepWouldDrop,
     readKeptDraft: answerBuffer.readKept,
     dropNewestKeptDraft: answerBuffer.dropNewestKept,
     swapKeptDraft: answerBuffer.swapKept,

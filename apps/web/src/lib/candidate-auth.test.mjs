@@ -30,7 +30,12 @@ import {
   setToken,
   uploadIdentityPhoto,
 } from "./proctor-api.ts";
-import { endParticipantSession } from "./participant-exit.ts";
+import {
+  beginSignOut,
+  endParticipantSession,
+  hasOwnUnsentWork,
+  markSessionOwner,
+} from "./participant-exit.ts";
 
 const TOKEN_KEY = "ams_participant_token_v5";
 const EXPIRY_KEY = "ams_participant_token_expires_at_v5";
@@ -242,6 +247,9 @@ function homeSignOutHandler(context, name = "signOut") {
     recoveryEpochRef: { current: 0 },
     signOutInFlightRef: { current: false },
     isBufferKey,
+    hasOwnUnsentWork,
+    beginSignOut,
+    currentParticipantUid: () => null,
     window: {},
     flushNativeEvents: async () => {},
     ...context,
@@ -258,6 +266,7 @@ test("home sign-out asks first when the only local work is code kept aside", () 
   setToken("draft-owner");
   const key = "ams_contest_answer_kept:session:question";
   localStorage.setItem(key, "code a newer server copy replaced");
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, '{"id":"session","contest_id":"c"}');
   let confirmed = false;
   const handler = homeSignOutHandler(
     {
@@ -281,6 +290,7 @@ test("home sign-out preserves draft confirmation before credential teardown", ()
   setToken("draft-owner");
   const key = bufferKey("session", "question");
   localStorage.setItem(key, "sole draft");
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, '{"id":"session","contest_id":"c"}');
   let confirmed = false;
   let signedOut = false;
   const handler = homeSignOutHandler(
@@ -875,6 +885,7 @@ test("heartbeat 401 uses the actual release handler before redirect", async () =
     // ask for one immediately. Bound as a plain box: this test is about the
     // 401 path, not about who else can trigger a heartbeat.
     retryBeatRef: { current: () => {} },
+    authRefusedRef: { current: () => {} },
     // A first 401 already seen long ago, so this one confirms the sign-out
     // (see auth-loss.ts); the provisional first one is covered there.
     unauthorizedAtRef: { current: 0 },
@@ -1000,4 +1011,66 @@ test("3,000 upgrade checks never send cached authorization or automatically log 
   } finally {
     globalThis.fetch = previousFetch;
   }
+});
+
+// Solo-round follow-up item 3: on a shared machine, B's sign-out from Home is
+// not held up by A's drafts, and asks first when the work is B's.
+test("home sign-out warns about the signing-out participant's own drafts only", () => {
+  const owner = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  localStorage.setItem(bufferKey("session-of-A", "P1"), "work of A");
+  localStorage.setItem("ams_contest_answer_kept:session-of-A:P1", "kept of A");
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, '{"id":"session-of-B","contest_id":"c"}');
+  let asked = false;
+  let signedOut = false;
+  const handler = homeSignOutHandler(
+    {
+      localStorage,
+      currentParticipantUid: () => owner,
+      setConfirmDiscardOpen: (value) => {
+        asked = value;
+      },
+      signOut: () => {
+        signedOut = true;
+      },
+    },
+    "handleSignOut"
+  );
+  handler();
+  assert.equal(asked, false, "B was asked about A's drafts");
+  assert.equal(signedOut, true);
+  localStorage.setItem(bufferKey("session-of-B", "P1"), "work of B");
+  signedOut = false;
+  handler();
+  assert.equal(asked, true);
+  assert.equal(signedOut, false);
+  for (const key of Object.keys(localStorage)) localStorage.removeItem(key);
+});
+
+// Review of #541, should-fix 2 (mutant R12): Home's confirmed sign-out drops
+// the token before its cleanup, so it names who is leaving first; drafts of
+// an earlier sitting recorded as theirs then go with it.
+test("Home's confirmed sign-out removes an earlier sitting recorded as the participant's", async () => {
+  const owner = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  setToken(`${Buffer.from(JSON.stringify({ sub: owner })).toString("base64url")}.sig`, 3600);
+  markSessionOwner("earlier");
+  markSessionOwner("someone-else", null);
+  localStorage.setItem(bufferKey("earlier", "P1"), "earlier work");
+  localStorage.setItem(bufferKey("unrecorded", "P1"), "whose?");
+  await homeSignOutHandler({
+    localStorage,
+    logout,
+    currentParticipantUid: () => owner,
+    setSigningOut() {},
+    setTimeout: (callback) => callback(),
+    router: { push() {} },
+  })();
+  assert.equal(currentToken(), null);
+  assert.equal(
+    localStorage.getItem(bufferKey("earlier", "P1")),
+    null,
+    "the earlier sitting stayed"
+  );
+  assert.equal(localStorage.getItem("ams_session_owner:earlier"), null);
+  assert.equal(localStorage.getItem(bufferKey("unrecorded", "P1")), "whose?");
+  for (const key of Object.keys(localStorage)) localStorage.removeItem(key);
 });

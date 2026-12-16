@@ -1,3 +1,5 @@
+import { sourceWorkspaceError, type SourceWorkspace } from "./source-workspace.ts";
+
 export type RunVerdict =
   | "QUEUED"
   | "RUNNING"
@@ -174,6 +176,144 @@ export const SUBMIT_STALE_CONFIRM_MESSAGE =
 export function heldKeyMessage(minutesLeft: number): string {
   const minutes = Math.max(1, Math.ceil(minutesLeft));
   return `The exam server refused this earlier submission now, but an earlier try of it may still be recorded. To avoid counting it twice, Submit checks that earlier try for about ${minutes} more minute${minutes === 1 ? "" : "s"}; after that, if it did not count, Submit sends the code in the editor.`;
+}
+
+/** A press abandoned because the candidate moved to another problem while
+ * its earlier submission was being checked. Shown on the problem it was for. */
+export const SUBMIT_SWITCHED_MESSAGE =
+  "Nothing was sent: you moved to another problem while this submission was being checked. Press Submit again to send it.";
+
+/** A press under "Send earlier code again" found the earlier submission
+ * settled with no row: nothing was sent, and the next press sends the
+ * editor's code. */
+export const SUBMIT_EARLIER_SETTLED_MESSAGE =
+  "Your earlier submission was not recorded, so it will not be sent again. Nothing was sent now: press Submit to send the code in the editor.";
+
+/** A 401 on Submit or Run (D-07). The room rechecks the sign-in at once and,
+ * if it has expired, signs out through its one exit, which keeps the drafts
+ * and the submission's retry key for the same candidate signing back in. */
+export function signInCheckMessage(action: "Submit" | "Run"): string {
+  return `The exam server did not accept your sign-in. Checking it again now: if it has expired, you will be asked to sign in again, and your code stays on this device. If this screen stays open, press ${action} again.`;
+}
+
+/** What a Submit press sends: the code and, for a multi-file problem, its files. */
+export type SendableDraft = {
+  language: string;
+  source: string;
+  sourceFiles?: { path: string; content: string }[];
+  entrypoint?: string;
+  compilationUnits?: string[];
+};
+
+export function sendableDraft(
+  language: string,
+  source: string,
+  workspace: SourceWorkspace | null
+): SendableDraft {
+  return {
+    source,
+    language,
+    ...(workspace
+      ? {
+          sourceFiles: workspace.source_files,
+          entrypoint: workspace.entrypoint,
+          compilationUnits: workspace.compilation_units,
+        }
+      : {}),
+  };
+}
+
+/** A kept submission request: the retry record Submit replays. */
+export type RetryRecord = SendableDraft & {
+  sessionId: string;
+  problemLabel: string;
+  idempotencyKey: string;
+  sentAt?: number;
+  lastSentAt?: number;
+  before?: string[];
+};
+
+/** The stored retry record of one problem, if it is usable and not already
+ * acknowledged; null otherwise. */
+export function readRetryRecord(
+  raw: string | null,
+  sessionId: string,
+  qId: string,
+  acknowledgedKey: string | undefined
+): RetryRecord | null {
+  try {
+    const stored = JSON.parse(raw ?? "null");
+    if (
+      stored &&
+      stored.sessionId === sessionId &&
+      stored.problemLabel === qId &&
+      typeof stored.language === "string" &&
+      typeof stored.source === "string" &&
+      (!stored.sourceFiles ||
+        (Array.isArray(stored.sourceFiles) &&
+          typeof stored.entrypoint === "string" &&
+          Array.isArray(stored.compilationUnits) &&
+          sourceWorkspaceError({
+            source_files: stored.sourceFiles,
+            entrypoint: stored.entrypoint,
+            compilation_units: stored.compilationUnits,
+          }) === null)) &&
+      typeof stored.idempotencyKey === "string" &&
+      stored.idempotencyKey.length > 0 &&
+      stored.idempotencyKey.length <= 64 &&
+      stored.idempotencyKey !== acknowledgedKey
+    )
+      return stored;
+  } catch {
+    // Malformed stored data has no usable retry identity.
+  }
+  return null;
+}
+
+/** The request a Submit press on `qId` would replay, chosen as the press
+ * chooses it: the stored record, else this screen's own key for the problem.
+ * The armed label is derived from this, so label and press read one record. */
+export function keptRetryRecord(
+  storage: Pick<Storage, "getItem"> | null | undefined,
+  sessionId: string | null,
+  qId: string,
+  acknowledged: Record<string, string>,
+  held: RetryRecord | null
+): RetryRecord | null {
+  if (!sessionId) return null;
+  const key = `ams_pending_submission:${sessionId}:${qId}`;
+  let raw: string | null = null;
+  try {
+    raw = storage?.getItem(key) ?? null;
+  } catch {
+    // Unreadable: a press refuses to send, so nothing is armed either.
+    return null;
+  }
+  const stored = readRetryRecord(raw, sessionId, qId, acknowledged[key]);
+  if (stored) return stored;
+  return held && held.sessionId === sessionId && held.problemLabel === qId ? held : null;
+}
+
+/** Whether a kept request's code differs from what the editor would send. */
+export function replayDiffers(kept: SendableDraft, draft: SendableDraft): boolean {
+  return (
+    kept.language !== draft.language ||
+    kept.source !== draft.source ||
+    JSON.stringify(kept.sourceFiles ?? null) !== JSON.stringify(draft.sourceFiles ?? null) ||
+    kept.entrypoint !== draft.entrypoint
+  );
+}
+
+/** Whether the next press replays `kept` once its announcement is on screen:
+ * announced for this very key, and different from the editor's code. */
+export function replayArmed(
+  armedKey: string | undefined,
+  kept: RetryRecord | null,
+  draft: SendableDraft
+): boolean {
+  return Boolean(
+    kept && armedKey && kept.idempotencyKey === armedKey && replayDiffers(kept, draft)
+  );
 }
 
 /** Added to every outcome of a replay whose code differs from the editor's.

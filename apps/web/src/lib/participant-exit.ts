@@ -7,7 +7,13 @@ import {
   logout,
 } from "./proctor-api.ts";
 
-import { BUFFER_PREFIX, isDraftKey } from "../app/session/contest/draft-keys.ts";
+import {
+  BUFFER_PREFIX,
+  OWNER_PREFIX,
+  draftSessionId,
+  isBufferKey,
+  isSessionWorkKey,
+} from "../app/session/contest/draft-keys.ts";
 
 /** The answer buffer's key prefix (answer-buffer.ts `bufferKey`). The draft
  * key family (buffers, kept copies, the records that decide a restore) comes
@@ -23,6 +29,67 @@ function deviceStorage(): Storage | null {
   }
 }
 
+/** Records that a session on this device is the signed-in participant's
+ * (participant id only). Called by the room; never overwrites. */
+export function markSessionOwner(sessionId: string, store: Storage | null = deviceStorage()) {
+  const owner = currentParticipantUid();
+  const key = `${OWNER_PREFIX}:${sessionId}`;
+  try {
+    if (owner && store && store.getItem(key) === null) store.setItem(key, owner);
+  } catch {
+    // Unrecorded: the session is nobody's, so its drafts are kept.
+  }
+}
+
+/**
+ * The sessions this device ties to `owner`: those the room recorded as
+ * theirs, and the active and last session records, which sign-in keeps only
+ * for the participant they belong to (unless an expired exit marked them for
+ * someone else). A session with neither (written by v5.10.0 or earlier) has
+ * no known owner here.
+ */
+export function ownSessionIds(store: Pick<Storage, "getItem">, owner: string | null): Set<string> {
+  const ids = new Set<string>();
+  try {
+    if (owner)
+      for (const key of Object.keys(store))
+        if (key.startsWith(`${OWNER_PREFIX}:`) && store.getItem(key) === owner)
+          ids.add(key.slice(OWNER_PREFIX.length + 1));
+    const mark = store.getItem(RESUME_OWNER_KEY);
+    if (mark !== null && mark !== owner) return ids;
+    for (const key of SESSION_RECORD_KEYS) {
+      try {
+        const id = JSON.parse(store.getItem(key) ?? "null")?.id;
+        if (typeof id === "string" && id) ids.add(id);
+      } catch {
+        // An unreadable record names no session.
+      }
+    }
+  } catch {
+    // Unreadable storage: no session is known to be theirs.
+  }
+  return ids;
+}
+
+// Home's sign-out drops the token before its native cleanup, then exits:
+// who is leaving is read first (`beginSignOut`).
+let leaving: string | null = null;
+export function beginSignOut(): void {
+  leaving = currentParticipantUid();
+}
+
+/** Whether `owner` has work on this device that may exist nowhere else: a
+ * buffered answer or a kept copy of one of their own sessions. Another
+ * participant's drafts, and drafts nobody can be named for, do not count. */
+export function hasOwnUnsentWork(store: Storage, owner: string | null): boolean {
+  const own = ownSessionIds(store, owner);
+  try {
+    return Object.keys(store).some((key) => isBufferKey(key) && own.has(draftSessionId(key) ?? ""));
+  } catch {
+    return false;
+  }
+}
+
 // Kept out of proctor-api so screens that never sign anyone out (setup) do
 // not carry it.
 /**
@@ -31,9 +98,11 @@ function deviceStorage(): Storage | null {
  * never reach the next person to sign in on a shared machine.
  *
  * - `signed-out`: they chose to leave. Nothing of theirs stays (Home asks
- *   before discarding drafts).
+ *   before discarding drafts). Drafts go only for their own sessions
+ *   (`ownSessionIds`): on a shared machine another participant's drafts, and
+ *   drafts nobody can be named for, stay.
  * - `replaced`: someone else signs them out at the launch gate. Their unsent
- *   drafts stay (buffers, kept copies and draft records, `isDraftKey`): the
+ *   drafts and Submit retry keys stay (`isSessionWorkKey`): the
  *   person at the keyboard cannot answer for them. Drafts are keyed by
  *   session, so only that session's participant gets them back.
  * - `expired`: the server refused the token. The same person usually signs
@@ -51,17 +120,22 @@ export function endParticipantSession(
   clearCache: () => void,
   store: Storage | null = deviceStorage()
 ): void {
-  const owner = currentParticipantUid();
+  const owner = currentParticipantUid() ?? (kind === "signed-out" ? leaving : null);
+  leaving = null;
   logout();
   clearCache();
   if (!store) return;
+  // Read before the session records go: a sign-out deletes only the drafts of
+  // the participant's own sessions (Home asks first about exactly those).
+  const own = ownSessionIds(store, owner);
   try {
     for (const key of Object.keys(store)) {
       const kept =
         !key.startsWith("ams_") ||
         key === STORAGE_KEYS.DEVICE_ID ||
         key === STORAGE_KEYS.THEME ||
-        (kind !== "signed-out" && isDraftKey(key)) ||
+        key.startsWith(`${OWNER_PREFIX}:`) ||
+        (isSessionWorkKey(key) && (kind !== "signed-out" || !own.has(draftSessionId(key) ?? ""))) ||
         (kind === "expired" &&
           (SESSION_RECORD_KEYS.includes(key) || !PARTICIPANT_RECORD_KEYS.includes(key)));
       if (kept) continue;
@@ -71,6 +145,12 @@ export function endParticipantSession(
         // Keep clearing other keys if this one is blocked.
       }
     }
+    // An owner entry goes with its session's last key.
+    const keys = Object.keys(store);
+    const working = new Set(keys.map(draftSessionId));
+    for (const key of keys)
+      if (key.startsWith(`${OWNER_PREFIX}:`) && !working.has(key.slice(OWNER_PREFIX.length + 1)))
+        store.removeItem(key);
     // Marked only with a known owner: a second expired exit (Home's "Sign
     // in" after the room's 401) has no token to read and must not overwrite
     // the first exit's mark. (A mark cannot meet a known owner here: only

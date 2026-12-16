@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { runMacOnboardingRecoveryScenes } from "./mac-onboarding-recovery-ui.mjs";
 import { runCameraBindingScenes } from "./camera-binding-ui.mjs";
 import { runNeutralHelpScenes } from "./neutral-help-ui.mjs";
+import { runNeutralAnnouncementScenes } from "./neutral-announcement-ui.mjs";
 import { runEditorNoticeScenes } from "./editor-notice-ui.mjs";
 import { parseTeamLobby } from "../apps/web/src/lib/team-lobby.ts";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -1851,14 +1852,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const helpOnly = process.argv.includes("--neutral-help");
   // `--editor-notice` runs only the editor notice scenes (also part of `--all`).
   const noticeOnly = process.argv.includes("--editor-notice");
+  // `--neutral-announcement` runs only the neutral-screen announcement scenes (also part of `--all`).
+  const announcementOnly = process.argv.includes("--neutral-announcement");
   const only = process.argv[process.argv.indexOf("--file") + 1];
   assert(
-    all || cameraOnly || helpOnly || noticeOnly || SCENES[only],
+    all || cameraOnly || helpOnly || noticeOnly || announcementOnly || SCENES[only],
     `Pass --all or --file with one of: ${Object.keys(SCENES).join(", ")}`
   );
   const groups = all
     ? Object.entries(SCENES)
-    : cameraOnly || helpOnly || noticeOnly
+    : cameraOnly || helpOnly || noticeOnly || announcementOnly
       ? []
       : [[only, SCENES[only]]];
   const scenes = groups.flatMap(([file, list]) =>
@@ -1879,6 +1882,15 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       );
     if (all || noticeOnly)
       summary.push(...(await runEditorNoticeScenes({ openScene, contest: CONTEST, capture })));
+    if (all || announcementOnly)
+      summary.push(
+        ...(await runNeutralAnnouncementScenes({
+          openScene,
+          contest: CONTEST,
+          session: SESSION,
+          capture,
+        }))
+      );
     for (const [file, name, options] of scenes) {
       if (options.team) {
         if (options.invalidProjection) assert.throws(() => parseTeamLobby(options.team));

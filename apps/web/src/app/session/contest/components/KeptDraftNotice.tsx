@@ -1,81 +1,175 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { InternationalizationProvider } from "@astryxdesign/core/i18n";
+
+// The details toggle says what it opens (its default name is "Expand").
+const DETAILS_NAMES = {
+  en: {
+    "@astryx.banner.expand": "Show details of the kept code",
+    "@astryx.banner.collapse": "Hide details of the kept code",
+  },
+};
+
+// Focus follows the candidate's action once the notice has re-rendered:
+// to "Show kept code" after Hide, into the notice after Show, and to the
+// editor when the last copy was discarded.
+function focusNext(selector: string) {
+  requestAnimationFrame(() =>
+    (
+      document.querySelector<HTMLElement>(selector) ??
+      document.querySelector<HTMLElement>(".cm-content")
+    )?.focus()
+  );
+}
 
 /**
- * Shown when a restore opened the server's copy of a problem over different
- * code this device held (a newer copy saved from elsewhere won). That code is
- * kept aside, not dropped, until the candidate restores or dismisses it.
+ * Shown when this device keeps code for a problem that the editor does not
+ * show: a restore opened the server's copy over different code this device
+ * held, or Restore swapped the editor's code out. That code is kept aside,
+ * not dropped, until the candidate restores or discards it.
+ *
+ * One line with Restore and Hide; the details fold away (at 1024x640 the
+ * full text left the editor under 120 px). Hide keeps every copy and leaves a
+ * small button to bring the notice back; only "Discard this copy" deletes.
  *
  * `onlyInMemory`: setting it aside failed (storage full or blocked), so the
  * problem is not saved on this device until the candidate chooses.
- * `restoreFailed`: Restore could not save it on this device, so nothing
- * changed; it stays kept and Restore retries. `more`, `droppedOldest`: older
- * kept copies (see `keep`). `locked`: after the bell the
- * editor cannot be changed, so there is no restore; the code stays kept.
+ * `restoreFailed`: Restore could not save on this device, so nothing changed;
+ * it stays kept and Restore retries. Both open the details, and say that
+ * discarding kept copies frees space. `more`, `droppedOldest`: older kept
+ * copies (see `keep`). `locked`: after the bell the editor cannot be changed,
+ * so there is no restore; the code stays kept.
  */
 export function KeptDraftNotice({
   onRestore,
   onDismiss,
+  onHide,
+  onShow,
+  hidden = false,
   onlyInMemory = false,
   restoreFailed = false,
+  listFull = false,
   more = 0,
   droppedOldest = false,
   locked = false,
 }: {
   onRestore: () => void;
   onDismiss: () => void;
+  onHide?: () => void;
+  onShow?: () => void;
+  /** Put out of the way by the candidate; every copy is still kept. */
+  hidden?: boolean;
   onlyInMemory?: boolean;
   restoreFailed?: boolean;
+  /** A held copy's Restore needs the oldest of the full list discarded; the
+   * Restore action then does that (the room's next press makes room). */
+  listFull?: boolean;
   /** How many older kept copies there are besides this one. */
   more?: number;
   /** The oldest kept copy was dropped to stay within the cap. */
   droppedOldest?: boolean;
   locked?: boolean;
 }) {
-  const kept = restoreFailed
-    ? "It could not be restored: this device could not save it, so nothing was changed and it stays kept."
-    : onlyInMemory
-      ? "It could not be set aside on this device, so this problem is not saved here until you restore it or dismiss this notice."
-      : "It is kept until you dismiss this notice.";
+  const copies = more + 1;
+  if (hidden)
+    return (
+      <div
+        data-kept-notice="hidden"
+        style={{
+          display: "flex",
+          justifyContent: "flex-end",
+          flexShrink: 0,
+          paddingInline: "var(--spacing-2)",
+        }}
+      >
+        <Button
+          label={`Show kept code (${copies})`}
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            onShow?.();
+            focusNext("[data-kept-notice=shown] button");
+          }}
+        />
+      </div>
+    );
+  const storageShort = (restoreFailed && !listFull) || onlyInMemory;
+  const title = listFull
+    ? "Three earlier copies are already kept"
+    : restoreFailed
+      ? "Restore failed: nothing was changed"
+      : onlyInMemory
+        ? "Other code for this problem is not saved on this device"
+        : `Other code for this problem is kept${copies > 1 ? ` (${copies} copies)` : ""}`;
+  const kept = onlyInMemory
+    ? "Code for this problem that is not in the editor could not be set aside on this device, so this problem is not saved here until you restore it or discard it."
+    : "Code for this problem that is not in the editor is kept on this device.";
   const older = more ? ` ${more} older ${more === 1 ? "copy is" : "copies are"} kept too.` : "";
   const dropped = droppedOldest ? " The oldest kept copy was dropped to make room." : "";
   const action = locked
-    ? "The editor is locked, so it cannot be put back."
-    : restoreFailed
-      ? "Restore again to retry. Dismiss discards this copy."
-      : "Restore swaps it with the code in the editor, which is kept in its place. Dismiss discards this copy.";
-  // The action sits under the text, not beside it: beside it, the text
-  // column narrowed and the notice grew tall enough to leave a compact
-  // editor (1024x640) about 7 px high. Inline spans: the description may be
-  // rendered inside a paragraph.
+    ? " The editor is locked, so it cannot be put back."
+    : listFull
+      ? " To restore it, the code in the editor must be kept too, and three earlier copies already are. Discard oldest and restore discards the oldest of them, then restores this copy. Nothing is discarded until you press it."
+      : restoreFailed
+        ? " Restore could not save it on this device, so nothing was changed and it stays kept. Restore again to retry."
+        : " Restore swaps it with the code in the editor, which is kept in its place. Hide keeps it and puts this notice away.";
+  const space =
+    storageShort && !listFull ? " Discarding kept copies frees space on this device." : "";
   return (
-    <Banner
-      status="warning"
-      container="section"
-      title="Newer saved code was opened"
-      description={
-        <span
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            columnGap: "var(--spacing-3)",
-            rowGap: "var(--spacing-1)",
-          }}
+    <div data-kept-notice="shown" style={{ display: "contents" }}>
+      <InternationalizationProvider locale="en" overrides={DETAILS_NAMES}>
+        <Banner
+          // Remounted on a failure so its details open then, not only at first.
+          key={storageShort ? "open" : "folded"}
+          status="warning"
+          container="section"
+          title={title}
+          defaultIsExpanded={storageShort}
+          endContent={
+            <>
+              {locked ? null : (
+                <Button
+                  label={listFull ? "Discard oldest and restore" : "Restore"}
+                  variant="secondary"
+                  size="sm"
+                  onClick={onRestore}
+                />
+              )}
+              <Button
+                label="Hide"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  onHide?.();
+                  focusNext("[data-kept-notice=hidden] button");
+                }}
+              />
+            </>
+          }
         >
-          <span>{`This device had different code for this problem. ${kept}${older}${dropped} ${action}`}</span>
-          {locked ? null : (
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              columnGap: "var(--spacing-3)",
+              rowGap: "var(--spacing-1)",
+            }}
+          >
+            <span>{`${kept}${older}${dropped}${action}${space} Discard this copy deletes it.`}</span>
             <Button
-              label="Restore the text from this device"
-              variant="secondary"
+              label="Discard this copy"
+              variant="ghost"
               size="sm"
-              onClick={onRestore}
+              onClick={() => {
+                onDismiss();
+                // The next copy is offered in place; after the last, the editor.
+                focusNext("[data-kept-notice=shown] button");
+              }}
             />
-          )}
-        </span>
-      }
-      isDismissable
-      onDismiss={onDismiss}
-    />
+          </div>
+        </Banner>
+      </InternationalizationProvider>
+    </div>
   );
 }

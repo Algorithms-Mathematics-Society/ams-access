@@ -15,7 +15,15 @@ import {
   recordsKey,
 } from "../app/session/contest/answer-buffer.ts";
 import { currentParticipantUid, currentToken, setToken, studentLogin } from "./proctor-api.ts";
-import { BUFFER_KEY_PREFIX, endParticipantSession } from "./participant-exit.ts";
+import {
+  BUFFER_KEY_PREFIX,
+  endParticipantSession,
+  beginSignOut,
+  hasOwnUnsentWork,
+  markSessionOwner,
+  ownSessionIds,
+} from "./participant-exit.ts";
+import { logout } from "./proctor-api.ts";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -125,6 +133,18 @@ test("the same participant signing back in after a 401 keeps the session to resu
   endParticipantSession("expired", clearCache);
   await signIn(B);
   assert.equal(localStorage.getItem(STORAGE_KEYS.ACTIVE_SESSION), null);
+});
+
+// D-07: Submit's 401 goes through this exit. The submission's retry key
+// (an attempt whose reply may be lost) stays for the same person signing back
+// in, with their drafts, so a resent Submit cannot count twice.
+test("a 401 exit keeps the submission retry key and the drafts", () => {
+  candidateAFinished();
+  const retry = "ams_pending_submission:session-of-A:P1";
+  localStorage.setItem(retry, '{"idempotencyKey":"k"}');
+  endParticipantSession("expired", clearCache);
+  assert.equal(localStorage.getItem(retry), '{"idempotencyKey":"k"}');
+  assert.equal(localStorage.getItem(bufferKey("session-of-A", "P1")), "draft of A");
 });
 
 test("a resume record whose owner is unknown is never handed to whoever signs in next", async () => {
@@ -352,7 +372,194 @@ test("each exit mode treats buffers, kept copies and draft records alike", () =>
     const store = makeLocalStorage();
     const keys = [bufferKey("s", "A"), keptKey("s", "A"), recordsKey("s", "A")];
     for (const key of keys) store.setItem(key, "x");
+    // The signing-out participant's own session (item 3: only theirs go).
+    store.setItem(STORAGE_KEYS.ACTIVE_SESSION, JSON.stringify({ id: "s", contest_id: "c" }));
     endParticipantSession(kind, () => {}, store);
     for (const key of keys) assert.equal(store.getItem(key) !== null, kept, `${kind} ${key}`);
   }
+});
+
+// Solo-round follow-up item 3: a shared machine. Candidate A left drafts
+// (signed out by the next person, or a 401); candidate B is signed in. B's
+// sign-out warns about B's own unsent work only and deletes B's drafts only.
+// A draft whose owner the stored records cannot tell is neither warned about
+// nor deleted. All three key families of draft-keys.ts, both candidates.
+const families = [
+  ["buffer", bufferKey],
+  ["kept", keptKey],
+  ["records", recordsKey],
+];
+function sharedMachine() {
+  candidateAFinished();
+  for (const [, key] of families) localStorage.setItem(key("session-of-A", "P1"), "work of A");
+  endParticipantSession("replaced", clearCache);
+  setToken(tokenFor(B), 3600);
+  localStorage.setItem(
+    STORAGE_KEYS.ACTIVE_SESSION,
+    JSON.stringify({ id: "session-of-B", contest_id: "contest-Y" })
+  );
+  for (const [, key] of families) localStorage.setItem(key("unknown-session", "P1"), "whose?");
+}
+
+test("B's sign-out deletes B's drafts of every family and keeps A's and unknown ones", () => {
+  for (const [name, ownKey] of families) {
+    sharedMachine();
+    localStorage.setItem(ownKey("session-of-B", "P1"), "work of B");
+    localStorage.setItem(ownKey("session-of-B", "P2"), "more work of B");
+    endParticipantSession("signed-out", clearCache);
+    assert.equal(localStorage.getItem(ownKey("session-of-B", "P1")), null, `B's ${name}`);
+    assert.equal(localStorage.getItem(ownKey("session-of-B", "P2")), null, `B's ${name}`);
+    for (const [other, key] of families) {
+      assert.equal(localStorage.getItem(key("session-of-A", "P1")), "work of A", `A's ${other}`);
+      assert.equal(localStorage.getItem(key("unknown-session", "P1")), "whose?", other);
+    }
+    for (const key of Object.keys(localStorage)) localStorage.removeItem(key);
+  }
+});
+
+test("B is warned about B's own unsent work only", () => {
+  sharedMachine();
+  assert.equal(hasOwnUnsentWork(localStorage, B), false, "warned about A's or unknown drafts");
+  for (const [name, key] of families) {
+    localStorage.setItem(key("session-of-B", "P1"), "work of B");
+    // Records decide a restore; they are not work on their own.
+    assert.equal(hasOwnUnsentWork(localStorage, B), name !== "records", name);
+    localStorage.removeItem(key("session-of-B", "P1"));
+  }
+});
+
+test("a session is B's only through B's session records", () => {
+  sharedMachine();
+  localStorage.setItem(
+    STORAGE_KEYS.LAST_SESSION,
+    JSON.stringify({ id: "finished-of-B", contest_id: "contest-Z" })
+  );
+  assert.deepEqual([...ownSessionIds(localStorage, B)].sort(), ["finished-of-B", "session-of-B"]);
+  // Records an expired exit marked for someone else are not B's.
+  localStorage.setItem("ams_resume_owner", A);
+  assert.deepEqual([...ownSessionIds(localStorage, B)], []);
+  localStorage.setItem(bufferKey("session-of-B", "P1"), "work");
+  assert.equal(hasOwnUnsentWork(localStorage, B), false);
+  endParticipantSession("signed-out", clearCache);
+  assert.equal(localStorage.getItem(bufferKey("session-of-B", "P1")), "work");
+  // Unreadable records name no session.
+  const store = makeLocalStorage();
+  store.setItem(STORAGE_KEYS.ACTIVE_SESSION, "{not json");
+  assert.deepEqual([...ownSessionIds(store, B)], []);
+  const blocked = {
+    getItem() {
+      throw new Error("blocked");
+    },
+  };
+  assert.deepEqual([...ownSessionIds(blocked, B)], []);
+  assert.equal(hasOwnUnsentWork(blocked, B), false);
+});
+
+// Review of #541, item 1: the retry key of an uncertain Submit
+// (`ams_pending_submission:<session>:<problem>`) holds the request and its
+// idempotency key. Lost, A's next press mints a new key and may be counted
+// twice. It is kept and removed exactly like the draft family.
+const PENDING_A = "ams_pending_submission:session-of-A:P1";
+const pendingOfA = JSON.stringify({
+  sessionId: "session-of-A",
+  problemLabel: "P1",
+  language: "cpp17",
+  source: "A's source code",
+  idempotencyKey: "key-A-1",
+});
+
+test("B's sign-out keeps A's submission retry key", async () => {
+  candidateAFinished();
+  localStorage.setItem(PENDING_A, pendingOfA);
+  endParticipantSession("expired", clearCache);
+  assert.equal(localStorage.getItem(PENDING_A), pendingOfA, "expired keeps it");
+  await signIn(B);
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, JSON.stringify({ id: "session-of-B" }));
+  localStorage.setItem("ams_pending_submission:session-of-B:P1", "B's");
+  endParticipantSession("signed-out", clearCache);
+  assert.equal(localStorage.getItem(PENDING_A), pendingOfA, "B's sign-out deleted A's retry key");
+  assert.equal(localStorage.getItem("ams_pending_submission:session-of-B:P1"), null);
+});
+
+test("a replaced exit keeps the submission retry key; the owner's sign-out removes it", () => {
+  candidateAFinished();
+  localStorage.setItem(PENDING_A, pendingOfA);
+  endParticipantSession("replaced", clearCache);
+  assert.equal(localStorage.getItem(PENDING_A), pendingOfA, "replaced deleted A's retry key");
+  candidateAFinished();
+  localStorage.setItem(PENDING_A, pendingOfA);
+  endParticipantSession("signed-out", clearCache);
+  assert.equal(localStorage.getItem(PENDING_A), null, "A's own sign-out keeps A's retry key");
+});
+
+// Review of #541, should-fix 2: the active and last session records name
+// one or two sessions; a candidate's earlier sittings were nobody's, so
+// their drafts survived that candidate's own sign-out with no warning. The
+// room records an owner per session (participant id only); ownership is the
+// recorded owner, or the session records as before. Sessions written by
+// v5.10.0 or earlier have no owner and are neither warned about nor deleted.
+const familiesWithRetry = [
+  ...families,
+  ["retry", (session, problem) => `ams_pending_submission:${session}:${problem}`],
+];
+function sitting(session) {
+  markSessionOwner(session);
+  for (const [, key] of familiesWithRetry) localStorage.setItem(key(session, "P1"), session);
+  localStorage.setItem(
+    STORAGE_KEYS.ACTIVE_SESSION,
+    JSON.stringify({ id: session, contest_id: "contest" })
+  );
+}
+const left = (session) =>
+  familiesWithRetry.map(([, key]) => localStorage.getItem(key(session, "P1"))).filter(Boolean)
+    .length;
+// Home's sign-out drops the token before its cleanup runs.
+function homeSignOut() {
+  beginSignOut();
+  logout();
+  endParticipantSession("signed-out", clearCache);
+}
+
+test("three sittings each: a sign-out warns about and removes every sitting of its own", async () => {
+  for (const [, key] of familiesWithRetry) localStorage.setItem(key("legacy", "P1"), "v5.10");
+  await signIn(A);
+  for (const session of ["A1", "A2", "A3"]) sitting(session);
+  endParticipantSession("replaced", clearCache);
+  for (const session of ["A1", "A2", "A3"]) assert.equal(left(session), 4, session);
+  await signIn(B);
+  assert.equal(hasOwnUnsentWork(localStorage, B), false, "B warned about A's sittings");
+  for (const session of ["B1", "B2", "B3"]) sitting(session);
+  assert.deepEqual([...ownSessionIds(localStorage, B)].sort(), ["B1", "B2", "B3"]);
+  assert.equal(hasOwnUnsentWork(localStorage, B), true);
+  homeSignOut();
+  for (const session of ["B1", "B2", "B3"]) {
+    assert.equal(left(session), 0, `B's ${session} survived B's sign-out`);
+    assert.equal(localStorage.getItem(`ams_session_owner:${session}`), null);
+  }
+  for (const session of ["A1", "A2", "A3"]) assert.equal(left(session), 4, `A's ${session}`);
+  // A comes back: no session records name A's sittings, the owners do.
+  await signIn(A);
+  assert.deepEqual([...ownSessionIds(localStorage, A)].sort(), ["A1", "A2", "A3"]);
+  assert.equal(hasOwnUnsentWork(localStorage, A), true);
+  homeSignOut();
+  for (const session of ["A1", "A2", "A3"]) {
+    assert.equal(left(session), 0, `A's ${session} survived A's sign-out`);
+    assert.equal(localStorage.getItem(`ams_session_owner:${session}`), null);
+  }
+  // Written before owners were recorded: nobody's, so it stays.
+  assert.equal(left("legacy"), 4);
+});
+
+test("an owner entry goes with its session's last key, and is never overwritten", async () => {
+  await signIn(A);
+  markSessionOwner("A1");
+  await signIn(B);
+  markSessionOwner("A1");
+  assert.equal(localStorage.getItem("ams_session_owner:A1"), A);
+  // No work left for A1: the next exit removes its entry.
+  endParticipantSession("replaced", clearCache);
+  assert.equal(localStorage.getItem("ams_session_owner:A1"), null);
+  // Without a token nothing is recorded.
+  markSessionOwner("nobody");
+  assert.equal(localStorage.getItem("ams_session_owner:nobody"), null);
 });

@@ -832,15 +832,21 @@ test("past three kept copies the oldest is dropped and that is recorded", () => 
   });
   for (const text of ["one", "two", "three"]) answerBuffer.keep(local, "s1", "A", copy(text));
   assert.equal(answerBuffer.readKept(local, "s1", "A").droppedOldest, undefined);
-  answerBuffer.keep(local, "s1", "A", copy("two")); // already kept: not added again
+  // Already kept: not added again, but moved to the front as the latest kept.
+  answerBuffer.keep(local, "s1", "A", copy("two"));
   assert.equal(answerBuffer.readKept(local, "s1", "A").more, 2);
-  assert.equal(answerBuffer.readKept(local, "s1", "A").files[0].content, "three");
+  assert.equal(answerBuffer.readKept(local, "s1", "A").files[0].content, "two");
   assert.equal(answerBuffer.readKept(local, "s1", "A").droppedOldest, undefined);
   answerBuffer.keep(local, "s1", "A", copy("four"));
   const newest = answerBuffer.readKept(local, "s1", "A");
   assert.equal(newest.files[0].content, "four");
   assert.equal(newest.more, 2);
   assert.equal(newest.droppedOldest, true);
+  // "one" was the oldest and is the copy dropped.
+  const texts = JSON.parse(local.getItem("ams_contest_answer_kept:s1:A")).copies.map(
+    (c) => c.files[0].content
+  );
+  assert.deepEqual(texts, ["four", "two", "three"]);
   // An older single kept copy is still read.
   local.setItem("ams_contest_answer_kept:s1:B", JSON.stringify(copy("legacy")));
   assert.equal(answerBuffer.readKept(local, "s1", "B").files[0].content, "legacy");
