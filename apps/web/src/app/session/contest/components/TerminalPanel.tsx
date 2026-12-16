@@ -654,7 +654,7 @@ export function TerminalPanel({
                   {problemLabel ? `No attempts on ${problemLabel} yet` : "No attempts yet"}
                 </Text>
                 <Text type="supporting" color="secondary">
-                  Press Submit Solution to send your code to the judge. This list shows only{" "}
+                  Press Submit to send your code to the judge. This list shows only{" "}
                   {problemLabel ? `problem ${problemLabel}` : "this problem"}. Each attempt is
                   scored independently.
                 </Text>

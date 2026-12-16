@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { emptyRunHint } from "../run-hint.ts";
+import { deriveSubmitButton } from "../submit-button.ts";
 
 const compiled = ts.transpileModule(
   readFileSync(new URL("./TerminalPanel.tsx", import.meta.url), "utf8"),
@@ -364,4 +365,21 @@ test("a problem with no samples says what Run checks", () => {
   h.render({ sampleExamples: [{ input: "1", output: "1" }] });
   assert.equal(h.results().emptyHint, "Run your code to check it against the sample cases.");
   assert.equal(h.results().noSamples, false);
+});
+
+const submitLabel = deriveSubmitButton({
+  isSubmitting: false,
+  submissionError: null,
+  hasSession: true,
+  editorEmpty: false,
+  judgingPending: false,
+}).label;
+
+test("the empty Attempts list names the button by its real label", () => {
+  const h = harness();
+  h.render();
+  h.choose("attempts");
+  h.render();
+  assert.match(h.text(), new RegExp(`Press ${submitLabel} to send`));
+  assert.doesNotMatch(h.text(), /Submit Solution/);
 });
