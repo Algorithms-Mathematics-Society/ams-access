@@ -6,6 +6,8 @@
 export const BUFFER_PREFIX = "ams_contest_answer_buffer";
 export const RECORDS_PREFIX = "ams_contest_answer_records";
 export const KEPT_PREFIX = "ams_contest_answer_kept";
+/** A Submit whose outcome is unknown: its request and idempotency key. */
+export const PENDING_PREFIX = "ams_pending_submission";
 
 /** Whether a storage key holds work that may exist only on this device: a
  * buffered answer, or one kept aside when a newer server copy was opened.
@@ -20,10 +22,16 @@ export function isDraftKey(key: string): boolean {
   return isBufferKey(key) || key.startsWith(`${RECORDS_PREFIX}:`);
 }
 
-/** The session a draft key belongs to (keys are `prefix:session:problem`),
- * or null for a key outside the family. */
+/** A key holding a candidate's code for one session: the draft family and
+ * the retry key of an uncertain Submit. Exits keep and remove them alike. */
+export function isSessionWorkKey(key: string): boolean {
+  return isDraftKey(key) || key.startsWith(`${PENDING_PREFIX}:`);
+}
+
+/** The session a session-work key belongs to (keys are
+ * `prefix:session:problem`), or null for any other key. */
 export function draftSessionId(key: string): string | null {
-  for (const prefix of [BUFFER_PREFIX, KEPT_PREFIX, RECORDS_PREFIX]) {
+  for (const prefix of [BUFFER_PREFIX, KEPT_PREFIX, RECORDS_PREFIX, PENDING_PREFIX]) {
     if (!key.startsWith(`${prefix}:`)) continue;
     const rest = key.slice(prefix.length + 1);
     const end = rest.indexOf(":");

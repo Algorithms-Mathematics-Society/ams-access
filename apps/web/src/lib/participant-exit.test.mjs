@@ -451,3 +451,40 @@ test("a session is B's only through B's session records", () => {
   assert.deepEqual([...ownSessionIds(blocked, B)], []);
   assert.equal(hasOwnUnsentWork(blocked, B), false);
 });
+
+// Review of #541, item 1: the retry key of an uncertain Submit
+// (`ams_pending_submission:<session>:<problem>`) holds the request and its
+// idempotency key. Lost, A's next press mints a new key and may be counted
+// twice. It is kept and removed exactly like the draft family.
+const PENDING_A = "ams_pending_submission:session-of-A:P1";
+const pendingOfA = JSON.stringify({
+  sessionId: "session-of-A",
+  problemLabel: "P1",
+  language: "cpp17",
+  source: "A's source code",
+  idempotencyKey: "key-A-1",
+});
+
+test("B's sign-out keeps A's submission retry key", async () => {
+  candidateAFinished();
+  localStorage.setItem(PENDING_A, pendingOfA);
+  endParticipantSession("expired", clearCache);
+  assert.equal(localStorage.getItem(PENDING_A), pendingOfA, "expired keeps it");
+  await signIn(B);
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, JSON.stringify({ id: "session-of-B" }));
+  localStorage.setItem("ams_pending_submission:session-of-B:P1", "B's");
+  endParticipantSession("signed-out", clearCache);
+  assert.equal(localStorage.getItem(PENDING_A), pendingOfA, "B's sign-out deleted A's retry key");
+  assert.equal(localStorage.getItem("ams_pending_submission:session-of-B:P1"), null);
+});
+
+test("a replaced exit keeps the submission retry key; the owner's sign-out removes it", () => {
+  candidateAFinished();
+  localStorage.setItem(PENDING_A, pendingOfA);
+  endParticipantSession("replaced", clearCache);
+  assert.equal(localStorage.getItem(PENDING_A), pendingOfA, "replaced deleted A's retry key");
+  candidateAFinished();
+  localStorage.setItem(PENDING_A, pendingOfA);
+  endParticipantSession("signed-out", clearCache);
+  assert.equal(localStorage.getItem(PENDING_A), null, "A's own sign-out keeps A's retry key");
+});

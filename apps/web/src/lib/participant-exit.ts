@@ -11,7 +11,7 @@ import {
   BUFFER_PREFIX,
   draftSessionId,
   isBufferKey,
-  isDraftKey,
+  isSessionWorkKey,
 } from "../app/session/contest/draft-keys.ts";
 
 /** The answer buffer's key prefix (answer-buffer.ts `bufferKey`). The draft
@@ -77,7 +77,7 @@ export function hasOwnUnsentWork(store: Storage, owner: string | null): boolean 
  *   (`ownSessionIds`): on a shared machine another participant's drafts, and
  *   drafts nobody can be named for, stay.
  * - `replaced`: someone else signs them out at the launch gate. Their unsent
- *   drafts stay (buffers, kept copies and draft records, `isDraftKey`): the
+ *   drafts and Submit retry keys stay (`isSessionWorkKey`): the
  *   person at the keyboard cannot answer for them. Drafts are keyed by
  *   session, so only that session's participant gets them back.
  * - `expired`: the server refused the token. The same person usually signs
@@ -108,7 +108,7 @@ export function endParticipantSession(
         !key.startsWith("ams_") ||
         key === STORAGE_KEYS.DEVICE_ID ||
         key === STORAGE_KEYS.THEME ||
-        (isDraftKey(key) && (kind !== "signed-out" || !own.has(draftSessionId(key) ?? ""))) ||
+        (isSessionWorkKey(key) && (kind !== "signed-out" || !own.has(draftSessionId(key) ?? ""))) ||
         (kind === "expired" &&
           (SESSION_RECORD_KEYS.includes(key) || !PARTICIPANT_RECORD_KEYS.includes(key)));
       if (kept) continue;
