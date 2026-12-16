@@ -54,7 +54,7 @@ function harness() {
     ProctorApiError: ApiError,
     stopsDraftBackup,
     skipsDraftBackup: draftWorkspace.skipsDraftBackup,
-    noteDraftSend: () => {},
+    noteDraftSend: (_store, _session, _question, copy) => copy.revision,
     noteDraftConfirmed: () => {},
     readDraftRecords: () => ({}),
     useEffect: (f) => {
@@ -1304,4 +1304,76 @@ test("identical code ahead of the server with nothing known is the same copy", (
     revision: 5,
     fingerprint: "cpp\nsame text",
   });
+});
+
+// Review of #544, F1: every tick sent an unchanged buffer again at a new
+// revision with a new send record, so a candidate idle and offline for six
+// minutes after a lost reply used up every send record, and on relaunch their
+// own landed copy was unknown. The same code as the latest unanswered send now
+// goes again at that send's revision, with no new record: the server takes it
+// if the earlier send never landed, or answers with that same copy if it did
+// (ams-api save_draft: a revision at or below the stored one returns it).
+async function lostReplyThenIdle(store, idleTicks) {
+  const r = room(["A"], store);
+  r.type("A", "t1");
+  r.tick();
+  await flush();
+  r.puts[0].resolve({ source: "t1", language: "cpp", client_revision: 1 });
+  await flush();
+  r.type("A", "t2");
+  r.tick();
+  await flush();
+  assert.equal(r.puts[1].body.clientRevision, 2);
+  r.puts[1].reject(new ApiError(0)); // it landed at 2; the reply was lost
+  await flush();
+  for (let i = 0; i < idleTicks; i++) await failedSend(r); // no typing: the same buffer
+  return r;
+}
+
+for (const idle of [8, 20])
+  test(`one device idle and offline for ${idle} ticks after a lost reply: the newest code opens`, async () => {
+    const store = new Map();
+    const r = await lostReplyThenIdle(store, idle);
+    assert.deepEqual(
+      r.puts.slice(2).map((put) => put.body.clientRevision),
+      Array(idle).fill(2),
+      "an unchanged buffer is sent again at the same revision"
+    );
+    assert.deepEqual(sentRevisions(r), [2], "no new send record per tick");
+    assert.equal(r.context.draftRevisionsRef.current.A, 2);
+    r.type("A", "t3");
+    const opened = room(["A"], store).restore({
+      A: { source: "t2", language: "cpp", client_revision: 2 },
+    });
+    assert.equal(opened.A.workspace.files[0].content, "t3");
+    assert.equal(opened.A.kept, null, "no notice on one device");
+  });
+
+test("a repeated send answered with the same copy confirms it", async () => {
+  const r = await lostReplyThenIdle(new Map(), 0);
+  r.tick();
+  await flush();
+  assert.equal(r.puts[2].body.clientRevision, 2);
+  r.puts[2].resolve({ source: "t2", language: "cpp", client_revision: 2 }); // already stored
+  await flush();
+  assert.equal(answerBuffer.readRecords(r.context.localStorage, "s1", "A").sent, undefined);
+  assert.equal(answerBuffer.readRecords(r.context.localStorage, "s1", "A").confirmed.revision, 2);
+  r.tick();
+  await flush();
+  assert.equal(r.puts.length, 3, "nothing left to back up");
+});
+
+test("a repeated send answered with another device's copy at that revision is not pushed over it", async () => {
+  const r = await lostReplyThenIdle(new Map(), 0);
+  r.tick();
+  await flush();
+  // The earlier send never landed; another device saved at 2 meanwhile.
+  r.puts[2].resolve({ source: "other device", language: "cpp", client_revision: 2 });
+  await flush();
+  r.tick();
+  await flush();
+  assert.equal(r.puts.length, 3, "the older buffer was sent over the other device's copy");
+  const opened = r.restore({ A: { source: "other device", language: "cpp", client_revision: 2 } });
+  assert.equal(opened.A.workspace.files[0].content, "other device");
+  assert.equal(opened.A.kept.files[0].content, "t2");
 });

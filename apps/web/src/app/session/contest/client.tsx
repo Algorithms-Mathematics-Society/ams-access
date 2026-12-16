@@ -4259,12 +4259,15 @@ export default function ContestPageClient() {
           // every keystroke stored after this point carries at least the
           // revision the server may commit, whether the reply comes back,
           // fails, or is lost. The server takes any higher revision later.
-          const clientRevision = (draftRevisionsRef.current[question.id] ?? 0) + 1;
-          draftRevisionsRef.current[question.id] = clientRevision;
-          noteDraftSend(localStorage, sessionId, question.id, {
-            revision: clientRevision,
+          // Unchanged code goes again at its earlier send's revision.
+          const clientRevision = noteDraftSend(localStorage, sessionId, question.id, {
+            revision: (draftRevisionsRef.current[question.id] ?? 0) + 1,
             fingerprint: next.fingerprint,
           });
+          draftRevisionsRef.current[question.id] = Math.max(
+            draftRevisionsRef.current[question.id] ?? 0,
+            clientRevision
+          );
           try {
             const saved = await saveDraft(sessionId, question.id, {
               source: next.source,

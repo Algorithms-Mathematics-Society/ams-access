@@ -212,19 +212,31 @@ function writeRecords(
   }
 }
 
-/** Before a backup PUT: the copy now sent, beside the earlier unanswered ones. */
+/**
+ * Before a backup PUT: records the copy now sent, beside the earlier
+ * unanswered ones, and returns the revision to send it at. The same code as
+ * the latest unanswered send goes again at that send's revision, with no new
+ * record: the server takes it if the earlier send never landed, and answers
+ * with that same copy if it did (a revision at or below the stored one
+ * returns the stored copy). A new revision per tick would use up the records
+ * of an idle device that is offline, and its own landed copy would turn
+ * unknown.
+ */
 export function noteSend(
   store: KeyValueStore,
   sessionId: string,
   questionId: string,
   copy: DraftCopy
-): void {
+): number {
   const records = readRecords(store, sessionId, questionId);
+  const latest = records.sent?.at(-1);
+  if (latest?.fingerprint === copy.fingerprint) return latest.revision;
   const sent = (records.sent ?? []).filter((earlier) => earlier.revision !== copy.revision);
   writeRecords(store, sessionId, questionId, {
     ...records,
     sent: [...sent, copy].slice(-SENT_KEPT),
   });
+  return copy.revision;
 }
 
 /** The server is known to hold `copy` (a restore, a backup reply). */
