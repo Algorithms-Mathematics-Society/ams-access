@@ -246,7 +246,8 @@ export function noteConfirmed(
  * has a record for, or above every revision it knows: another device wrote it,
  * and it is newer than anything this device can show was accepted. Null: the
  * records say nothing about it (none at all, an older version; or only sends
- * above the server's revision, which never landed): see `chooseRestore`.
+ * above the server's revision: one dropped past `SENT_KEPT`, or never sent by
+ * this device): see `chooseRestore`.
  */
 export function serverIsOurs(
   records: DraftRecords,
@@ -455,8 +456,7 @@ export function activeContent(answer: BufferedAnswer): string {
 export function chooseRestore(
   buffered: BufferedAnswer | null,
   serverDraft: ServerDraft | null,
-  serverIsOurs: boolean | null = null,
-  hasRecords = false
+  serverIsOurs: boolean | null = null
 ): RestoreChoice {
   if (!buffered) return serverDraft ? "server" : "none";
   if (!serverDraft) return "buffer";
@@ -470,18 +470,18 @@ export function chooseRestore(
 
   // A buffer ahead of the server, or differing at its revision, wins when the
   // server holds a copy this device knows (`serverIsOurs` true): the buffer is
-  // that copy plus later typing. A copy it does not know (false) came from
-  // another device and is newer.
+  // that copy plus later typing, which covers every send that never landed. A
+  // copy it does not know (false) came from another device and is newer.
   if (serverIsOurs !== null) return serverIsOurs ? "buffer" : "server";
-  // Nothing known. Ahead of the server with records, they hold only sends
-  // that never landed, and the buffer wins as before. Otherwise (a tie, or no
-  // records at all: an older version, or writes that failed) either copy may
-  // be the newer, so the server's copy opens and the caller keeps the device's
-  // code aside and offers it back: the newest code is never hidden without a
-  // notice, and the next backup never replaces a newer copy with older code.
-  // Identical code ahead of the server opens the buffer, as before.
-  if (buffered.revision > serverDraft.client_revision && (hasRecords || same)) return "buffer";
-  return "server";
+  // Nothing known (null): no records (an older version, writes that failed),
+  // or the server's revision is one this device has no record of (a send
+  // record dropped past `SENT_KEPT`, a confirmed record that failed to write).
+  // Either copy may be the newer, so different code opens the server's copy
+  // and the caller keeps the device's code aside and offers it back: the
+  // newest code is never hidden without a notice, and the next backup never
+  // replaces a newer copy with older code. Identical code is the same copy:
+  // nothing to announce, and the server's copy is recorded as confirmed.
+  return same ? "same" : "server";
 }
 
 /** Whether a buffer holds exactly the server's copy. */

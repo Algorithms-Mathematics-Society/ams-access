@@ -129,7 +129,12 @@ test("a missing active tab falls back to the first", () => {
 test("a buffer ahead of the server is unsaved work and wins", () => {
   // The case the whole module exists for: the network dropped, the candidate
   // kept typing, the app died.
-  assert.equal(chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 })), "buffer");
+  // The server holds the copy this device's buffer builds on (its records say
+  // so); with nothing known, see "nothing known" below.
+  assert.equal(
+    chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), true),
+    "buffer"
+  );
 });
 
 test("a buffer behind the server is stale and loses", () => {
@@ -154,7 +159,6 @@ test("different content at the same revision: the buffer wins only over its own 
   });
   assert.equal(chooseRestore(buffered, draft(), true), "buffer");
   assert.equal(chooseRestore(buffered, draft()), "server");
-  assert.equal(chooseRestore(buffered, draft(), null, true), "server");
 });
 
 // Two devices can hold the same revision (the counter is per candidate). At
@@ -176,29 +180,21 @@ test("at the same revision a server copy from another device wins", () => {
     chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), false),
     "server"
   );
-  assert.equal(
-    chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), null),
-    "buffer"
-  );
+  assert.equal(chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), null), "same");
   assert.equal(
     chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), true),
     "buffer"
   );
-  // Different code ahead with nothing known: with records (sends that never
-  // landed) the buffer wins; with no records at all the server's copy opens.
+  // Nothing known (model check D1): different code ahead opens the server's
+  // copy (the room offers the buffer); identical code is the same copy.
   const ahead = answer({
     revision: 7,
     files: [{ id: "main", name: "main.cpp", content: "typed after the last save" }],
   });
-  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), null, true), "buffer");
-  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), null, false), "server");
-  assert.equal(
-    chooseRestore(ahead, draft({ client_revision: 4 })),
-    "server",
-    "no records by default"
-  );
-  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), true, false), "buffer");
-  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), false, true), "server");
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), null), "server");
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 })), "server", "null by default");
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), true), "buffer");
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), false), "server");
 });
 
 test("the records say whether the server's copy at its revision is this device's own", () => {
