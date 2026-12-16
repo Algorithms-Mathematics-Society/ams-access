@@ -30,7 +30,12 @@ import {
   setToken,
   uploadIdentityPhoto,
 } from "./proctor-api.ts";
-import { beginSignOut, endParticipantSession, hasOwnUnsentWork } from "./participant-exit.ts";
+import {
+  beginSignOut,
+  endParticipantSession,
+  hasOwnUnsentWork,
+  markSessionOwner,
+} from "./participant-exit.ts";
 
 const TOKEN_KEY = "ams_participant_token_v5";
 const EXPIRY_KEY = "ams_participant_token_expires_at_v5";
@@ -1038,5 +1043,34 @@ test("home sign-out warns about the signing-out participant's own drafts only", 
   handler();
   assert.equal(asked, true);
   assert.equal(signedOut, false);
+  for (const key of Object.keys(localStorage)) localStorage.removeItem(key);
+});
+
+// Review of #541, should-fix 2 (mutant R12): Home's confirmed sign-out drops
+// the token before its cleanup, so it names who is leaving first; drafts of
+// an earlier sitting recorded as theirs then go with it.
+test("Home's confirmed sign-out removes an earlier sitting recorded as the participant's", async () => {
+  const owner = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  setToken(`${Buffer.from(JSON.stringify({ sub: owner })).toString("base64url")}.sig`, 3600);
+  markSessionOwner("earlier");
+  markSessionOwner("someone-else", null);
+  localStorage.setItem(bufferKey("earlier", "P1"), "earlier work");
+  localStorage.setItem(bufferKey("unrecorded", "P1"), "whose?");
+  await homeSignOutHandler({
+    localStorage,
+    logout,
+    currentParticipantUid: () => owner,
+    setSigningOut() {},
+    setTimeout: (callback) => callback(),
+    router: { push() {} },
+  })();
+  assert.equal(currentToken(), null);
+  assert.equal(
+    localStorage.getItem(bufferKey("earlier", "P1")),
+    null,
+    "the earlier sitting stayed"
+  );
+  assert.equal(localStorage.getItem("ams_session_owner:earlier"), null);
+  assert.equal(localStorage.getItem(bufferKey("unrecorded", "P1")), "whose?");
   for (const key of Object.keys(localStorage)) localStorage.removeItem(key);
 });
