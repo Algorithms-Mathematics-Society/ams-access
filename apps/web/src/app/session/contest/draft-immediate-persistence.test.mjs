@@ -138,6 +138,7 @@ function fixture(overrides = {}) {
     pollRun: async () => {},
     ProctorApiError: class extends Error {},
     submitInFlightRef: { current: false },
+    submitPressRef: { current: 0 },
     exitInFlightRef: { current: false },
     submitKeyRef: { current: null },
     acknowledgedSubmitKeysRef: { current: {} },

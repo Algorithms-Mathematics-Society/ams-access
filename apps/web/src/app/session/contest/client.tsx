@@ -802,6 +802,8 @@ export default function ContestPageClient() {
   const draftBackupOffRef = useRef(false);
   const draftBackupFlightRef = useRef(false);
   const submitInFlightRef = useRef(false);
+  // Which press holds the in-flight flag: only that press releases it.
+  const submitPressRef = useRef(0);
   // Retain an unacknowledged request only for retries of its exact payload.
   const submitKeyRef = useRef<{
     sessionId: string;
@@ -2993,6 +2995,7 @@ export default function ContestPageClient() {
       return;
     }
     submitInFlightRef.current = true;
+    const press = ++submitPressRef.current;
     const submissionOwner = submissionRefreshRef.current;
     // Whether this press's screen still owns submissions (see each await).
     const owned = () =>
@@ -3087,7 +3090,8 @@ export default function ContestPageClient() {
         // this press is a new attempt with the code in the editor (V-02).
         const kept = previousRequest;
         const rows = await listMySubmissions(kept.sessionId, kept.problemLabel).catch(() => null);
-        if (!owned()) return;
+        // Nothing is sent for a problem the candidate has left (model check S5).
+        if (!owned() || activeProblemRef.current !== qId) return;
         // A full page may simply not reach back to the row: only a page with
         // room in it proves there is none (model check S1, saturation).
         if (rows && rows.length < SUBMISSION_HISTORY_LIMIT && !uncertainRowPresent(rows, kept)) {
@@ -3231,7 +3235,7 @@ export default function ContestPageClient() {
           // A row the server kept as FAILED belongs in Attempts too.
           if (refusal.resolve || refused.status === 503) void fetchSubmissions();
           if (refusal.retireKey) {
-            submitKeyRef.current = null;
+            if (submitKeyRef.current === request) submitKeyRef.current = null;
             acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
             try {
               localStorage.removeItem(retryKey);
@@ -3252,7 +3256,8 @@ export default function ContestPageClient() {
 
       // Accepted, so this click is finished with. The next one is a new
       // attempt and must not be deduplicated against this.
-      submitKeyRef.current = null;
+      // Released only if it is still this press's key, not another problem's.
+      if (submitKeyRef.current === request) submitKeyRef.current = null;
       acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
       let cleanupFailed = false;
       try {
@@ -3308,8 +3313,11 @@ export default function ContestPageClient() {
       );
       return;
     } finally {
-      setIsSubmitting(false);
-      submitInFlightRef.current = false;
+      // Only the press that holds the flag releases it.
+      if (submitPressRef.current === press) {
+        setIsSubmitting(false);
+        submitInFlightRef.current = false;
+      }
     }
     // Acceptance is complete; history refresh must not block Finish or hold
     // the POST guard, and its completion must not clear a newer request.

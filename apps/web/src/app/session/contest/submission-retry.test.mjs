@@ -42,6 +42,7 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     questionEntrypoints: {},
     latestActiveDraftRef: { current: null },
     submitInFlightRef: { current: false },
+    submitPressRef: { current: 0 },
     submissionRefreshRef: {
       current: { active: true, sessionId: "session-1", accepted: new Map() },
     },
@@ -1625,4 +1626,56 @@ test("at exactly the end of the settle window the kept key is replayed, not reti
   f.shared.now = T0 + 300_000 + 300_001;
   await f.submit();
   assert.equal(f.posts.at(-1).idempotencyKey, "key-2");
+});
+
+// Model check S5 (6 events): a press on A awaits A's history read; the
+// candidate moves to B; the read answers. The handler for A sends nothing.
+test("a history read for A that answers after the move to B sends nothing for A", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  f.shared.now += 6 * 60_000;
+  let answer;
+  f.state.listMySubmissions = () =>
+    new Promise((resolve) => {
+      answer = resolve;
+    });
+  const pending = f.submit();
+  await Promise.resolve();
+  f.state.activeProblemRef.current = "B";
+  answer([]);
+  await pending;
+  assert.equal(f.posts.length, 1, "a fresh POST for A was sent while B was on screen");
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
+
+// Model check S5 (3 events): A's reply arrives while B is on screen. A's
+// result is recorded for A (A's receipt, A's retry record), and nothing that
+// belongs to another press is cleared.
+test("a late reply for A records A's result and leaves other presses' state alone", async () => {
+  const f = fixture();
+  f.state.loseResponse = false;
+  let answer;
+  const post = f.state.submitSolution;
+  f.state.submitSolution = (...args) =>
+    new Promise((resolve) => {
+      answer = () => resolve(post(...args));
+    });
+  const pending = f.submit();
+  await Promise.resolve();
+  f.state.activeProblemRef.current = "B";
+  const otherKey = { problemLabel: "B", idempotencyKey: "key-of-B", sessionId: "session-1" };
+  f.state.submitKeyRef.current = otherKey;
+  // Another press now holds the in-flight flag.
+  f.state.submitPressRef.current += 1;
+  answer();
+  await pending;
+  assert.equal(f.state.allSubmissionsList[0].problem_id, "A", "A's receipt is recorded for A");
+  assert.equal(f.shared.store.has(RETRY_KEY), false, "A's retry record is settled");
+  assert.equal(f.state.submitKeyRef.current, otherKey, "B's key was cleared");
+  assert.equal(f.state.submitInFlightRef.current, true, "another press's busy flag was cleared");
 });
