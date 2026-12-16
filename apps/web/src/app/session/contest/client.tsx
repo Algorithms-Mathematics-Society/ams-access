@@ -261,6 +261,7 @@ import {
   read as readAnswerBuffer,
   readKept as readKeptDraft,
   readRecords as readDraftRecords,
+  recordedRevision,
   swapKept as swapKeptDraft,
   write as writeAnswerBuffer,
   type BufferedAnswer,
@@ -2120,7 +2121,8 @@ export default function ContestPageClient() {
         const server = serverDrafts.find((draft) => draft.problem_label === question.id) ?? null;
         draftRevisionsRef.current[question.id] = Math.max(
           buffered?.revision ?? 0,
-          server?.client_revision ?? 0
+          server?.client_revision ?? 0,
+          recordedRevision(readDraftRecords(localStorage, live.uid, question.id))
         );
         if (server)
           serverDraftRef.current[question.id] =
@@ -4259,12 +4261,15 @@ export default function ContestPageClient() {
           // every keystroke stored after this point carries at least the
           // revision the server may commit, whether the reply comes back,
           // fails, or is lost. The server takes any higher revision later.
-          const clientRevision = (draftRevisionsRef.current[question.id] ?? 0) + 1;
-          draftRevisionsRef.current[question.id] = clientRevision;
-          noteDraftSend(localStorage, sessionId, question.id, {
-            revision: clientRevision,
+          // Unchanged code goes again at its earlier send's revision.
+          const clientRevision = noteDraftSend(localStorage, sessionId, question.id, {
+            revision: (draftRevisionsRef.current[question.id] ?? 0) + 1,
             fingerprint: next.fingerprint,
           });
+          draftRevisionsRef.current[question.id] = Math.max(
+            draftRevisionsRef.current[question.id] ?? 0,
+            clientRevision
+          );
           try {
             const saved = await saveDraft(sessionId, question.id, {
               source: next.source,

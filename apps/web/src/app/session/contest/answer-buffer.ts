@@ -166,17 +166,40 @@ export type DraftCopy = { revision: number; fingerprint: string };
  */
 export type DraftRecords = { confirmed?: DraftCopy; sent?: DraftCopy[] };
 
-/** How many unanswered sends are remembered. */
-const SENT_KEPT = 8;
+/** How many unanswered sends are remembered (each record is about 50 bytes,
+ * so 64 take about 3 KB). */
+const SENT_KEPT = 64;
 
 export function recordsKey(sessionId: string, questionId: string): string {
   return `${RECORDS_PREFIX}:${sessionId}:${questionId}`;
 }
 
+/**
+ * A fingerprint as the records keep it: a 53-bit hash and the length, not the
+ * code itself, so the records stay small (they were the first key to fail
+ * under storage pressure, holding the code up to nine times). Records written
+ * before kept the full fingerprint, which never starts with "#"; it is hashed
+ * when read, so a sitting that spans the upgrade still matches.
+ */
+export function recordFingerprint(fingerprint: string): string {
+  if (fingerprint.startsWith("#")) return fingerprint;
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < fingerprint.length; i++) {
+    const code = fingerprint.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const hash = 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  return `#${hash.toString(36)}.${fingerprint.length.toString(36)}`;
+}
+
 function copyOf(value: unknown): DraftCopy | undefined {
   const copy = value as Partial<DraftCopy> | null;
   return copy && Number.isSafeInteger(copy.revision) && typeof copy.fingerprint === "string"
-    ? { revision: copy.revision as number, fingerprint: copy.fingerprint }
+    ? { revision: copy.revision as number, fingerprint: recordFingerprint(copy.fingerprint) }
     : undefined;
 }
 
@@ -207,23 +230,50 @@ function writeRecords(
   try {
     store.setItem(recordsKey(sessionId, questionId), JSON.stringify(records));
   } catch {
-    // Without records a tie is decided as before: buffer first.
+    // Without records the server's copy opens over different code and the
+    // buffer is offered back (see `chooseRestore`): nothing is lost.
   }
 }
 
-/** Before a backup PUT: the copy now sent, beside the earlier unanswered ones. */
+/**
+ * Before a backup PUT: records the copy now sent, beside the earlier
+ * unanswered ones, and returns the revision to send it at. The same code as
+ * the latest unanswered send goes again at that send's revision, with no new
+ * record: the server takes it if the earlier send never landed, and answers
+ * with that same copy if it did (a revision at or below the stored one
+ * returns the stored copy). A new revision per tick would use up the records
+ * of an idle device that is offline, and its own landed copy would turn
+ * unknown.
+ */
 export function noteSend(
   store: KeyValueStore,
   sessionId: string,
   questionId: string,
   copy: DraftCopy
-): void {
+): number {
   const records = readRecords(store, sessionId, questionId);
+  const fingerprint = recordFingerprint(copy.fingerprint);
+  const latest = records.sent?.at(-1);
+  if (latest?.fingerprint === fingerprint) return latest.revision;
   const sent = (records.sent ?? []).filter((earlier) => earlier.revision !== copy.revision);
   writeRecords(store, sessionId, questionId, {
     ...records,
-    sent: [...sent, copy].slice(-SENT_KEPT),
+    sent: [...sent, { revision: copy.revision, fingerprint }].slice(-SENT_KEPT),
   });
+  return copy.revision;
+}
+
+/**
+ * The highest revision this device's records know of: the confirmed copy and
+ * every send. The room's revision after a restore starts at least here, so
+ * typing is never stored or sent at a revision a send already used: below a
+ * copy the server holds, or at one a late request could still take.
+ */
+export function recordedRevision(records: DraftRecords): number {
+  return Math.max(
+    records.confirmed?.revision ?? 0,
+    ...(records.sent ?? []).map((copy) => copy.revision)
+  );
 }
 
 /** The server is known to hold `copy` (a restore, a backup reply). */
@@ -233,7 +283,9 @@ export function noteConfirmed(
   questionId: string,
   copy: DraftCopy
 ): void {
-  writeRecords(store, sessionId, questionId, { confirmed: copy });
+  writeRecords(store, sessionId, questionId, {
+    confirmed: { revision: copy.revision, fingerprint: recordFingerprint(copy.fingerprint) },
+  });
 }
 
 /**
@@ -245,7 +297,8 @@ export function noteConfirmed(
  * has a record for, or above every revision it knows: another device wrote it,
  * and it is newer than anything this device can show was accepted. Null: the
  * records say nothing about it (none at all, an older version; or only sends
- * above the server's revision, which never landed), and the old rule holds.
+ * above the server's revision: one dropped past `SENT_KEPT`, or never sent by
+ * this device): see `chooseRestore`.
  */
 export function serverIsOurs(
   records: DraftRecords,
@@ -254,9 +307,10 @@ export function serverIsOurs(
 ): boolean | null {
   const copies = [...(records.confirmed ? [records.confirmed] : []), ...(records.sent ?? [])];
   if (copies.length === 0) return null;
+  const server = recordFingerprint(serverFingerprint);
   if (
     copies.some(
-      (copy) => copy.revision === serverRevision && copy.fingerprint === serverFingerprint
+      (copy) => copy.revision === serverRevision && recordFingerprint(copy.fingerprint) === server
     )
   )
     return true;
@@ -459,21 +513,27 @@ export function chooseRestore(
   if (!buffered) return serverDraft ? "server" : "none";
   if (!serverDraft) return "buffer";
 
-  // A buffer ahead of the server proves only that this device tried to send:
-  // when the server holds a copy this device does not know, it is newer.
-  if (buffered.revision > serverDraft.client_revision)
-    return serverIsOurs === false ? "server" : "buffer";
   if (buffered.revision < serverDraft.client_revision) return "server";
+  const same = sameContent(buffered, serverDraft);
 
   // Same revision. Identical content is the common case, a clean save, and
-  // must not announce a restore. Differing content at the same revision means
-  // the write was in flight when the app died, so the buffer is the later of
-  // the two, unless the server's copy is not this device's own
-  // (`serverIsOurs` false): then another device wrote it at the same
-  // revision, and the server copy wins. With nothing known (null), the buffer
-  // wins, as before.
-  if (sameContent(buffered, serverDraft)) return "same";
-  return serverIsOurs === false ? "server" : "buffer";
+  // must not announce a restore.
+  if (buffered.revision === serverDraft.client_revision && same) return "same";
+
+  // A buffer ahead of the server, or differing at its revision, wins when the
+  // server holds a copy this device knows (`serverIsOurs` true): the buffer is
+  // that copy plus later typing, which covers every send that never landed. A
+  // copy it does not know (false) came from another device and is newer.
+  if (serverIsOurs !== null) return serverIsOurs ? "buffer" : "server";
+  // Nothing known (null): no records (an older version, writes that failed),
+  // or the server's revision is one this device has no record of (a send
+  // record dropped past `SENT_KEPT`, a confirmed record that failed to write).
+  // Either copy may be the newer, so different code opens the server's copy
+  // and the caller keeps the device's code aside and offers it back: the
+  // newest code is never hidden without a notice, and the next backup never
+  // replaces a newer copy with older code. Identical code is the same copy:
+  // nothing to announce, and the server's copy is recorded as confirmed.
+  return same ? "same" : "server";
 }
 
 /** Whether a buffer holds exactly the server's copy. */

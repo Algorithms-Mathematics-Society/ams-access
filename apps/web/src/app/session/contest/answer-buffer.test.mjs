@@ -26,6 +26,7 @@ import {
   read,
   readKept,
   readRecords,
+  recordFingerprint,
   serverIsOurs,
   swapKept,
   write,
@@ -129,7 +130,12 @@ test("a missing active tab falls back to the first", () => {
 test("a buffer ahead of the server is unsaved work and wins", () => {
   // The case the whole module exists for: the network dropped, the candidate
   // kept typing, the app died.
-  assert.equal(chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 })), "buffer");
+  // The server holds the copy this device's buffer builds on (its records say
+  // so); with nothing known, see "nothing known" below.
+  assert.equal(
+    chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), true),
+    "buffer"
+  );
 });
 
 test("a buffer behind the server is stale and loses", () => {
@@ -144,11 +150,16 @@ test("identical content at the same revision announces nothing", () => {
   assert.equal(chooseRestore(answer(), draft()), "same");
 });
 
-test("different content at the same revision means the write was in flight", () => {
+// Model check D1: different content at the same revision is the write in
+// flight only when the server's copy is this device's own; with nothing known
+// it may be another device's newer copy, so the server's opens (the room keeps
+// the buffer aside and offers it).
+test("different content at the same revision: the buffer wins only over its own copy", () => {
   const buffered = answer({
     files: [{ id: "main", name: "main.cpp", content: "typed after the last save" }],
   });
-  assert.equal(chooseRestore(buffered, draft()), "buffer");
+  assert.equal(chooseRestore(buffered, draft(), true), "buffer");
+  assert.equal(chooseRestore(buffered, draft()), "server");
 });
 
 // Two devices can hold the same revision (the counter is per candidate). At
@@ -170,14 +181,21 @@ test("at the same revision a server copy from another device wins", () => {
     chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), false),
     "server"
   );
-  assert.equal(
-    chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), null),
-    "buffer"
-  );
+  assert.equal(chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), null), "same");
   assert.equal(
     chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), true),
     "buffer"
   );
+  // Nothing known (model check D1): different code ahead opens the server's
+  // copy (the room offers the buffer); identical code is the same copy.
+  const ahead = answer({
+    revision: 7,
+    files: [{ id: "main", name: "main.cpp", content: "typed after the last save" }],
+  });
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), null), "server");
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 })), "server", "null by default");
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), true), "buffer");
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), false), "server");
 });
 
 test("the records say whether the server's copy at its revision is this device's own", () => {
@@ -199,11 +217,14 @@ test("the records say whether the server's copy at its revision is this device's
     "ams_contest_answer_records:s:C",
     JSON.stringify({ inFlight: { revision: 3, fingerprint: "f" } })
   );
-  assert.deepEqual(readRecords(store, "s", "C"), { sent: [{ revision: 3, fingerprint: "f" }] });
+  assert.deepEqual(readRecords(store, "s", "C"), {
+    sent: [{ revision: 3, fingerprint: recordFingerprint("f") }],
+  });
   // A reply confirms and clears the copy in flight.
   noteConfirmed(store, "s", "A", { revision: 5, fingerprint: "cpp\nC5" });
+  // Records keep a hash of the fingerprint, not the code.
   assert.deepEqual(readRecords(store, "s", "A"), {
-    confirmed: { revision: 5, fingerprint: "cpp\nC5" },
+    confirmed: { revision: 5, fingerprint: recordFingerprint("cpp\nC5") },
   });
   store.setItem("ams_contest_answer_records:s:B", "{broken");
   assert.deepEqual(readRecords(store, "s", "B"), {});
