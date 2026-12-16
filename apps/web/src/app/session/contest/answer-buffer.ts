@@ -95,9 +95,17 @@ function readAt(store: KeyValueStore, key: string): BufferedAnswer | null {
     return null;
   }
   if (!raw) return null;
-
   try {
-    const parsed = JSON.parse(raw) as Partial<BufferedAnswer>;
+    return answerFrom(JSON.parse(raw));
+  } catch {
+    // Truncated or hand-edited: treated as absent.
+    return null;
+  }
+}
+
+function answerFrom(value: unknown): BufferedAnswer | null {
+  try {
+    const parsed = (value ?? {}) as Partial<BufferedAnswer>;
     if (
       !Array.isArray(parsed.files) ||
       parsed.files.length === 0 ||
@@ -264,46 +272,134 @@ export function keptKey(sessionId: string, questionId: string): string {
   return `${KEPT_PREFIX}:${sessionId}:${questionId}`;
 }
 
-/** Keep a buffer the restore did not open (a newer server copy won), so the
- * candidate can bring it back; the buffer itself is rewritten by the next
- * keystroke. */
-export function keep(
+/** How many kept copies a problem holds. */
+export const KEPT_CAP = 3;
+
+type KeptList = { copies: BufferedAnswer[]; droppedOldest?: true };
+
+/** The newest kept copy, with how many older ones are kept beside it and
+ * whether the oldest was dropped to stay within `KEPT_CAP`. `inMemory`: it
+ * could not be stored (see `restoreProblem`), it exists only in this window. */
+export type KeptAnswer = BufferedAnswer & { more?: number; droppedOldest?: true; inMemory?: true };
+
+function sameAnswer(a: BufferedAnswer, b: BufferedAnswer): boolean {
+  const files = (answer: BufferedAnswer) =>
+    JSON.stringify(answer.files.map((file) => [file.name, file.content]));
+  return a.language === b.language && a.entrypoint === b.entrypoint && files(a) === files(b);
+}
+
+function readKeptList(store: KeyValueStore, sessionId: string, questionId: string): KeptList {
+  try {
+    const raw = JSON.parse(store.getItem(keptKey(sessionId, questionId)) ?? "null");
+    // A single kept copy is how this was stored before the list.
+    const values: unknown[] = Array.isArray(raw?.copies) ? raw.copies : raw ? [raw] : [];
+    const copies = values.map(answerFrom).filter((copy): copy is BufferedAnswer => copy !== null);
+    return { copies, ...(raw?.droppedOldest === true ? { droppedOldest: true as const } : {}) };
+  } catch {
+    return { copies: [] };
+  }
+}
+
+function writeKeptList(
   store: KeyValueStore,
   sessionId: string,
   questionId: string,
-  answer: BufferedAnswer,
-  /** It replaces different code kept by an earlier restore (only one copy is
-   * kept: the newest); the notice says so. */
-  replacedEarlier = false
+  list: KeptList
 ): boolean {
   try {
-    store.setItem(
-      keptKey(sessionId, questionId),
-      JSON.stringify(replacedEarlier ? { ...answer, replacedEarlier } : answer)
-    );
+    if (list.copies.length === 0) store.removeItem(keptKey(sessionId, questionId));
+    else store.setItem(keptKey(sessionId, questionId), JSON.stringify(list));
     return true;
   } catch {
     return false;
   }
 }
 
-export type KeptAnswer = BufferedAnswer & { replacedEarlier?: true };
+/**
+ * Keep code the editor does not show (a restore opened a newer server copy, or
+ * Restore swapped it out), newest first, so the candidate can bring it back.
+ * Nothing kept is overwritten: identical code is not kept twice, and past
+ * `KEPT_CAP` the oldest copy is dropped and that is recorded for the notice.
+ */
+export function keep(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string,
+  answer: BufferedAnswer
+): boolean {
+  const list = readKeptList(store, sessionId, questionId);
+  if (list.copies.some((copy) => sameAnswer(copy, answer))) return true;
+  const copies = [answer, ...list.copies];
+  const dropped = copies.length > KEPT_CAP;
+  return writeKeptList(store, sessionId, questionId, {
+    copies: copies.slice(0, KEPT_CAP),
+    ...(dropped || list.droppedOldest ? { droppedOldest: true as const } : {}),
+  });
+}
 
 export function readKept(
   store: KeyValueStore,
   sessionId: string,
   questionId: string
 ): KeptAnswer | null {
-  const kept = readAt(store, keptKey(sessionId, questionId));
-  if (!kept) return null;
-  try {
-    const raw = JSON.parse(store.getItem(keptKey(sessionId, questionId)) ?? "null");
-    return raw?.replacedEarlier === true ? { ...kept, replacedEarlier: true } : kept;
-  } catch {
-    return kept;
-  }
+  const list = readKeptList(store, sessionId, questionId);
+  const [newest, ...older] = list.copies;
+  if (!newest) return null;
+  return {
+    ...newest,
+    ...(older.length ? { more: older.length } : {}),
+    ...(list.droppedOldest ? { droppedOldest: true as const } : {}),
+  };
 }
 
+/** Dismiss: discards the newest kept copy only; an older one is offered next. */
+export function dropNewestKept(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string
+): boolean {
+  const list = readKeptList(store, sessionId, questionId);
+  return writeKeptList(store, sessionId, questionId, { ...list, copies: list.copies.slice(1) });
+}
+
+/**
+ * Restore swaps the newest kept copy with the code in the editor, so it is
+ * always undoable: first the editor's code is kept (if not kept already), then
+ * the restored code is written to the buffer (`writeBuffer`), and only then is
+ * the restored copy taken off the list. If a step fails nothing is lost: the
+ * restored copy stays kept, and the editor's code is in the buffer or kept.
+ */
+export function swapKept(
+  store: KeyValueStore,
+  sessionId: string,
+  questionId: string,
+  current: BufferedAnswer,
+  writeBuffer: (restored: BufferedAnswer) => boolean
+): BufferedAnswer | null {
+  const restored = readKeptList(store, sessionId, questionId).copies[0];
+  if (!restored) return null;
+  if (!sameAnswer(current, restored)) {
+    const list = readKeptList(store, sessionId, questionId);
+    const copies = list.copies.some((copy) => sameAnswer(copy, current))
+      ? list.copies
+      : [list.copies[0], current, ...list.copies.slice(1)];
+    if (!writeKeptList(store, sessionId, questionId, { ...list, copies })) return null;
+  }
+  if (!writeBuffer(restored)) return null;
+  const list = readKeptList(store, sessionId, questionId);
+  const rest = list.copies.filter((copy) => !sameAnswer(copy, restored));
+  // The editor's code first: it is what Restore would bring back.
+  writeKeptList(store, sessionId, questionId, {
+    ...list,
+    copies: [
+      ...rest.filter((copy) => sameAnswer(copy, current)),
+      ...rest.filter((copy) => !sameAnswer(copy, current)),
+    ],
+  });
+  return restored;
+}
+
+/** Removes every kept copy of a problem (cleanup of a whole session). */
 export function clearKept(store: KeyValueStore, sessionId: string, questionId: string): void {
   try {
     store.removeItem(keptKey(sessionId, questionId));

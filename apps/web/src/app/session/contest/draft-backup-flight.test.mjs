@@ -792,24 +792,56 @@ test("records of another session do not change the choice", async () => {
   assert.equal(opened.A.workspace.files[0].content, "this session's text");
 });
 
-// Review round 5, F6: a second restore that supersedes again must not drop
-// the copy kept by the first without saying so. The newest device code is
-// kept, and the kept copy says it replaced an earlier one.
-test("a second superseding restore keeps the newest device code and says it replaced one", () => {
+// Model check D4 (10 events): a second restore that supersedes again used to
+// overwrite the only kept slot. Every kept copy now stays, newest first.
+test("a second superseding restore keeps both device texts", () => {
   const r = room(["A"]);
   r.context.draftRevisionsRef.current.A = 2;
   r.type("A", "K1 first attempt");
   r.restore({ A: { source: "S1 other device", language: "cpp", client_revision: 4 } });
-  const first = answerBuffer.readKept(r.context.localStorage, "s1", "A");
-  assert.equal(first.files[0].content, "K1 first attempt");
-  assert.equal(first.replacedEarlier, undefined);
+  assert.equal(
+    answerBuffer.readKept(r.context.localStorage, "s1", "A").files[0].content,
+    "K1 first attempt"
+  );
   r.type("A", "S1 other device + typing here");
   const second = r.restore({
     A: { source: "S2 other device again", language: "cpp", client_revision: 6 },
   });
   assert.equal(second.A.kept.files[0].content, "S1 other device + typing here");
-  assert.equal(second.A.kept.replacedEarlier, true);
-  assert.equal(answerBuffer.readKept(r.context.localStorage, "s1", "A").replacedEarlier, true);
+  assert.equal(second.A.kept.more, 1);
+  answerBuffer.dropNewestKept(r.context.localStorage, "s1", "A");
+  assert.equal(
+    answerBuffer.readKept(r.context.localStorage, "s1", "A").files[0].content,
+    "K1 first attempt"
+  );
+});
+
+test("past three kept copies the oldest is dropped and that is recorded", () => {
+  const store = new Map();
+  const local = {
+    getItem: (key) => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  const copy = (text) => ({
+    language: "cpp",
+    files: [{ id: "A:main", name: "A.cpp", content: text }],
+    activeFileId: "A:main",
+    savedAtMs: 0,
+    revision: 1,
+  });
+  for (const text of ["one", "two", "three"]) answerBuffer.keep(local, "s1", "A", copy(text));
+  assert.equal(answerBuffer.readKept(local, "s1", "A").droppedOldest, undefined);
+  answerBuffer.keep(local, "s1", "A", copy("two")); // already kept: not added again
+  assert.equal(answerBuffer.readKept(local, "s1", "A").more, 2);
+  answerBuffer.keep(local, "s1", "A", copy("four"));
+  const newest = answerBuffer.readKept(local, "s1", "A");
+  assert.equal(newest.files[0].content, "four");
+  assert.equal(newest.more, 2);
+  assert.equal(newest.droppedOldest, true);
+  // An older single kept copy is still read.
+  local.setItem("ams_contest_answer_kept:s1:B", JSON.stringify(copy("legacy")));
+  assert.equal(answerBuffer.readKept(local, "s1", "B").files[0].content, "legacy");
 });
 
 // Mutation N3: when the buffer write at restore fails, no confirmed record is

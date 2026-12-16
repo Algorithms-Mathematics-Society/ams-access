@@ -90,8 +90,10 @@ function room() {
     setUnsavedOnDevice: (value) => {
       state.unsaved = value;
     },
-    clearKeptDraft: answerBuffer.clearKept,
     keepDraft: answerBuffer.keep,
+    readKeptDraft: answerBuffer.readKept,
+    dropNewestKeptDraft: answerBuffer.dropNewestKept,
+    swapKeptDraft: answerBuffer.swapKept,
     setKeptDrafts: (update) => {
       state.keptDrafts = typeof update === "function" ? update(state.keptDrafts) : update;
     },
@@ -192,9 +194,9 @@ test("text typed in a held problem is reported as not saved on this device", () 
   assert.equal(answerBuffer.read(r.store, "s1", "B"), null);
 });
 
-// V23: Restore deletes the durable kept copy only after the restored text is
-// in the buffer. If that write fails, the kept copy and the notice stay.
-test("a Restore whose buffer write fails keeps the kept copy and the notice", () => {
+// V23 and the model check's Restore swap: a Restore that cannot write leaves
+// everything as it was: the kept copy, the notice, the editor and the buffer.
+test("a Restore whose writes fail changes nothing and keeps the kept copy", () => {
   const r = room();
   r.type("device text", 2);
   const opened = r.restore({ source: "server text", language: "cpp", client_revision: 5 });
@@ -202,32 +204,36 @@ test("a Restore whose buffer write fails keeps the kept copy and the notice", ()
   assert.ok(answerBuffer.readKept(r.store, "s1", "B"));
   r.storage.full = true;
   r.api().restoreKeptDraft("B");
-  assert.ok(answerBuffer.readKept(r.store, "s1", "B"), "the kept copy was deleted");
-  assert.ok(r.state.keptDrafts.B, "the notice was closed");
-  assert.equal(r.state.keptDrafts.B.restoreFailed, true);
-  assert.deepEqual(r.state.unsaved, ["B"]);
+  assert.equal(answerBuffer.readKept(r.store, "s1", "B").files[0].content, "device text");
+  assert.equal(r.state.keptDrafts.B.restoreFailed, true, "the notice says it failed");
+  assert.equal(answerBuffer.read(r.store, "s1", "B").files[0].content, "server text");
   r.storage.full = false;
   r.api().restoreKeptDraft("B");
-  assert.equal(answerBuffer.readKept(r.store, "s1", "B"), null);
-  assert.deepEqual(r.state.keptDrafts, {});
+  // Swapped: the device text in the buffer, the server text kept.
   assert.equal(answerBuffer.read(r.store, "s1", "B").files[0].content, "device text");
+  assert.equal(answerBuffer.readKept(r.store, "s1", "B").files[0].content, "server text");
   assert.deepEqual(r.state.unsaved, []);
 });
 
 // Mutation survivors of this round, each with a sequence where only that
 // mechanism stands between the device and a wrong outcome.
 
-// N26: a Restore whose write fails still releases the hold, so later typing
-// is written as soon as storage allows.
-test("a held problem whose Restore write fails is no longer held", () => {
+// N26 with the swap: a held problem stays held while its Restore cannot
+// write (nothing changed); once it can, Restore releases the hold and the
+// code typed afterwards is saved.
+test("a held problem is released by the Restore that succeeds", () => {
   const r = room();
   r.type("device text", 2);
   r.storage.full = true;
   r.restore({ source: "server text", language: "cpp", client_revision: 5 });
   assert.equal(r.shared.heldDraftsRef.current.has("B"), true);
   r.api().restoreKeptDraft("B");
-  assert.equal(r.shared.heldDraftsRef.current.has("B"), false);
+  assert.equal(r.shared.heldDraftsRef.current.has("B"), true, "nothing changed");
   r.storage.full = false;
+  r.api().restoreKeptDraft("B");
+  assert.equal(r.shared.heldDraftsRef.current.has("B"), false);
+  assert.equal(answerBuffer.read(r.store, "s1", "B").files[0].content, "device text");
+  assert.equal(answerBuffer.readKept(r.store, "s1", "B").files[0].content, "server text");
   r.state.screen = "typed after storage freed";
   assert.equal(r.api().writeLocalAnswerBuffer(), true);
 });

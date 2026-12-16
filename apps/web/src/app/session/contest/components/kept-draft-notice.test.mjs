@@ -68,29 +68,39 @@ test("a locked editor offers no restore and says the code stays kept", () => {
 });
 
 // V23: Restore put the code in the editor but the device write failed.
-test("a failed Restore says the code is shown, not yet saved, and still kept", () => {
+test("a failed Restore says nothing changed and the copy stays kept", () => {
   const banner = exported.KeptDraftNotice({
     onRestore: () => {},
     onDismiss: () => {},
     restoreFailed: true,
   });
-  assert.match(sentence(banner), /in the editor but could not be saved on this device yet/);
-  assert.match(sentence(banner), /stays kept here/);
+  assert.match(
+    sentence(banner),
+    /could not be restored: this device could not save it, so nothing was changed/
+  );
+  assert.match(sentence(banner), /stays kept/);
   assert.match(sentence(banner), /Restore again to retry/);
 });
 
-// Review round 5, F6: only one copy is kept; when it replaced an earlier one,
-// the notice says so rather than claiming the earlier code is still kept.
-test("a kept copy that replaced an earlier one says so", () => {
+// Model check (D4): kept copies form a list; the notice says how many older
+// copies exist, when the oldest was dropped, that Restore swaps, and what
+// Dismiss discards.
+test("the notice counts older copies and says what Restore and Dismiss do", () => {
   const banner = exported.KeptDraftNotice({
     onRestore: () => {},
     onDismiss: () => {},
-    replacedEarlier: true,
+    more: 2,
+    droppedOldest: true,
   });
+  assert.match(sentence(banner), /2 older copies are kept too/);
+  assert.match(sentence(banner), /oldest kept copy was dropped to make room/);
   assert.match(
     sentence(banner),
-    /replaces code kept from an earlier restore, which is no longer kept/
+    /Restore swaps it with the code in the editor, which is kept in its place/
   );
+  assert.match(sentence(banner), /Dismiss discards this copy/);
+  const one = exported.KeptDraftNotice({ onRestore: () => {}, onDismiss: () => {}, more: 1 });
+  assert.match(sentence(one), /1 older copy is kept too/);
   const plain = exported.KeptDraftNotice({ onRestore: () => {}, onDismiss: () => {} });
-  assert.doesNotMatch(sentence(plain), /earlier restore/);
+  assert.doesNotMatch(sentence(plain), /older|dropped/);
 });

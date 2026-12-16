@@ -7,6 +7,7 @@ import {
   read,
   readKept,
   readRecords,
+  type KeptAnswer,
   sameContent,
   serverIsOurs,
   write,
@@ -138,17 +139,15 @@ export function restoreProblem(
         )
       : null;
   const workspace = restoreDraftWorkspace(questionId, mainName, buffered, server, ours);
-  let kept = readKept(store, sessionId, questionId);
+  let kept: KeptAnswer | null = readKept(store, sessionId, questionId);
   let held = false;
   if (workspace?.superseded && buffered) {
-    // One copy is kept, the newest. Replacing different code kept by an
-    // earlier restore is recorded, so the notice can say so.
-    const replacedEarlier =
-      kept !== null &&
-      JSON.stringify(kept.files.map((file) => [file.name, file.content])) !==
-        JSON.stringify(buffered.files.map((file) => [file.name, file.content]));
-    held = !keep(store, sessionId, questionId, buffered, replacedEarlier);
-    kept = replacedEarlier ? { ...buffered, replacedEarlier: true } : buffered;
+    // Kept beside any code kept earlier, never over it (see `keep`). If it
+    // cannot be stored it is offered from memory and the problem is held.
+    held = !keep(store, sessionId, questionId, buffered);
+    kept = held
+      ? { ...buffered, ...(kept ? { more: (kept.more ?? 0) + 1 } : {}), inMemory: true }
+      : readKept(store, sessionId, questionId);
   }
   if (!held && server && serverFingerprint !== undefined && workspace && !workspace.recovered) {
     held = !write(store, sessionId, questionId, {

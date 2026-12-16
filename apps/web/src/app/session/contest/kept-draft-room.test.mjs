@@ -7,7 +7,7 @@ import * as answerBuffer from "./answer-buffer.ts";
 // Review F5 (M4): the room's own restore and dismiss handlers, and the
 // notice's wiring into the editor, not only the notice component.
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
-const from = client.indexOf("  function dismissKeptDraft(");
+const from = client.indexOf("  function offerKeptDraft(");
 const to = client.indexOf("  function clearLocalAnswerBuffer(", from);
 assert.ok(from >= 0 && to > from);
 const handlers = ts.transpileModule(client.slice(from, to), {
@@ -56,7 +56,16 @@ function room({ locked = false, held = false } = {}) {
     normalizeLanguageLabel: (label) => label,
     activeContent: answerBuffer.activeContent,
     writeAnswerBuffer: answerBuffer.write,
-    clearKeptDraft: answerBuffer.clearKept,
+    keepDraft: answerBuffer.keep,
+    readKeptDraft: answerBuffer.readKept,
+    dropNewestKeptDraft: answerBuffer.dropNewestKept,
+    swapKeptDraft: answerBuffer.swapKept,
+    activeDraftSnapshot: () => ({
+      language: "cpp17",
+      files: state.questionFiles.A,
+      fileId: "A:main",
+      source: state.questionFiles.A[0].content,
+    }),
     draftRevisionsRef: { current: { A: 5 } },
     heldDraftsRef: { current: new Set(held ? ["A"] : []) },
     questions: [{ id: "A" }],
@@ -70,23 +79,53 @@ function room({ locked = false, held = false } = {}) {
       return true;
     },
   };
-  const api = new Function(
-    ...Object.keys(context),
-    `${handlers}; return { restoreKeptDraft, dismissKeptDraft };`
-  )(...Object.values(context));
-  return { api, state, store, context };
+  // A fresh render's handlers: they close over the kept drafts of that render.
+  const fresh = () =>
+    new Function(
+      ...Object.keys(context),
+      `${handlers}; return { restoreKeptDraft, dismissKeptDraft };`
+    )(...Object.values({ ...context, keptDrafts: state.keptDrafts }));
+  return {
+    get api() {
+      return fresh();
+    },
+    state,
+    store,
+    context,
+  };
 }
 
-test("Restore puts the kept code back in the editor and the buffer, and clears it", () => {
+// Model check (D1, explicit Restore, 7 events): Restore replaced newer code
+// in the editor and it was gone everywhere. Restore now swaps: the editor's
+// code becomes the kept copy offered, so Restore undoes itself.
+test("Restore swaps the kept code with the editor's, which is kept in its place", () => {
   const r = room();
+  r.state.questionFiles.A = [{ id: "A:main", name: "main.cpp", content: "newer edits" }];
   r.api.restoreKeptDraft("A");
   assert.equal(r.state.questionFiles.A[0].content, "device code");
   assert.equal(r.state.language, "C++17");
   const buffer = answerBuffer.read(r.store, "s1", "A");
   assert.equal(buffer.files[0].content, "device code");
   assert.equal(buffer.revision, 5, "at the room's revision, so the next backup sends it");
-  assert.equal(answerBuffer.readKept(r.store, "s1", "A"), null);
-  assert.deepEqual(r.state.keptDrafts, {});
+  assert.equal(answerBuffer.readKept(r.store, "s1", "A").files[0].content, "newer edits");
+  assert.equal(r.state.keptDrafts.A.files[0].content, "newer edits");
+  // Restore again: back to the newer edits, the device code kept.
+  r.api.restoreKeptDraft("A");
+  assert.equal(r.state.questionFiles.A[0].content, "newer edits");
+  assert.equal(answerBuffer.read(r.store, "s1", "A").files[0].content, "newer edits");
+  assert.equal(answerBuffer.readKept(r.store, "s1", "A").files[0].content, "device code");
+});
+
+test("Restore that cannot save changes nothing and keeps everything", () => {
+  const r = room();
+  r.state.questionFiles.A = [{ id: "A:main", name: "main.cpp", content: "newer edits" }];
+  r.store.setItem = () => {
+    throw new Error("QuotaExceededError");
+  };
+  r.api.restoreKeptDraft("A");
+  assert.equal(r.state.questionFiles.A[0].content, "newer edits");
+  assert.equal(r.state.keptDrafts.A.restoreFailed, true);
+  assert.equal(answerBuffer.readKept(r.store, "s1", "A").files[0].content, "device code");
 });
 
 test("Restore does nothing after the bell; the code stays kept", () => {
@@ -101,6 +140,7 @@ test("dismissing discards the kept code and lets a held problem save again", () 
   const r = room({ held: true });
   r.api.dismissKeptDraft("A");
   assert.equal(answerBuffer.readKept(r.store, "s1", "A"), null);
+  assert.deepEqual(r.state.keptDrafts, {});
   assert.equal(r.context.heldDraftsRef.current.has("A"), false);
   assert.equal(r.state.writes, 1, "what is on screen is saved on this device");
 });
@@ -120,7 +160,7 @@ test("the notice is wired to the problem on screen and to the room's handlers", 
   )(
     { createElement: (type, props) => ({ type, props }) },
     "KeptDraftNotice",
-    { B: { replacedEarlier: true } },
+    { B: { more: 2, droppedOldest: true } },
     "B",
     (label) => calls.push(["restore", label]),
     (label) => calls.push(["dismiss", label]),
@@ -129,7 +169,8 @@ test("the notice is wired to the problem on screen and to the room's handlers", 
   );
   assert.equal(element.type, "KeptDraftNotice");
   assert.equal(element.props.onlyInMemory, true);
-  assert.equal(element.props.replacedEarlier, true);
+  assert.equal(element.props.more, 2);
+  assert.equal(element.props.droppedOldest, true);
   assert.equal(element.props.locked, true);
   element.props.onRestore();
   element.props.onDismiss();
@@ -146,4 +187,22 @@ test("Restore of a held problem releases the hold", () => {
   r.api.restoreKeptDraft("A");
   assert.equal(r.context.heldDraftsRef.current.has("A"), false);
   assert.equal(answerBuffer.read(r.store, "s1", "A").files[0].content, "device code");
+});
+
+// Dismiss discards only the copy offered; an older kept copy is offered next.
+test("Dismiss discards the offered copy and offers the next one", () => {
+  const r = room();
+  answerBuffer.keep(r.store, "s1", "A", {
+    language: "cpp17",
+    files: [{ id: "A:main", name: "main.cpp", content: "newer device code" }],
+    activeFileId: "A:main",
+    savedAtMs: 0,
+    revision: 4,
+  });
+  r.state.keptDrafts = { A: answerBuffer.readKept(r.store, "s1", "A") };
+  assert.equal(r.state.keptDrafts.A.more, 1);
+  r.api.dismissKeptDraft("A");
+  assert.equal(r.state.keptDrafts.A.files[0].content, "device code");
+  r.api.dismissKeptDraft("A");
+  assert.deepEqual(r.state.keptDrafts, {});
 });

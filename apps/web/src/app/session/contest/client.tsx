@@ -243,11 +243,14 @@ import {
 import {
   activeContent,
   clear as clearAnswerBuffer,
-  clearKept as clearKeptDraft,
+  dropNewestKept as dropNewestKeptDraft,
+  keep as keepDraft,
   noteConfirmed as noteDraftConfirmed,
   noteSend as noteDraftSend,
   read as readAnswerBuffer,
+  readKept as readKeptDraft,
   readRecords as readDraftRecords,
+  swapKept as swapKeptDraft,
   write as writeAnswerBuffer,
   type BufferedAnswer,
   type KeptAnswer,
@@ -2845,54 +2848,83 @@ export default function ContestPageClient() {
     setUnsavedOnDevice(next);
   }
 
-  function dismissKeptDraft(questionId: string) {
-    if (sessionId) clearKeptDraft(localStorage, sessionId, questionId);
+  // Offers the next kept copy of a problem (the newest still kept), if any.
+  function offerKeptDraft(questionId: string) {
+    const next = sessionId ? readKeptDraft(localStorage, sessionId, questionId) : null;
     setKeptDrafts((previous) => {
-      const next = { ...previous };
-      delete next[questionId];
-      return next;
+      const all = { ...previous };
+      if (next) all[questionId] = next;
+      else delete all[questionId];
+      return all;
     });
+  }
+
+  // Dismiss discards the copy offered, and only that one; an older kept copy
+  // is offered next. A copy held only in memory was never stored.
+  function dismissKeptDraft(questionId: string) {
+    if (sessionId && !keptDrafts[questionId]?.inMemory)
+      dropNewestKeptDraft(localStorage, sessionId, questionId);
+    offerKeptDraft(questionId);
     // A held problem saves again from here, starting with what is on screen.
     if (heldDraftsRef.current.delete(questionId) && questions[activeQ]?.id === questionId)
       writeLocalAnswerBuffer();
   }
 
-  // Puts the code kept aside at restore back in the editor, and in the buffer
-  // at the room's revision, so the next backup sends it.
+  // Restore swaps the kept code with the code in the editor, which is kept in
+  // its place, so Restore can always be undone (see `swapKept`). Nothing on
+  // screen or on this device changes unless every write succeeds.
   function restoreKeptDraft(questionId: string) {
     const kept = keptDrafts[questionId];
     // After the bell the editor is not changed; the code stays kept.
     if (!kept || !sessionId || editorLocked) return;
-    setQuestionFiles((previous) => ({ ...previous, [questionId]: kept.files }));
-    setQuestionActiveFile((previous) => ({ ...previous, [questionId]: kept.activeFileId }));
-    const { entrypoint } = kept;
-    if (entrypoint)
-      setQuestionEntrypoints((previous) => ({ ...previous, [questionId]: entrypoint }));
-    const label = Object.entries(LANGUAGE_ID_MAP).find(([, id]) => id === kept.language)?.[0];
-    if (label) setSelectedLanguage(normalizeLanguageLabel(label));
-    setSavedAnswers((previous) => ({
-      ...previous,
-      [questionId]: { language: kept.language, content: activeContent(kept) },
-    }));
-    heldDraftsRef.current.delete(questionId);
-    const saved = writeAnswerBuffer(localStorage, sessionId, questionId, {
-      language: kept.language,
-      files: kept.files,
-      activeFileId: kept.activeFileId,
-      ...(entrypoint ? { entrypoint } : {}),
+    const revision = draftRevisionsRef.current[questionId] ?? 0;
+    const draft = activeDraftSnapshot();
+    const current: BufferedAnswer = {
+      language: draft.language,
+      files: draft.files,
+      activeFileId: draft.fileId,
+      ...(questions[activeQ]?.multi_file_enabled && draft.entrypoint
+        ? { entrypoint: draft.entrypoint }
+        : {}),
       savedAtMs: Date.now(),
-      revision: draftRevisionsRef.current[questionId] ?? 0,
-    });
-    markUnsavedOnDevice(questionId, !saved);
-    // The kept copy is deleted only once the restored code is in the buffer.
-    if (!saved) {
+      revision,
+    };
+    const writeRestored = (restored: BufferedAnswer) =>
+      writeAnswerBuffer(localStorage, sessionId, questionId, {
+        language: restored.language,
+        files: restored.files,
+        activeFileId: restored.activeFileId,
+        ...(restored.entrypoint ? { entrypoint: restored.entrypoint } : {}),
+        savedAtMs: Date.now(),
+        revision,
+      });
+    const restored = kept.inMemory
+      ? keepDraft(localStorage, sessionId, questionId, current) && writeRestored(kept)
+        ? kept
+        : null
+      : swapKeptDraft(localStorage, sessionId, questionId, current, writeRestored);
+    if (!restored) {
       setKeptDrafts((previous) => ({
         ...previous,
         [questionId]: { ...kept, restoreFailed: true },
       }));
       return;
     }
-    dismissKeptDraft(questionId);
+    heldDraftsRef.current.delete(questionId);
+    markUnsavedOnDevice(questionId, false);
+    setQuestionFiles((previous) => ({ ...previous, [questionId]: restored.files }));
+    setQuestionActiveFile((previous) => ({ ...previous, [questionId]: restored.activeFileId }));
+    const { entrypoint } = restored;
+    if (entrypoint)
+      setQuestionEntrypoints((previous) => ({ ...previous, [questionId]: entrypoint }));
+    const label = Object.entries(LANGUAGE_ID_MAP).find(([, id]) => id === restored.language)?.[0];
+    if (label) setSelectedLanguage(normalizeLanguageLabel(label));
+    setSavedAnswers((previous) => ({
+      ...previous,
+      [questionId]: { language: restored.language, content: activeContent(restored) },
+    }));
+    // The editor's previous code is now the copy offered: Restore undoes.
+    offerKeptDraft(questionId);
   }
 
   function clearLocalAnswerBuffer(questionId: string) {
@@ -6301,7 +6333,8 @@ export default function ContestPageClient() {
                       onDismiss={() => dismissKeptDraft(currentQId)}
                       onlyInMemory={heldDraftsRef.current.has(currentQId)}
                       restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}
-                      replacedEarlier={keptDrafts[currentQId]?.replacedEarlier === true}
+                      more={keptDrafts[currentQId]?.more ?? 0}
+                      droppedOldest={keptDrafts[currentQId]?.droppedOldest === true}
                       locked={editorLocked}
                     />
                   )}
