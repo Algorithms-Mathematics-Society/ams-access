@@ -166,17 +166,40 @@ export type DraftCopy = { revision: number; fingerprint: string };
  */
 export type DraftRecords = { confirmed?: DraftCopy; sent?: DraftCopy[] };
 
-/** How many unanswered sends are remembered. */
-const SENT_KEPT = 8;
+/** How many unanswered sends are remembered (each record is about 50 bytes,
+ * so 64 take about 3 KB). */
+const SENT_KEPT = 64;
 
 export function recordsKey(sessionId: string, questionId: string): string {
   return `${RECORDS_PREFIX}:${sessionId}:${questionId}`;
 }
 
+/**
+ * A fingerprint as the records keep it: a 53-bit hash and the length, not the
+ * code itself, so the records stay small (they were the first key to fail
+ * under storage pressure, holding the code up to nine times). Records written
+ * before kept the full fingerprint, which never starts with "#"; it is hashed
+ * when read, so a sitting that spans the upgrade still matches.
+ */
+export function recordFingerprint(fingerprint: string): string {
+  if (fingerprint.startsWith("#")) return fingerprint;
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < fingerprint.length; i++) {
+    const code = fingerprint.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const hash = 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  return `#${hash.toString(36)}.${fingerprint.length.toString(36)}`;
+}
+
 function copyOf(value: unknown): DraftCopy | undefined {
   const copy = value as Partial<DraftCopy> | null;
   return copy && Number.isSafeInteger(copy.revision) && typeof copy.fingerprint === "string"
-    ? { revision: copy.revision as number, fingerprint: copy.fingerprint }
+    ? { revision: copy.revision as number, fingerprint: recordFingerprint(copy.fingerprint) }
     : undefined;
 }
 
@@ -229,12 +252,13 @@ export function noteSend(
   copy: DraftCopy
 ): number {
   const records = readRecords(store, sessionId, questionId);
+  const fingerprint = recordFingerprint(copy.fingerprint);
   const latest = records.sent?.at(-1);
-  if (latest?.fingerprint === copy.fingerprint) return latest.revision;
+  if (latest?.fingerprint === fingerprint) return latest.revision;
   const sent = (records.sent ?? []).filter((earlier) => earlier.revision !== copy.revision);
   writeRecords(store, sessionId, questionId, {
     ...records,
-    sent: [...sent, copy].slice(-SENT_KEPT),
+    sent: [...sent, { revision: copy.revision, fingerprint }].slice(-SENT_KEPT),
   });
   return copy.revision;
 }
@@ -259,7 +283,9 @@ export function noteConfirmed(
   questionId: string,
   copy: DraftCopy
 ): void {
-  writeRecords(store, sessionId, questionId, { confirmed: copy });
+  writeRecords(store, sessionId, questionId, {
+    confirmed: { revision: copy.revision, fingerprint: recordFingerprint(copy.fingerprint) },
+  });
 }
 
 /**
@@ -281,9 +307,10 @@ export function serverIsOurs(
 ): boolean | null {
   const copies = [...(records.confirmed ? [records.confirmed] : []), ...(records.sent ?? [])];
   if (copies.length === 0) return null;
+  const server = recordFingerprint(serverFingerprint);
   if (
     copies.some(
-      (copy) => copy.revision === serverRevision && copy.fingerprint === serverFingerprint
+      (copy) => copy.revision === serverRevision && recordFingerprint(copy.fingerprint) === server
     )
   )
     return true;

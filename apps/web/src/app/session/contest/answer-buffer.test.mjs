@@ -26,6 +26,7 @@ import {
   read,
   readKept,
   readRecords,
+  recordFingerprint,
   serverIsOurs,
   swapKept,
   write,
@@ -216,11 +217,14 @@ test("the records say whether the server's copy at its revision is this device's
     "ams_contest_answer_records:s:C",
     JSON.stringify({ inFlight: { revision: 3, fingerprint: "f" } })
   );
-  assert.deepEqual(readRecords(store, "s", "C"), { sent: [{ revision: 3, fingerprint: "f" }] });
+  assert.deepEqual(readRecords(store, "s", "C"), {
+    sent: [{ revision: 3, fingerprint: recordFingerprint("f") }],
+  });
   // A reply confirms and clears the copy in flight.
   noteConfirmed(store, "s", "A", { revision: 5, fingerprint: "cpp\nC5" });
+  // Records keep a hash of the fingerprint, not the code.
   assert.deepEqual(readRecords(store, "s", "A"), {
-    confirmed: { revision: 5, fingerprint: "cpp\nC5" },
+    confirmed: { revision: 5, fingerprint: recordFingerprint("cpp\nC5") },
   });
   store.setItem("ams_contest_answer_records:s:B", "{broken");
   assert.deepEqual(readRecords(store, "s", "B"), {});

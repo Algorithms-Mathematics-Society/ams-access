@@ -6,6 +6,8 @@ import ts from "typescript";
 import * as draftWorkspace from "./draft-workspace.ts";
 import * as answerBuffer from "./answer-buffer.ts";
 const { stopsDraftBackup, draftBackup } = draftWorkspace;
+// Records keep a hash of the fingerprint (see `recordFingerprint`).
+const fp = (fingerprint) => answerBuffer.recordFingerprint(fingerprint);
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const start = source.indexOf(
   "  useEffect(() => {",
@@ -491,12 +493,12 @@ test("a successful backup becomes the confirmed copy and clears the one in fligh
   r.tick();
   await flush();
   assert.deepEqual(answerBuffer.readRecords(r.context.localStorage, "s1", "A").sent, [
-    { revision: 5, fingerprint: "cpp\nv1" },
+    { revision: 5, fingerprint: fp("cpp\nv1") },
   ]);
   r.puts[0].resolve({ source: "v1", language: "cpp", client_revision: 5 });
   await flush();
   assert.deepEqual(answerBuffer.readRecords(r.context.localStorage, "s1", "A"), {
-    confirmed: { revision: 5, fingerprint: "cpp\nv1" },
+    confirmed: { revision: 5, fingerprint: fp("cpp\nv1") },
   });
 });
 
@@ -602,9 +604,9 @@ test("a restore of five problems rewrites every opened buffer and backs up only 
   // Records: the server copies opened are confirmed.
   const confirmed = (label) =>
     answerBuffer.readRecords(r.context.localStorage, "s1", label).confirmed;
-  assert.deepEqual(confirmed("B"), { revision: 4, fingerprint: "cpp\nB server newer" });
-  assert.deepEqual(confirmed("D"), { revision: 5, fingerprint: "cpp\nD other device" });
-  assert.deepEqual(confirmed("A"), { revision: 5, fingerprint: "cpp\nA server" });
+  assert.deepEqual(confirmed("B"), { revision: 4, fingerprint: fp("cpp\nB server newer") });
+  assert.deepEqual(confirmed("D"), { revision: 5, fingerprint: fp("cpp\nD other device") });
+  assert.deepEqual(confirmed("A"), { revision: 5, fingerprint: fp("cpp\nA server") });
   // Kept copies only where a different device text lost.
   const kept = (label) =>
     answerBuffer.readKept(r.context.localStorage, "s1", label)?.files[0].content;
@@ -1154,7 +1156,7 @@ test("a restore of several problems with unknown and known origins", async () =>
 });
 
 // Review of #544: a device offline long enough drops its oldest send records
-// (`SENT_KEPT`, 8). The server's revision can then be one it sent and no
+// (`SENT_KEPT`, 64). The server's revision can then be one it sent and no
 // longer records, so nothing is known of that copy: if the code differs, the
 // server's copy opens and the device's code is offered, never hidden.
 function at4(store = new Map()) {
@@ -1181,8 +1183,11 @@ const sentRevisions = (r) =>
 test("A offline past the send records, B saves at a dropped revision: B's copy opens", async () => {
   const store = new Map();
   const a = at4(store);
-  await offline(a, 9); // sends 5..13; 5 is no longer recorded
-  assert.deepEqual(sentRevisions(a), [6, 7, 8, 9, 10, 11, 12, 13]);
+  await offline(a, 65); // sends 5..69; 5 is no longer recorded
+  assert.deepEqual(
+    sentRevisions(a),
+    Array.from({ length: 64 }, (_, i) => i + 6)
+  );
   // The candidate moves to B, which restored 4 and saves newer code at 5.
   const b = at4();
   b.type("A", "B newer");
@@ -1203,9 +1208,9 @@ test("A offline past the send records, B saves at a dropped revision: B's copy o
   assert.deepEqual(moved.puts, [], "the backup sent A's older code over B's newer copy");
 });
 
-test("one device, more than eight sends and none landed: the newest code opens", async () => {
+test("one device, more than 64 sends and none landed: the newest code opens", async () => {
   const a = at4();
-  await offline(a, 9);
+  await offline(a, 65);
   const opened = a.restore({ A: { source: "S4", language: "cpp", client_revision: 4 } });
   assert.equal(opened.A.workspace.files[0].content, "A newest");
   assert.equal(opened.A.workspace.recovered, true);
@@ -1213,8 +1218,8 @@ test("one device, more than eight sends and none landed: the newest code opens",
 });
 
 for (const [sends, recorded] of [
-  [8, true],
-  [9, false],
+  [64, true],
+  [65, false],
 ])
   test(`one device, ${sends} sends, the first landed with its reply lost`, async () => {
     const a = at4();
@@ -1280,8 +1285,8 @@ test("a revision between the confirmed copy and the first send is not this devic
   restored.type("A", "A after the move");
   await failedSend(restored);
   assert.deepEqual(answerBuffer.readRecords(restored.context.localStorage, "s1", "A"), {
-    confirmed: { revision: 5, fingerprint: "cpp\nB at 5" },
-    sent: [{ revision: 7, fingerprint: "cpp\nA after the move" }],
+    confirmed: { revision: 5, fingerprint: fp("cpp\nB at 5") },
+    sent: [{ revision: 7, fingerprint: fp("cpp\nA after the move") }],
   });
   restored.type("A", "A after the move, more");
   const server = { source: "C at 6", language: "cpp", client_revision: 6 };
@@ -1305,7 +1310,7 @@ test("identical code ahead of the server with nothing known is the same copy", (
   // Recorded as confirmed, so later sends build on a copy this device knows.
   assert.deepEqual(answerBuffer.readRecords(r.context.localStorage, "s1", "A").confirmed, {
     revision: 5,
-    fingerprint: "cpp\nsame text",
+    fingerprint: fp("cpp\nsame text"),
   });
 });
 
@@ -1461,4 +1466,79 @@ test("F3: a send that lands late after a relaunch does not hold back newer code"
   const opened = room(["A"], store).restore({ A: server });
   assert.equal(opened.A.workspace.files[0].content, "t2");
   assert.equal(opened.A.kept, null);
+});
+
+// Review of #544, nit 2: records stored the full source as the fingerprint
+// (the confirmed copy and every send), so under storage pressure they were
+// the first key to fail, and a failed record write now shows the notice on
+// relaunch. They store a short hash; records in the old full form still match.
+test("records in the old full-source form still match the server's copy", () => {
+  const store = new Map();
+  store.set(
+    "ams_contest_answer_records:s1:A",
+    JSON.stringify({ confirmed: { revision: 4, fingerprint: "cpp\nS4" } })
+  );
+  const r = room(["A"], store);
+  r.context.draftRevisionsRef.current.A = 4;
+  r.type("A", "S4 and typing after it");
+  const opened = room(["A"], store).restore({
+    A: { source: "S4", language: "cpp", client_revision: 4 },
+  });
+  assert.equal(opened.A.workspace.files[0].content, "S4 and typing after it");
+  assert.equal(opened.A.kept, null, "no notice for a sitting that spans the upgrade");
+  // An old-form unanswered send of the same code is sent again at its revision.
+  store.set(
+    "ams_contest_answer_records:s1:B",
+    JSON.stringify({ sent: [{ revision: 7, fingerprint: "cpp\nB code" }] })
+  );
+  const local = room(["B"], store).context.localStorage;
+  assert.equal(
+    answerBuffer.noteSend(local, "s1", "B", { revision: 8, fingerprint: "cpp\nB code" }),
+    7
+  );
+});
+
+test("records are small whatever the code's size, and keep 64 sends", () => {
+  const store = new Map();
+  const local = room(["A"], store).context.localStorage;
+  const big = `cpp\n${"x".repeat(50_000)}`;
+  answerBuffer.noteConfirmed(local, "s1", "A", { revision: 1, fingerprint: big });
+  for (let revision = 2; revision <= 71; revision++)
+    answerBuffer.noteSend(local, "s1", "A", { revision, fingerprint: `${big}${revision}` });
+  const records = answerBuffer.readRecords(local, "s1", "A");
+  assert.equal(records.sent.length, 64);
+  assert.equal(records.sent[0].revision, 8);
+  const bytes = store.get("ams_contest_answer_records:s1:A").length;
+  assert.ok(bytes < 64 * 60, `records take ${bytes} bytes`);
+  assert.equal(
+    answerBuffer.serverIsOurs(records, 1, big),
+    true,
+    "the confirmed copy still matches by its hash"
+  );
+  assert.equal(answerBuffer.serverIsOurs(records, 71, `${big}71`), true);
+  assert.equal(answerBuffer.serverIsOurs(records, 71, `${big}70`), false);
+});
+
+test("under storage pressure the records still fit and no notice is shown", async () => {
+  // A device with room for about one copy of the code beside the buffer.
+  const code = "x".repeat(4_000);
+  const map = new Map();
+  const used = () => [...map.values()].reduce((sum, value) => sum + value.length, 0);
+  const store = {
+    get: (key) => map.get(key),
+    set: (key, value) => {
+      const before = map.get(key)?.length ?? 0;
+      if (used() - before + String(value).length > 7_000) throw new Error("QuotaExceededError");
+      return map.set(key, value);
+    },
+    delete: (key) => map.delete(key),
+  };
+  const server = { source: code, language: "cpp", client_revision: 4 };
+  const r = room(["A"], store);
+  r.restore({ A: server }); // opens the server's copy; records it as confirmed
+  r.type("A", `${code} and more`);
+  await failedSend(r);
+  const opened = room(["A"], store).restore({ A: server });
+  assert.equal(opened.A.workspace.files[0].content, `${code} and more`);
+  assert.equal(opened.A.kept, null, "a record that did not fit showed a notice");
 });
