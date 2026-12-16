@@ -361,3 +361,57 @@ await new Promise((r) => setImmediate(r));
 assert.equal(detail(render(true, "other-contest")).props.profile, null, "team change clears");
 assert.equal(stacksCount(), beforeReopen + 1, "other team fetches its own profile");
 console.log("benchmark profile cache passes");
+
+// B-12: ams-api's `waiting` is "not dispatched yet" and `queued` is "in
+// progress". The two captions were the other way round in both panels.
+{
+  const { openRunCaption } = await import("./team-benchmarks.ts");
+  const { readFileSync } = await import("node:fs");
+  const waiting = openRunCaption("waiting"),
+    queued = openRunCaption("queued");
+  assert.match(waiting.text, /^Not started yet\./);
+  assert.doesNotMatch(`${waiting.label} ${waiting.text}`, /Measuring|Being measured/);
+  assert.equal(waiting.label, "Waiting to start");
+  assert.match(queued.text, /^Being measured\./);
+  assert.equal(queued.label, "Measuring");
+  // Each panel's run detail, rendered for an open run in either status.
+  const solo = await import("./solo-benchmarks.ts");
+  for (const name of ["SoloBenchmarks", "TeamBenchmarks"]) {
+    const panel = readFileSync(
+      new URL(`../app/session/contest/components/${name}.tsx`, import.meta.url),
+      "utf8"
+    );
+    const exported = {};
+    new Function(
+      "require",
+      "exports",
+      ts.transpileModule(`${panel}\nexports.RunDetailForTest = RunDetail;`, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+      }).outputText
+    )((module) => {
+      if (module === "react") return react;
+      if (module === "react/jsx-runtime")
+        return {
+          jsx: (type, props) => ({ type, props }),
+          jsxs: (type, props) => ({ type, props }),
+        };
+      if (module.includes("team-benchmarks")) return helpers;
+      if (module.includes("solo-benchmarks")) return solo;
+      return new Proxy({}, { get: (_, key) => String(key) });
+    }, exported);
+    for (const status of ["waiting", "queued"]) {
+      const tree = exported.RunDetailForTest({
+        run: { status, revision: 1, parts: [], speedup: null },
+        profile: null,
+        profiling: false,
+      });
+      const bar = nodes(tree).find((node) => node.type === "ProgressBar");
+      const caption = nodes(tree).find(
+        (node) => node.type === "Text" && node.props?.children === openRunCaption(status).text
+      );
+      assert.equal(bar?.props.label, openRunCaption(status).label, `${name} ${status}`);
+      assert.ok(caption, `${name} ${status}: caption not shown`);
+    }
+  }
+  console.log("open run captions match the server's statuses");
+}

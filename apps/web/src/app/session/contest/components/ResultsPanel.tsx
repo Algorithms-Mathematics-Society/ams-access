@@ -3,7 +3,12 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { Button } from "@astryxdesign/core/Button";
-import { resultSummary, candidateCheckFailed, pointsLabel } from "../result-summary";
+import {
+  resultSummary,
+  candidateCheckFailed,
+  pointsLabel,
+  RUN_FAILED_NOTE,
+} from "../result-summary";
 import { outputText } from "../execution-output";
 import { GATE_KIND } from "../family-summary";
 import { behaviourLanguage, ruleLanguage, shortChip } from "../rule-language";
@@ -135,9 +140,11 @@ export function ResultsPanel({
   customRun = false,
   examples,
   emptyHint,
+  noSamples = false,
   onRunAsCustom,
   cpScoring = null,
   points = null,
+  failureNote = null,
 }: {
   tests: TestRow[] | null | undefined;
   /** The overall verdict. Null while judging. */
@@ -164,10 +171,15 @@ export function ResultsPanel({
    *  the candidate already has both. */
   examples?: WorkedExample[];
   emptyHint: string;
+  /** The problem has no sample tests: a Run is checked against the hidden
+   *  tests and comes back with their verdict and no rows (audit D-04). */
+  noSamples?: boolean;
   /** A Polygon problem's scoring: names the first failing test like a
    *  Codeforces verdict, and (IOI) shows the points this attempt earned. */
   cpScoring?: "icpc" | "ioi" | null;
   points?: number | null;
+  /** The server's sentence about a submission it could not judge. */
+  failureNote?: string | null;
 }) {
   const rows = useMemo(() => tests ?? [], [tests]);
   const ordinals = useMemo(() => sampleOrdinals(rows), [rows]);
@@ -244,8 +256,10 @@ export function ResultsPanel({
         tone: "unknown",
         explanation: "No expected output was provided.",
       }
-    : resultSummary(verdict, Boolean(compileFailed));
+    : resultSummary(verdict, Boolean(compileFailed), submitted ? failureNote : RUN_FAILED_NOTE);
   const judgedCount = customRun ? rows.filter((row) => row.verdict).length : rows.length;
+  // A Run with no sample tests: the hidden tests' verdict and nothing else.
+  const hiddenRun = noSamples && !submitted && !customRun && judgedCount === 0;
   const headline =
     cpScoring && submitted && summary.tone === "failure"
       ? withFailedTest(summary.title, rows)
@@ -288,7 +302,7 @@ export function ResultsPanel({
             {pointsLabel(points)}
           </Text>
         )}
-        {typeof runtimeMs === "number" && (
+        {typeof runtimeMs === "number" && !hiddenRun && (
           <Text type="supporting" color="secondary">
             Runtime: {runtimeMs} ms
           </Text>
@@ -304,6 +318,13 @@ export function ResultsPanel({
           </Text>
         )}
       </HStack>
+
+      {hiddenRun && !isRunning && verdict && (
+        <Text type="supporting" color="secondary">
+          This problem has no sample tests, so this Run was checked against the hidden tests and is
+          not a submission. Submit to score.
+        </Text>
+      )}
 
       {summary.explanation && (
         <Text type="supporting" color="secondary">

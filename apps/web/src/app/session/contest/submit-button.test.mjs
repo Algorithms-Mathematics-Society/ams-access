@@ -25,8 +25,14 @@ const allStates = () => {
   return out;
 };
 
-test("label set is exactly {Submit, Submitting, Judging…, Submit Failed} — never a save label", () => {
-  const allowed = new Set(["Submit", "Submitting", "Judging…", "Submit Failed"]);
+test("label set is exactly {Submit, Submitting, Judging…, Submit Failed, Send earlier code again}, never a save label", () => {
+  const allowed = new Set([
+    "Submit",
+    "Submitting",
+    "Judging…",
+    "Submit Failed",
+    "Send earlier code again",
+  ]);
   for (const s of allStates()) {
     const v = deriveSubmitButton(s);
     assert.ok(allowed.has(v.label), `label ${v.label} not allowed for ${JSON.stringify(s)}`);
@@ -87,4 +93,19 @@ test("module source contains no save-state identifiers (decoupled by constructio
 test("sensitivity fixture: the detector bites on a save field", () => {
   assert.ok(SAVE_IDENTIFIERS.test("saving: boolean;"), "detector must flag a saving field");
   assert.ok(SAVE_IDENTIFIERS.test("state.saveError"), "detector must flag saveError reads");
+});
+
+// Review F3: after the announcement that a kept key will re-send earlier code,
+// the button says what the next press does.
+test("an armed replay is labelled for what it sends", () => {
+  assert.equal(deriveSubmitButton(S({ armedReplay: true })).label, "Send earlier code again");
+  assert.equal(
+    deriveSubmitButton(S({ armedReplay: true, submissionError: "x" })).label,
+    "Send earlier code again"
+  );
+  assert.equal(
+    deriveSubmitButton(S({ armedReplay: true, isSubmitting: true })).label,
+    "Submitting"
+  );
+  assert.equal(deriveSubmitButton(S({ armedReplay: false })).label, "Submit");
 });

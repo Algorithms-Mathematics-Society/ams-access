@@ -254,6 +254,29 @@ function homeSignOutHandler(context, name = "signOut") {
   );
 }
 
+test("home sign-out asks first when the only local work is code kept aside", () => {
+  setToken("draft-owner");
+  const key = "ams_contest_answer_kept:session:question";
+  localStorage.setItem(key, "code a newer server copy replaced");
+  let confirmed = false;
+  const handler = homeSignOutHandler(
+    {
+      localStorage,
+      setConfirmDiscardOpen: (value) => {
+        confirmed = value;
+      },
+      signOut: () => {
+        throw new Error("signed out without asking");
+      },
+    },
+    "handleSignOut"
+  );
+  handler();
+  assert.equal(confirmed, true);
+  assert.equal(localStorage.getItem(key), "code a newer server copy replaced");
+  localStorage.removeItem(key);
+});
+
 test("home sign-out preserves draft confirmation before credential teardown", () => {
   setToken("draft-owner");
   const key = bufferKey("session", "question");

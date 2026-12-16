@@ -117,6 +117,25 @@ export function benchmarkStatus(run: BenchmarkRun): string {
     )[run.status] ?? "Measurement unavailable"
   );
 }
+/**
+ * What to say under a run that has not finished, in ams-api's meaning of the
+ * two open statuses (`db/models/benchmark.py`, `api/routes/teams.py`
+ * `_RUN_ERRORS`): `waiting` has not been dispatched (a run in flight, the
+ * cooldown, or a setup fault the server retries); `queued` has been dispatched
+ * and is in progress. The panels had the two the wrong way round, so a run the
+ * server had not sent anywhere was captioned "Measuring".
+ */
+export function openRunCaption(status: string): { label: string; text: string } {
+  return status === "queued"
+    ? {
+        label: "Measuring",
+        text: "Being measured. Runs take turns on one quiet measurement machine so that timings compare; the harness then discards a warm-up and takes the median of several runs.",
+      }
+    : {
+        label: "Waiting to start",
+        text: "Not started yet. Runs are measured one at a time, after the previous run and a short cooldown. This updates by itself when the measurement starts.",
+      };
+}
 /** Pending/noisy points are deliberately excluded from the measured trend. */
 /** A duration in nanoseconds in the largest unit that keeps it readable. */
 export function formatDuration(nanoseconds: number): string {

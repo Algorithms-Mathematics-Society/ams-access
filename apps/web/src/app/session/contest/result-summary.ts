@@ -10,7 +10,23 @@ const WORDS: Record<string, string> = {
   PE: "Presentation error",
   ILE: "Idleness limit exceeded",
 };
-export function resultSummary(verdict: string | null | undefined, compileFailed = false) {
+/** Under a Run the judge could not finish. Nothing was submitted, so there is
+ *  no attempt to count and nothing to ask an invigilator about. */
+export const RUN_FAILED_NOTE =
+  "The judge could not finish this run. Nothing was submitted and nothing counts against you. Run your code again.";
+
+/**
+ * `failureNote` is what to say when judging never completed: the server's own
+ * sentence for a FAILED submission (`error_message`: it was not counted, submit
+ * again), or `RUN_FAILED_NOTE` under a Run. The client's fallback used to tell
+ * the candidate to ask before resubmitting because it "may count as another
+ * attempt", the opposite of what the server says about that same row.
+ */
+export function resultSummary(
+  verdict: string | null | undefined,
+  compileFailed = false,
+  failureNote?: string | null
+) {
   const code = String(verdict ?? "")
     .trim()
     .toUpperCase();
@@ -19,7 +35,8 @@ export function resultSummary(verdict: string | null | undefined, compileFailed 
       title: "Judging could not be completed",
       tone: "unknown" as const,
       explanation:
-        "This is not a verdict that your code is wrong. Keep your work and check the result again. Ask an invigilator before resubmitting; another submission may count as another attempt.",
+        failureNote?.trim() ||
+        "This is not a verdict that your code is wrong. Keep your work and check the result again. If it stays like this, ask an invigilator.",
     };
   if (["QUEUED", "PENDING", "RUNNING"].includes(code))
     return {
@@ -58,6 +75,35 @@ export function candidateCheckFailed(verdict: string | null | undefined): boolea
       .trim()
       .toUpperCase()
   );
+}
+
+/** One judged row as ams-api sends it (`TestcaseOut`: `testcase_no`,
+ *  `checker_message`), read with the names the room used before ams-api so a
+ *  stored row still renders. */
+type JudgedRow = {
+  verdict?: string | null;
+  testcase_no?: number | null;
+  checker_message?: string | null;
+  [legacy: string]: unknown;
+};
+
+/** The first row the candidate's code failed. A row with no verdict (an
+ *  output-only custom case, a row not judged yet) is not a failure. */
+export function firstFailedTest<T extends JudgedRow>(tests: readonly T[] | null | undefined) {
+  return tests?.find((row) => candidateCheckFailed(row.verdict)) ?? null;
+}
+
+export function failedTestTitle(row: JudgedRow): string {
+  const number = row.testcase_no ?? row.test_number;
+  return row.hidden || row.is_hidden
+    ? `Hidden test ${number ?? ""} failed`
+    : `Test ${number ?? "?"} failed`;
+}
+
+/** The judge's comment on a row, or "" when it sent none. */
+export function failedTestNote(row: JudgedRow): string {
+  const note = row.checker_message || row.message || row.status_message || row.error;
+  return typeof note === "string" ? note : "";
 }
 
 /** The points an IOI attempt earned, or null when the value is not a score.

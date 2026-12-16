@@ -1,6 +1,6 @@
 import { dateTimeFormatter } from "@/lib/date-time-format";
 import type { CompilerDiagnostic } from "../compiler-diagnostics";
-import { sendable } from "../custom-cases";
+import { casesChangedSinceRun, ranCaseExamples, type SentCase } from "../custom-cases";
 import { memo, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { TabList, Tab } from "@astryxdesign/core/TabList";
 import { ChevronUp, ChevronDown } from "lucide-react";
@@ -23,6 +23,7 @@ import { ResultsPanel } from "./ResultsPanel";
 import type { CustomCase } from "../custom-cases";
 import { VerdictBadge } from "@/lib/VerdictBadge";
 import { isPublicSample, outputText } from "../execution-output";
+import { failedTestNote, failedTestTitle } from "../result-summary";
 import type { VerdictCode } from "@/lib/verdict";
 
 // Used only by the Attempts list's language chip — moved here verbatim
@@ -165,6 +166,8 @@ export interface TerminalPanelProps {
       status: RunStatusView;
     };
     custom: {
+      /** The cases this run was given, for the pane to show beside its rows. */
+      sentCases?: SentCase[];
       sourceChanged?: boolean;
       result: any;
       error: string | null;
@@ -234,6 +237,8 @@ export function TerminalPanel({
     setActiveTab(resultSelection?.source === "run" ? runMode : "all");
   }, [resultSelection, problemLabel, runMode]);
 
+  // Loaded and empty: the problem has no sample tests (audit D-04).
+  const noSamples = Array.isArray(sampleExamples) && sampleExamples.length === 0;
   const viewingRun = (resultSelection?.source ?? (latestAttempt ? "submission" : "run")) === "run";
   // The custom tab is always about the run that was started from it. A
   // submission's results belong under "Test Result", not beneath the inputs
@@ -247,22 +252,13 @@ export function TerminalPanel({
   // and with different input it would show an expectation belonging to an
   // entirely different case. A candidate who does supply expected output
   // still gets it: that arrives on the row itself.
-  const customExamples = useMemo(() => {
-    // Stand the candidate's own cases in for worked examples. `TestcaseOut`
-    // carries neither `input` nor `expected`, so without this the panel had
-    // nothing to show and fell through to the statement's example by
-    // position -- printing its answer as "Expected" for input the candidate
-    // typed. Labels mirror `toWire` exactly, including its `sendable`
-    // filter, so `exampleFor` joins by label rather than by position.
-    return sendable(customCases).map((c, index) => ({
-      label: `Case ${index + 1}`,
-      input: c.input,
-      // null means they never asked for a verdict, so there is nothing to
-      // expect. Left undefined rather than "", which would render an empty
-      // Expected block.
-      output: c.expected ?? undefined,
-    }));
-  }, [customCases]);
+  // Stand the candidate's own cases in for worked examples: the ones this run
+  // was given, not the ones on screen now. See `ranCaseExamples`.
+  const sentCases = runViews.custom.sentCases;
+  const customExamples = useMemo(
+    () => ranCaseExamples(sentCases, customCases),
+    [sentCases, customCases]
+  );
   // Attempts-list filter (ALL / FAILED / PASSED). Judged attempts split on the
   // final verdict; still-judging attempts only appear under ALL.
   const attemptMatchesFilter = (sub: SubmissionAttemptRecord) => {
@@ -454,6 +450,14 @@ export function TerminalPanel({
                   description="These results belong to the earlier code. Run the active file again to check your changes."
                 />
               )}
+              {custom && view.result && casesChangedSinceRun(sentCases, customCases) && (
+                <Banner
+                  status="warning"
+                  container="section"
+                  title="Test cases changed since this run"
+                  description="These results show the cases as they were when you ran them. Run again to check the cases above."
+                />
+              )}
               {/* The run's own status, distinct from a verdict: "Couldn't
                   reach the judge" and "Still running..." are not things
                   ResultsPanel can say. Computed since this pane was written
@@ -532,12 +536,16 @@ export function TerminalPanel({
                 examples={custom ? customExamples : sampleExamples}
                 cpScoring={cpScoring}
                 points={!showRun && cpScoring === "ioi" ? (latestAttempt?.score ?? null) : null}
+                failureNote={latestAttempt?.error_message}
                 stale={showRun && Boolean(view.sourceChanged)}
+                noSamples={noSamples}
                 emptyHint={
                   custom
                     ? "Run your custom cases to see their output."
                     : showRun
-                      ? "Run your code to check it against the sample cases."
+                      ? noSamples
+                        ? "This problem has no sample tests. Run checks your code against the hidden tests and is not a submission; Submit to score."
+                        : "Run your code to check it against the sample cases."
                       : "Nothing submitted for this problem yet."
                 }
                 onRunAsCustom={custom ? undefined : onRunSampleAsCustom}
@@ -602,11 +610,7 @@ export function TerminalPanel({
                 {latestAttemptFirstFailed ? (
                   <Banner
                     status="error"
-                    title={
-                      latestAttemptFirstFailed.hidden || latestAttemptFirstFailed.is_hidden
-                        ? `Hidden test ${latestAttemptFirstFailed.test_number ?? ""} failed`
-                        : `Test ${latestAttemptFirstFailed.test_number ?? "?"} failed`
-                    }
+                    title={failedTestTitle(latestAttemptFirstFailed)}
                     description={
                       <Text type="supporting">
                         {latestAttemptFirstFailed.verdict ?? "Failed"}
@@ -614,20 +618,26 @@ export function TerminalPanel({
                           ` · ${latestAttemptFirstFailed.runtime_ms}ms`}
                         {latestAttemptFirstFailed.memory_kb != null &&
                           ` · ${Math.round(latestAttemptFirstFailed.memory_kb / 1024)}MB`}
-                        {(latestAttemptFirstFailed.message ||
-                          latestAttemptFirstFailed.status_message ||
-                          latestAttemptFirstFailed.error) &&
-                          ` · ${latestAttemptFirstFailed.message ?? latestAttemptFirstFailed.status_message ?? latestAttemptFirstFailed.error}`}
+                        {failedTestNote(latestAttemptFirstFailed) &&
+                          ` · ${failedTestNote(latestAttemptFirstFailed)}`}
                       </Text>
                     }
                   />
-                ) : latestAttemptTests && latestAttemptTests.length > 0 ? (
+                ) : latestAttemptTests?.length &&
+                  latestAttemptPassed === latestAttemptTests.length ? (
                   <Text type="supporting" style={{ color: "var(--color-text-green)" }}>
-                    All visible tests passed.
+                    {latestAttemptPending
+                      ? "All tests back so far passed. Judging is still in progress."
+                      : "All visible tests passed."}
                   </Text>
                 ) : (
                   <Text type="supporting" color="secondary">
-                    Test-case details will appear here when the judge returns them.
+                    {latestAttempt.error_message ||
+                      (latestAttemptPending
+                        ? "Judging is still in progress. Tests appear in the attempt below as they finish."
+                        : latestAttemptTests?.length
+                          ? `${latestAttemptTests.length - latestAttemptPassed} of ${latestAttemptTests.length} tests did not get a pass or fail verdict. Each test is listed in the attempt below.`
+                          : "Test-case details will appear here when the judge returns them.")}
                   </Text>
                 )}
               </VStack>
@@ -775,7 +785,7 @@ const AttemptRow = memo(function AttemptRow({
                     {passedCount} / {tests.length} test cases passed
                   </Text>
                   {visibleTests.map(({ tr, originalIndex }: any, idx: number) => {
-                    const testNumber = tr.test_number ?? originalIndex + 1;
+                    const testNumber = tr.testcase_no ?? tr.test_number ?? originalIndex + 1;
                     return (
                       <HStack
                         key={`${sub.id}-${testNumber}-${idx}`}

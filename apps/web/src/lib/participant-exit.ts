@@ -7,9 +7,13 @@ import {
   logout,
 } from "./proctor-api.ts";
 
-/** The answer buffer's key prefix (answer-buffer.ts `bufferKey`), kept here
- * so the launch screen does not load the whole buffer module for it. */
-export const BUFFER_KEY_PREFIX = "ams_contest_answer_buffer:";
+import { BUFFER_PREFIX, isDraftKey } from "../app/session/contest/draft-keys.ts";
+
+/** The answer buffer's key prefix (answer-buffer.ts `bufferKey`). The draft
+ * key family (buffers, kept copies, the records that decide a restore) comes
+ * from draft-keys.ts, which imports nothing, so the launch screen does not
+ * load the buffer module for it. */
+export const BUFFER_KEY_PREFIX = `${BUFFER_PREFIX}:`;
 
 function deviceStorage(): Storage | null {
   try {
@@ -29,7 +33,9 @@ function deviceStorage(): Storage | null {
  * - `signed-out`: they chose to leave. Nothing of theirs stays (Home asks
  *   before discarding drafts).
  * - `replaced`: someone else signs them out at the launch gate. Their unsent
- *   drafts stay: the person at the keyboard cannot answer for them.
+ *   drafts stay (buffers, kept copies and draft records, `isDraftKey`): the
+ *   person at the keyboard cannot answer for them. Drafts are keyed by
+ *   session, so only that session's participant gets them back.
  * - `expired`: the server refused the token. The same person usually signs
  *   straight back in, so the session records (resume and last finished) and
  *   the drafts stay, marked with their owner; `studentLogin` drops them for
@@ -55,7 +61,7 @@ export function endParticipantSession(
         !key.startsWith("ams_") ||
         key === STORAGE_KEYS.DEVICE_ID ||
         key === STORAGE_KEYS.THEME ||
-        (kind !== "signed-out" && key.startsWith(BUFFER_KEY_PREFIX)) ||
+        (kind !== "signed-out" && isDraftKey(key)) ||
         (kind === "expired" &&
           (SESSION_RECORD_KEYS.includes(key) || !PARTICIPANT_RECORD_KEYS.includes(key)));
       if (kept) continue;

@@ -8,6 +8,7 @@ export type RunVerdict =
   | "RE"
   | "CE"
   | "OLE"
+  | "ILE"
   // The judge's name for "judging never completed". `IE` was this codebase's
   // own name for the same thing; kept so stored verdicts still render.
   | "SE"
@@ -50,8 +51,11 @@ export function isPendingSubmissionStatus(status: string | null | undefined): bo
 /**
  * Max age for a pending submission to lock the Submit button ("Judging…").
  * Older pendings (stuck judge / orphaned row) must NOT trap the candidate in a
- * disabled button — the server's ALREADY_PENDING guard remains the backstop if
- * the attempt is genuinely still being judged.
+ * disabled button. This lock is the only thing between a second press and a
+ * second attempt: ams-api has no "already pending" refusal. So `nowMs` must be
+ * the server's clock (`serverNow()`), the same clock `created_at` was written
+ * by. Measured on the device clock, a clock a few minutes fast removed the lock
+ * at once and a slow one held it for the skew on top of the limit.
  */
 export const JUDGING_LOCKOUT_MAX_MS = 3 * 60_000;
 
@@ -66,6 +70,241 @@ export function isUiBlockingPending(
   const created = Date.parse(createdAt ?? "");
   if (Number.isNaN(created)) return false; // unknown age → never trap; server backstops
   return nowMs - created < maxAgeMs;
+}
+
+/** The verdict poll's step, and the slower rate for a long-pending row elsewhere. */
+export const VERDICT_POLL_MS = 2000;
+export const VERDICT_SLOW_POLL_MS = 15_000;
+
+/**
+ * How often the verdict poll should fetch, in ms; 0 when it should not run.
+ *
+ * It used to look only at the problem on screen. Submit on A, move to B, and
+ * A's row stayed queued in the rail and the solved count until the next switch
+ * or submit, however long ago the judge had answered.
+ *
+ * The problem on screen is polled every 2 s for as long as it has a pending
+ * row, as before. A pending row elsewhere is polled every 2 s while it is
+ * recent on the server's clock (3 minutes), then about every 15 s until it
+ * settles: a slow judge's verdict still arrives, and one stuck row on a
+ * problem the candidate has left is not a request every two seconds.
+ */
+export function shouldPollVerdicts(
+  attempts: readonly SubmissionAttemptRecord[],
+  activeProblemLabel: string,
+  nowMs: number,
+  /** Rows no history read can reach any more (`SubmissionHistory.unreachable`):
+   * polling cannot change them, so they do not keep the poll running. */
+  unreachable: ReadonlySet<string> = new Set()
+): number {
+  let every = 0;
+  for (const attempt of attempts) {
+    if (!isPendingSubmissionStatus(attempt.status) || unreachable.has(attempt.id)) continue;
+    if (
+      attempt.problem_id === activeProblemLabel ||
+      isUiBlockingPending(attempt.status, attempt.created_at, nowMs)
+    )
+      return VERDICT_POLL_MS;
+    every = VERDICT_SLOW_POLL_MS;
+  }
+  return every;
+}
+
+/**
+ * What a refused Submit POST means for the idempotency key it was sent with.
+ *
+ * The rule the key exists for: while the outcome is unknown, the same key is
+ * sent again, so one press can never become two attempts. Once the server has
+ * answered for that key and the answer is final, the key is retired and the
+ * next press is a new attempt with the code then in the editor.
+ *
+ * ams-api (`api/routes/submissions.py`, `create_submission`) answers 503 for
+ * three different things, told apart only by `detail.code`:
+ *
+ * - `submission_failed`: a row with this key exists and is FAILED. Final: every
+ *   replay of the key gets this answer for ever, and a FAILED row has no result
+ *   and is not counted. Keeping the key here is what made a problem impossible
+ *   to submit again for the rest of the session.
+ * - `submission_storage_unavailable`: the insert was rolled back with its
+ *   savepoint. Final: nothing exists under this key.
+ * - no code: either the row was committed as FAILED because it could not be
+ *   queued, or the reply came from something in front of the API and the request
+ *   may or may not have arrived. Unknown, so the key is kept, and one replay of
+ *   the same key (`probe`) is safe and turns it into one of the final answers.
+ *
+ * None of the three means "your attempt was recorded and will be judged",
+ * which is what all three used to be reported as.
+ *
+ * One rule for a key whose earlier send ended unknown (a timeout, a network
+ * error, a bare 5xx, a garbled success reply: `earlierUnknown`): it is retired
+ * only by a 202 for it, a `submission_failed` for it, or proof from history.
+ * Any other refusal, `submission_storage_unavailable` and the 4xx list below
+ * included, says nothing about that earlier send: the request may still be
+ * queued in front of the API and store the row afterwards, and ams-api answers
+ * 409 for a closed or abandoned session before its idempotency lookup, while
+ * an abandoned session can be reactivated. Retiring the key there made the next
+ * press a second counted submission. So the key is kept, the outcome is
+ * reported as unknown, and `resolve` asks the caller to refresh history so a
+ * row it may have made shows. Only an old key with no possible row in
+ * history is retired (`keptKeyIsOld`, `uncertainRowPresent`).
+ */
+export type SubmitRefusal = {
+  retireKey: boolean;
+  probe: boolean;
+  message: string;
+  resolve?: boolean;
+};
+
+export const SUBMIT_NOT_COUNTED_MESSAGE =
+  "The judge could not take that submission, and it was not counted. Press Submit to send your code again. If this repeats, contact an invigilator.";
+export const SUBMIT_NOT_STORED_MESSAGE =
+  "Your code could not be stored, so nothing was submitted. Press Submit to try again.";
+export const SUBMIT_UNKNOWN_MESSAGE =
+  "The exam server did not confirm this submission. Press Submit again in a moment: it will not be counted twice.";
+
+/** Shown, with nothing sent, before a kept key re-sends code that differs
+ * from the editor's: a kept key always re-sends the code it was minted with. */
+export const SUBMIT_STALE_CONFIRM_MESSAGE =
+  "Your earlier submission of this problem was not confirmed. Press Submit again to send that earlier code once more: it cannot be counted twice. The code now in the editor is not sent until the earlier submission is settled.";
+
+/** A kept key's replay the server refused: that request made no row, but an
+ * earlier try of the key may still be recorded, so the key is held until the
+ * settle window after the last uncertain send is over. Says for how long
+ * rather than asking for more presses. */
+export function heldKeyMessage(minutesLeft: number): string {
+  const minutes = Math.max(1, Math.ceil(minutesLeft));
+  return `The exam server refused this earlier submission now, but an earlier try of it may still be recorded. To avoid counting it twice, Submit checks that earlier try for about ${minutes} more minute${minutes === 1 ? "" : "s"}; after that, if it did not count, Submit sends the code in the editor.`;
+}
+
+/** Added to every outcome of a replay whose code differs from the editor's.
+ * `kept`: the earlier key is still kept, so the next press replays it again. */
+export function editorNote(kept: boolean): string {
+  return kept
+    ? " The code now in the editor was not submitted."
+    : " The code now in the editor was not submitted. Press Submit to send it.";
+}
+
+/**
+ * How long to wait before the one replay of a key after an unexplained 503.
+ * Sent at once, it met the same overload or restart that refused the first.
+ * The server's Retry-After (seconds, in `detail.retry_after`) is honoured up to
+ * 5 s, so a press is never held long; without one, about 1.5 s.
+ */
+export function submitRetryDelayMs(error: { detail?: Record<string, unknown> | null }): number {
+  const seconds = error.detail?.retry_after;
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+    ? Math.min(5000, seconds * 1000)
+    : 1500;
+}
+
+export function submitRefusal(
+  error: {
+    status?: number;
+    code?: string;
+    message?: string;
+  },
+  earlierUnknown = false
+): SubmitRefusal {
+  if (error.status === 503) {
+    if (error.code === "submission_failed")
+      return { retireKey: true, probe: false, message: SUBMIT_NOT_COUNTED_MESSAGE };
+    if (error.code !== "submission_storage_unavailable")
+      return { retireKey: false, probe: true, message: SUBMIT_UNKNOWN_MESSAGE };
+  }
+  const refusal =
+    error.status === 503
+      ? { retireKey: true, probe: false, message: SUBMIT_NOT_STORED_MESSAGE }
+      : {
+          // A definitive rejection did not create an attempt. Anything else (a
+          // 500, a 502, a status this list does not know) is uncertain: keep
+          // the key.
+          retireKey: [400, 403, 404, 409, 413, 422, 429].includes(error.status ?? 0),
+          probe: false,
+          // 409 is a closed session, 429 a rate limit; both already carry a
+          // sentence written for a candidate, so it is passed through.
+          message: error.message || "The submission was not accepted.",
+        };
+  return refusal.retireKey && earlierUnknown
+    ? { retireKey: false, probe: false, message: SUBMIT_UNKNOWN_MESSAGE, resolve: true }
+    : refusal;
+}
+
+/** A 2xx reply to Submit that names the row it created. Anything else (no
+ * body, a body without a uid or a status) leaves the outcome unknown. */
+export function isSubmitReceipt(value: unknown): value is { uid: string; status: string } {
+  const receipt = value as { uid?: unknown; status?: unknown } | null;
+  return (
+    typeof receipt?.uid === "string" && receipt.uid !== "" && typeof receipt.status === "string"
+  );
+}
+
+/**
+ * How long after the last send of a kept key an empty history counts as proof
+ * that no send of it left a row.
+ *
+ * ams-api bounds most of what a submit request can wait on before its row
+ * commits: 5 s for a database connection (`db_pool_timeout`), and the S3
+ * write of the source at 3 s to connect and 5 s to read, two attempts
+ * (`storage._S3_TIMEOUTS`), about 25 s in all. The queue send happens after
+ * the commit. Two waits are not bounded: queueing for one of the worker's
+ * 100 threads, and the session row lock (`with_for_update`, no lock or
+ * statement timeout). Five minutes is a wide margin over the bounded part.
+ * Measured from the LAST send, because any replay may be the one in flight.
+ */
+export const SUBMIT_SETTLE_MS = 5 * 60_000;
+
+/** A kept key's sends, as recorded with it. */
+export type KeptSends = {
+  problemLabel: string;
+  language: string;
+  /** Server time of the first send; rows older than it are not this key's. */
+  sentAt?: number;
+  /** Server time of the latest send, set before every POST of the key. */
+  lastSentAt?: number;
+  /** The problem's rows when the key was minted. */
+  before?: unknown;
+};
+
+/** Whether every send of this key is older than the settle window. */
+export function keptKeyIsOld(request: Partial<KeptSends>, nowMs: number): boolean {
+  const last = request.lastSentAt ?? request.sentAt;
+  // Strictly after: a request committing at exactly the end of the window is
+  // still in it (`uncertainRowPresent` covers the closed interval).
+  return typeof last === "number" && nowMs - last > SUBMIT_SETTLE_MS;
+}
+
+/**
+ * Whether history holds a row that one of this key's sends may have made: the
+ * same problem and language, created from the first send (2 s of clock slack)
+ * to the end of the settle window after the last one, and not a row the
+ * problem already had. Used only to rule a row OUT. The list carries no
+ * idempotency key or source, so a row found here cannot be told apart from
+ * one another device made, and is never claimed as this send's; keeping the
+ * key is what makes a replay safe. Without a recorded send time nothing can
+ * be ruled out.
+ */
+export function uncertainRowPresent(
+  rows: readonly { uid: string; problem_label: string; language: string; created_at: string }[],
+  request: KeptSends
+): boolean {
+  const { sentAt } = request;
+  if (typeof sentAt !== "number") return true;
+  const last = typeof request.lastSentAt === "number" ? request.lastSentAt : sentAt;
+  const before = new Set(
+    Array.isArray(request.before)
+      ? request.before.filter((uid): uid is string => typeof uid === "string")
+      : []
+  );
+  return rows.some((row) => {
+    const created = Date.parse(row.created_at);
+    return (
+      row.problem_label === request.problemLabel &&
+      row.language === request.language &&
+      !before.has(row.uid) &&
+      created >= sentAt - 2000 &&
+      created <= last + SUBMIT_SETTLE_MS
+    );
+  });
 }
 
 export function normalizeSubmissionVerdict(attempt: SubmissionAttemptRecord): RunVerdict {
@@ -83,6 +322,7 @@ export function normalizeSubmissionVerdict(attempt: SubmissionAttemptRecord): Ru
     case "RE":
     case "CE":
     case "OLE":
+    case "ILE":
     case "SE":
     case "IE":
       return verdict;
