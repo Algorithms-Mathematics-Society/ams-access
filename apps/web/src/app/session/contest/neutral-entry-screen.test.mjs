@@ -23,9 +23,29 @@ test("the neutral screen shows the camera warning its tile can raise", () => {
   assert.ok(neutral, "the neutral entry screen's return exists");
   const screen = neutral.thenStatement.getText(ast);
   assert.match(screen, /\{mediaToggleWarning\}/, "camera-off warning");
-  // Known difference (round 4): announcements load with the contest, which
-  // waits for the team probe, so the neutral screen does not render them.
-  assert.doesNotMatch(screen, /Announcement/i);
+});
+
+// Solo-round follow-up item 5: a pending announcement shows on the neutral
+// entry screen too, in one keyed slot beside every screen (as Help is), so
+// the same dialog and its focus trap carry over the hand-over to the room.
+test("a pending announcement has one keyed slot on every screen", () => {
+  assert.equal([...source.matchAll(/<AnnouncementOverlay\b/g)].length, 1, "one instance");
+  const start = source.indexOf("const withHelp = (");
+  const end = source.indexOf("\n  );", start);
+  const slot = source.slice(start, end);
+  assert.match(slot, /<Fragment key="announcement">\{announcementOverlay\}<\/Fragment>/);
+  // After Help, so it is above it; Help waits behind it on the neutral screen.
+  assert.ok(slot.indexOf('key="announcement"') > slot.indexOf('key="help"'));
+  assert.match(
+    source,
+    /neutralEntry\s*\?\s*!announcementActive && !showMediaToggleWarning/,
+    "Help waits behind a pending announcement on the neutral screen"
+  );
+  // Required: no dismiss callback, so Escape never reaches it (escape-ownership.ts).
+  assert.match(
+    source,
+    /useFocusTrap<HTMLDivElement>\(\s*announcementActive && timeUpState === "idle"\s*\)/
+  );
 });
 
 test("Help is one keyed instance on every screen, so typed text survives the hand-over", () => {

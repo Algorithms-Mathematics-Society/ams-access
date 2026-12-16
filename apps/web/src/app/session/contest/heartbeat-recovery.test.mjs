@@ -680,3 +680,43 @@ test("a 401 from Submit after the heartbeat's own 401 confirms the sign-out at o
   assert.deepEqual(h.redirects, ["/login"]);
   stop();
 });
+
+// Solo-round follow-up item 5: on the neutral entry screen the contest is not
+// loaded yet (it waits for the team probe), and a pending announcement was
+// never fetched. It is fetched with the session's contest id; a response for
+// a contest other than the one loaded is still dropped.
+test("a pending announcement is fetched before the contest has loaded", async () => {
+  const h = harness();
+  h.activeContestIdRef.current = null;
+  const stop = h.start(true);
+  h.requests[0].resolve({ ...live(), announcement_revision: 1 });
+  await flush();
+  h.runTimers();
+  assert.equal(h.announcementRequests.length, 1, "no fetch while the contest loads");
+  h.announcementRequests[0].resolve([{ uid: "a1" }]);
+  await flush();
+  assert.deepEqual(h.state.announcements, [{ uid: "a1" }]);
+  assert.equal(h.seenRevisionRef.current, 1);
+  stop();
+});
+
+test("an announcement for another loaded contest is still dropped", async () => {
+  const h = harness();
+  h.activeContestIdRef.current = "contest-B";
+  const stop = h.start(true);
+  h.requests[0].resolve({ ...live(), announcement_revision: 1 });
+  await flush();
+  h.runTimers();
+  assert.equal(h.announcementRequests.length, 0);
+  // Loaded meanwhile as another contest: the reply is not this room's.
+  h.activeContestIdRef.current = null;
+  h.retryBeatRef.current();
+  h.requests.at(-1).resolve({ ...live(), announcement_revision: 1 });
+  await flush();
+  h.runTimers();
+  h.activeContestIdRef.current = "contest-B";
+  h.announcementRequests[0].resolve([{ uid: "a1" }]);
+  await flush();
+  assert.deepEqual(h.state.announcements, []);
+  stop();
+});

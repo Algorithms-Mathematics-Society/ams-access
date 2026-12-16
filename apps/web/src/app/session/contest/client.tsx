@@ -3908,21 +3908,20 @@ export default function ContestPageClient() {
     // once, and leaving the revision unseen on failure so the next
     // heartbeat retries rather than losing a postponement to one bad
     // request.
+    // Fetched with the session's contest id, without waiting for the contest
+    // load: the neutral entry screen shows announcements while the load waits
+    // for the team probe. A loaded contest that is another one drops them.
+    const announcementsFor = () => (activeContestIdRef.current ?? contestId) === contestId;
     const refreshAnnouncements = async () => {
       announcementTimer = null;
-      if (
-        cancelled ||
-        authExpired ||
-        activeContestIdRef.current !== contestId ||
-        announcementFetchInFlightRef.current
-      )
+      if (cancelled || authExpired || !announcementsFor() || announcementFetchInFlightRef.current)
         return;
       if (requestedAnnouncementRevision <= seenRevisionRef.current) return;
       announcementFetchInFlightRef.current = true;
       const expectedRevision = requestedAnnouncementRevision;
       try {
         const payload = await listAnnouncements(contestId);
-        if (cancelled || authExpired || activeContestIdRef.current !== contestId) return;
+        if (cancelled || authExpired || !announcementsFor()) return;
         seenRevisionRef.current = expectedRevision;
         setAnnouncements(readAnnouncements(payload));
       } catch (caught) {
@@ -5754,16 +5753,15 @@ export default function ContestPageClient() {
     showMediaToggleWarning && !leaveConfirm && !networkOverlayActive && timeUpState === "idle",
     cancelMediaToggle
   );
-  // The neutral entry screen (D-01) shows only the camera warning of the
-  // room's overlays, so only that may hide Help there: it is the way to an
-  // organizer while it waits. Announcements are not shown there (known
-  // difference, follow-up PR): they load with the contest, after the probe.
+  // The neutral entry screen (D-01) shows only a pending announcement and the
+  // camera warning of the room's overlays, so only those may hide Help there:
+  // it is the way to an organizer while it waits.
   const neutralEntry = showTeamLobby && teamRoundUnresolved(lobbyState);
   const supportChatActive =
     showSupportChat &&
     timeUpState === "idle" &&
     (neutralEntry
-      ? !showMediaToggleWarning
+      ? !announcementActive && !showMediaToggleWarning
       : !criticalOverlayActive &&
         !networkOverlayActive &&
         !showMediaToggleWarning &&
@@ -5931,12 +5929,25 @@ export default function ContestPageClient() {
       </HStack>
     </ContestOverlay>
   );
-  // One Help instance, keyed, beside whichever screen is up: typed text
-  // survives the hand-over from the neutral screen to the room.
+  // Above the rest: whatever else is on screen, a postponement is the thing
+  // the candidate most needs to read. Suppressed only once the paper is over,
+  // when the finish receipt owns the screen.
+  const announcementOverlay = pendingAnnouncement && timeUpState === "idle" && (
+    <AnnouncementOverlay
+      announcement={pendingAnnouncement}
+      onAcknowledge={acknowledgeCurrent}
+      busy={ackBusy}
+      dialogRef={announcementDialogRef}
+    />
+  );
+  // One Help instance and one announcement, keyed, beside whichever screen is
+  // up: typed text survives the hand-over from the neutral screen to the room,
+  // and so does the announcement's dialog with its focus trap.
   const withHelp = (screen: ReactNode, withIncidentReport: boolean) => (
     <>
       <Fragment key="screen">{screen}</Fragment>
       <Fragment key="help">{helpRequest(withIncidentReport)}</Fragment>
+      <Fragment key="announcement">{announcementOverlay}</Fragment>
     </>
   );
 
@@ -6685,18 +6696,7 @@ export default function ContestPageClient() {
         </VStack>
       )}
 
-      {/* Above the rest: whatever else is on screen, a postponement is the
-          thing the candidate most needs to read. Suppressed only once the
-          paper is over, when the finish receipt owns the screen. */}
-      {pendingAnnouncement && timeUpState === "idle" && (
-        <AnnouncementOverlay
-          announcement={pendingAnnouncement}
-          onAcknowledge={acknowledgeCurrent}
-          busy={ackBusy}
-          dialogRef={announcementDialogRef}
-        />
-      )}
-
+      {/* The announcement is in its own slot beside the room (`withHelp`). */}
       {mediaToggleWarning}
 
       {timeUpState !== "idle" && (
