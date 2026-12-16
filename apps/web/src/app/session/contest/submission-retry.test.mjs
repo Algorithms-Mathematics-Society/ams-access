@@ -950,8 +950,8 @@ test("V-02 an old kept key with no row in history is retired and the editor's co
     early.posts.map((p) => p.idempotencyKey),
     ["key-1", "key-1"]
   );
-  // Five minutes after that last send, an empty history is proof.
-  f.shared.now += 5 * 60_000;
+  // Just past five minutes after that last send, an empty history is proof.
+  f.shared.now += 5 * 60_000 + 1;
   f.state.submitKeyRef.current = null; // as after a remount: read from storage
   await f.submit();
   assert.deepEqual(
@@ -1080,8 +1080,14 @@ test("V-02 the row match is bounded by the sends, and a corrupt record does not 
   assert.equal(uncertainRowPresent([], { problemLabel: "A", language: "cpp" }), true);
   assert.doesNotThrow(() => uncertainRowPresent([at(0)], { ...req, before: "garbage" }));
   assert.doesNotThrow(() => uncertainRowPresent([at(0)], { ...req, before: [null, 3, {}] }));
-  assert.equal(keptKeyIsOld(req, t + 60_000 + 5 * 60_000), true);
-  assert.equal(keptKeyIsOld(req, t + 60_000 + 5 * 60_000 - 1), false);
+  // Model check S1 (settle equality): a request committing at exactly the end
+  // of the window is still in it; the key is retired only strictly after.
+  assert.equal(keptKeyIsOld(req, t + 60_000 + 299_999), false);
+  assert.equal(keptKeyIsOld(req, t + 60_000 + 300_000), false);
+  assert.equal(keptKeyIsOld(req, t + 60_000 + 300_001), true);
+  assert.equal(uncertainRowPresent([at(60_000 + 299_999)], req), true);
+  assert.equal(uncertainRowPresent([at(60_000 + 300_000)], req), true, "the window is closed");
+  assert.equal(uncertainRowPresent([at(60_000 + 300_001)], req), false);
   assert.equal(keptKeyIsOld({}, t), false);
 });
 
@@ -1594,6 +1600,29 @@ test("a full history page without the row does not retire an old kept key", asyn
   // A page with room in it is proof: the key is retired.
   f.state.listMySubmissions = async () => later.slice(0, 5);
   f.shared.now += 6 * 60_000;
+  await f.submit();
+  assert.equal(f.posts.at(-1).idempotencyKey, "key-2");
+});
+
+// Model check S1 (settle equality, 7 events): at exactly 300,000 ms after the
+// last uncertain send the old key is still in its window and is replayed.
+test("at exactly the end of the settle window the kept key is replayed, not retired", async () => {
+  const f = fixture();
+  const T0 = Date.parse("2026-12-15T10:00:00Z");
+  f.shared.now = T0;
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Request never arrived");
+  };
+  f.state.listMySubmissions = async () => [];
+  await f.submit();
+  f.shared.now = T0 + 300_000;
+  await f.submit();
+  assert.deepEqual(
+    f.posts.map((p) => p.idempotencyKey),
+    ["key-1", "key-1"]
+  );
+  f.shared.now = T0 + 300_000 + 300_001;
   await f.submit();
   assert.equal(f.posts.at(-1).idempotencyKey, "key-2");
 });

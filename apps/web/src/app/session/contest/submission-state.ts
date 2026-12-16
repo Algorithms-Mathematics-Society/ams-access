@@ -268,7 +268,9 @@ export type KeptSends = {
 /** Whether every send of this key is older than the settle window. */
 export function keptKeyIsOld(request: Partial<KeptSends>, nowMs: number): boolean {
   const last = request.lastSentAt ?? request.sentAt;
-  return typeof last === "number" && nowMs - last >= SUBMIT_SETTLE_MS;
+  // Strictly after: a request committing at exactly the end of the window is
+  // still in it (`uncertainRowPresent` covers the closed interval).
+  return typeof last === "number" && nowMs - last > SUBMIT_SETTLE_MS;
 }
 
 /**
