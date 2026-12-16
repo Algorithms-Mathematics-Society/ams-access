@@ -123,6 +123,7 @@ import {
   type RunVerdict,
   type SubmissionAttemptRecord,
 } from "./submission-state";
+import { memoryLabel } from "./memory-label";
 import { classifyRunPollError, RUN_GONE_LABEL, RUN_GONE_MESSAGE } from "./run-poll-refusal";
 import {
   parseDescription,
@@ -5513,7 +5514,7 @@ export default function ContestPageClient() {
     runResult && runResult.status !== "QUEUED" && runResult.status !== "RUNNING"
       ? [
           runResult.runtime_ms != null ? `${runResult.runtime_ms}ms` : null,
-          runResult.memory_kb != null ? `${Math.round(runResult.memory_kb / 1024)}MB` : null,
+          memoryLabel(runResult.memory_kb),
         ]
           .filter(Boolean)
           .join(" · ")

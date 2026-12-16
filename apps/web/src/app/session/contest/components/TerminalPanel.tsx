@@ -1,5 +1,6 @@
 import { dateTimeFormatter } from "@/lib/date-time-format";
 import type { CompilerDiagnostic } from "../compiler-diagnostics";
+import { memoryLabel } from "../memory-label";
 import { casesChangedSinceRun, ranCaseExamples, type SentCase } from "../custom-cases";
 import { memo, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { TabList, Tab } from "@astryxdesign/core/TabList";
@@ -602,11 +603,11 @@ export function TerminalPanel({
                       ? `${latestAttempt.runtime_ms}ms`
                       : "Runtime N/A"}
                   </Text>
-                  <Text type="supporting" color="secondary">
-                    {latestAttempt.memory_kb != null
-                      ? `${Math.round(latestAttempt.memory_kb / 1024)}MB`
-                      : "Memory N/A"}
-                  </Text>
+                  {memoryLabel(latestAttempt.memory_kb) && (
+                    <Text type="supporting" color="secondary">
+                      {memoryLabel(latestAttempt.memory_kb)}
+                    </Text>
+                  )}
                 </HStack>
                 {latestAttemptFirstFailed ? (
                   <Banner
@@ -617,8 +618,8 @@ export function TerminalPanel({
                         {latestAttemptFirstFailed.verdict ?? "Failed"}
                         {latestAttemptFirstFailed.runtime_ms != null &&
                           ` · ${latestAttemptFirstFailed.runtime_ms}ms`}
-                        {latestAttemptFirstFailed.memory_kb != null &&
-                          ` · ${Math.round(latestAttemptFirstFailed.memory_kb / 1024)}MB`}
+                        {memoryLabel(latestAttemptFirstFailed.memory_kb) &&
+                          ` · ${memoryLabel(latestAttemptFirstFailed.memory_kb)}`}
                         {failedTestNote(latestAttemptFirstFailed) &&
                           ` · ${failedTestNote(latestAttemptFirstFailed)}`}
                       </Text>
@@ -773,9 +774,11 @@ const AttemptRow = memo(function AttemptRow({
                 <Text type="supporting" color="secondary">
                   Runtime: {sub.runtime_ms !== null ? `${sub.runtime_ms} ms` : "N/A"}
                 </Text>
-                <Text type="supporting" color="secondary">
-                  Memory: {sub.memory_kb !== null ? `${sub.memory_kb} KB` : "N/A"}
-                </Text>
+                {memoryLabel(sub.memory_kb) && (
+                  <Text type="supporting" color="secondary">
+                    Memory: {memoryLabel(sub.memory_kb)}
+                  </Text>
+                )}
                 <Text type="supporting" color="secondary">
                   Score: {sub.score}
                 </Text>
@@ -805,9 +808,9 @@ const AttemptRow = memo(function AttemptRow({
                             {tr.runtime_ms}ms
                           </Text>
                         )}
-                        {tr.memory_kb != null && (
+                        {memoryLabel(tr.memory_kb) && (
                           <Text type="supporting" color="secondary" hasTabularNumbers>
-                            {Math.round(tr.memory_kb / 1024)}MB
+                            {memoryLabel(tr.memory_kb)}
                           </Text>
                         )}
                       </HStack>
