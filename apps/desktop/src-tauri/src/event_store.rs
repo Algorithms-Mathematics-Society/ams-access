@@ -66,6 +66,10 @@ fn valid_event(event: &Value, stream: EventStream) -> bool {
         && (!matches!(stream, EventStream::Proctoring) || object.contains_key("payload"))
 }
 
+/// How far a webview-supplied event time may sit from the native clock (24 h).
+/// Beyond it the value is a bug or tampering, not clock skew, and is ignored.
+const MAX_WEBVIEW_TIME_SKEW_MS: u64 = 24 * 60 * 60 * 1000;
+
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ` for a Unix time in milliseconds.
 fn rfc3339_utc(unix_ms: u64) -> String {
     let (secs, millis) = (unix_ms / 1000, unix_ms % 1000);
@@ -123,8 +127,16 @@ fn wire_event(event: &mut Value) {
     }
     // A webview signal carries the time it was raised (`frontend_ts`), which
     // its webview copy, if any, also carries; otherwise the arrival time.
-    let raised = evidence.get("frontend_ts").and_then(Value::as_u64);
-    if let Some(ts) = raised.or_else(|| object.get("ts").and_then(Value::as_u64)) {
+    // It is used only when plausible: an absurd value formats to a year the
+    // server cannot parse, and it then rejects the whole batch.
+    let native = object.get("ts").and_then(Value::as_u64);
+    let raised = evidence
+        .get("frontend_ts")
+        .and_then(Value::as_u64)
+        .filter(|raised| {
+            *raised != 0 && native.is_none_or(|ts| ts.abs_diff(*raised) <= MAX_WEBVIEW_TIME_SKEW_MS)
+        });
+    if let Some(ts) = raised.or(native) {
         object.insert("occurred_at".into(), rfc3339_utc(ts).into());
     }
     object.insert("evidence".into(), Value::Object(evidence));
@@ -1097,6 +1109,49 @@ mod tests {
         let mut native = json!({"kind":"focus_lost","detail":"","ts":1_797_328_800_123_u64});
         wire_event(&mut native);
         assert_eq!(native["occurred_at"], "2026-12-15T10:00:00.123Z");
+    }
+    // A webview time far from the native clock must not become `occurred_at`:
+    // an absurd value formats to a year the server cannot parse, and the
+    // server then rejects the whole batch.
+    #[test]
+    fn a_plausible_webview_time_within_a_day_of_the_native_clock_is_used() {
+        let native = 1_797_328_800_123_u64; // 2026-12-15T10:00:00.123Z
+        let hour = 3_600_000_u64;
+        for (raised, text) in [
+            (native, "2026-12-15T10:00:00.123Z"),
+            (native - 23 * hour, "2026-12-14T11:00:00.123Z"),
+            (native + 23 * hour, "2026-12-16T09:00:00.123Z"),
+        ] {
+            let mut event = json!({"kind":"focus_loss","detail":"","ts":native,
+                "payload":{"frontend_ts":raised}});
+            wire_event(&mut event);
+            assert_eq!(event["occurred_at"], text);
+            assert_eq!(event["evidence"]["frontend_ts"], raised);
+        }
+    }
+    #[test]
+    fn an_implausible_webview_time_falls_back_to_the_native_clock() {
+        let native = 1_797_328_800_123_u64;
+        let hour = 3_600_000_u64;
+        for raised in [native - 25 * hour, native + 25 * hour, 0, u64::MAX] {
+            let mut event = json!({"kind":"focus_loss","detail":"","ts":native,
+                "payload":{"frontend_ts":raised}});
+            wire_event(&mut event);
+            let at = event["occurred_at"].as_str().unwrap();
+            assert_eq!(at, "2026-12-15T10:00:00.123Z");
+            // A normal date in the native year: four digit year, then `-MM-DDTHH:MM:SS.mmmZ`.
+            assert_eq!(at.len(), 24);
+            assert!(at.starts_with("2026-"));
+            // The original value stays in the evidence untouched.
+            assert_eq!(event["evidence"]["frontend_ts"], raised);
+        }
+    }
+    #[test]
+    fn an_event_without_a_webview_time_uses_the_native_clock() {
+        let mut event = json!({"kind":"focus_lost","detail":"","ts":1_797_328_800_123_u64});
+        wire_event(&mut event);
+        assert_eq!(event["occurred_at"], "2026-12-15T10:00:00.123Z");
+        assert!(event["evidence"].get("frontend_ts").is_none());
     }
     #[test]
     fn rfc3339_utc_matches_known_instants() {
