@@ -19,10 +19,17 @@ let neutral;
   ts.forEachChild(node, visit);
 })(ast);
 
-test("the neutral screen shows the camera warning its tile can raise", () => {
+// Review of #541, nit 4d: the camera-off warning the neutral screen's tile
+// can raise was rendered by each screen, so at the hand-over to the room it
+// was a new dialog and lost its focus trap. It has one keyed slot beside
+// every screen, under the announcement's.
+test("the camera-off warning has one keyed slot on every screen", () => {
   assert.ok(neutral, "the neutral entry screen's return exists");
-  const screen = neutral.thenStatement.getText(ast);
-  assert.match(screen, /\{mediaToggleWarning\}/, "camera-off warning");
+  assert.equal([...source.matchAll(/\{mediaToggleWarning\}/g)].length, 1, "one instance");
+  const start = source.indexOf("const withHelp = (");
+  const slot = source.slice(start, source.indexOf("\n  );", start));
+  assert.match(slot, /<Fragment key="media">\{mediaToggleWarning\}<\/Fragment>/);
+  assert.ok(slot.indexOf('key="media"') < slot.indexOf('key="announcement"'));
 });
 
 // Solo-round follow-up item 5: a pending announcement shows on the neutral

@@ -5977,13 +5977,14 @@ export default function ContestPageClient() {
       dialogRef={announcementDialogRef}
     />
   );
-  // One Help instance and one announcement, keyed, beside whichever screen is
-  // up: typed text survives the hand-over from the neutral screen to the room,
-  // and so does the announcement's dialog with its focus trap.
+  // One Help instance, one camera-off warning and one announcement, keyed,
+  // beside whichever screen is up: typed text survives the hand-over from the
+  // neutral screen to the room, and so do the dialogs with their focus traps.
   const withHelp = (screen: ReactNode, withIncidentReport: boolean) => (
     <>
       <Fragment key="screen">{screen}</Fragment>
       <Fragment key="help">{helpRequest(withIncidentReport)}</Fragment>
+      <Fragment key="media">{mediaToggleWarning}</Fragment>
       <Fragment key="announcement">{announcementOverlay}</Fragment>
     </>
   );
@@ -6004,7 +6005,6 @@ export default function ContestPageClient() {
             {cameraTile}
           </div>
         </BootScreen>
-        {mediaToggleWarning}
       </>,
       false
     );
@@ -6739,8 +6739,8 @@ export default function ContestPageClient() {
         </VStack>
       )}
 
-      {/* The announcement is in its own slot beside the room (`withHelp`). */}
-      {mediaToggleWarning}
+      {/* The announcement and the camera-off warning are in their own slots
+          beside the room (`withHelp`). */}
 
       {timeUpState !== "idle" && (
         <ContestOverlay
