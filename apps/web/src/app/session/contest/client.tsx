@@ -114,6 +114,7 @@ import {
   replayArmed,
   sendableDraft,
   SUBMIT_SWITCHED_MESSAGE,
+  SUBMIT_EARLIER_SETTLED_MESSAGE,
   signInCheckMessage,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
@@ -3097,6 +3098,21 @@ export default function ContestPageClient() {
         // room in it proves there is none (model check S1, saturation).
         if (rows && rows.length < SUBMISSION_HISTORY_LIMIT && !uncertainRowPresent(rows, kept)) {
           acknowledgedSubmitKeysRef.current[retryKey] = kept.idempotencyKey;
+          // Under "Send earlier code again" the label is no longer true: send
+          // nothing under it, clear it, and say what the next press does.
+          if (armedReplay === qId && staleReplayConfirmedRef.current?.key === kept.idempotencyKey) {
+            if (submitKeyRef.current?.idempotencyKey === kept.idempotencyKey)
+              submitKeyRef.current = null;
+            try {
+              localStorage.removeItem(retryKey);
+            } catch {
+              // Acknowledged in memory: the next press mints a new key.
+            }
+            staleReplayConfirmedRef.current = null;
+            setArmedReplay(null);
+            setSubmissionError(SUBMIT_EARLIER_SETTLED_MESSAGE);
+            return;
+          }
           previousRequest = mint();
           earlierUnknown = false;
           recoveredRetry = false;

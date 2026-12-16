@@ -183,6 +183,12 @@ export function heldKeyMessage(minutesLeft: number): string {
 export const SUBMIT_SWITCHED_MESSAGE =
   "Nothing was sent: you moved to another problem while this submission was being checked. Press Submit again to send it.";
 
+/** A press under "Send earlier code again" found the earlier submission
+ * settled with no row: nothing was sent, and the next press sends the
+ * editor's code. */
+export const SUBMIT_EARLIER_SETTLED_MESSAGE =
+  "Your earlier submission was not recorded, so it will not be sent again. Nothing was sent now: press Submit to send the code in the editor.";
+
 /** A 401 on Submit or Run (D-07). The room rechecks the sign-in at once and,
  * if it has expired, signs out through its one exit, which keeps the drafts
  * and the submission's retry key for the same candidate signing back in. */

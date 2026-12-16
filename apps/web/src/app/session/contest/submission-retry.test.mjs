@@ -22,6 +22,7 @@ import {
   replayArmed,
   sendableDraft,
   SUBMIT_SWITCHED_MESSAGE,
+  SUBMIT_EARLIER_SETTLED_MESSAGE,
   isUiBlockingPending,
   signInCheckMessage,
 } from "./submission-state.ts";
@@ -86,6 +87,7 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     replayDiffers,
     sendableDraft,
     SUBMIT_SWITCHED_MESSAGE,
+    SUBMIT_EARLIER_SETTLED_MESSAGE,
     signInCheckMessage,
     // The room's 401 handling (the heartbeat's AUTH-1 recheck and exit).
     authRefused: [],
@@ -1382,9 +1384,21 @@ test("the armed label does not outlive the kept key it describes", async () => {
   await f.submit();
   assert.equal(f.state.armedReplay, "A");
   f.shared.now = T0 + 6 * 60_000;
+  // Review of #541, nit 4a: the label said the earlier code would be sent,
+  // and the press sent the editor's code on a new key. A press that finds
+  // its label no longer true sends nothing, clears it, and says what the
+  // next press will do.
+  const posted = f.posts.length;
+  await f.submit();
+  assert.equal(f.posts.length, posted, "sent under a label that was no longer true");
+  assert.equal(f.state.armedReplay, null);
+  assert.equal(f.state.staleReplayConfirmedRef.current, null);
+  assert.equal(f.state.error, SUBMIT_EARLIER_SETTLED_MESSAGE);
+  assert.equal(f.shared.store.has(RETRY_KEY), false, "the settled key is retired");
+  f.state.error = null;
   await f.submit();
   assert.equal(f.posts.at(-1).source, "answer two");
-  assert.equal(f.state.armedReplay, null);
+  assert.notEqual(f.posts.at(-1).idempotencyKey, f.posts[0].idempotencyKey);
 });
 
 // Review round 5, F4: the second after an announcement is measured on the
