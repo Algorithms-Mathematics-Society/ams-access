@@ -5,7 +5,7 @@
 # WHY: with `signingIdentity: null`, local bundles get an ad-hoc signature
 # whose cdhash changes on every rebuild. macOS TCC keys camera / microphone /
 # Accessibility grants to the code signature, so every rebuild silently resets
-# the permissions — which looks exactly like the permission bugs recurring.
+# the permissions, which looks exactly like the permission bugs recurring.
 # Signing with one stable identity makes TCC grants persist across rebuilds.
 #
 # USAGE (once per dev machine):
@@ -14,7 +14,7 @@
 #   pnpm --filter @ams/desktop build:mac-dev
 # and run the app from src-tauri/target/debug/bundle/macos/ for any testing
 # that touches TCC permissions. (`tauri dev` runs the bare cargo binary, which
-# stays ad-hoc signed — fine for UI work, not for permission testing.)
+# stays ad-hoc signed, fine for UI work, not for permission testing.)
 #
 # CI is unaffected: release.yml injects APPLE_SIGNING_IDENTITY (Developer ID),
 # which the bundler uses because tauri.conf.json leaves signingIdentity null.
@@ -29,7 +29,7 @@ if [[ "$(uname)" != "Darwin" ]]; then
 fi
 
 if security find-identity -v -p codesigning | grep -q "$IDENTITY_NAME"; then
-  echo "✓ Code-signing identity '$IDENTITY_NAME' already exists — nothing to do."
+  echo "✓ Code-signing identity '$IDENTITY_NAME' already exists, nothing to do."
   exit 0
 fi
 
@@ -66,4 +66,4 @@ sudo security add-trusted-cert -d -r trustRoot -p codeSign \
 
 echo "✓ Identity '$IDENTITY_NAME' created and trusted."
 echo "  Build a signed dev bundle:  pnpm --filter @ams/desktop build:mac-dev"
-echo "  The first codesign use may show a keychain prompt — choose 'Always Allow'."
+echo "  The first codesign use may show a keychain prompt: choose 'Always Allow'."

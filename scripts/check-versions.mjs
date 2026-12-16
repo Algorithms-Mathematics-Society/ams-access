@@ -5,8 +5,8 @@
 // silently overrides the crate version, so the installers were labelled
 // correctly and the binary metadata was not.
 //
-// `tauri.conf.json` no longer declares a version at all — Tauri falls back to
-// the crate — and this checks that everything else agrees with it.
+// `tauri.conf.json` no longer declares a version at all, Tauri falls back to
+// the crate, and this checks that everything else agrees with it.
 //
 // Cargo.lock is checked too. 5.9.0 bumped Cargo.toml but left the workspace
 // crates at 5.8.0 in the lockfile, so every local build rewrote Cargo.lock and
@@ -73,7 +73,7 @@ problems.push(...cargoLockProblems(read("Cargo.lock"), workspaceCrates, expected
 // crate version again and the drift becomes invisible again.
 if (JSON.parse(read("apps/desktop/src-tauri/tauri.conf.json")).version !== undefined) {
   problems.push(
-    "apps/desktop/src-tauri/tauri.conf.json declares a version. Remove it — " +
+    "apps/desktop/src-tauri/tauri.conf.json declares a version. Remove it. " +
       "it overrides the Cargo workspace version and hides drift."
   );
 }

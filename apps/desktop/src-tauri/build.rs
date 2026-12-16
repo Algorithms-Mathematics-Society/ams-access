@@ -1,7 +1,7 @@
 // Custom Windows application manifest.
 //
 // **The default is `asInvoker`, and that is a deliberate product decision.**
-// The only thing on Windows that needs elevation is `netsh advfirewall` — the
+// The only thing on Windows that needs elevation is `netsh advfirewall`, the
 // network lockdown. Everything else in the proctoring surface works as a
 // normal user: keyboard interception, capture protection, restricted-app
 // scanning, presence, and the Task Manager / Explorer policies, which are
@@ -9,8 +9,8 @@
 //
 // The cost of asking for elevation was not one prompt. `requireAdministrator`
 // prompts on *every launch*, on a contestant's own laptop, at home, forever.
-// A code-signing certificate would not have changed that — a signed
-// requireAdministrator app prompts exactly the same — so dropping it buys
+// A code-signing certificate would not have changed that, a signed
+// requireAdministrator app prompts exactly the same, so dropping it buys
 // more than signing would have.
 //
 // **AMS_FIREWALL=1 asks for elevation back**, for a contest where blocking
@@ -70,7 +70,7 @@ fn main() {
     }
 
     // Rebuild when the choice changes, or a `cargo build` after flipping the
-    // flag would reuse an executable manifested for the other one — a firewall
+    // flag would reuse an executable manifested for the other one, a firewall
     // build that cannot elevate, or a normal build that prompts anyway.
     println!("cargo:rerun-if-env-changed=AMS_FIREWALL");
     let firewall = std::env::var("AMS_FIREWALL").as_deref() == Ok("1");
@@ -102,7 +102,7 @@ fn main() {
     );
     if firewall {
         println!(
-            "cargo:warning=AMS_FIREWALL=1 — requireAdministrator. This build prompts for \
+            "cargo:warning=AMS_FIREWALL=1: requireAdministrator. This build prompts for \
              elevation on EVERY launch, and cannot be packaged as MSIX."
         );
     }

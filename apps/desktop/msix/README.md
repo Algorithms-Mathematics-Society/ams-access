@@ -3,7 +3,7 @@
 ## Why this exists, and what it costs
 
 The Store re-signs whatever you upload. That means a signed installer with no
-certificate to buy, and no "Windows protected your PC" for candidates — which
+certificate to buy, and no "Windows protected your PC" for candidates, which
 is the entire reason for going this route.
 
 The cost is exact and non-negotiable:
@@ -30,29 +30,29 @@ Those registry controls remain exclusive to the unpackaged client.
 The app knows which it is. A Store build reports its platform as
 `windows_msix` rather than `windows` or `windows_no_admin`, so the
 invigilation console can distinguish _"Store build, no firewall by design"_
-from _"this candidate could not elevate on their own machine"_ — those look
+from _"this candidate could not elevate on their own machine"_, those look
 identical otherwise and need completely different responses.
 
-**Neither Windows client is code-signed by us, and that is settled** — no
+**Neither Windows client is code-signed by us, and that is settled**: no
 certificate is being bought. Since `asInvoker` became the default, the two
 builds also behave identically: neither asks for administrator, and neither
 raises a network firewall unless built with `AMS_FIREWALL=1`.
 
 So the only difference left is the install experience:
 
-|                                               | Direct download  | Store (this)              |
-| --------------------------------------------- | ---------------- | ------------------------- |
-| SmartScreen warning                           | once, at install | none — Microsoft signs it |
-| Administrator prompt                          | none             | none                      |
-| Lockdown, camera, capture guard, process scan | yes              | yes                       |
-| Network firewall                              | no               | no, and cannot            |
+|                                               | Direct download  | Store (this)             |
+| --------------------------------------------- | ---------------- | ------------------------ |
+| SmartScreen warning                           | once, at install | none, Microsoft signs it |
+| Administrator prompt                          | none             | none                     |
+| Lockdown, camera, capture guard, process scan | yes              | yes                      |
+| Network firewall                              | no               | no, and cannot           |
 
 The Store build is the nicer front door. Keep the direct download as the
 fallback, and as the escape hatch for a fix you need live today when
 certification would take three.
 
 `AMS_FIREWALL=1` is the exception: it restores the OS-level firewall for a
-contest that wants it, at the cost of a UAC prompt on every launch — and such
+contest that wants it, at the cost of a UAC prompt on every launch, and such
 a build **cannot be packaged as MSIX at all**, because packaged processes can
 never be elevated.
 
@@ -62,7 +62,7 @@ never be elevated.
 
 1. Register at <https://partner.microsoft.com/dashboard>. There is a small
    one-time registration fee (individual accounts are cheaper than company
-   accounts, and are free in some markets — the dashboard quotes the current
+   accounts, and are free in some markets, the dashboard quotes the current
    figure for yours).
 2. Reserve the app name under **Apps and games → New product → MSIX or PWA**.
 3. Open **Product identity**. It gives you three values you cannot guess:
@@ -83,7 +83,7 @@ never be elevated.
 Two steps, and the first one matters:
 
 ```powershell
-# 1. Build. asInvoker is the default, so nothing special is needed — just make
+# 1. Build. asInvoker is the default, so nothing special is needed, just make
 #    sure AMS_FIREWALL is NOT set, since that produces a requireAdministrator
 #    binary an MSIX cannot launch.
 pnpm tauri build --target x86_64-pc-windows-msvc
@@ -95,7 +95,7 @@ $env:MSIX_PUBLISHER_DISPLAY_NAME = "<from Partner Center>"
 ./apps/desktop/msix/build-msix.ps1
 ```
 
-The result lands in `target/msix/`. It is **unsigned on purpose** — that is
+The result lands in `target/msix/`. It is **unsigned on purpose**, that is
 what the Store signs. Upload it to your submission and let Microsoft do the
 rest.
 
@@ -140,7 +140,7 @@ resources/icon.ico
 
 The blazeface model and the tfjs WASM backends are **not** separate files.
 They live in `apps/web/public`, so the static export carries them and
-`frontendDist` compiles them into the executable — which is why the binary is
+`frontendDist` compiles them into the executable, which is why the binary is
 ~16 MB rather than ~2 MB, and why `resources/` holds an icon and nothing else.
 CI asserts the executable's size for exactly this reason: one that had lost
 its embedded frontend would still package, still install, and then fail at the

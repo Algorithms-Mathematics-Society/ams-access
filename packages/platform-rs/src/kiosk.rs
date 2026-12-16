@@ -22,11 +22,11 @@ const PERSISTENT_REPORT_ATTEMPTS: u32 = 4;
 /// Re-assert audit events are throttled to at most one per this window, per kind,
 /// so a sustained fullscreen/always-on-top fight cannot flood the proctor log,
 /// while a single drift (e.g. one F11 press) is always reported. The window op
-/// itself is NEVER throttled — only the audit event is.
+/// itself is NEVER throttled, only the audit event is.
 const REASSERT_REPORT_THROTTLE_MS: u64 = 5000;
 
 /// Backoff before the next foreground nudge, by 1-based attempt number:
-/// 1→750ms, 2→1500, 3→3000, 4→6000 (capped). The *schedule* — not the count —
+/// 1→750ms, 2→1500, 3→3000, 4→6000 (capped). The *schedule*, not the count,
 /// is the anti-tight-loop safety property (spec §6).
 fn backoff_ms(attempt: u32) -> u64 {
     let shift = attempt.saturating_sub(1).min(13);
@@ -113,7 +113,7 @@ fn reassert_window_state(state: &mut KioskState, input: &TickInput, actions: &mu
             actions.push(Action::Report {
                 event: "fullscreen_reasserted",
                 severity: Severity::Info,
-                detail: "exam lost fullscreen — re-asserted".into(),
+                detail: "exam lost fullscreen, re-asserted".into(),
             });
         }
     }
@@ -124,7 +124,7 @@ fn reassert_window_state(state: &mut KioskState, input: &TickInput, actions: &mu
             actions.push(Action::Report {
                 event: "always_on_top_reasserted",
                 severity: Severity::Info,
-                detail: "exam lost always-on-top — re-asserted".into(),
+                detail: "exam lost always-on-top, re-asserted".into(),
             });
         }
     }
@@ -134,7 +134,7 @@ fn reassert_window_state(state: &mut KioskState, input: &TickInput, actions: &mu
 pub fn decide(state: &mut KioskState, input: TickInput) -> Vec<Action> {
     let mut actions = Vec::new();
 
-    // CASE A — exam is foreground: close any episode and restore window state.
+    // CASE A, exam is foreground: close any episode and restore window state.
     if input.exam_is_foreground {
         state.null_streak = 0;
         if let Some(ep) = state.episode.take() {
@@ -147,7 +147,7 @@ pub fn decide(state: &mut KioskState, input: TickInput) -> Vec<Action> {
         return actions;
     }
 
-    // CASE B — NULL foreground: transient stays fail-safe; sustained = workstation locked.
+    // CASE B, NULL foreground: transient stays fail-safe; sustained = workstation locked.
     if input.foreground_is_null {
         state.null_streak = state.null_streak.saturating_add(1);
         if state.null_streak < NULL_LOCK_TICKS {
@@ -168,7 +168,7 @@ pub fn decide(state: &mut KioskState, input: TickInput) -> Vec<Action> {
                 actions.push(Action::Report {
                     event: "workstation_locked",
                     severity: Severity::Medium,
-                    detail: "sustained null foreground — Win+L/CAD; cannot re-assert".into(),
+                    detail: "sustained null foreground, Win+L/CAD; cannot re-assert".into(),
                 });
             }
             Some(ep) => {
@@ -179,7 +179,7 @@ pub fn decide(state: &mut KioskState, input: TickInput) -> Vec<Action> {
         return actions;
     }
 
-    // CASE C — a foreign window holds foreground.
+    // CASE C, a foreign window holds foreground.
     state.null_streak = 0;
     let pname = input
         .foreground_process
@@ -204,7 +204,7 @@ pub fn decide(state: &mut KioskState, input: TickInput) -> Vec<Action> {
                 detail: pname,
             });
         }
-        return actions; // legit OS dialog — never fight
+        return actions; // legit OS dialog, never fight
     }
 
     // normal foreign app: open/transition episode, then gentle nudge with backoff.
@@ -275,7 +275,7 @@ pub fn decide(state: &mut KioskState, input: TickInput) -> Vec<Action> {
 }
 
 /// Drain an open episode when the watchdog loop exits (lockdown disengage /
-/// session end). Closes the episode with a terminal record (no banner — the UI
+/// session end). Closes the episode with a terminal record (no banner, the UI
 /// is tearing down). Guarantees no dangling open episode (spec §4.1).
 pub fn on_teardown(state: &mut KioskState, now_ms: u64) -> Vec<Action> {
     if let Some(ep) = state.episode.take() {

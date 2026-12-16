@@ -2,7 +2,7 @@
 //!
 //! SIGKILL, a force quit or a hard crash cannot be caught inside the app, so
 //! the app re-executes itself as a small watchdog that waits on the app's
-//! pid. It touches no AppKit — it only replays the on-disk snapshot — and it
+//! pid. It touches no AppKit: it only replays the on-disk snapshot, and it
 //! leaves on its own as soon as the app has restored cleanly.
 //!
 //! Each lockdown gets its own watchdog, bound to that lockdown's snapshot by

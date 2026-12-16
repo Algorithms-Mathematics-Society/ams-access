@@ -10,13 +10,13 @@
 
   1. **The app must not have been built with AMS_FIREWALL=1.** `asInvoker` is
      the default, so an ordinary build is already correct. A firewall build is
-     manifested `requireAdministrator`, which an MSIX cannot launch at all —
+     manifested `requireAdministrator`, which an MSIX cannot launch at all,
      packaged processes always run as the invoking user, and MSIX has no
      equivalent of that manifest. This script refuses one rather than shipping
      a package that installs and then does nothing.
 
   2. **The resulting package is deliberately unsigned.** The Store re-signs on
-     submission, which is the entire reason for going this route — no
+     submission, which is the entire reason for going this route, no
      certificate to buy, and no SmartScreen prompt for candidates. Pass
      -SelfSign only to sideload it for local testing; such a package is not
      what you submit.
@@ -29,7 +29,7 @@
   else, so this has no useful default for real use.
 
 .PARAMETER Publisher
-  Partner Center "Package/Identity/Publisher" — the full `CN=...` string,
+  Partner Center "Package/Identity/Publisher", the full `CN=...` string,
   which must match byte for byte what the Store signs with.
 
 .PARAMETER PublisherDisplayName
@@ -81,7 +81,7 @@ Write-Host "version: $semver -> $version"
 $exe = Get-ChildItem -Path $releaseDir -Filter "ams-access.exe" -ErrorAction SilentlyContinue |
        Select-Object -First 1
 if (-not $exe) {
-  throw "no ams-access.exe in $releaseDir — build first with: pnpm tauri build --target $Target"
+  throw "no ams-access.exe in $releaseDir. Build first with: pnpm tauri build --target $Target"
 }
 
 # ── refuse a build that cannot launch ──────────────────────────────────────
@@ -95,7 +95,7 @@ $exeText  = [Text.Encoding]::UTF8.GetString($exeBytes)
 if ($exeText -match "requireAdministrator") {
   throw @"
 This executable is manifested requireAdministrator, which an MSIX package
-cannot launch. It was built with AMS_FIREWALL=1; rebuild without it —
+cannot launch. It was built with AMS_FIREWALL=1; rebuild without it.
 asInvoker is the default:
 
   Remove-Item Env:\AMS_FIREWALL -ErrorAction SilentlyContinue
@@ -120,7 +120,7 @@ Copy-Item $exe.FullName (Join-Path $stage $exe.Name)
 # executable. That is why the exe is ~16 MB and `resources/` holds an icon.
 #
 # The declared bundle resources that are not embedded are the macOS and Linux
-# privileged helpers, which Windows does not use — it reaches the firewall
+# privileged helpers, which Windows does not use: it reaches the firewall
 # through netsh, and this build has no firewall at all.
 $resourceSrc = Join-Path $releaseDir "resources"
 if (Test-Path $resourceSrc) {
@@ -139,7 +139,7 @@ $icons = Join-Path $repoRoot "apps\desktop\src-tauri\icons"
 foreach ($logo in @("StoreLogo.png","Square44x44Logo.png",
                     "Square71x71Logo.png","Square150x150Logo.png")) {
   $src = Join-Path $icons $logo
-  if (-not (Test-Path $src)) { throw "missing icon $logo — makeappx fails on a manifest naming an absent asset" }
+  if (-not (Test-Path $src)) { throw "missing icon $logo, makeappx fails on a manifest naming an absent asset" }
   Copy-Item $src (Join-Path $stage "Assets\$logo")
 }
 
@@ -165,7 +165,7 @@ Set-Content -Path (Join-Path $stage "AppxManifest.xml") -Value $manifest -Encodi
 $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter makeappx.exe -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match "x64" } |
             Sort-Object FullName -Descending | Select-Object -First 1
-if (-not $makeappx) { throw "makeappx.exe not found — install the Windows 10/11 SDK" }
+if (-not $makeappx) { throw "makeappx.exe not found, install the Windows 10/11 SDK" }
 
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 $msix = Join-Path $outDir "AMSAccess_${version}_x64.msix"

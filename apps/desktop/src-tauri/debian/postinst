@@ -10,7 +10,7 @@ case "${1:-}" in
 esac
 
 # Grant the currently logged-in console user access to webcam devices.
-# TAG+="uaccess" is the modern systemd-logind mechanism — it gives access to
+# TAG+="uaccess" is the modern systemd-logind mechanism: it gives access to
 # the session owner automatically without requiring group membership or logout.
 UDEV_RULE_PATH="/etc/udev/rules.d/70-ams-access-camera.rules"
 
@@ -18,7 +18,7 @@ case "$1" in
     configure)
         # `mkdir -p` because the directory is NOT guaranteed to exist. udev
         # ships it on a normal desktop, but a minimal or container image has
-        # no udev at all — and with `set -e` the redirect below then aborted
+        # no udev at all, and with `set -e` the redirect below then aborted
         # the whole postinst, leaving dpkg with a half-configured package and
         # apt exiting 100. An install that fails *after* unpacking is worse
         # than one that refuses up front: it needs `dpkg --configure` or a
@@ -26,7 +26,7 @@ case "$1" in
         mkdir -p "$(dirname "$UDEV_RULE_PATH")"
 
         cat > "$UDEV_RULE_PATH" << 'EOF'
-# AMS Access — grant session user access to webcam for proctoring camera check.
+# AMS Access, grant session user access to webcam for proctoring camera check.
 SUBSYSTEM=="video4linux", TAG+="uaccess"
 EOF
 

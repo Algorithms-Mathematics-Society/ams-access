@@ -1,1 +1,1 @@
-// Auth stub — implement session/token logic here
+// Auth stub, implement session/token logic here

@@ -578,7 +578,7 @@ impl EventStore {
     ///
     /// `cleanup_acknowledged` deletes a run only once it is closed, thirty
     /// days old, fully acknowledged and unquarantined, and it skips `unbound`
-    /// entirely. Every other run keeps its files for good — and if upload has
+    /// entirely. Every other run keeps its files for good, and if upload has
     /// been failing, or the app crashed before close, the thing kept for good
     /// is a set of JPEGs of someone's face. Retention that depends on a
     /// successful upload is not retention.
@@ -592,7 +592,7 @@ impl EventStore {
     /// compares one against the file length, so a rewrite that changed any
     /// length would desynchronise resumption and could replay or skip events.
     /// The marker is therefore padded with spaces to the exact width of the
-    /// data URL it replaces — still valid JSON, still the same offsets, and
+    /// data URL it replaces, still valid JSON, still the same offsets, and
     /// no longer an image.
     pub fn redact_stale_thumbnails(&self, now: std::time::SystemTime) -> io::Result<usize> {
         let _guard = self

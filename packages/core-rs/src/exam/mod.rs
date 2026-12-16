@@ -92,13 +92,13 @@ pub struct NetworkCheckResult {
     pub quality: String,
     /// Signed offset of the device clock vs the contest server (server − local),
     /// measured from an HTTP `Date` header. `None` when no server time signal
-    /// was available — absence of the signal is never treated as a failure.
+    /// was available, absence of the signal is never treated as a failure.
     #[serde(default)]
     pub clock_skew_ms: Option<i64>,
 }
 
 /// Device clocks drifted beyond this bound make submission timestamps and
-/// contest-window enforcement unreliable — the readiness network check fails.
+/// contest-window enforcement unreliable, the readiness network check fails.
 pub const MAX_CLOCK_SKEW_MS: i64 = 120_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -111,7 +111,7 @@ pub enum CheckKind {
     Network,
     /// Whether egress can be restricted, as opposed to whether the network
     /// works. These were one check, and the helper branch short-circuited the
-    /// connectivity one — so a candidate whose helper was missing was told
+    /// connectivity one, so a candidate whose helper was missing was told
     /// nothing at all about their internet, and could not tell an offline
     /// machine from an unprivileged one.
     NetworkLockdown,
@@ -161,7 +161,7 @@ pub enum FailureReasonCode {
     /// The probe ran and could not conclude. Fails closed under a strict
     /// policy: we cannot prove the environment is clean.
     ProbeUnavailable,
-    /// This platform has no such probe at all — there is nothing to run and
+    /// This platform has no such probe at all: there is nothing to run and
     /// nothing to retry. Distinct from `ProbeUnavailable` because the two
     /// deserve different answers: a check that *could not conclude* is a
     /// reason to stop, a check that *does not exist here* is a reason to tell
@@ -199,7 +199,7 @@ pub struct ReadinessRequirement {
     /// Deliberately a property of the *policy*, not of the check: whether an
     /// unprobeable machine may sit the exam is an invigilation decision, and
     /// the probe is not the place to make it. `#[serde(default)]` keeps older
-    /// payloads deserializing, and the default is `Warning` — an
+    /// payloads deserializing, and the default is `Warning`, an
     /// under-protected machine is admitted and visible, rather than either
     /// silently trusted or silently excluded.
     #[serde(default)]
@@ -226,7 +226,7 @@ impl SessionPolicy {
     pub fn for_profile_with_platform(profile: EnforcementProfile, platform: Option<&str>) -> Self {
         let strict = matches!(profile, EnforcementProfile::StrictContest);
         // Prefix match so "windows_no_admin" (the unelevated-Windows platform
-        // string) also counts as Windows — otherwise the new enforcement would
+        // string) also counts as Windows, otherwise the new enforcement would
         // silently disarm on exactly the lower-trust non-admin machines.
         let is_windows =
             matches!(platform, Some(p) if p.to_ascii_lowercase().starts_with("windows"));
@@ -240,7 +240,7 @@ impl SessionPolicy {
         // proctoring still apply. Genuinely unsupported OSes stay hard-blocked.
         // Every unelevated Windows shape. None of them can raise a firewall,
         // so all three downgrade the Platform check to a warning rather than
-        // blocking — and two of the three are now the *normal* case:
+        // blocking, and two of the three are now the *normal* case:
         //
         //   windows_no_firewall  the default build. No elevation is asked for,
         //                        because only netsh needs it.
@@ -285,7 +285,7 @@ impl SessionPolicy {
         ]
         .into_iter()
         .map(|kind| {
-            // Microphone is advisory-only on all profiles — many contest machines
+            // Microphone is advisory-only on all profiles, many contest machines
             // (lab desktops, headless setups) have no audio input. Proctoring
             // continuity does not depend on it.
             let (kind_required, kind_severity) = match kind {
@@ -340,7 +340,7 @@ impl SessionPolicy {
                 _ => (required, severity.clone()),
             };
             // What an unprobeable machine costs. Blocking only where the check
-            // is a hard requirement anyway — a strict Windows session — so the
+            // is a hard requirement anyway, a strict Windows session, so the
             // rule reads the same as the one above it: if this check matters
             // enough to block on failure, it matters enough to block on
             // "we cannot tell". Everywhere else it warns, which admits the
@@ -376,7 +376,7 @@ impl Default for SessionPolicy {
     }
 }
 
-/// What a contest does about a condition it cannot prevent outright — an
+/// What a contest does about a condition it cannot prevent outright, an
 /// extra display, a remote-access tool.
 ///
 /// The entry consequence is applied to the readiness policy by the frontend
@@ -400,8 +400,8 @@ fn default_true() -> bool {
 
 /// Per-contest desktop lockdown settings.
 ///
-/// Every field has a serde default, so a contest that sends nothing — or an
-/// older server that has never heard of this — gets the full lockdown. Only
+/// Every field has a serde default, so a contest that sends nothing, or an
+/// older server that has never heard of this, gets the full lockdown. Only
 /// the clipboard defaults to allowed: copy and paste inside the editor is
 /// ordinary work, and a contest that forbids it says so.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,7 +464,7 @@ pub struct DeviceState {
     /// Whether the privileged network-lockdown helper is installed and reachable.
     /// Populated only where egress control depends on an out-of-process root
     /// helper (Linux). `None` elsewhere (Windows locks in-process; macOS readiness
-    /// is intentionally left advisory), and `None` never blocks — only an explicit
+    /// is intentionally left advisory), and `None` never blocks, only an explicit
     /// `Some(false)` does. `#[serde(default)]` keeps older payloads deserializing.
     #[serde(default)]
     pub network_helper_ready: Option<bool>,
@@ -712,7 +712,7 @@ fn evaluate_requirement(
                     false,
                     Some(FailureReasonCode::ClockSkewDetected),
                     Some(format!(
-                        "device clock differs from contest server by {} s — fix the system clock",
+                        "device clock differs from contest server by {} s: fix the system clock",
                         network.clock_skew_ms.unwrap_or_default() / 1000
                     )),
                     vec![
@@ -749,9 +749,9 @@ fn evaluate_requirement(
                 // Says which of the two is wrong, and what to do. "Network
                 // problem" left a Linux candidate unable to tell an offline
                 // machine from an unprivileged one, and the two have very
-                // different remedies — one is theirs, one is the invigilator's.
+                // different remedies, one is theirs, one is the invigilator's.
                 Some(
-                    "internet connectivity is available, but network lockdown could not be enabled — restart the application using the supported privileged helper, or tell an invigilator"
+                    "internet connectivity is available, but network lockdown could not be enabled: restart the application using the supported privileged helper, or tell an invigilator"
                         .to_string(),
                 ),
                 vec![
@@ -759,7 +759,7 @@ fn evaluate_requirement(
                     RecoveryAction::RetryReadinessScan,
                 ],
             ),
-            // Not probed at all — the entry gate skips it, and only onboarding
+            // Not probed at all, the entry gate skips it, and only onboarding
             // asks. Inert rather than a warning, matching how ClockIntegrity
             // treats an unmeasured clock above: warning on every screen that
             // does not run the probe would put a permanent amber mark on a
@@ -815,7 +815,7 @@ fn evaluate_requirement(
             // admitted and appears on the invigilator's screen.
             //
             // Treating it as Fail hard-blocked every Xfce, Cinnamon, MATE,
-            // LXQt and tiling-WM candidate from entering the contest —
+            // LXQt and tiling-WM candidate from entering the contest,
             // including Linux Mint, whose default desktop is Cinnamon. The
             // block landed at the readiness modal, after install and after
             // login, offering "Retry scan" against a string match that can
@@ -901,7 +901,7 @@ fn evaluate_requirement(
             Some(platform) if platform == "windows_no_admin" => (
                 false,
                 Some(FailureReasonCode::UnsupportedPlatform),
-                Some("Administrator privileges are required on Windows. Use the Relaunch as Administrator action — Windows will show a single confirmation prompt.".to_string()),
+                Some("Administrator privileges are required on Windows. Use the Relaunch as Administrator action. Windows will show a single confirmation prompt.".to_string()),
                 vec![
                     RecoveryAction::UseSupportedPlatform,
                     RecoveryAction::ContactOrganizer,
@@ -921,7 +921,7 @@ fn evaluate_requirement(
         // Windows-only entry check.
         //
         // It used to fall through to "no extra or wireless display detected"
-        // on macOS and Linux, where no scan is ever produced — reporting a
+        // on macOS and Linux, where no scan is ever produced, reporting a
         // clean result for a probe that never ran. A Linux candidate looked
         // exactly as supervised as a Windows one while being measurably less
         // so. Those platforms now say `Unsupported`, and the policy decides
@@ -943,7 +943,7 @@ fn evaluate_requirement(
                     false,
                     Some(FailureReasonCode::ExternalDisplayDetected),
                     Some(format!(
-                        "{} detected{} — disconnect extra, mirrored, AirPlay or Sidecar displays",
+                        "{} detected{}: disconnect extra, mirrored, AirPlay or Sidecar displays",
                         display_count(scan.count),
                         if scan.has_wireless {
                             " (wireless or virtual)"
@@ -972,7 +972,7 @@ fn evaluate_requirement(
             // Positive detection: a real extra/wireless display.
             let detected = is_windows && scan.map(|d| d.has_extra || d.has_wireless).unwrap_or(false);
             // Indeterminate: scan failed (count == 0 sentinel) or no scan was
-            // produced on a Windows device. Fail-closed — we cannot prove a
+            // produced on a Windows device. Fail-closed: we cannot prove a
             // single-screen environment.
             let indeterminate = is_windows && scan.map(|d| d.count == 0).unwrap_or(true);
 
@@ -986,7 +986,7 @@ fn evaluate_requirement(
                     false,
                     Some(FailureReasonCode::ExternalDisplayDetected),
                     Some(
-                        "A second or wireless display is connected — disconnect it to continue."
+                        "A second or wireless display is connected: disconnect it to continue."
                             .to_string(),
                     ),
                     vec![
@@ -1023,7 +1023,7 @@ fn evaluate_requirement(
             Some(true) => (
                 false,
                 Some(FailureReasonCode::RemoteServerDetected),
-                Some("Remote access detected — close it to continue".to_string()),
+                Some("Remote access detected: close it to continue".to_string()),
                 vec![
                     RecoveryAction::CloseRestrictedApplications,
                     RecoveryAction::RetryReadinessScan,
@@ -1070,7 +1070,7 @@ fn evaluate_requirement(
 
     // A check the platform cannot run is neither a pass nor a failure. It is
     // reported as `Unknown`, and how much that matters is the policy's call
-    // via `unsupported_severity` — not the probe's, and not this function's.
+    // via `unsupported_severity`, not the probe's, and not this function's.
     let unsupported_here = reason
         .as_ref()
         .is_some_and(|code| matches!(code, FailureReasonCode::ProbeUnsupportedOnPlatform));
@@ -1089,7 +1089,7 @@ fn evaluate_requirement(
         // Log only (a contest's `log_only` lockdown policy): the finding is
         // kept in the detail and the report for the organizer, but the
         // candidate is neither warned nor blocked. A probe that could not
-        // run still warns — "we could not look" is not a finding.
+        // run still warns, "we could not look" is not a finding.
         (CheckOutcome::Pass, false)
     } else if matches!(requirement.severity, BlockingSeverity::Block) && requirement.required {
         (CheckOutcome::Fail, true)
@@ -1129,7 +1129,7 @@ fn unknown(
     )
 }
 
-/// This platform has no such probe. Not a pass, not a failure — see
+/// This platform has no such probe. Not a pass, not a failure, see
 /// `FailureReasonCode::ProbeUnsupportedOnPlatform`.
 ///
 /// No `RetryReadinessScan`: there is nothing to retry, and offering it sends
@@ -1269,7 +1269,7 @@ mod tests {
     fn windows_strict_detected_takes_precedence_over_indeterminate() {
         // Adversarial both-true case: count==0 makes `indeterminate` true AND
         // has_wireless makes `detected` true. Only this input actually exercises
-        // the if/else precedence — a real display must surface as
+        // the if/else precedence, a real display must surface as
         // ExternalDisplayDetected, never masked by the indeterminate code.
         let (policy, state) = windows_strict(Some(DisplayScan {
             count: 0,
@@ -1288,7 +1288,7 @@ mod tests {
     #[test]
     fn off_windows_the_display_probe_reports_unsupported_not_clear() {
         // This used to assert `Pass`. There is no display-topology probe on
-        // Linux, so a pass was a claim about something never measured — a
+        // Linux, so a pass was a claim about something never measured, a
         // Linux candidate looked exactly as supervised as a Windows one while
         // being measurably less so.
         //
@@ -1319,7 +1319,7 @@ mod tests {
         assert!(!report
             .blocking_reasons
             .contains(&FailureReasonCode::ExternalDisplayIndeterminate));
-        // Nothing to retry — offering a rescan sends the candidate round a
+        // Nothing to retry, offering a rescan sends the candidate round a
         // loop that cannot succeed.
         assert!(!ext
             .recovery_actions
@@ -1468,7 +1468,7 @@ mod tests {
         // `passing_state()` is a Linux machine, and Linux has no display or
         // remote-desktop probe. Those two now report Unknown rather than
         // claiming a clean result, so the honest decision is "admitted, with
-        // something the invigilator should see" — not an unqualified Allowed.
+        // something the invigilator should see", not an unqualified Allowed.
         assert_eq!(report.decision, EnforcementDecision::AllowedWithWarnings);
         assert!(report.blocking_reasons.is_empty());
         assert!(report.checks.iter().all(|check| !check.blocking));
@@ -1537,7 +1537,7 @@ mod tests {
     #[test]
     fn network_helper_down_warns_not_blocks_strict_and_is_inert_when_unknown() {
         // Network is advisory: even with the egress helper explicitly down,
-        // strict contest must NOT block on it — it surfaces as a non-blocking
+        // strict contest must NOT block on it: it surfaces as a non-blocking
         // warning so contest entry is never gated on network readiness.
         let mut down = passing_state();
         down.network_helper_ready = Some(false);
@@ -1579,7 +1579,7 @@ mod tests {
 
         // Unknown helper signal + an otherwise-good network still admits the
         // candidate. (Warnings, not Allowed: this is a Linux state, whose
-        // display and RDP probes do not exist — see
+        // display and RDP probes do not exist, see
         // `off_windows_the_display_probe_reports_unsupported_not_clear`.)
         let mut unknown = passing_state();
         unknown.network_helper_ready = None;
@@ -1778,7 +1778,7 @@ mod tests {
 
     #[test]
     fn macos_camera_and_new_checks_stay_non_blocking() {
-        // macOS: camera absent, new probes absent — none of these may block.
+        // macOS: camera absent, new probes absent, none of these may block.
         let mut state = passing_state();
         state.platform = Some("macos".to_string());
         state.camera_available = None;
@@ -1824,7 +1824,7 @@ mod tests {
     #[test]
     fn a_desktop_with_no_lockdown_mechanism_does_not_block_entry() {
         // Xfce, Cinnamon, MATE, LXQt and every tiling WM report
-        // `method: "unsupported"` — there is no mechanism to engage, so there
+        // `method: "unsupported"`: there is no mechanism to engage, so there
         // is nothing the candidate can do about it. Treating that as a Fail
         // hard-blocked every Linux Mint user (Cinnamon is its default) at the
         // readiness modal, after install and after login, behind a "Retry
@@ -1916,7 +1916,7 @@ mod tests {
             kbd_req.severity
         );
 
-        // Simulate keyboard lockdown failing on macOS — must NOT block.
+        // Simulate keyboard lockdown failing on macOS, must NOT block.
         let mut state = passing_state();
         state.platform = Some("macos".to_string());
         state.keyboard = Some(KeyboardInterceptResult {
@@ -2244,7 +2244,7 @@ mod tests {
         );
         // Sanity: camera is a hard requirement under the Windows strict policy.
         // (`organizer_override_allowed` follows the crate-wide `!strict` pattern,
-        // so it is `false` here — there is no per-check non-overridable set;
+        // so it is `false` here: there is no per-check non-overridable set;
         // override application happens by merging a relaxed requirement below.)
         let camera_req = policy
             .checks
@@ -2325,7 +2325,7 @@ mod readiness_delivery_contract {
     //!
     //! `deliver_readiness_report` derives the payload the platform stores
     //! from these types. If any of it drifts, an invigilator reads the wrong
-    //! thing off the console — or reads nothing, because the check name no
+    //! thing off the console, or reads nothing, because the check name no
     //! longer matches what the override client and the server agree on.
 
     use super::*;
@@ -2333,7 +2333,7 @@ mod readiness_delivery_contract {
     /// The desktop names failed checks by serialising `CheckKind`, not by
     /// formatting it. `Debug` would give `RestrictedApps` where the server,
     /// the override records and the client's allow-list all say
-    /// `restricted_apps` — a waiver granted for one would never match.
+    /// `restricted_apps`, a waiver granted for one would never match.
     #[test]
     fn check_kinds_serialise_as_snake_case() {
         let cases = [
@@ -2353,7 +2353,7 @@ mod readiness_delivery_contract {
     }
 
     /// `passed` is derived from the decision, and only `Blocked` is not
-    /// ready. `AllowedWithWarnings` let the candidate in — recording it as a
+    /// ready. `AllowedWithWarnings` let the candidate in, recording it as a
     /// failure would misrepresent what the gate actually did.
     #[test]
     fn only_blocked_counts_as_not_ready() {
@@ -2365,7 +2365,7 @@ mod readiness_delivery_contract {
     }
 
     /// Failed checks are selected on `outcome`, not on `blocking`. A warning
-    /// is not a failure, and an unknown result is not evidence of one — a
+    /// is not a failure, and an unknown result is not evidence of one, a
     /// candidate should not be waved through a check that never ran, nor
     /// flagged for one that merely warned.
     #[test]
@@ -2383,7 +2383,7 @@ mod readiness_delivery_contract {
 mod policy_parity {
     //! The Rust and TypeScript policy builders are hand-maintained mirrors of
     //! each other, and `merge_requirements` overlays one on the other. Nothing
-    //! stopped them drifting — a requirement changed on one side only would
+    //! stopped them drifting, a requirement changed on one side only would
     //! produce a client that enforces something the readiness report does not
     //! describe, silently.
     //!
@@ -2474,7 +2474,7 @@ mod policy_parity {
         // Three strings, deliberately distinct so an invigilator can tell a
         // default build from a Store build from a firewall build that failed
         // to elevate. None of them can raise a firewall, so the policy must
-        // not differ — a divergence here would mean the same machine was
+        // not differ, a divergence here would mean the same machine was
         // judged differently depending on how it was packaged.
         let shapes = ["windows_no_admin", "windows_msix", "windows_no_firewall"];
         let reference = SessionPolicy::for_profile_with_platform(
@@ -2554,7 +2554,7 @@ mod policy_parity {
         }
 
         let recorded: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(&path).expect("policy fixture exists — see module docs"),
+            &std::fs::read_to_string(&path).expect("policy fixture exists, see module docs"),
         )
         .expect("policy fixture is valid JSON");
 

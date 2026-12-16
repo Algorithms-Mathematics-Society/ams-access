@@ -10,7 +10,7 @@
   <true/>
   <!-- Hardened-runtime processes are denied camera/microphone access outright
        (TCC never even prompts) unless these device entitlements are present.
-       They are NOT restricted entitlements — no provisioning profile needed,
+       They are NOT restricted entitlements, no provisioning profile needed,
        so they do not retrigger the AMFI kill fixed in caaec5f. -->
   <key>com.apple.security.device.camera</key>
   <true/>
