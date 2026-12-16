@@ -261,6 +261,7 @@ import {
   read as readAnswerBuffer,
   readKept as readKeptDraft,
   readRecords as readDraftRecords,
+  recordedRevision,
   swapKept as swapKeptDraft,
   write as writeAnswerBuffer,
   type BufferedAnswer,
@@ -2120,7 +2121,8 @@ export default function ContestPageClient() {
         const server = serverDrafts.find((draft) => draft.problem_label === question.id) ?? null;
         draftRevisionsRef.current[question.id] = Math.max(
           buffered?.revision ?? 0,
-          server?.client_revision ?? 0
+          server?.client_revision ?? 0,
+          recordedRevision(readDraftRecords(localStorage, live.uid, question.id))
         );
         if (server)
           serverDraftRef.current[question.id] =

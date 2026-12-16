@@ -239,6 +239,19 @@ export function noteSend(
   return copy.revision;
 }
 
+/**
+ * The highest revision this device's records know of: the confirmed copy and
+ * every send. The room's revision after a restore starts at least here, so
+ * typing is never stored or sent at a revision a send already used: below a
+ * copy the server holds, or at one a late request could still take.
+ */
+export function recordedRevision(records: DraftRecords): number {
+  return Math.max(
+    records.confirmed?.revision ?? 0,
+    ...(records.sent ?? []).map((copy) => copy.revision)
+  );
+}
+
 /** The server is known to hold `copy` (a restore, a backup reply). */
 export function noteConfirmed(
   store: KeyValueStore,

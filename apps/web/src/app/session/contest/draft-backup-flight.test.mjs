@@ -191,7 +191,10 @@ function room(labels, store = new Map()) {
       const buffered = answerBuffer.read(context.localStorage, "s1", label);
       context.draftRevisionsRef.current[label] = Math.max(
         buffered?.revision ?? 0,
-        server?.client_revision ?? 0
+        server?.client_revision ?? 0,
+        answerBuffer.recordedRevision?.(
+          answerBuffer.readRecords(context.localStorage, "s1", label)
+        ) ?? 0
       );
       const result = draftWorkspace.restoreProblem(
         context.localStorage,
@@ -1376,4 +1379,86 @@ test("a repeated send answered with another device's copy at that revision is no
   const opened = r.restore({ A: { source: "other device", language: "cpp", client_revision: 2 } });
   assert.equal(opened.A.workspace.files[0].content, "other device");
   assert.equal(opened.A.kept.files[0].content, "t2");
+});
+
+// Review of #544, F2 and F3: the restore seeded the room's revision from the
+// buffer and the server only, not from the sends this device recorded. After
+// a relaunch, typing was stored and sent at revisions a send had already
+// used: below a copy the server holds, or at one a late request then takes.
+// ams-api save_draft: a write lands only above the stored revision.
+function serverTakes(held, body) {
+  return !held || body.clientRevision > held.client_revision
+    ? { source: body.source, language: body.language, client_revision: body.clientRevision }
+    : held;
+}
+
+test("the room's revision after a restore covers every send this device recorded", () => {
+  const seeding = source.slice(
+    source.indexOf("for (const question of questions) {", source.indexOf("const restoreItems")),
+    source.indexOf("if (server)", source.indexOf("const restoreItems"))
+  );
+  assert.match(
+    seeding,
+    /recordedRevision\(readDraftRecords\(localStorage, live\.uid, question\.id\)\)/
+  );
+  assert.equal(
+    answerBuffer.recordedRevision({
+      confirmed: { revision: 3, fingerprint: "a" },
+      sent: [
+        { revision: 5, fingerprint: "b" },
+        { revision: 4, fingerprint: "c" },
+      ],
+    }),
+    5
+  );
+  assert.equal(answerBuffer.recordedRevision({ confirmed: { revision: 3, fingerprint: "a" } }), 3);
+  assert.equal(answerBuffer.recordedRevision({}), 0);
+});
+
+test("F2: a landed send, an offline relaunch, typing, an online relaunch: the newest opens", async () => {
+  const store = new Map();
+  const r = room(["A"], store);
+  r.type("A", "t1");
+  r.type("A", "t2");
+  r.tick();
+  await flush();
+  assert.equal(r.puts[0].body.clientRevision, 1);
+  const server = serverTakes(null, r.puts[0].body); // it landed; the app died before the reply
+  const offline = room(["A"], store);
+  offline.restore({}); // relaunched with the network down
+  offline.type("A", "t3");
+  assert.equal(offline.buffer("A").revision, 1, "typing stored below the server's revision");
+  const online = room(["A"], store);
+  const opened = online.restore({ A: server });
+  assert.equal(opened.A.workspace.files[0].content, "t3");
+  assert.equal(opened.A.kept, null);
+  online.tick();
+  await flush();
+  assert.equal(online.puts[0].body.source, "t3");
+  assert.equal(online.puts[0].body.clientRevision, 2);
+});
+
+test("F3: a send that lands late after a relaunch does not hold back newer code", async () => {
+  const store = new Map();
+  const r = room(["A"], store);
+  r.type("A", "t1");
+  r.tick();
+  await flush();
+  const late = r.puts[0].body; // the reply fails; the request lands later
+  r.puts[0].reject(new ApiError(0));
+  await flush();
+  const again = room(["A"], store);
+  again.restore({}); // no server copy yet
+  let server = serverTakes(null, late); // now it lands
+  again.type("A", "t2");
+  again.tick();
+  await flush();
+  assert.equal(again.puts[0].body.clientRevision > late.clientRevision, true);
+  server = serverTakes(server, again.puts[0].body);
+  again.puts[0].resolve(server);
+  await flush();
+  assert.equal(server.source, "t2", "the newer code did not reach the server");
+  const opened = room(["A"], store).restore({ A: server });
+  assert.equal(opened.A.workspace.files[0].content, "t2");
+  assert.equal(opened.A.kept, null);
 });
