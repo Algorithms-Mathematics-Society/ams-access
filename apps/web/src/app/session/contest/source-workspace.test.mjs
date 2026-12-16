@@ -145,3 +145,8 @@ test("draft backup preserves deliberately emptied files and exact byte limit", (
     assert.equal(sourceWorkspaceError(workspace) === null, valid);
   }
 });
+
+test("the source-file count error reads as words, with no dash", () => {
+  const message = sourceWorkspaceError({ source_files: [], entrypoint: "", compilation_units: [] });
+  assert.equal(message, "A workspace needs 1 to 16 source files.");
+});
