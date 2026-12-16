@@ -108,6 +108,12 @@ import {
   editorNote,
   heldKeyMessage,
   uncertainRowPresent,
+  readRetryRecord,
+  keptRetryRecord,
+  replayDiffers,
+  replayArmed,
+  sendableDraft,
+  SUBMIT_SWITCHED_MESSAGE,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
   shouldAutoExpandAttempt,
@@ -3014,17 +3020,7 @@ export default function ContestPageClient() {
     try {
       const qId = questions[activeQ].id;
       const draft = snapshot;
-      const submittedSource = {
-        source: draft.source,
-        language: draft.language,
-        ...(submissionWorkspace
-          ? {
-              sourceFiles: submissionWorkspace.source_files,
-              entrypoint: submissionWorkspace.entrypoint,
-              compilationUnits: submissionWorkspace.compilation_units,
-            }
-          : {}),
-      };
+      const submittedSource = sendableDraft(draft.language, draft.source, submissionWorkspace);
       const retryKey = `ams_pending_submission:${sessionId}:${qId}`;
       let previousRequest = submitKeyRef.current;
       // A kept key was sent before and its outcome is unknown (B-02).
@@ -3039,33 +3035,15 @@ export default function ContestPageClient() {
         return;
       }
       let recoveredRetry = false;
-      try {
-        const stored = JSON.parse(storedRaw ?? "null");
-        if (
-          stored &&
-          stored.sessionId === sessionId &&
-          stored.problemLabel === qId &&
-          typeof stored.language === "string" &&
-          typeof stored.source === "string" &&
-          (!stored.sourceFiles ||
-            (Array.isArray(stored.sourceFiles) &&
-              typeof stored.entrypoint === "string" &&
-              Array.isArray(stored.compilationUnits) &&
-              sourceWorkspaceError({
-                source_files: stored.sourceFiles,
-                entrypoint: stored.entrypoint,
-                compilation_units: stored.compilationUnits,
-              }) === null)) &&
-          typeof stored.idempotencyKey === "string" &&
-          stored.idempotencyKey.length > 0 &&
-          stored.idempotencyKey.length <= 64 &&
-          stored.idempotencyKey !== acknowledgedSubmitKeysRef.current[retryKey]
-        ) {
-          previousRequest = stored;
-          recoveredRetry = true;
-        }
-      } catch {
-        // Malformed stored data has no usable retry identity.
+      const stored = readRetryRecord(
+        storedRaw,
+        sessionId,
+        qId,
+        acknowledgedSubmitKeysRef.current[retryKey]
+      );
+      if (stored) {
+        previousRequest = stored;
+        recoveredRetry = true;
       }
       const mint = () => ({
         sessionId,
@@ -3090,8 +3068,13 @@ export default function ContestPageClient() {
         // this press is a new attempt with the code in the editor (V-02).
         const kept = previousRequest;
         const rows = await listMySubmissions(kept.sessionId, kept.problemLabel).catch(() => null);
-        // Nothing is sent for a problem the candidate has left (model check S5).
-        if (!owned() || activeProblemRef.current !== qId) return;
+        // Nothing is sent for a problem the candidate has left (model check S5),
+        // and that problem says so.
+        if (!owned()) return;
+        if (activeProblemRef.current !== qId) {
+          setSubmissionError(SUBMIT_SWITCHED_MESSAGE);
+          return;
+        }
         // A full page may simply not reach back to the row: only a page with
         // room in it proves there is none (model check S1, saturation).
         if (rows && rows.length < SUBMISSION_HISTORY_LIMIT && !uncertainRowPresent(rows, kept)) {
@@ -3115,16 +3098,11 @@ export default function ContestPageClient() {
       // A lost response must not make changed code (or another problem) reuse
       // the original attempt. Send the same snapshot used to select the key.
       const request = previousRequest;
-      stale =
-        earlierUnknown &&
-        (request.language !== submittedSource.language ||
-          request.source !== submittedSource.source ||
-          JSON.stringify(request.sourceFiles ?? null) !==
-            JSON.stringify(submittedSource.sourceFiles ?? null) ||
-          request.entrypoint !== submittedSource.entrypoint);
-      // Say what will be sent before the earlier code is sent again.
+      stale = earlierUnknown && replayDiffers(request, submittedSource);
+      // Say what will be sent before the earlier code is sent again, and send
+      // it only from a button that says so: `armedReplay` is this render's.
       const armed = staleReplayConfirmedRef.current;
-      if (stale && armed?.key !== request.idempotencyKey) {
+      if (stale && (armed?.key !== request.idempotencyKey || armedReplay !== qId)) {
         staleReplayConfirmedRef.current = { key: request.idempotencyKey, at: performance.now() };
         setArmedReplay(qId);
         setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
@@ -5336,13 +5314,28 @@ export default function ContestPageClient() {
     judgingPending: submissionsList.some((s) =>
       isUiBlockingPending(s.status, s.created_at, serverNow())
     ),
-    // Derived on every render: an announced kept key for this problem whose
-    // code differs from the editor's.
+    // Derived on every render from the retry record a press on this problem
+    // would replay (not from the last pressed key, which may be another
+    // problem's): announced for that key, and different from the editor's.
     armedReplay:
       armedReplay === currentQId &&
-      submitKeyRef.current?.problemLabel === currentQId &&
-      submitKeyRef.current.idempotencyKey === staleReplayConfirmedRef.current?.key &&
-      submitKeyRef.current.source !== currentCode,
+      replayArmed(
+        staleReplayConfirmedRef.current?.key,
+        keptRetryRecord(
+          localStorage,
+          sessionId,
+          currentQId,
+          acknowledgedSubmitKeysRef.current,
+          submitKeyRef.current
+        ),
+        sendableDraft(
+          toLanguageId(selectedLanguage),
+          currentCode,
+          currentQuestion?.multi_file_enabled
+            ? workspaceFromFiles(editorFiles, questionEntrypoints[currentQId] ?? "")
+            : null
+        )
+      ),
   });
   const runStatusLabelMap: Record<RunVerdict, string> = {
     QUEUED: "Queued",

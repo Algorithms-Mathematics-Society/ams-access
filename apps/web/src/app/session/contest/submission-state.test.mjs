@@ -412,6 +412,8 @@ test("the armed label shows only while an announced kept key differs from the ed
   const vm = await import("node:vm");
   const ts = (await import("typescript")).default;
   const { deriveSubmitButton } = await import("./submit-button.ts");
+  const { keptRetryRecord, replayArmed, sendableDraft } = await import("./submission-state.ts");
+  const { workspaceFromFiles } = await import("./source-workspace.ts");
   const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
   const from = client.indexOf("  const submitButton = deriveSubmitButton({");
   const to = client.indexOf("\n  });", from) + "\n  });".length;
@@ -430,15 +432,60 @@ test("the armed label shows only while an announced kept key differs from the ed
       submissionsList: [],
       armedReplay: "A",
       currentQId: "A",
-      submitKeyRef: { current: { problemLabel: "A", idempotencyKey: "k", source: "earlier" } },
+      submitKeyRef: {
+        current: {
+          sessionId: "s1",
+          problemLabel: "A",
+          idempotencyKey: "k",
+          source: "earlier",
+          language: "cpp17",
+        },
+      },
       staleReplayConfirmedRef: { current: { key: "k", at: 0 } },
       currentCode: "edited",
+      selectedLanguage: "cpp17",
+      toLanguageId: (value) => value,
+      currentQuestion: { id: "A" },
+      editorFiles: [],
+      questionEntrypoints: {},
+      workspaceFromFiles,
+      localStorage: { getItem: (key) => stored.get(key) ?? null },
+      acknowledgedSubmitKeysRef: { current: {} },
+      keptRetryRecord,
+      replayArmed,
+      sendableDraft,
       ...overrides,
     }).label;
+  const stored = new Map();
   assert.equal(label({}), "Send earlier code again");
   assert.equal(label({ currentQId: "B" }), "Submit", "another problem");
   assert.equal(label({ currentCode: "earlier" }), "Submit", "edited back to the kept code");
   assert.equal(label({ submitKeyRef: { current: null } }), "Submit", "the key was retired");
   assert.equal(label({ staleReplayConfirmedRef: { current: null } }), "Submit", "not announced");
   assert.equal(label({ armedReplay: null }), "Submit");
+  // The label reads A's stored retry record, not the last pressed key, which
+  // may be another problem's (review of 39743e4, PROBE D5).
+  const keptA = {
+    sessionId: "s1",
+    problemLabel: "A",
+    idempotencyKey: "k",
+    source: "earlier",
+    language: "cpp17",
+  };
+  stored.set("ams_pending_submission:s1:A", JSON.stringify(keptA));
+  const keyOfB = { ...keptA, problemLabel: "B", idempotencyKey: "kb" };
+  assert.equal(label({ submitKeyRef: { current: keyOfB } }), "Send earlier code again");
+  assert.equal(label({ submitKeyRef: { current: null } }), "Send earlier code again");
+  assert.equal(
+    label({ selectedLanguage: "py3", currentCode: "earlier" }),
+    "Send earlier code again"
+  );
+  assert.equal(
+    label({
+      submitKeyRef: { current: null },
+      acknowledgedSubmitKeysRef: { current: { "ams_pending_submission:s1:A": "k" } },
+    }),
+    "Submit",
+    "an acknowledged key is not replayed"
+  );
 });
