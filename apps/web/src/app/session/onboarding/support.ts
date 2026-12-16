@@ -241,7 +241,7 @@ export const STAGE_META: Record<number, { checking: string; todo: string | null;
     3: {
       checking: "Keyboard shortcut lockdown",
       todo: null,
-      onFail: "Some shortcuts may remain accessible: recorded, and you may still enter",
+      onFail: "Some shortcuts may remain accessible. This is recorded, and you may still enter",
     },
     4: {
       checking: "Full-screen and keyboard controls",
@@ -261,7 +261,7 @@ export const STAGE_META: Record<number, { checking: string; todo: string | null;
     7: {
       checking: "Face position and framing, checked on this device",
       todo: "Look directly at the camera and hold still until captured",
-      onFail: "Setup waits until a valid face is captured: contact your proctor if stuck",
+      onFail: "Setup waits until a valid face is captured. Contact your proctor if stuck",
     },
     8: {
       checking: "Live presence via camera feed",
