@@ -7,7 +7,12 @@ import {
   logout,
 } from "./proctor-api.ts";
 
-import { BUFFER_PREFIX, isDraftKey } from "../app/session/contest/draft-keys.ts";
+import {
+  BUFFER_PREFIX,
+  draftSessionId,
+  isBufferKey,
+  isDraftKey,
+} from "../app/session/contest/draft-keys.ts";
 
 /** The answer buffer's key prefix (answer-buffer.ts `bufferKey`). The draft
  * key family (buffers, kept copies, the records that decide a restore) comes
@@ -23,6 +28,43 @@ function deviceStorage(): Storage | null {
   }
 }
 
+/**
+ * The sessions this device ties to `owner`: the active and last session
+ * records, which sign-in keeps only for the participant they belong to. If an
+ * expired exit marked them for someone else, none are. Drafts are keyed by
+ * session alone, so a draft of any other session has no known owner here.
+ */
+export function ownSessionIds(store: Pick<Storage, "getItem">, owner: string | null): Set<string> {
+  const ids = new Set<string>();
+  try {
+    const mark = store.getItem(RESUME_OWNER_KEY);
+    if (mark !== null && mark !== owner) return ids;
+    for (const key of SESSION_RECORD_KEYS) {
+      try {
+        const id = JSON.parse(store.getItem(key) ?? "null")?.id;
+        if (typeof id === "string" && id) ids.add(id);
+      } catch {
+        // An unreadable record names no session.
+      }
+    }
+  } catch {
+    // Unreadable storage: no session is known to be theirs.
+  }
+  return ids;
+}
+
+/** Whether `owner` has work on this device that may exist nowhere else: a
+ * buffered answer or a kept copy of one of their own sessions. Another
+ * participant's drafts, and drafts nobody can be named for, do not count. */
+export function hasOwnUnsentWork(store: Storage, owner: string | null): boolean {
+  const own = ownSessionIds(store, owner);
+  try {
+    return Object.keys(store).some((key) => isBufferKey(key) && own.has(draftSessionId(key) ?? ""));
+  } catch {
+    return false;
+  }
+}
+
 // Kept out of proctor-api so screens that never sign anyone out (setup) do
 // not carry it.
 /**
@@ -31,7 +73,9 @@ function deviceStorage(): Storage | null {
  * never reach the next person to sign in on a shared machine.
  *
  * - `signed-out`: they chose to leave. Nothing of theirs stays (Home asks
- *   before discarding drafts).
+ *   before discarding drafts). Drafts go only for their own sessions
+ *   (`ownSessionIds`): on a shared machine another participant's drafts, and
+ *   drafts nobody can be named for, stay.
  * - `replaced`: someone else signs them out at the launch gate. Their unsent
  *   drafts stay (buffers, kept copies and draft records, `isDraftKey`): the
  *   person at the keyboard cannot answer for them. Drafts are keyed by
@@ -55,13 +99,16 @@ export function endParticipantSession(
   logout();
   clearCache();
   if (!store) return;
+  // Read before the session records go: a sign-out deletes only the drafts of
+  // the participant's own sessions (Home asks first about exactly those).
+  const own = ownSessionIds(store, owner);
   try {
     for (const key of Object.keys(store)) {
       const kept =
         !key.startsWith("ams_") ||
         key === STORAGE_KEYS.DEVICE_ID ||
         key === STORAGE_KEYS.THEME ||
-        (kind !== "signed-out" && isDraftKey(key)) ||
+        (isDraftKey(key) && (kind !== "signed-out" || !own.has(draftSessionId(key) ?? ""))) ||
         (kind === "expired" &&
           (SESSION_RECORD_KEYS.includes(key) || !PARTICIPANT_RECORD_KEYS.includes(key)));
       if (kept) continue;

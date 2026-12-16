@@ -35,7 +35,7 @@ import {
   restoreToken,
   serverNow,
 } from "@/lib/proctor-api";
-import { endParticipantSession } from "@/lib/participant-exit";
+import { endParticipantSession, hasOwnUnsentWork } from "@/lib/participant-exit";
 
 // ── Types ──────────────────────────────────────────────────────
 import type {
@@ -77,7 +77,6 @@ import { Button as AstryxButton } from "@astryxdesign/core/Button";
 import { Banner } from "@astryxdesign/core/Banner";
 import { AccessDialog } from "@/components/AccessDialog";
 import { HelpRequestModal } from "@/components/HelpRequestModal";
-import { isBufferKey } from "@/app/session/contest/draft-keys";
 import { useHomeContestNavigation } from "./components/use-home-contest-navigation";
 import { ContestCalendar } from "./components/ContestCalendar";
 import { ContestsPanel } from "./components/ContestsPanel";
@@ -1084,9 +1083,11 @@ export default function HomePage() {
   function handleSignOut() {
     // A local draft may be the only copy of work the server never accepted.
     // Deleting it is the candidate's call, not a side effect of signing out.
+    // Only the signing-out participant's own work: on a shared machine, the
+    // drafts of whoever sat here before are not theirs to discard.
     let hasDrafts = false;
     try {
-      hasDrafts = Object.keys(localStorage).some(isBufferKey);
+      hasDrafts = hasOwnUnsentWork(localStorage, currentParticipantUid());
     } catch {
       // Storage unavailable: there is nothing readable to lose.
     }

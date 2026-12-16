@@ -19,3 +19,15 @@ export function isBufferKey(key: string): boolean {
 export function isDraftKey(key: string): boolean {
   return isBufferKey(key) || key.startsWith(`${RECORDS_PREFIX}:`);
 }
+
+/** The session a draft key belongs to (keys are `prefix:session:problem`),
+ * or null for a key outside the family. */
+export function draftSessionId(key: string): string | null {
+  for (const prefix of [BUFFER_PREFIX, KEPT_PREFIX, RECORDS_PREFIX]) {
+    if (!key.startsWith(`${prefix}:`)) continue;
+    const rest = key.slice(prefix.length + 1);
+    const end = rest.indexOf(":");
+    return end > 0 ? rest.slice(0, end) : null;
+  }
+  return null;
+}

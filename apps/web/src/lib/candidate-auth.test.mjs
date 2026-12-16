@@ -30,7 +30,7 @@ import {
   setToken,
   uploadIdentityPhoto,
 } from "./proctor-api.ts";
-import { endParticipantSession } from "./participant-exit.ts";
+import { endParticipantSession, hasOwnUnsentWork } from "./participant-exit.ts";
 
 const TOKEN_KEY = "ams_participant_token_v5";
 const EXPIRY_KEY = "ams_participant_token_expires_at_v5";
@@ -242,6 +242,8 @@ function homeSignOutHandler(context, name = "signOut") {
     recoveryEpochRef: { current: 0 },
     signOutInFlightRef: { current: false },
     isBufferKey,
+    hasOwnUnsentWork,
+    currentParticipantUid: () => null,
     window: {},
     flushNativeEvents: async () => {},
     ...context,
@@ -258,6 +260,7 @@ test("home sign-out asks first when the only local work is code kept aside", () 
   setToken("draft-owner");
   const key = "ams_contest_answer_kept:session:question";
   localStorage.setItem(key, "code a newer server copy replaced");
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, '{"id":"session","contest_id":"c"}');
   let confirmed = false;
   const handler = homeSignOutHandler(
     {
@@ -281,6 +284,7 @@ test("home sign-out preserves draft confirmation before credential teardown", ()
   setToken("draft-owner");
   const key = bufferKey("session", "question");
   localStorage.setItem(key, "sole draft");
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, '{"id":"session","contest_id":"c"}');
   let confirmed = false;
   let signedOut = false;
   const handler = homeSignOutHandler(
@@ -1001,4 +1005,37 @@ test("3,000 upgrade checks never send cached authorization or automatically log 
   } finally {
     globalThis.fetch = previousFetch;
   }
+});
+
+// Solo-round follow-up item 3: on a shared machine, B's sign-out from Home is
+// not held up by A's drafts, and asks first when the work is B's.
+test("home sign-out warns about the signing-out participant's own drafts only", () => {
+  const owner = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  localStorage.setItem(bufferKey("session-of-A", "P1"), "work of A");
+  localStorage.setItem("ams_contest_answer_kept:session-of-A:P1", "kept of A");
+  localStorage.setItem(STORAGE_KEYS.ACTIVE_SESSION, '{"id":"session-of-B","contest_id":"c"}');
+  let asked = false;
+  let signedOut = false;
+  const handler = homeSignOutHandler(
+    {
+      localStorage,
+      currentParticipantUid: () => owner,
+      setConfirmDiscardOpen: (value) => {
+        asked = value;
+      },
+      signOut: () => {
+        signedOut = true;
+      },
+    },
+    "handleSignOut"
+  );
+  handler();
+  assert.equal(asked, false, "B was asked about A's drafts");
+  assert.equal(signedOut, true);
+  localStorage.setItem(bufferKey("session-of-B", "P1"), "work of B");
+  signedOut = false;
+  handler();
+  assert.equal(asked, true);
+  assert.equal(signedOut, false);
+  for (const key of Object.keys(localStorage)) localStorage.removeItem(key);
 });

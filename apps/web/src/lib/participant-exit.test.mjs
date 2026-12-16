@@ -15,7 +15,12 @@ import {
   recordsKey,
 } from "../app/session/contest/answer-buffer.ts";
 import { currentParticipantUid, currentToken, setToken, studentLogin } from "./proctor-api.ts";
-import { BUFFER_KEY_PREFIX, endParticipantSession } from "./participant-exit.ts";
+import {
+  BUFFER_KEY_PREFIX,
+  endParticipantSession,
+  hasOwnUnsentWork,
+  ownSessionIds,
+} from "./participant-exit.ts";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -364,7 +369,85 @@ test("each exit mode treats buffers, kept copies and draft records alike", () =>
     const store = makeLocalStorage();
     const keys = [bufferKey("s", "A"), keptKey("s", "A"), recordsKey("s", "A")];
     for (const key of keys) store.setItem(key, "x");
+    // The signing-out participant's own session (item 3: only theirs go).
+    store.setItem(STORAGE_KEYS.ACTIVE_SESSION, JSON.stringify({ id: "s", contest_id: "c" }));
     endParticipantSession(kind, () => {}, store);
     for (const key of keys) assert.equal(store.getItem(key) !== null, kept, `${kind} ${key}`);
   }
+});
+
+// Solo-round follow-up item 3: a shared machine. Candidate A left drafts
+// (signed out by the next person, or a 401); candidate B is signed in. B's
+// sign-out warns about B's own unsent work only and deletes B's drafts only.
+// A draft whose owner the stored records cannot tell is neither warned about
+// nor deleted. All three key families of draft-keys.ts, both candidates.
+const families = [
+  ["buffer", bufferKey],
+  ["kept", keptKey],
+  ["records", recordsKey],
+];
+function sharedMachine() {
+  candidateAFinished();
+  for (const [, key] of families) localStorage.setItem(key("session-of-A", "P1"), "work of A");
+  endParticipantSession("replaced", clearCache);
+  setToken(tokenFor(B), 3600);
+  localStorage.setItem(
+    STORAGE_KEYS.ACTIVE_SESSION,
+    JSON.stringify({ id: "session-of-B", contest_id: "contest-Y" })
+  );
+  for (const [, key] of families) localStorage.setItem(key("unknown-session", "P1"), "whose?");
+}
+
+test("B's sign-out deletes B's drafts of every family and keeps A's and unknown ones", () => {
+  for (const [name, ownKey] of families) {
+    sharedMachine();
+    localStorage.setItem(ownKey("session-of-B", "P1"), "work of B");
+    localStorage.setItem(ownKey("session-of-B", "P2"), "more work of B");
+    endParticipantSession("signed-out", clearCache);
+    assert.equal(localStorage.getItem(ownKey("session-of-B", "P1")), null, `B's ${name}`);
+    assert.equal(localStorage.getItem(ownKey("session-of-B", "P2")), null, `B's ${name}`);
+    for (const [other, key] of families) {
+      assert.equal(localStorage.getItem(key("session-of-A", "P1")), "work of A", `A's ${other}`);
+      assert.equal(localStorage.getItem(key("unknown-session", "P1")), "whose?", other);
+    }
+    for (const key of Object.keys(localStorage)) localStorage.removeItem(key);
+  }
+});
+
+test("B is warned about B's own unsent work only", () => {
+  sharedMachine();
+  assert.equal(hasOwnUnsentWork(localStorage, B), false, "warned about A's or unknown drafts");
+  for (const [name, key] of families) {
+    localStorage.setItem(key("session-of-B", "P1"), "work of B");
+    // Records decide a restore; they are not work on their own.
+    assert.equal(hasOwnUnsentWork(localStorage, B), name !== "records", name);
+    localStorage.removeItem(key("session-of-B", "P1"));
+  }
+});
+
+test("a session is B's only through B's session records", () => {
+  sharedMachine();
+  localStorage.setItem(
+    STORAGE_KEYS.LAST_SESSION,
+    JSON.stringify({ id: "finished-of-B", contest_id: "contest-Z" })
+  );
+  assert.deepEqual([...ownSessionIds(localStorage, B)].sort(), ["finished-of-B", "session-of-B"]);
+  // Records an expired exit marked for someone else are not B's.
+  localStorage.setItem("ams_resume_owner", A);
+  assert.deepEqual([...ownSessionIds(localStorage, B)], []);
+  localStorage.setItem(bufferKey("session-of-B", "P1"), "work");
+  assert.equal(hasOwnUnsentWork(localStorage, B), false);
+  endParticipantSession("signed-out", clearCache);
+  assert.equal(localStorage.getItem(bufferKey("session-of-B", "P1")), "work");
+  // Unreadable records name no session.
+  const store = makeLocalStorage();
+  store.setItem(STORAGE_KEYS.ACTIVE_SESSION, "{not json");
+  assert.deepEqual([...ownSessionIds(store, B)], []);
+  const blocked = {
+    getItem() {
+      throw new Error("blocked");
+    },
+  };
+  assert.deepEqual([...ownSessionIds(blocked, B)], []);
+  assert.equal(hasOwnUnsentWork(blocked, B), false);
 });
