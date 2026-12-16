@@ -30,6 +30,7 @@ import { deriveSubmitButton } from "./submit-button.ts";
 import { classifyRunPollError, RUN_GONE_LABEL, RUN_GONE_MESSAGE } from "./run-poll-refusal.ts";
 import { workspaceFromFiles } from "./source-workspace.ts";
 import vm from "node:vm";
+import { write as writeAnswerBuffer } from "./answer-buffer.ts";
 
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const start = client.indexOf("  async function handleSubmitSolution()");
@@ -90,6 +91,8 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     SUBMIT_SWITCHED_MESSAGE,
     SUBMIT_EARLIER_SETTLED_MESSAGE,
     signInCheckMessage,
+    // The problems whose latest code the device refused to store.
+    unsavedOnDeviceRef: { current: [] },
     // The room's 401 handling (the heartbeat's AUTH-1 recheck and exit).
     authRefused: [],
     authRefusedRef: {
@@ -467,7 +470,7 @@ test("a failed final Run poll cannot time out a newer visit", async () => {
 });
 
 // The poll's refusal handling, driven through the real function text.
-async function pollWith(error, delays = [0, 0, 0]) {
+async function pollWith(error, delays = [0, 0, 0], unsaved = null) {
   const start = client.indexOf("  async function pollRun(");
   const end = client.indexOf("\n  // Recheck the pane", start);
   const code = ts.transpileModule(client.slice(start, end), {
@@ -482,7 +485,12 @@ async function pollWith(error, delays = [0, 0, 0]) {
     RUN_GONE_LABEL,
     RUN_GONE_MESSAGE,
     authRefusedRef: { current: (caught) => auth.push(caught) },
-    signInCheckMessage: (action) => `sign-in:${action}`,
+    signInCheckMessage: unsaved ? signInCheckMessage : (action) => `sign-in:${action}`,
+    questions: [
+      { id: "A", title: "Two Sums" },
+      { id: "B", title: "Paths" },
+    ],
+    unsavedOnDeviceRef: { current: unsaved ?? [] },
     setTimeout: (callback) => callback(),
     getRun: async () => {
       polls++;
@@ -1974,7 +1982,7 @@ test("a 401 on Submit goes to the room's sign-in check and keeps the retry key",
   await f.submit();
   assert.equal(f.state.authRefused.length, 1, "the room's 401 handling was not told");
   assert.equal(f.state.authRefused[0].status, 401);
-  assert.equal(f.state.error, signInCheckMessage("Submit"));
+  assert.equal(f.state.error, signInCheckMessage("Submit", f.state.questions, []));
   assert.doesNotMatch(f.state.error, /invalid or expired token/);
   assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
   assert.equal(f.state.submitInFlightRef.current, false);
@@ -2036,4 +2044,125 @@ test("a stored retry record of another session is not read as this session's", (
   });
   assert.equal(readRetryRecord(record, "s", "A", undefined), null);
   assert.equal(readRetryRecord(record, "other", "A", undefined)?.idempotencyKey, "k");
+});
+
+// Supplemental S4 (model check of v5.11.0): Submit keeps the code it sends in
+// its retry record, the candidate edits while the POST is pending, and the
+// device then refuses the draft write, so the newer edit is only in the
+// editor. A 401 then said "your code stays on this device" anyway. The real
+// Submit handler and the real local save run against one shared store.
+const localSaveStart = client.indexOf("  function writeLocalAnswerBuffer(): boolean {");
+const localSaveEnd = client.indexOf("  // Offers the next kept copy", localSaveStart);
+assert.ok(localSaveStart >= 0 && localSaveEnd > localSaveStart);
+const localSave = ts.transpileModule(
+  client.slice(draftStart, draftEnd) + client.slice(localSaveStart, localSaveEnd),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
+).outputText;
+const SAVED_SIGN_IN_MESSAGE =
+  "The exam server did not accept your sign-in. Checking it again now: if it has expired, you will be asked to sign in again, and your code stays on this device. If this screen stays open, press Submit again.";
+
+async function submitEditThen401(mode) {
+  const f = fixture();
+  const full = { on: false };
+  const store = f.shared.store;
+  Object.assign(f.state, {
+    questions: [
+      { id: "A", title: "Two Sums" },
+      { id: "B", title: "Paths" },
+    ],
+    editorFiles: [{ id: "main", content: "older-submit-source" }],
+    localStorage: {
+      getItem: (key) => store.get(key) ?? null,
+      setItem: (key, value) => {
+        if (full.on) throw new Error("QuotaExceededError");
+        store.set(key, String(value));
+      },
+      removeItem: (key) => store.delete(key),
+    },
+    // A held problem's buffer is not replaced (the held-memory variant).
+    heldDraftsRef: { current: new Set(mode === "held" ? ["A"] : []) },
+    writeAnswerBuffer,
+    draftRevisionsRef: { current: { A: 2 } },
+    unsavedOnDeviceRef: { current: [] },
+    setUnsavedOnDevice: () => {},
+  });
+  const save = () =>
+    new Function(...Object.keys(f.state), `${localSave}; return writeLocalAnswerBuffer();`)(
+      ...Object.values(f.state)
+    );
+  assert.equal(save(), mode !== "held");
+  let refuse;
+  f.state.submitSolution = (_s, payload) => {
+    f.posts.push({ ...payload });
+    return new Promise((_resolve, reject) => {
+      refuse = reject;
+    });
+  };
+  const pending = f.submit();
+  for (let i = 0; i < 20 && !refuse; i++) await Promise.resolve();
+  assert.equal(typeof refuse, "function", "the POST was not sent");
+  // The edit comes after the POST exists, and only then does storage fill.
+  f.state.editorFiles = [{ id: "main", content: "newer-editor-code" }];
+  full.on = mode === "quota";
+  const saved = save();
+  const e = new f.state.ProctorApiError("invalid or expired token");
+  e.status = 401;
+  refuse(e);
+  await pending;
+  return { f, saved, store };
+}
+
+test("a 401 after a healthy save keeps the assurance that the code stays on this device", async () => {
+  const { f, saved, store } = await submitEditThen401("healthy");
+  assert.equal(saved, true);
+  assert.deepEqual(f.state.unsavedOnDeviceRef.current, []);
+  assert.ok([...store.values()].some((v) => v.includes("newer-editor-code")));
+  assert.equal(f.state.error, SAVED_SIGN_IN_MESSAGE);
+});
+
+for (const mode of ["quota", "held"]) {
+  test(`a 401 does not promise an edit the device refused (${mode})`, async () => {
+    const { f, saved, store } = await submitEditThen401(mode);
+    assert.equal(saved, false);
+    assert.deepEqual(f.state.unsavedOnDeviceRef.current, ["A"]);
+    // What is really stored: the submitted code in the retry record, and
+    // nowhere the newer edit.
+    assert.equal(JSON.parse(store.get(RETRY_KEY)).source, "older-submit-source");
+    assert.equal(
+      [...store.values()].some((v) => v.includes("newer-editor-code")),
+      false
+    );
+    assert.equal(f.state.authRefused.length, 1);
+    const message = f.state.error;
+    assert.doesNotMatch(message, /your code stays on this device/i);
+    assert.match(message, /did not accept your sign-in/);
+    assert.match(message, /The code you submitted stays on this device/);
+    assert.match(message, /code in the editor for Two Sums is not saved on this device/);
+    assert.doesNotMatch(message, /Paths/, "a saved problem is not named");
+    assert.match(message, /press Submit again\.$/);
+    assert.doesNotMatch(message, /\u2014|\u2013/);
+  });
+}
+
+test("the sign-in message names only what is stored, for Submit and for Run", () => {
+  const problems = [
+    { id: "A", title: "Two Sums" },
+    { id: "B", title: "Paths" },
+  ];
+  assert.equal(signInCheckMessage("Submit", problems, []), SAVED_SIGN_IN_MESSAGE);
+  assert.equal(
+    signInCheckMessage("Run", problems, []),
+    SAVED_SIGN_IN_MESSAGE.replace("press Submit", "press Run")
+  );
+  const run = signInCheckMessage("Run", problems, ["B", "A"]);
+  assert.doesNotMatch(run, /stays on this device/, "Run keeps no submitted code");
+  assert.match(run, /code in the editor for Two Sums, Paths is not saved on this device/);
+  assert.match(run, /press Run again\.$/);
+});
+
+test("a 401 on a Run poll says which editor code is not saved on this device", async () => {
+  const { writes } = await pollWith(refusal(401), [0, 0, 0], ["B"]);
+  const [, [, slice]] = writes;
+  assert.doesNotMatch(slice.error, /stays on this device/);
+  assert.match(slice.error, /code in the editor for Paths is not saved on this device/);
 });

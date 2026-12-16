@@ -2713,7 +2713,7 @@ export default function ContestPageClient() {
         patchRun(mode, { error: "The judge is temporarily unavailable. Try Run again shortly." });
       } else if (caught instanceof ProctorApiError && caught.status === 401) {
         authRefusedRef.current(caught);
-        patchRun(mode, { error: signInCheckMessage("Run") });
+        patchRun(mode, { error: signInCheckMessage("Run", questions, unsavedOnDeviceRef.current) });
       } else if (caught instanceof ProctorApiError && caught.status >= 400) {
         // The server said why (a closed session, a validation error, a server
         // fault with its reference). "Could not reach the judge" was untrue.
@@ -2805,7 +2805,10 @@ export default function ContestPageClient() {
         setIsRunning(false);
         if (outcome === "auth") {
           authRefusedRef.current(caught as ProctorApiError);
-          patchRun(mode, { error: signInCheckMessage("Run"), timedOut: false });
+          patchRun(mode, {
+            error: signInCheckMessage("Run", questions, unsavedOnDeviceRef.current),
+            timedOut: false,
+          });
         } else {
           patchRun(mode, {
             error: RUN_GONE_MESSAGE,
@@ -3273,7 +3276,10 @@ export default function ContestPageClient() {
           // room's sign-in check rather than showing the server's words.
           if (refused.status === 401) {
             authRefusedRef.current(refused);
-            refusal = { ...refusal, message: signInCheckMessage("Submit") };
+            refusal = {
+              ...refusal,
+              message: signInCheckMessage("Submit", questions, unsavedOnDeviceRef.current),
+            };
           }
           if (refusal.retireKey) {
             if (submitKeyRef.current === request) submitKeyRef.current = null;
