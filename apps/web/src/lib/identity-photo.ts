@@ -2,7 +2,7 @@
  * One photograph of whoever is sitting the exam, at the start and at the end.
  *
  * The gap this closes: the only camera frames that ever reached the server
- * were anomaly thumbnails — ~96 px, quality 0.5, and written *only* when
+ * were anomaly thumbnails, ~96 px, quality 0.5, and written *only* when
  * presence detection failed. A session that ran cleanly from start to finish
  * therefore held no image of the candidate at all, which is precisely the
  * session someone would claim a stand-in had sat. There was no artefact to
@@ -96,7 +96,7 @@ export function base64Bytes(base64: string): number {
  * Deliberately a size check and nothing more. A blur detector or a face
  * count would be a second opinion on top of the one the invigilator is
  * being asked for, and a candidate whose frame this rejected would be told
- * their face was unacceptable by a program — for a photo that exists to
+ * their face was unacceptable by a program, for a photo that exists to
  * prove they turned up at all.
  */
 export function isPlausiblePhoto(base64: string): boolean {
@@ -129,7 +129,7 @@ type CaptureSource = {
 /**
  * Grab one frame from a live video element as base64 JPEG.
  *
- * Returns null rather than throwing on every failure path — no camera, a
+ * Returns null rather than throwing on every failure path, no camera, a
  * canvas the browser refuses to encode, a frame that came out empty. The
  * caller's job is to carry on regardless.
  */

@@ -42,7 +42,7 @@ assert.throws(() => parseSoloBenchmarks("not an array"));
 const unmeasured = parseSoloBenchmarks([run({ speedup: null, baseline_median_ns: null })]);
 assert.equal(unmeasured[0].speedup, null);
 assert.equal(unmeasured[0].baselineMedian, null);
-assert.equal(formatSpeedup(null), "—");
+assert.equal(formatSpeedup(null), "-");
 // Zero and negatives are not speedups; they must not pass as ones.
 assert.equal(parseSoloBenchmarks([run({ speedup: 0 })])[0].speedup, null);
 assert.equal(parseSoloBenchmarks([run({ speedup: -2 })])[0].speedup, null);

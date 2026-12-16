@@ -1,5 +1,5 @@
 /**
- * Proctor-gating relaxation switch — single source of truth.
+ * Proctor-gating relaxation switch, single source of truth.
  *
  * Default is OFF (full gating). When ON, the onboarding network-validation stage
  * and the network device-state inputs are relaxed FOR TESTING ONLY: each relaxation
@@ -14,7 +14,7 @@
  *
  * Relaxation is confined to NETWORK inputs only: it makes the readiness pipeline see a
  * healthy network + an installed helper. It does NOT weaken the readiness decision logic
- * itself — a non-network block (VM detected, restricted app, camera, etc.) still blocks.
+ * itself, a non-network block (VM detected, restricted app, camera, etc.) still blocks.
  */
 export function isGatingRelaxed(): boolean {
   const env = process.env.NEXT_PUBLIC_AMS_RELAX_GATING;
@@ -24,7 +24,7 @@ export function isGatingRelaxed(): boolean {
 /** Loud, greppable console warning emitted whenever a relaxation actually applies. */
 export function warnGatingRelaxed(what: string): void {
   // eslint-disable-next-line no-console
-  console.warn(`[AMS][GATING-RELAXED] ${what} — TEST MODE; must not be used in a real contest.`);
+  console.warn(`[AMS][GATING-RELAXED] ${what}: TEST MODE; must not be used in a real contest.`);
 }
 
 /** Human-readable badge text for the relaxed-mode UI indicator. */

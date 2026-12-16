@@ -1,7 +1,7 @@
 // Single source of truth for judge-verdict colors and plain-language labels,
 // shared by the exam screen (session/contest/client.tsx) and the results page
 // so a verdict never renders differently across screens. Colors resolve to the
-// --verdict-* tokens in globals.css. UI only — verdict codes are unchanged.
+// --verdict-* tokens in globals.css. UI only, verdict codes are unchanged.
 
 export type VerdictCode =
   | "AC"
@@ -53,9 +53,9 @@ export function verdictColor(v: VerdictCode): string {
   }
 }
 
-// Standard CP verdict names — used by VerdictBadge and any text that names a verdict.
+// Standard CP verdict names, used by VerdictBadge and any text that names a verdict.
 export function verdictLabel(v: VerdictCode): string {
-  if (v == null || v === "") return "—";
+  if (v == null || v === "") return "-";
   switch (v) {
     case "AC":
       return "Accepted";
@@ -83,17 +83,17 @@ export function verdictLabel(v: VerdictCode): string {
     case "UNATTEMPTED":
       return "Not attempted";
     default:
-      return (v as string) ?? "—";
+      return (v as string) ?? "-";
   }
 }
 
 // The bare verdict code for compact badges/chips (e.g. "WA"). Nullish → em-dash.
 export function verdictShort(v: VerdictCode): string {
-  if (v == null || v === "") return "—";
+  if (v == null || v === "") return "-";
   return v as string;
 }
 
-// A verdict is terminal once the judge has finished — RUNNING/QUEUED/pending are
+// A verdict is terminal once the judge has finished, RUNNING/QUEUED/pending are
 // not. Drives the one-shot verdict-reveal animation (only fire when resolved).
 export function isTerminalVerdict(v: VerdictCode): boolean {
   switch (v) {

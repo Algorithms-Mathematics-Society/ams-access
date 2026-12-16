@@ -60,7 +60,7 @@ test("NEUTRAL completeness: no bare #ffffff foregrounds", () => {
   assert.equal(
     anyFfffff(all).length,
     KEEP_FFFFFF,
-    "a bare #ffffff appeared — use a theme-aware foreground"
+    "a bare #ffffff appeared, use a theme-aware foreground"
   );
 });
 test("STATUS completeness: no raw status hex literal in app/home", () => {

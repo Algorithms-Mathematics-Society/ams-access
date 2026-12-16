@@ -272,7 +272,7 @@ export function postJsonKeepalive(
 ) {
   const payload = body === undefined ? undefined : JSON.stringify(body);
   const keepalive = payload ? payload.length <= 60_000 : true;
-  // Opt-in timeout ONLY for interactive save/submit callers — NOT the unload
+  // Opt-in timeout ONLY for interactive save/submit callers, NOT the unload
   // beacons, which pass no timeoutMs and must survive tab close.
   const timeout = options.timeoutMs ? createAbortTimeout(options.timeoutMs) : null;
   const promise = fetch(url, {

@@ -83,7 +83,7 @@ export default function PrivacyPage() {
               </P>
               <P>
                 During face calibration, the client saves a face snapshot to the operating system
-                temporary directory — <code>/tmp/ams_faces</code> on Linux/macOS,{" "}
+                temporary directory: <code>/tmp/ams_faces</code> on Linux/macOS,{" "}
                 <code>%TEMP%\ams_faces</code> on Windows. It is used on your device to confirm the
                 camera can see one correctly framed face, and it is{" "}
                 <strong>never uploaded to us</strong>: there is no endpoint that receives it and

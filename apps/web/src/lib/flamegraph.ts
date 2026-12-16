@@ -40,7 +40,7 @@ export function parseFoldedStacks(text: string, owners?: Map<string, string>): F
     if (++lines > MAX_LINES) break;
     const line = raw.trim();
     if (!line) continue;
-    // "frame;frame;frame <count>" — the count is after the last space, and a
+    // "frame;frame;frame <count>", the count is after the last space, and a
     // demangled C++ symbol is full of spaces, so split from the right.
     const cut = line.lastIndexOf(" ");
     if (cut <= 0) continue;

@@ -7,7 +7,7 @@
 // authenticated route answered 401, and the suite was green throughout.
 //
 // These tests therefore assert against the key the login actually writes, and
-// go through `proctor-api` — the token's single owner — rather than a private
+// go through `proctor-api`, the token's single owner, rather than a private
 // copy.
 
 import { test, beforeEach } from "node:test";
@@ -85,7 +85,7 @@ test("a token set by the login is visible to authHeaders", () => {
 
 test("the token is read from the key the login actually writes", () => {
   // The regression this file exists for. A token present in storage under
-  // the participant key must be picked up even with cold module state — a
+  // the participant key must be picked up even with cold module state, a
   // hard reload of a deep route is exactly the crash case resume covers.
   localStorage.setItem(TOKEN_KEY, "restored-from-storage");
   assert.equal(participantToken(), "restored-from-storage");
