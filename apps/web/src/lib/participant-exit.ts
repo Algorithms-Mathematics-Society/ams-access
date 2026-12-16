@@ -95,7 +95,8 @@ export function discardRecordedSessions(
   owner: string | null,
   store: Storage | null = deviceStorage()
 ): void {
-  if (!owner || !store) return;
+  // Signed straight back in: the work is theirs again, and may be in use.
+  if (!owner || !store || owner === currentParticipantUid()) return;
   try {
     const own = recordedSessionIds(store, owner);
     for (const key of Object.keys(store)) {

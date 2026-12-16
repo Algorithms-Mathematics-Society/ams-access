@@ -107,6 +107,24 @@ test("a slow sign-out never lands on the next person who signs in", async () => 
   assert.equal(calls.timers.length, 0, "no delayed navigation");
 });
 
+test("the same person signing back in during a slow sign-out keeps the work", async () => {
+  reset();
+  seed(A, "A1");
+  let release;
+  const flush = new Promise((r) => (release = r));
+  const { signOut, calls } = signOutFn({ flushNativeEvents: () => flush });
+  const pending = signOut();
+  endParticipantSession("expired", () => {}, localStorage);
+  seed(A, "A1");
+  const token = currentToken();
+  release();
+  await pending;
+  assert.equal(currentToken(), token, "A is still signed in");
+  assert.equal(localStorage.getItem(bufferKey("A1", "P1")), `${A} work A1`);
+  assert.equal(localStorage.getItem("ams_session_owner:A1"), A);
+  assert.equal(calls.navigation.length + calls.timers.length, 0);
+});
+
 test("the ordinary sign-out is unchanged", async () => {
   reset();
   seed(A, "A1");
