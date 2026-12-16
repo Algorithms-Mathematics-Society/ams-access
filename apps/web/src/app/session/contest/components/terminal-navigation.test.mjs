@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { emptyRunHint } from "../run-hint.ts";
 
 const compiled = ts.transpileModule(
   readFileSync(new URL("./TerminalPanel.tsx", import.meta.url), "utf8"),
@@ -42,6 +43,7 @@ function harness() {
         };
       if (name === "@/lib/date-time-format")
         return { dateTimeFormatter: (options) => new Intl.DateTimeFormat(undefined, options) };
+      if (name === "../run-hint") return { emptyRunHint };
       if (name === "../custom-cases")
         return { ranCaseExamples: () => [], casesChangedSinceRun: () => false };
       return new Proxy({}, { get: (_, key) => key });

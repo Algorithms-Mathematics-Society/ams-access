@@ -6472,6 +6472,7 @@ export default function ContestPageClient() {
                  need to -- the candidate is reading both a few inches up. */
                     sampleExamples={questions[activeQ]?.samples}
                     cpInteractive={Boolean(questions[activeQ]?.cp?.interactive)}
+                    sampleTestCount={questions[activeQ]?.cp?.sample_count ?? 0}
                     cpScoring={
                       questions[activeQ]?.judge_engine === "cp"
                         ? questions[activeQ]?.cp?.scoring === "ioi"
