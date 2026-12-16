@@ -287,10 +287,12 @@ const serverIsOurs = (r, label, server) =>
     `${server.language}\n${server.source}`
   );
 function restoredText(r, label, server) {
+  const records = answerBuffer.readRecords(r.context.localStorage, "s1", label);
   const choice = answerBuffer.chooseRestore(
     r.buffer(label),
     server,
-    serverIsOurs(r, label, server)
+    serverIsOurs(r, label, server),
+    Object.keys(records).length > 0
   );
   return choice === "server" ? server.source : r.buffer(label).files[0].content;
 }
@@ -463,13 +465,16 @@ test("A typed more after a failed backup and B also wrote: B's copy opens, A's t
   assert.equal(opened.superseded, true, "A's text must be offered back, not dropped");
 });
 
-test("an older app's buffer with no record keeps the old tie rule", async () => {
+// Model check D1: with no record a differing tie cannot tell this device's
+// unsent typing from another device's newer copy, so the server's copy opens
+// and the room offers the buffer back as kept code (see the D1 tests below).
+test("an older app's buffer with no record: a differing tie opens the server's copy", async () => {
   const r = room(["A"]);
   r.context.draftRevisionsRef.current.A = 4;
   r.type("A", "typed on the old version");
   const server = { source: "server copy", language: "cpp", client_revision: 4 };
   assert.equal(serverIsOurs(r, "A", server), null);
-  assert.equal(restoredText(r, "A", server), "typed on the old version");
+  assert.equal(restoredText(r, "A", server), "server copy");
 });
 
 test("a successful backup becomes the confirmed copy and clears the one in flight", async () => {
@@ -543,6 +548,11 @@ test("a restore of five problems rewrites every opened buffer and backs up only 
     r.type(label, text);
   };
   at("A", 6, "A device newer");
+  // As the room records it: A's send at 6, which never landed.
+  answerBuffer.noteSend(r.context.localStorage, "s1", "A", {
+    revision: 6,
+    fingerprint: "cpp\nA device newer",
+  });
   at("B", 2, "B device older");
   at("C", 4, "C same");
   at("D", 5, "D device");
@@ -772,12 +782,16 @@ test("a send that landed with its reply lost, then a failed one, still opens thi
   assert.equal(opened.A.workspace.files[0].content, "A after");
 });
 
-test("an older app's buffer above the server keeps the old rule", () => {
+// Model check D1, above the server: with no records at all a buffer ahead may
+// be older code than another device's copy, so the server's copy opens and the
+// buffer is kept and offered back.
+test("an older app's buffer above the server opens the server's copy and is kept", () => {
   const a = room(["A"]);
   a.context.draftRevisionsRef.current.A = 6;
   a.type("A", "old app text");
   const opened = a.restore({ A: { source: "server", language: "cpp", client_revision: 5 } });
-  assert.equal(opened.A.workspace.files[0].content, "old app text");
+  assert.equal(opened.A.workspace.files[0].content, "server");
+  assert.equal(opened.A.kept.files[0].content, "old app text");
 });
 
 test("records of another session do not change the choice", async () => {
@@ -789,7 +803,11 @@ test("records of another session do not change the choice", async () => {
     fingerprint: "cpp\nB",
   });
   const opened = a.restore({ A: { source: "B", language: "cpp", client_revision: 5 } });
-  assert.equal(opened.A.workspace.files[0].content, "this session's text");
+  // This session has no records: the server's copy opens and this session's
+  // text is kept. Had the other session's confirmed record counted, the
+  // buffer would have opened.
+  assert.equal(opened.A.workspace.files[0].content, "B");
+  assert.equal(opened.A.kept.files[0].content, "this session's text");
 });
 
 // Model check D4 (10 events): a second restore that supersedes again used to
@@ -939,4 +957,197 @@ test("a finished session keeps a problem whose backup is still in flight", () =>
   );
   assert.deepEqual(cleared, []);
   assert.ok(answerBuffer.read(store, "s1", "A"));
+});
+
+// Model check D1 (8 events): the records could not be written on device B, so
+// B's buffer ties the server's revision with older code and no record of what
+// the server holds. The server's copy must open and B's code be offered back.
+// A store whose writes fail for the keys whose prefix is given.
+function failing(...prefixes) {
+  const map = new Map();
+  return {
+    get: (key) => map.get(key),
+    set: (key, value) => {
+      if (prefixes.some((prefix) => key.startsWith(prefix))) throw new Error("QuotaExceededError");
+      return map.set(key, value);
+    },
+    delete: (key) => map.delete(key),
+  };
+}
+const RECORDS = "ams_contest_answer_records:";
+const KEPT = "ams_contest_answer_kept:";
+const text = (opened, label) => opened[label].workspace.files[0].content;
+
+async function d1Trace(bStore) {
+  const b = room(["P"], bStore);
+  b.type("P", "text-1"); // 1. B types text-1 (2. B's record writes fail)
+  b.tick(); // 3. B starts a backup at revision 1; it never resolves
+  await flush();
+  assert.equal(b.puts[0].body.clientRevision, 1);
+  b.type("P", "text-2"); // 4. B types text-2, stored at revision 1
+  const a = room(["P"]);
+  a.type("P", "text-3"); // 5. A types text-3
+  a.tick(); // 6. A starts a backup at revision 1
+  await flush();
+  const server = { source: "text-3", language: "cpp", client_revision: 1 };
+  a.puts[0].resolve(server); // 7. A's request commits
+  await flush();
+  assert.equal(b.buffer("P").revision, 1);
+  assert.deepEqual(answerBuffer.readRecords(b.context.localStorage, "s1", "P"), {});
+  // 8. The sitting moves to B: B's room starts again on the same storage.
+  const moved = room(["P"], bStore);
+  return { moved, server, opened: moved.restore({ P: server }) };
+}
+
+test("D1: a tie with no record opens the server's copy and offers the device's code", async () => {
+  const { moved, opened } = await d1Trace(failing(RECORDS));
+  assert.equal(text(opened, "P"), "text-3", "the older device code opened over the newer copy");
+  assert.equal(opened.P.workspace.recovered, false);
+  assert.equal(opened.P.held, false);
+  assert.equal(opened.P.kept.files[0].content, "text-2", "the device's code is offered back");
+  assert.equal(moved.buffer("P").files[0].content, "text-3");
+  assert.equal(moved.buffer("P").revision, 1);
+  // The next backup tick sends nothing: the older code never replaces the newer.
+  moved.tick();
+  await flush();
+  assert.deepEqual(
+    moved.puts.map((put) => put.body.source),
+    [],
+    "the backup sent the older code over the newer"
+  );
+});
+
+test("D1: when the device's code cannot be set aside it is held in memory", async () => {
+  const { moved, opened } = await d1Trace(failing(RECORDS, KEPT));
+  assert.equal(text(opened, "P"), "text-3");
+  assert.equal(opened.P.held, true);
+  assert.equal(opened.P.kept.inMemory, true);
+  assert.equal(opened.P.kept.files[0].content, "text-2");
+  assert.equal(moved.buffer("P").files[0].content, "text-2", "the held buffer is left alone");
+  moved.tick();
+  await flush();
+  assert.deepEqual(moved.puts, [], "a held problem is not backed up");
+});
+
+test("a sitting begun before the records existed shows its differing tie as kept code", () => {
+  const r = room(["A"]);
+  r.context.draftRevisionsRef.current.A = 4;
+  r.type("A", "typed on the old version");
+  const opened = r.restore({ A: { source: "server copy", language: "cpp", client_revision: 4 } });
+  assert.equal(text(opened, "A"), "server copy");
+  assert.equal(opened.A.kept.files[0].content, "typed on the old version", "nothing is lost");
+  // Identical code at the same revision is the clean case: no notice.
+  const same = room(["A"]);
+  same.context.draftRevisionsRef.current.A = 4;
+  same.type("A", "clean");
+  const clean = same.restore({ A: { source: "clean", language: "cpp", client_revision: 4 } });
+  assert.equal(text(clean, "A"), "clean");
+  assert.equal(clean.A.kept, null);
+  assert.equal(clean.A.workspace.recovered, false);
+});
+
+// The same unknown origin above the server's revision. One device whose record
+// writes all fail: the server holds its own S4, a backup at 5 fails, and more
+// typing is stored at 5. Nothing tells this from another device's copy at 4,
+// so the server's copy opens and the newest local code is offered, never hidden.
+test("one device without records: a failed send and more typing is offered back", async () => {
+  const r = room(["A"], failing(RECORDS));
+  r.context.draftRevisionsRef.current.A = 4;
+  r.context.serverDraftRef.current.A = "cpp\nS4";
+  r.type("A", "C5");
+  r.tick();
+  await flush();
+  r.puts[0].reject(new ApiError(0));
+  await flush();
+  r.type("A", "C6 newest");
+  assert.equal(r.buffer("A").revision, 5);
+  const opened = r.restore({ A: { source: "S4", language: "cpp", client_revision: 4 } });
+  assert.equal(text(opened, "A"), "S4");
+  assert.equal(opened.A.kept.files[0].content, "C6 newest", "the newest code is offered");
+});
+
+test("another device's copy below a buffer with no records is not overwritten", async () => {
+  // B's sends at 1 and 2 never land and its records cannot be written; A
+  // saves newer code at 1. Back on B, B's buffer at 2 must not replace it.
+  const bStore = failing(RECORDS);
+  const b = room(["P"], bStore);
+  b.type("P", "b-1");
+  await failedSend(b);
+  b.type("P", "b-2");
+  await failedSend(b);
+  b.type("P", "b-3");
+  assert.equal(b.buffer("P").revision, 2);
+  const server = { source: "a newer", language: "cpp", client_revision: 1 };
+  const moved = room(["P"], bStore);
+  const opened = moved.restore({ P: server });
+  assert.equal(text(opened, "P"), "a newer");
+  assert.equal(opened.P.kept.files[0].content, "b-3");
+  moved.tick();
+  await flush();
+  assert.deepEqual(moved.puts, []);
+});
+
+test("any record counts: a confirmed copy alone keeps the buffer ahead of the server", () => {
+  const r = room(["A"]);
+  r.context.draftRevisionsRef.current.A = 7;
+  r.type("A", "device text");
+  // Only a confirmed record, above the server's revision: nothing is known of
+  // the server's copy, but the device has records, so the buffer opens as before.
+  answerBuffer.noteConfirmed(r.context.localStorage, "s1", "A", { revision: 6, fingerprint: "x" });
+  const opened = r.restore({ A: { source: "server", language: "cpp", client_revision: 5 } });
+  assert.equal(opened.A.workspace.files[0].content, "device text");
+});
+
+test("a restore of several problems with unknown and known origins", async () => {
+  const labels = ["T", "S", "K", "U", "L", "N"];
+  const store = new Map();
+  const r = room(labels, store);
+  const at = (label, revision, code) => {
+    r.context.draftRevisionsRef.current[label] = revision;
+    r.type(label, code);
+  };
+  at("T", 3, "T device"); // tie, no record, different code
+  at("S", 3, "S same"); // tie, no record, same code
+  at("K", 3, "K device"); // tie, a record matches the server's copy
+  answerBuffer.noteConfirmed(r.context.localStorage, "s1", "K", {
+    revision: 3,
+    fingerprint: "cpp\nK server",
+  });
+  at("U", 4, "U device"); // above, no record, different code
+  at("L", 2, "L device"); // below
+  at("N", 1, "N only here"); // no server copy
+  const servers = {
+    T: { source: "T server", language: "cpp", client_revision: 3 },
+    S: { source: "S same", language: "cpp", client_revision: 3 },
+    K: { source: "K server", language: "cpp", client_revision: 3 },
+    U: { source: "U server", language: "cpp", client_revision: 3 },
+    L: { source: "L server", language: "cpp", client_revision: 3 },
+  };
+  const fresh = room(labels, store);
+  const opened = fresh.restore(servers);
+  assert.deepEqual(
+    labels.map((label) => text(opened, label)),
+    ["T server", "S same", "K device", "U server", "L server", "N only here"]
+  );
+  assert.deepEqual(
+    labels.map((label) => opened[label].kept?.files[0].content),
+    ["T device", undefined, undefined, "U device", "L device", undefined]
+  );
+  assert.deepEqual(
+    labels.map((label) => opened[label].held),
+    [false, false, false, false, false, false]
+  );
+  fresh.tick();
+  await flush();
+  assert.equal(fresh.puts[0].label, "K");
+  fresh.puts[0].resolve({ source: "K device", language: "cpp", client_revision: 4 });
+  await flush();
+  assert.equal(fresh.puts[1].label, "N");
+  fresh.puts[1].resolve({ source: "N only here", language: "cpp", client_revision: 2 });
+  await flush();
+  assert.deepEqual(
+    fresh.puts.map((put) => put.label),
+    ["K", "N"],
+    "only the device code the server does not hold is backed up"
+  );
 });

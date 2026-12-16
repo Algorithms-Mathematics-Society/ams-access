@@ -138,13 +138,22 @@ test("backup stops for the session only on closed drafts", () => {
 });
 
 test("language-only change is recovered even if source matches", () => {
-  const result = restoreDraftWorkspace("A", "main.cpp", buffer({ language: "python3" }), {
-    source: "scratch answer",
-    language: "cpp",
-    client_revision: 4,
-  });
+  const server = { source: "scratch answer", language: "cpp", client_revision: 4 };
+  // Over this device's own copy (a record matches), the buffer is recovered.
+  const result = restoreDraftWorkspace(
+    "A",
+    "main.cpp",
+    buffer({ language: "python3" }),
+    server,
+    true
+  );
   assert.equal(result.recovered, true);
   assert.equal(result.language, "python3");
+  // With nothing known (model check D1) the server's copy opens, and the
+  // language change still counts as different code to offer back.
+  const unknown = restoreDraftWorkspace("A", "main.cpp", buffer({ language: "python3" }), server);
+  assert.equal(unknown.language, "cpp");
+  assert.equal(unknown.superseded, true);
 });
 
 test("malformed local file data is ignored instead of crashing editor startup", () => {

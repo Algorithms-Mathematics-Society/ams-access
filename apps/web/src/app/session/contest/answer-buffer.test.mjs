@@ -144,11 +144,17 @@ test("identical content at the same revision announces nothing", () => {
   assert.equal(chooseRestore(answer(), draft()), "same");
 });
 
-test("different content at the same revision means the write was in flight", () => {
+// Model check D1: different content at the same revision is the write in
+// flight only when the server's copy is this device's own; with nothing known
+// it may be another device's newer copy, so the server's opens (the room keeps
+// the buffer aside and offers it).
+test("different content at the same revision: the buffer wins only over its own copy", () => {
   const buffered = answer({
     files: [{ id: "main", name: "main.cpp", content: "typed after the last save" }],
   });
-  assert.equal(chooseRestore(buffered, draft()), "buffer");
+  assert.equal(chooseRestore(buffered, draft(), true), "buffer");
+  assert.equal(chooseRestore(buffered, draft()), "server");
+  assert.equal(chooseRestore(buffered, draft(), null, true), "server");
 });
 
 // Two devices can hold the same revision (the counter is per candidate). At
@@ -178,6 +184,21 @@ test("at the same revision a server copy from another device wins", () => {
     chooseRestore(answer({ revision: 7 }), draft({ client_revision: 4 }), true),
     "buffer"
   );
+  // Different code ahead with nothing known: with records (sends that never
+  // landed) the buffer wins; with no records at all the server's copy opens.
+  const ahead = answer({
+    revision: 7,
+    files: [{ id: "main", name: "main.cpp", content: "typed after the last save" }],
+  });
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), null, true), "buffer");
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), null, false), "server");
+  assert.equal(
+    chooseRestore(ahead, draft({ client_revision: 4 })),
+    "server",
+    "no records by default"
+  );
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), true, false), "buffer");
+  assert.equal(chooseRestore(ahead, draft({ client_revision: 4 }), false, true), "server");
 });
 
 test("the records say whether the server's copy at its revision is this device's own", () => {

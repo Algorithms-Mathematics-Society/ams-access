@@ -64,9 +64,10 @@ export function restoreDraftWorkspace(
   mainName: string,
   buffered: BufferedAnswer | null,
   server: ServerDraft | null,
-  serverIsOurs: boolean | null = null
+  serverIsOurs: boolean | null = null,
+  hasRecords = false
 ) {
-  const choice = chooseRestore(buffered, server, serverIsOurs);
+  const choice = chooseRestore(buffered, server, serverIsOurs, hasRecords);
   if (buffered && (choice === "buffer" || choice === "same")) {
     return {
       files: buffered.files,
@@ -130,15 +131,13 @@ export function restoreProblem(
   server: ServerDraft | null,
   serverFingerprint: string | undefined
 ) {
+  const records = readRecords(store, sessionId, questionId);
   const ours =
     server && serverFingerprint !== undefined
-      ? serverIsOurs(
-          readRecords(store, sessionId, questionId),
-          server.client_revision,
-          serverFingerprint
-        )
+      ? serverIsOurs(records, server.client_revision, serverFingerprint)
       : null;
-  const workspace = restoreDraftWorkspace(questionId, mainName, buffered, server, ours);
+  const hasRecords = records.confirmed !== undefined || records.sent !== undefined;
+  const workspace = restoreDraftWorkspace(questionId, mainName, buffered, server, ours, hasRecords);
   let kept: KeptAnswer | null = readKept(store, sessionId, questionId);
   let held = false;
   if (workspace?.superseded && buffered) {
