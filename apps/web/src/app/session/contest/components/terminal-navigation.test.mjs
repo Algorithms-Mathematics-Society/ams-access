@@ -5,6 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { emptyRunHint } from "../run-hint.ts";
 import * as summary from "../result-summary.ts";
+import * as language from "./language.ts";
 import { memoryLabel } from "../memory-label.ts";
 import { deriveSubmitButton } from "../submit-button.ts";
 
@@ -48,6 +49,7 @@ function harness() {
         return { dateTimeFormatter: (options) => new Intl.DateTimeFormat(undefined, options) };
       if (name === "../run-hint") return { emptyRunHint };
       if (name === "../memory-label") return { memoryLabel };
+      if (name === "./language") return language;
       if (name === "../result-summary") return summary;
       if (name === "../custom-cases")
         return { ranCaseExamples: () => [], casesChangedSinceRun: () => false };
@@ -446,4 +448,20 @@ test("the latest-attempt summary and the failed-test line follow the same memory
   assert.match(h.text(), /< 1 MB/);
   h.render({ latestAttempt: { ...attempt, memory_kb: 7168 } });
   assert.match(h.text(), /7 MB/);
+});
+
+test("attempt chips show the picker's label, falling back to the raw id", () => {
+  const h = harness();
+  for (const [id, label] of [
+    ["cpp17", "C++17"],
+    ["cpp23", "C++23"],
+    ["python3", "Python3"],
+    ["java21", "Java21"],
+    ["cpp", "C++17"],
+    ["c", "C"],
+    ["brainfuck", "brainfuck"],
+  ]) {
+    h.attempt(attemptProps({ language: id }));
+    assert.ok(h.text().includes(`Attempt #1${label}`), `${id} -> ${label}: ${h.text()}`);
+  }
 });

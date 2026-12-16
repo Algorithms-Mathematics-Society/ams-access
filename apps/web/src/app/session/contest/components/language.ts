@@ -62,6 +62,13 @@ export function cpLanguageLabel(id: string): string {
   return CP_LABELS[id] ?? id;
 }
 
+/** The label for a stored attempt's language id: what the picker shows, or
+ * the raw id when the language is not one it knows. */
+export function attemptLanguageLabel(id: string): string {
+  const cp = cpLanguageLabel(id);
+  return cp !== id ? cp : normalizeLanguageLabel(id);
+}
+
 /** The picker labels a Polygon problem offers, in the organiser's order. */
 export function cpLanguageLabels(languages: { id: string }[] | undefined | null): string[] {
   const labels = (languages ?? []).map((l) => cpLanguageLabel(l.id));

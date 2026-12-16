@@ -1,5 +1,6 @@
 import { dateTimeFormatter } from "@/lib/date-time-format";
 import type { CompilerDiagnostic } from "../compiler-diagnostics";
+import { attemptLanguageLabel } from "./language";
 import { memoryLabel } from "../memory-label";
 import { casesChangedSinceRun, ranCaseExamples, type SentCase } from "../custom-cases";
 import { memo, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
@@ -27,71 +28,6 @@ import { isPublicSample, outputText } from "../execution-output";
 import { failedTestNote, failedTestTitle } from "../result-summary";
 import { emptyRunHint } from "../run-hint";
 import type { VerdictCode } from "@/lib/verdict";
-
-// Used only by the Attempts list's language chip, moved here verbatim
-// (module scope) since this was its sole call site in client.tsx.
-const LANGUAGE_META = {
-  c: {
-    ext: "c",
-    name: "C",
-    starter: `#include <stdio.h>
-
-int main() {
-    // Write your C solution here
-    return 0;
-}`,
-  },
-  cpp17: {
-    ext: "cpp",
-    name: "C++17",
-    starter: `#include <iostream>
-using namespace std;
-
-int main() {
-    ios::sync_with_stdio(false);
-    cin.tie(nullptr);
-    // Write your C++17 solution here
-    return 0;
-}`,
-  },
-  cpp20: {
-    ext: "cpp",
-    name: "C++20",
-    starter: `#include <iostream>
-using namespace std;
-
-int main() {
-    ios::sync_with_stdio(false);
-    cin.tie(nullptr);
-    // Write your C++20 solution here
-    return 0;
-}`,
-  },
-  python3: {
-    ext: "py",
-    name: "Python 3",
-    starter: `import sys
-
-def solve():
-    # Write your Python 3 solution here
-    pass
-
-if __name__ == '__main__':
-    solve()`,
-  },
-  pypy3: {
-    ext: "py",
-    name: "PyPy 3",
-    starter: `import sys
-
-def solve():
-    # Write your PyPy 3 solution here
-    pass
-
-if __name__ == '__main__':
-    solve()`,
-  },
-};
 
 type RunStatusView = {
   label: string;
@@ -749,7 +685,7 @@ const AttemptRow = memo(function AttemptRow({
           />
           <Text type="supporting">Attempt #{sub.attempt_no}</Text>
           <Text type="supporting" color="secondary">
-            {LANGUAGE_META[sub.language as keyof typeof LANGUAGE_META]?.name || sub.language}
+            {attemptLanguageLabel(sub.language)}
           </Text>
           <Text type="supporting" color="secondary" hasTabularNumbers>
             {createdAtLabel}
