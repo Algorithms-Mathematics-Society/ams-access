@@ -22,6 +22,7 @@ import { STORAGE_KEYS, finishedContestKey } from "../constants/storage-keys.ts";
 import { bufferKey, isBufferKey } from "../app/session/contest/answer-buffer.ts";
 import { AUTH_RECHECK_MS, onUnauthorized } from "../app/session/contest/auth-loss.ts";
 import {
+  authGeneration,
   currentToken,
   hasToken,
   listContests,
@@ -33,6 +34,7 @@ import {
 import {
   beginSignOut,
   endParticipantSession,
+  discardRecordedSessions,
   hasOwnUnsentWork,
   markSessionOwner,
 } from "./participant-exit.ts";
@@ -249,6 +251,8 @@ function homeSignOutHandler(context, name = "signOut") {
     isBufferKey,
     hasOwnUnsentWork,
     beginSignOut,
+    authGeneration,
+    discardRecordedSessions,
     currentParticipantUid: () => null,
     window: {},
     flushNativeEvents: async () => {},

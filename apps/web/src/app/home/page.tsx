@@ -35,7 +35,12 @@ import {
   restoreToken,
   serverNow,
 } from "@/lib/proctor-api";
-import { beginSignOut, endParticipantSession, hasOwnUnsentWork } from "@/lib/participant-exit";
+import {
+  beginSignOut,
+  discardRecordedSessions,
+  endParticipantSession,
+  hasOwnUnsentWork,
+} from "@/lib/participant-exit";
 
 // ── Types ──────────────────────────────────────────────────────
 import type {
@@ -1109,8 +1114,9 @@ export default function HomePage() {
     // in-memory token and cached responses must be dropped explicitly, and
     // before touching storage, which can throw. Who is leaving is read first:
     // the cleanup below removes their sessions' drafts.
-    beginSignOut();
+    const leaver = beginSignOut();
     logout();
+    const generation = authGeneration();
     clearQueryCache();
     try {
       if (hasNativeBridge()) {
@@ -1126,6 +1132,14 @@ export default function HomePage() {
       setResumeStatus(
         "Sign-out cleanup could not be confirmed. Native uploads may still be active. Retry Sign out, or close AMS Access before another candidate signs in. Saved work has been kept."
       );
+      return;
+    }
+    if (authGeneration() !== generation) {
+      // Someone signed in while the cleanup ran: they are not ours to sign
+      // out or send anywhere. Only the leaver's own work goes.
+      discardRecordedSessions(leaver);
+      signOutInFlightRef.current = false;
+      setSigningOut(false);
       return;
     }
     try {
@@ -1158,7 +1172,8 @@ export default function HomePage() {
       description="Sign in again to see your contests. Work saved on this device is kept."
       endContent={
         <AstryxButton
-          label="Sign in"
+          label={signingOut ? "Signing out..." : "Sign in"}
+          isDisabled={signingOut}
           onClick={() => {
             endParticipantSession("expired", clearQueryCache);
             router.push("/login");
