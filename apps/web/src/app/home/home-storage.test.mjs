@@ -323,6 +323,7 @@ test("sign-out prevents an earlier verification response from restoring saved re
   h.context.setSigningOut = () => {};
   h.context.beginSignOut = () => {};
   h.context.logout = () => {};
+  h.context.authGeneration = () => 0;
   h.context.clearQueryCache = () => {};
   h.context.hasNativeBridge = () => false;
   h.context.endParticipantSession = (kind, clearCache) =>
@@ -671,6 +672,7 @@ function signOutHarness() {
     logout() {
       calls.logout++;
     },
+    authGeneration: () => 0,
     clearQueryCache() {},
     hasNativeBridge: () => true,
     withTelemetryTimeout: (promise) => promise,
