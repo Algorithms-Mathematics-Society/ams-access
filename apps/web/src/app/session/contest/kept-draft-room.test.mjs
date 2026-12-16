@@ -206,3 +206,40 @@ test("Dismiss discards the offered copy and offers the next one", () => {
   r.api.dismissKeptDraft("A");
   assert.deepEqual(r.state.keptDrafts, {});
 });
+
+// Mutation R4: a swap whose buffer write fails keeps the copy it would have
+// restored (and the editor's code it kept first).
+test("a swap whose buffer write fails keeps the kept copy", () => {
+  const r = room();
+  const current = {
+    language: "cpp17",
+    files: [{ id: "A:main", name: "main.cpp", content: "editor code" }],
+    activeFileId: "A:main",
+    savedAtMs: 0,
+    revision: 5,
+  };
+  const restored = answerBuffer.swapKept(r.store, "s1", "A", current, () => false);
+  assert.equal(restored, null);
+  const kept = answerBuffer.readKept(r.store, "s1", "A");
+  assert.equal(kept.files[0].content, "device code");
+  assert.equal(kept.more, 1, "the editor's code is kept too");
+});
+
+// Mutation R24: dismissing a copy held only in memory discards that copy,
+// never a stored one; the stored copy is offered next.
+test("dismissing a copy held only in memory leaves the stored copies", () => {
+  const r = room();
+  r.state.keptDrafts = {
+    A: {
+      language: "cpp17",
+      files: [{ id: "A:main", name: "main.cpp", content: "memory only" }],
+      activeFileId: "A:main",
+      savedAtMs: 0,
+      revision: 3,
+      inMemory: true,
+    },
+  };
+  r.api.dismissKeptDraft("A");
+  assert.equal(answerBuffer.readKept(r.store, "s1", "A").files[0].content, "device code");
+  assert.equal(r.state.keptDrafts.A.files[0].content, "device code");
+});

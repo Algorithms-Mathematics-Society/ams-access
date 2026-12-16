@@ -834,6 +834,8 @@ test("past three kept copies the oldest is dropped and that is recorded", () => 
   assert.equal(answerBuffer.readKept(local, "s1", "A").droppedOldest, undefined);
   answerBuffer.keep(local, "s1", "A", copy("two")); // already kept: not added again
   assert.equal(answerBuffer.readKept(local, "s1", "A").more, 2);
+  assert.equal(answerBuffer.readKept(local, "s1", "A").files[0].content, "three");
+  assert.equal(answerBuffer.readKept(local, "s1", "A").droppedOldest, undefined);
   answerBuffer.keep(local, "s1", "A", copy("four"));
   const newest = answerBuffer.readKept(local, "s1", "A");
   assert.equal(newest.files[0].content, "four");
