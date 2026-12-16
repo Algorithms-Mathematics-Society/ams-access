@@ -166,7 +166,7 @@ export type DeviceState = {
 export type LockdownPolicy = "block" | "warn" | "log_only";
 
 /**
- * Per-contest desktop lockdown settings — the TS mirror of
+ * Per-contest desktop lockdown settings, the TS mirror of
  * `LockdownConfig` in core-rs. Every field is optional; the native side
  * fills anything missing with the full lockdown (clipboard allowed).
  */
@@ -230,7 +230,7 @@ const POLICY_CHECKS: CheckKind[] = [
 ];
 
 /**
- * Platform-aware policy builder — the TS mirror of
+ * Platform-aware policy builder, the TS mirror of
  * `SessionPolicy::for_profile_with_platform` in core-rs/src/exam/mod.rs.
  *
  * The Rust side re-seeds the non-windows baseline in `merge_requirements` and
@@ -242,14 +242,14 @@ const POLICY_CHECKS: CheckKind[] = [
 export function sessionPolicy(profile: EnforcementProfile, platform?: string): SessionPolicy {
   const strict = profile === "strict_contest";
   // Prefix match so "windows_no_admin" (unelevated Windows) is still treated as
-  // Windows — mirrors core-rs; otherwise enforcement disarms on non-admin machines.
+  // Windows, mirrors core-rs; otherwise enforcement disarms on non-admin machines.
   const isWindows = typeof platform === "string" && platform.toLowerCase().startsWith("windows");
   const isMacos = typeof platform === "string" && platform.toLowerCase().startsWith("macos");
   const isLinux = typeof platform === "string" && platform.toLowerCase().startsWith("linux");
   // Every unelevated Windows shape, mirroring core-rs. `windows_no_firewall`
   // is the default build (only netsh needs elevation, so nothing asks for it),
   // `windows_msix` is a Store build that can never elevate, and
-  // `windows_no_admin` is a firewall build that failed to get elevation — the
+  // `windows_no_admin` is a firewall build that failed to get elevation, the
   // only one that means something went wrong. None can raise a firewall, so
   // all three downgrade the Platform check; blocking any would block the whole
   // ordinary audience. They stay distinct on the wire so an invigilator can
@@ -260,7 +260,7 @@ export function sessionPolicy(profile: EnforcementProfile, platform?: string): S
   // What an unprobeable machine costs. Blocking only under a strict Windows
   // session, where these checks are hard requirements anyway: if a check
   // matters enough to block on failure, it matters enough to block on "we
-  // cannot tell". Everywhere else it warns — the candidate is admitted and
+  // cannot tell". Everywhere else it warns, the candidate is admitted and
   // the invigilator can see the machine is under-protected.
   const unsupportedSeverity: BlockingSeverity = strict && isWindows ? "block" : "warning";
   return {
@@ -277,7 +277,7 @@ export function sessionPolicy(profile: EnforcementProfile, platform?: string): S
           unsupported_severity: unsupportedSeverity,
         };
       }
-      // Microphone is advisory-only on every profile — many contest machines
+      // Microphone is advisory-only on every profile, many contest machines
       // (lab desktops, headless setups) have no audio input.
       if (kind === "microphone") {
         return {
@@ -412,7 +412,7 @@ export function hasNativeBridge(globals: unknown = globalThis): boolean {
  * Only for running the client outside the Tauri shell, which is how
  * development and manual testing happen. Every field the native layer owns
  * stays `null`, which the readiness evaluator already reads as "not probed"
- * rather than "probed and passed" — so this cannot make an unproctored machine
+ * rather than "probed and passed", so this cannot make an unproctored machine
  * look supervised. Camera and microphone are real: the browser genuinely knows
  * those.
  */
@@ -434,7 +434,7 @@ export function browserDeviceState(options: {
 
 export async function collectDeviceState(options: {
   networkHost?: string;
-  /** Contest API base URL — enables the device-clock skew measurement. */
+  /** Contest API base URL, enables the device-clock skew measurement. */
   apiUrl?: string | null;
   cameraAvailable?: boolean | null;
   microphoneAvailable?: boolean | null;
@@ -487,7 +487,7 @@ export async function startSecureSession(options: {
   contestId?: string | null;
   deviceId?: string | null;
   deviceState: DeviceState;
-  /** Contest API base URL — the entry-gate readiness report is delivered
+  /** Contest API base URL, the entry-gate readiness report is delivered
    *  there (`POST /participant/contests/:id/readiness-reports`) so the
    *  server has a durable record of what this device claimed, including
    *  when the gate blocked. */
@@ -514,7 +514,7 @@ export async function startSecureSession(options: {
 //
 // Organizers can remotely waive a failing readiness check for a specific
 // device. The dashboard issues override grants server-side; the candidate app
-// fetches them (TLS to the authoritative API is the trust boundary — an
+// fetches them (TLS to the authoritative API is the trust boundary, an
 // override only LOOSENS policy, so no client-side signature check is needed)
 // and injects them as non-required requirements, which core-rs's
 // merge_requirements overlays onto the base policy.
@@ -537,7 +537,7 @@ export async function fetchOrganizerOverrides(
   deviceId: string,
   token: string
 ): Promise<OrganizerOverride[]> {
-  // Under `/participant` because the staff routers own `/contests/{uid}` —
+  // Under `/participant` because the staff routers own `/contests/{uid}`,
   // the two collided, and the collision surfaced as a 403 from staff auth,
   // which is a confusing way to discover a routing bug.
   if (!token) return [];
@@ -573,7 +573,7 @@ export async function fetchOrganizerOverrides(
       );
     });
   } catch {
-    // Offline, or no overrides endpoint — readiness proceeds on base policy.
+    // Offline, or no overrides endpoint, readiness proceeds on base policy.
     return [];
   } finally {
     clearTimeout(timer); // Includes reading the body, not just receiving headers.

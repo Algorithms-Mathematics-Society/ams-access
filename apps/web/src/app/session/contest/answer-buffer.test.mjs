@@ -2,7 +2,7 @@
 //
 // There was a `writeLocalAnswerBuffer` that nothing ever read, while the UI
 // promised "your work is saved locally". On restart the room restored from
-// the server draft only, so anything the network had not accepted was gone —
+// the server draft only, so anything the network had not accepted was gone,
 // which is precisely the case the buffer existed for.
 //
 // The rule here is revision-ordered, not time-ordered, and that is the point:
@@ -121,7 +121,7 @@ test("a buffer behind the server is stale and loses", () => {
 });
 
 test("identical content at the same revision announces nothing", () => {
-  // The common case — a clean save. Telling the candidate their work was
+  // The common case, a clean save. Telling the candidate their work was
   // "restored" every time they reopen a problem would make the message
   // meaningless when it matters.
   assert.equal(chooseRestore(answer(), draft()), "same");

@@ -6,7 +6,7 @@
 // type error was possible.
 //
 // The two cases worth most here are the ones a rename alone would not have
-// fixed — lowercase wire statuses, and a synthesised attempt number.
+// fixed, lowercase wire statuses, and a synthesised attempt number.
 
 import test from "node:test";
 import assert from "node:assert/strict";

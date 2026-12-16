@@ -17,8 +17,8 @@ const SoloBenchmarks = dynamic(
 /** The individual benchmarking round's counterpart to the Team panel.
  *
  *  One section, because there is only one thing to show: this contestant's
- *  own measurements. No roster — they work alone; no integration — there is
- *  nothing to integrate; no standings — the organizers chose to publish no
+ *  own measurements. No roster: they work alone; no integration: there is
+ *  nothing to integrate; no standings, the organizers chose to publish no
  *  ranks until the round is over, so a panel that showed them would be the
  *  only place the decision leaked.
  */

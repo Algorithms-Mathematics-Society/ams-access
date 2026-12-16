@@ -25,7 +25,7 @@ const allStates = () => {
   return out;
 };
 
-test("label set is exactly {Submit, Submitting, Judging…, Submit Failed} — never a save label", () => {
+test("label set is exactly {Submit, Submitting, Judging…, Submit Failed}, never a save label", () => {
   const allowed = new Set(["Submit", "Submitting", "Judging…", "Submit Failed"]);
   for (const s of allStates()) {
     const v = deriveSubmitButton(s);

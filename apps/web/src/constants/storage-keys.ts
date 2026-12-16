@@ -8,8 +8,8 @@ export const STORAGE_KEYS = {
   ACTIVE_CONTEST: "ams_active_contest",
   ACTIVE_CONTEST_TITLE: "ams_active_contest_title",
   DISPLAY_NAME: "ams_display_name",
-  // The session just finished. `ACTIVE_SESSION` is cleared at exit teardown —
-  // correctly, it is no longer active — but the results screen still needs to
+  // The session just finished. `ACTIVE_SESSION` is cleared at exit teardown,
+  // correctly, it is no longer active, but the results screen still needs to
   // know which session's submissions to show, and it opens *after* that.
   LAST_SESSION: "ams_last_session",
   // The capability for the signed-in participant support conversation. It is

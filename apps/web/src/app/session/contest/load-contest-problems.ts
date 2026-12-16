@@ -2,7 +2,7 @@
  * Loading the paper, from the participant API.
  *
  * Replaces `fetchSessionQuestions`, which called
- * `GET /sessions/:id/questions` — an endpoint that no longer exists — and ran
+ * `GET /sessions/:id/questions`, an endpoint that no longer exists, and ran
  * the result through a validator built for a contract with no field for
  * sample tests and no per-family metadata. Those are the two things a
  * candidate most needs, so the contract was revised rather than reimplemented
@@ -68,7 +68,7 @@ export function toCandidateQuestion(
   orderIndex: number,
   contestUid: string = "",
   /** Blob URLs for this problem's statement images, keyed by content hash.
-   *  Absent entries simply leave a gap — see `loadStatementAssets`. */
+   *  Absent entries simply leave a gap, see `loadStatementAssets`. */
   objectUrls: ReadonlyMap<string, string> = new Map()
 ): CandidateQuestion {
   const starter = singleFileStarter(projection);
@@ -162,7 +162,7 @@ export function toCandidateQuestion(
           sha256: asset.sha256,
           size_bytes: asset.size_bytes,
           // The API URL is recorded for diagnostics only. Nothing renders from
-          // it — an <img> cannot carry the bearer token, so the blob URL is
+          // it, an <img> cannot carry the bearer token, so the blob URL is
           // what actually reaches the DOM.
           url:
             `/participant/contests/${contestUid}/problems/` +
@@ -177,14 +177,14 @@ export function toCandidateQuestion(
 /** The whole paper: the contest index, and every problem in label order.
  *
  * The index is returned rather than discarded because it carries `ends_at`,
- * `remaining_ms`, `phase` and `server_time` — everything the room needs to
+ * `remaining_ms`, `phase` and `server_time`, everything the room needs to
  * run a clock the candidate cannot move. It used to be thrown away here while
  * the room asked a *staff* route for the same thing, unauthenticated, which
  * 403'd, which is why every candidate got a fabricated one-hour timer.
  *
  * All statements are fetched concurrently and awaited together. A contest is
  * a handful of problems, so the round trips overlap into roughly one, and the
- * room needs the full list before it can render its problem tabs anyway —
+ * room needs the full list before it can render its problem tabs anyway,
  * arriving progressively would only let a candidate click a tab that has no
  * statement behind it yet.
  */
@@ -237,8 +237,8 @@ export async function loadContestPaper(
  * Fetch a problem's statement images and turn them into blob URLs.
  *
  * Blob URLs rather than direct `src` attributes to the API: the image element
- * cannot carry an Authorization header, and the alternative — a presigned or
- * unauthenticated URL — would make every diagram in a live contest readable
+ * cannot carry an Authorization header, and the alternative, a presigned or
+ * unauthenticated URL, would make every diagram in a live contest readable
  * by anyone holding the link.
  *
  * Failures are dropped, not thrown. A missing diagram leaves a gap in a

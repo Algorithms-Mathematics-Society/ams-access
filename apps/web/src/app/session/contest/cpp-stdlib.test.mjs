@@ -1,7 +1,7 @@
 // The editor's C++ standard-library completions.
 //
-// The list was 38 hand-written names. Typing `std::era` — reaching for
-// `erase` — offered `unordered_map`, `next_permutation` and `prev_permutation`,
+// The list was 38 hand-written names. Typing `std::era`, reaching for
+// `erase`, offered `unordered_map`, `next_permutation` and `prev_permutation`,
 // because `erase` was not in the list and those were the closest fuzzy
 // matches. A candidate cannot tell "this name does not exist" from "this name
 // is not in our list", so a short list is worse than none: it teaches them to
@@ -48,7 +48,7 @@ test("C++20 is reachable", () => {
   }
 });
 
-test("C++23 is reachable — the standard this contest compiles as", () => {
+test("C++23 is reachable, the standard this contest compiles as", () => {
   for (const name of ["print", "println", "expected", "flat_map", "zip", "to_underlying"]) {
     assert.ok(labels.has(name), name);
   }
