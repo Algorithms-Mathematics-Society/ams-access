@@ -318,22 +318,26 @@ function writeKeptList(
 /**
  * Keep code the editor does not show (a restore opened a newer server copy, or
  * Restore swapped it out), newest first, so the candidate can bring it back.
- * Nothing kept is overwritten: identical code is not kept twice, and past
- * `KEPT_CAP` the oldest copy is dropped and that is recorded for the notice.
+ * Nothing kept is overwritten: identical code is not kept twice (it moves to
+ * the front, as the latest kept), and past `KEPT_CAP` the oldest copy is
+ * dropped and that is recorded for the notice until the list next changes.
+ * `mayDrop` false: a full list is left as it is and false returned (Restore
+ * never drops a stored copy).
  */
 export function keep(
   store: KeyValueStore,
   sessionId: string,
   questionId: string,
-  answer: BufferedAnswer
+  answer: BufferedAnswer,
+  mayDrop = true
 ): boolean {
   const list = readKeptList(store, sessionId, questionId);
-  if (list.copies.some((copy) => sameAnswer(copy, answer))) return true;
-  const copies = [answer, ...list.copies];
+  const copies = [answer, ...list.copies.filter((copy) => !sameAnswer(copy, answer))];
   const dropped = copies.length > KEPT_CAP;
+  if (dropped && !mayDrop) return false;
   return writeKeptList(store, sessionId, questionId, {
     copies: copies.slice(0, KEPT_CAP),
-    ...(dropped || list.droppedOldest ? { droppedOldest: true as const } : {}),
+    ...(dropped ? { droppedOldest: true as const } : {}),
   });
 }
 
@@ -359,7 +363,7 @@ export function dropNewestKept(
   questionId: string
 ): boolean {
   const list = readKeptList(store, sessionId, questionId);
-  return writeKeptList(store, sessionId, questionId, { ...list, copies: list.copies.slice(1) });
+  return writeKeptList(store, sessionId, questionId, { copies: list.copies.slice(1) });
 }
 
 /**
@@ -390,7 +394,6 @@ export function swapKept(
   const rest = list.copies.filter((copy) => !sameAnswer(copy, restored));
   // The editor's code first: it is what Restore would bring back.
   writeKeptList(store, sessionId, questionId, {
-    ...list,
     copies: [
       ...rest.filter((copy) => sameAnswer(copy, current)),
       ...rest.filter((copy) => !sameAnswer(copy, current)),

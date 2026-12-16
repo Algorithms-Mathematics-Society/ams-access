@@ -156,6 +156,8 @@ test("the notice is wired to the problem on screen and to the room's handlers", 
     "dismissKeptDraft",
     "heldDraftsRef",
     "editorLocked",
+    "hiddenKeptNotices",
+    "setHiddenKeptNotices",
     `${notice}; return element;`
   )(
     { createElement: (type, props) => ({ type, props }) },
@@ -165,18 +167,26 @@ test("the notice is wired to the problem on screen and to the room's handlers", 
     (label) => calls.push(["restore", label]),
     (label) => calls.push(["dismiss", label]),
     { current: new Set(["B"]) },
-    true
+    true,
+    ["A"],
+    (update) => calls.push(["hidden", update(["A"])])
   );
   assert.equal(element.type, "KeptDraftNotice");
   assert.equal(element.props.onlyInMemory, true);
   assert.equal(element.props.more, 2);
   assert.equal(element.props.droppedOldest, true);
   assert.equal(element.props.locked, true);
+  assert.equal(element.props.hidden, false, "A's choice does not hide B's notice");
   element.props.onRestore();
   element.props.onDismiss();
+  // Hide and Show change only whether B's notice is out of the way.
+  element.props.onHide();
+  element.props.onShow();
   assert.deepEqual(calls, [
     ["restore", "B"],
     ["dismiss", "B"],
+    ["hidden", ["A", "B"]],
+    ["hidden", ["A"]],
   ]);
 });
 
@@ -242,4 +252,70 @@ test("dismissing a copy held only in memory leaves the stored copies", () => {
   r.api.dismissKeptDraft("A");
   assert.equal(answerBuffer.readKept(r.store, "s1", "A").files[0].content, "device code");
   assert.equal(r.state.keptDrafts.A.files[0].content, "device code");
+});
+
+const copyOf = (content, revision = 1) => ({
+  language: "cpp17",
+  files: [{ id: "A:main", name: "main.cpp", content }],
+  activeFileId: "A:main",
+  savedAtMs: 0,
+  revision,
+});
+const keptTexts = (store) => {
+  const raw = JSON.parse(store.getItem("ams_contest_answer_kept:s1:A") ?? "null");
+  return (raw?.copies ?? []).map((copy) => copy.files[0].content);
+};
+
+// Mutant D10: a successful Restore takes the problem off the "not saved on
+// this device" list: the restored code is now in its buffer.
+test("a successful Restore clears the problem's not-saved mark", () => {
+  const r = room();
+  r.state.unsaved = ["A"];
+  r.state.questionFiles.A = [{ id: "A:main", name: "main.cpp", content: "newer edits" }];
+  r.api.restoreKeptDraft("A");
+  assert.equal(answerBuffer.read(r.store, "s1", "A").files[0].content, "device code");
+  assert.deepEqual(r.state.unsaved, []);
+});
+
+// Review of 39743e4: Restore of a copy held only in memory kept the editor's
+// code with `keep`, which drops the oldest stored copy when three are kept.
+// Restore never drops a stored copy: with no room it changes nothing.
+test("Restore of a held copy never drops a stored kept copy", () => {
+  const r = room({ held: true });
+  for (const text of ["K2", "K3"]) answerBuffer.keep(r.store, "s1", "A", copyOf(text));
+  assert.deepEqual(keptTexts(r.store), ["K3", "K2", "device code"]);
+  r.state.keptDrafts = { A: { ...copyOf("memory only", 3), inMemory: true } };
+  r.state.questionFiles.A = [{ id: "A:main", name: "main.cpp", content: "editor code" }];
+  r.api.restoreKeptDraft("A");
+  assert.deepEqual(keptTexts(r.store), ["K3", "K2", "device code"], "a stored copy was dropped");
+  assert.equal(r.state.questionFiles.A[0].content, "editor code", "nothing changed");
+  assert.equal(r.state.keptDrafts.A.restoreFailed, true);
+  // With room on the list, the same Restore goes through.
+  answerBuffer.dropNewestKept(r.store, "s1", "A");
+  r.state.keptDrafts = { A: { ...copyOf("memory only", 3), inMemory: true } };
+  r.api.restoreKeptDraft("A");
+  assert.equal(r.state.questionFiles.A[0].content, "memory only");
+  assert.deepEqual(keptTexts(r.store), ["editor code", "K2", "device code"]);
+});
+
+// Review of 39743e4: with device storage full, the room says that discarding
+// kept copies frees space, when there are kept copies to discard.
+test("the storage-full banner says discarding kept copies frees space", () => {
+  const from = client.indexOf("{activeUnsavedOnDevice && (");
+  const to = client.indexOf("/>", from) + 2;
+  assert.ok(from >= 0 && to > from);
+  const js = ts.transpileModule(`const element = ${client.slice(from + 1, to)};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  }).outputText;
+  const render = (keptDrafts) =>
+    new Function(
+      "React",
+      "Banner",
+      "activeUnsavedOnDevice",
+      "keptDrafts",
+      `${js}; return element;`
+    )({ createElement: (type, props) => ({ type, props }) }, "Banner", true, keptDrafts).props
+      .description;
+  assert.match(render({ A: {} }), /Discarding kept copies of your code frees space/);
+  assert.doesNotMatch(render({}), /kept copies/);
 });

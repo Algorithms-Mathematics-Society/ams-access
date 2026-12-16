@@ -788,6 +788,8 @@ export default function ContestPageClient() {
   const [keptDrafts, setKeptDrafts] = useState<
     Record<string, KeptAnswer & { restoreFailed?: boolean }>
   >({});
+  // Problems whose kept-code notice the candidate put away (nothing discarded).
+  const [hiddenKeptNotices, setHiddenKeptNotices] = useState<string[]>([]);
   // Problems whose losing text could not be stored aside: it lives only in
   // `keptDrafts`, so nothing writes or backs up the problem until the
   // candidate restores or dismisses it.
@@ -2913,8 +2915,9 @@ export default function ContestPageClient() {
         savedAtMs: Date.now(),
         revision,
       });
+    // Restore never drops a stored copy: with the list full, nothing changes.
     const restored = kept.inMemory
-      ? keepDraft(localStorage, sessionId, questionId, current) && writeRestored(kept)
+      ? keepDraft(localStorage, sessionId, questionId, current, false) && writeRestored(kept)
         ? kept
         : null
       : swapKeptDraft(localStorage, sessionId, questionId, current, writeRestored);
@@ -6351,6 +6354,11 @@ export default function ContestPageClient() {
                     <KeptDraftNotice
                       onRestore={() => restoreKeptDraft(currentQId)}
                       onDismiss={() => dismissKeptDraft(currentQId)}
+                      hidden={hiddenKeptNotices.includes(currentQId)}
+                      onHide={() => setHiddenKeptNotices((ids) => [...ids, currentQId])}
+                      onShow={() =>
+                        setHiddenKeptNotices((ids) => ids.filter((id) => id !== currentQId))
+                      }
                       onlyInMemory={heldDraftsRef.current.has(currentQId)}
                       restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}
                       more={keptDrafts[currentQId]?.more ?? 0}
@@ -6372,7 +6380,7 @@ export default function ContestPageClient() {
                       status="error"
                       container="section"
                       title="Your code is not saved"
-                      description="This device refused to store your draft (storage full or blocked). Your code is still in the editor: do not reload or close this window. Saving is retried on every change."
+                      description={`This device refused to store your draft (storage full or blocked). Your code is still in the editor: do not reload or close this window. Saving is retried on every change.${Object.keys(keptDrafts).length ? " Discarding kept copies of your code frees space on this device." : ""}`}
                     />
                   )}
                   <EditorPanel

@@ -17,6 +17,7 @@ import {
   bufferKey,
   chooseRestore,
   clear,
+  dropNewestKept,
   isBufferKey,
   isDraftKey,
   keep,
@@ -26,6 +27,7 @@ import {
   readKept,
   readRecords,
   serverIsOurs,
+  swapKept,
   write,
 } from "./answer-buffer.ts";
 
@@ -241,4 +243,61 @@ test("no server draft uses whatever is local", () => {
 
 test("neither copy is an empty editor, not an error", () => {
   assert.equal(chooseRestore(null, null), "none");
+});
+
+const kept = (content) =>
+  answer({ files: [{ id: "main", name: "main.cpp", content }], activeFileId: "main" });
+const keptTexts = (store) => {
+  const raw = JSON.parse(store.getItem("ams_contest_answer_kept:s:A") ?? "null");
+  return (raw?.copies ?? []).map((copy) => copy.files[0].content);
+};
+
+// Review of 39743e4: keeping code identical to an older kept copy left it in
+// its old slot, the next one dropped, though it was the latest kept.
+test("keeping code already kept moves it to the front", () => {
+  const store = makeStore();
+  for (const text of ["X", "K2", "K3"]) keep(store, "s", "A", kept(text));
+  keep(store, "s", "A", kept("X"));
+  assert.deepEqual(keptTexts(store), ["X", "K3", "K2"]);
+  keep(store, "s", "A", kept("Y"));
+  assert.deepEqual(keptTexts(store), ["Y", "X", "K3"]);
+});
+
+// `droppedOldest` stayed set for ever. It describes the latest change only.
+test("the oldest-dropped mark lasts until the next change of the list", () => {
+  const store = makeStore();
+  for (const text of ["K1", "K2", "K3", "K4"]) keep(store, "s", "A", kept(text));
+  assert.equal(readKept(store, "s", "A").droppedOldest, true);
+  dropNewestKept(store, "s", "A");
+  assert.equal(readKept(store, "s", "A").droppedOldest, undefined);
+  keep(store, "s", "A", kept("K5"));
+  keep(store, "s", "A", kept("K6"));
+  assert.equal(readKept(store, "s", "A").droppedOldest, true);
+  keep(store, "s", "A", kept("K5"));
+  assert.equal(readKept(store, "s", "A").droppedOldest, undefined);
+  keep(store, "s", "A", kept("K7"));
+  assert.equal(readKept(store, "s", "A").droppedOldest, true);
+  swapKept(store, "s", "A", kept("editor"), () => true);
+  assert.equal(readKept(store, "s", "A").droppedOldest, undefined);
+});
+
+// Mutant A15: a swap takes the restored copy off the list, and offers the
+// editor's code first.
+test("a swap leaves the restored copy off the kept list", () => {
+  const store = makeStore();
+  for (const text of ["K1", "K2"]) keep(store, "s", "A", kept(text));
+  const restored = swapKept(store, "s", "A", kept("editor"), () => true);
+  assert.equal(restored.files[0].content, "K2");
+  assert.deepEqual(keptTexts(store), ["editor", "K1"]);
+});
+
+// A Restore of a copy held only in memory keeps the editor's code without
+// dropping a stored copy (`keep` with mayDrop false).
+test("keep without dropping refuses a full list and changes nothing", () => {
+  const store = makeStore();
+  for (const text of ["K1", "K2", "K3"]) keep(store, "s", "A", kept(text));
+  assert.equal(keep(store, "s", "A", kept("E"), false), false);
+  assert.deepEqual(keptTexts(store), ["K3", "K2", "K1"]);
+  assert.equal(keep(store, "s", "A", kept("K1"), false), true, "already kept: no growth");
+  assert.deepEqual(keptTexts(store), ["K1", "K3", "K2"]);
 });
