@@ -4,7 +4,7 @@
 > [the candidate UI guide](../../../apps/web/UI.md). Earlier test totals,
 > screenshots and proposed changes are not a current pass or an active task.
 
-# Astryx keyboard hints — 2026-10-02
+# Astryx keyboard hints, 2026-10-02
 
 Replaced text-only shortcut hints with the installed Astryx Kbd component, following its modifier-combination template and accessibility labels.
 

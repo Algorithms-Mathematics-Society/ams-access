@@ -576,8 +576,8 @@ revision. An approval means the member's own part is finished, so it carries to
 later revisions; only the member who submitted a new version has theirs cleared,
 and the own-part Submit warning says so. The team view opens full page rather
 than as a centred dialog, with Progress, Integration, Standings and Benchmarks
-as tabs. Progress is one row per part — holder, verdict as a word and a colour,
-and whether that member has finished — above the approval control, its
+as tabs. Progress is one row per part, holder, verdict as a word and a colour,
+and whether that member has finished, above the approval control, its
 done-of-needed progress and the deadline. The lobby payload carries each
 member's `approved` flag so the view can name who it is waiting for; a server
 that omits it shows the count alone and no per-member mark. Conflicts refresh
@@ -594,8 +594,8 @@ editor, cap at three at once and clear under a mandatory overlay. Own actions
 are never announced back, and a server without per-member approvals produces no
 approval notices rather than false ones.
 
-Benchmarks show one selected run — status, median, IQR, repetitions,
-instructions, a share bar and its legend — with the trend chart and a paged list
+Benchmarks show one selected run, status, median, IQR, repetitions,
+instructions, a share bar and its legend, with the trend chart and a paged list
 of earlier runs as the ways to select another. Folded stacks are not offered as
 a download: the app reads that artifact and draws an interactive flamegraph from
 it, where selecting a frame narrows to it, hovering gives the symbol and its

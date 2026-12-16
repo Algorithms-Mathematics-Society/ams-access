@@ -2,7 +2,7 @@
  * Source rules, in English.
  *
  * The judge names a symbolic check after the thing it greps for, so the
- * testcase label arrives as `must_not_include: \bmemcpy\s*\(` — a rule kind
+ * testcase label arrives as `must_not_include: \bmemcpy\s*\(`, a rule kind
  * nobody outside this repo says out loud, joined to a regular expression.
  * That reached candidates verbatim, on the one screen where a rule is either
  * obvious or it has cost them the problem.
@@ -62,7 +62,7 @@ export function ruleLanguage(label: string, checkerMessage?: string): RuleLangua
   const message = (checkerMessage ?? "").trim();
 
   if (!kind) {
-    // Not a rule we can parse — a setter's own name for the check. Use it.
+    // Not a rule we can parse, a setter's own name for the check. Use it.
     return { chip: named || raw || "Rule", sentence: message || named || raw || "Rule" };
   }
 
@@ -81,7 +81,7 @@ export function ruleLanguage(label: string, checkerMessage?: string): RuleLangua
       : `Your solution must not use ${named}.`
     : `Your solution breaks a source rule.`;
 
-  // The setter's sentence wins, but the chip stays short either way — a tab
+  // The setter's sentence wins, but the chip stays short either way, a tab
   // strip is not the place for a paragraph.
   return { chip, sentence: message || generated };
 }
@@ -114,8 +114,8 @@ function splitIdentifier(name: string): string[] {
  * What to call a behaviour check, given the judge's label and the setter's
  * message.
  *
- * A GTest name arrives as `PokemonRAII.ConstructionAcquiresAndDestructionReleases`
- * — the suite, a dot, and a sentence with the spaces taken out. Candidates
+ * A GTest name arrives as `PokemonRAII.ConstructionAcquiresAndDestructionReleases`:
+ * the suite, a dot, and a sentence with the spaces taken out. Candidates
  * were shown exactly that, truncated mid-word by the tab strip, which tells
  * them nothing about what their code got wrong.
  *

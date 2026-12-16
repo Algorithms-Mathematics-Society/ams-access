@@ -266,7 +266,7 @@ function ContestAssistantPanel({
             aria-live="polite"
           >
             {words} / {MAX_QUESTION_WORDS} words · {question.length} / {MAX_QUESTION_CHARS}{" "}
-            characters{tooLong ? " — shorten your question" : ""}
+            characters{tooLong ? ": shorten your question" : ""}
           </Text>
           <Button
             label={sending ? "Sending…" : "Send"}

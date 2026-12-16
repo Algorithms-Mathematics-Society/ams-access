@@ -89,7 +89,7 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean, onEscape?: 
  *   hour from page load" and render that identically to a real deadline.
  * - **`onExpiry` lives in a ref.** It was excluded from the effect deps, so
  *   with a stable `endAt` the effect never re-ran and the callback stayed
- *   frozen at its mount-time closure — where `sessionId` was still null, so
+ *   frozen at its mount-time closure, where `sessionId` was still null, so
  *   the handler returned immediately and the bell did nothing at all.
  */
 export function useCountdown(
@@ -119,7 +119,7 @@ export function useCountdown(
     if (endsAtMs === null) {
       // No deadline to count down. `countdownLabel` decides whether that is
       // "no time limit" (a practice contest, which the server has told us has
-      // no end) or "we do not know yet" — both leave endsAtMs null, and only
+      // no end) or "we do not know yet", both leave endsAtMs null, and only
       // the second should render as em-dashes.
       setState({
         remaining: countdownLabel({ endsAtMs, phase: serverPhase, untimed }, formatRemaining(null)),

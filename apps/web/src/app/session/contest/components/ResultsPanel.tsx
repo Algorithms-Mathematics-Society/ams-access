@@ -21,7 +21,7 @@ import { exampleFor, sampleOrdinals, type WorkedExample } from "../sample-join";
  * thinking: a verdict in words, the cases as chips, and the detail of
  * whichever chip is selected. One case on screen at a time.
  *
- * The panel this replaces stacked everything vertically — the run, then the
+ * The panel this replaces stacked everything vertically, the run, then the
  * last submission, then every earlier attempt with its own expandable test
  * list. Scrolling a verdict is the wrong gesture: by the third screen a
  * candidate is reading results from an attempt they made twenty minutes ago
@@ -32,10 +32,10 @@ import { exampleFor, sampleOrdinals, type WorkedExample } from "../sample-join";
  * check is an input and an expected output. Three families run here and they
  * fail for different reasons, so each gets its own detail view:
  *
- * - **io** — ordinary samples. Input, your output, expected.
- * - **behaviour** — a GTest case. There is no input to show; what matters is
+ * - **io**, ordinary samples. Input, your output, expected.
+ * - **behaviour**, a GTest case. There is no input to show; what matters is
  *   which assertion failed, so the checker's message is the content.
- * - **symbolic** — a source rule: a construct the solution must or must not
+ * - **symbolic**, a source rule: a construct the solution must or must not
  *   use. It is a **gate**: one violation zeroes the problem's partial credit
  *   however well the code runs, which makes it the most important thing on
  *   the screen and the least like a test case.
@@ -162,7 +162,7 @@ export function ResultsPanel({
   /** Re-run one sample through the custom-case path, which returns stdout. */
   onRunAsCustom?: (input: string, expected: string | null) => void;
   /** A submission rather than a sample run. Only a submission is worth
-   *  celebrating — a passing Run means two sample cases agreed. */
+   *  celebrating, a passing Run means two sample cases agreed. */
   submitted?: boolean;
   outputOnly?: boolean;
   customRun?: boolean;
@@ -430,7 +430,7 @@ export function ResultsPanel({
  *
  * Hand-rolled rather than pulled in: the contest screen has about 160 KB of
  * budget left and a confetti library spends a chunk of it to draw sixteen
- * squares. Sixteen is also the point — this is a contest, not a game, and a
+ * squares. Sixteen is also the point: this is a contest, not a game, and a
  * candidate with four problems left should feel a flicker of good news and
  * then be able to read the verdict underneath it.
  *
@@ -565,7 +565,7 @@ function CaseChip({
       // between them. Fourteen stops for fourteen cases is not navigation.
       tabIndex={active ? 0 : -1}
       onClick={onSelect}
-      title={`${described || full} — ${
+      title={`${described || full}: ${
         notChecked ? "ran, not checked" : ok ? "passed" : "failed"
       }. ${FAMILY[family].hint}`}
       style={{

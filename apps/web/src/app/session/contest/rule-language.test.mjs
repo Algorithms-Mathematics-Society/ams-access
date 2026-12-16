@@ -63,7 +63,7 @@ test("a GTest name becomes the sentence it started as", () => {
   );
 });
 
-test("the suite prefix is dropped — every check in a problem shares it", () => {
+test("the suite prefix is dropped, every check in a problem shares it", () => {
   assert.equal(
     behaviourLanguage("PokemonRAII.MoveAssignmentReleasesOld").chip,
     "Move assignment releases old"

@@ -1,8 +1,8 @@
 //! Unix implementation of the privileged network helper.
 //!
 //! Runs as root (macOS: LaunchDaemon; Linux: systemd unit). The main app
-//! process — which intentionally runs in the *user* session so the webview can
-//! reach the camera/mic/DBus/portals — communicates over a Unix domain socket
+//! process, which intentionally runs in the *user* session so the webview can
+//! reach the camera/mic/DBus/portals, communicates over a Unix domain socket
 //! at SOCKET_PATH. All firewall operations (macOS pfctl, Linux
 //! iptables/ip6tables) happen here so the unprivileged app never needs root.
 //!
@@ -307,7 +307,7 @@ enum Request {
         /// DNS resolvers, allowed on port 53/853 ONLY.
         ///
         /// Optional so an older client that sends everything in `ips` keeps
-        /// working — it simply gets the previous, unscoped behaviour rather
+        /// working: it simply gets the previous, unscoped behaviour rather
         /// than losing DNS entirely.
         #[serde(default)]
         resolvers: Vec<String>,
@@ -351,7 +351,7 @@ pub fn run() {
     // Close the mode TOCTOU: a socket node is created with `0777 & ~umask`, so
     // without this the node would briefly be world-accessible between bind() and
     // the secure_socket() chmod below. Tighten the umask to 0o177 FIRST so the
-    // node is born 0600. Linux-only — macOS intentionally serves an 0660
+    // node is born 0600. Linux-only, macOS intentionally serves an 0660
     // root:staff socket and relies on the per-connection peer check.
     #[cfg(target_os = "linux")]
     unsafe {
@@ -512,8 +512,8 @@ fn secure_socket(socket_path: &str) {
         // 0666, root-owned. The helper runs as root and owns the socket, but the
         // unprivileged user-session app must be able to connect() before the
         // SO_PEERCRED + pinned-exe check in authorize_client can run. A 0600
-        // socket EACCESes that connect() in the kernel, so the peer check — the
-        // REAL gate — would never execute and no client could ever talk to the
+        // socket EACCESes that connect() in the kernel, so the peer check, the
+        // REAL gate, would never execute and no client could ever talk to the
         // helper. 0666 lets any local process connect; only the root-pinned
         // client binary is then actually authorized (mirrors the macOS 0660
         // socket, which likewise relies on the per-connection peer check).
@@ -847,13 +847,13 @@ mod peer_signature {
 /// The kernel stamps every Unix-socket peer with the credentials it had at
 /// `connect(2)` time (`struct ucred { pid, uid, gid }`), which the connecting
 /// process cannot forge. We:
-///   1. Require readable credentials — refuse the connection if the kernel
+///   1. Require readable credentials, refuse the connection if the kernel
 ///      cannot give us a ucred (should never happen for AF_UNIX, but if it does
 ///      we fail closed rather than open).
 ///   2. Resolve the peer's executable via `readlink /proc/<pid>/exe`.
 ///      - If a root-written `CLIENT_CONFIG_PATH` exists (written by
 ///        `install_network_helper` for stable installs), require the peer's
-///        FULL resolved path to equal the pinned path — macOS parity, the strong
+///        FULL resolved path to equal the pinned path, macOS parity, the strong
 ///        mode. A mismatch fails closed (we do NOT silently downgrade to the
 ///        basename check, or pinning would be pointless).
 ///      - If the config is ABSENT (ephemeral installs such as AppImage, whose
@@ -1562,7 +1562,7 @@ fn validate_linux_enable_input(
 /// parsed and routed to iptables (v4) or ip6tables (v6); feeding a v6 literal to
 /// the v4 binary errors, which is exactly the LX-4 bug we are fixing.
 /// Split a mixed allowlist into (IPv4, IPv6) literals, deduping each family.
-/// An unparseable entry is a hard error — never silently dropped, so a malformed
+/// An unparseable entry is a hard error, never silently dropped, so a malformed
 /// allowlist can't accidentally widen the firewall. Pure (no I/O) so it is unit
 /// tested directly; `iptables_enable` is the only caller.
 #[cfg(target_os = "linux")]
@@ -1594,7 +1594,7 @@ fn split_ip_families(ips: &[String]) -> Result<(Vec<String>, Vec<String>), Strin
 /// True IFF the kernel IPv6 stack is loaded. `/proc/sys/net/ipv6` is created by
 /// the kernel exactly when the `ipv6` module is present; it is absent on hosts
 /// booted with `ipv6.disable=1` or built without IPv6. This is a robust, pure
-/// (modulo the filesystem) signal — far more reliable than probing for the
+/// (modulo the filesystem) signal, far more reliable than probing for the
 /// `ip6tables` binary, which may exist while the stack itself is gone.
 #[cfg(target_os = "linux")]
 fn ipv6_stack_present() -> bool {
@@ -1602,8 +1602,8 @@ fn ipv6_stack_present() -> bool {
 }
 
 /// Pure decision: given whether the IPv6 stack is present, should we build the
-/// v6 DROP chain? We build it whenever IPv6 is present — even with an empty v6
-/// allow-list — so a dual-stack host that only allow-lists v4 IPs still blocks
+/// v6 DROP chain? We build it whenever IPv6 is present, even with an empty v6
+/// allow-list, so a dual-stack host that only allow-lists v4 IPs still blocks
 /// all v6 egress. We skip ONLY when the stack is absent (nothing can leak).
 /// Factored out so the branch logic is unit-testable without shelling out.
 #[cfg(target_os = "linux")]
@@ -1649,7 +1649,7 @@ fn iptables_enable(ips: &[String], resolvers: &[String]) -> Result<(), String> {
     let r6: Vec<&str> = r6.iter().map(String::as_str).collect();
 
     // Refuse a degenerate allowlist: with no allowed destinations in either
-    // family this would build a loopback+established+DROP chain — a near-total
+    // family this would build a loopback+established+DROP chain, a near-total
     // egress block that also cuts the exam's own API. Almost certainly a caller
     // bug; fail closed with an error rather than silently applying it (parity
     // with the macOS validate_ipv4_allowlist empty-list rejection).
@@ -1670,14 +1670,14 @@ fn iptables_enable(ips: &[String], resolvers: &[String]) -> Result<(), String> {
         return Err(e);
     }
 
-    // Build v6 — but only if the kernel actually has an IPv6 stack. On a host
+    // Build v6, but only if the kernel actually has an IPv6 stack. On a host
     // booted `ipv6.disable=1` (or without `ip6_tables`), `ip6tables -N` exits
     // non-zero, which previously hard-blocked launch even though there is no
     // IPv6 egress to leak. We distinguish the two cases:
     //   * stack ABSENT  → skip the v6 chain entirely (nothing to leak), no error.
     //   * stack PRESENT → build it (even for an empty v6 allow-list, so a
     //     dual-stack host still blocks all v6 egress) and treat any genuine
-    //     ip6tables rule failure as FATAL — we must not claim lockdown while
+    //     ip6tables rule failure as FATAL: we must not claim lockdown while
     //     IPv6 egress leaks. A v6 failure rolls back BOTH tables.
     if should_build_v6_chain(ipv6_stack_present()) {
         if let Err(e) = build_chain(IP6TABLES, &v6, &r6) {
@@ -1686,7 +1686,7 @@ fn iptables_enable(ips: &[String], resolvers: &[String]) -> Result<(), String> {
         }
     } else {
         eprintln!(
-            "AMS helper: skipping IPv6 lockdown — no IPv6 stack present \
+            "AMS helper: skipping IPv6 lockdown: no IPv6 stack present \
              (/proc/sys/net/ipv6 absent); no IPv6 egress to block"
         );
     }
@@ -1770,7 +1770,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_ip_instead_of_dropping_it() {
-        // A malformed entry must error — never be silently skipped, which would
+        // A malformed entry must error, never be silently skipped, which would
         // widen the firewall (LX-4 hardening).
         let ips = ["1.2.3.4".to_string(), "not-an-ip".to_string()];
         assert!(split_ip_families(&ips).is_err());
@@ -1840,7 +1840,7 @@ mod tests {
     fn startup_reapply_keeps_resolvers_scoped() {
         // A helper restart mid-exam must re-apply the SAME rules. Losing the
         // resolver split here would silently widen every nameserver back to
-        // full egress on every restart — the bypass returning by the back door.
+        // full egress on every restart, the bypass returning by the back door.
         let m = Marker {
             disabling: false,
             token: "t".into(),

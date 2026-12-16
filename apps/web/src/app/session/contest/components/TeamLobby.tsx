@@ -105,7 +105,7 @@ export function TeamLobby({
               ? // Say who acts and that nobody here has to. An unexplained
                 // "soon" with no retry reads as a broken screen, and a live
                 // round spent it ringing invigilators over a working wait.
-                "Your team has not been published yet. An invigilator does that when the round is set up — this page keeps checking and fills in on its own."
+                "Your team has not been published yet. An invigilator does that when the round is set up. This page keeps checking and fills in on its own."
               : state.status === "error"
                 ? `${state.error ?? "Team status unavailable."} Reconnecting…`
                 : "Loading your team…"}

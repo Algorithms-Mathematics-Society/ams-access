@@ -1,4 +1,4 @@
-# Home contest list organization — 2026-10-02
+# Home contest list organization, 2026-10-02
 
 Scoped presentation refinement of the Home assigned-contest list. Entry handlers, readiness checks, API/backend calls, native protection and timing calculations remain unchanged.
 

@@ -4,7 +4,7 @@
 > [the candidate UI guide](../../../apps/web/UI.md). Earlier test totals,
 > screenshots and proposed changes are not a current pass or an active task.
 
-# Pre-contest onboarding — Astryx UI
+# Pre-contest onboarding, Astryx UI
 
 Completed and independently reviewed on 2026-10-01. The onboarding route now follows Home's neutral Astryx styling, with a clearer preparation introduction, responsive progress, consistent check panels, camera guidance, recovery feedback and final review.
 

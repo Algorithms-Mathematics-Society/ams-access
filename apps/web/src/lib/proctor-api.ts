@@ -7,7 +7,7 @@ import { clearSetupAttempt } from "../app/session/onboarding/setup-authorization
  *
  * **The server owns the clock.** Every session response carries `server_time`.
  * A proctored exam whose remaining time is computed from `Date.now()` can be
- * extended by changing the system clock — which a candidate can do. We record
+ * extended by changing the system clock, which a candidate can do. We record
  * the offset between server and local time on every response and expose
  * `serverNow()`, and the countdown must be driven from that.
  *
@@ -51,8 +51,8 @@ export const ENTRY_TIMEOUT_MS = 75_000;
 
 export class ProctorApiError extends Error {
   // Declared and assigned rather than written as constructor parameter
-  // properties. Node's `--experimental-strip-types` — which is how this
-  // repo's tests run — rejects parameter properties outright, so using them
+  // properties. Node's `--experimental-strip-types`, which is how this
+  // repo's tests run, rejects parameter properties outright, so using them
   // here made every module that imports this one impossible to test. That is
   // how `candidate-auth` came to have a passing suite for a token key nothing
   // wrote. Same trap documented in `violation-queue-core.ts`.
@@ -95,7 +95,7 @@ let serverOffsetMs = 0;
 let haveServerTime = false;
 // The last server time we were told, pinned to the monotonic clock. Elapsed
 // time is measured with `performance.now()`, which a wall-clock correction
-// (NTP, or the candidate) cannot move — `Date.now() + offset` jumped with the
+// (NTP, or the candidate) cannot move, `Date.now() + offset` jumped with the
 // system clock until the next heartbeat, long enough to ring the bell early.
 let serverAnchorMs: number | null = null;
 let monoAnchorMs = 0;
@@ -121,7 +121,7 @@ export function serverNow(): number {
   return serverAnchorMs + (performance.now() - monoAnchorMs);
 }
 
-/** False until the first successful call — the UI should not start a timed
+/** False until the first successful call, the UI should not start a timed
  * exam while the only clock available is the candidate's own. */
 export function clockIsSynchronised(): boolean {
   return haveServerTime;
@@ -134,7 +134,7 @@ export function clockSkewMs(): number {
 // ── token ────────────────────────────────────────────────────────────────
 
 // Persisted, not just held in memory. The app restarting mid-exam is a
-// normal event — that is the whole reason the resume flow exists — and an
+// normal event: that is the whole reason the resume flow exists, and an
 // in-memory-only token turned every restart into a re-login *and* an
 // invigilator-approved resume, when the session itself was still perfectly
 // valid.
@@ -322,8 +322,8 @@ export function hasToken(): boolean {
 /** The participant token, restoring it from storage on first reach.
  *
  * This module is the only owner of the token. `candidate-auth.ts` used to
- * keep its own copy under a different key — one that nothing had written
- * since sign-in moved to printed slips — so every `authHeaders()` call went
+ * keep its own copy under a different key, one that nothing had written
+ * since sign-in moved to printed slips, so every `authHeaders()` call went
  * out unauthenticated and every authenticated route answered 401. Two
  * modules storing one secret is how that happened, so there is now one.
  *
@@ -407,7 +407,7 @@ async function request<T>(
     const headerWait = retryAfterSeconds(res.headers);
     const retryDetail = headerWait > 0 ? { retry_after: headerWait } : null;
     // `detail` is a string for most errors and an object for the ones the
-    // client has to act on — 426 (too old, here is the download) and 429
+    // client has to act on, 426 (too old, here is the download) and 429
     // (cooling down, here is how long).
     const raw = (data as { detail?: unknown; error?: unknown } | null)?.detail ?? null;
     // FastAPI's validation errors: a list of `{loc, msg, type}`. The first
@@ -486,7 +486,7 @@ export type LoginResult = {
   server_time: string;
   /** Credentials are contest-scoped, so the server already knows which
    * contest this is. This is what removes the "now type the session code"
-   * step — one more thing to mistype under exam pressure, for no security. */
+   * step, one more thing to mistype under exam pressure, for no security. */
   contest: LoginContest | null;
 };
 
@@ -505,7 +505,7 @@ export type ProctorSession = {
   violation_count: number;
   resume_count: number;
   server_time: string;
-  /** Drive the countdown from these. Never from `Date.now()` — the candidate
+  /** Drive the countdown from these. Never from `Date.now()`, the candidate
    * controls that clock, and the whole point of `serverNow()` is to close
    * that as a way of extending your own exam.
    *
@@ -562,12 +562,12 @@ export type ProblemProjection = {
   samples: { label?: string; input: string; output: string }[];
   families: ProblemFamilies;
   /** Images the statement embeds, as metadata only. The bytes are fetched
-   * separately by hash — see `fetchProblemAsset`. `path` is relative to the
+   * separately by hash, see `fetchProblemAsset`. `path` is relative to the
    * problem root ("statement/figure.png"), which is what the markdown
    * references and what the resolver matches against. */
   assets: StatementAsset[];
   /** True when the projection was reconstructed from the old columns rather
-   * than extracted from the pack — the families are unknown, not empty. */
+   * than extracted from the pack, the families are unknown, not empty. */
   backfilled?: boolean;
   /** "cp" for a Polygon problem judged by cp-judge; absent for cxxprobe. */
   judge?: string;
@@ -582,7 +582,7 @@ export type StatementAsset = {
 };
 
 /** A contest as it appears in this participant's list. Mirrors the API's
- * `ContestOut`, minus the invite code — a proctored candidate has no use for
+ * `ContestOut`, minus the invite code, a proctored candidate has no use for
  * one, and it would let them admit somebody else. */
 export type ContestSummary = {
   uid: string;
@@ -604,13 +604,13 @@ export type ContestIndex = {
   uid: string;
   title: string;
   starts_at: string;
-  /** Null for a practice contest — it has no end. */
+  /** Null for a practice contest: it has no end. */
   ends_at: string | null;
   server_time: string;
   remaining_ms: number | null;
   phase: SessionPhase;
   verification_window_minutes: number;
-  /** Whether this contest measures the candidate's code — true in an
+  /** Whether this contest measures the candidate's code, true in an
    *  individual benchmarking round, which is what makes the Judge panel
    *  appear. Absent from older servers, where no such round can exist. */
   benchmarked?: boolean;
@@ -814,7 +814,7 @@ export async function uploadIdentityPhoto(
   }
 }
 
-/** End the exam. Idempotent — a retry after a dropped response is safe. */
+/** End the exam. Idempotent, a retry after a dropped response is safe. */
 export async function finishSession(sessionUid: string): Promise<ProctorSession> {
   return request<ProctorSession>(
     "POST",
@@ -904,7 +904,7 @@ export async function acknowledgeAnnouncement(
 
 /** The statement, samples, limits and marking scheme for one problem.
  *
- * 409 until the contest is actually running — during the verification window
+ * 409 until the contest is actually running, during the verification window
  * the proctor is arming itself but the paper is not open. */
 export async function getProblem(contestUid: string, label: string): Promise<ProblemProjection> {
   const body = await request<{ problem: ProblemProjection }>(
@@ -1075,7 +1075,7 @@ export function newIdempotencyKey(): string {
 export const SUBMISSION_HISTORY_LIMIT = 200;
 
 /** This candidate's own attempts. There is no leaderboard endpoint, by
- * design — candidates see their own results and nobody else's. */
+ * design, candidates see their own results and nobody else's. */
 export async function listMySubmissions(
   sessionUid: string,
   problemLabel?: string
@@ -1090,7 +1090,7 @@ export async function listMySubmissions(
 // ── resume ────────────────────────────────────────────────────────────────
 
 /** Ask an invigilator to reopen a finished session. Idempotent while one is
- * pending — a crash-looping app must not fill their queue. */
+ * pending, a crash-looping app must not fill their queue. */
 /**
  * One statement image, as bytes.
  *
@@ -1099,7 +1099,7 @@ export async function listMySubmissions(
  * the URL carries nothing a setter typed and there is no path to traverse.
  *
  * Returns null rather than throwing. A missing diagram should leave a gap in
- * a statement the candidate can still read and still solve — failing the
+ * a statement the candidate can still read and still solve, failing the
  * whole paper load over one image would turn a cosmetic problem into an
  * exam-stopping one.
  */

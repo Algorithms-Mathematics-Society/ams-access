@@ -1,5 +1,5 @@
 // Shared route-loading fallback. The three route loading.tsx files were
-// byte-identical except the shell modifier class and the label text — this
+// byte-identical except the shell modifier class and the label text: this
 // component is that shared markup, parameterized by exactly those two things.
 // No "use client": loading.tsx fallbacks are server components; this stays
 // renderable in both worlds (pure JSX, no hooks).

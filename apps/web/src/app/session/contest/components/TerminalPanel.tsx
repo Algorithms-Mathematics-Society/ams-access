@@ -27,7 +27,7 @@ import { failedTestNote, failedTestTitle } from "../result-summary";
 import { emptyRunHint } from "../run-hint";
 import type { VerdictCode } from "@/lib/verdict";
 
-// Used only by the Attempts list's language chip — moved here verbatim
+// Used only by the Attempts list's language chip, moved here verbatim
 // (module scope) since this was its sole call site in client.tsx.
 const LANGUAGE_META = {
   c: {
@@ -141,7 +141,7 @@ export interface TerminalPanelProps {
   isEditorEmpty: boolean;
   submissionsList: SubmissionAttemptRecord[];
   /** The active problem's label. The Attempts list is scoped to one problem,
-   *  so the empty state has to say which — otherwise a candidate who has
+   *  so the empty state has to say which, otherwise a candidate who has
    *  submitted on A and switched to B reads "no attempts" as lost work. */
   problemLabel: string;
   loadingSubmissions: boolean;
@@ -327,7 +327,7 @@ export function TerminalPanel({
           label={
             terminalCollapsed
               ? terminalUnread
-                ? "Expand output panel — output updated"
+                ? "Expand output panel. Output updated"
                 : "Expand output panel"
               : "Collapse output panel"
           }

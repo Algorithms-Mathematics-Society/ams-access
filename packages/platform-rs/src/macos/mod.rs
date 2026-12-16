@@ -217,7 +217,7 @@ static LIVE_TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static TAP_REENABLED_IN_CALLBACK: AtomicBool = AtomicBool::new(false);
 static LOCKDOWN_CONFIG: Mutex<Option<LockdownConfig>> = Mutex::new(None);
 // Ensures the Accessibility consent dialog / System Settings deep-link fires at
-// most once per app run — readiness rescans must not spam Settings windows.
+// most once per app run, readiness rescans must not spam Settings windows.
 static ACCESSIBILITY_PROMPTED: AtomicBool = AtomicBool::new(false);
 // Monotonic id for each tap install. A dying tap thread (and its watchdog) may
 // outlive a rapid disable→enable cycle; both compare their stamped generation
@@ -231,7 +231,7 @@ static TAP_GENERATION: AtomicU64 = AtomicU64::new(0);
 // and the accumulating state is what eventually aborted the process. This flag
 // makes spawning single-shot: only one tap thread can exist at a time.
 static TAP_THREAD_PRESENT: AtomicBool = AtomicBool::new(false);
-// Set by the tap thread when CGEventTapCreate refused both tap locations —
+// Set by the tap thread when CGEventTapCreate refused both tap locations,
 // the only case where a missing Input Monitoring grant is the likely cause.
 static TAP_CREATE_REFUSED: AtomicBool = AtomicBool::new(false);
 static TAP_RUNLOOP: OnceLock<Mutex<Option<SendPtr>>> = OnceLock::new();
@@ -250,7 +250,7 @@ static LOCKDOWN_EVENT_CALLBACK: OnceLock<LockdownEventCallback> = OnceLock::new(
 /// Register the host-application sink for lockdown security events.
 ///
 /// `callback(kind, detail)` is invoked from background threads (tap watchdog,
-/// scan paths) — it must be cheap and non-blocking. Only the first
+/// scan paths): it must be cheap and non-blocking. Only the first
 /// registration per process wins; later calls are ignored.
 pub fn set_lockdown_event_callback<F>(callback: F)
 where
@@ -264,8 +264,8 @@ where
 /// Called from background lockdown threads (the tap watchdog, the space
 /// watchdog). The host callback ends up in Tauri's `emit` / event machinery,
 /// which can panic (e.g. if the webview is gone). A panic that unwinds out of
-/// this call on a spawned thread can escalate to a process `abort()` — the
-/// SIGABRT crash seen in the field — so it is contained here and never allowed
+/// this call on a spawned thread can escalate to a process `abort()`, the
+/// SIGABRT crash seen in the field, so it is contained here and never allowed
 /// to take down the exam app.
 fn emit_lockdown_event(kind: &str, detail: &str) {
     eprintln!("AMS Access: {kind}: {detail}");
@@ -348,20 +348,20 @@ const CG_EVENT_SYSTEM_DEFINED: u32 = 14;
 const CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 
-// CGEventTapLocation — intercept events at the HID driver level
+// CGEventTapLocation, intercept events at the HID driver level
 const K_CG_HID_EVENT_TAP: u32 = 0;
-// CGEventTapLocation — fallback at the login-session level; some macOS
+// CGEventTapLocation, fallback at the login-session level; some macOS
 // configurations refuse active HID-level taps for non-root processes
 const K_CG_SESSION_EVENT_TAP: u32 = 1;
-// CGEventTapPlacement — insert at head of filter chain
+// CGEventTapPlacement, insert at head of filter chain
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
-// CGEventTapOptions — 0 = active intercepting tap (not passive observer)
+// CGEventTapOptions, 0 = active intercepting tap (not passive observer)
 const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
 // CGEventType values for trackpad gesture events (matches NSEventType* values)
-const CG_EVENT_GESTURE: u32 = 29; // NSEventTypeGesture  — begin/end of any gesture
-const CG_EVENT_SWIPE: u32 = 31; // NSEventTypeSwipe    — 3/4-finger space-switch swipe
+const CG_EVENT_GESTURE: u32 = 29; // NSEventTypeGesture , begin/end of any gesture
+const CG_EVENT_SWIPE: u32 = 31; // NSEventTypeSwipe   , 3/4-finger space-switch swipe
 
-// CGEventMask bits — keyboard + gesture/swipe (so the tap sees swipes too)
+// CGEventMask bits, keyboard + gesture/swipe (so the tap sees swipes too)
 const KB_EVENT_MASK: u64 =
     (1u64 << CG_EVENT_KEY_DOWN) | (1u64 << CG_EVENT_KEY_UP) | (1u64 << CG_EVENT_FLAGS_CHANGED);
 const FULL_LOCK_MASK: u64 = KB_EVENT_MASK
@@ -383,7 +383,7 @@ extern "C" {
 #[allow(non_upper_case_globals)]
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-    // CFStringRef option key for AXIsProcessTrustedWithOptions — when paired with
+    // CFStringRef option key for AXIsProcessTrustedWithOptions, when paired with
     // kCFBooleanTrue the call registers this app in System Settings → Privacy &
     // Security → Accessibility and shows the system consent dialog.
     static kAXTrustedCheckOptionPrompt: *const c_void;
@@ -462,11 +462,11 @@ extern "C" {
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {
     // NSNotificationName posted by NSWorkspace the moment any app becomes
-    // frontmost — drives the event-driven space/focus watchdog.
+    // frontmost, drives the event-driven space/focus watchdog.
     static NSWorkspaceDidActivateApplicationNotification: *mut c_void;
 }
 
-// Objective-C runtime — for NSRunningApplication space watchdog
+// Objective-C runtime, for NSRunningApplication space watchdog
 extern "C" {
     fn objc_getClass(name: *const i8) -> *mut c_void;
     fn sel_registerName(name: *const i8) -> *const c_void;
@@ -480,10 +480,10 @@ extern "C" {
 /// `event` to pass it through.
 ///
 /// Called by CoreGraphics across an FFI boundary on the tap's run-loop thread.
-/// A Rust panic must NEVER unwind into C — that is undefined behaviour and
+/// A Rust panic must NEVER unwind into C: that is undefined behaviour and
 /// aborts the whole process with SIGABRT. So this is a thin panic-guarded
 /// wrapper around `kb_tap_should_block`; on the (unexpected) panic path it
-/// fails OPEN — passing the event through rather than killing the exam app or
+/// fails OPEN, passing the event through rather than killing the exam app or
 /// leaving the candidate with a frozen keyboard.
 unsafe extern "C" fn kb_tap_callback(
     _proxy: *mut c_void,
@@ -514,8 +514,8 @@ unsafe extern "C" fn kb_tap_callback(
 }
 
 /// Decide whether to swallow this event. Split out from `kb_tap_callback` so
-/// the FFI entry point stays a thin panic-guarded shim. Uses only atomics —
-/// no locking — so it is safe to run on the tap's run-loop thread.
+/// the FFI entry point stays a thin panic-guarded shim. Uses only atomics,
+/// no locking, so it is safe to run on the tap's run-loop thread.
 #[allow(non_upper_case_globals)]
 unsafe fn kb_tap_should_block(event_type: u32, event: *mut c_void) -> bool {
     // Shortcuts are blocked only while a test lockdown is engaged. Onboarding
@@ -629,14 +629,14 @@ unsafe fn typed_letter(event: *mut c_void) -> Option<u8> {
 /// macOS silently disables a CGEventTap when its callback is slow enough that
 /// the HID event queue overflows. This watchdog polls every 2 s and re-enables
 /// the tap if that happens. It also distinguishes that benign timeout from the
-/// hostile case — the user revoking Accessibility mid-exam, after which
-/// re-enabling fails and keys would silently flow again — and reports both
+/// hostile case, the user revoking Accessibility mid-exam, after which
+/// re-enabling fails and keys would silently flow again, and reports both
 /// through `emit_lockdown_event` so the violation/proctoring logs capture them.
 ///
 /// The tap pointer is shared with the run-loop thread through a mutex-guarded
 /// cell: the cleanup path takes the pointer out under the lock before releasing
 /// it, so this thread can never touch a freed CFMachPort. The generation stamp
-/// makes the watchdog exit when a newer tap supersedes this one — checked
+/// makes the watchdog exit when a newer tap supersedes this one, checked
 /// before `INTERCEPT_ACTIVE`, which may already be true again for the new tap.
 fn start_tap_watchdog(tap_cell: Arc<Mutex<Option<SendPtr>>>, generation: u64) {
     std::thread::spawn(move || {
@@ -730,7 +730,7 @@ pub fn check_accessibility_permission() -> bool {
 
 /// Request Accessibility permission with the system consent dialog.
 ///
-/// `AXIsProcessTrusted()` only *reads* the current state — it never registers
+/// `AXIsProcessTrusted()` only *reads* the current state: it never registers
 /// the app in System Settings → Privacy & Security → Accessibility. Until the
 /// app is registered there is no row for the user to toggle, so deep-linking
 /// into the pane alone looks broken. `AXIsProcessTrustedWithOptions` with
@@ -746,7 +746,7 @@ fn prompt_accessibility_permission() -> bool {
             return AXIsProcessTrusted();
         }
         let sel = sel_registerName(c"dictionaryWithObject:forKey:".as_ptr());
-        // +[NSDictionary dictionaryWithObject:forKey:] — kCFBooleanTrue and
+        // +[NSDictionary dictionaryWithObject:forKey:], kCFBooleanTrue and
         // kAXTrustedCheckOptionPrompt are toll-free bridged to NSNumber/NSString.
         type FnDict = unsafe extern "C" fn(
             *mut c_void,
@@ -773,7 +773,7 @@ pub fn enable_keyboard_intercept() -> KeyboardInterceptResult {
         // First denial in this run: fire the system consent dialog (which also
         // registers the app in the Accessibility list) and open System Settings
         // → Privacy & Security → Accessibility so the user lands on the toggle.
-        // Subsequent rescans stay silent — no Settings-window spam.
+        // Subsequent rescans stay silent: no Settings-window spam.
         if !ACCESSIBILITY_PROMPTED.swap(true, Ordering::SeqCst) {
             let granted = prompt_accessibility_permission();
             if !granted {
@@ -804,7 +804,7 @@ pub fn enable_keyboard_intercept() -> KeyboardInterceptResult {
 
     // A tap thread is already spawning or running (INTERCEPT_ACTIVE may not be
     // set true yet because the run-loop thread sets it just before signalling
-    // ready). Refuse to spawn a second one — that is the race that leaked taps
+    // ready). Refuse to spawn a second one: that is the race that leaked taps
     // and CFRunLoop threads on every rescan until the process aborted. The
     // running thread clears this flag when it exits.
     //
@@ -926,7 +926,7 @@ pub fn enable_keyboard_intercept() -> KeyboardInterceptResult {
             // probe enables and immediately disables the tap, and a
             // CFRunLoopStop that arrives before the loop has started running
             // is silently dropped: the thread then ran forever, inactive, and
-            // every later enable — including the real one at contest entry —
+            // every later enable, including the real one at contest entry,
             // was refused as "cgeventtap_pending". The generation check makes
             // a missed stop cost at most one slice.
             while TAP_GENERATION.load(Ordering::SeqCst) == generation {
@@ -955,7 +955,7 @@ pub fn enable_keyboard_intercept() -> KeyboardInterceptResult {
                     // Invalidate, not just release: the run-loop source holds
                     // its own reference, and a tap that is only disabled
                     // stays registered with the window server until the app
-                    // quits — one more for every readiness rescan.
+                    // quits, one more for every readiness rescan.
                     CFMachPortInvalidate(tap);
                     CFRelease(tap);
                 }
@@ -963,7 +963,7 @@ pub fn enable_keyboard_intercept() -> KeyboardInterceptResult {
             CFRunLoopRemoveSource(rl, source, kCFRunLoopDefaultMode);
             CFRelease(source);
         }
-        // This tap thread is exiting — allow a future enable to spawn a new one.
+        // This tap thread is exiting, allow a future enable to spawn a new one.
         TAP_THREAD_PRESENT.store(false, Ordering::SeqCst);
     });
 
@@ -1066,7 +1066,7 @@ fn lockdown_state_path() -> Option<std::path::PathBuf> {
     home_dir().map(|h| h.join("Library/Application Support/AMS Access/lockdown-state.json"))
 }
 
-/// Kill `pid` only if it is still a caffeinate process — guards against pid
+/// Kill `pid` only if it is still a caffeinate process, guards against pid
 /// reuse when restoring from a stale state file.
 fn kill_if_caffeinate(pid: u32) {
     let is_caffeinate = Command::new("/bin/ps")
@@ -1156,7 +1156,7 @@ pub fn recover_lockdown_if_crashed() {
     }
 }
 
-/// Run the restore now — the Restore system settings action — and report
+/// Run the restore now, the Restore system settings action, and report
 /// what, if anything, is still changed.
 pub fn retry_restore() -> RestoreStatus {
     if system_settings::pending() && !system_settings::owner_alive_elsewhere() {
@@ -1238,7 +1238,7 @@ unsafe fn refocus_on_main(pid: u32) {
 /// Layer 3a (primary, event-driven): refocus the instant ANY app becomes
 /// frontmost. NSWorkspace posts `didActivateApplicationNotification`
 /// immediately on activation, so there is no polling-interval escape window
-/// and no battery cost while nothing changes. Idempotent — a second install
+/// and no battery cost while nothing changes. Idempotent, a second install
 /// while an observer is registered is a no-op.
 fn install_space_observer() {
     let Ok(mut guard) = space_observer().lock() else {
@@ -1253,7 +1253,7 @@ fn install_space_observer() {
     // block below so its body carries its own explicit unsafe scope.
     let handler = RcBlock::new(|_notification: *mut c_void| {
         // Invoked as an Objective-C block on the main queue. A panic here would
-        // unwind into AppKit/ObjC and abort the process — contain it.
+        // unwind into AppKit/ObjC and abort the process, contain it.
         if lockdown_active() {
             refocus_our_app();
         }
@@ -1299,7 +1299,7 @@ fn install_space_observer() {
         if token.is_null() {
             return;
         }
-        // The token is autoreleased — retain it so it survives until removal.
+        // The token is autoreleased, retain it so it survives until removal.
         let retained = send_obj(token, sel_registerName(c"retain".as_ptr()));
         *guard = Some(SendPtr(retained));
     }
@@ -1334,8 +1334,8 @@ fn remove_space_observer() {
 }
 
 /// Layer 3b (fallback poller): catches anything the activation notification
-/// misses (e.g. a space switch that never activates another app). 2 s interval
-/// — the event-driven observer handles the fast path.
+/// misses (e.g. a space switch that never activates another app). 2 s interval.
+/// The event-driven observer handles the fast path.
 fn spawn_space_watchdog() {
     let generation = desktop_generation();
     std::thread::spawn(move || loop {
@@ -1473,8 +1473,8 @@ pub fn lock_desktop() -> bool {
     }
 
     let result = enable_keyboard_intercept();
-    // Bring us back if the candidate still manages to switch away — the
-    // event-driven observers first, the slow poller as the safety net — and
+    // Bring us back if the candidate still manages to switch away, the
+    // event-driven observers first, the slow poller as the safety net, and
     // record every focus loss.
     install_space_observer();
     kiosk_window::install_focus_observers();
@@ -1527,7 +1527,7 @@ pub fn unlock_desktop() {
 
 /// Scan running processes for restricted applications.
 ///
-/// Uses `ps -axo comm=` — the full executable path with NO arguments and no
+/// Uses `ps -axo comm=`, the full executable path with NO arguments and no
 /// header. Crucially this means spaces in the path belong to the path itself,
 /// so taking the basename of the whole line correctly yields multi-word names:
 /// `/Applications/QuickTime Player.app/Contents/MacOS/QuickTime Player`
@@ -1595,8 +1595,8 @@ const APPLE_SHIPPED: &[&str] = &[
 /// shares its name with a listed app.
 ///
 /// Matching on the basename alone flagged Apple's own
-/// `/System/Library/PrivateFrameworks/CoreParsec.framework/parsecd` — the
-/// Spotlight suggestions daemon, running on every Mac — as the Parsec
+/// `/System/Library/PrivateFrameworks/CoreParsec.framework/parsecd`, the
+/// Spotlight suggestions daemon, running on every Mac, as the Parsec
 /// remote-desktop host, whose binary is also `parsecd`. SIP-protected system
 /// folders cannot contain third-party software, so a process there matches
 /// only a name macOS itself ships. `/usr/local` is user-writable (Homebrew's
@@ -1676,7 +1676,7 @@ fn restricted_in(running: &[String], scan_complete: bool) -> ProcessScanResult {
 pub fn detect_remote_desktop() -> bool {
     let _budget = Budget::new(std::time::Duration::from_secs(5));
     !remote_access::scan_remote_access(&running_process_basenames()).is_empty()
-        // SSH session with X11 forwarding — the remote peer can see the display
+        // SSH session with X11 forwarding, the remote peer can see the display
         || (std::env::var("SSH_CONNECTION").is_ok() && std::env::var("DISPLAY").is_ok())
 }
 
@@ -1731,9 +1731,9 @@ pub fn network_helper_outdated() -> bool {
 
 /// Install the helper binary and LaunchDaemon plist, then bootstrap the daemon.
 ///
-/// `helper_binary` — path to the compiled `com.ams.access.networkhelper` binary
+/// `helper_binary`, path to the compiled `com.ams.access.networkhelper` binary
 ///   (typically inside the .app bundle at Contents/MacOS/).
-/// `plist_source`  — path to the bundled `.plist` file.
+/// `plist_source` , path to the bundled `.plist` file.
 ///
 /// Both copy operations and `launchctl bootstrap` require root, so this function
 /// uses `osascript` to request administrator credentials via the standard macOS
@@ -1807,7 +1807,7 @@ fn applescript_string(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Uninstall the helper — stop the daemon and remove its files.
+/// Uninstall the helper, stop the daemon and remove its files.
 ///
 /// Requires admin privileges (osascript elevation).
 pub fn uninstall_network_helper() -> Result<(), String> {
@@ -1841,7 +1841,7 @@ fn helper_send(json: &str) -> Result<(), String> {
 
 /// Restrict outbound network traffic via the privileged helper.
 ///
-/// The helper runs pfctl as root — this function needs no elevated privileges.
+/// The helper runs pfctl as root: this function needs no elevated privileges.
 /// If the helper is not installed, returns `Err("helper_not_installed")`.
 /// `resolvers` are allowed on the DNS ports only and `relays` on the TURN ports
 /// only. Both are listed in `ips` as well, so an older installed helper that
@@ -2047,7 +2047,7 @@ fn home_dir() -> Option<std::path::PathBuf> {
 /// live process list to decide whether to block entry.
 ///
 /// Returns an empty vec if the database cannot be opened (sandboxed builds without
-/// FDA will silently fail here — treat as unknown, not clean).
+/// FDA will silently fail here, treat as unknown, not clean).
 pub fn apps_with_screen_capture_permission() -> Vec<String> {
     let Some(path) = home_dir().map(|h| h.join("Library/Application Support/com.apple.TCC/TCC.db"))
     else {
@@ -2082,7 +2082,7 @@ pub fn apps_with_screen_capture_permission() -> Vec<String> {
 /// `CGSessionCopyCurrentDictionary()` exposes `CGSSessionScreenIsShared`,
 /// which macOS sets whenever the login session's screen is being mirrored or
 /// shared (built-in Screen Sharing, AirPlay mirroring, remote-control tools
-/// that use the system path). This is a positive OS-level signal — it does not
+/// that use the system path). This is a positive OS-level signal: it does not
 /// depend on recognising the capturing app's process name. Note this is NOT
 /// `SCShareableContent`: that API would require AMS Access itself to hold the
 /// Screen Recording TCC permission, which we deliberately never request.
@@ -2115,7 +2115,7 @@ fn session_screen_is_shared() -> bool {
 /// `apps_with_screen_capture_permission()` yields TCC client identifiers
 /// (bundle ids like "com.obsproject.obs-studio" or absolute binary paths).
 /// If any such app is currently RUNNING, the candidate has a process on the
-/// machine that is *allowed* to capture the screen right now — treated as a
+/// machine that is *allowed* to capture the screen right now, treated as a
 /// violation signal, not a warning, because an unknown recorder would defeat
 /// the name blacklist entirely. Matching is a containment heuristic between
 /// the id's last component and running executable basenames.
@@ -2159,10 +2159,10 @@ fn running_process_basenames() -> Vec<String> {
 ///
 /// Distinct from `detect_remote_desktop` (inbound remote-control sessions).
 /// Three layers, strongest signal first:
-///   1. WindowServer's `CGSSessionScreenIsShared` flag — the screen IS being
+///   1. WindowServer's `CGSSessionScreenIsShared` flag, the screen IS being
 ///      shared/mirrored right now, regardless of which app does it.
 ///   2. Known local recorder process names (blacklist).
-///   3. TCC cross-reference — an app holding the ScreenCapture grant is
+///   3. TCC cross-reference, an app holding the ScreenCapture grant is
 ///      running, so it *could* capture silently (defeats name blacklists).
 ///
 /// Every positive raises a lockdown event so the violation/proctoring logs
@@ -2292,7 +2292,7 @@ fn signal_by_basename(name: &str, signal: &str) {
 /// Step 1: osascript graceful quit (honours Cocoa quit delegate, no data loss).
 /// Step 2: wait up to 800 ms for process to exit.
 /// Step 3: SIGTERM, then SIGKILL, delivered to exact pids resolved by
-///         executable basename — never `pkill -f`, whose command-line regex
+///         executable basename, never `pkill -f`, whose command-line regex
 ///         can kill unrelated processes that merely mention the name in an
 ///         argument (e.g. an editor with "Teams.txt" open).
 /// Returns which apps were closed and which could not be terminated.

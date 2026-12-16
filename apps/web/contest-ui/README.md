@@ -4,7 +4,7 @@
 > [the candidate UI guide](../../../apps/web/UI.md). Earlier test totals,
 > screenshots and proposed changes are not a current pass or an active task.
 
-# In-contest workspace — Astryx UI
+# In-contest workspace, Astryx UI
 
 Completed on 2026-10-01 with delegated implementation and independent source/visual review. The workspace now follows Home and onboarding: neutral surfaces, readable text, consistent controls, restrained purple accents and clear separation between editing, running a sample, submitting a solution and finishing the contest.
 

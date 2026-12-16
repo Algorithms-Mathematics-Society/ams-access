@@ -39,7 +39,7 @@ export type BufferedAnswer = {
   entrypoint?: string;
   savedAtMs: number;
   /** The draft revision this buffer was written *against*. Compared with the
-   * server's to decide which is newer — see `chooseRestore`. */
+   * server's to decide which is newer, see `chooseRestore`. */
   revision: number;
 };
 
@@ -432,7 +432,7 @@ export function activeContent(answer: BufferedAnswer): string {
  *
  * Revision-ordered, not time-ordered. The buffer records the revision it was
  * written against, so a buffer ahead of the server is work the server never
- * accepted — exactly what is lost when the network drops — and a buffer
+ * accepted, exactly what is lost when the network drops, and a buffer
  * behind it is stale, which happens when the candidate worked on another
  * machine or the same draft was saved from elsewhere.
  *
@@ -454,7 +454,7 @@ export function chooseRestore(
     return serverIsOurs === false ? "server" : "buffer";
   if (buffered.revision < serverDraft.client_revision) return "server";
 
-  // Same revision. Identical content is the common case — a clean save — and
+  // Same revision. Identical content is the common case, a clean save, and
   // must not announce a restore. Differing content at the same revision means
   // the write was in flight when the app died, so the buffer is the later of
   // the two, unless the server's copy is not this device's own

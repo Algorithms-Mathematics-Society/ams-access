@@ -1,6 +1,6 @@
 // The TypeScript and Rust readiness-policy builders are hand-maintained
 // mirrors, and `merge_requirements` overlays one on the other. Nothing stopped
-// them drifting — a requirement changed on one side only produces a client
+// them drifting, a requirement changed on one side only produces a client
 // that enforces something the readiness report does not describe, silently.
 //
 // Both sides are pinned to `packages/policy-fixtures.json`. Whichever drifts
@@ -68,7 +68,7 @@ for (const profile of PROFILES) {
 
 test("an unprobeable check blocks only under a strict Windows session", () => {
   // The rule the tri-state turns on, asserted directly rather than only via
-  // the fixture — so the intent survives a regeneration.
+  // the fixture, so the intent survives a regeneration.
   const strictWindows = sessionPolicy("strict_contest", "windows");
   const strictLinux = sessionPolicy("strict_contest", "linux");
   const practiceWindows = sessionPolicy("practice", "windows");

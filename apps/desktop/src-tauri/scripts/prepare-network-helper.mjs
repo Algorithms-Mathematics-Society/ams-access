@@ -38,7 +38,7 @@ if (!isMacOS) {
   copyFileSync(builtHelper, bundledHelperLinux);
   chmodSync(bundledHelperLinux, 0o755);
   // The macOS-named resource (bundledHelper) is bundled on every platform per
-  // tauri.conf.json, so it must EXIST — but on a non-macOS host it is never used
+  // tauri.conf.json, so it must EXIST, but on a non-macOS host it is never used
   // at runtime, and the correct universal Mach-O binary is built only by the
   // isMacOS branch (via lipo). It is already tracked in git, so we must NOT
   // overwrite it with this host (e.g. Linux ELF) build: doing so would ship a
@@ -102,6 +102,6 @@ if (!isMacOS) {
     }
     console.log(`Signed both network-helper copies with identity: ${signingIdentity}`);
   } else {
-    console.log("APPLE_SIGNING_IDENTITY not set — skipping helper codesign (local build).");
+    console.log("APPLE_SIGNING_IDENTITY not set, skipping helper codesign (local build).");
   }
 }

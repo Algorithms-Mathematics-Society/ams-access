@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { createSaveCoordinator } from "./save-coordinator.ts";
 
-// Deferred promise helper — lets a test control exactly when a mock doSave()
+// Deferred promise helper, lets a test control exactly when a mock doSave()
 // "network call" resolves, so overlap can be constructed deterministically
 // without any real timers, Date.now(), or Math.random() (unavailable in this
 // harness).
@@ -18,7 +18,7 @@ function createDeferred() {
 // The coordinator's coalesced follow-up is chained via `.catch().then()`,
 // which takes a few extra microtask turns beyond a single `await` to actually
 // invoke doSave() again. Rather than hard-code a tick count (fragile against
-// implementation changes), poll a condition across bounded microtask turns —
+// implementation changes), poll a condition across bounded microtask turns,
 // deterministic (a turn counter, not a timer) and no Date.now()/Math.random().
 async function waitUntil(conditionFn, maxTurns = 50) {
   for (let i = 0; i < maxTurns; i++) {
@@ -38,7 +38,7 @@ test("SAFETY serialization: doSave is never invoked while a previous doSave is s
     assert.equal(
       insideDoSave,
       false,
-      "a second doSave started while the first was still in flight — overlapping network writes"
+      "a second doSave started while the first was still in flight, overlapping network writes"
     );
     insideDoSave = true;
     concurrent += 1;
@@ -135,7 +135,7 @@ test("SAFETY freshness: a request never resolves with content from a doSave that
 
   contentVersion = 2; // candidate types more while r1's save is in flight
   const versionAtR2Arrival = contentVersion;
-  const r2 = request(); // must coalesce — must NOT resolve with the stale version 1
+  const r2 = request(); // must coalesce, must NOT resolve with the stale version 1
 
   contentVersion = 3; // and more typing before the coalesced follow-up actually runs
   const r3 = request(); // shares the same coalesced follow-up as r2
@@ -152,7 +152,7 @@ test("SAFETY freshness: a request never resolves with content from a doSave that
   const followUpVersion = versionObservedByDoSave[1];
   assert.ok(
     followUpVersion >= versionAtR2Arrival,
-    `follow-up doSave observed version ${followUpVersion}, which is older than the version (${versionAtR2Arrival}) present when r2 arrived — a stale save`
+    `follow-up doSave observed version ${followUpVersion}, which is older than the version (${versionAtR2Arrival}) present when r2 arrived, a stale save`
   );
 
   deferreds[1].resolve();

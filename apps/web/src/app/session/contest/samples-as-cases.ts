@@ -6,7 +6,7 @@
  * expected output sat in the statement, and the one thing missing was the one
  * thing they needed.
  *
- * The obvious fix — have the judge return stdout for the problem's own tests —
+ * The obvious fix, have the judge return stdout for the problem's own tests,
  * is the wrong one, and the judge says so in a comment worth quoting:
  *
  *   > Deliberately a separate type from CaseDetail rather than a flag on it:
@@ -15,7 +15,7 @@
  *
  * That is a type-level guarantee that a hidden test's output cannot exist, in
  * memory or on the wire, anywhere in the system. Replacing it with a runtime
- * filter — "return stdout, but only for cases the API believes are samples" —
+ * filter, "return stdout, but only for cases the API believes are samples",
  * trades a structural invariant for a conditional, on the one code path where
  * a mistake hands out the answer key.
  *
@@ -41,8 +41,8 @@ export type WorkedExample = {
  *
  * Null rather than an empty array on purpose: the API reads a present
  * `custom_cases` key as "run only these", so an empty one would be refused,
- * and a problem with no worked examples — a behaviour-checked problem ships
- * none at all — must fall through to an ordinary run against its own tests.
+ * and a problem with no worked examples, a behaviour-checked problem ships
+ * none at all, must fall through to an ordinary run against its own tests.
  */
 export function samplesAsCustomCases(
   examples: WorkedExample[] | undefined | null
@@ -58,8 +58,8 @@ export function samplesAsCustomCases(
     cases.push({
       id: `sample-${example.label ?? index + 1}`,
       input: example.input,
-      // An example without an expected output is still worth running — it
-      // shows what the code prints — but it is unjudged, which is what null
+      // An example without an expected output is still worth running: it
+      // shows what the code prints, but it is unjudged, which is what null
       // means here. "" is a legitimate expectation and must survive.
       expected: typeof example.output === "string" ? example.output : null,
     });
