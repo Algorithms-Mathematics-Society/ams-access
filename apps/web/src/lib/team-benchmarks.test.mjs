@@ -28,7 +28,7 @@ assert.equal(
 assert.equal(parseBenchmarks([{ ...run, error: "x".repeat(1000) }])[0].error.length, 300);
 assert.equal(parsed[0].iqr, 5);
 const pendingRuns = parseBenchmarks([{ ...run, status: "noisy", pending_remeasurement: true }]);
-assert.match(benchmarkStatus(pendingRuns[0]), /not a regression/);
+assert.match(benchmarkStatus(pendingRuns[0]), /Re-measuring\. Not a regression/);
 assert.equal(benchmarkTrend(pendingRuns).length, 0);
 assert.equal(benchmarkTrend(parsed).length, 1);
 assert.throws(() => parseBenchmarks([run, run]));
