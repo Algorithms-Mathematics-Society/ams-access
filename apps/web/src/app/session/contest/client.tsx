@@ -3088,7 +3088,9 @@ export default function ContestPageClient() {
         const kept = previousRequest;
         const rows = await listMySubmissions(kept.sessionId, kept.problemLabel).catch(() => null);
         if (!owned()) return;
-        if (rows && !uncertainRowPresent(rows, kept)) {
+        // A full page may simply not reach back to the row: only a page with
+        // room in it proves there is none (model check S1, saturation).
+        if (rows && rows.length < SUBMISSION_HISTORY_LIMIT && !uncertainRowPresent(rows, kept)) {
           acknowledgedSubmitKeysRef.current[retryKey] = kept.idempotencyKey;
           previousRequest = mint();
           earlierUnknown = false;

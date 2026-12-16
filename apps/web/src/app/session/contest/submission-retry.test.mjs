@@ -78,6 +78,7 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     editorNote,
     heldKeyMessage,
     SUBMIT_SETTLE_MS: 5 * 60_000,
+    SUBMISSION_HISTORY_LIMIT: 200,
     // The server clock, and the per-problem history read the handler uses to
     // settle a key whose earlier send has an unknown outcome (V-02).
     // A test that does not set the clock gets one that moves on a little at
@@ -1560,4 +1561,39 @@ test("a refusal that arrives after the owner changed retires nothing", async () 
   await pending;
   assert.deepEqual(errors, [null]);
   assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
+
+// Model check S1 (history saturation, 206 actions): a lost accepted reply
+// whose row has fallen out of the newest 200 rows of that problem was taken
+// as "no row": the key was retired and a second row counted. A full page is
+// not proof of absence; the key is kept.
+test("a full history page without the row does not retire an old kept key", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async (_s, payload) => {
+    f.posts.push({ ...payload });
+    throw new Error("Response lost");
+  };
+  await f.submit(); // key-1 sent, reply lost (the row exists, outside the page)
+  f.shared.now += 6 * 60_000;
+  const later = Array.from({ length: 200 }, (_, i) => ({
+    uid: `later-${i}`,
+    problem_label: "B",
+    language: "python3",
+    status: "completed",
+    created_at: new Date(f.shared.now - i * 1000).toISOString(),
+    testcases: [],
+  }));
+  f.state.listMySubmissions = async () => later;
+  await f.submit();
+  assert.deepEqual(
+    f.posts.map((p) => p.idempotencyKey),
+    ["key-1", "key-1"],
+    "a full page retired the key"
+  );
+  // A page with room in it is proof: the key is retired.
+  f.state.listMySubmissions = async () => later.slice(0, 5);
+  f.shared.now += 6 * 60_000;
+  await f.submit();
+  assert.equal(f.posts.at(-1).idempotencyKey, "key-2");
 });
