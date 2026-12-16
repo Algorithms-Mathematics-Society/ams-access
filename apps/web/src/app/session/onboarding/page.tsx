@@ -526,7 +526,7 @@ export default function OnboardingPage() {
   const [isTestAccount, setIsTestAccount] = useState(false);
   // Authoritative device platform ("windows" | "macos" | "linux"), resolved
   // once via the Tauri `get_platform` command. Drives the Windows-only entry
-  // enforcement (external display / remote-desktop / camera) — every new block
+  // enforcement (external display / remote-desktop / camera), every new block
   // is gated on this being "windows", so macOS/Linux behavior is unchanged.
   const [platform, setPlatform] = useState<string | null>(null);
   // Organizer overrides for this device, fetched early so the Windows display
@@ -571,7 +571,7 @@ export default function OnboardingPage() {
 
   // Fetch organizer overrides early so the Windows display hard-block can be
   // relaxed for a pre-approved candidate before they reach Stage 3. A fetch
-  // failure (offline / endpoint absent) yields no overrides — the candidate is
+  // failure (offline / endpoint absent) yields no overrides, the candidate is
   // never hard-failed on the fetch itself; enforcement just stays at baseline.
   useEffect(() => {
     if (!contestId || !setupAccessReady) return;
@@ -642,7 +642,7 @@ export default function OnboardingPage() {
     // A fast-path that skips every onboarding gate, for working on the stages
     // themselves without sitting through them. It is keyed on a
     // candidate-controllable localStorage value, so it MUST also require the
-    // build-time relax flag — otherwise setting the key in devtools would
+    // build-time relax flag, otherwise setting the key in devtools would
     // bypass proctoring in a shipping build. Flag off ⇒ no fast path.
     //
     // Keyed on its own dev flag rather than on a "tester@" email: sign-in is
@@ -666,7 +666,7 @@ export default function OnboardingPage() {
   }, [isTestAccount, setupAccessReady]);
 
   // The camera is deliberately NOT released here. This effect used to stop
-  // every track on unmount — and the unmount that matters is the one caused by
+  // every track on unmount, and the unmount that matters is the one caused by
   // `router.push` into the contest, so the flow closed the camera device and
   // the contest room immediately reopened it. Two opens across a navigation
   // the candidate never asked for, on the hardware least willing to be
@@ -677,7 +677,7 @@ export default function OnboardingPage() {
   useEffect(() => {
     if (!contestId) return;
     let cancelled = false;
-    // `/participant/contests/{uid}` — authenticated, and it returns the
+    // `/participant/contests/{uid}`, authenticated, and it returns the
     // server's own `phase` and `server_time` alongside the window. The old
     // call went to `/contests/{id}`, a staff route, unauthenticated: it 403s
     // for a participant, so `contestWindow` stayed null and every client-side
@@ -727,7 +727,7 @@ export default function OnboardingPage() {
    * Whether the server will let this candidate in, right now.
    *
    * Was 100 lines juggling `eligibility_status` and `session_window_state`
-   * from `GET /contests/{id}/session-window` — a staff route, called
+   * from `GET /contests/{id}/session-window`, a staff route, called
    * unauthenticated, which 403s for a participant. On 403 it returned
    * `state: "UNKNOWN"`, which fell through to a local fallback that returned
    * `{ ok: true }` whenever the window was also unknown. So the gate the
@@ -839,7 +839,7 @@ export default function OnboardingPage() {
             if (error instanceof EntryCancelledError || !attempts.current(attempt)) throw error;
             setDryRunNetwork("failed");
           }
-          // Always release — a rehearsal must never leave the machine locked down.
+          // Always release, a rehearsal must never leave the machine locked down.
           await tauriBridge.core.invoke("disable_network_lockdown").catch(() => {});
         }
 
@@ -865,7 +865,7 @@ export default function OnboardingPage() {
       }
 
       // One authenticated call. `evaluateEntryGateFromServer` also refreshes
-      // `contestIndex`, so the window and the decision cannot disagree — the
+      // `contestIndex`, so the window and the decision cannot disagree, the
       // previous code fetched them separately and then reconciled two answers
       // with a `state === "UNKNOWN"` fallback that opened the gate whenever
       // both were unknown.
@@ -953,9 +953,9 @@ export default function OnboardingPage() {
       // The candidate's identity for this contest is the OTP login_email
       // (the generated_username) stored at sign-in. Never fall back to a shared
       // placeholder: that collapses every candidate onto one session. If it is
-      // missing, the sign-in did not complete — abort the launch and send them back.
+      // missing, the sign-in did not complete, abort the launch and send them back.
       // Lowercased to match the server, which stores and compares candidate_email
-      // case-insensitively — keeps the client value byte-identical to the stored row.
+      // case-insensitively, keeps the client value byte-identical to the stored row.
       if (!preparedSessionIdRef.current) {
         const body = await wait(
           "session creation",
@@ -989,8 +989,8 @@ export default function OnboardingPage() {
             })
           );
           // SEC-3/SEC-4: arm the proctoring event uploader as soon as the
-          // session exists, so onboarding-phase events — including a failed
-          // network lockdown below — stream to the server promptly instead of
+          // session exists, so onboarding-phase events, including a failed
+          // network lockdown below, stream to the server promptly instead of
           // waiting for the contest screen to mount.
           // Review requests use the bounded, acknowledged path below. Do not
           // wait on an earlier unbounded configuration call before reaching it.
@@ -1093,8 +1093,8 @@ export default function OnboardingPage() {
       //
       // Resolved before the network gate below, which needs the same value.
       // `get_platform` reports only the coarse `os` ("windows"), and the gate's
-      // whole decision turns on the native label — windows_no_firewall vs
-      // windows_no_admin — which only collect_device_state carries.
+      // whole decision turns on the native label, windows_no_firewall vs
+      // windows_no_admin, which only collect_device_state carries.
       const devicePlatform = deviceState.platform ?? platform ?? undefined;
 
       // SEC-3: egress lockdown is the core anti-cheat control, so a build that
@@ -1176,7 +1176,7 @@ export default function OnboardingPage() {
         // is reached by an ordinary candidate who declined an admin prompt.
         if (gate.violation && isGatingRelaxed()) {
           warnGatingRelaxed(
-            `network lockdown NOT engaged at launch (${gate.detail}) — entering contest with OPEN internet`
+            `network lockdown NOT engaged at launch (${gate.detail}); entering contest with OPEN internet`
           );
         }
       }
@@ -1203,7 +1203,7 @@ export default function OnboardingPage() {
       const policy = contestPolicy(devicePlatform, lockdownConfig, liveOverrides, serverNow());
 
       // Locks the desktop, arms the keyboard intercept and applies egress
-      // rules — all native, none of which exist in a browser. Skipped there
+      // rules, all native, none of which exist in a browser. Skipped there
       // rather than throwing: the session is already an unproctored dev one,
       // which the readiness modal states outright before letting anyone in.
       if (nativeAvailable)
@@ -1219,7 +1219,7 @@ export default function OnboardingPage() {
               lockdownConfig,
               // Entry-gate attestation: the evaluated readiness report is
               // delivered to the backend so the server has a durable record of
-              // what this device claimed — including when the gate blocked, which
+              // what this device claimed, including when the gate blocked, which
               // is the report an invigilator actually needs. Best-effort: the
               // client, not the server, decides whether to proceed.
               apiUrl: API_URL,
@@ -1632,7 +1632,7 @@ export default function OnboardingPage() {
 
   // One decision, from the server's own `phase`. This replaced
   // `isTooEarly`/`isAfterStart`/`isEnded`, three local clock comparisons
-  // against a window fetched from a route that 403s — and `isAfterStart` in
+  // against a window fetched from a route that 403s, and `isAfterStart` in
   // particular was true for the whole contest, hiding every stage from anyone
   // who arrived after the start, **including every approved resume**.
   const entry = contestIndex ? decideEntry(contestIndex, serverNow()) : ({ kind: "open" } as const);

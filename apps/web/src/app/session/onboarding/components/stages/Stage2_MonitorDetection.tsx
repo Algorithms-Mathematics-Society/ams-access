@@ -120,7 +120,7 @@ export function Stage2_MonitorDetection({
           onOverridesChanged(grants);
         }
       } catch {
-        /* transient fetch error — keep polling */
+        /* transient fetch error, keep polling */
       }
     }, 10_000);
     return () => {
@@ -141,8 +141,8 @@ export function Stage2_MonitorDetection({
             (done ? (monitors === null ? "Not verified" : "Primary Display") : "Checking display")}
         </MetadataListItem>
         <MetadataListItem label="Resolution">
-          {monitors?.[0]?.size.width ?? (monitors === null ? "—" : window.screen.width)} ×{" "}
-          {monitors?.[0]?.size.height ?? (monitors === null ? "—" : window.screen.height)}
+          {monitors?.[0]?.size.width ?? (monitors === null ? "-" : window.screen.width)} ×{" "}
+          {monitors?.[0]?.size.height ?? (monitors === null ? "-" : window.screen.height)}
         </MetadataListItem>
         <MetadataListItem label="Color depth">{window.screen.colorDepth}-bit</MetadataListItem>
       </MetadataList>
@@ -173,7 +173,7 @@ export function Stage2_MonitorDetection({
                 label={
                   hardBlock
                     ? "Disconnect the second / wireless display to continue"
-                    : "Multiple displays active — please disconnect external screens"
+                    : "Multiple displays active: please disconnect external screens"
                 }
                 status={hardBlock ? "fail" : "warn"}
               />
@@ -186,7 +186,7 @@ export function Stage2_MonitorDetection({
               )}
               {overrideActive && (
                 <CheckLine
-                  label="Organizer override active — extra display permitted"
+                  label="Organizer override active: extra display permitted"
                   status="warn"
                 />
               )}

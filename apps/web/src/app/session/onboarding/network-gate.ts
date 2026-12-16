@@ -52,7 +52,7 @@ export type NetworkLockdownDecision =
 
 export type NetworkLockdownInput = {
   /**
-   * `deviceState.platform` — the native label, not `get_platform`'s coarse
+   * `deviceState.platform`, the native label, not `get_platform`'s coarse
    * `os`. On Windows that is one of `windows`, `windows_no_admin`,
    * `windows_no_firewall`, `windows_msix`; elsewhere it is `linux`/`macos`.
    */
@@ -61,7 +61,7 @@ export type NetworkLockdownInput = {
   engaged: boolean;
   /** Its rejection or timeout message, if it threw rather than returned. */
   error: string | null;
-  /** `isGatingRelaxed()` — dev builds only, never set in a shipping build. */
+  /** `isGatingRelaxed()`, dev builds only, never set in a shipping build. */
   relaxed: boolean;
 };
 
@@ -98,7 +98,7 @@ export function decideNetworkLockdown(input: NetworkLockdownInput): NetworkLockd
       decision: "advisory",
       eventKind: "network_lockdown_failed",
       detail,
-      // A relaxed build *did* expect a firewall, so this stays a violation —
+      // A relaxed build *did* expect a firewall, so this stays a violation,
       // the record is the whole reason the escape hatch is tolerable.
       violation: true,
     };

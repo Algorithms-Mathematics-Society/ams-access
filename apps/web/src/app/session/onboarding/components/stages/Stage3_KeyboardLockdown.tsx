@@ -23,7 +23,7 @@ function outcomeCopy(kind: KeyboardOutcome["kind"]) {
     return {
       title: "Shortcut controls checked and restored",
       description: LINUX_CONTROL_CHECKED_DETAIL,
-      status: "Shortcut coverage checked — review required",
+      status: "Shortcut coverage checked: review required",
     };
   if (kind === "detection_only")
     return {

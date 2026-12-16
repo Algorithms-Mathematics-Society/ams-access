@@ -63,7 +63,7 @@ export function Stage7_CameraInit({
     const owns = () => !cancelled && generationRef.current === generation && !completedRef.current;
 
     // The camera is opened through the shared session, which keeps it open
-    // across the navigation into the contest. Nothing here stops it — an
+    // across the navigation into the contest. Nothing here stops it, an
     // unmount is the route change, not the end of the exam.
     async function init() {
       try {
@@ -357,7 +357,7 @@ export function Stage7_CameraInit({
               variant="primary"
               size="small"
               onClick={() => {
-                // One-click deep link into Windows Settings → Privacy → Camera —
+                // One-click deep link into Windows Settings → Privacy → Camera,
                 // the candidate never has to find the page themselves.
                 void invoke("open_privacy_settings", { section: "camera" }).catch(() => {});
               }}

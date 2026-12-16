@@ -10,7 +10,7 @@ import { invoke, withNullableTimeout } from "../../support";
  * Restricted-application scan.
  *
  * Three outcomes, not two. `withNullableTimeout` returns null for a timeout,
- * for a thrown command, and for any build without the Tauri shell — and the
+ * for a thrown command, and for any build without the Tauri shell, and the
  * old `result?.found ?? []` collapsed all three onto the empty array, which
  * rendered as a green "No conflicting applications found". A scan that never
  * ran is not a clean machine, and saying otherwise is the single most

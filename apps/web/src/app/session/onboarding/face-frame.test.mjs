@@ -2,7 +2,7 @@
 //
 // The bug: the capture fired the instant BlazeFace locked on, while the
 // webcam's auto-exposure was still ramping, and it downscaled 640x480 to
-// 320x240 first — which reduces exactly the variance the backend thresholds
+// 320x240 first, which reduces exactly the variance the backend thresholds
 // on. So the detector said "that is a face" and the validator said
 // "blank_or_uniform_image" about the same frame, twelve times in fourteen
 // seconds, and after three the candidate was offered a "contact your proctor"
@@ -71,7 +71,7 @@ test("a very dark frame waits, and says so", () => {
   assert.match(settlingMessage(out.reason), /dark/i);
 });
 
-test("the warm-up is bounded — a dark room still reaches a human", () => {
+test("the warm-up is bounded, a dark room still reaches a human", () => {
   // Silently retrying for ever would strand a candidate in a genuinely dark
   // room with no way to reach anybody. Once the budget is spent the frame goes
   // to the backend and its verdict stands.

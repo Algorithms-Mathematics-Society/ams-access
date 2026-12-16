@@ -7,14 +7,14 @@
  * on real candidates because of two things the client was doing to itself:
  *
  * 1. **No warm-up.** The capture fired the moment BlazeFace locked onto a
- *    face, which can be within a second of the stream opening — while the
+ *    face, which can be within a second of the stream opening, while the
  *    sensor's auto-exposure and gain are still ramping. Those early frames are
  *    genuinely low-contrast, so they genuinely fail, and a few seconds later
  *    the same subject in the same room passes.
  *
  * 2. **A 2x downscale.** The stream is 640x480 and the capture canvas was
  *    320x240. Averaging four pixels into one reduces variance and edge
- *    density — the two statistics the validator thresholds on. The client was
+ *    density, the two statistics the validator thresholds on. The client was
  *    degrading the frame and then failing it on the degradation.
  *
  * The result was a detector and a validator disagreeing about the same frame:
@@ -28,7 +28,7 @@
  * The warm-up is bounded on purpose. A room that is genuinely too dark will
  * never reach the threshold, and silently retrying for ever would leave the
  * candidate stuck with no way to reach a human. Once the budget is spent the
- * frame is sent regardless and the backend's answer stands — so a real failure
+ * frame is sent regardless and the backend's answer stands, so a real failure
  * still surfaces, just not a transient one.
  */
 
@@ -87,7 +87,7 @@ export type CaptureAction =
 
 /**
  * `attemptsSoFar` counts frames already skipped for this capture, not backend
- * rejections — the two must not be conflated, which is the whole point.
+ * rejections, the two must not be conflated, which is the whole point.
  */
 export function decideCapture(stats: FrameStats, attemptsSoFar: number): CaptureAction {
   const reason: "settling" | "too_dark" | null =
@@ -101,6 +101,6 @@ export function decideCapture(stats: FrameStats, attemptsSoFar: number): Capture
 /** What to tell the candidate while the sensor settles. */
 export function settlingMessage(reason: "settling" | "too_dark"): string {
   return reason === "too_dark"
-    ? "It's quite dark — try turning on a light"
-    : "Adjusting to the light — hold still";
+    ? "It's quite dark: try turning on a light"
+    : "Adjusting to the light. Hold still";
 }

@@ -23,8 +23,8 @@ import { Text } from "@astryxdesign/core/Text";
  *
  * This used to be two `setTimeout`s: `confirmed` at 1200 ms, advance at 2000,
  * and the words "Presence confirmed" / "Identity verified" underneath. It said
- * that with `stream` null. `presence-monitor.ts` — the BlazeFace pipeline that
- * does this for real, every 30 s, once the contest is running — was already in
+ * that with `stream` null. `presence-monitor.ts`, the BlazeFace pipeline that
+ * does this for real, every 30 s, once the contest is running, was already in
  * the codebase and had exactly one consumer, the contest room. So the check
  * the candidate is told they passed on the way in was the only place not
  * performing it.
@@ -201,7 +201,7 @@ export function Stage9_PresenceVerification({
       <Text color="secondary">
         {settled
           ? presenceMessage(verdict)
-          : `Looking for you — check ${Math.min(taken + 1, SAMPLE_COUNT)} of ${SAMPLE_COUNT}`}
+          : `Looking for you: check ${Math.min(taken + 1, SAMPLE_COUNT)} of ${SAMPLE_COUNT}`}
       </Text>
 
       <StatusBadge

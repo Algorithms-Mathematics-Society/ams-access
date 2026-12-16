@@ -10,7 +10,7 @@ export const SETUP_HANDOFF_KEY = "ams_completed_setup_handoff";
  *
  * `sessionStorage` dies with the proctor. Without this record a relaunch has
  * no proof that setup was ever finished, so the candidate is sent back
- * through the whole verification window — camera, face, display, the lot —
+ * through the whole verification window, camera, face, display, the lot,
  * even though their session is alive and their attempt is unchanged. Pairs
  * with the attempt mirror in setup-authorization.ts: both must survive, or
  * `matchesAttempt` fails and the record is ignored anyway.
