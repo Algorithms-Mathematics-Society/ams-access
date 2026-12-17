@@ -14,7 +14,7 @@ export default function PrivacyPage() {
       eyebrow="AMS Access Legal"
       title="Privacy Policy"
       description="This policy explains what the AMS Access desktop shell may collect while preparing for or running a secured contest session."
-      effectiveDate="May 27, 2026"
+      effectiveDate="December 18, 2026"
       sections={[
         {
           title: "Scope",
@@ -45,6 +45,7 @@ export default function PrivacyPage() {
                   "Device readiness signals such as operating system, CPU architecture, display/session environment, camera and microphone availability, network latency, and jitter.",
                   "Security signals such as restricted process names, keyboard lockdown capability, local injection checks, and session violation events.",
                   "Media permission results, live camera or microphone streams, and local face calibration snapshots used for readiness checks and proctoring features.",
+                  "Photos from your camera, sent to the contest service during a proctored session as described under Camera, Microphone, and Proctoring.",
                   "Diagnostic report data that you choose to export or send through support flows, including OS, architecture, display server, media availability, latency, jitter, security scan results, and keyboard readiness.",
                 ]}
               />
@@ -91,9 +92,29 @@ export default function PrivacyPage() {
                 behind is deleted the next time the app starts.
               </P>
               <P>
-                The repository includes local media analysis and readiness checks. Any remote media
-                upload, frame archiving, or long-term proctoring retention depends on the organizer
-                and backend services used for a particular contest.
+                <strong>Photos during a proctored session are uploaded.</strong> They are separate
+                from the calibration snapshot above. While your camera is on, the app sends a still
+                photo to the contest service:
+              </P>
+              <LegalList
+                items={[
+                  "When you enter the session, and again if you return to it.",
+                  "About every two minutes while the contest is open.",
+                  "When a check finds no face, more than one face, or what may be a phone. These are small images attached to the event.",
+                  "When you finish and leave the session.",
+                ]}
+              />
+              <P>
+                The checks for faces and phones run on your device. The contest&apos;s staff can
+                view the photos to confirm who is taking part and to review events. AMS Access does
+                not match your face against other images, and a photo or event is not proof of
+                misconduct by itself.
+              </P>
+              <P>
+                AMS Access does not make a continuous recording of your camera, microphone, or
+                screen. In a team round, your voice is sent live to your teammates while your
+                microphone is on, and the service keeps a record of when you joined, left, or muted,
+                not of what was said.
               </P>
             </>
           ),
@@ -140,9 +161,9 @@ export default function PrivacyPage() {
             <P>
               Signing out removes the saved account email from this client, but other local keys,
               such as active-session recovery state or interface preferences, may remain until app
-              data is cleared. Server-side contest records, submissions, audit logs, and support
-              reports are retained according to the organizer's policy and the backend configuration
-              for that contest.
+              data is cleared. Server-side contest records, session photos, submissions, audit logs,
+              and support reports are retained according to the organizer's policy and the backend
+              configuration for that contest.
             </P>
           ),
         },
