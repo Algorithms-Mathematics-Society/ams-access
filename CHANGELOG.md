@@ -1,4 +1,4 @@
-# AMS Access 6.0.0
+# AMS Access 6.0.1
 
 Windows, Linux and macOS. Check the SHA-256 of your installer against the
 `SHA256SUMS-*.txt` file for your platform before running it.
@@ -6,8 +6,24 @@ Windows, Linux and macOS. Check the SHA-256 of your installer against the
 On Windows the installer is unsigned, so SmartScreen may show "Windows
 protected your PC". Choose **More info**, then **Run anyway**.
 
-6.0.0 is the version for the December finals. It contains everything in 5.11.0
-plus one fix, so upgrading from 5.10.0 or 5.11.0 brings all of it.
+6.0.1 updates the privacy policy inside the app. Nothing else changed since
+6.0.0: signing in, setup, the contest and proctoring work exactly as before. If
+you already have 6.0.0, you can keep using it.
+
+## New in 6.0.1
+
+- The privacy policy now says which photos are sent during a proctored session:
+  when you enter or return, about every two minutes while the contest is open,
+  with face or phone alerts, and when you finish. 6.0.0 already sent these
+  photos; the policy did not say so.
+- It also says that there is no continuous recording of your camera, microphone
+  or screen, and that team voice goes live to your teammates and is not
+  recorded.
+
+# Also in this release: 6.0.0
+
+6.0.0 contains everything in 5.11.0 plus one fix, so upgrading from 5.10.0 or
+5.11.0 brings all of it.
 
 ## New in 6.0.0
 
