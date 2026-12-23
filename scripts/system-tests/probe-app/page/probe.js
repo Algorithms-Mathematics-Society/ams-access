@@ -32,6 +32,11 @@ addEventListener(
   true
 );
 
+// A page may copy only when a person has just clicked or typed.
+addEventListener("click", ({ target }) => {
+  if (target.id === "copy") navigator.clipboard.writeText("copied in the exam").catch(show);
+});
+
 /** The middle of an element, in physical pixels of the screen. */
 function place({ selector }) {
   const box = document.querySelector(selector).getBoundingClientRect();

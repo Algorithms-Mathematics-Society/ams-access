@@ -61,6 +61,11 @@ mod windows_hook_lifecycle_tests {
 #[path = "windows/keyboard_policy.rs"]
 mod windows_keyboard_policy_tests;
 
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "windows/clipboard_policy.rs"]
+#[allow(dead_code)]
+mod windows_clipboard_policy_tests;
+
 // Mac AppKit dispatch cancellation is pure and can be exercised on every host.
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos/deferred_job.rs"]

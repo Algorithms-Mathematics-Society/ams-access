@@ -4895,6 +4895,10 @@ pub fn run() {
                             .map_err(|error| {
                                 format!("Cannot register WebView2 media permission policy: {error}")
                             })?;
+                        let mut browser = 0;
+                        if core.BrowserProcessId(&mut browser).is_ok() {
+                            platform_rs::windows::set_exam_browser(browser);
+                        }
                         // Nobody is kept out if this part fails.
                         let running = || LOCKDOWN_ENGAGED.load(Ordering::SeqCst);
                         if let Err(error) = windows_webview::limit(&core, running) {

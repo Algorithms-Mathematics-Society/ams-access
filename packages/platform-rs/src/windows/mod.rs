@@ -4,6 +4,7 @@ use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
+mod clipboard_policy;
 mod hook_delivery;
 mod hook_lifecycle;
 #[cfg(test)]
@@ -2042,6 +2043,23 @@ static CLIPBOARD_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// of leaking the thread with a lost WM_QUIT.
 static CLIPBOARD_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+/// The process of WebView2 that copies for the exam page, or 0.
+static EXAM_BROWSER: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_exam_browser(pid: u32) {
+    EXAM_BROWSER.store(pid, Ordering::SeqCst);
+}
+
+/// The process a window belongs to, or 0.
+fn process_of(window: windows::Win32::Foundation::HWND) -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0;
+    if !window.0.is_null() {
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    }
+    pid
+}
+
 /// Register the host callback invoked on every classified clipboard event.
 ///
 /// `callback(kind, detail, payload_json)` is invoked from the clipboard pump
@@ -2193,6 +2211,7 @@ unsafe extern "system" fn clipboard_wndproc(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
+    use clipboard_policy::Format;
     use windows::Win32::Foundation::{HWND, LRESULT};
     use windows::Win32::System::DataExchange::{
         GetClipboardOwner, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
@@ -2210,7 +2229,11 @@ unsafe extern "system" fn clipboard_wndproc(
         }
 
         let exam = HWND(CLIPBOARD_EXAM_HWND.load(Ordering::SeqCst) as *mut _);
-        let owner_is_exam = GetClipboardOwner().unwrap_or_default() == exam;
+        let owner_is_exam = clipboard_policy::from_exam(
+            process_of(GetClipboardOwner().unwrap_or_default()),
+            std::process::id(),
+            EXAM_BROWSER.load(Ordering::SeqCst),
+        );
         let fg = GetForegroundWindow();
         let foreground_is_exam = !fg.0.is_null() && fg == exam;
         // A genuinely-different app is focused (non-null AND not the exam). NULL
@@ -2219,23 +2242,16 @@ unsafe extern "system" fn clipboard_wndproc(
         let foreground_other_app = !fg.0.is_null() && fg != exam;
 
         // Metadata only, never OpenClipboard to read contents.
-        let fmt = if IsClipboardFormatAvailable(CF_BITMAP.0 as u32).is_ok()
+        let (fmt, format) = if IsClipboardFormatAvailable(CF_BITMAP.0 as u32).is_ok()
             || IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok()
         {
-            "image"
+            ("image", Format::Image)
         } else if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok() {
-            "text"
+            ("text", Format::Text)
         } else {
-            "other"
+            ("other", Format::Other)
         };
-
-        let (kind, sev) = match fmt {
-            "image" => ("clipboard_capture_image", "high"),
-            "text" if foreground_other_app => ("clipboard_external_write", "high"),
-            "text" if !owner_is_exam => ("clipboard_write", "medium"),
-            "text" => ("clipboard_write", "info"),
-            _ => ("clipboard_write", "info"),
-        };
+        let (kind, sev) = clipboard_policy::meaning(format, owner_is_exam, foreground_other_app);
 
         let payload = serde_json::json!({
             "format": fmt,

@@ -57,6 +57,8 @@ const PLAN = {
   "lock.covers-screen": "the exam window covers the whole screen and stays on top",
   "lock.settings": "Task Manager, game capture and touchpad gestures are switched off",
   "lock.keyboard": "Windows calls the keyboard hook, and a key the app rejects goes no further",
+  "lock.copies":
+    "a copy made in the exam is recorded as the exam's own, and one of another program is not",
   "unlock.leaves": "the window returns to its former size and is no longer on top",
   "unlock.settings": "every changed setting has its former value",
   "unlock.keyboard": "the same key press reaches Windows again",
@@ -194,6 +196,26 @@ await runSuite({
       // Down and up of every press.
       expect(hook.callback_count >= calls + 6, `the hook was not called each time: ${seen}`);
       return seen;
+    });
+
+    await checks.run("lock.copies", async () => {
+      const copies = async () =>
+        (await channel.invoke("get_proctoring_log")).filter(({ payload }) => payload?.format);
+      const recorded = async (what, copy) => {
+        const already = (await copies()).length;
+        await copy();
+        return until(what, async () => (await copies())[already]?.payload);
+      };
+      const own = await recorded("the page's copy", async () => {
+        const { x, y } = await channel.place("#copy");
+        await pointer("click", x, y);
+      });
+      expect(own.owner_is_exam && own.severity === "info", JSON.stringify(own));
+      const other = await recorded("the other program's copy", () =>
+        run("clip", [], { input: "x" })
+      );
+      expect(!other.owner_is_exam && other.severity !== "info", JSON.stringify(other));
+      return { own, other };
     });
 
     await checks.run("unlock.leaves", async () => {
