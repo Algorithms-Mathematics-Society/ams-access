@@ -336,3 +336,13 @@ test("the editor's draft is the last keystroke on screen, else the problem's fil
   assert.deepEqual(read("A"), ["a", "java", "offered"]);
   assert.equal(read("C"), null);
 });
+
+test("a device with no room left still opens the paper", async () => {
+  const r = room({ paperShown: false, onScreen: "" });
+  r.localStorage.setItem("ams_active_session", '{"id":"s1"}');
+  r.storageFull = true;
+  await r.load(paper("A", "B"));
+  assert.equal(r.state.questions.length, 2);
+  assert.equal(r.state.loading, false);
+  assert.equal(r.localStorage.getItem("ams_active_session"), '{"id":"s1"}');
+});

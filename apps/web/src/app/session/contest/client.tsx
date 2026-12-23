@@ -2346,15 +2346,20 @@ export default function ContestPageClient() {
         )
       );
       setSessionId(live.uid);
-      localStorage.setItem(
-        ACTIVE_SESSION_KEY,
-        JSON.stringify({
-          id: live.uid,
-          contest_id: contestId,
-          contest_title: index.title,
-          updated_at: new Date().toISOString(),
-        })
-      );
+      try {
+        localStorage.setItem(
+          ACTIVE_SESSION_KEY,
+          JSON.stringify({
+            id: live.uid,
+            contest_id: contestId,
+            contest_title: index.title,
+            updated_at: new Date().toISOString(),
+          })
+        );
+      } catch {
+        // A full device: the record setup wrote still names this sitting, and
+        // the paper must open.
+      }
 
       const answersMap: Record<string, { language: string; content: string }> = {};
       const restored: string[] = [];
@@ -3269,9 +3274,10 @@ export default function ContestPageClient() {
   async function doSave(): Promise<boolean> {
     if (!questions[activeQ] || !sessionId) return false;
     const qId = questions[activeQ].id;
-    // A failed write leaves the work dirty: nothing durable holds it.
-    if (!writeLocalAnswerBuffer()) return false;
+    const written = writeLocalAnswerBuffer();
     const draft = activeDraftSnapshot();
+    // Also after a failed write: coming back to this problem takes its language
+    // from here, and would otherwise take the other problem's.
     setSavedAnswers((prev) => ({
       ...prev,
       [qId]: {
@@ -3279,6 +3285,8 @@ export default function ContestPageClient() {
         content: draft.source,
       },
     }));
+    // A failed write leaves the work dirty: nothing durable holds it.
+    if (!written) return false;
     setHasUnsavedChanges(false);
     return true;
   }

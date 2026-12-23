@@ -356,3 +356,27 @@ test("the room's restore loop marks a held problem as not saved on this device",
   );
   assert.deepEqual(marked, [["B", true]]);
 });
+
+test("a problem keeps its language when its code cannot be stored", async () => {
+  const from = client.indexOf("  async function doSave()");
+  const code = transpile(from, client.indexOf("  function handleSave()", from));
+  for (const written of [false, true]) {
+    let saved = {};
+    const dirty = [];
+    const scope = {
+      questions: [{ id: "A" }],
+      activeQ: 0,
+      sessionId: "s1",
+      writeLocalAnswerBuffer: () => written,
+      activeDraftSnapshot: () => ({ language: "python3", source: "print(1)" }),
+      setSavedAnswers: (update) => (saved = update(saved)),
+      setHasUnsavedChanges: (value) => dirty.push(value),
+    };
+    const save = new Function(...Object.keys(scope), `${code}; return doSave;`)(
+      ...Object.values(scope)
+    );
+    assert.equal(await save(), written);
+    assert.equal(saved.A.language, "python3");
+    assert.deepEqual(dirty, written ? [false] : [], "code that is stored nowhere stays unsaved");
+  }
+});
