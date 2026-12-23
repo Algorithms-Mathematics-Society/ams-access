@@ -259,7 +259,7 @@ pub fn detect_display_server() -> String {
 
 // ── GSettings keybinding inhibit ─────────────────────────────────────────────
 
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::sync::{Mutex, OnceLock};
 
 static SAVED_BINDINGS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -1007,6 +1007,26 @@ fn backup_before_apply(
     persist(saved) && apply(&saved[key])
 }
 
+/// Like `backup_before_apply` for many settings: every original is captured,
+/// then all of them are persisted at once, before the first change. Persisting
+/// after each one waited for the disk about ninety times, which on a hard disk
+/// took most of the time a lockdown has.
+fn record_originals<T>(
+    saved: &mut HashMap<String, String>,
+    settings: impl Iterator<Item = (String, T)>,
+    mut read: impl FnMut(T) -> Option<String>,
+    persist: impl FnOnce(&HashMap<String, String>) -> bool,
+) -> bool {
+    for (key, setting) in settings {
+        if let Entry::Vacant(entry) = saved.entry(key) {
+            if let Some(original) = read(setting) {
+                entry.insert(original);
+            }
+        }
+    }
+    !saved.is_empty() && persist(saved)
+}
+
 /// Whether a successful setting change contributes to keyboard interception.
 fn is_gnome_keyboard_control(schema: &str, key: &str) -> bool {
     // Workspace count, dock layout and hot corners can change without any
@@ -1081,23 +1101,22 @@ fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
     if desktop.contains("gnome") || desktop.contains("ubuntu") {
         let mut shortcuts_applied = 0;
         let mut settings = settings::Settings::new(settings_command);
-        for &(schema, key, value) in GNOME_SHORTCUTS.iter().chain(GNOME_DOCK_SETTINGS.iter()) {
-            if budget.expired() {
+        let controls = || GNOME_SHORTCUTS.iter().chain(GNOME_DOCK_SETTINGS);
+        let recoverable = record_originals(
+            &mut saved,
+            controls().map(|control| (format!("gnome/{}/{}", control.0, control.1), control)),
+            |&(schema, key, value)| settings.snapshot(schema, key, value),
+            write_backup,
+        );
+        for &(schema, key, _) in controls() {
+            if !recoverable || budget.expired() {
                 break;
             }
             let entry = format!("gnome/{schema}/{key}");
-            let original = if saved.contains_key(&entry) {
-                None
-            } else {
-                settings.snapshot(schema, key, value)
-            };
-            if backup_before_apply(
-                &mut saved,
-                &entry,
-                || original,
-                |snapshot| settings.apply(schema, key, snapshot),
-                write_backup,
-            ) {
+            if saved
+                .get(&entry)
+                .is_some_and(|original| settings.apply(schema, key, original))
+            {
                 applied += 1;
                 if is_gnome_keyboard_control(schema, key) {
                     shortcuts_applied += 1;
@@ -2763,6 +2782,42 @@ mod phase_f_resolver_tests {
 #[cfg(test)]
 mod review_regression_tests {
     use super::*;
+    #[test]
+    fn all_originals_are_written_down_together_before_the_first_change() {
+        let mut saved = HashMap::from([("a".to_string(), "from a crash".to_string())]);
+        let settings = ["a", "b", "locked", "c"].map(|key| (key.to_string(), key));
+        let mut persisted = HashMap::new();
+        // `persist` can be called once only: it is an `FnOnce`.
+        let recoverable = record_originals(
+            &mut saved,
+            settings.into_iter(),
+            |key| (key != "locked").then(|| format!("original {key}")),
+            |all| {
+                persisted = all.clone();
+                true
+            },
+        );
+        assert!(recoverable);
+        assert_eq!(saved, persisted);
+        assert_eq!(saved.len(), 3);
+        assert_eq!(saved["a"], "from a crash", "never the changed value");
+        assert_eq!(saved["c"], "original c");
+        assert!(!record_originals(
+            &mut saved,
+            std::iter::empty::<(String, ())>(),
+            |()| None,
+            |_| false
+        ));
+        // Nothing to change leaves no journal behind.
+        let mut nothing = HashMap::new();
+        assert!(!record_originals(
+            &mut nothing,
+            [("x".to_string(), ())].into_iter(),
+            |()| None,
+            |_| panic!()
+        ));
+    }
+
     #[test]
     fn protections_count_as_active_until_each_one_is_given_back() {
         assert!(!protections_active());
