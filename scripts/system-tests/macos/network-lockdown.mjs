@@ -15,6 +15,7 @@ import { openProbeChannel } from "../lib/probe-channel.mjs";
 import { alive, expect, run, sleep, until } from "../lib/process.mjs";
 import { runSuite } from "../lib/suite.mjs";
 import { keepCrashReports, keepLogs, keepMoment } from "./evidence.mjs";
+import { factBook } from "./facts.mjs";
 import { askHelper, HELPER_SOCKET } from "./helper-client.mjs";
 import { helperScript } from "./helper-script.mjs";
 import {
@@ -181,6 +182,22 @@ await runSuite({
     }
 
     const lastingRules = async () => (await appRules()) !== "";
+    const record = factBook(path.join(artefacts, "facts.json"));
+    const words = async (...command) => (await run(...command)).stdout.trim();
+    await record("mac.start", () => words("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]));
+    await record("mac.engine", () =>
+      words("/usr/bin/defaults", [
+        "read",
+        "/System/Library/Frameworks/WebKit.framework/Resources/Info",
+        "CFBundleVersion",
+      ])
+    );
+    /** What the helper says, and what a blocked server does, at this moment. */
+    const protection = async () => ({
+      check: await askHelper({ cmd: "check" }),
+      blockedAnswers: await tcpAnswers(blocked.ip, 443),
+      info: (await pfctl("-s", "info")).split("\n")[0],
+    });
     /** No phase may inherit the rules of the one before it, whatever went wrong there. */
     const clear = async () => {
       if (!(await lastingRules())) return;
@@ -296,6 +313,20 @@ await runSuite({
         expect(await lastingRules(), "the rules are gone");
         return answer.error;
       });
+      await record("check.rules-in-force", protection);
+      await record("check.owner", async () => {
+        const owner = "/private/var/run/ams-proctor.owner";
+        return (await sudo("/usr/bin/head", "-n", "1", owner)).stdout.trim();
+      });
+      await record("check.filter-switched-off", async () => {
+        await pfctl("-d");
+        try {
+          return await protection();
+        } finally {
+          await pfctl("-e");
+        }
+      });
+      await record("check.filter-on-again", protection);
       await checks.run("release.lifts", async () => {
         const answer = await askHelper({ cmd: "disable", token });
         expect(answer.ok, JSON.stringify(answer));
@@ -369,6 +400,17 @@ await runSuite({
       await checks.run("app.enforced", async () => {
         expect(await tcpAnswers(allowed.ip, 443), `${allowed.ip} did not answer`);
         expect(!(await tcpAnswers(blocked.ip, 443)), `${blocked.ip} still answers`);
+      });
+      await record("app.filter-switched-off", async () => {
+        await pfctl("-d");
+        // The app looks every 10 s.
+        const began = Date.now();
+        const back = () => pfctl("-s", "info").then((info) => /Status: Enabled/.test(info));
+        await until("the app switches the filter on again", back, {
+          timeoutMs: 40_000,
+          everyMs: 1_000,
+        });
+        return { seconds: Math.round((Date.now() - began) / 1000), ...(await protection()) };
       });
       await checks.run("app.releases", async () => {
         expect(await channel.invoke("disable_network_lockdown"), "the app reports no release");
