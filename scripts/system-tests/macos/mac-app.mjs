@@ -69,15 +69,42 @@ export async function runningApp(app = INSTALLED_APP) {
 }
 
 let windowReader;
+let pointerProgram;
 
-/** Compile the program that lists the windows, once: run as a script it takes seconds each time. */
-export async function prepareScreenState() {
-  const program = path.join(mkdtempSync(path.join(tmpdir(), "ams-windows-")), "windows");
-  const source = path.join(import.meta.dirname, "windows.swift");
+/** Compile a program beside this file, once: run as a script it takes seconds each time. */
+async function compile(name) {
+  const program = path.join(mkdtempSync(path.join(tmpdir(), `ams-${name}-`)), name);
+  const source = path.join(import.meta.dirname, `${name}.swift`);
   // The first use of the compiler on a new machine also fills its caches.
   await run("xcrun", ["swiftc", source, "-o", program], { timeoutMs: 180_000 });
-  windowReader = program;
+  return program;
+}
+
+/** Compile the program that lists the windows. */
+export async function prepareScreenState() {
+  windowReader = await compile("windows");
   await screenState(); // macOS looks at a new program once, which can take a while.
+}
+
+/** Compile the program that uses the pointer, and ask macOS whether it may. */
+export async function preparePointer() {
+  pointerProgram = await compile("pointer");
+  const { stdout } = await run(pointerProgram, ["allowed"], { timeoutMs: 15_000 });
+  return JSON.parse(stdout).allowed;
+}
+
+/**
+ * Real input at a place on the screen, in points: "move", "click",
+ * "right-click", "scroll", and "drag" to a second place.
+ */
+export async function pointer(action, { x, y }, to) {
+  expect(pointerProgram, "the program that uses the pointer was not compiled");
+  const places = [x, y, ...(to ? [to.x, to.y] : [])].map(String);
+  const done = JSON.parse((await run(pointerProgram, [action, ...places])).stdout);
+  const end = to ?? { x, y };
+  const off = Math.max(Math.abs(done.at.x - end.x), Math.abs(done.at.y - end.y));
+  expect(off <= 2, `the pointer is not where it was moved: ${JSON.stringify({ x, y, to, done })}`);
+  return done;
 }
 
 /** Windows on screen [{pid, layer, x, y, width, height, id}], the display, the app in front. */

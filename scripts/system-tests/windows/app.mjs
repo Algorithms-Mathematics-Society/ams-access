@@ -14,6 +14,7 @@ import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { replaceLiveApi } from "../lib/live-host.mjs";
 import { countColours } from "../lib/png.mjs";
+import { usePointer } from "../lib/pointer-checks.mjs";
 import { openProbeChannel } from "../lib/probe-channel.mjs";
 import { alive, expect, run, sleep, until } from "../lib/process.mjs";
 import { runSuite } from "../lib/suite.mjs";
@@ -59,12 +60,16 @@ const PLAN = {
   "lock.keyboard": "Windows calls the keyboard hook, and a key the app rejects goes no further",
   "lock.copies":
     "a copy made in the exam is recorded as the exam's own, and one of another program is not",
+  "lock.pointer":
+    "during the exam the pointer moves, clicks, right clicks, selects text and scrolls in small steps",
   "unlock.leaves": "the window returns to its former size and is no longer on top",
   "unlock.settings": "every changed setting has its former value",
   "unlock.keyboard": "the same key press reaches Windows again",
+  "unlock.pointer": "the pointer does all of that after the exam too",
   "unlock.taskbar": "the taskbar is where it was",
   "crash.settings-stay": "a killed app leaves its settings behind, so that recovery has work to do",
   "crash.recovers": "the next start puts every setting back and can lock again",
+  "crash.pointer": "after a crash and a new lockdown the pointer does all of that",
   "exit.while-locked": "closing the window during a lockdown puts every setting back",
   "exit.clean": "closing the window ends the app with exit code 0",
   "menu.only-editing":
@@ -172,6 +177,19 @@ await runSuite({
       expect(await channel.invoke("is_lockdown_engaged"), "the lockdown is not engaged");
     };
 
+    /** Move, click, right click, drag and scroll, as Windows makes them and the page sees them. */
+    const pointerWorks = async () => {
+      const { window } = await windowOf(app.pid);
+      return usePointer({
+        target: channel.pointerTarget,
+        pointer,
+        inside: {
+          x: Math.round(window.x + window.width / 2),
+          y: Math.round(window.y + window.height / 2),
+        },
+      });
+    };
+
     const through = (presses) => presses.filter(({ shortcut }) => shortcut).length;
     const unlocked = await pressKey();
     const locked = await checks.run("lock.enters", lock);
@@ -197,6 +215,7 @@ await runSuite({
       expect(hook.callback_count >= calls + 6, `the hook was not called each time: ${seen}`);
       return seen;
     });
+    await checks.run("lock.pointer", pointerWorks);
 
     await checks.run("lock.copies", async () => {
       const copies = async () =>
@@ -208,7 +227,7 @@ await runSuite({
       };
       const own = await recorded("the page's copy", async () => {
         const { x, y } = await channel.place("#copy");
-        await pointer("click", x, y);
+        await pointer("click", { x, y });
       });
       expect(own.owner_is_exam && own.severity === "info", JSON.stringify(own));
       const other = await recorded("the other program's copy", () =>
@@ -236,6 +255,7 @@ await runSuite({
       const presses = await pressKey();
       expect(through(presses) === 3, `the key still does not work: ${JSON.stringify(presses)}`);
     });
+    await checks.run("unlock.pointer", pointerWorks);
     if (before.taskbar) {
       await checks.run("unlock.taskbar", async () => {
         const { taskbar } = await desktopState();
@@ -258,6 +278,7 @@ await runSuite({
       expect(!left.pending, JSON.stringify(left));
       await lock();
     });
+    await checks.run("crash.pointer", pointerWorks);
     await checks.run("exit.while-locked", async () => {
       expect(await channel.invoke("is_lockdown_engaged"), "there is no lockdown to leave");
       await closeApp(app);
@@ -273,7 +294,7 @@ await runSuite({
       app = await startProbe();
       const rightClick = async (selector) => {
         const { x, y } = await channel.place(selector);
-        const click = await pointer("right-click", x, y);
+        const click = await pointer("right-click", { x, y });
         await until(`the right click on ${selector}`, async () => {
           const pressed = await channel.lastPress();
           const arrived = pressed?.button === 2 && `#${pressed.id}` === selector;

@@ -54,6 +54,7 @@ const ACTIONS = {
   recall: ({ key }) => localStorage.getItem(key),
   place,
   lastPress: () => lastPress,
+  pointerTarget: ({ step }) => globalThis.pointerTarget[step](),
 };
 
 async function execute({ id, action, ...details }) {

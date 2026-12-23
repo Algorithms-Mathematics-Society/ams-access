@@ -14,6 +14,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { nameLeadsHere, replaceLiveApi } from "../lib/live-host.mjs";
 import { countColours } from "../lib/png.mjs";
+import { usePointer } from "../lib/pointer-checks.mjs";
 import { openProbeChannel } from "../lib/probe-channel.mjs";
 import { alive, expect, sleep, until } from "../lib/process.mjs";
 import { runSuite } from "../lib/suite.mjs";
@@ -28,6 +29,8 @@ import {
   largestWindow,
   photographScreen,
   photographWindow,
+  pointer,
+  preparePointer,
   prepareScreenState,
   runningApp,
   screenState,
@@ -49,15 +52,23 @@ const PLAN = {
   "lock.covers-screen": "the exam window covers the whole display, above ordinary windows",
   "lock.guards": "the watchdog and the sleep guard run during the lockdown",
   "lock.keyboard": "the keyboard filter is active",
+  "lock.pointer":
+    "during the exam the pointer moves, clicks, right clicks, selects text and scrolls in small steps",
   "lock.no-idle-quit": "the quit button for signed-out screens is refused during a lockdown",
   "unlock.leaves": "the window, the watchdog and the sleep guard go back to normal",
+  "unlock.pointer": "the pointer does all of that after the exam too",
   "crash.cleans-up": "after a kill during a lockdown nothing of the app keeps running",
   "crash.restarts": "the next start finds nothing left to restore and can lock again",
+  "crash.pointer": "after a crash the pointer does all of that in the next lockdown",
   "relaunch.one-new-copy": "the app opens itself again: one copy runs, it is new and in front",
   "quit.clean": "quit ends the app with exit code 0 and leaves no process",
   "all.no-crash-report": "macOS wrote no crash report for any of this",
 };
+const NO_POINTER = "Only a person or the runner image can allow a program to make pointer input.";
 const ALLOWED_SKIPS = {
+  "lock.pointer": NO_POINTER,
+  "unlock.pointer": NO_POINTER,
+  "crash.pointer": NO_POINTER,
   "lock.keyboard":
     "The keyboard filter needs the Accessibility permission, which only a person or the runner image can grant.",
 };
@@ -104,6 +115,7 @@ await runSuite({
     checks.onFailure = (id) => keepMoment(path.join(artefacts, `failed-${id}`));
 
     await attempt("compile the program that lists the windows", prepareScreenState);
+    const mayPoint = await attempt("compile the program that uses the pointer", preparePointer);
     const api = await attempt("replace the exam server", () =>
       replaceLiveApi({ version: workspaceVersion(), defer })
     );
@@ -172,6 +184,23 @@ await runSuite({
           throw new Error(`the app reports no lockdown: ${JSON.stringify(log.slice(-3))}`);
         }
         expect(await channel.invoke("is_lockdown_engaged"), "the lockdown is not engaged");
+      };
+      /** Move, click, right click, drag and scroll, as macOS makes them and the page sees them. */
+      const checkPointer = async (id) => {
+        if (mayPoint === false) return checks.skip(id, "CGPreflightPostEventAccess is false");
+        await checks.run(id, async () => {
+          const window = await windowOf(app);
+          return usePointer({
+            target: channel.pointerTarget,
+            pointer,
+            inside: {
+              x: Math.round(window.x + window.width / 2),
+              y: Math.round(window.y + window.height / 2),
+            },
+            // Core Graphics counts in points, and so do the pixels of a page.
+            screenPixels: () => 1,
+          });
+        });
       };
       const guards = async (pid) => {
         const { helpers, all } = await runningApp();
@@ -245,6 +274,7 @@ await runSuite({
         } else {
           checks.skip("lock.keyboard", "check_accessibility_permission answered false");
         }
+        await checkPointer("lock.pointer");
         await checks.run("lock.no-idle-quit", async () => {
           const refusal = await channel.invoke("quit_macos_when_idle").then(
             () => "",
@@ -269,6 +299,7 @@ await runSuite({
             return true;
           });
         });
+        await checkPointer("unlock.pointer");
       };
       await attempt("the exam window", examWindow, ["lock.enters", ...EXAM_WINDOW]);
 
@@ -297,6 +328,16 @@ await runSuite({
         await lock();
         await channel.invoke("unlock_desktop");
       });
+      await attempt(
+        "the pointer after a crash",
+        async () => {
+          await readyApp();
+          await lock();
+          await checkPointer("crash.pointer");
+          await channel.invoke("unlock_desktop");
+        },
+        ["crash.pointer"]
+      );
 
       await checks.run("relaunch.one-new-copy", async () => {
         await readyApp();

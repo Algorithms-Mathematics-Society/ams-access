@@ -82,6 +82,7 @@ test("the page says where an element is on the screen, and what was pressed", as
     ...{ screenX: 200, screenY: 100, innerWidth: 800, innerHeight: 600 },
     ...{ outerWidth: 816, outerHeight: 638, devicePixelRatio: 1.5 },
     addEventListener: (name, listener) => name === "mousedown" && (press = listener),
+    pointerTarget: { seen: () => ({ left: 1 }) },
     document: {
       getElementById: () => ({}),
       querySelector: () => ({ getBoundingClientRect: () => box }),
@@ -93,6 +94,7 @@ test("the page says where an element is on the screen, and what was pressed", as
     assert.equal(await channel.lastPress(), null);
     press({ button: 2, target: { id: "answer" } });
     assert.deepEqual(await channel.lastPress(), { button: 2, id: "answer" });
+    assert.deepEqual(await channel.pointerTarget("seen"), { left: 1 });
   } finally {
     page.close();
     await channel.close();

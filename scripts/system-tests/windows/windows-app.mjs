@@ -28,14 +28,22 @@ export async function webViewWindows() {
   const processes = await readState("web-view-processes.ps1");
   return processes.length ? (await desktopState(processes)).windows : [];
 }
-/**
- * Use the pointer as a hand does: "move", "click", "right-click", "drag" or
- * "scroll" at a place in physical pixels. More: see pointer.ps1.
- */
-export const pointer = (action, x, y, ...more) =>
-  readState("pointer.ps1", "-Action", action, "-X", String(x), "-Y", String(y), ...more);
 /** What Windows makes of a key that is pressed three times. */
 export const pressKey = async () => (await readState("press-key.ps1")).presses;
+/**
+ * Real input from Windows at a place on the screen, in physical pixels: "move",
+ * "click", "right-click", "scroll", and "drag" to a second place.
+ */
+export async function pointer(action, { x, y }, to) {
+  const target = to ? ["-ToX", String(to.x), "-ToY", String(to.y)] : [];
+  const place = ["-Action", action, "-X", String(x), "-Y", String(y), ...target];
+  const done = await readState("pointer.ps1", ...place);
+  expect(done.taken === done.sent, `Windows refused input: ${JSON.stringify(done)}`);
+  const { x: endX, y: endY } = to ?? { x, y };
+  const off = Math.max(Math.abs(done.at.x - endX), Math.abs(done.at.y - endY));
+  expect(off <= 2, `the pointer is not where it was moved: ${JSON.stringify({ x, y, to, done })}`);
+  return done;
+}
 export const crashEvents = (since) => readState("crash-events.ps1", "-SinceUnixMs", String(since));
 export const installedState = () => readState("installed-state.ps1");
 
