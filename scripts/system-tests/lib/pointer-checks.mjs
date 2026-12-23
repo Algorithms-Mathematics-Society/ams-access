@@ -39,8 +39,19 @@ export async function usePointer(options) {
 
   const layout = await target("show");
   try {
+    // A pointer that already stands at `inside`, as on a fresh machine with the
+    // exam over the whole screen, would not move at all: go there from beside it.
+    const from = await pointer("move", { x: inside.x - 40, y: inside.y - 30 });
+    const aside = await seen(`the page sees the pointer move (${JSON.stringify(from)})`, (now) => {
+      return now.last;
+    });
     await pointer("move", inside);
-    const { last, pixelRatio } = await seen("the page sees the pointer move", ({ last }) => last);
+    let before = aside;
+    const { last, pixelRatio } = await seen("the page sees where the pointer ends", (now) => {
+      const arrived = now.moves > aside.moves && now.moves === before.moves;
+      before = now;
+      return arrived;
+    });
     // Where the page is on the screen follows from one position known on both sides.
     const unit = screenPixels(pixelRatio);
     const onScreen = ({ x, y }) => ({
