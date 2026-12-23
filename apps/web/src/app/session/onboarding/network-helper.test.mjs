@@ -117,6 +117,7 @@ test("cancelled administrator approval keeps its explanatory warning", async () 
 for (const [token, expected] of [
   ["admin_auth_cancelled", /approval was cancelled/i],
   ["admin_auth_failed", /approval failed/i],
+  ["helper_account_refused", /account is not allowed/i],
   ["pkexec_not_available", /authorization is unavailable/i],
   ["systemd_not_available", /service manager is unavailable/i],
   ["helper_binary_missing", /missing network helper files/i],

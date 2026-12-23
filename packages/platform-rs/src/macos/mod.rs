@@ -1885,12 +1885,30 @@ do shell script "/bin/mkdir -p " & quoted form of configDir & " /Library/Privile
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while std::time::Instant::now() < deadline {
         if network_helper_running() {
-            return Ok(());
+            break;
+        }
+        if account_refused() {
+            return Err("helper_account_refused".to_string());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    // The helper closes its socket to accounts outside the group staff once it
+    // runs, which can be after the first answer.
+    if account_refused() {
+        return Err("helper_account_refused".to_string());
+    }
+    if network_helper_running() {
+        return Ok(());
+    }
 
     Err("helper installed but socket not ready within 3 s".to_string())
+}
+
+/// Whether this account may not open the helper's socket at all, as accounts of a
+/// company or school directory outside the group staff.
+fn account_refused() -> bool {
+    crate::helper_client::connect(std::path::Path::new(HELPER_SOCKET))
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 /// What osascript's failure means. The message text is in the Mac's language;

@@ -25,6 +25,8 @@ export function networkHelperFailureMessage(error: unknown): string {
     return "Administrator approval was cancelled. Retry when you are ready, or continue with warning.";
   if (message.includes("admin_auth_failed"))
     return "Administrator approval failed. Check the credentials or ask an organizer for help, then retry.";
+  if (message.includes("helper_account_refused"))
+    return "This Mac account is not allowed to use the network helper. Continue with warning, or ask an organizer.";
   if (message.includes("pkexec_not_available"))
     return "Administrator authorization is unavailable. Ask an organizer to install the helper, or continue with warning.";
   if (message.includes("systemd_not_available"))
