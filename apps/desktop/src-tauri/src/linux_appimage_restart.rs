@@ -39,6 +39,11 @@ const OURS: [&str; 8] = [
 /// The start script adds this folder of the system after its own.
 const DATA_FOLDERS: (&str, &[u8]) = ("XDG_DATA_DIRS", b"/usr/share");
 
+/// Without FUSE an AppImage cannot be mounted. Its start program can unpack it
+/// into a folder of this name instead, when it is asked to: by an argument that
+/// it keeps to itself, or by the variable.
+const UNPACKED: (&str, &str) = ("appimage_extracted_", "APPIMAGE_EXTRACT_AND_RUN");
+
 /// The next end of the app is followed by a new start.
 pub(crate) fn request() {
     REQUESTED.store(true, Ordering::SeqCst);
@@ -113,7 +118,19 @@ impl Image {
             .env_clear()
             .envs(clean)
             .current_dir(folder);
+        if self.unpacked() {
+            command.env(UNPACKED.1, "1");
+        }
         command
+    }
+
+    /// Whether this start did without a mount. The next one has to as well.
+    fn unpacked(&self) -> bool {
+        self.mounted.iter().any(|folder| {
+            folder
+                .file_name()
+                .is_some_and(|name| name.as_bytes().starts_with(UNPACKED.0.as_bytes()))
+        })
     }
 
     /// What a variable was before the AppImage started. `None`: not set.
@@ -254,6 +271,27 @@ mod tests {
         for folder in [&home.path().join("gone"), &Path::new(MOUNT).join("usr")] {
             assert_eq!(start(folder).get_current_dir(), Some(Path::new("/")));
         }
+    }
+
+    #[test]
+    fn a_computer_without_fuse_can_start_it_again() {
+        // The argument that asked for it does not reach the app.
+        let folder = Path::new("/tmp/appimage_extracted_6e2c2eef");
+        let unpacked = Image::of(
+            "/home/x/AMS Access.AppImage".into(),
+            folder.into(),
+            &folder.join("usr/bin/ams-access"),
+        )
+        .unwrap();
+        let environment = || [("HOME".into(), "/home/x".into())];
+        assert_eq!(
+            passed_on(&unpacked.command(environment(), [])),
+            [("APPIMAGE_EXTRACT_AND_RUN", "1"), ("HOME", "/home/x")]
+        );
+        assert_eq!(
+            passed_on(&image().command(environment(), [])),
+            [("HOME", "/home/x")]
+        );
     }
 
     #[test]
