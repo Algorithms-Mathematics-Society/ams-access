@@ -1538,18 +1538,35 @@ fn teardown_with(
     Ok(())
 }
 
+/// The ICMPv6 messages that find the router and other computers on the local
+/// link: router solicitation, neighbour solicitation, neighbour advertisement.
+///
+/// IPv4 does this with ARP, which iptables never sees. IPv6 does it with
+/// packets that pass OUTPUT, so without these rules the exam server becomes
+/// unreachable as soon as the kernel has to look up the router again.
+#[cfg(target_os = "linux")]
+const NEIGHBOUR_DISCOVERY: &[&str] = &["133", "135", "136"];
+
 /// Build the AMS_PROCTOR chain in `bin` (iptables OR ip6tables), allowing only
 /// the given same-family IP strings, and hook it into OUTPUT at position 1.
 #[cfg(target_os = "linux")]
 fn build_chain(bin: &str, allowed: &[&str], resolvers: &[&str]) -> Result<(), String> {
-    build_chain_with(allowed, resolvers, |args| run_tables(bin, args))
-        .map_err(|error| format!("{bin} {error}"))
+    let icmpv6_types = if bin == IP6TABLES {
+        NEIGHBOUR_DISCOVERY
+    } else {
+        &[]
+    };
+    build_chain_with(allowed, resolvers, icmpv6_types, |args| {
+        run_tables(bin, args)
+    })
+    .map_err(|error| format!("{bin} {error}"))
 }
 
 #[cfg(target_os = "linux")]
 fn build_chain_with(
     allowed: &[&str],
     resolvers: &[&str],
+    icmpv6_types: &[&str],
     mut run: impl FnMut(&[&str]) -> Result<std::process::Output, String>,
 ) -> Result<(), String> {
     let out = run(&["-N", CHAIN])?;
@@ -1594,6 +1611,25 @@ fn build_chain_with(
                     String::from_utf8_lossy(&out.stderr).trim()
                 ));
             }
+        }
+    }
+
+    for kind in icmpv6_types {
+        let out = run(&[
+            "-A",
+            CHAIN,
+            "-p",
+            "ipv6-icmp",
+            "--icmpv6-type",
+            kind,
+            "-j",
+            "ACCEPT",
+        ])?;
+        if !out.status.success() {
+            return Err(format!(
+                "allow ICMPv6 type {kind} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
     }
 
@@ -2332,7 +2368,7 @@ mod bounded_firewall_tests {
     #[cfg(target_os = "linux")]
     fn generated_chain_scopes_existing_connections_by_destination_and_port() {
         let mut calls = Vec::new();
-        build_chain_with(&["192.0.2.10"], &["9.9.9.9"], |args| {
+        build_chain_with(&["192.0.2.10"], &["9.9.9.9"], &[], |args| {
             calls.push(args.join(" "));
             Ok(output(true, ""))
         })
@@ -2356,6 +2392,30 @@ mod bounded_firewall_tests {
 
     #[test]
     #[cfg(target_os = "linux")]
+    fn ipv6_can_still_find_its_router_and_nothing_else_opens() {
+        let mut calls = Vec::new();
+        build_chain_with(&["2001:db8::10"], &[], NEIGHBOUR_DISCOVERY, |args| {
+            calls.push(args.join(" "));
+            Ok(output(true, ""))
+        })
+        .unwrap();
+        assert_eq!(
+            calls,
+            [
+                "-N AMS_PROCTOR",
+                "-A AMS_PROCTOR -o lo -j ACCEPT",
+                "-A AMS_PROCTOR -d 2001:db8::10 -j ACCEPT",
+                "-A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 133 -j ACCEPT",
+                "-A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 135 -j ACCEPT",
+                "-A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 136 -j ACCEPT",
+                "-A AMS_PROCTOR -j DROP",
+                "-I OUTPUT 1 -j AMS_PROCTOR",
+            ]
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn dedicated_relay_exception_keeps_dns_scoped_and_other_egress_dropped() {
         let ips = vec![
             "192.0.2.10".into(),
@@ -2366,7 +2426,7 @@ mod bounded_firewall_tests {
         let full = unrestricted_ips(&ips, &resolvers).unwrap();
         let allowed: Vec<&str> = full.iter().map(String::as_str).collect();
         let mut calls = Vec::new();
-        build_chain_with(&allowed, &["9.9.9.9"], |args| {
+        build_chain_with(&allowed, &["9.9.9.9"], &[], |args| {
             calls.push(args.join(" "));
             Ok(output(true, ""))
         })
