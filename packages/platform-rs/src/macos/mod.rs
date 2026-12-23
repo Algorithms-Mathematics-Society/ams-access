@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 mod allowlist;
+mod app_setup;
 mod deferred_job;
 mod displays;
 mod dns_servers;
@@ -32,6 +33,7 @@ mod system_settings;
 mod watchdog;
 
 pub use allowlist::{enable_and_follow, resolve_allowlist};
+pub use app_setup::prepare_app;
 pub use displays::{scan_displays, DisplayReport};
 pub use kiosk_window::{
     apply_kiosk, engage_simple_fullscreen, follow_display_changes, main_window_moved,

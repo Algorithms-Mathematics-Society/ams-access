@@ -4486,6 +4486,7 @@ pub fn run() {
 
     #[cfg(target_os = "macos")]
     {
+        platform_rs::macos::prepare_app();
         platform_rs::macos::recover_lockdown_if_crashed();
         // pfctl rules survive crashes BY DESIGN (a crash must not restore
         // internet mid-exam), but at process start no exam can be active, so
