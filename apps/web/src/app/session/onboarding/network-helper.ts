@@ -18,28 +18,29 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error ?? "helper check failed");
 }
 
+const GO_ON = ", or continue with warning.";
+/** Each part of a native error, and what to tell the candidate. The first match counts. */
+const REASONS = {
+  admin_auth_cancelled: `Administrator approval was cancelled. Retry when you are ready${GO_ON}`,
+  admin_auth_failed:
+    "Administrator approval failed. Check the credentials or ask an organizer for help, then retry.",
+  helper_account_refused: `This Mac account may not use the network helper. Ask an organizer${GO_ON}`,
+  pkexec_not_available: `Administrator authorization is unavailable. Ask an organizer to install the helper${GO_ON}`,
+  systemd_not_available: `The required system service manager is unavailable. Ask an organizer for a supported installation${GO_ON}`,
+  "helper_(binary|unit)_missing":
+    "This app package is missing network helper files. Ask an organizer for a complete supported package.",
+  "helper_startup_timeout|socket not ready":
+    "The network helper was installed but did not become ready. Retry, or ask an organizer to check the service.",
+  helper_install_unanswered: `The administrator approval prompt may still be open. Answer it, then retry the connection check${GO_ON}`,
+  "installation is already running":
+    "Another network helper installation is still running. Wait for it to finish, then retry.",
+};
+
 export function networkHelperFailureMessage(error: unknown): string {
   const message = errorMessage(error);
   if (message === BUSY) return "Device checks are still busy. Retry the connection check.";
-  if (message.includes("admin_auth_cancelled"))
-    return "Administrator approval was cancelled. Retry when you are ready, or continue with warning.";
-  if (message.includes("admin_auth_failed"))
-    return "Administrator approval failed. Check the credentials or ask an organizer for help, then retry.";
-  if (message.includes("helper_account_refused"))
-    return "This Mac account is not allowed to use the network helper. Continue with warning, or ask an organizer.";
-  if (message.includes("pkexec_not_available"))
-    return "Administrator authorization is unavailable. Ask an organizer to install the helper, or continue with warning.";
-  if (message.includes("systemd_not_available"))
-    return "The required system service manager is unavailable. Ask an organizer for a supported installation, or continue with warning.";
-  if (message.includes("helper_binary_missing") || message.includes("helper_unit_missing"))
-    return "This app package is missing network helper files. Ask an organizer for a complete supported package.";
-  if (message.includes("helper_startup_timeout") || message.includes("socket not ready"))
-    return "The network helper was installed but did not become ready. Retry, or ask an organizer to check the service.";
-  if (message === UNANSWERED)
-    return "The administrator approval prompt may still be open. Answer it, then retry the connection check, or continue with warning.";
-  if (message.includes("installation is already running"))
-    return "Another network helper installation is still running. Wait for it to finish, then retry.";
-  return "Could not verify the network lockdown helper. Retry the connection check, or continue with warning.";
+  for (const [part, reason] of Object.entries(REASONS)) if (message.match(part)) return reason;
+  return `Could not verify the network lockdown helper. Retry the connection check${GO_ON}`;
 }
 
 // A native call that never answers must not hold the stage on its spinner.
