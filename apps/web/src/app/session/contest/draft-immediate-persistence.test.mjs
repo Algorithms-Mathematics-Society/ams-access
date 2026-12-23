@@ -148,6 +148,8 @@ function fixture(overrides = {}) {
     exitInFlightRef: { current: false },
     submitKeyRef: { current: null },
     acknowledgedSubmitKeysRef: { current: {} },
+    earlierRowsShownRef: { current: {} },
+    retryStore: { getItem: () => null, setItem: () => true, removeItem() {} },
     setIsSubmitting: () => {},
     setSubmissionError: () => {},
     newIdempotencyKey: () => "submit-1",

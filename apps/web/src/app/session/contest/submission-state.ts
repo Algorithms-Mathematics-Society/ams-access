@@ -504,6 +504,36 @@ export function uncertainRowPresent(
   });
 }
 
+/**
+ * Shown before the first Submit of a problem on a device that is full and has
+ * no record of an earlier press: the submissions the server already holds that
+ * this page did not send. The list carries no code, so whether the latest one
+ * is this code is for the candidate to say. `rows` is null when the list could
+ * not be read. Null when there is nothing to say.
+ */
+export function earlierRowsNotice(
+  rows:
+    | readonly { uid: string; problem_label: string; status: string; created_at: string }[]
+    | null,
+  problemLabel: string,
+  sentHere: Readonly<Record<string, unknown>>
+): string | null {
+  if (!rows)
+    return "Nothing was sent. This computer's storage is full, and your earlier submissions could not be read from the exam server. If you have not submitted this code before, press Submit again.";
+  const latest = rows
+    .filter(
+      (row) =>
+        row.problem_label === problemLabel &&
+        // A failed one was not counted.
+        row.status.toLowerCase() !== "failed" &&
+        !(row.uid in sentHere)
+    )
+    .reduce((newest, row) => Math.max(newest, Date.parse(row.created_at) || 0), 0);
+  if (!latest) return null;
+  const at = new Date(latest).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return `Nothing was sent. The exam server already has a submission of this problem from ${at}. If that was this code, do not submit it again: see Attempts for its result. To submit the code in the editor as a new attempt, press Submit again.`;
+}
+
 export function normalizeSubmissionVerdict(attempt: SubmissionAttemptRecord): RunVerdict {
   // Statuses arrive here already normalized by `attempt-adapter`, which is
   // the only thing that should be producing these records.

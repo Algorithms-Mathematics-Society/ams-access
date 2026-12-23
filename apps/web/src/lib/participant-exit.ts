@@ -158,6 +158,16 @@ export function endParticipantSession(
   // Read before the session records go: a sign-out deletes only the drafts of
   // the participant's own sessions (Home asks first about exactly those).
   const own = ownSessionIds(store, owner);
+  if (kind === "signed-out") {
+    // Submit's requests that a full device could not store (`retry-store.ts`).
+    try {
+      for (const key of Object.keys(sessionStorage))
+        if (isSessionWorkKey(key) && own.has(draftSessionId(key) ?? ""))
+          sessionStorage.removeItem(key);
+    } catch {
+      // No window storage: nothing was kept there.
+    }
+  }
   try {
     for (const key of Object.keys(store)) {
       const kept =

@@ -501,7 +501,7 @@ test("the armed label shows only while an announced kept key differs from the ed
       editorFiles: [],
       questionEntrypoints: {},
       workspaceFromFiles,
-      localStorage: { getItem: (key) => stored.get(key) ?? null },
+      retryStore: { getItem: (key) => stored.get(key) ?? null },
       acknowledgedSubmitKeysRef: { current: {} },
       keptRetryRecord,
       replayArmed,

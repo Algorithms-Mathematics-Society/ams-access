@@ -120,6 +120,7 @@ import {
   submitRefusal,
   submitRetryDelayMs,
   isSubmitReceipt,
+  earlierRowsNotice,
   keptKeyIsOld,
   SUBMIT_UNKNOWN_MESSAGE,
   SUBMIT_STALE_CONFIRM_MESSAGE,
@@ -313,6 +314,7 @@ import {
   knownOnServer,
 } from "./settled-drafts";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss";
+import { createRetryStore } from "./retry-store";
 import { attemptLimitError, runCooldownMessage } from "./attempt-limits";
 import {
   MAX_SOURCE_FILES,
@@ -913,6 +915,10 @@ export default function ContestPageClient() {
     before?: string[];
   } | null>(null);
   const acknowledgedSubmitKeysRef = useRef<Record<string, string>>({});
+  const [retryStore] = useState(() => createRetryStore());
+  // Problems whose earlier submissions on the server were pointed out, and
+  // when (monotonic clock), because this device could not keep track of them.
+  const earlierRowsShownRef = useRef<Record<string, number>>({});
   // The kept key whose earlier code the candidate was told would be re-sent,
   // and when (monotonic clock): presses within a second of that are ignored, so
   // a double click cannot skip the announcement. `armedReplay` is the problem
@@ -3348,7 +3354,7 @@ export default function ContestPageClient() {
       let earlierUnknown = true;
       let storedRaw: string | null;
       try {
-        storedRaw = localStorage.getItem(retryKey);
+        storedRaw = retryStore.getItem(retryKey);
       } catch {
         setSubmissionError(
           "Could not read the submission retry record on this device. Ask an invigilator before submitting."
@@ -3406,7 +3412,7 @@ export default function ContestPageClient() {
             if (submitKeyRef.current?.idempotencyKey === kept.idempotencyKey)
               submitKeyRef.current = null;
             try {
-              localStorage.removeItem(retryKey);
+              retryStore.removeItem(retryKey);
             } catch {
               // Acknowledged in memory: the next press mints a new key.
             }
@@ -3420,15 +3426,34 @@ export default function ContestPageClient() {
           recoveredRetry = false;
         }
       }
-      // The key must survive a crash after server acceptance but before its
-      // response arrives. Refuse the POST if this device cannot retain it.
-      try {
-        localStorage.setItem(retryKey, JSON.stringify(previousRequest));
-      } catch {
-        setSubmissionError(
-          "Could not save the submission retry record on this device. Free storage or ask an invigilator before submitting."
-        );
-        return;
+      // The key should survive a crash after server acceptance but before its
+      // response arrives. A full device keeps it for as long as the app is open.
+      const onDisk = retryStore.setItem(retryKey, JSON.stringify(previousRequest));
+      // No record of an earlier press, on a device that could not have kept one:
+      // the app may have closed before the answer. What the server lists is
+      // pointed out once, since a second attempt can cost penalty time.
+      const shownAt = earlierRowsShownRef.current[retryKey];
+      if (
+        !onDisk &&
+        !earlierUnknown &&
+        (shownAt === undefined || shownAt > performance.now() - 1000)
+      ) {
+        const rows = await listMySubmissions(sessionId, qId).catch(() => null);
+        const notice = earlierRowsNotice(rows, qId, submittedSources);
+        if (notice || !owned() || activeProblemRef.current !== qId) {
+          // Nothing was sent under this key.
+          retryStore.removeItem(retryKey);
+          if (!owned()) return;
+          if (activeProblemRef.current !== qId) {
+            setSubmissionError(SUBMIT_SWITCHED_MESSAGE);
+            return;
+          }
+          earlierRowsShownRef.current[retryKey] = performance.now();
+          setSubmissionError(notice);
+          return;
+        }
+        // Looked at: later presses of this problem are this page's own.
+        earlierRowsShownRef.current[retryKey] = -Infinity;
       }
       submitKeyRef.current = previousRequest;
       // A lost response must not make changed code (or another problem) reuse
@@ -3459,11 +3484,7 @@ export default function ContestPageClient() {
       let thisSendAt: number | undefined;
       const recordSend = (at: number | undefined) => {
         request.lastSentAt = at;
-        try {
-          localStorage.setItem(retryKey, JSON.stringify(request));
-        } catch {
-          // The key itself is stored; only the window would start earlier.
-        }
+        retryStore.setItem(retryKey, JSON.stringify(request));
       };
       // Undo this send's record after the API refused it, only while the
       // stored record still describes this very send (same key, this send's
@@ -3472,7 +3493,7 @@ export default function ContestPageClient() {
       const putBack = () => {
         if (!submissionOwner?.active || submissionOwner !== submissionRefreshRef.current) return;
         try {
-          const stored = JSON.parse(localStorage.getItem(retryKey) ?? "null");
+          const stored = JSON.parse(retryStore.getItem(retryKey) ?? "null");
           if (stored?.idempotencyKey !== request.idempotencyKey || stored.lastSentAt !== thisSendAt)
             return;
         } catch {
@@ -3562,9 +3583,9 @@ export default function ContestPageClient() {
             if (submitKeyRef.current === request) submitKeyRef.current = null;
             acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
             try {
-              localStorage.removeItem(retryKey);
+              retryStore.removeItem(retryKey);
             } catch {
-              localStorage.setItem(retryKey, JSON.stringify({ acknowledged: true }));
+              retryStore.setItem(retryKey, JSON.stringify({ acknowledged: true }));
             }
           }
           setSubmissionError(refusal.message + (stale ? editorNote(!refusal.retireKey) : ""));
@@ -3585,15 +3606,11 @@ export default function ContestPageClient() {
       acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
       let cleanupFailed = false;
       try {
-        localStorage.removeItem(retryKey);
+        retryStore.removeItem(retryKey);
       } catch {
-        try {
-          // A small tombstone lets a restarted app distinguish an acknowledged
-          // attempt from one whose response was lost.
-          localStorage.setItem(retryKey, JSON.stringify({ acknowledged: true }));
-        } catch {
-          cleanupFailed = true;
-        }
+        // A small tombstone lets a restarted app distinguish an acknowledged
+        // attempt from one whose response was lost.
+        cleanupFailed = !retryStore.setItem(retryKey, JSON.stringify({ acknowledged: true }));
       }
       if (cleanupFailed)
         setSubmissionError(
@@ -5827,7 +5844,7 @@ export default function ContestPageClient() {
       replayArmed(
         staleReplayConfirmedRef.current?.key,
         keptRetryRecord(
-          localStorage,
+          retryStore,
           sessionId,
           currentQId,
           acknowledgedSubmitKeysRef.current,

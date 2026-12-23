@@ -492,6 +492,18 @@ test("a replaced exit keeps the submission retry key; the owner's sign-out remov
   assert.equal(localStorage.getItem(PENDING_A), null, "A's own sign-out keeps A's retry key");
 });
 
+test("a retry key a full device kept in the window follows the same rule", () => {
+  candidateAFinished();
+  sessionStorage.setItem(PENDING_A, pendingOfA);
+  sessionStorage.setItem("ams_pending_submission:session-of-B:P1", "B's");
+  endParticipantSession("expired", clearCache);
+  assert.equal(sessionStorage.getItem(PENDING_A), pendingOfA);
+  candidateAFinished();
+  endParticipantSession("signed-out", clearCache);
+  assert.equal(sessionStorage.getItem(PENDING_A), null);
+  assert.equal(sessionStorage.getItem("ams_pending_submission:session-of-B:P1"), "B's");
+});
+
 // Review of #541, should-fix 2: the active and last session records name
 // one or two sessions; a candidate's earlier sittings were nobody's, so
 // their drafts survived that candidate's own sign-out with no warning. The
