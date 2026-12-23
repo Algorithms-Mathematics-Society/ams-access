@@ -18,7 +18,7 @@ thread_local! {
 }
 
 /// CreateProcess flag that suppresses the console window of a child process.
-/// Without it, every console helper we shell out to (tasklist, reg, netsh,
+/// Without it, every console helper we shell out to (reg, sc, netstat,
 /// taskkill, systeminfo) flashes a black cmd window, and because the live scan
 /// and the kill-shield run on tight loops, those windows flicker continuously.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -327,94 +327,104 @@ pub struct FoundProcess {
     pub pid: u32,
 }
 
+/// File name in lower case and id of every running program, in all sessions.
+/// This asks Windows directly. `tasklist` starts a program that asks the WMI
+/// service for the same list, and on a slow computer that can take longer than
+/// the three seconds a program may take here, which refused device setup.
+fn running_programs() -> Result<Vec<(String, u32)>, String> {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut programs = Vec::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let result = unsafe {
+        CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).and_then(|snapshot| {
+            let mut next = Process32FirstW(snapshot, &mut entry);
+            while next.is_ok() {
+                let name = &entry.szExeFile;
+                let length = name
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(name.len());
+                let name = String::from_utf16_lossy(&name[..length]).to_lowercase();
+                programs.push((name, entry.th32ProcessID));
+                next = Process32NextW(snapshot, &mut entry);
+            }
+            let _ = CloseHandle(snapshot);
+            next
+        })
+    };
+    match result {
+        Err(error) if error.code() == ERROR_NO_MORE_FILES.to_hresult() => Ok(programs),
+        Err(error) => {
+            let error = format!("Cannot list the running programs: {error}");
+            crate::process_runner::record_failure(error.clone());
+            Err(error)
+        }
+        Ok(()) => Ok(programs),
+    }
+}
+
 /// Returns restricted processes with their PIDs for precise kill-by-PID.
 pub fn scan_processes_with_pids() -> Vec<FoundProcess> {
-    let _budget = Budget::new(std::time::Duration::from_secs(5));
-    let mut found = Vec::new();
-    let Ok(out) = hidden_command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .bounded_checked_output()
-    else {
-        return found;
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        // CSV format: "image.exe","PID","Session Name","Session#","Mem Usage"
-        let mut cols = line.splitn(5, ',');
-        let image = cols.next().unwrap_or("").trim_matches('"').to_lowercase();
-        let pid_str = cols.next().unwrap_or("").trim_matches('"');
-        let pid: u32 = pid_str.parse().unwrap_or(0);
-        if pid == 0 {
-            continue;
-        }
-        for &r in RESTRICTED {
-            if image == r {
-                found.push(FoundProcess {
-                    name: r.to_string(),
-                    pid,
-                });
-                break;
-            }
-        }
-    }
-    found
+    restricted_in(&running_programs().unwrap_or_default())
+}
+
+fn restricted_in(programs: &[(String, u32)]) -> Vec<FoundProcess> {
+    programs
+        .iter()
+        .filter(|(name, pid)| *pid != 0 && RESTRICTED.contains(&name.as_str()))
+        .map(|(name, pid)| FoundProcess {
+            name: name.clone(),
+            pid: *pid,
+        })
+        .collect()
 }
 
 pub fn scan_processes() -> ProcessScanResult {
-    let _budget = Budget::new(std::time::Duration::from_secs(5));
-    let procs = scan_processes_with_pids();
-    let clean = procs.is_empty() && _budget.failure().is_none();
-    let found = procs
+    let programs = running_programs();
+    let clean = programs.is_ok();
+    let programs = programs.unwrap_or_default();
+    let found: Vec<String> = restricted_in(&programs)
         .into_iter()
         .map(|p| p.name.trim_end_matches(".exe").to_string())
         .collect();
-    // Chat apps are scanned separately and never affect `clean`: a tray
-    // process nobody can see must not be what stops a candidate entering.
-    // Deduplicated, because Discord alone is six processes and listing it
-    // six times told a candidate nothing except that something was wrong.
-    let advisory = scan_advisory();
     ProcessScanResult {
+        clean: clean && found.is_empty(),
         found,
-        clean,
-        advisory,
+        // Chat apps are reported separately and never affect `clean`: a tray
+        // process nobody can see must not be what stops a candidate entering.
+        // Deduplicated, because Discord alone is six processes and listing it
+        // six times told a candidate nothing except that something was wrong.
+        advisory: advisory_in(&programs),
     }
 }
 
-/// Chat apps currently running, deduplicated and without the `.exe`.
-fn scan_advisory() -> Vec<String> {
-    let Ok(out) = hidden_command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .bounded_checked_output()
-    else {
-        return Vec::new();
-    };
-    advisory_in(&String::from_utf8_lossy(&out.stdout))
-}
-
-/// The advisory apps named in `tasklist /FO CSV /NH` output.
-///
-/// Split out from the command so it can be tested without a Windows host --
-/// the rest of this module cannot even be compiled on the build machine.
-fn advisory_in(tasklist_csv: &str) -> Vec<String> {
+/// Chat apps among `programs`, deduplicated and without the `.exe`.
+fn advisory_in(programs: &[(String, u32)]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for line in tasklist_csv.lines() {
-        // CSV: "image.exe","PID",... -- only the image name is needed.
-        let image = line
-            .split(',')
-            .next()
-            .unwrap_or("")
-            .trim_matches('"')
-            .to_lowercase();
-        for &a in ADVISORY {
-            if image == a {
-                let name = a.trim_end_matches(".exe").to_string();
-                if !names.contains(&name) {
-                    names.push(name);
-                }
+    for (image, _) in programs {
+        if ADVISORY.contains(&image.as_str()) {
+            let name = image.trim_end_matches(".exe").to_string();
+            if !names.contains(&name) {
+                names.push(name);
             }
         }
     }
     names
+}
+
+/// The names of all running programs in one text, to look for parts of names.
+fn running_names() -> String {
+    let programs = running_programs().unwrap_or_default();
+    let names: Vec<&str> = programs.iter().map(|(name, _)| name.as_str()).collect();
+    names.join("\n")
 }
 
 // ── Screen capture detection ──────────────────────────────────────────────────
@@ -425,11 +435,7 @@ fn advisory_in(tasklist_csv: &str) -> Vec<String> {
 /// This function is the detection layer for logging and UI warnings.
 pub fn detect_screen_capture() -> bool {
     let _budget = Budget::new(std::time::Duration::from_secs(5));
-    let ps = hidden_command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .bounded_checked_output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
-        .unwrap_or_default();
+    let ps = running_names();
 
     // Layer 1: known capture process is running
     for name in CAPTURE_PROCESSES {
@@ -762,11 +768,7 @@ pub fn detect_remote_desktop() -> bool {
 
     // Method 3: Known third-party remote agents not already in RESTRICTED
     // (belt-and-suspenders, RESTRICTED kill-shield covers these too)
-    let ps = hidden_command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .bounded_checked_output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
-        .unwrap_or_default();
+    let ps = running_names();
 
     for agent in &[
         "teamviewer.exe",
@@ -1746,13 +1748,13 @@ pub fn enable_network_lockdown(
     .unwrap_or_else(|reason| Err(NotInstalled::halfway(reason)))
 }
 
-mod firewall_policy;
-mod firewall_recovery;
 /// One change of the firewall at a time, also after its caller has given up.
 static FIREWALL_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod firewall_com;
 pub use firewall_policy::NotInstalled;
+mod firewall_policy;
+mod firewall_recovery;
 mod private_webview;
 pub use private_webview::{prepare_private_runtime, VerifiedRuntime};
 
@@ -1788,30 +1790,44 @@ pub fn is_restricted_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod advisory_tests {
-    use super::{advisory_in, ADVISORY, RESTRICTED};
+    use super::{advisory_in, restricted_in, running_programs, ADVISORY, RESTRICTED};
 
-    /// Real `tasklist /FO CSV /NH` output: Discord runs six processes.
-    const SIX_DISCORDS: &str = concat!(
-        "\"Discord.exe\",\"1234\",\"Console\",\"1\",\"180,000 K\"\n",
-        "\"Discord.exe\",\"1235\",\"Console\",\"1\",\"90,000 K\"\n",
-        "\"Discord.exe\",\"1236\",\"Console\",\"1\",\"60,000 K\"\n",
-        "\"Discord.exe\",\"1237\",\"Console\",\"1\",\"50,000 K\"\n",
-        "\"Discord.exe\",\"1238\",\"Console\",\"1\",\"40,000 K\"\n",
-        "\"Discord.exe\",\"1239\",\"Console\",\"1\",\"30,000 K\"\n",
-        "\"explorer.exe\",\"900\",\"Console\",\"1\",\"20,000 K\"\n",
-    );
+    fn programs(names: &[&str]) -> Vec<(String, u32)> {
+        (names.iter().map(|name| name.to_string()).zip(1..)).collect()
+    }
 
     #[test]
     fn one_entry_per_app_however_many_processes_it_runs() {
         // The dialog used to read "discord, discord, discord, discord,
         // discord, discord" from exactly this.
-        assert_eq!(advisory_in(SIX_DISCORDS), vec!["discord".to_string()]);
+        let mut running = vec!["discord.exe"; 6];
+        running.push("explorer.exe");
+        assert_eq!(
+            advisory_in(&programs(&running)),
+            vec!["discord".to_string()]
+        );
     }
 
     #[test]
     fn an_unlisted_process_is_not_reported() {
-        assert!(advisory_in("\"explorer.exe\",\"900\",\"Console\",\"1\",\"20,000 K\"").is_empty());
-        assert!(advisory_in("").is_empty());
+        assert!(advisory_in(&programs(&["explorer.exe"])).is_empty());
+        assert!(advisory_in(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_restricted_program_is_found_with_its_id() {
+        let running = programs(&["explorer.exe", RESTRICTED[0], "not-obs64.exe"]);
+        let found = restricted_in(&running);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name.as_str(), found[0].pid), (RESTRICTED[0], 2));
+    }
+
+    #[test]
+    fn windows_lists_this_very_program_without_starting_another() {
+        let this = std::env::current_exe().unwrap();
+        let name = this.file_name().unwrap().to_string_lossy().to_lowercase();
+        let running = running_programs().unwrap();
+        assert!(running.contains(&(name, std::process::id())), "{running:?}");
     }
 
     #[test]
