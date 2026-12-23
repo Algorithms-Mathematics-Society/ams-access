@@ -12,21 +12,22 @@ static SHIELD_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SHIELD_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub fn battery_status() -> Option<crate::BatteryStatus> {
-    let supplies = std::fs::read_dir("/sys/class/power_supply").ok()?;
-    for entry in supplies.flatten() {
-        let path = entry.path();
-        if std::fs::read_to_string(path.join("type")).ok()?.trim() != "Battery" {
+    battery_in(std::path::Path::new("/sys/class/power_supply"))
+}
+
+fn battery_in(supplies: &std::path::Path) -> Option<crate::BatteryStatus> {
+    for entry in std::fs::read_dir(supplies).ok()?.flatten() {
+        let read = |name| std::fs::read_to_string(entry.path().join(name)).unwrap_or_default();
+        // The battery of a mouse, a headset or a pen is listed here as well.
+        if read("type").trim() != "Battery" || read("scope").trim() == "Device" {
             continue;
         }
-        let percentage = std::fs::read_to_string(path.join("capacity"))
-            .ok()?
-            .trim()
-            .parse::<u8>()
-            .ok()?
-            .min(100);
-        let state = std::fs::read_to_string(path.join("status")).unwrap_or_default();
+        let Ok(percentage) = read("capacity").trim().parse::<u8>() else {
+            continue;
+        };
+        let state = read("status");
         return Some(crate::BatteryStatus {
-            percentage,
+            percentage: percentage.min(100),
             charging: matches!(state.trim(), "Charging" | "Full"),
             plugged_in: match state.trim() {
                 "Charging" | "Full" | "Not charging" => Some(true),
@@ -2746,6 +2747,42 @@ mod phase_e_journal_tests {
             .0;
         assert!(!unlock.contains("set_touchpad_enabled"));
         assert!(unlock.contains("disable_keyboard_intercept"));
+    }
+}
+
+#[cfg(test)]
+mod battery_tests {
+    #[test]
+    fn the_battery_of_a_mouse_is_not_the_one_of_the_computer() {
+        let supplies = std::env::temp_dir().join(format!("ams-battery-{}", std::process::id()));
+        let add = |name: &str, facts: &[(&str, &str)]| {
+            let supply = supplies.join(name);
+            std::fs::create_dir_all(&supply).unwrap();
+            for (fact, value) in facts {
+                std::fs::write(supply.join(fact), format!("{value}\n")).unwrap();
+            }
+        };
+        let mouse = [("type", "Battery"), ("scope", "Device"), ("capacity", "7")];
+        // Some report only "Normal" or "Low", and no number.
+        let pen = [("type", "Battery"), ("capacity_level", "Normal")];
+        for number in 0..8 {
+            add(&format!("mouse{number}"), &mouse);
+            add(&format!("pen{number}"), &pen);
+        }
+        add("AC", &[("type", "Mains")]);
+        add("unreadable", &[]);
+        let without = super::battery_in(&supplies);
+        let battery = [
+            ("type", "Battery"),
+            ("capacity", "64"),
+            ("status", "Charging"),
+        ];
+        add("BAT0", &battery);
+        let with = super::battery_in(&supplies);
+        std::fs::remove_dir_all(&supplies).unwrap();
+        assert!(without.is_none(), "a desktop computer");
+        let with = with.unwrap();
+        assert_eq!((with.percentage, with.charging), (64, true));
     }
 }
 
