@@ -32,6 +32,8 @@ mod updates;
 mod windows_firewall;
 #[cfg(any(target_os = "windows", test))]
 mod windows_media_origin;
+#[cfg(any(target_os = "windows", test))]
+mod windows_webview;
 
 use base64::Engine as _;
 use core_rs::exam::{
@@ -4878,6 +4880,13 @@ pub fn run() {
                             .map_err(|error| {
                                 format!("Cannot register WebView2 media permission policy: {error}")
                             })?;
+                        // Nobody is kept out if this part fails.
+                        let running = || LOCKDOWN_ENGAGED.load(Ordering::SeqCst);
+                        if let Err(error) = windows_webview::limit(&core, running) {
+                            eprintln!(
+                                "AMS Access: WebView2 menu and downloads not limited: {error}"
+                            );
+                        }
                         Ok(())
                     })();
                     let _ = registration_tx.send(result);

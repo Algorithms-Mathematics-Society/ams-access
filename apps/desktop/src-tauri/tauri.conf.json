@@ -21,7 +21,8 @@
         "alwaysOnTop": false,
         "center": true,
         "userAgent": "AMS Access",
-        "browserAcceleratorKeys": false
+        "browserAcceleratorKeys": false,
+        "generalAutofillEnabled": false
       }
     ],
     "security": {

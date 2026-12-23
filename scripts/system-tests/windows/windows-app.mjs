@@ -23,6 +23,17 @@ export async function readState(script, ...args) {
 }
 
 export const desktopState = (pid = 0) => readState("desktop-state.ps1", "-AppPid", String(pid));
+/** The windows that the web view opens itself, such as a right-click menu. */
+export async function webViewWindows() {
+  const processes = await readState("web-view-processes.ps1");
+  return processes.length ? (await desktopState(processes)).windows : [];
+}
+/**
+ * Use the pointer as a hand does: "move", "click", "right-click", "drag" or
+ * "scroll" at a place in physical pixels. More: see pointer.ps1.
+ */
+export const pointer = (action, x, y, ...more) =>
+  readState("pointer.ps1", "-Action", action, "-X", String(x), "-Y", String(y), ...more);
 /** What Windows makes of a key that is pressed three times. */
 export const pressKey = async () => (await readState("press-key.ps1")).presses;
 export const crashEvents = (since) => readState("crash-events.ps1", "-SinceUnixMs", String(since));

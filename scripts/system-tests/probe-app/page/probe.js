@@ -25,10 +25,30 @@ async function send(path, body) {
   return response;
 }
 
+let lastPress = null;
+addEventListener(
+  "mousedown",
+  ({ button, target }) => (lastPress = { button, id: target.id }),
+  true
+);
+
+/** The middle of an element, in physical pixels of the screen. */
+function place({ selector }) {
+  const box = document.querySelector(selector).getBoundingClientRect();
+  // A frame, if the window's size counts one, is as wide at the sides as below.
+  const frame = (outerWidth - innerWidth) / 2;
+  const left = screenX + frame;
+  const top = screenY + outerHeight - innerHeight - frame;
+  const pixels = (length) => Math.round(length * devicePixelRatio);
+  return { x: pixels(left + box.x + box.width / 2), y: pixels(top + box.y + box.height / 2) };
+}
+
 const ACTIONS = {
   invoke: ({ command, args }) => window.__TAURI__.core.invoke(command, args),
   store: ({ key, value }) => localStorage.setItem(key, value),
   recall: ({ key }) => localStorage.getItem(key),
+  place,
+  lastPress: () => lastPress,
 };
 
 async function execute({ id, action, ...details }) {

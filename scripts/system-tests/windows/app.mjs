@@ -15,7 +15,7 @@ import path from "node:path";
 import { replaceLiveApi } from "../lib/live-host.mjs";
 import { countColours } from "../lib/png.mjs";
 import { openProbeChannel } from "../lib/probe-channel.mjs";
-import { alive, expect, run, until } from "../lib/process.mjs";
+import { alive, expect, run, sleep, until } from "../lib/process.mjs";
 import { runSuite } from "../lib/suite.mjs";
 import { workspaceVersion } from "../lib/version.mjs";
 import {
@@ -26,10 +26,12 @@ import {
   killApp,
   launchScreen,
   photographScreen,
+  pointer,
   pressKey,
   startApp,
   startSecondCopy,
   stopAll,
+  webViewWindows,
 } from "./windows-app.mjs";
 
 /** Fewer colours than this in a window's picture means that nothing was drawn. */
@@ -63,6 +65,8 @@ const PLAN = {
   "crash.recovers": "the next start puts every setting back and can lock again",
   "exit.while-locked": "closing the window during a lockdown puts every setting back",
   "exit.clean": "closing the window ends the app with exit code 0",
+  "menu.only-editing":
+    "a right click on the page opens no menu, and one in a text field still opens a menu",
   "all.no-crash-event": "Windows recorded no crash or hang of the app",
 };
 const ALLOWED_SKIPS = {
@@ -241,6 +245,33 @@ await runSuite({
       app = await startProbe();
       await closeApp(app);
       expect(app.exitCode === 0, `exit ${app.exitCode}`);
+    });
+    // Last, in a copy of its own: an open menu takes the next click and key.
+    await checks.run("menu.only-editing", async () => {
+      app = await startProbe();
+      const rightClick = async (selector) => {
+        const { x, y } = await channel.place(selector);
+        const click = await pointer("right-click", x, y);
+        await until(`the right click on ${selector}`, async () => {
+          const pressed = await channel.lastPress();
+          const arrived = pressed?.button === 2 && `#${pressed.id}` === selector;
+          expect(arrived, JSON.stringify({ click, pressed }));
+          return true;
+        });
+      };
+      const without = await webViewWindows();
+      await rightClick("#state");
+      await sleep(2_000);
+      const onPage = await webViewWindows();
+      expect(onPage.length === without.length, `a menu on the page: ${JSON.stringify(onPage)}`);
+      await rightClick("#answer");
+      const inField = await until("a menu in the text field", async () => {
+        const windows = await webViewWindows();
+        return windows.length > without.length && windows;
+      });
+      await photographScreen(inArtefacts("menu.png"));
+      await killApp(app);
+      return inField;
     });
     await checks.run("all.no-crash-event", async () => {
       const events = await crashEvents(began);

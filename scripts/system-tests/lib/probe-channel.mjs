@@ -95,6 +95,10 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
     /** Keep a value in the page's storage, where the app's real page keeps its own. */
     store: (key, value) => ask("store", { key, value }),
     recall: (key) => ask("recall", { key }),
+    /** The middle of an element, in physical pixels of the screen. */
+    place: (selector) => ask("place", { selector }),
+    /** The mouse button the page saw go down last, and the id of what was under it. */
+    lastPress: () => ask("lastPress"),
     close: () =>
       new Promise((resolve) => {
         wake();

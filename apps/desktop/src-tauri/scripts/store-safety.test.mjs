@@ -97,6 +97,11 @@ test("WebView2 browser shortcuts are off in the exam window", async () => {
   assert.ok(!config.app.windows[0].zoomHotkeysEnabled);
 });
 
+test("WebView2 does not offer what somebody typed here before", async () => {
+  const config = JSON.parse(await read("apps/desktop/src-tauri/tauri.conf.json"));
+  assert.equal(config.app.windows[0].generalAutofillEnabled, false);
+});
+
 test("Windows refuses a missing WebView2 before the window is created", async () => {
   const desktop = await read("apps/desktop/src-tauri/src/lib.rs");
   const start = desktop.slice(desktop.search(APP_BUILD));

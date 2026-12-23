@@ -1,7 +1,7 @@
 # What a lockdown may change on this desktop, as JSON.
 #
-#   desktop-state.ps1 [-AppPid <process id>]
-param([int]$AppPid = 0)
+#   desktop-state.ps1 [-AppPid <process id>[,<process id>...]]
+param([string]$AppPid = '0')
 $ErrorActionPreference = 'Stop'
 
 Add-Type @'
@@ -74,6 +74,6 @@ $screen = [Desktop]::Screen()
   session  = (Get-Process -Id $PID).SessionId
   screen   = @{ width = $screen[0]; height = $screen[1] }
   taskbar  = [Desktop]::Taskbar()
-  windows  = @([Desktop]::VisibleWindowsOf([uint32]$AppPid))
+  windows  = @($AppPid -split ',' | ForEach-Object { [Desktop]::VisibleWindowsOf([uint32]$_) })
   settings = $settings
 } | ConvertTo-Json -Depth 4 -Compress
