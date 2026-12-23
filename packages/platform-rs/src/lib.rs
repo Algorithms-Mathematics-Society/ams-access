@@ -36,6 +36,8 @@ mod macos_lockdown_recovery_tests;
 mod windows_firewall_tests {
     mod firewall_policy;
     mod firewall_recovery;
+    #[allow(dead_code)]
+    mod firewall_state;
 }
 
 // Test callback-delivery classification without installing a native hook.

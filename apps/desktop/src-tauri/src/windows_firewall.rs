@@ -1,7 +1,11 @@
 //! Supervised Windows builds only: verify the selected private runtime before
-//! policy mutation, retain its identity pins, detect environment drift, and
-//! let the rules follow the exam server to a new address.
-use platform_rs::windows::{prepare_private_runtime, NotInstalled, VerifiedRuntime};
+//! policy mutation, retain its identity pins, detect environment drift, notice
+//! when Windows stops acting on the rules, and let them follow the exam server
+//! to a new address.
+use platform_rs::windows::{
+    network_lockdown_problem, prepare_private_runtime, FirewallChange, FirewallWatch, NotInstalled,
+    VerifiedRuntime,
+};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -310,6 +314,8 @@ const ROUNDS_PER_LOOKUP: u32 = 5;
 fn guard(app: tauri::AppHandle, generation: u64) {
     tauri::async_runtime::spawn(async move {
         let mut lookup: Option<tauri::async_runtime::JoinHandle<Vec<String>>> = None;
+        let mut question: Option<tauri::async_runtime::JoinHandle<Option<String>>> = None;
+        let mut watch = FirewallWatch::default();
         for round in 1u32.. {
             tokio::time::sleep(ROUND).await;
             let mut policy = POLICY.lock().await;
@@ -346,6 +352,25 @@ fn guard(app: tauri::AppHandle, generation: u64) {
                 );
             }
 
+            // Someone can switch the firewall off, or the computer joins a
+            // network without one. As when the rules cannot be made at the
+            // start, that is recorded and stops nobody.
+            match question.take() {
+                Some(running) if !running.inner().is_finished() => question = Some(running),
+                Some(finished) => {
+                    let change = finished.await.ok().and_then(|answer| watch.answer(answer));
+                    if let Some(change) = change {
+                        record_firewall_change(&app, change);
+                    }
+                }
+                None if watch.unsure() || round % ROUNDS_PER_LOOKUP == 0 => {
+                    question = Some(tauri::async_runtime::spawn_blocking(
+                        network_lockdown_problem,
+                    ));
+                }
+                None => {}
+            }
+
             // The server can move, and another network can have another address
             // for it. A lookup without a network takes long: nothing waits.
             match lookup.take() {
@@ -373,6 +398,22 @@ fn guard(app: tauri::AppHandle, generation: u64) {
             }
         }
     });
+}
+
+fn record_firewall_change(app: &tauri::AppHandle, change: FirewallChange) {
+    let (kind, detail, payload) = match change {
+        FirewallChange::Lost(problem) => (
+            "network_lockdown_degraded",
+            problem,
+            serde_json::json!({"severity": "high", "coverage": "none"}),
+        ),
+        FirewallChange::Restored => (
+            "network_lockdown_restored",
+            "Windows Firewall acts on the exam rules again".to_owned(),
+            serde_json::json!({"severity": "info"}),
+        ),
+    };
+    super::record_proctoring_event(Some(app), kind, &detail, payload);
 }
 
 pub fn disable_blocking() -> Result<bool, String> {

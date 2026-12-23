@@ -4,14 +4,16 @@
 //! on a slow computer longer than the callers wait.
 
 use super::firewall_recovery::{Rule, Rules};
+use super::firewall_state::{self, Network};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Duration;
-use windows::core::{Interface, BSTR};
+use windows::core::{Interface, BSTR, HSTRING};
 use windows::Win32::Foundation::{S_OK, VARIANT_TRUE};
 use windows::Win32::NetworkManagement::WindowsFirewall::{
     INetFwPolicy2, INetFwRule, INetFwRules, NetFwPolicy2, NetFwRule, NET_FW_ACTION_ALLOW,
-    NET_FW_ACTION_BLOCK, NET_FW_PROFILE2_ALL, NET_FW_RULE_DIR_OUT,
+    NET_FW_ACTION_BLOCK, NET_FW_MODIFY_STATE_GP_OVERRIDE, NET_FW_PROFILE2_ALL,
+    NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC, NET_FW_RULE_DIR_OUT,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, CLSCTX_INPROC_SERVER,
@@ -56,6 +58,35 @@ impl WindowsFirewall {
         unsafe { self.policy.Rules() }
     }
 
+    /// Why rules have no effect on this computer right now, or `None`. An error
+    /// when Windows does not say, as when the firewall service is stopped.
+    pub fn problem(&self) -> Result<Option<String>, String> {
+        let read = || -> windows::core::Result<_> {
+            let connected = unsafe { self.policy.CurrentProfileTypes()? };
+            let mut networks = Vec::new();
+            for (kind, key, profile) in [
+                ("domain", "Domain", NET_FW_PROFILE2_DOMAIN),
+                ("private", "Private", NET_FW_PROFILE2_PRIVATE),
+                ("public", "Public", NET_FW_PROFILE2_PUBLIC),
+            ] {
+                if connected & profile.0 != 0 {
+                    networks.push(Network {
+                        kind,
+                        switched_on: unsafe { self.policy.get_FirewallEnabled(profile)? }.as_bool(),
+                        policy_on: policy(key, "EnableFirewall"),
+                        policy_keeps_local_rules: policy(key, "AllowLocalPolicyMerge"),
+                    });
+                }
+            }
+            let state = unsafe { self.policy.LocalPolicyModifyState()? };
+            Ok((networks, state == NET_FW_MODIFY_STATE_GP_OVERRIDE))
+        };
+        let (networks, overridden) = read().map_err(|error| {
+            format!("Windows Firewall does not answer, its service may be stopped: {error}")
+        })?;
+        Ok(firewall_state::problem(&networks, overridden))
+    }
+
     fn list(&self) -> windows::core::Result<Vec<String>> {
         let mut names = Vec::new();
         let rules: IEnumVARIANT = unsafe { self.rules()?._NewEnum()? }.cast()?;
@@ -72,6 +103,29 @@ impl WindowsFirewall {
             names.push(unsafe { rule.Name()? }.to_string());
         }
     }
+}
+
+/// What a policy of the organisation says about the firewall. The interface
+/// gives only the setting of the computer: "the effective result may differ due
+/// to group policy settings".
+fn policy(network: &str, value: &str) -> Option<bool> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+    let key = format!(r"SOFTWARE\Policies\Microsoft\WindowsFirewall\{network}Profile");
+    let mut data = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &HSTRING::from(key),
+            &HSTRING::from(value),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut data).cast()),
+            Some(&mut size),
+        )
+    };
+    (result == ERROR_SUCCESS).then_some(data != 0)
 }
 
 /// A rule as an object of its own. It has no effect until it is added.
@@ -181,6 +235,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
     use std::time::Instant;
+    use windows::Win32::Foundation::VARIANT_BOOL;
+    use windows::Win32::NetworkManagement::WindowsFirewall::NET_FW_PROFILE_TYPE2;
 
     #[test]
     fn work_nobody_waits_for_cannot_commit_or_start() {
@@ -288,6 +344,7 @@ mod tests {
             names
         };
         assert!(ours(&mut firewall).is_empty(), "this computer is in use");
+        assert_eq!(firewall.problem(), Ok(None));
         for ip in [ALLOWED, FORBIDDEN] {
             wait_until(ip, true);
         }
@@ -368,5 +425,40 @@ mod tests {
             "let out or blocked wrongly"
         );
         wait_until(FORBIDDEN, true);
+        a_switched_off_firewall_is_noticed(&firewall);
+    }
+
+    /// Part of the test above, because no other rule holds meanwhile.
+    fn a_switched_off_firewall_is_noticed(firewall: &WindowsFirewall) {
+        struct Switched<'a>(&'a INetFwPolicy2, Vec<NET_FW_PROFILE_TYPE2>);
+        impl Switched<'_> {
+            fn to(&self, on: bool) -> windows::core::Result<()> {
+                self.1.iter().try_for_each(|&profile| unsafe {
+                    self.0.put_FirewallEnabled(profile, VARIANT_BOOL::from(on))
+                })
+            }
+        }
+        impl Drop for Switched<'_> {
+            fn drop(&mut self) {
+                let _ = self.to(true);
+            }
+        }
+
+        let policy = &firewall.policy;
+        let connected = unsafe { policy.CurrentProfileTypes() }.unwrap();
+        let mut profiles = vec![
+            NET_FW_PROFILE2_DOMAIN,
+            NET_FW_PROFILE2_PRIVATE,
+            NET_FW_PROFILE2_PUBLIC,
+        ];
+        profiles.retain(|profile| connected & profile.0 != 0);
+        assert!(!profiles.is_empty());
+        let switched = Switched(policy, profiles);
+        switched.to(false).unwrap();
+        let problem = firewall.problem();
+        switched.to(true).unwrap();
+        println!("switched off: {problem:?}");
+        assert!(problem.unwrap().unwrap().contains("is switched off"));
+        assert_eq!(firewall.problem(), Ok(None));
     }
 }

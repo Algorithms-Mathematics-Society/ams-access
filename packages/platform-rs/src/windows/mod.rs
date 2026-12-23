@@ -1817,6 +1817,10 @@ pub fn enable_network_lockdown(
     firewall_com::bounded(&FIREWALL_TURN, limit, move |work| {
         let programs = [(native.as_str(), ""), (browser.as_str(), "_WEBVIEW2")];
         let mut firewall = firewall_com::WindowsFirewall::open()?;
+        // Rules that change nothing are the same as rules that cannot be made.
+        if let Some(problem) = firewall.problem().unwrap_or_else(Some) {
+            return Ok(Err(NotInstalled::as_before(problem)));
+        }
         Ok(firewall_policy::replace(
             &plan,
             &programs,
@@ -1828,6 +1832,17 @@ pub fn enable_network_lockdown(
     .unwrap_or_else(|reason| Err(NotInstalled::halfway(reason)))
 }
 
+/// Why the exam rules have no effect right now, if so: the firewall is switched
+/// off, a policy ignores them, or its service does not answer. Reads only.
+pub fn network_lockdown_problem() -> Option<String> {
+    // A turn of its own, so a question never keeps a change waiting.
+    static QUESTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    firewall_com::bounded(&QUESTION, std::time::Duration::from_secs(5), |_| {
+        firewall_com::WindowsFirewall::open()?.problem()
+    })
+    .unwrap_or_else(Some)
+}
+
 /// One change of the firewall at a time, also after its caller has given up.
 static FIREWALL_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -1835,6 +1850,8 @@ mod firewall_com;
 pub use firewall_policy::NotInstalled;
 mod firewall_policy;
 mod firewall_recovery;
+mod firewall_state;
+pub use firewall_state::{FirewallChange, FirewallWatch};
 mod private_webview;
 pub use private_webview::{prepare_private_runtime, VerifiedRuntime};
 

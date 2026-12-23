@@ -78,6 +78,28 @@ size depends on the selected runtime and has not been measured here.
   loopback or proxy exception is added. The address-based policy allows every
   service at an allowed IP.
 
+## When Windows does not act on the rules
+
+Windows keeps and lists rules that have no effect. So the app asks before it makes
+them, and every ten seconds during the exam, for every connected network:
+
+- Is the firewall switched on? A policy (`EnableFirewall` under
+  `HKLM\SOFTWARE\Policies\Microsoft\WindowsFirewall`) counts more than the setting
+  of the computer, which is all that `INetFwPolicy2` reports.
+- Do local rules count? `LocalPolicyModifyState`, and `AllowLocalPolicyMerge` in
+  the same place, because the first can speak for only some of the networks.
+- Does the interface answer? It does not while the firewall service is stopped.
+
+At the start a problem is a failed lockdown like any other: no rules, and
+`network_lockdown_failed` with the reason. During the exam the second bad answer in
+a row records `network_lockdown_degraded`, and a good one
+`network_lockdown_restored`. Neither ends the exam or closes the admission probe.
+The app never switches the firewall on.
+
+Not covered: a firewall of another maker that takes the place of the one in
+Windows, the old `StandardProfile` policy key, and policies of a device management
+service, which Windows keeps elsewhere.
+
 ## Automated proof and remaining qualification
 
 Local verification on 2026-10-15 used combined code revision `a0b9375`:
@@ -100,7 +122,8 @@ replacement-denying handles, stale guard invalidation, health recovery, and
 safe package staging. No host firewall or registry mutation is required.
 With `AMS_TEST_REAL_FIREWALL` set, as on GitHub's Windows machines, one more test
 puts real rules on its own program and replaces them while it connects to an
-allowed and a forbidden address. It needs administrator rights and a network.
+allowed and a forbidden address. Then it switches the firewall off for a moment and
+expects the app to notice. It needs administrator rights and a network.
 A tiny never-executed runtime fixture proves supervised compilation and Tauri's
 resource destination; a tiny never-run NSIS fixture compiles the generated hook.
 These checks are not a packaged traffic test.
