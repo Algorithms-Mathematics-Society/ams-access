@@ -16,11 +16,15 @@ $shortcuts = @($folders | Get-ChildItem -Recurse -Filter '*AMS Access*.lnk' -Err
 
 $folder = Join-Path $env:ProgramFiles 'AMS Access'
 $program = Join-Path $folder 'ams-access.exe'
+# Without the check, -Recurse looks for a missing folder's name in all of Program Files.
+$files = @(if (Test-Path -LiteralPath $folder) {
+    Get-ChildItem -LiteralPath $folder -Recurse -File | ForEach-Object { $_.FullName }
+  })
 $run = Get-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
 [ordered]@{
   entries   = $entries
   shortcuts = $shortcuts
-  files     = @(Get-ChildItem $folder -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+  files     = $files
   version   = if (Test-Path $program) { (Get-Item $program).VersionInfo.ProductVersion } else { $null }
   autostart = [bool]($run -and $run.GetValueNames() -contains 'AMS Access')
 } | ConvertTo-Json -Depth 4 -Compress
