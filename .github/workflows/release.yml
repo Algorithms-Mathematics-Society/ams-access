@@ -20,6 +20,11 @@ jobs:
     runs-on: ubuntu-22.04
     name: Release source gate
     timeout-minutes: 20
+    outputs:
+      # "true" only when the owner has switched signed updates on and this
+      # release may still get a latest.json. Empty otherwise, and then every
+      # step below that asks for it is skipped.
+      update_manifest: ${{ steps.updates.outputs.update_manifest }}
 
     steps:
       - name: Checkout
@@ -81,6 +86,27 @@ jobs:
           pnpm test
           pnpm typecheck
 
+      # Off until the owner has made the signing key and set the repository
+      # variable UPDATER_SIGNING_ENABLED (RELEASE.md, "In-app updates"). Until
+      # then this step, the Mac update archive and the last job do not run.
+      - name: Decide whether this release gets update files
+        id: updates
+        if: vars.UPDATER_SIGNING_ENABLED == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          scripts=scripts
+          if [ '${{ github.event_name }}' = workflow_dispatch ]; then
+            scripts=.release-tooling/scripts
+          fi
+          node "$scripts/updater-release-state.mjs" before-build "$RELEASE_TAG"
+          # Better here than after an hour of building and an approval.
+          if grep -qx 'update_manifest=true' "$GITHUB_OUTPUT"; then
+            node "$scripts/updater-manifest.mjs" public-key --config apps/desktop/src-tauri/tauri.conf.json
+          fi
+
   build:
     needs: release-gate
     strategy:
@@ -116,6 +142,7 @@ jobs:
     # that step's `if:`, so gating the import on it would silently never run.
     env:
       WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      UPDATE_MANIFEST: ${{ needs.release-gate.outputs.update_manifest }}
 
     steps:
       - name: Checkout
@@ -353,25 +380,49 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        # No TAURI_SIGNING_PRIVATE_KEY: there is no `plugins.updater` block in
-        # tauri.conf.json, so no signature was ever produced and the key was
-        # decoration. There is deliberately no updater either, a proctored
-        # client that can silently change itself between the readiness check
-        # and the contest is a liability. The API version-gates old builds
-        # instead, with a 426 naming the download.
+        # No update signing key here, and no createUpdaterArtifacts in
+        # tauri.conf.json: with that switch every build without the key fails,
+        # also those of forks, pull requests, the Store and developers. The
+        # last job of this file signs, and it alone can read the key.
+        #
+        # The rule for updates: the candidate starts every one, and none is
+        # possible between the start of setup and the end of the contest. So
+        # the program that passed the checks is the one that sits the exam.
+        # The API still refuses builds that are too old, with a 426 naming the
+        # download.
+        #
+        # `--bundles app,dmg` keeps the finished .app beside the .dmg, which
+        # the update archive is made from. Without it Tauri deletes the .app.
         # `--config` overlays the thumbprint only when one exists, so an
         # unsigned build stays byte-for-byte the build it is today rather
         # than taking a different code path that is never exercised.
         shell: bash
         run: |
+          bundles=""
+          if [ "$RUNNER_OS" = macOS ] && [ "$UPDATE_MANIFEST" = true ]; then
+            bundles="--bundles app,dmg"
+          fi
           if [ -n "${TAURI_WINDOWS_THUMBPRINT:-}" ]; then
             echo "signing with certificate ${TAURI_WINDOWS_THUMBPRINT}"
             overlay="{\"bundle\":{\"windows\":{\"certificateThumbprint\":\"${TAURI_WINDOWS_THUMBPRINT}\"}}}"
             pnpm tauri build --target ${{ matrix.target }} --config "$overlay"
           else
             echo "::warning::no signing certificate: this build is UNSIGNED and will trip SmartScreen"
-            pnpm tauri build --target ${{ matrix.target }}
+            # shellcheck disable=SC2086
+            pnpm tauri build --target ${{ matrix.target }} $bundles
           fi
+
+      # The bundler marks each program with its package kind and only warns
+      # when that fails. The Linux packages are checked in the next step.
+      - name: Check the package marks of the Windows installers
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          checker=scripts/check-windows-packages.mjs
+          if [ '${{ github.event_name }}' = workflow_dispatch ]; then
+            checker=.release-tooling/scripts/check-windows-packages.mjs
+          fi
+          node "$checker" "target/${{ matrix.target }}/release/bundle"
 
       - name: Validate Linux package payloads
         if: runner.os == 'Linux'
@@ -392,8 +443,10 @@ jobs:
               # than accepting a different executable by build-ID alone.
               rewriter_dir=$(mktemp -d)
               trap 'rm -rf "$rewriter_dir"' EXIT
-              linuxdeploy="${XDG_CACHE_HOME:-$HOME/.cache}/tauri/linuxdeploy-x86_64.AppImage"
-              (cd "$rewriter_dir" && "$linuxdeploy" --appimage-extract >/dev/null)
+              # The bundler keeps the linuxdeploy it ran beside the AppImage.
+              linuxdeploy=("$PWD/target/${{ matrix.target }}/release/bundle/appimage/tools"/linuxdeploy-*-x86_64.AppImage)
+              [ "${#linuxdeploy[@]}" -eq 1 ] || { echo "Expected the linuxdeploy that built the AppImage"; exit 1; }
+              (cd "$rewriter_dir" && "${linuxdeploy[0]}" --appimage-extract >/dev/null)
               validation_args=(--appimage-patchelf "$rewriter_dir/squashfs-root/usr/bin/patchelf")
             fi
             if ! python3 scripts/validate-linux-artifact.py "${packages[0]}" "${validation_args[@]}" > "artifact-validation/$format.json"; then
@@ -439,7 +492,18 @@ jobs:
           arch=x86_64
           [ '${{ matrix.target }}' != aarch64-apple-darwin ] || arch=arm64
           version=$(node -p "require('./apps/web/package.json').version")
-          python3 "$verifier" --dmg "${dmgs[0]}" \
+          minimum=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').bundle.macOS.minimumSystemVersion")
+          python3 "$verifier" --dmg "${dmgs[0]}" --minimum-macos "$minimum" \
+            --version "$version" --arch "$arch" --team "$EXPECTED_APPLE_TEAM"
+          [ "$UPDATE_MANIFEST" = true ] || exit 0
+
+          # The same app again, packed for the updater, with its processor in
+          # the name. Checked as an installed copy would unpack it.
+          packer="${verifier%verify-macos-release.py}pack-macos-update.py"
+          bundle=target/${{ matrix.target }}/release/bundle/macos
+          archive=$(python3 "$packer" --app "$bundle/AMS Access.app" \
+            --version "$version" --arch "$arch" --out "$bundle")
+          python3 "$verifier" --update "$archive" --minimum-macos "$minimum" \
             --version "$version" --arch "$arch" --team "$EXPECTED_APPLE_TEAM"
 
       - name: Collect artifact paths
@@ -448,8 +512,8 @@ jobs:
           TARGET="${{ matrix.target }}"
           BASE="target/${TARGET}/release/bundle"
           FILES=""
-          # No *.sig globs: without an updater config Tauri never produces
-          # one, so they matched nothing while looking like they did.
+          # No *.sig globs: the builds do not sign updates. The signatures are
+          # made by the last job and travel inside latest.json.
           #
           # Linux. `rpm` is in bundle.targets and was built on every release
           # and then discarded, because it was never collected here.
@@ -463,19 +527,22 @@ jobs:
                    "${BASE}"/nsis/*-setup.exe; do
             [ -f "$f" ] && FILES="${FILES}${f}"$'\n'
           done
-          # macOS. The .dmg only, `macos/*.app.tar.gz` exists solely to feed
-          # the updater, and there is no updater.
-          for f in "${BASE}"/dmg/*.dmg; do
+          # macOS. The .dmg is what people download by hand. The .app.tar.gz
+          # is what an installed app updates from; it exists only while signed
+          # updates are switched on.
+          for f in "${BASE}"/dmg/*.dmg \
+                   "${BASE}"/macos/*.app.tar.gz; do
             [ -f "$f" ] && FILES="${FILES}${f}"$'\n'
           done
           echo "RELEASE_FILES<<EOF" >> "$GITHUB_ENV"
           echo "$FILES" >> "$GITHUB_ENV"
           echo "EOF" >> "$GITHUB_ENV"
 
-      # Windows installers are unsigned, so SmartScreen will warn and the exe
-      # asks for administrator (build.rs sets requireAdministrator). A
-      # candidate has no way to tell that apart from malware except by
-      # checking the hash, so publish it.
+      # Windows installers are unsigned, so SmartScreen will warn, and the
+      # installer asks for administrator with an unknown publisher. (The app
+      # itself does not: build.rs marks it asInvoker.) A candidate has no way
+      # to tell that apart from malware except by checking the hash, so
+      # publish it.
       #
       # Written to a per-target *file* and uploaded as an asset rather than
       # inlined into the release body. Each matrix job writes the body, so the
@@ -524,3 +591,124 @@ jobs:
           body_path: CHANGELOG.md
           fail_on_unmatched_files: false
           files: ${{ env.RELEASE_FILES }}
+
+      # The last job compares the draft with these lists. It takes them from
+      # this run and not from the draft, because a draft can be edited by hand
+      # while the job waits for its approval.
+      - name: Hand the checksums to the signing job
+        if: env.UPDATE_MANIFEST == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sums-${{ matrix.target }}
+          path: SHA256SUMS-${{ matrix.target }}.txt
+          if-no-files-found: error
+          overwrite: true
+
+  # Signs the update files and uploads latest.json, the last file of a release.
+  # An installed app that finds no latest.json offers the download page, so
+  # whatever fails here costs the in-app update and nothing else.
+  #
+  # This is the only job that can read the signing key. The key lives in the
+  # protected environment `updater-signing`, which a reviewer has to approve
+  # for every run. The secrets have their own names, so an old repository
+  # secret of the same purpose can never be picked up by mistake.
+  #
+  # Skipped, without asking anybody, unless all builds passed, the owner has
+  # switched signed updates on, and the release is still a draft.
+  updater-manifest:
+    name: Sign updates and write latest.json
+    needs: [release-gate, build]
+    if: vars.UPDATER_SIGNING_ENABLED == 'true' && needs.release-gate.outputs.update_manifest == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    environment: updater-signing
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+      SCRIPTS: ${{ github.event_name == 'workflow_dispatch' && '.release-tooling/scripts' || 'scripts' }}
+
+    # Actions are pinned to a commit here, because this machine sees the key.
+    # Nothing but the signing tool is installed, from a lock file with hashes.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+          persist-credentials: false
+
+      - name: Checkout release repair tooling
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Download the checksums of this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-sums-*
+          merge-multiple: true
+          path: release-sums
+
+      - name: Download the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          node "$SCRIPTS/updater-release-state.mjs" before-upload "$RELEASE_TAG"
+          gh release download "$RELEASE_TAG" --dir release-files
+
+      # Before signing: the key must never touch a file that is not ours.
+      - name: Check that the draft holds what this run built
+        run: |
+          node "$SCRIPTS/updater-manifest.mjs" check \
+            --version "${RELEASE_TAG#v}" --tag "$RELEASE_TAG" \
+            --dir release-files --sums release-sums \
+            --config apps/desktop/src-tauri/tauri.conf.json \
+            --requirements scripts/package-requirements.json
+
+      - name: Install the signing tool
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix "$SCRIPTS/updater-signer"
+
+      - name: Sign the update files
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATER_SIGNING_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "::error::The environment updater-signing does not hold the key and its password (RELEASE.md)"
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          names=$(node "$SCRIPTS/updater-manifest.mjs" names --version "$version")
+          while IFS= read -r name; do
+            "$SCRIPTS/updater-signer/node_modules/.bin/tauri" signer sign \
+              --app-version "$version" "release-files/$name" < /dev/null
+          done <<< "$names"
+
+      - name: Check the signatures and write latest.json
+        run: |
+          node "$SCRIPTS/updater-manifest.mjs" write \
+            --version "${RELEASE_TAG#v}" --tag "$RELEASE_TAG" \
+            --dir release-files --sums release-sums \
+            --config apps/desktop/src-tauri/tauri.conf.json \
+            --requirements scripts/package-requirements.json \
+            --out latest.json
+          cat latest.json
+
+      # Last. No --clobber: an existing latest.json is never replaced.
+      - name: Upload latest.json to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          node "$SCRIPTS/updater-release-state.mjs" before-upload "$RELEASE_TAG"
+          gh release upload "$RELEASE_TAG" latest.json

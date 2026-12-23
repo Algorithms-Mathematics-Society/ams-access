@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import vm from "node:vm";
+import { openProbeChannel, PROBE_PORT } from "./probe-channel.mjs";
+
+const PAGE = readFileSync(path.join(import.meta.dirname, "../probe-app/page/probe.js"), "utf8");
+
+/** Run the real page script against a stand-in for the app's command bridge. */
+function openPage(port, commands) {
+  const state = {};
+  let open = true;
+  const invoke = async (command, args) => {
+    if (!(command in commands)) throw `unknown command ${command}`;
+    return commands[command](args);
+  };
+  vm.runInNewContext(PAGE.replace(String(PROBE_PORT), String(port)), {
+    crypto,
+    location: { href: "tauri://localhost" },
+    navigator: { userAgent: "test" },
+    document: { getElementById: () => state },
+    window: { __TAURI__: { core: { invoke } } },
+    // A closed page makes no more requests and never wakes up again.
+    fetch: (...args) => (open ? fetch(...args) : new Promise(() => {})),
+    setTimeout,
+  });
+  return { state, close: () => (open = false) };
+}
+
+test("carries commands to the page and results back", async () => {
+  const channel = await openProbeChannel({ port: 0, pollMs: 100 });
+  const page = openPage(channel.port, {
+    get_platform: () => ({ os: "macos" }),
+    double: ({ value }) => value * 2,
+    nothing: () => undefined,
+  });
+  try {
+    const hello = await channel.nextPage(0);
+    assert.equal(hello.href, "tauri://localhost");
+    assert.equal(hello.bridge, "function");
+    assert.deepEqual(await channel.invoke("get_platform"), { os: "macos" });
+    assert.equal(await channel.invoke("double", { value: 21 }), 42);
+    assert.equal(await channel.invoke("nothing"), null);
+    await assert.rejects(channel.invoke("missing"), /unknown command missing/);
+  } finally {
+    page.close();
+    await channel.close();
+  }
+});
+
+test("a restarted app is a new page, and a lost command does not reach it", async () => {
+  const channel = await openProbeChannel({ port: 0, pollMs: 50 });
+  const seen = [];
+  const commands = { note: ({ text }) => seen.push(text) };
+  try {
+    await assert.rejects(channel.invoke("note", { text: "lost" }, 100), /no answer within 100 ms/);
+    const first = openPage(channel.port, commands);
+    await channel.nextPage(0);
+    await channel.invoke("note", { text: "one" });
+    first.close();
+    const pages = channel.pageCount();
+    const second = openPage(channel.port, commands);
+    await channel.nextPage(pages);
+    second.close();
+    assert.deepEqual(seen, ["one"]);
+  } finally {
+    await channel.close();
+  }
+});

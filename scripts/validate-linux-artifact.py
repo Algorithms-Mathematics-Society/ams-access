@@ -71,6 +71,12 @@ APPIMAGE_VOICE_LIBRARIES = (
 # NSS opens these from the directory libnss3 was loaded from, so a copy
 # anywhere else in the image does not make the bundled libnss3 use it.
 APPIMAGE_NSS_DYNAMIC_MODULES = ("libsoftokn3.so", "libfreeblpriv3.so")
+# What the last release asked for, in full. See the note inside the file.
+REQUIREMENTS = json.loads((REPO / "scripts/package-requirements.json").read_text())
+# The bundler writes this mark into the program and only prints a warning when
+# it fails. A program without it could not tell which update is meant for it.
+PACKAGE_MARK = re.compile(rb"__TAURI_BUNDLE_TYPE_VAR_([A-Z]{3})")
+EXPECTED_MARK = {"deb": "DEB", "rpm": "RPM", "appimage": "APP"}
 FORBIDDEN_DEPENDENCIES = {
     "rpm": ("xorg-x11-server-utils",),
 }
@@ -204,6 +210,41 @@ def dependency_present(metadata: str, name: str) -> bool:
         rf"(?<![{package_char}]){re.escape(name)}(?![{package_char}])", metadata
     ) is not None
 
+def package_marks(program: Path) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for found in PACKAGE_MARK.findall(program.read_bytes()):
+        counts[found.decode()] = counts.get(found.decode(), 0) + 1
+    return counts
+
+def marked_as(counts: dict[str, int], expected: str) -> bool:
+    # Counted, not only searched: some compiler settings keep the names of all
+    # kinds in the program for comparison, once each. The real mark comes on top.
+    own = counts.get(expected, 0)
+    return own > 0 and "UNK" not in counts and all(
+        count < own for mark, count in counts.items() if mark != expected
+    )
+
+def dependency_set(kind: str, metadata: str) -> set[str]:
+    entries = metadata.split(",") if kind == "deb" else metadata.splitlines()
+    names = {re.sub(r"\s+", " ", entry).strip() for entry in entries}
+    # rpmlib(...) describes the package file format, not the computer.
+    return {name for name in names if name and not name.startswith("rpmlib(")}
+
+def newest_glibc(root: Path) -> tuple[tuple[int, ...], str]:
+    """The newest glibc that any program or library in the tree asks for."""
+    newest: tuple[tuple[int, ...], str] = ((0,), "")
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        data = path.read_bytes()
+        if data[:4] != b"\x7fELF":
+            continue
+        for found in re.findall(rb"GLIBC_(\d+(?:\.\d+)+)", data):
+            version = tuple(int(part) for part in found.split(b"."))
+            if version > newest[0]:
+                newest = (version, str(path.relative_to(root)))
+    return newest
+
 def inspect_tree(
     root: Path,
     kind: str,
@@ -253,6 +294,12 @@ def inspect_tree(
     main_path = root / "usr/bin/ams-access"
     main_ok = main_path.is_file() and os.access(main_path, os.X_OK) and elf_x86_64(main_path)
     check("main:x86_64-executable", main_ok, str(main_path.relative_to(root)))
+    marks = package_marks(main_path) if main_path.is_file() else {}
+    check(
+        "main:package-mark",
+        marked_as(marks, EXPECTED_MARK[kind]),
+        {"expected": EXPECTED_MARK[kind], "found": marks},
+    )
 
     if kind == "deb":
         for hook in ("postinst", "prerm"):
@@ -286,7 +333,24 @@ def inspect_tree(
                 "forbidden": forbidden,
             },
         )
+        # A new dependency can leave an update half installed, so a change must
+        # be a decision: edit scripts/package-requirements.json with it.
+        now, before = dependency_set(kind, deps), set(REQUIREMENTS["dependencies"][kind])
+        check(
+            "dependencies:same-as-last-release",
+            now == before,
+            {"added": sorted(now - before), "removed": sorted(before - now)},
+        )
     else:
+        # latest.json announces this number, and an older system is told to stay
+        # on the version it has.
+        limit = tuple(int(part) for part in REQUIREMENTS["appimage_glibc"].split("."))
+        newest, needed_by = newest_glibc(root)
+        check(
+            "appimage:glibc",
+            newest <= limit,
+            {"limit": REQUIREMENTS["appimage_glibc"], "newest": ".".join(map(str, newest)), "needed_by": needed_by},
+        )
         # Presence is necessary but not proof of loadability or a real relay call.
         for name, library in APPIMAGE_MEDIA_PLUGINS.items():
             plugins = [p for p in root.rglob(library) if p.is_file()]

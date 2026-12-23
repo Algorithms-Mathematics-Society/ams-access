@@ -23,6 +23,14 @@ def write_elf(path: Path, machine: int = 62):
     path.write_bytes(data)
     path.chmod(0o755)
 
+def mark(program: Path, *marks: str):
+    """Write the bundler's package marks into a fixture program."""
+    data = program.read_bytes()
+    program.write_bytes(data + b"".join(b"__TAURI_BUNDLE_TYPE_VAR_" + name.encode() for name in marks))
+
+def full_dependencies(kind: str) -> list[str]:
+    return list(validator.REQUIREMENTS["dependencies"][kind])
+
 def squashfs_superblock(bytes_used: int = 96) -> bytes:
     data = bytearray(96)
     data[:4] = b"hsqs"
@@ -104,7 +112,7 @@ class ArtifactValidatorTests(unittest.TestCase):
                 ["rpm", "-K", "--nosignature", str(artifact)]
             )
 
-    def make_tree(self, base: Path):
+    def make_tree(self, base: Path, marks: tuple[str, ...] | None = None):
         root, control, expected_root = base / "root", base / "control", base / "expected"
         root.mkdir(); control.mkdir(); expected_root.mkdir()
         expected = {}
@@ -123,6 +131,8 @@ class ArtifactValidatorTests(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
         write_elf(root / "usr/bin/ams-access")
+        if marks is not None:
+            mark(root / "usr/bin/ams-access", *marks)
         for library in validator.APPIMAGE_VOICE_LIBRARIES:
             bundled = root / "usr/lib" / library
             bundled.write_bytes(b"fixture")
@@ -132,7 +142,11 @@ class ArtifactValidatorTests(unittest.TestCase):
 
     def inspect(self, root, control, expected, kind="deb", metadata=None):
         if metadata is None and kind == "deb":
-            metadata = {"dependencies": ", ".join(validator.REQUIRED_DEPENDENCIES["deb"])}
+            metadata = {"dependencies": ", ".join(full_dependencies("deb"))}
+        # Tests about something else get the mark that the bundler would write.
+        main = root / "usr/bin/ams-access"
+        if main.exists() and b"__TAURI_BUNDLE_TYPE_VAR_" not in main.read_bytes():
+            mark(main, validator.EXPECTED_MARK[kind])
         return validator.inspect_tree(root, kind, metadata or {}, control, expected)
 
     def test_deb_tree_accepts_exact_resources_elf_hooks_and_dependencies(self):
@@ -191,7 +205,7 @@ class ArtifactValidatorTests(unittest.TestCase):
     def test_appimage_accepts_only_exact_trusted_rewriter_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            root, control, expected = self.make_tree(base)
+            root, control, expected = self.make_tree(base, marks=("APP",))
             packaged_helper = next(root.rglob("ams-access-networkhelper"))
             packaged_helper.write_bytes(packaged_helper.read_bytes() + b"RUNPATH:$ORIGIN")
             packaged_voice = next(root.rglob("ams-linux-voice-worker"))
@@ -219,7 +233,7 @@ class ArtifactValidatorTests(unittest.TestCase):
     def test_appimage_rewriter_does_not_accept_other_binary_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            root, control, expected = self.make_tree(base)
+            root, control, expected = self.make_tree(base, marks=("APP",))
             packaged_helper = next(root.rglob("ams-access-networkhelper"))
             packaged_helper.write_bytes(packaged_helper.read_bytes() + b"RUNPATH:$ORIGIN-tampered")
             packaged_voice = next(root.rglob("ams-linux-voice-worker"))
@@ -367,7 +381,7 @@ class ArtifactValidatorTests(unittest.TestCase):
             + "\npreuninstall scriptlet (using /bin/sh):\n" + prerm
         )
         return {
-            "dependencies": "\n".join(validator.REQUIRED_DEPENDENCIES["rpm"]),
+            "dependencies": "\n".join(full_dependencies("rpm")),
             "scripts": scripts,
         }
 
@@ -426,6 +440,87 @@ class ArtifactValidatorTests(unittest.TestCase):
             failed = {item["name"] for item in result["checks"] if not item["ok"]}
             self.assertIn("hook:postinstall", failed)
             self.assertIn("hook:preremove", failed)
+
+    def failed(self, result):
+        return {item["name"] for item in result["checks"] if not item["ok"]}
+
+    def test_program_must_carry_the_mark_of_its_own_package(self):
+        cases = [
+            ("deb", ("DEB",), True),
+            ("rpm", ("RPM",), True),
+            ("appimage", ("APP",), True),
+            # The compiler may keep every name once, for comparison.
+            ("deb", ("DEB", "DEB", "RPM", "APP", "MSI", "NSS"), True),
+            ("deb", ("RPM", "DEB", "RPM", "APP", "MSI", "NSS"), False),
+            ("deb", ("UNK", "DEB", "RPM", "APP", "MSI", "NSS"), False),
+            ("deb", ("UNK",), False),
+            ("deb", ("UNK", "DEB", "DEB"), False),
+            ("deb", ("RPM",), False),
+            ("rpm", ("DEB",), False),
+            ("appimage", ("DEB",), False),
+            ("appimage", (), False),
+        ]
+        for kind, marks, accepted in cases:
+            with self.subTest(kind=kind, marks=marks), tempfile.TemporaryDirectory() as tmp:
+                root, control, expected = self.make_tree(Path(tmp), marks=marks)
+                metadata = {"dependencies": ""}
+                result = validator.inspect_tree(root, kind, metadata, control, expected)
+                self.assertEqual(not accepted, "main:package-mark" in self.failed(result))
+
+    def test_changed_dependencies_need_a_decision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, control, expected = self.make_tree(Path(tmp))
+            for kind, separator in (("deb", ", "), ("rpm", "\n")):
+                known = full_dependencies(kind)
+                metadata = self.rpm_metadata() if kind == "rpm" else {}
+                for changed, added, removed in (
+                    (known, [], []),
+                    (known + ["libnew1"], ["libnew1"], []),
+                    ([name for name in known if name != "xdotool"], [], ["xdotool"]),
+                ):
+                    with self.subTest(kind=kind, added=added, removed=removed):
+                        metadata["dependencies"] = separator.join(changed)
+                        result = self.inspect(root, control, expected, kind, metadata)
+                        check = next(
+                            item for item in result["checks"]
+                            if item["name"] == "dependencies:same-as-last-release"
+                        )
+                        self.assertEqual(not added and not removed, check["ok"])
+                        self.assertEqual({"added": added, "removed": removed}, check["detail"])
+
+    def test_dependency_lists_are_read_as_the_tools_print_them(self):
+        self.assertEqual(
+            {"libgtk-3-0", "pkexec | policykit-1"},
+            validator.dependency_set("deb", "libgtk-3-0, pkexec  | policykit-1, libgtk-3-0"),
+        )
+        self.assertEqual(
+            {"gtk3", "libgtk-3.so.0()(64bit)"},
+            validator.dependency_set(
+                "rpm", "gtk3\nlibgtk-3.so.0()(64bit)\nrpmlib(FileDigests) = 4.6.0-1\n"
+            ),
+        )
+
+    def test_declared_dependencies_are_the_ones_of_the_last_release(self):
+        # The same question as above, asked of tauri.conf.json, so a pull
+        # request hears about it before any package is built.
+        config = validator.json.loads((validator.TAURI / "tauri.conf.json").read_text())
+        for kind in ("deb", "rpm"):
+            declared = set(config["bundle"]["linux"][kind]["depends"])
+            # The Tauri tools add the two system libraries to the rpm by themselves.
+            added = {name for name in full_dependencies(kind) if name.endswith("()(64bit)")}
+            self.assertEqual(set(full_dependencies(kind)), declared | added)
+
+    def test_appimage_must_run_on_the_announced_glibc(self):
+        for needed, accepted in ((b"GLIBC_2.35", True), (b"GLIBC_2.4", True), (b"GLIBC_2.38", False)):
+            with self.subTest(needed=needed), tempfile.TemporaryDirectory() as tmp:
+                root, control, expected = self.make_appimage_tree(Path(tmp))
+                library = root / "usr/lib/libexample.so"
+                write_elf(library)
+                library.write_bytes(library.read_bytes() + needed + b"\0")
+                # Text that only mentions a version asks for nothing.
+                (root / "usr/lib/readme.txt").write_text("built with GLIBC_2.99")
+                failed = self.failed(self.inspect(root, control, expected, "appimage"))
+                self.assertEqual(set() if accepted else {"appimage:glibc"}, failed)
 
     def test_format_rejects_unrecognized_artifact(self):
         with self.assertRaises(ValueError):

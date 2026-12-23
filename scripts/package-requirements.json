@@ -1,0 +1,49 @@
+{
+  "//": "What the packages of the last release ask of a computer. scripts/validate-linux-artifact.py and scripts/updater-manifest.mjs read this file. Change it only on purpose, together with the change that needs it, and say so in the release notes: an installed copy may not be able to run a build that asks for more.",
+  "windows_minimum": "10.0.17763",
+  "appimage_glibc": "2.35",
+  "dependencies": {
+    "deb": [
+      "ca-certificates",
+      "gstreamer1.0-nice",
+      "gstreamer1.0-plugins-bad",
+      "gstreamer1.0-plugins-base",
+      "gstreamer1.0-plugins-good",
+      "gstreamer1.0-pulseaudio",
+      "iptables",
+      "kmod",
+      "libglib2.0-bin",
+      "libgstreamer-plugins-bad1.0-0",
+      "libgstreamer-plugins-base1.0-0",
+      "libgstreamer1.0-0",
+      "libgtk-3-0",
+      "libnice10",
+      "libwebkit2gtk-4.1-0",
+      "pkexec | policykit-1",
+      "procps",
+      "wmctrl",
+      "xdotool",
+      "xinput"
+    ],
+    "rpm": [
+      "ca-certificates",
+      "coreutils",
+      "glib-networking",
+      "glib2",
+      "gstreamer1-plugins-bad-free",
+      "gstreamer1-plugins-base",
+      "gstreamer1-plugins-good",
+      "gtk3",
+      "iptables",
+      "kmod",
+      "libgtk-3.so.0()(64bit)",
+      "libnice-gstreamer1",
+      "libwebkit2gtk-4.1.so.0()(64bit)",
+      "polkit",
+      "procps-ng",
+      "webkit2gtk4.1",
+      "wmctrl",
+      "xdotool"
+    ]
+  }
+}

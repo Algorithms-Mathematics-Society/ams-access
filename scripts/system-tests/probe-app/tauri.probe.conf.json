@@ -1,0 +1,14 @@
+{
+  "build": {
+    "frontendDist": "../../../scripts/system-tests/probe-app/page",
+    "beforeBuildCommand": null
+  },
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; connect-src 'self' http://localhost:47615; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "macOS": { "exceptionDomain": "localhost" }
+  }
+}
