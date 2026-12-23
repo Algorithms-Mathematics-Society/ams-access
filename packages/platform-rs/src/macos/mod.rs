@@ -1038,6 +1038,34 @@ fn check_input_monitoring_permission() -> bool {
     unsafe { CGPreflightListenEventAccess() }
 }
 
+/// The major version of macOS, asked of the kernel.
+fn major_version() -> Option<u32> {
+    let mut version = [0u8; 32];
+    let mut size = version.len();
+    // SAFETY: the kernel writes at most `size` bytes into `version`.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            version.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let version = std::str::from_utf8(version.get(..size)?).ok()?;
+    (status == 0).then(|| version.split('.').next()?.parse().ok())?
+}
+
+/// macOS 13 gave the Sharing pane a new name. The old names of the privacy panes
+/// still work there.
+fn sharing_pane(major: Option<u32>) -> &'static str {
+    if major.is_some_and(|major| major < 13) {
+        "x-apple.systempreferences:com.apple.preferences.sharing"
+    } else {
+        "x-apple.systempreferences:com.apple.Sharing-Settings.extension"
+    }
+}
+
 /// Open the System Settings pane the candidate needs for `section`.
 pub fn open_privacy_pane(section: &str) -> Result<(), String> {
     let url = match section {
@@ -1054,7 +1082,7 @@ pub fn open_privacy_pane(section: &str) -> Result<(), String> {
         "microphone" => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
         }
-        "sharing" => "x-apple.systempreferences:com.apple.Sharing-Settings.extension",
+        "sharing" => sharing_pane(major_version()),
         other => return Err(format!("unknown settings section: {other}")),
     };
     Command::new("/usr/bin/open")
@@ -2520,6 +2548,21 @@ mod tests {
         assert!(boot_time().is_some_and(|boot| boot.starts_with("{ sec = ")));
         // Not caffeinate, so this very process must survive it.
         kill_if_caffeinate(std::process::id());
+    }
+
+    #[test]
+    fn each_macos_gets_the_name_of_its_own_sharing_pane() {
+        let output = Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .unwrap();
+        let version = String::from_utf8(output.stdout).unwrap();
+        let major = version.split('.').next().unwrap().parse().ok();
+        assert_eq!(major_version(), major);
+        assert!(sharing_pane(Some(12)).ends_with("com.apple.preferences.sharing"));
+        for newer in [Some(13), Some(26), None] {
+            assert!(sharing_pane(newer).ends_with("Sharing-Settings.extension"));
+        }
     }
 
     #[test]
