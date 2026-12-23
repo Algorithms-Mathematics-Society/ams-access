@@ -1366,8 +1366,9 @@ fn json_err(msg: &str) -> String {
 
 // ── macOS firewall (pfctl) ────────────────────────────────────────────────────
 
-/// Every link-local address, as pf(4) compares it. The kernel keeps the number
-/// of the interface inside such an address, so one address never matches.
+/// Every link-local address. The kernel writes the number of the interface into
+/// such an address and, in the sources of macOS 11, 12 and the current one,
+/// takes it out before pf sees an outgoing packet. The range matches either way.
 #[cfg(any(target_os = "macos", test))]
 const LINK_LOCAL: &str = "fe80::/10";
 
@@ -1441,14 +1442,20 @@ fn pf_rules(ips: &[String], dns: &[String], relays: &[String]) -> String {
     // rule after it passes the packets of those connections.
     //
     // IPv6 is held to the same tables. Some networks have IPv6 DNS servers only
-    // or no IPv4 at all (NAT64, as behind some phone hotspots). ICMPv6 133, 135 and 136 are how
-    // a Mac finds the router of a network it joins; they stay on the local link.
+    // or no IPv4 at all (NAT64, as behind some phone hotspots).
+    //
+    // IPv6 needs messages of its own, all on the local link (RFC 4890, 4.4.1).
+    // ICMPv6 133, 135 and 136 find the router and the neighbours. 131, 132 and 143
+    // name the groups this Mac listens to; some switches pass on the router's
+    // questions only to those. DHCPv6 hands out addresses and DNS servers on some
+    // networks, and unlike the IPv4 broadcast it goes through pf.
     format!(
         "{allowed_table}\n\
          {dns_table}\n\
          {relay_table}\n\
          pass out quick on lo0 all\n\
-         pass out quick inet6 proto icmp6 all icmp6-type {{ 133, 135, 136 }} no state\n\
+         pass out quick inet6 proto icmp6 all icmp6-type {{ 131, 132, 133, 135, 136, 143 }} no state\n\
+         pass out quick inet6 proto udp from any port 546 to ff02::1:2 port 547 no state\n\
          pass out quick proto {{ udp tcp }} to <ams_dns> port 53\n\
          pass out quick proto tcp to <ams_dns> port 853\n\
          pass out quick proto udp to <ams_relay> port 3478\n\
@@ -2359,10 +2366,13 @@ mod bounded_firewall_tests {
         let to_tables = lines.iter().filter(|line| line.contains(" to <"));
         assert!(to_tables.clone().count() == 6);
         assert!(to_tables.into_iter().all(|line| !line.contains(" inet")));
-        // Joining a network needs router solicitation; echo stays closed.
-        assert!(lines.contains(
-            &"pass out quick inet6 proto icmp6 all icmp6-type { 133, 135, 136 } no state"
-        ));
+        // Joining and staying on a network; echo stays closed.
+        for line in [
+            "pass out quick inet6 proto icmp6 all icmp6-type { 131, 132, 133, 135, 136, 143 } no state",
+            "pass out quick inet6 proto udp from any port 546 to ff02::1:2 port 547 no state",
+        ] {
+            assert!(lines.contains(&line), "{line} in {rules}");
+        }
         assert!(lines.ends_with(&["block out quick inet all", "block out quick inet6 all"]));
     }
 
