@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import test, { beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
-import { emptyStoppedPreviews, retirePreview, showCamera } from "./camera-preview.ts";
+import {
+  emptyStoppedPreviews,
+  retirePreview,
+  reusablePreview,
+  showCamera,
+} from "./camera-preview.ts";
+import { CameraTimeoutError, startCameraPreview } from "./camera-readiness.ts";
 import { createCameraSession } from "./camera-session.ts";
 import "./fake-media-stream.mjs";
 
@@ -70,6 +76,64 @@ test("showing the same camera again keeps the source", () => {
   showCamera(video, new MediaStream([next]));
   assert.deepEqual(video.srcObject.getTracks(), [next]);
   next.stop();
+});
+
+test("a camera that comes back from a mute gets a new source on macOS and Windows", () => {
+  for (const platform of ["MacIntel", "Win32"]) {
+    onPlatform(platform);
+    const camera = track();
+    const video = preview();
+    const stream = new MediaStream([camera]);
+    showCamera(video, stream);
+    showCamera(video, stream);
+    assert.equal(video.sources.length, 1, "the same stream is not started again");
+    assert.equal(showCamera(video, new MediaStream([camera])), false);
+    assert.equal(video.sources.length, 2, platform);
+  }
+});
+
+test("on Linux it keeps its source and counts as ready only with a new frame", async () => {
+  const camera = track();
+  const video = Object.assign(preview(), {
+    readyState: 4,
+    videoWidth: 640,
+    videoHeight: 480,
+    currentTime: 7,
+  });
+  await startCameraPreview(video, new MediaStream([camera]), 20);
+  const back = new MediaStream([camera]);
+  await assert.rejects(startCameraPreview(video, back, 20), CameraTimeoutError);
+  // Whoever asks next for the same stream is not told otherwise.
+  await assert.rejects(startCameraPreview(video, back, 20), CameraTimeoutError);
+  const moving = startCameraPreview(video, back, 500);
+  video.currentTime = 7.1;
+  await moving;
+  await startCameraPreview(video, back, 20);
+  assert.equal(video.sources.length, 1);
+
+  // Or the frame reports itself.
+  let frame;
+  let cancelled = 0;
+  video.requestVideoFrameCallback = (callback) => ((frame = callback), 0);
+  video.cancelVideoFrameCallback = () => cancelled++;
+  const again = startCameraPreview(video, new MediaStream([camera]), 500);
+  frame();
+  await again;
+  assert.equal(cancelled, 1);
+  camera.stop();
+});
+
+test("a detached preview is used again unless another camera runs in it", () => {
+  const camera = track();
+  const video = preview();
+  const stream = new MediaStream([camera]);
+  assert.equal(reusablePreview(null, stream), null);
+  showCamera(video, stream);
+  retirePreview(video);
+  assert.equal(reusablePreview(video, new MediaStream([camera])), video);
+  assert.equal(reusablePreview(video, new MediaStream([track()])), null);
+  camera.stop();
+  assert.equal(reusablePreview(video, new MediaStream([track()])), video);
 });
 
 test("a paused preview plays on for as long as the camera runs, also after it left the page", () => {

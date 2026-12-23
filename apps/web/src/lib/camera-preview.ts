@@ -29,6 +29,12 @@ function cameraIn(video: HTMLVideoElement): MediaStreamTrack | undefined {
   return (video.srcObject as MediaStream | null)?.getVideoTracks()[0];
 }
 
+/** The stream each preview was last given. */
+const given = new WeakMap<HTMLVideoElement, MediaStream>();
+
+/** Previews whose camera came back and has not shown a new frame yet. */
+const unproven = new WeakSet<HTMLVideoElement>();
+
 const isRunning = (video: HTMLVideoElement) => cameraIn(video)?.readyState === "live";
 
 function play(video: HTMLVideoElement): void {
@@ -47,20 +53,44 @@ function playOn(event: Event): void {
 
 /**
  * Show the stream's picture and keep it playing until the camera stops. A
- * preview that already shows this camera keeps its source.
+ * preview that already shows this stream keeps its source.
+ *
+ * The same camera in a new stream has been away for a while (muted: another
+ * application, sleep). It gets a new source, except on WebKitGTK, where a
+ * running camera must stay in its video. True there until `frameArrived`: the
+ * picture on screen may be the last one from before.
  */
-export function showCamera(video: HTMLVideoElement, stream: MediaStream): void {
+export function showCamera(video: HTMLVideoElement, stream: MediaStream): boolean {
   emptyStoppedPreviews();
   retired.delete(video);
   const tracks = stream.getVideoTracks();
-  if (!isRunning(video) || cameraIn(video) !== tracks[0]) {
+  const sameCamera = isRunning(video) && cameraIn(video) === tracks[0];
+  const cameBack = sameCamera && given.get(video) !== stream;
+  given.set(video, stream);
+  if (!sameCamera || (cameBack && !isWebKitGtk())) {
     video.srcObject = new MediaStream(tracks);
-  }
+    unproven.delete(video);
+  } else if (cameBack) unproven.add(video);
   if (isWebKitGtk()) {
     held.add(video);
     video.addEventListener("pause", playOn); // The same listener counts once.
   }
   play(video);
+  return unproven.has(video);
+}
+
+/** The picture on screen is from this stream. */
+export function frameArrived(video: HTMLVideoElement): void {
+  unproven.delete(video);
+}
+
+/** `video` when it can show this stream: no other camera is running in it. */
+export function reusablePreview(
+  video: HTMLVideoElement | null,
+  stream: MediaStream
+): HTMLVideoElement | null {
+  const free = video && (!isRunning(video) || cameraIn(video) === stream.getVideoTracks()[0]);
+  return free ? video : null;
 }
 
 /** The preview is not needed any more; its camera may still be. */

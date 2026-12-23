@@ -103,6 +103,15 @@ export type ObjectSample = {
   score: number;
 };
 
+const NO_SIMD =
+  "this web engine has no WebAssembly SIMD (macOS before 13.3), nothing the candidate can change";
+
+/** Why there is no phone detection, in one line for the staff. */
+export function objectMonitorFailure(error: unknown): string {
+  const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return text.trim().split("\n")[0].slice(0, 200) || "unknown error";
+}
+
 /**
  * Load the detector, or throw.
  *
@@ -112,6 +121,8 @@ export type ObjectSample = {
  */
 export async function loadObjectDetector(): Promise<ObjectDetector> {
   const vision = await import("@mediapipe/tasks-vision");
+  // Only the SIMD build is shipped (see scripts/setup-mediapipe.mjs).
+  if (!(await vision.FilesetResolver.isSimdSupported())) throw new Error(NO_SIMD);
   const files = await vision.FilesetResolver.forVisionTasks("/mediapipe/wasm");
   const detector = await vision.ObjectDetector.createFromOptions(files, {
     baseOptions: {

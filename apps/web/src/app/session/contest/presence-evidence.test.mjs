@@ -32,6 +32,7 @@ test("no-stream evidence states the missing measurement without claiming a face 
 // Execute the actual owning effect so late-loader cleanup cannot drift from production.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { objectMonitorFailure } from "../../../lib/object-watch.ts";
 import ts from "typescript";
 
 const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -50,7 +51,11 @@ const flushPresence = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 };
 
-function mountPresenceEffect(pendingKind, sessionIdRef = { current: "synthetic-session" }) {
+function mountPresenceEffect(
+  pendingKind,
+  sessionIdRef = { current: "synthetic-session" },
+  presenceVideoRef = { current: null }
+) {
   let resolveLoader, rejectLoader, cleanup, tick;
   const pending = new Promise((resolve, reject) => {
     resolveLoader = resolve;
@@ -61,6 +66,7 @@ function mountPresenceEffect(pendingKind, sessionIdRef = { current: "synthetic-s
     close: 0,
     sample: 0,
     objectSample: 0,
+    videos: 0,
     scheduled: 0,
     events: [],
     queued: [],
@@ -91,6 +97,7 @@ function mountPresenceEffect(pendingKind, sessionIdRef = { current: "synthetic-s
     cameraEnabledRef: { current: true },
     document: {
       createElement(tag) {
+        if (tag === "video") calls.videos++;
         return tag === "video"
           ? { play: async () => {}, srcObject: null, videoWidth: 128, videoHeight: 128 }
           : { getContext: () => ({ drawImage() {} }), toDataURL: () => null };
@@ -98,6 +105,9 @@ function mountPresenceEffect(pendingKind, sessionIdRef = { current: "synthetic-s
     },
     keepPlaying() {},
     showCamera() {},
+    presenceVideoRef,
+    reusablePreview: (video) => video,
+    objectMonitorFailure,
     retirePreview() {},
     PRESENCE_SAMPLE_MS: 5000,
     ANOMALY_STREAK: 3,
@@ -163,6 +173,23 @@ for (const kind of ["presence", "object"]) {
   });
 }
 
+test("twenty mutes of one camera use one presence video", () => {
+  const presenceVideoRef = { current: null };
+  let made = 0;
+  for (let i = 0; i < 20; i++) {
+    const h = mountPresenceEffect(null, undefined, presenceVideoRef);
+    h.cleanup();
+    made += h.calls.videos;
+  }
+  assert.equal(made, 1);
+});
+
+test("the reason phone detection is off is one short line", () => {
+  assert.equal(objectMonitorFailure(new Error("first line\nat x")), "first line");
+  assert.equal(objectMonitorFailure({}), "unknown error");
+  assert.equal(objectMonitorFailure("x".repeat(500)).length, 200);
+});
+
 test("loaded models remain owned until normal effect cleanup", async () => {
   const h = mountPresenceEffect(null);
   h.tick();
@@ -213,6 +240,10 @@ for (const kind of ["presence", "object"]) {
       kind === "presence" ? "presence_monitor_unavailable" : "object_monitor_unavailable"
     );
     assert.equal(h.calls.events[0].payload.severity, "info");
+    if (kind === "object") {
+      assert.match(h.calls.events[0].detail, /synthetic model load failure/, "staff see why");
+      assert.equal(h.calls.events[0].payload.reason, "synthetic model load failure");
+    }
     h.tick();
     await flushPresence();
     // C-05: recorded once. The native spool uploads it, so the webview

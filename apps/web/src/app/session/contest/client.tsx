@@ -83,10 +83,15 @@ import { clearQueryCache, fetchJson, postJsonKeepalive } from "@/lib/api-client"
 import { createWakeIncidentDelivery } from "./wake-incident-delivery";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
-import { retirePreview, showCamera } from "@/lib/camera-preview";
+import { retirePreview, reusablePreview, showCamera } from "@/lib/camera-preview";
 import { startCameraPreview } from "@/lib/camera-readiness";
 import { INTERVAL_MS, captureFrame, jitterOffset } from "@/lib/identity-photo";
-import { drawForObjects, loadObjectDetector, sampleObjects } from "@/lib/object-watch";
+import {
+  drawForObjects,
+  loadObjectDetector,
+  objectMonitorFailure,
+  sampleObjects,
+} from "@/lib/object-watch";
 import { isGatingRelaxed } from "@/lib/gating";
 import {
   loadPresenceDetector,
@@ -200,14 +205,12 @@ const TeamLobbyMembers = dynamic(
   { ssr: false }
 );
 // Mounted on the first "Ask docs" only, so it is not part of the entry load.
-const AssistantPanel = dynamic(
-  () => import("./components/AssistantPanel").then((module) => module.AssistantPanel),
-  { ssr: false }
+const AssistantPanel = lazyPanel("documentation assistant", () =>
+  import("./components/AssistantPanel").then((module) => module.AssistantPanel)
 );
 // Mounted when it is first opened, so not part of the entry load either.
-const ReferencePanel = dynamic(
-  () => import("./components/ReferencePanel").then((module) => module.ReferencePanel),
-  { ssr: false }
+const ReferencePanel = lazyPanel("documentation", () =>
+  import("./components/ReferencePanel").then((module) => module.ReferencePanel)
 );
 const TeamWorkspacePanel = dynamic(() => import("./components/TeamWorkspacePanel"), { ssr: false });
 const JudgeWorkspacePanel = dynamic(() => import("./components/JudgeWorkspacePanel"), {
@@ -221,6 +224,7 @@ const TeamVoiceControls = dynamic(
   () => import("./components/TeamVoiceControls").then((module) => module.TeamVoiceControls),
   { ssr: false }
 );
+import { lazyPanel } from "./components/lazy-panel";
 import { deriveSaveIndicator } from "./save-indicator";
 import { getSnapshot as getAppThemeSnapshot, useTheme } from "@/lib/theme";
 import {
@@ -1030,6 +1034,24 @@ export default function ContestPageClient() {
   useEffect(() => {
     if (referenceOpen) setReferenceMounted(true);
   }, [referenceOpen]);
+  // Fetched in a quiet moment, so that the first opening shows it at once.
+  const paperOnScreen = questions.length > 0;
+  useEffect(() => {
+    if (!paperOnScreen) return;
+    let idle = 0;
+    const timer = setTimeout(() => {
+      const preload = () => {
+        ReferencePanel.preload();
+        AssistantPanel.preload();
+      };
+      if (typeof requestIdleCallback === "function") idle = requestIdleCallback(preload);
+      else preload();
+    }, 15_000);
+    return () => {
+      clearTimeout(timer);
+      if (idle) cancelIdleCallback(idle);
+    };
+  }, [paperOnScreen]);
   const [assistantOpen, setAssistantOpen] = useState(false);
   // Same for the assistant: its history reloads from the server, but the
   // half-written question did not survive a trip to the editor, and every
@@ -4875,6 +4897,7 @@ export default function ContestPageClient() {
   // block/grace-period signal), and since the footer stopped reporting
   // presence it drives no candidate-facing UI at all: the sample is logged
   // for the invigilation timeline and nothing else.
+  const presenceVideoRef = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     if (!cameraStream) {
       return;
@@ -4896,7 +4919,11 @@ export default function ContestPageClient() {
     // to see a phone at all.
     const objectCanvas = document.createElement("canvas");
 
-    const video = document.createElement("video");
+    // The same camera comes back as a new stream after every mute. One video
+    // serves them all: on Linux each one has to play on until the camera stops.
+    const video =
+      reusablePreview(presenceVideoRef.current, cameraStream) ?? document.createElement("video");
+    presenceVideoRef.current = video;
     video.muted = true;
     video.playsInline = true;
     keepPlaying(video);
@@ -5053,7 +5080,7 @@ export default function ContestPageClient() {
                     return;
                   }
                   objectDetector = loaded;
-                } catch {
+                } catch (error) {
                   if (cancelled) return;
                   // One attempt. A machine that cannot load this must not
                   // retry every minute for two hours.
@@ -5065,8 +5092,8 @@ export default function ContestPageClient() {
                   // room with no phones in it.
                   logPresence(
                     "object_monitor_unavailable",
-                    "object detector failed to initialise; phone detection disabled",
-                    {},
+                    `object detector failed to initialise; phone detection disabled: ${objectMonitorFailure(error)}`,
+                    { reason: objectMonitorFailure(error) },
                     "info"
                   );
                 }
