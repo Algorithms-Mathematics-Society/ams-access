@@ -1250,14 +1250,18 @@ fn firewall_disable(token: &str) -> Result<(), String> {
     remove_pf_owner()
 }
 
-/// Rules that are loaded prove nothing: another program can switch pf off, or
-/// put main rules in place that never reach ours. So send something the rules
-/// must stop, and see whether they counted it. An error that begins with
-/// `NOT_ENFORCED` says what is wrong; any other means that nothing is known.
+/// Rules that are loaded prove nothing: another program can switch pf off, or put
+/// main rules in place that never lead to ours. An error that begins with one of
+/// the names in `enforcement` says what is wrong; any other means that nothing is
+/// known. Starts pfctl twice, and a third time only when something looks wrong.
 #[cfg(target_os = "macos")]
 fn firewall_check() -> Result<(), String> {
-    use crate::enforcement::{counted, problem, send_probes, NOT_ENFORCED};
-    // Loading rules sets their counters back, so not during a change.
+    use crate::enforcement::{
+        counted, leads_to_ours, packets_left, send_probes, switched_off, Counted, History, Look,
+        BYPASSED, NOT_ENFORCED, UNCONFIRMED,
+    };
+    static HISTORY: std::sync::Mutex<History> = std::sync::Mutex::new(History::new());
+    // The rules must not change between two questions.
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     let ask = |args: &[&str]| -> Result<String, String> {
         let out = command_output(Command::new(PFCTL).args(args), None)
@@ -1267,18 +1271,36 @@ fn firewall_check() -> Result<(), String> {
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    let stopped = || ask(&["-a", ANCHOR, "-v", "-s", "rules"]).map(|rules| counted(&rules));
-    let before = stopped()?;
-    let sent = send_probes();
-    let mut after = stopped()?;
-    if after == before {
-        // Something that looks at traffic before pf may hold a packet for a moment.
-        std::thread::sleep(Duration::from_millis(250));
-        after = stopped()?;
+    if switched_off(&ask(&["-s", "info"])?) {
+        return Err(format!("{NOT_ENFORCED}pf is switched off"));
     }
-    match problem(before, after, sent, || ask(&["-s", "info"])) {
-        Some(problem) => Err(format!("{NOT_ENFORCED}{problem}")),
-        None => Ok(()),
+    let total = match counted(&ask(&["-a", ANCHOR, "-v", "-s", "rules"])?) {
+        Counted::NoRules => {
+            return Err(format!("{NOT_ENFORCED}the exam rules are no longer in pf"))
+        }
+        Counted::Unknown => return Ok(()),
+        Counted::Total(total) => total,
+    };
+    let Some(left) = packets_left() else {
+        return Ok(());
+    };
+    // The next look sees what became of them.
+    let sent = send_probes();
+    let look = Look { total, left, sent };
+    let silent = HISTORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .silent(look);
+    if !silent {
+        return Ok(());
+    }
+    match ask(&["-s", "rules"]) {
+        Ok(main) if !leads_to_ours(&main) => Err(format!(
+            "{BYPASSED}the main rules of this Mac do not lead to the exam rules"
+        )),
+        _ => Err(format!(
+            "{UNCONFIRMED}packets leave this Mac, but the exam rules count none"
+        )),
     }
 }
 
