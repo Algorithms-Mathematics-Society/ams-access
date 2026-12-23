@@ -9,7 +9,7 @@
 //! Protocol (shared verbatim with the macOS/Linux clients): newline-delimited
 //! JSON, one request -> one response.
 //!   Request:  {"cmd":"ping"}
-//!             {"cmd":"ping_protocol","protocol":N}   (macOS: ok when N <= MACOS_PROTOCOL)
+//!             {"cmd":"ping_protocol","protocol":N}   (ok when N <= PROTOCOL)
 //!             {"cmd":"enable","ips":["1.2.3.4"],"resolvers":["9.9.9.9"],"relays":["5.6.7.8"],"token":"<hex>"}
 //!             {"cmd":"disable","token":"<token from enable>"}
 //!             {"cmd":"check"}                        (macOS: does pf act on the rules?)
@@ -334,13 +334,22 @@ fn remove_marker() -> Result<(), String> {
 ///    app that armed them is gone.
 /// 5: IPv6 addresses of the API and of DNS servers; `check`.
 #[cfg(target_os = "macos")]
-const MACOS_PROTOCOL: u32 = 5;
+const PROTOCOL: u32 = 5;
+
+/// The same for the Linux helper. Raise it, and `HELPER_PROTOCOL` in
+/// platform-rs with it, whenever this file is repaired in a way that matters in
+/// an exam: only then is an AppImage, which no package manager updates, offered
+/// the new helper.
+/// 1: rules replaced in one step, IPv6 kept working, rules lifted once no app
+///    is left. Helpers before it have no number and reject the question.
+#[cfg(target_os = "linux")]
+const PROTOCOL: u32 = 1;
 
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
 enum Request {
     Ping,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[serde(rename = "ping_protocol")]
     PingProtocol {
         protocol: u32,
@@ -444,12 +453,13 @@ pub fn run() {
     serve(listener, false);
 }
 
-/// Accept clients until the listener fails or, with `exit_when_idle`, until
-/// `client_waiting` finds nothing left to do.
+/// Accept clients. While none is waiting, `client_waiting` looks after rules
+/// that were left behind and, with `exit_when_idle`, ends the helper once
+/// nothing is left to do.
 fn serve(listener: UnixListener, exit_when_idle: bool) {
     let connections = Arc::new(ConnectionLimiter::new(MAX_CONNECTIONS));
     loop {
-        if exit_when_idle && !client_waiting(&listener, &connections) {
+        if !client_waiting(&listener, &connections, exit_when_idle) {
             return;
         }
         let stream = listener.accept().map(|(stream, _)| stream);
@@ -501,11 +511,22 @@ fn idle_step(owner_alive: Option<bool>, idle: Duration, owner_gone: Duration) ->
     }
 }
 
-/// Wait for the next client. False once nothing has connected and no client
-/// has been in progress for `IDLE_EXIT`, and no app holds the rules. Exiting is
-/// safe at any point after that: launchd keeps the socket, holds any connection
-/// that arrives, and starts the helper again for it.
-fn client_waiting(listener: &UnixListener, connections: &ConnectionLimiter) -> bool {
+/// Wait for the next client. With `exit_when_idle`, false once nothing has
+/// connected and no client has been in progress for `IDLE_EXIT`, and no app
+/// holds the rules. Exiting is safe at any point after that: launchd keeps the
+/// socket, holds any connection that arrives, and starts the helper again for
+/// it.
+fn client_waiting(
+    listener: &UnixListener,
+    connections: &ConnectionLimiter,
+    exit_when_idle: bool,
+) -> bool {
+    // A helper that stays for good need not wake the computer every second.
+    let wait = if exit_when_idle {
+        Duration::from_secs(1)
+    } else {
+        OWNER_CHECK
+    };
     let mut idle_since = Instant::now();
     let mut owner_seen = Instant::now();
     let mut next_check = Instant::now() + OWNER_CHECK;
@@ -515,8 +536,12 @@ fn client_waiting(listener: &UnixListener, connections: &ConnectionLimiter) -> b
             events: libc::POLLIN,
             revents: 0,
         };
-        // A poll error is left for accept to report.
-        if unsafe { libc::poll(&mut poll, 1, 1000) } != 0 {
+        let ready = unsafe { libc::poll(&mut poll, 1, wait.as_millis() as libc::c_int) };
+        // Any other poll error is left for accept to report.
+        if ready < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if ready != 0 {
             return true;
         }
         let now = Instant::now();
@@ -530,7 +555,8 @@ fn client_waiting(listener: &UnixListener, connections: &ConnectionLimiter) -> b
                 owner_seen = now;
             }
             match idle_step(owner_alive, now - idle_since, now - owner_seen) {
-                IdleStep::Exit => return false,
+                IdleStep::Exit if exit_when_idle => return false,
+                IdleStep::Exit => {}
                 IdleStep::Stay => {}
                 IdleStep::Lift => lift_abandoned_rules(),
             }
@@ -565,13 +591,64 @@ fn lift_abandoned_rules() {
     }
 }
 
-// Only macOS starts the helper on demand; systemd keeps the Linux one running.
-#[cfg(not(target_os = "macos"))]
+/// Whether an app still answers for the live rules; `None` without a lockdown on
+/// record, or when the record does not name the app (it is from an older helper).
+#[cfg(target_os = "linux")]
+fn rules_owner_alive() -> Option<bool> {
+    owner_alive(read_marker(), client_running)
+}
+
+#[cfg(target_os = "linux")]
+fn owner_alive(state: MarkerState, client_running: impl FnOnce() -> bool) -> Option<bool> {
+    let MarkerState::Present(marker) = state else {
+        return None;
+    };
+    // An app that runs is in charge, also when it is not the one that put the
+    // rules up: it may be starting, or belong to another person logged in here.
+    marker.owner.map(|owner| !owner.gone() || client_running())
+}
+
+/// Whether any AMS Access app runs on this computer.
+#[cfg(target_os = "linux")]
+fn client_running() -> bool {
+    // Without the list nothing is known, and unknown is not gone.
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    processes
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        // One that ended a moment ago, or a thread of the kernel, has no program.
+        .any(|pid: libc::pid_t| check_client(pid).is_ok())
+}
+
+/// Give the network back after the app that put the rules up died without doing
+/// so. A failure is tried again at the next check.
+#[cfg(target_os = "linux")]
+fn lift_abandoned_rules() {
+    let _deadline = FirewallDeadline::begin();
+    let Ok(_guard) = acquire_firewall(&FIREWALL_LOCK) else {
+        return;
+    };
+    // Read again under the lock: a new session may have started meanwhile.
+    if rules_owner_alive() != Some(false) {
+        return;
+    }
+    let MarkerState::Present(marker) = read_marker() else {
+        return;
+    };
+    match lift(marker) {
+        Ok(()) => eprintln!("AMS helper: the app is gone; its network rules were lifted"),
+        Err(error) => eprintln!("AMS helper: could not lift rules left behind: {error}"),
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn rules_owner_alive() -> Option<bool> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn lift_abandoned_rules() {}
 
 /// The listening socket launchd created from the plist's `Listeners` entry,
@@ -1018,13 +1095,18 @@ fn peer_pid(stream: &UnixStream) -> Result<libc::pid_t, String> {
 
 #[cfg(target_os = "linux")]
 fn authorize_client(stream: &UnixStream) -> Result<(), String> {
+    check_client(peer_pid(stream)?)
+}
+
+/// Whether this process is the app the helper works for.
+#[cfg(target_os = "linux")]
+fn check_client(pid: libc::pid_t) -> Result<(), String> {
     // Expected basenames for the AMS Access client binary. `ams-access` is the
     // Cargo bin/product name; the dev binary and the packaged binary share it.
     const EXPECTED_CLIENT_BASENAMES: &[&str] = &["ams-access", "AMS Access"];
 
     // Resolve the peer executable. A dead/zombie peer or a hidden /proc (e.g.
     // hidepid=2 in a namespace) makes this unreadable → fail closed.
-    let pid = peer_pid(stream)?;
     let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
         .map_err(|e| format!("resolve peer exe (/proc/{pid}/exe): {e}"))?;
     // `readlink` may append " (deleted)" if the binary was replaced after exec.
@@ -1118,9 +1200,9 @@ fn dispatch(json: &str) -> String {
         Ok(Request::Ping) => json_ok(),
         #[cfg(target_os = "linux")]
         Ok(Request::PingV2) => json_ok(),
-        #[cfg(target_os = "macos")]
-        Ok(Request::PingProtocol { protocol }) if protocol <= MACOS_PROTOCOL => json_ok(),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Ok(Request::PingProtocol { protocol }) if protocol <= PROTOCOL => json_ok(),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         Ok(Request::PingProtocol { .. }) => json_err("unsupported protocol"),
         Ok(Request::Enable {
             ips,
@@ -1392,13 +1474,16 @@ fn firewall_disable(token: &str) -> Result<(), String> {
     match authorize_disable(stored, token, Owner::gone) {
         DisableDecision::NoOp => iptables_disable(),
         DisableDecision::Reject => Err("unauthorized disable: token mismatch".to_string()),
-        DisableDecision::Proceed => {
-            let mut cleanup = stored.expect("authorized marker exists").clone();
-            cleanup.disabling = true;
-            write_marker(&cleanup).map_err(|error| format!("persist cleanup intent: {error}"))?;
-            finish_cleanup(iptables_disable, remove_marker)
-        }
+        DisableDecision::Proceed => lift(stored.expect("authorized marker exists").clone()),
     }
+}
+
+/// End the lockdown on record. Call it with `FIREWALL_LOCK` held.
+#[cfg(target_os = "linux")]
+fn lift(mut marker: Marker) -> Result<(), String> {
+    marker.disabling = true;
+    write_marker(&marker).map_err(|error| format!("persist cleanup intent: {error}"))?;
+    finish_cleanup(iptables_disable, remove_marker)
 }
 
 #[cfg(target_os = "linux")]
@@ -2432,6 +2517,53 @@ mod bounded_firewall_tests {
         let unknown = dispatch(r#"{"cmd":"ping_v3"}"#);
         assert!(unknown.contains("invalid request"));
         assert!(unknown.contains("unknown variant"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_app_can_ask_whether_this_helper_is_older_than_it_needs() {
+        let ask = |protocol: u32| {
+            dispatch(&format!(
+                r#"{{"cmd":"ping_protocol","protocol":{protocol}}}"#
+            ))
+        };
+        assert_eq!(ask(PROTOCOL), json_ok());
+        assert_eq!(ask(0), json_ok(), "an older app keeps this helper");
+        assert_eq!(ask(PROTOCOL + 1), json_err("unsupported protocol"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn rules_are_left_behind_only_when_no_app_runs_any_more() {
+        let mut app = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let owner = Owner::of(app.id() as libc::pid_t);
+        assert!(owner.is_some());
+        let marker = |owner| {
+            MarkerState::Present(Marker {
+                token: "token".into(),
+                ips: vec![],
+                resolvers: vec![],
+                disabling: false,
+                owner,
+            })
+        };
+        let alive = |another: bool| owner_alive(marker(owner), || another);
+        assert_eq!(alive(false), Some(true));
+        // Stopped is the slowest an app can be. It still has the exam.
+        let pid = app.id() as libc::pid_t;
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+        assert_eq!(alive(false), Some(true));
+        app.kill().unwrap();
+        app.wait().unwrap();
+        assert_eq!(alive(false), Some(false));
+        assert_eq!(alive(true), Some(true), "another app looks after them");
+        // From an older helper, or not readable: nobody knows, so leave them.
+        assert_eq!(owner_alive(marker(None), || false), None);
+        assert_eq!(owner_alive(MarkerState::Corrupt, || false), None);
+        assert_eq!(owner_alive(MarkerState::Absent, || false), None);
     }
 
     #[test]
