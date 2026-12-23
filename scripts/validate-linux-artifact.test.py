@@ -506,8 +506,13 @@ class ArtifactValidatorTests(unittest.TestCase):
         config = validator.json.loads((validator.TAURI / "tauri.conf.json").read_text())
         for kind in ("deb", "rpm"):
             declared = set(config["bundle"]["linux"][kind]["depends"])
-            # The Tauri tools add the two system libraries to the rpm by themselves.
-            added = {name for name in full_dependencies(kind) if name.endswith("()(64bit)")}
+            # The Tauri tools add these to the rpm by themselves: the two system
+            # libraries and, since 2.13, the shell that runs its scripts.
+            added = {
+                name
+                for name in full_dependencies(kind)
+                if name.endswith("()(64bit)") or name == "/bin/sh"
+            }
             self.assertEqual(set(full_dependencies(kind)), declared | added)
 
     def test_appimage_must_run_on_the_announced_glibc(self):

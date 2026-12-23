@@ -26,6 +26,7 @@
       "xinput"
     ],
     "rpm": [
+      "/bin/sh",
       "ca-certificates",
       "coreutils",
       "glib-networking",
