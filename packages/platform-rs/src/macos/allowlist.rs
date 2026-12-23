@@ -7,8 +7,9 @@
 //! every locked Mac off). So the resolvers are allowed, and both are looked up
 //! again every few seconds while the lockdown is live.
 
+use super::dns_servers::{all, blocked_by_lockdown};
 use crate::process_runner::CommandDeadlineExt;
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -43,10 +44,9 @@ pub(super) fn live() -> bool {
 /// Every allowed domain resolved to IPs, plus the system's DNS resolvers.
 pub fn resolve_allowlist(domains: &[String]) -> Vec<String> {
     let ips = resolve_domains(domains);
-    // Resolvers only when the API itself resolved to IPv4: the pf rules drop
-    // IPv6, so a list of nothing but DNS servers (or IPv6-only API addresses on
-    // a NAT64 network) must not pass for a working lockdown.
-    if !ips.iter().any(|ip| ip.parse::<Ipv4Addr>().is_ok()) {
+    // Resolvers only when the API itself resolved: a list of nothing but DNS
+    // servers must not pass for a working lockdown.
+    if ips.is_empty() {
         return Vec::new();
     }
     merged(&ips, &dns_resolvers())
@@ -77,15 +77,15 @@ pub fn enable_and_follow(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dns = scutil_dns();
     // Names would stop resolving once the cache runs out, and the exam with
-    // them. Like an API without an IPv4 address: not a working lockdown.
-    if blocked_dns(&dns).is_some() {
+    // them. Like an API without an address: not a working lockdown.
+    if blocked_by_lockdown(&dns).is_some() {
         return Err(
             "dns_blocked_by_lockdown: this Mac's DNS server is not reachable under lockdown".into(),
         );
     }
     // `ips` comes from resolve_allowlist: split the resolvers and relays back
     // out so the helper can hold them to their ports.
-    let current = parse_scutil_resolvers(&dns);
+    let current = all(&dns);
     let (resolvers, ips): (Vec<String>, Vec<String>) = ips
         .iter()
         .filter(|ip| !relays.contains(ip))
@@ -176,7 +176,7 @@ fn merged(current: &[String], fresh: &[String]) -> Vec<String> {
 }
 
 fn dns_resolvers() -> Vec<String> {
-    parse_scutil_resolvers(&scutil_dns())
+    all(&scutil_dns())
 }
 
 /// Empty when scutil could not be read.
@@ -188,105 +188,9 @@ pub(super) fn scutil_dns() -> String {
         .unwrap_or_default()
 }
 
-/// The Mac's default DNS servers when lockdown blocks every one of them: IPv6
-/// servers, which the rules drop, or a program on this Mac (Cloudflare WARP, a
-/// DNS filter) whose own server is not in the rules. `None` when one of them
-/// stays reachable, or nothing is known.
-pub(super) fn blocked_dns(scutil: &str) -> Option<Vec<String>> {
-    let servers = default_nameservers(scutil);
-    let reachable = |server: &String| server.parse::<Ipv4Addr>().is_ok_and(|ip| !ip.is_loopback());
-    (!servers.is_empty() && !servers.iter().any(reachable)).then_some(servers)
-}
-
-/// Nameservers of the resolvers that serve every name: those before the scoped
-/// section and without a `domain` line (`/etc/resolver` files, mDNS and
-/// split-tunnel VPNs have one).
-fn default_nameservers(scutil: &str) -> Vec<String> {
-    let general = scutil
-        .split("(for scoped queries)")
-        .next()
-        .unwrap_or_default();
-    general
-        .split("resolver #")
-        .skip(1)
-        .filter(|resolver| {
-            !resolver
-                .lines()
-                .any(|line| line.trim_start().starts_with("domain"))
-        })
-        .flat_map(str::lines)
-        .filter(|line| line.trim_start().starts_with("nameserver["))
-        .filter_map(|line| line.split_once(':'))
-        .map(|(_, server)| server.trim().to_string())
-        .collect()
-}
-
-/// `nameserver[0] : 192.168.1.1` lines. Scoped IPv6 (`fe80::1%en0`) does not
-/// parse as an IP and is skipped; other IPv6 resolvers are kept, and the helper
-/// drops them because the pf rules are IPv4-only.
-fn parse_scutil_resolvers(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if !line.starts_with("nameserver[") {
-            continue;
-        }
-        let Some((_, ip)) = line.split_once(':') else {
-            continue;
-        };
-        let ip = ip.trim();
-        if ip.parse::<IpAddr>().is_ok() && !out.iter().any(|known| known == ip) {
-            out.push(ip.to_string());
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_resolvers_across_scopes_without_duplicates() {
-        let text = "DNS configuration\n\nresolver #1\n  search domain[0] : lan\n  nameserver[0] : 192.168.1.1\n  nameserver[1] : fe80::1%en0\n  nameserver[2] : 2001:4860:4860::8888\n  if_index : 14 (en0)\n\nDNS configuration (for scoped queries)\n\nresolver #1\n  nameserver[0] : 192.168.1.1\n";
-        assert_eq!(
-            parse_scutil_resolvers(text),
-            vec![
-                "192.168.1.1".to_string(),
-                "2001:4860:4860::8888".to_string()
-            ]
-        );
-    }
-
-    #[test]
-    fn dns_that_lockdown_cuts_off_is_recognised() {
-        let dns = |default: &str| {
-            format!(
-                "DNS configuration\n\nresolver #1\n  search domain[0] : lan\n{default}  if_index : 14 (en0)\n  flags    : Request A records\n\nresolver #2\n  domain   : local\n  options  : mdns\n  timeout  : 5\n\nresolver #3\n  domain   : test\n  nameserver[0] : 127.0.0.1\n\nDNS configuration (for scoped queries)\n\nresolver #1\n  nameserver[0] : 192.168.1.1\n  if_index : 14 (en0)\n"
-            )
-        };
-        // The usual router, also beside an IPv6 one, and with a local resolver
-        // for a developer's own domain.
-        assert_eq!(blocked_dns(&dns("  nameserver[0] : 192.168.1.1\n")), None);
-        assert_eq!(
-            blocked_dns(&dns(
-                "  nameserver[0] : fe80::1%en0\n  nameserver[1] : 192.168.1.1\n"
-            )),
-            None
-        );
-        assert_eq!(
-            blocked_dns(&dns(
-                "  nameserver[0] : 127.0.2.2\n  nameserver[1] : 127.0.2.3\n"
-            )),
-            Some(vec!["127.0.2.2".to_string(), "127.0.2.3".to_string()])
-        );
-        assert_eq!(
-            blocked_dns(&dns("  nameserver[0] : fe80::1%en0\n")),
-            Some(vec!["fe80::1%en0".to_string()])
-        );
-        // Nothing readable is not evidence.
-        assert_eq!(blocked_dns(""), None);
-        assert_eq!(blocked_dns("No DNS configuration available\n"), None);
-    }
 
     #[test]
     fn a_new_dns_server_is_allowed_before_the_lookup_that_needs_it() {
@@ -337,7 +241,8 @@ mod tests {
     #[test]
     fn resolvers_are_not_added_when_the_api_did_not_resolve() {
         assert!(resolve_allowlist(&["nonexistent.invalid".to_string()]).is_empty());
-        // IPv6-only API (NAT64): pf would allow only DNS and the relay.
-        assert!(resolve_allowlist(&["2001:db8::10".to_string()]).is_empty());
+        // An API with IPv6 addresses only, as on a NAT64 network, is reachable.
+        let nat64 = "64:ff9b::c000:20a".to_string();
+        assert!(resolve_allowlist(std::slice::from_ref(&nat64)).contains(&nat64));
     }
 }

@@ -22,13 +22,8 @@ pub fn network_path_warnings() -> Vec<String> {
     if let Some(interface) = full_tunnel_vpn(&read("/usr/sbin/netstat", &["-rn", "-f", "inet"])) {
         warnings.push(format!("A VPN ({interface}) is carrying all of this Mac's internet traffic. Exam protection blocks it, so AMS Access would lose its connection. Disconnect the VPN before you continue."));
     }
-    let local = |server: &String| {
-        server
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-    };
-    if let Some(server) = super::allowlist::blocked_dns(&super::allowlist::scutil_dns())
-        .and_then(|servers| servers.into_iter().find(local))
+    if let Some(server) = super::dns_servers::blocked_by_lockdown(&super::allowlist::scutil_dns())
+        .and_then(|servers| servers.into_iter().next())
     {
         warnings.push(format!("This Mac looks up internet addresses through a program of its own ({server}), such as Cloudflare WARP or a DNS filter. Exam protection cannot run together with it. Turn that program off before you continue, or ask your invigilator."));
     }

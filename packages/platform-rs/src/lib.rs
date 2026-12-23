@@ -79,3 +79,8 @@ mod macos_power_registration_tests;
 #[path = "macos/relaunch.rs"]
 #[allow(dead_code)]
 mod macos_relaunch_tests;
+
+// Which DNS servers an exam can use is read from the text scutil prints.
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos/dns_servers.rs"]
+mod macos_dns_servers_tests;

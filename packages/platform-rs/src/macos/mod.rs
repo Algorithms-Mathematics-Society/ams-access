@@ -17,6 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 mod allowlist;
 mod deferred_job;
 mod displays;
+mod dns_servers;
 pub mod instance;
 mod keyboard_policy;
 mod kiosk_rules;
@@ -1752,7 +1753,7 @@ pub fn network_helper_running() -> bool {
 }
 
 /// Helper protocol this app needs; matches MACOS_PROTOCOL in network-helper.
-const HELPER_PROTOCOL: u32 = 4;
+const HELPER_PROTOCOL: u32 = 5;
 
 /// An installed helper older than this app needs, so setup reinstalls it: one
 /// from before on-demand start (launchd keeps it running all the time), or one

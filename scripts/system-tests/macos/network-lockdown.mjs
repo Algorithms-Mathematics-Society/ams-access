@@ -34,7 +34,7 @@ const HELPER_FILES = [
   "/Library/PrivilegedHelperTools/com.ams.access.networkhelper",
   "/Library/LaunchDaemons/com.ams.access.networkhelper.plist",
 ];
-const HELPER_PROTOCOL = 4;
+const HELPER_PROTOCOL = 5;
 /** The network comes back by itself after this long, whatever happens here. */
 const SAFETY_SECONDS = 480;
 /** Longer than the 30 s after which an idle helper without a lockdown leaves. */
@@ -56,6 +56,8 @@ const PLAN = {
   "lockdown.dns": "names still resolve through this Mac's own name servers",
   "lockdown.dns-ports-only": "a name server may answer DNS and nothing else",
   "lockdown.relay-ports-only": "the voice relay is held to its TURN ports",
+  "lockdown.ipv6-dns": "pf holds the IPv6 name servers too, a link-local one included",
+  "lockdown.failed-change": "a change that is refused leaves the lockdown as it was",
   "lockdown.foreign-token": "a request without this lockdown's token cannot lift it",
   "release.lifts": "release gives the network back",
   "release.as-before": "pf holds exactly the rules it held before",
@@ -137,10 +139,12 @@ await runSuite({
     const testServers = [blocked, dnsOnly, relay].map(({ ip }) => ip);
     const runnerPeers = parseRunnerPeers(sockets).filter((ip) => !testServers.includes(ip));
     console.log(`the runner's own connections stay allowed: ${runnerPeers.length}`);
+    // Runners have no IPv6, so these only show that pf takes them.
+    const ipv6Resolvers = ["2620:fe::fe", "fe80::1"];
     const enable = (token) => ({
       cmd: "enable",
       ips: [allowed.ip, ...runnerPeers, ...resolvers, dnsOnly.ip, relay.ip],
-      resolvers: [...resolvers, dnsOnly.ip],
+      resolvers: [...resolvers, dnsOnly.ip, ...ipv6Resolvers],
       relays: [relay.ip],
       token,
     });
@@ -176,6 +180,20 @@ await runSuite({
     await checks.run("lockdown.relay-ports-only", async () => {
       expect(await tcpAnswers(relay.ip, 443), `${relay.ip} did not answer on port 443`);
       expect(!(await tcpAnswers(relay.ip, 853)), `${relay.ip} still answers on port 853`);
+    });
+    await checks.run("lockdown.ipv6-dns", async () => {
+      const table = await pfctl("-a", APP_ANCHOR, "-t", "ams_dns", "-T", "show");
+      for (const entry of ["2620:fe::fe", "fe80::/10"]) {
+        expect(table.includes(entry), `${entry} is not in the table: ${table}`);
+      }
+    });
+    await checks.run("lockdown.failed-change", async () => {
+      const held = await appRules();
+      const answer = await askHelper({ ...enable(token), ips: ["not an address"] });
+      expect(!answer.ok, "the helper took a list it cannot read");
+      expect((await appRules()) === held, "the rules changed");
+      expect(!(await tcpAnswers(blocked.ip, 443)), `${blocked.ip} answers`);
+      return answer.error;
     });
     await checks.run("lockdown.evaluated", async () => {
       const main = await pfctl("-s", "rules");

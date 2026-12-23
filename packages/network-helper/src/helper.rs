@@ -25,9 +25,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
-use std::net::{IpAddr, Ipv4Addr};
-
-#[cfg(target_os = "macos")]
 use std::os::fd::AsRawFd;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
@@ -289,8 +286,9 @@ fn remove_marker() -> Result<(), String> {
 /// 3: `relays` held to the TURN ports.
 /// 4: connections opened before lockdown stay up, and rules are lifted once the
 ///    app that armed them is gone.
+/// 5: IPv6 addresses of the API and of DNS servers.
 #[cfg(target_os = "macos")]
-const MACOS_PROTOCOL: u32 = 4;
+const MACOS_PROTOCOL: u32 = 5;
 
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
@@ -1204,33 +1202,15 @@ fn firewall_enable(
     check_pf_owner(token)?;
     // Resolvers are DNS-only and relays TURN-only. The client also lists them
     // in `ips` so an older helper keeps them; here they leave the all-ports table.
-    let dns = scoped_ipv4(resolvers, "resolver")?;
-    let relays = scoped_ipv4(relays, "relay")?;
-    let mut ips = validate_ipv4_allowlist(ips)?;
-    ips.retain(|ip| !dns.contains(ip) && !relays.contains(ip));
-    if ips.is_empty() {
-        return Err("no IPv4 addresses available for lockdown allowlist".to_string());
-    }
+    let dns = pf_addresses(resolvers, "resolver")?;
+    let relays = pf_addresses(relays, "relay")?;
+    let ips = pf_api_addresses(pf_addresses(ips, "allowed")?, &dns, &relays)?;
     // Claim first, so rules that land are never left unclaimed. An older
     // client sends no token and keeps the previous, unclaimed behaviour.
     if !token.is_empty() {
         write_pf_owner(token)?;
     }
     pfctl_enable(&ips, &dns, &relays)
-}
-
-/// IPv4 literals for a port-scoped table; IPv6 is dropped like the rest of pf.
-#[cfg(target_os = "macos")]
-fn scoped_ipv4(raw_ips: &[String], kind: &str) -> Result<Vec<Ipv4Addr>, String> {
-    let mut out: Vec<Ipv4Addr> = Vec::new();
-    for raw in raw_ips {
-        match raw.parse::<IpAddr>() {
-            Ok(IpAddr::V4(ip)) if !out.contains(&ip) => out.push(ip),
-            Ok(_) => {}
-            Err(_) => return Err(format!("invalid {kind} IP: {raw}")),
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(target_os = "macos")]
@@ -1374,23 +1354,43 @@ fn json_err(msg: &str) -> String {
 
 // ── macOS firewall (pfctl) ────────────────────────────────────────────────────
 
-#[cfg(target_os = "macos")]
-fn validate_ipv4_allowlist(ips: &[String]) -> Result<Vec<Ipv4Addr>, String> {
-    let mut out = Vec::new();
-    for raw in ips {
-        match raw.parse::<IpAddr>() {
-            Ok(IpAddr::V4(ip)) if !out.contains(&ip) => out.push(ip),
-            Ok(IpAddr::V4(_)) => {}
-            Ok(IpAddr::V6(_)) => {}
-            Err(_) => return Err(format!("invalid allowed IP: {raw}")),
+/// Every link-local address, as pf(4) compares it. The kernel keeps the number
+/// of the interface inside such an address, so one address never matches.
+#[cfg(any(target_os = "macos", test))]
+const LINK_LOCAL: &str = "fe80::/10";
+
+/// The addresses of a table, each once, in pf's own notation.
+#[cfg(any(target_os = "macos", test))]
+fn pf_addresses(raw_ips: &[String], kind: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in raw_ips {
+        let entry = match raw.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V6(ip)) if ip.segments()[0] & 0xffc0 == 0xfe80 => {
+                LINK_LOCAL.to_string()
+            }
+            Ok(ip) => ip.to_string(),
+            Err(_) => return Err(format!("invalid {kind} IP: {raw}")),
+        };
+        if !out.contains(&entry) {
+            out.push(entry);
         }
     }
+    Ok(out)
+}
 
-    if out.is_empty() {
-        Err("no IPv4 addresses available for lockdown allowlist".to_string())
-    } else {
-        Ok(out)
+/// What is reachable on every port: neither the DNS servers and relays, which
+/// clients list here as well, nor anything on the local link.
+#[cfg(any(target_os = "macos", test))]
+fn pf_api_addresses(
+    mut ips: Vec<String>,
+    dns: &[String],
+    relays: &[String],
+) -> Result<Vec<String>, String> {
+    ips.retain(|ip| ip != LINK_LOCAL && !dns.contains(ip) && !relays.contains(ip));
+    if ips.is_empty() {
+        return Err("no addresses available for lockdown allowlist".to_string());
     }
+    Ok(ips)
 }
 
 #[cfg(target_os = "macos")]
@@ -1408,21 +1408,12 @@ fn pfctl_load_anchor(anchor: &str, rules: &str) -> Result<(), String> {
 
 /// The anchor's rules. Pure text, so any platform's tests can check it.
 #[cfg(any(target_os = "macos", test))]
-fn pf_rules(
-    ips: &[std::net::Ipv4Addr],
-    dns: &[std::net::Ipv4Addr],
-    relays: &[std::net::Ipv4Addr],
-) -> String {
-    let table = |name: &str, ips: &[std::net::Ipv4Addr]| {
+fn pf_rules(ips: &[String], dns: &[String], relays: &[String]) -> String {
+    let table = |name: &str, ips: &[String]| {
         if ips.is_empty() {
             format!("table <{name}> persist")
         } else {
-            let list = ips
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("table <{name}> persist {{ {list} }}")
+            format!("table <{name}> persist {{ {} }}", ips.join(", "))
         }
     };
     let allowed_table = table("ams_allowed", ips);
@@ -1436,24 +1427,29 @@ fn pf_rules(
     // "flags S/SA is applied by default"), so on its own it would block the
     // connections to the API that were open before lockdown. The `no state`
     // rule after it passes the packets of those connections.
+    //
+    // IPv6 is held to the same tables. Some networks have IPv6 DNS servers only
+    // or no IPv4 at all (NAT64, as behind some phone hotspots). ICMPv6 133, 135 and 136 are how
+    // a Mac finds the router of a network it joins; they stay on the local link.
     format!(
         "{allowed_table}\n\
          {dns_table}\n\
          {relay_table}\n\
          pass out quick on lo0 all\n\
-         pass out quick inet proto {{ udp tcp }} to <ams_dns> port 53\n\
-         pass out quick inet proto tcp to <ams_dns> port 853\n\
-         pass out quick inet proto udp to <ams_relay> port 3478\n\
-         pass out quick inet proto tcp to <ams_relay> port 443\n\
-         pass out quick inet to <ams_allowed>\n\
-         pass out quick inet proto tcp to <ams_allowed> no state\n\
+         pass out quick inet6 proto icmp6 all icmp6-type {{ 133, 135, 136 }} no state\n\
+         pass out quick proto {{ udp tcp }} to <ams_dns> port 53\n\
+         pass out quick proto tcp to <ams_dns> port 853\n\
+         pass out quick proto udp to <ams_relay> port 3478\n\
+         pass out quick proto tcp to <ams_relay> port 443\n\
+         pass out quick to <ams_allowed>\n\
+         pass out quick proto tcp to <ams_allowed> no state\n\
          block out quick inet all\n\
          block out quick inet6 all\n"
     )
 }
 
 #[cfg(target_os = "macos")]
-fn pfctl_enable(ips: &[Ipv4Addr], dns: &[Ipv4Addr], relays: &[Ipv4Addr]) -> Result<(), String> {
+fn pfctl_enable(ips: &[String], dns: &[String], relays: &[String]) -> Result<(), String> {
     let enabled = command_output(Command::new(PFCTL).arg("-e"), None)
         .map_err(|error| format!("pfctl enable: {error}"))?;
     if !enabled.status.success()
@@ -1469,6 +1465,8 @@ fn pfctl_enable(ips: &[Ipv4Addr], dns: &[Ipv4Addr], relays: &[Ipv4Addr]) -> Resu
 
     // macOS' stock pf.conf evaluates com.apple/* anchors. Loading under that
     // namespace avoids editing /etc/pf.conf while still making the rules active.
+    // pfctl replaces rules and tables together, so a second load leaves no
+    // moment without them, and a failed one leaves the old ones in force.
     pfctl_load_anchor(ANCHOR, &pf_rules(ips, dns, relays))
 }
 
@@ -2280,7 +2278,7 @@ mod bounded_firewall_tests {
 
     #[test]
     fn pf_rules_pass_connections_opened_before_lockdown_to_the_api_only() {
-        let ip = |text: &str| text.parse::<std::net::Ipv4Addr>().unwrap();
+        let ip = |text: &str| text.to_string();
         let rules = pf_rules(
             &[ip("192.0.2.10"), ip("192.0.2.11")],
             &[ip("9.9.9.9")],
@@ -2292,11 +2290,11 @@ mod bounded_firewall_tests {
         // (packets of a connection that is already open) reaches the next one.
         let new = lines
             .iter()
-            .position(|line| *line == "pass out quick inet to <ams_allowed>")
+            .position(|line| *line == "pass out quick to <ams_allowed>")
             .unwrap();
         assert_eq!(
             lines[new + 1],
-            "pass out quick inet proto tcp to <ams_allowed> no state"
+            "pass out quick proto tcp to <ams_allowed> no state"
         );
         assert_eq!(
             lines[new + 2..],
@@ -2306,7 +2304,88 @@ mod bounded_firewall_tests {
         assert!(lines
             .iter()
             .filter(|line| line.starts_with("pass") && !line.contains("ams_allowed"))
-            .all(|line| line.contains(" port ") || line.contains("lo0")));
+            .all(|line| line.contains(" port ")
+                || line.contains("lo0")
+                || line.contains(" icmp6-type ")));
+    }
+
+    fn some_pf_rules() -> String {
+        let list = |ips: &[&str]| ips.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let dns = pf_addresses(
+            &list(&["9.9.9.9", "2620:fe::fe", "fe80::1", "fe80::2"]),
+            "resolver",
+        )
+        .unwrap();
+        let relays = pf_addresses(&list(&["43.204.79.244"]), "relay").unwrap();
+        // As the app sends it: every address is in the first list as well.
+        let all = list(&[
+            "192.0.2.10",
+            "64:ff9b::c000:20a",
+            "192.0.2.10",
+            "9.9.9.9",
+            "2620:fe::fe",
+            "fe80::1",
+            "43.204.79.244",
+        ]);
+        let ips = pf_api_addresses(pf_addresses(&all, "allowed").unwrap(), &dns, &relays);
+        pf_rules(&ips.unwrap(), &dns, &relays)
+    }
+
+    #[test]
+    fn a_network_with_ipv6_dns_only_keeps_dns_and_the_api() {
+        let rules = some_pf_rules();
+        let lines: Vec<&str> = rules.lines().map(str::trim).collect();
+        for line in [
+            "table <ams_allowed> persist { 192.0.2.10, 64:ff9b::c000:20a }",
+            // Link-local servers are matched as a whole, and once.
+            "table <ams_dns> persist { 9.9.9.9, 2620:fe::fe, fe80::/10 }",
+            "table <ams_relay> persist { 43.204.79.244 }",
+        ] {
+            assert!(lines.contains(&line), "{line} in {rules}");
+        }
+        // A rule for one family would leave the other one out.
+        let to_tables = lines.iter().filter(|line| line.contains(" to <"));
+        assert!(to_tables.clone().count() == 6);
+        assert!(to_tables.into_iter().all(|line| !line.contains(" inet")));
+        // Joining a network needs router solicitation; echo stays closed.
+        assert!(lines.contains(
+            &"pass out quick inet6 proto icmp6 all icmp6-type { 133, 135, 136 } no state"
+        ));
+        assert!(lines.ends_with(&["block out quick inet all", "block out quick inet6 all"]));
+    }
+
+    #[test]
+    fn the_local_link_is_never_open_on_every_port() {
+        let list = |ips: &[&str]| ips.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let local = pf_addresses(&list(&["fe80::1", "192.0.2.10"]), "allowed").unwrap();
+        assert_eq!(
+            pf_api_addresses(local, &[], &[]).unwrap(),
+            ["192.0.2.10"],
+            "an old app may list a server nowhere else"
+        );
+        let only_dns = pf_addresses(&list(&["fe80::1"]), "allowed").unwrap();
+        assert!(pf_api_addresses(only_dns.clone(), &only_dns, &[]).is_err());
+        for bad in ["", "example.com", "fe80::1%en0", "0/0"] {
+            assert!(pf_addresses(&list(&[bad]), "allowed").is_err(), "{bad}");
+        }
+    }
+
+    /// The real parser, without touching pf: `-n` only reads the rules.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pfctl_accepts_the_rules() {
+        let output = command_output(
+            Command::new(PFCTL).args(["-n", "-a", ANCHOR, "-f", "-"]),
+            Some(some_pf_rules().as_bytes()),
+        )
+        .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        // Not being root is the only other reason to refuse.
+        assert!(
+            output.status.success() || said.contains("Permission denied"),
+            "{said}"
+        );
+        assert!(!said.contains("syntax error"), "{said}");
     }
 
     #[test]
