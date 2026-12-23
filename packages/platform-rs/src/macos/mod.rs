@@ -45,7 +45,13 @@ pub use system_settings::{restore_status, RestoreStatus, UnrestoredSetting};
 pub use watchdog::helper_mode_from_args;
 
 pub fn battery_status() -> Option<crate::BatteryStatus> {
-    let output = Command::new("pmset").args(["-g", "batt"]).output().ok()?;
+    // Only for display: a failure here is no failure of a check.
+    let output = crate::process_runner::optional(|| {
+        Command::new("/usr/bin/pmset")
+            .args(["-g", "batt"])
+            .bounded_output()
+    })
+    .ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let percentage = text
         .split_whitespace()

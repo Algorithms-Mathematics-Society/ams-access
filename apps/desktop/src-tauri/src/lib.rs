@@ -1417,9 +1417,14 @@ fn protections_active() -> bool {
     platform_dispatch!(protections_active(), else false)
 }
 
+/// Off the main thread: macOS starts a program for it, and a slow one would
+/// freeze the window.
 #[tauri::command]
-fn get_battery_status() -> Option<platform_rs::BatteryStatus> {
-    platform_dispatch!(battery_status(), else None)
+async fn get_battery_status() -> Option<platform_rs::BatteryStatus> {
+    tauri::async_runtime::spawn_blocking(|| platform_dispatch!(battery_status(), else None))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// What the last macOS scan found, kept so the readiness report can name the
