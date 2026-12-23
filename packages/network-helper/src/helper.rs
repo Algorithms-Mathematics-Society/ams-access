@@ -25,6 +25,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
+use crate::boot_session::{boot_session, same_boot};
+#[cfg(target_os = "macos")]
 use std::os::fd::AsRawFd;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
@@ -1143,34 +1145,11 @@ fn dispatch(json: &str) -> String {
     }
 }
 
-/// Root-only record of the token that armed the live rules: boot time, then
-/// the token. pf rules do not survive a reboot, so neither does the claim.
+/// Root-only record of the token that armed the live rules: this start of the
+/// Mac, then the token and the app. pf rules do not survive a reboot, so
+/// neither does the claim.
 #[cfg(target_os = "macos")]
 const OWNER_PATH: &str = "/private/var/run/ams-proctor.owner";
-
-/// `kern.boottime`, written the way sysctl(8) prints it. Asked of the kernel
-/// itself: a program that is slow to start under load gave no answer, and the
-/// live rules then counted as unclaimed.
-#[cfg(target_os = "macos")]
-fn pf_boot_time() -> String {
-    let mut boot: libc::timeval = unsafe { std::mem::zeroed() };
-    let mut size = std::mem::size_of_val(&boot);
-    // SAFETY: `boot` is a timeval, which is what this name returns, and `size`
-    // is its size.
-    let status = unsafe {
-        libc::sysctlbyname(
-            c"kern.boottime".as_ptr(),
-            (&raw mut boot).cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if status != 0 {
-        return String::new();
-    }
-    format!("{{ sec = {}, usec = {} }}", boot.tv_sec, boot.tv_usec)
-}
 
 // The connected client's pid, taken from the socket (never from the request),
 // so an enable can record which process armed the rules.
@@ -1191,26 +1170,7 @@ fn pf_owner() -> Option<(String, libc::pid_t)> {
         .next()
         .and_then(|p| p.trim().parse().ok())
         .unwrap_or(0);
-    (same_boot(boot, &pf_boot_time()) && !token.is_empty()).then(|| (token.to_string(), pid))
-}
-
-/// `kern.boottime` follows the wall clock, so a clock adjustment moves it
-/// slightly. Within a minute is the same boot; a reboot moves it by the whole
-/// uptime. Without this, a clock step left the rules unclaimed, so any token
-/// could lift them.
-#[cfg(target_os = "macos")]
-fn same_boot(recorded: &str, now: &str) -> bool {
-    fn secs(boot: &str) -> Option<i64> {
-        boot.split("sec = ")
-            .nth(1)?
-            .split(',')
-            .next()?
-            .trim()
-            .parse()
-            .ok()
-    }
-    recorded == now
-        || matches!((secs(recorded), secs(now)), (Some(a), Some(b)) if (a - b).abs() <= 60)
+    (same_boot(boot, &boot_session()) && !token.is_empty()).then(|| (token.to_string(), pid))
 }
 
 /// Root may signal any live process, so only ESRCH means it is gone.
@@ -1233,7 +1193,7 @@ fn write_pf_owner(token: &str) -> Result<(), String> {
         .open(&tmp)
         .map_err(|e| format!("write lockdown owner: {e}"))?;
     let pid = PEER_PID.with(std::cell::Cell::get);
-    file.write_all(format!("{}\n{token}\n{pid}", pf_boot_time()).as_bytes())
+    file.write_all(format!("{}\n{token}\n{pid}", boot_session()).as_bytes())
         .and_then(|()| std::fs::rename(&tmp, OWNER_PATH))
         .map_err(|e| format!("write lockdown owner: {e}"))
 }
@@ -2542,19 +2502,6 @@ mod bounded_firewall_tests {
             "{said}"
         );
         assert!(!said.contains("syntax error"), "{said}");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_boot_time_is_the_one_sysctl_prints() {
-        let printed = command_output(
-            Command::new("/usr/sbin/sysctl").args(["-n", "kern.boottime"]),
-            None,
-        )
-        .unwrap();
-        let printed = String::from_utf8_lossy(&printed.stdout).trim().to_string();
-        assert!(printed.starts_with(&pf_boot_time()), "{printed}");
-        assert!(same_boot(&printed, &pf_boot_time()));
     }
 
     #[test]

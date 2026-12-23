@@ -89,6 +89,11 @@ mod macos_relaunch_tests;
 #[path = "macos/dns_servers.rs"]
 mod macos_dns_servers_tests;
 
+// Which start of the Mac a record is from is decided from its text.
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos/boot_session.rs"]
+mod macos_boot_session_tests;
+
 // flock behaves the same on every Unix.
 #[cfg(all(test, unix, not(target_os = "macos")))]
 #[path = "macos/state_lock.rs"]

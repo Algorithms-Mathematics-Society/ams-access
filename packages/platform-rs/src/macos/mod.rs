@@ -16,6 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 mod allowlist;
 mod app_setup;
+mod boot_session;
 mod deferred_job;
 mod displays;
 mod dns_servers;
@@ -34,6 +35,7 @@ mod watchdog;
 
 pub use allowlist::{enable_and_follow, resolve_allowlist};
 pub use app_setup::prepare_app;
+use boot_session::{boot_session, same_boot};
 pub use displays::{scan_displays, DisplayReport};
 pub use kiosk_window::{
     apply_kiosk, engage_simple_fullscreen, follow_display_changes, main_window_moved,
@@ -2036,49 +2038,13 @@ fn armed_token() -> std::sync::MutexGuard<'static, Option<String>> {
 const HELPER_RULES_MAY_PERSIST: &str = "helper_unreachable_rules_may_persist";
 
 /// Written by the app (not the root helper) so it can be read without
-/// privileges. Holds the boot time: pf rules do not survive a reboot, so a
+/// privileges. Holds the start of the Mac: pf rules do not survive a reboot, so a
 /// marker from an earlier boot is stale.
 fn lockdown_marker_path() -> Option<std::path::PathBuf> {
     home_dir().map(|h| h.join("Library/Application Support/AMS Access/network-lockdown.marker"))
 }
 
-/// `kern.boottime`, written the way sysctl(8) prints it. Asked of the kernel
-/// itself, so a Mac too busy to start a program in time still has an answer.
-fn boot_time() -> Option<String> {
-    let mut boot: libc::timeval = unsafe { std::mem::zeroed() };
-    let mut size = std::mem::size_of_val(&boot);
-    // SAFETY: `boot` is a timeval, which is what this name returns, and `size`
-    // is its size.
-    let status = unsafe {
-        libc::sysctlbyname(
-            c"kern.boottime".as_ptr(),
-            (&raw mut boot).cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (status == 0).then(|| format!("{{ sec = {}, usec = {} }}", boot.tv_sec, boot.tv_usec))
-}
-
-/// `kern.boottime` is derived from the wall clock, so a clock adjustment
-/// moves it slightly ("{ sec = 1793933311, usec = 358001 } ..."). Within a
-/// minute counts as the same boot; a reboot moves it by its whole uptime.
-fn same_boot(recorded: &str, now: &str) -> bool {
-    fn secs(boot: &str) -> Option<i64> {
-        boot.split("sec = ")
-            .nth(1)?
-            .split(',')
-            .next()?
-            .trim()
-            .parse()
-            .ok()
-    }
-    recorded == now
-        || matches!((secs(recorded), secs(now)), (Some(a), Some(b)) if (a - b).abs() <= 60)
-}
-
-/// Line 1: the boot time. Line 2: the per-lockdown token the helper requires
+/// Line 1: this start of the Mac. Line 2: the per-lockdown token the helper requires
 /// to lift the rules. Readable by this user only.
 fn write_lockdown_marker(token: &str) -> std::io::Result<()> {
     use std::io::Write;
@@ -2095,7 +2061,14 @@ fn write_lockdown_marker(token: &str) -> std::io::Result<()> {
         .open(&path)?;
     // An older marker was created 0644; `mode` only applies to new files.
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(format!("{}\n{token}", boot_time().unwrap_or_default()).as_bytes())
+    file.write_all(format!("{}\n{token}", boot_session()).as_bytes())
+}
+
+/// Whether a marker is from this start of the Mac. Yes, unless both say which
+/// start they mean: a lockdown must not be forgotten on a guess.
+fn from_this_boot(recorded: &str) -> bool {
+    let now = boot_session();
+    recorded.is_empty() || now.is_empty() || same_boot(recorded, &now)
 }
 
 /// The token of the lockdown recorded this boot, if there is one.
@@ -2103,10 +2076,7 @@ fn lockdown_token() -> Option<String> {
     let recorded = std::fs::read_to_string(lockdown_marker_path()?).ok()?;
     let (boot, token) = recorded.split_once('\n')?;
     let token = token.trim();
-    let this_boot = match boot_time() {
-        Some(now) => boot.is_empty() || same_boot(boot, &now),
-        None => true,
-    };
+    let this_boot = from_this_boot(boot);
     (this_boot && !token.is_empty()).then(|| token.to_string())
 }
 
@@ -2145,12 +2115,11 @@ fn lockdown_marker_may_exist() -> bool {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => true,
         Ok(recorded) => {
-            let recorded = recorded.lines().next().unwrap_or_default();
-            let stale = matches!(boot_time(), Some(now) if !recorded.is_empty() && !same_boot(recorded, &now));
-            if stale {
+            let live = from_this_boot(recorded.lines().next().unwrap_or_default());
+            if !live {
                 let _ = clear_lockdown_marker();
             }
-            !stale
+            live
         }
     }
 }
@@ -2547,7 +2516,6 @@ mod tests {
         let own = std::env::current_exe().unwrap().canonicalize().unwrap();
         assert_eq!(program_of(std::process::id()), Some(own));
         assert_eq!(program_of(u32::MAX), None);
-        assert!(boot_time().is_some_and(|boot| boot.starts_with("{ sec = ")));
         // Not caffeinate, so this very process must survive it.
         kill_if_caffeinate(std::process::id());
     }

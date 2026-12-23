@@ -7,6 +7,9 @@
 //! shipping platform and the bundler expects a helper artifact. On non-Unix
 //! the binary is a stub that refuses to run.
 
+#[cfg(any(target_os = "macos", test))]
+#[path = "../../platform-rs/src/macos/boot_session.rs"]
+mod boot_session;
 #[cfg(unix)]
 mod helper;
 #[cfg(unix)]
