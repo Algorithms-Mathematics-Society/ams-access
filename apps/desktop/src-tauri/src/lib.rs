@@ -3181,7 +3181,20 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
             // violation. Emission is throttled (once/sec) inside platform-rs.
             let inj_app = app.clone();
             platform_rs::windows::set_injected_input_callback(move |kind, detail| {
-                when_watching(|| record_violation(Some(&inj_app), kind, detail));
+                when_watching(|| {
+                    record_violation(Some(&inj_app), kind, detail);
+                    // An on-screen keyboard counts too. Without a word, whoever
+                    // uses one only sees that nothing is typed. Not on this
+                    // thread: Windows waits for it at every key.
+                    let app = inj_app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        use tauri::Emitter;
+                        let _ = app.emit(
+                            "lockdown-event",
+                            serde_json::json!({ "kind": "injected_input", "detail": "" }),
+                        );
+                    });
+                });
             });
 
             // F1 + kiosk: native focus watchdog. Re-asserts fullscreen/foreground

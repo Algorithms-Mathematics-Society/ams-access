@@ -1253,8 +1253,8 @@ pub fn disable_keyboard_intercept() {
 type InjectedInputCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 static INJECTED_EVENT_CALLBACK: OnceLock<InjectedInputCallback> = OnceLock::new();
 
-/// Epoch-millis of the last injected-input event we emitted (0 = none yet). Used
-/// to throttle emission to one event per second.
+/// When the last injected-input event was emitted, in milliseconds since the
+/// computer started (0 = none yet). Throttles emission to one event per second.
 static INJECTED_LAST_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Register the host callback invoked when an injected keystroke is blocked.
@@ -1275,14 +1275,13 @@ where
 /// an FFI callback escalates to a process abort, so it is contained with
 /// catch_unwind and never allowed to take down the exam app.
 fn emit_injected_input_event(kind: &str, detail: &str) {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use windows::Win32::System::SystemInformation::GetTickCount64;
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+    // Not the clock of the computer: set back, it would hold every report until
+    // it has caught up again.
+    let now = unsafe { GetTickCount64() }.max(1);
     let last = INJECTED_LAST_MS.load(Ordering::SeqCst);
-    if now.saturating_sub(last) < 1000 {
+    if last != 0 && now.saturating_sub(last) < 1000 {
         return; // throttle: at most one emit per second
     }
     INJECTED_LAST_MS.store(now, Ordering::SeqCst);
@@ -2303,6 +2302,20 @@ pub fn set_exam_foreground(exam_hwnd: isize) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
     let _ = unsafe { SetForegroundWindow(HWND(exam_hwnd as *mut _)) };
+}
+
+#[cfg(test)]
+mod injected_input_tests {
+    use super::*;
+
+    /// Setting the clock of the computer back must not hold the next report.
+    #[test]
+    fn reports_are_spaced_by_the_time_since_the_start_of_the_computer() {
+        use windows::Win32::System::SystemInformation::GetTickCount64;
+        emit_injected_input_event("injected_input", "test");
+        let last = INJECTED_LAST_MS.load(Ordering::SeqCst);
+        assert!(last != 0 && last <= unsafe { GetTickCount64() });
+    }
 }
 
 #[cfg(test)]
