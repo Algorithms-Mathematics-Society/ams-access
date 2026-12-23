@@ -1,6 +1,7 @@
 pub mod instance;
 mod settings;
 
+use crate::network_record::Found;
 use crate::process_runner::{Budget, CommandDeadlineExt};
 use core_rs::exam::{CloseAppsResult, KeyboardInterceptResult, ProcessScanResult};
 use std::cell::{Cell, RefCell};
@@ -2298,6 +2299,17 @@ pub fn enable_scoped_network_lockdown(
             e
         }
     })
+}
+
+/// Whether the rules of this app are in the firewall as they were loaded. A
+/// helper from before the question cannot tell, and then nothing is wrong.
+pub fn look_at_network_lockdown() -> Found {
+    let slot = SESSION_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(token) = slot.as_deref() else {
+        return Found::Unknown;
+    };
+    let request = serde_json::json!({ "cmd": "check", "token": token }).to_string();
+    Found::from_answer(helper_send(&request))
 }
 
 /// The helper's answer while another running app has its lockdown in force.

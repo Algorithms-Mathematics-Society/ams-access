@@ -13,6 +13,7 @@
 //!             {"cmd":"enable","ips":["1.2.3.4"],"resolvers":["9.9.9.9"],"relays":["5.6.7.8"],"token":"<hex>"}
 //!             {"cmd":"disable","token":"<token from enable>"}
 //!             {"cmd":"check"}                        (macOS: does pf act on the rules?)
+//!             {"cmd":"check","token":"<token from enable>"}  (Linux: are they still there?)
 //!   Response: {"ok":true}
 //!             {"ok":false,"error":"<message>"}
 
@@ -23,6 +24,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
@@ -377,7 +380,7 @@ const PROTOCOL: u32 = 5;
 /// an exam: only then is an AppImage, which no package manager updates, offered
 /// the new helper.
 /// 1: rules replaced in one step, IPv6 kept working, rules lifted once no app
-///    is left. Helpers before it have no number and reject the question.
+///    is left, `check`. Helpers before it have no number and reject the question.
 #[cfg(target_os = "linux")]
 const PROTOCOL: u32 = 1;
 
@@ -417,6 +420,13 @@ enum Request {
     /// Whether pf acts on the live rules. Changes nothing.
     #[cfg(target_os = "macos")]
     Check,
+    /// Whether the rules of this client are in the firewall as they were loaded.
+    /// Changes nothing.
+    #[cfg(target_os = "linux")]
+    Check {
+        #[serde(default)]
+        token: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -1276,6 +1286,11 @@ fn dispatch(json: &str) -> String {
             Ok(()) => json_ok(),
             Err(e) => json_err(&e),
         },
+        #[cfg(target_os = "linux")]
+        Ok(Request::Check { token }) => match firewall_check(&token) {
+            Ok(()) => json_ok(),
+            Err(e) => json_err(&e),
+        },
         Err(e) => json_err(&format!("invalid request: {e}")),
     }
 }
@@ -1507,6 +1522,43 @@ fn live_lockdown(state: MarkerState, token: &str) -> Option<Marker> {
     }
 }
 
+/// Whether the lockdown of the app behind `token` is in the firewall as it was
+/// loaded. Other programs reset the firewall without knowing of it. The app puts
+/// the rules back with an `enable`, which decides again who may.
+#[cfg(target_os = "linux")]
+fn firewall_check(token: &str) -> Result<(), String> {
+    use crate::chain_check::{check, NOT_ENFORCED};
+    // The rules must not change between two questions.
+    let _guard = acquire_firewall(&FIREWALL_LOCK)?;
+    let state = read_marker();
+    check_not_held(&state, token, Owner::gone)?;
+    if state == MarkerState::Corrupt {
+        return Err("lock state unreadable".into());
+    }
+    if live_lockdown(state, token).is_none() {
+        return Err(format!(
+            "{NOT_ENFORCED}the network helper has no record of the exam rules"
+        ));
+    }
+    let look = |bin, loaded: &Mutex<Option<Vec<String>>>| {
+        let loaded = loaded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        check(&list_rules(bin)?, CHAIN, loaded.as_deref())
+    };
+    let v4 = look(IPTABLES, &LOADED_V4);
+    let v6 = if should_build_v6_chain(ipv6_stack_present()) {
+        look(IP6TABLES, &LOADED_V6)
+    } else {
+        Ok(())
+    };
+    // The worse of the two is the answer.
+    match (&v4, &v6) {
+        (_, Err(error)) if v4.is_ok() || error.starts_with(NOT_ENFORCED) => v6,
+        _ => v4,
+    }
+}
+
 /// Token-gated restore. Journal cleanup intent before mutation and clear the
 /// marker only after verified teardown. Restart retries cleanup, never reapply.
 #[cfg(target_os = "linux")]
@@ -1735,6 +1787,23 @@ fn run_tables(bin: &str, args: &[&str]) -> Result<std::process::Output, String> 
         .map_err(|e| format!("{bin} {}: {e}", args.join(" ")))
 }
 
+/// Every rule of the filter table, in the words of the tool.
+#[cfg(target_os = "linux")]
+fn list_rules(bin: &str) -> Result<String, String> {
+    let out = run_tables(bin, &["-S"])?;
+    if !out.status.success() {
+        return Err(format!("{bin}: cannot inspect firewall rules"));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Our rules as each tool named them right after they were loaded, for `check`.
+/// `None` when that is not known.
+#[cfg(target_os = "linux")]
+static LOADED_V4: Mutex<Option<Vec<String>>> = Mutex::new(None);
+#[cfg(target_os = "linux")]
+static LOADED_V6: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
 /// How often OUTPUT leads into our chain, from the output of `iptables -S`.
 #[cfg(target_os = "linux")]
 fn own_jumps(rules: &str) -> Result<usize, String> {
@@ -1832,11 +1901,7 @@ fn replace_chain(bin: &str, allowed: &[&str], resolvers: &[&str]) -> Result<(), 
     } else {
         &[]
     };
-    let current = run_tables(bin, &["-S"])?;
-    if !current.status.success() {
-        return Err(format!("{bin}: cannot inspect firewall rules"));
-    }
-    let jumps = own_jumps(&String::from_utf8_lossy(&current.stdout))?;
+    let jumps = own_jumps(&list_rules(bin)?)?;
     let table = chain_table(allowed, resolvers, local_link, jumps);
     // Comes with `iptables` itself, in the same package. `--noflush` leaves
     // every rule that is not ours alone.
@@ -1854,6 +1919,18 @@ fn replace_chain(bin: &str, allowed: &[&str], resolvers: &[&str]) -> Result<(), 
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
+    let rules = table.matches(&format!("\n-A {CHAIN} ")).count();
+    let loaded = list_rules(bin)
+        .ok()
+        .and_then(|listing| crate::chain_check::as_loaded(&listing, CHAIN, rules));
+    let record = if bin == IP6TABLES {
+        &LOADED_V6
+    } else {
+        &LOADED_V4
+    };
+    *record
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded;
     Ok(())
 }
 

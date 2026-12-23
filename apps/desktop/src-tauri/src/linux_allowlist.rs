@@ -4,7 +4,8 @@
 //! stale while the lockdown is up: the DNS servers, when the computer moves to
 //! another network, and the exam server's own addresses. Both are checked while
 //! the lockdown is live. One that did not come up is tried again until it does.
-//! macOS does the same (`platform_rs::macos::allowlist`).
+//! Another program can also reset the whole firewall, so the rules themselves are
+//! looked at too, and put back. macOS does the same (`platform_rs::macos::allowlist`).
 
 use crate::linux_network::{Coordinator, CANCELLED};
 use crate::network_allowlist::{with_reviewed_voice_relay, REVIEWED_VOICE_RELAY_IP};
@@ -21,6 +22,10 @@ const CHECK_EVERY: Duration = Duration::from_secs(10);
 /// How often the exam server is looked up again on an unchanged network. Not
 /// every computer keeps the answer, so this one may go out as a request.
 const LOOK_UP_EVERY: Duration = Duration::from_secs(60);
+
+/// Every so many turns the follower also looks whether the rules are still in the
+/// firewall. The helper starts a program for that, two with IPv6.
+const LOOK_EVERY: u32 = 3;
 
 /// How long one try waits for another change of the rules to end.
 const WAIT_FOR_OTHERS: Duration = Duration::from_secs(8);
@@ -68,6 +73,8 @@ trait Computer {
     fn ready(&self) -> Result<(), String>;
     fn enable(&self, rules: &Live) -> Result<(), String>;
     fn lift(&self) -> Result<(), String>;
+    /// Whether the rules are in force. Changes nothing.
+    fn look(&self) -> Found;
     fn look_up(&self, domains: &[String]) -> Vec<String>;
     fn dns_servers(&self) -> Vec<String>;
 }
@@ -84,6 +91,9 @@ impl Computer for ThisComputer {
     }
     fn lift(&self) -> Result<(), String> {
         platform_rs::linux::disable_network_lockdown()
+    }
+    fn look(&self) -> Found {
+        platform_rs::linux::look_at_network_lockdown()
     }
     fn look_up(&self, domains: &[String]) -> Vec<String> {
         look_up(domains)
@@ -133,9 +143,9 @@ pub fn start(
             .name("ams-allowlist".into())
             .spawn(|| {
                 let mut looked_up = Instant::now();
-                loop {
+                for turn in (0..LOOK_EVERY).cycle() {
                     std::thread::sleep(CHECK_EVERY);
-                    LOCKDOWN.turn(&mut looked_up);
+                    LOCKDOWN.turn(&mut looked_up, turn == 0);
                 }
             });
         if spawned.is_err() {
@@ -188,7 +198,8 @@ impl<C: Computer> Lockdown<C> {
         }
         let result = self.raise(ticket);
         match &result {
-            Ok(()) => self.tell(ticket),
+            // The helper has just confirmed them.
+            Ok(()) => self.tell(ticket, Found::Fine),
             Err(_) => {
                 self.with(ticket, |exam| exam.record.given_back());
             }
@@ -259,17 +270,15 @@ impl<C: Computer> Lockdown<C> {
     fn keep_trying(&self) -> Result<(), String> {
         let ticket = self.network.epoch();
         self.with(ticket, |exam| exam.record.given_back());
-        // Waits for a start that is at the helper, so it sees how that ended.
-        self.lift_what_is_not_in_force(ticket)?;
-        self.tell(ticket);
-        Ok(())
+        // Waits for a start that is at the helper, so it sees how that ended. The
+        // follower looks at rules that are in force, and says that they hold.
+        self.lift_what_is_not_in_force(ticket)
     }
 
-    /// The rules in force hold as far as anybody can tell: the helper confirmed
-    /// them. Says so if the record says that the network is open.
-    fn tell(&self, ticket: u64) {
+    /// Add what is new to the exam's record.
+    fn tell(&self, ticket: u64, found: Found) {
         let news = self.with(ticket, |exam| {
-            let news = exam.record.found(Found::Fine)?;
+            let news = exam.record.found(found)?;
             Some((news.entry(exam.asked.elapsed()), exam.tell.clone()))
         });
         if let Some((entry, tell)) = news.flatten() {
@@ -277,12 +286,17 @@ impl<C: Computer> Lockdown<C> {
         }
     }
 
-    /// Every few seconds: put the rules in place if they are not, and let them
-    /// follow the network.
-    fn turn(&self, looked_up: &mut Instant) {
+    /// Every few seconds: put the rules in place if they are not, let them follow
+    /// the network, and on some turns see whether they are still there.
+    fn turn(&self, looked_up: &mut Instant, look: bool) {
         let ticket = self.network.epoch();
-        let Some((live, again)) = self.with(ticket, |exam| {
-            (exam.record.live.is_some(), exam.record.wants_another_try())
+        let Some((live, again, unsettled)) = self.with(ticket, |exam| {
+            let record = &exam.record;
+            (
+                record.live.is_some(),
+                record.wants_another_try(),
+                record.unsettled(),
+            )
         }) else {
             return;
         };
@@ -291,7 +305,35 @@ impl<C: Computer> Lockdown<C> {
         } else if !again || self.raise(ticket).is_err() {
             return;
         }
-        self.tell(ticket);
+        if look || unsettled {
+            self.look(ticket);
+        }
+    }
+
+    /// See whether the rules are still in the firewall, and put them back when
+    /// they are not, or when another program put a rule before them.
+    fn look(&self, ticket: u64) {
+        // In one piece, so that a release is neither taken for a loss nor undone.
+        let seen = self.network.adjust(ticket, || {
+            let Some(live) = self.rules(ticket) else {
+                return Vec::new();
+            };
+            let found = self.computer.look();
+            if !matches!(found, Found::Gone(_) | Found::Odd(_)) {
+                return vec![found];
+            }
+            if let Err(error) = self.computer.enable(&live) {
+                eprintln!("AMS network: could not put the rules back: {error}");
+            }
+            let after = match &found {
+                Found::Gone(_) => self.computer.look(),
+                _ => Found::Unknown,
+            };
+            vec![found, after]
+        });
+        for found in seen.unwrap_or_default() {
+            self.tell(ticket, found);
+        }
     }
 
     fn follow(&self, ticket: u64, looked_up: &mut Instant) {
@@ -445,6 +487,10 @@ mod tests {
         slow: AtomicBool,
         loading: AtomicBool,
         lifts: AtomicUsize,
+        loads: AtomicUsize,
+        /// Another program changed the firewall, and this is what a look finds.
+        /// Loading the rules again puts an end to it.
+        disturbed: Mutex<Option<Found>>,
     }
 
     impl Computer for Arc<Pretend> {
@@ -458,7 +504,12 @@ mod tests {
                 return Err("no answer".into());
             }
             self.in_force.store(true, Ordering::SeqCst);
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            *self.disturbed.lock().unwrap() = None;
             Ok(())
+        }
+        fn look(&self) -> Found {
+            (self.disturbed.lock().unwrap().clone()).unwrap_or(Found::Fine)
         }
         fn lift(&self) -> Result<(), String> {
             self.lifts.fetch_add(1, Ordering::SeqCst);
@@ -507,8 +558,14 @@ mod tests {
         }
         fn some_turns(&self) {
             for _ in 0..4 {
-                self.lockdown.turn(&mut Instant::now());
+                self.lockdown.turn(&mut Instant::now(), true);
             }
+        }
+        fn disturb(&self, found: Found) {
+            *self.helper.disturbed.lock().unwrap() = Some(found);
+        }
+        fn loads(&self) -> usize {
+            self.helper.loads.load(Ordering::SeqCst)
         }
         fn in_force(&self) -> bool {
             self.helper.in_force.load(Ordering::SeqCst)
@@ -524,6 +581,96 @@ mod tests {
     }
 
     const HOLDS: &str = "network_lockdown_restored";
+    const OPEN: &str = "network_lockdown_degraded";
+    const ODD: &str = "network_lockdown_unconfirmed";
+
+    fn gone() -> Found {
+        Found::Gone("flushed".into())
+    }
+
+    #[test]
+    fn rules_another_program_removed_are_put_back_and_told_once() {
+        let scene = Scene::new();
+        scene.start().unwrap();
+        for lost in 1..=2 {
+            scene.disturb(gone());
+            // Not every turn looks.
+            scene.lockdown.turn(&mut Instant::now(), false);
+            assert_eq!(scene.loads(), lost);
+            scene.some_turns();
+            assert_eq!(scene.loads(), lost + 1);
+            assert_eq!(scene.told(), [OPEN, HOLDS].repeat(lost));
+        }
+        assert_eq!(scene.helper.lifts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn rules_that_cannot_be_put_back_yet_are_tried_at_every_turn() {
+        let scene = Scene::new();
+        scene.start().unwrap();
+        scene.disturb(gone());
+        scene.helper.refuses.store(true, Ordering::SeqCst);
+        scene.some_turns();
+        assert_eq!(scene.told(), [OPEN]);
+        scene.helper.refuses.store(false, Ordering::SeqCst);
+        scene.lockdown.turn(&mut Instant::now(), false);
+        assert_eq!(scene.told(), [OPEN, HOLDS]);
+        assert_eq!(scene.helper.lifts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_look_without_an_answer_changes_nothing_and_says_nothing() {
+        let scene = Scene::new();
+        scene.start().unwrap();
+        scene.disturb(Found::Unknown);
+        scene.some_turns();
+        assert!(scene.in_force());
+        assert_eq!(scene.loads(), 1);
+        assert!(scene.told().is_empty());
+    }
+
+    /// A program that puts its rule first again and again is no loss.
+    #[test]
+    fn a_rule_before_ours_is_noted_once_and_ours_go_first_again() {
+        let scene = Scene::new();
+        scene.start().unwrap();
+        for times in 1..=3 {
+            scene.disturb(Found::Odd("a rule before them".into()));
+            scene.some_turns();
+            assert_eq!(scene.loads(), times + 1);
+        }
+        assert_eq!(scene.told(), [ODD]);
+    }
+
+    /// With the real helper and firewall, for a container: the exam server's
+    /// addresses in the variable, this program under the name of the app. It runs
+    /// until it is stopped and prints the record.
+    #[test]
+    #[ignore = "changes the firewall of the computer"]
+    fn follows_the_rules_of_the_real_helper() {
+        let Ok(server) = std::env::var("AMS_TEST_REAL_HELPER") else {
+            return;
+        };
+        let domains = server.split(',').map(str::to_string).collect();
+        super::start(domains, |entry| {
+            println!("RECORD {} {}", entry.kind, entry.detail);
+        })
+        .unwrap();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn rules_given_back_are_neither_missed_nor_put_back() {
+        let scene = Scene::new();
+        scene.start().unwrap();
+        scene.release();
+        scene.disturb(gone());
+        scene.some_turns();
+        assert!(!scene.in_force());
+        assert!(scene.told().is_empty());
+    }
 
     #[test]
     fn a_start_that_works_says_nothing_and_ends_with_the_exam() {

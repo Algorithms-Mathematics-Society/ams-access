@@ -18,7 +18,7 @@ pub enum Found {
 }
 
 impl Found {
-    /// `answer` is the helper's. One from before protocol 5 cannot look.
+    /// `answer` is the helper's. An older one cannot look and rejects the question.
     pub fn from_answer(answer: Result<(), String>) -> Self {
         let Err(error) = answer else {
             return Self::Fine;
