@@ -36,7 +36,7 @@ mod system_settings;
 mod tap_witness;
 mod watchdog;
 
-pub use allowlist::{enable_and_follow, lift_and_keep_trying, resolve_allowlist};
+pub use allowlist::{enable_and_follow, keep_trying, resolve_allowlist};
 pub use app_setup::prepare_app;
 use boot_session::{boot_session, same_boot};
 pub use displays::{scan_displays, DisplayReport};
@@ -2113,11 +2113,9 @@ pub fn enable_network_lockdown(
     helper_send(&request)
 }
 
-/// What keeps the live rules from having an effect, if anything is known to.
-/// A helper from before protocol 5 cannot say, and neither can a busy one.
-fn network_lockdown_problem() -> Option<String> {
-    let answer = helper_send(r#"{"cmd":"check"}"#).err()?;
-    answer.strip_prefix("not_enforced: ").map(str::to_string)
+/// Whether pf acts on the live rules, as far as the helper can tell.
+fn look_at_network_lockdown() -> network_record::Found {
+    network_record::Found::from_answer(helper_send(r#"{"cmd":"check"}"#))
 }
 
 /// Lift the network lockdown via the privileged helper.

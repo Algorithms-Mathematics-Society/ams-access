@@ -9,12 +9,12 @@
 
 use super::dns_servers::{all, blocked_by_lockdown, ipv6_only};
 use super::nat64::with_nat64;
-use super::network_record::{News, Record};
+use super::network_record::{Found, News, Record};
 use crate::process_runner::CommandDeadlineExt;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long a new DNS server or a new API address can stay blocked. Short,
@@ -22,10 +22,9 @@ use std::time::{Duration, Instant};
 /// the system's DNS cache until the record expires, so it costs no traffic.
 const REFRESH_EVERY: Duration = Duration::from_secs(10);
 
-/// The page waits 8 s for the lockdown at the start, then records an open
-/// network and lets the candidate in. A little less, because it counts from
-/// before its request arrives here.
-const PAGE_WAITS: Duration = Duration::from_secs(7);
+/// Every so many refreshes the follower also looks whether pf acts on the rules.
+/// That starts two programs, the rest only one.
+const LOOK_EVERY: u32 = 3;
 
 /// Turns the exam's domains into the addresses that may be reached, or says why
 /// there are none.
@@ -39,9 +38,8 @@ struct Exam {
     /// Voice relays: TURN ports only.
     relays: Vec<String>,
     asked: Instant,
-    /// The rules in force; `None` until they are.
-    live: Option<Live>,
-    record: Record,
+    /// The rules in force, and what was said about them.
+    record: Record<Live>,
 }
 
 struct Live {
@@ -59,6 +57,8 @@ static EXAM: Mutex<Option<Exam>> = Mutex::new(None);
 static CURRENT: AtomicU64 = AtomicU64::new(0);
 static LAST_ID: AtomicU64 = AtomicU64::new(0);
 static FOLLOWER: AtomicBool = AtomicBool::new(false);
+/// Set when the follower should not wait for its next turn.
+static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 fn exam() -> std::sync::MutexGuard<'static, Option<Exam>> {
     EXAM.lock()
@@ -91,8 +91,9 @@ pub fn resolve_allowlist(domains: &[String]) -> Vec<String> {
 }
 
 /// Apply the lockdown for `domains` and keep it current until it is released.
-/// `relays` are held to the TURN ports by the helper. A lockdown that fails, or
-/// that pf does not act on, is an error, and is tried again until it holds.
+/// `relays` are held to the TURN ports by the helper. An error means that no rules
+/// are in force. Whether pf acts on them is the follower's to see: rules that are
+/// loaded are never lifted for a doubt.
 pub fn enable_and_follow(
     domains: &[String],
     relays: &[String],
@@ -107,37 +108,21 @@ pub fn enable_and_follow(
             addresses,
             relays: relays.to_vec(),
             asked: Instant::now(),
-            live: None,
             record: Record::default(),
         });
         CURRENT.store(id, Ordering::SeqCst);
     }
     start_follower();
-    let result = raise(id).and_then(|()| match enforce(id) {
-        Some(problem) => Err(problem),
-        None => Ok(()),
-    });
-    let mut exam = exam();
-    let Some(exam) = exam.as_mut().filter(|exam| exam.id == id) else {
-        return Err("network_lockdown_released: released before it was in force".into());
-    };
-    if result.is_err() {
-        exam.record.open = true;
-    } else if exam.asked.elapsed() > PAGE_WAITS {
-        holds_now(exam);
+    let result = raise(id);
+    match &result {
+        Ok(()) => wake_follower(),
+        Err(_) => {
+            if let Some(exam) = exam().as_mut().filter(|exam| exam.id == id) {
+                exam.record.given_back();
+            }
+        }
     }
     result
-}
-
-/// The page did not see this lockdown start, so its record says otherwise.
-fn holds_now(exam: &Exam) {
-    super::emit_lockdown_notice(
-        "network_lockdown_restored",
-        &format!(
-            "The network protection holds, {} s after it was asked for",
-            exam.asked.elapsed().as_secs()
-        ),
-    );
 }
 
 /// Put the rules in place, once. Nothing of a failed try stays behind.
@@ -173,6 +158,11 @@ fn raise(id: u64) -> Result<(), String> {
     let Some(exam) = exam.as_mut().filter(|exam| exam.id == id) else {
         return Err(released());
     };
+    // The start and the follower can both be here. The second one must not lift
+    // what the first has put in place.
+    if exam.record.live.is_some() {
+        return Ok(());
+    }
     if let Err(error) = super::enable_network_lockdown(&ips, &resolvers, &relays) {
         // The answer can be lost after the rules are in. Nobody would follow
         // them to another network. A release that waits does this itself.
@@ -181,7 +171,7 @@ fn raise(id: u64) -> Result<(), String> {
         }
         return Err(error);
     }
-    exam.live = Some(Live {
+    exam.record.live = Some(Live {
         ips,
         resolvers,
         relays,
@@ -189,25 +179,49 @@ fn raise(id: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// What is wrong with the rules in force, if pf still does not act on them
-/// after they were loaded once more, which also switches pf on.
-fn enforce(id: u64) -> Option<String> {
-    super::network_lockdown_problem()?;
-    {
-        let exam = exam();
-        let live = exam.as_ref().filter(|exam| exam.id == id)?.live.as_ref()?;
+/// Load the live rules once more, which also switches pf on.
+fn load_again(id: u64) {
+    let exam = exam();
+    let live = exam
+        .as_ref()
+        .filter(|exam| exam.id == id)
+        .and_then(|exam| exam.record.live.as_ref());
+    if let Some(live) = live {
         let _ = super::enable_network_lockdown(&live.ips, &live.resolvers, &live.relays);
     }
-    super::network_lockdown_problem()
+}
+
+fn wake_follower() {
+    *WAKE
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    WAKE.1.notify_one();
+}
+
+/// Waits for the next turn. True when it comes early.
+fn woken() -> bool {
+    let wake = WAKE
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut wake, _) = WAKE
+        .1
+        .wait_timeout_while(wake, REFRESH_EVERY, |wake| !*wake)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::take(&mut *wake)
 }
 
 fn start_follower() {
     if !FOLLOWER.swap(true, Ordering::SeqCst) {
         let spawned = std::thread::Builder::new()
             .name("ams-allowlist-refresh".into())
-            .spawn(|| loop {
-                std::thread::sleep(REFRESH_EVERY);
-                refresh();
+            .spawn(|| {
+                let mut turn = 0;
+                loop {
+                    turn = if woken() { 0 } else { turn + 1 };
+                    refresh(turn % LOOK_EVERY == 0);
+                }
             });
         if spawned.is_err() {
             FOLLOWER.store(false, Ordering::SeqCst);
@@ -230,24 +244,29 @@ pub(super) fn forget() {
     *exam() = None;
 }
 
-/// The page gives back a lockdown that failed, and the exam goes on: lift what
-/// may be there, and go on trying.
-pub fn lift_and_keep_trying() -> Result<(), String> {
+/// The page no longer waits for the lockdown, and the exam goes on. Rules that are
+/// in force stay. Of a start that failed nothing is left, and it is tried again.
+pub fn keep_trying() -> Result<(), String> {
+    // Waits for a start that is at the helper, so it sees how that ended.
     let mut exam = exam();
-    if let Some(exam) = exam.as_mut() {
-        exam.live = None;
-        exam.record.open = true;
+    if exam.as_mut().is_some_and(|exam| !exam.record.given_back()) {
+        wake_follower();
+        return Ok(());
     }
     super::lift_network_lockdown()
 }
 
-/// Every few seconds: put the rules in place if they are not, let them follow
-/// the network, and see whether pf acts on them.
-fn refresh() {
-    let Some((id, domains, held)) = exam()
-        .as_ref()
-        .map(|exam| (exam.id, exam.domains.clone(), exam.live.is_some()))
-    else {
+/// Every few seconds: put the rules in place if they are not, let them follow the
+/// network, and on some turns see whether pf acts on them.
+pub(super) fn refresh(look: bool) {
+    let Some((id, domains, held, unsettled)) = exam().as_ref().map(|exam| {
+        (
+            exam.id,
+            exam.domains.clone(),
+            exam.record.live.is_some(),
+            exam.record.unsettled(),
+        )
+    }) else {
         return;
     };
     // The first try may still be running; it reports for itself.
@@ -263,23 +282,49 @@ fn refresh() {
     } else if !waits_for_another_try(id) || raise(id).is_err() {
         return;
     }
-    let problem = enforce(id);
-    let mut exam = exam();
-    let Some(exam) = (exam.as_mut()).filter(|exam| exam.id == id && exam.live.is_some()) else {
+    if !look && !unsettled {
         return;
+    }
+    let mut found = super::look_at_network_lockdown();
+    if matches!(found, Found::Gone(_)) {
+        tell(id, found);
+        load_again(id);
+        found = super::look_at_network_lockdown();
+    }
+    tell(id, found);
+}
+
+/// Add what is new to the exam's record.
+fn tell(id: u64, found: Found) {
+    let (news, asked) = {
+        let mut exam = exam();
+        let Some(exam) = exam.as_mut().filter(|exam| exam.id == id) else {
+            return;
+        };
+        (exam.record.found(found), exam.asked)
     };
-    match exam.record.answer(problem) {
-        Some(News::Lost(problem)) => super::emit_lockdown_event(
+    match news {
+        Some(News::Open(why)) => super::emit_lockdown_event(
             "network_lockdown_degraded",
-            &format!("The network may be open: {problem}"),
+            &format!("The network may be open: {why}"),
         ),
-        Some(News::Holds) => holds_now(exam),
+        Some(News::Holds) => super::emit_lockdown_notice(
+            "network_lockdown_restored",
+            &format!(
+                "The network protection holds, {} s after it was asked for",
+                asked.elapsed().as_secs()
+            ),
+        ),
+        Some(News::Odd(why)) => super::emit_lockdown_notice(
+            "network_lockdown_unconfirmed",
+            &format!("The rules are loaded. {why}. Security software or a VPN can cause this"),
+        ),
         None => {}
     }
 }
 
 fn waits_for_another_try(id: u64) -> bool {
-    (exam().as_ref()).is_some_and(|exam| exam.id == id && exam.record.open)
+    (exam().as_ref()).is_some_and(|exam| exam.id == id && exam.record.wants_another_try())
 }
 
 /// The current DNS servers go into the rules first and on their own: after a
@@ -302,7 +347,7 @@ fn allow(id: u64, fresh: &[String], fresh_resolvers: &[String]) {
     let Some(exam) = exam.as_mut().filter(|exam| exam.id == id) else {
         return; // released, or re-armed for another contest, meanwhile
     };
-    let Some(live) = exam.live.as_mut() else {
+    let Some(live) = exam.record.live.as_mut() else {
         return;
     };
     let next_relays = merged(&live.relays, &with_nat64(&exam.relays));

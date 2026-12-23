@@ -99,13 +99,18 @@ mod macos_tap_witness_tests;
 #[path = "macos/boot_session.rs"]
 mod macos_boot_session_tests;
 
-// Which addresses stand for the voice relay on a network without IPv4, and what
-// the record says about the network protection, are decided without a Mac.
+// The order in which a lockdown starts, is given up and is followed, and what the
+// record says about it.
+#[cfg(all(test, target_os = "linux"))]
+#[path = "macos/allowlist_tests.rs"]
+mod macos_allowlist_tests;
+
+// Which addresses stand for the voice relay on a network without IPv4 is decided
+// without a Mac.
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos"]
 mod macos_network_tests {
     mod nat64;
-    mod network_record;
 }
 
 // flock behaves the same on every Unix.

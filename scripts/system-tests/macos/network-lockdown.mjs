@@ -409,11 +409,11 @@ await runSuite({
       });
       await record("app.filter-switched-off", async () => {
         await pfctl("-d");
-        // The app looks every 10 s.
+        // The app looks every 30 s.
         const began = Date.now();
         const back = () => pfctl("-s", "info").then((info) => /Status: Enabled/.test(info));
         await until("the app switches the filter on again", back, {
-          timeoutMs: 40_000,
+          timeoutMs: 50_000,
           everyMs: 1_000,
         });
         return { seconds: Math.round((Date.now() - began) / 1000), ...(await protection()) };

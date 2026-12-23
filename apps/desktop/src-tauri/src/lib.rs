@@ -3674,8 +3674,9 @@ mod resolv_tests {
 }
 
 /// Remove all AMS firewall rules and restore normal internet access. With
-/// `keep_trying` the exam goes on after a lockdown that failed: macOS then tries
-/// in the background until it holds. The other systems have no such retry.
+/// `keep_trying` the exam goes on after a lockdown that failed or took too long:
+/// macOS then keeps rules that are in force by now, and otherwise tries in the
+/// background until they are. The other systems have no such retry.
 #[tauri::command]
 async fn disable_network_lockdown(keep_trying: Option<bool>) -> Result<bool, String> {
     let keep_trying = keep_trying.unwrap_or(false);
@@ -3708,7 +3709,7 @@ async fn disable_network_lockdown(keep_trying: Option<bool>) -> Result<bool, Str
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(target_os = "macos")]
             if keep_trying {
-                return platform_rs::macos::lift_and_keep_trying().map(|()| true);
+                return platform_rs::macos::keep_trying().map(|()| true);
             }
             platform_dispatch!(
                 disable_network_lockdown(),
