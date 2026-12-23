@@ -183,7 +183,6 @@ import { createBlockedAppIncidents } from "./blocked-app-incidents";
 import { TopBar } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
 import { QuestionRail } from "./components/QuestionRail";
-import { ReferencePanel } from "./components/ReferencePanel";
 import { ProblemPane } from "./components/ProblemPane";
 import { EditorPanel, type EditorFile } from "./components/EditorPanel";
 import { TerminalPanel } from "./components/TerminalPanel";
@@ -203,6 +202,11 @@ const TeamLobbyMembers = dynamic(
 // Mounted on the first "Ask docs" only, so it is not part of the entry load.
 const AssistantPanel = dynamic(
   () => import("./components/AssistantPanel").then((module) => module.AssistantPanel),
+  { ssr: false }
+);
+// Mounted when it is first opened, so not part of the entry load either.
+const ReferencePanel = dynamic(
+  () => import("./components/ReferencePanel").then((module) => module.ReferencePanel),
   { ssr: false }
 );
 const TeamWorkspacePanel = dynamic(() => import("./components/TeamWorkspacePanel"), { ssr: false });
@@ -231,7 +235,6 @@ import {
   DRAFT_BACKUP_MS,
   createDraftSaveQueue,
   draftBackup,
-  clearSettledDrafts,
   indexAfterReload,
   restorePaper,
   type ScreenDraft,
@@ -296,7 +299,7 @@ import {
   type BufferedAnswer,
   type KeptAnswer,
 } from "./answer-buffer";
-import { isStarterCopy } from "./starter-copy";
+import { clearSettledDrafts, isStarterCopy } from "./settled-drafts";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss";
 import { attemptLimitError, runCooldownMessage } from "./attempt-limits";
 import {
@@ -984,8 +987,8 @@ export default function ContestPageClient() {
   const [cameraVideoReady, setCameraVideoReady] = useState(false);
   const processScanInFlightRef = useRef(false);
   const activeViolationDetailRef = useRef("");
-  const lastFocusLossRef = useRef(0);
-  const lastStatementCopyRef = useRef(0);
+  const lastFocusLossRef = useRef(-Infinity);
+  const lastStatementCopyRef = useRef(-Infinity);
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [showSupportChat, setShowSupportChat] = useState(false);
   const [supportCategory, setSupportCategory] = useState("camera_not_detected");

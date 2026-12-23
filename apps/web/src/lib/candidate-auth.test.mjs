@@ -892,7 +892,7 @@ test("heartbeat 401 uses the actual release handler before redirect", async () =
     authRefusedRef: { current: () => {} },
     // A first 401 already seen long ago, so this one confirms the sign-out
     // (see auth-loss.ts); the provisional first one is covered there.
-    unauthorizedAtRef: { current: 0 },
+    unauthorizedAtRef: { current: -AUTH_RECHECK_MS },
     onUnauthorized,
     AUTH_RECHECK_MS,
     // Announcements share this heartbeat. Inert here: the heartbeat throws

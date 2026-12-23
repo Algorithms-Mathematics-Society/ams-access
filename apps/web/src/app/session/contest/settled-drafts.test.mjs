@@ -9,10 +9,9 @@ import ts from "typescript";
 import { cpp } from "@codemirror/lang-cpp";
 import { python } from "@codemirror/lang-python";
 import * as buffer from "./answer-buffer.ts";
-import { clearSettledDrafts } from "./draft-workspace.ts";
 import { finishReceiptView, requestFinish } from "./contest-confidence.ts";
 import { formatSource } from "./format-code.ts";
-import { isStarterCopy } from "./starter-copy.ts";
+import { clearSettledDrafts, isStarterCopy } from "./settled-drafts.ts";
 import { isCompilationUnit } from "./source-workspace.ts";
 import * as language from "./components/language.ts";
 import { hasOwnUnsentWork } from "../../../lib/participant-exit.ts";
@@ -97,8 +96,8 @@ function open(
     formatSource,
     resolveLanguageBundle,
     isCompilationUnit,
-    isStarterCopy,
     clearSettledDrafts,
+    isStarterCopy,
     finishReceiptView,
     requestFinish,
     API_URL: "https://fixture.invalid",
