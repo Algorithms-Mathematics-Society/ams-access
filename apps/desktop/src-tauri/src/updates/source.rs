@@ -243,6 +243,7 @@ fn reason(error: reqwest::Error) -> Reason {
 mod tests {
     use super::super::testing::{Reply, Server, TEST_LIMITS};
     use super::*;
+    use std::net::TcpListener;
     use std::time::Instant;
 
     const VERSION: &str = "6.1.0";
@@ -405,18 +406,13 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_is_not_there_is_a_network_error() {
-        // Windows tries a closed port for two seconds before it says so.
-        let limits = Limits {
-            connect: Duration::from_secs(15),
-            answer: Duration::from_secs(20),
-            ..TEST_LIMITS
-        };
-        let source = Source::new(
-            "http://127.0.0.1:9/client/version",
-            "http://127.0.0.1:9/",
-            limits,
-        );
+    fn a_server_that_hangs_up_is_a_network_error() {
+        // Not a closed port: some Windows computers never answer on one, and
+        // that is rightly a timeout.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || listener.incoming().for_each(drop));
+        let source = Source::new(&format!("{address}client/version"), &address, TEST_LIMITS);
         assert_eq!(run(source.current_release()), Err(Reason::Network));
     }
 }
