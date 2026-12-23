@@ -151,6 +151,8 @@ jobs:
         env:
           # On Windows also with real firewall rules, for the test program only.
           AMS_TEST_REAL_FIREWALL: "1"
+          # And with a real keyboard hook, while a window of the test is in front.
+          AMS_TEST_REAL_KEYBOARD: "1"
 
   web-tests:
     runs-on: ubuntu-latest

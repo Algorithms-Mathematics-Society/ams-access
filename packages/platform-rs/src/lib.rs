@@ -45,8 +45,11 @@ mod windows_hook_delivery_tests;
 
 // Exercise renewal and lifecycle races using fake handles, never native input.
 #[cfg(all(test, not(target_os = "windows")))]
-#[path = "windows/hook_lifecycle.rs"]
-mod windows_hook_lifecycle_tests;
+#[path = "windows"]
+mod windows_hook_lifecycle_tests {
+    mod hook_lifecycle;
+    mod hook_witness;
+}
 
 // Exercise the Windows shortcut policy without installing a native hook.
 #[cfg(all(test, not(target_os = "windows")))]

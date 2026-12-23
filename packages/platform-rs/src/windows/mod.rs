@@ -6,6 +6,9 @@ use std::sync::OnceLock;
 
 mod hook_delivery;
 mod hook_lifecycle;
+#[cfg(test)]
+mod hook_real_tests;
+mod hook_witness;
 pub mod instance;
 mod keyboard_policy;
 mod power_request;
@@ -939,6 +942,43 @@ pub fn detect_rdp_server() -> bool {
 
 struct WindowsHookApi {
     started: std::time::Instant,
+    generation: u64,
+}
+
+/// Whether the window in front belongs to this program. The web view is a child
+/// of our window, so it does not matter which of the two has the caret.
+fn exam_has_focus() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut owner = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner)) };
+    owner == std::process::id()
+}
+
+/// Letters, digits, space, Enter, Tab and Backspace, one bit for each that
+/// Windows holds as down. Only whether a bit changes is used, never which.
+/// Shift and the like are left out: Windows can press those by itself.
+fn keys_held_down() -> u64 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    let keys = (0x30..=0x39)
+        .chain(0x41..=0x5A)
+        .chain([0x08, 0x09, 0x0D, 0x20]);
+    keys.enumerate().fold(0, |held, (bit, key)| {
+        let down = unsafe { GetAsyncKeyState(key) } < 0;
+        held | u64::from(down) << bit
+    })
+}
+
+/// Windows gives a hook a limited time to answer and then goes on without it.
+/// The thread does very little, so it may go before the busy ones of the page.
+fn put_hook_thread_first() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    };
+    if let Err(error) =
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) }
+    {
+        eprintln!("AMS Access: keyboard hook priority unchanged: {error}");
+    }
 }
 
 impl hook_lifecycle::HookApi for WindowsHookApi {
@@ -990,6 +1030,13 @@ impl hook_lifecycle::HookApi for WindowsHookApi {
         self.started.elapsed().as_millis().min(u64::MAX as u128) as u64
     }
 
+    fn look(&mut self) -> hook_witness::Look {
+        hook_witness::Look {
+            calls: hook_delivery::calls(self.generation),
+            keys: exam_has_focus().then(keys_held_down),
+        }
+    }
+
     fn report_failure(&mut self, error: &str) {
         eprintln!("AMS Access: keyboard hook installation/renewal failed: {error}");
     }
@@ -1002,11 +1049,13 @@ fn spawn_hook_thread(session: std::sync::Arc<hook_lifecycle::Session>) {
         .name("ams-keyboard-hook".into())
         .spawn(move || {
             HOOK_CALLBACK_SESSION.with(|slot| *slot.borrow_mut() = Some(owner.clone()));
+            put_hook_thread_first();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 hook_lifecycle::run(
                     &owner,
                     &mut WindowsHookApi {
                         started: std::time::Instant::now(),
+                        generation: owner.generation,
                     },
                 );
             }));
@@ -1104,6 +1153,33 @@ pub fn keyboard_hook_ready() -> bool {
         .is_some_and(|session| session.ready())
 }
 
+/// What is known about the keyboard hook, from the worst case to the best.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardHookHealth {
+    Unavailable,
+    /// Installed, but keys in the exam window pass it. For the record only: this
+    /// alone keeps nobody out of an exam, and [`keyboard_hook_ready`] ignores it.
+    KeysPassed,
+    /// Installed, and nothing speaks against it.
+    Ready,
+}
+
+pub fn keyboard_hook_health() -> KeyboardHookHealth {
+    let session = HOOK_SESSION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    match session.as_ref() {
+        Some(session) if session.ready() => {
+            if session.passed.load(Ordering::SeqCst) {
+                KeyboardHookHealth::KeysPassed
+            } else {
+                KeyboardHookHealth::Ready
+            }
+        }
+        _ => KeyboardHookHealth::Unavailable,
+    }
+}
+
 /// Whether this process still holds any exam protection: the keyboard hook (the
 /// one setup leaves on included), the window and process guard, or the
 /// clipboard monitor. Reads memory only.
@@ -1129,13 +1205,17 @@ pub fn keyboard_hook_delivery_diagnostics() -> DeliverySnapshot {
         .unwrap_or_else(|error| error.into_inner())
         .clone();
     if let Some(session) = session {
-        hook_delivery::snapshot(
+        let mut snapshot = hook_delivery::snapshot(
             session.active.load(Ordering::SeqCst),
             session.installed.load(Ordering::SeqCst),
             session.alive.load(Ordering::SeqCst),
             session.starting.load(Ordering::SeqCst),
             session.failed.load(Ordering::SeqCst),
-        )
+        );
+        if session.ready() && session.passed.load(Ordering::SeqCst) {
+            snapshot.status = DeliveryStatus::KeysPassed;
+        }
+        snapshot
     } else {
         hook_delivery::snapshot(false, false, false, false, false)
     }

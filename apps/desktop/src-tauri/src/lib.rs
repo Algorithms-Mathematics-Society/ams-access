@@ -3094,6 +3094,33 @@ fn set_contest_menu(app: &tauri::AppHandle, locked: bool) {
     }
 }
 
+/// The record for a change of the keyboard hook during an exam.
+#[cfg(target_os = "windows")]
+fn keyboard_hook_event(
+    before: platform_rs::windows::KeyboardHookHealth,
+    now: platform_rs::windows::KeyboardHookHealth,
+) -> (&'static str, &'static str) {
+    use platform_rs::windows::KeyboardHookHealth::{KeysPassed, Ready, Unavailable};
+    match (before, now) {
+        (_, Unavailable) => (
+            "keyboard_hook_degraded",
+            "Keyboard hook unavailable or renewal failed; protection is degraded",
+        ),
+        (_, KeysPassed) => (
+            "keyboard_hook_degraded",
+            "Windows does not call the keyboard hook: keys pressed in the exam window passed it, also after it was installed again",
+        ),
+        (KeysPassed, Ready) => (
+            "keyboard_hook_recovered",
+            "Windows calls the keyboard hook again",
+        ),
+        (_, Ready) => (
+            "keyboard_hook_recovered",
+            "Keyboard hook installed again; callback delivery remains unverified",
+        ),
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
     // Capture affinity is advisory; log and publish its result even without an HWND.
@@ -3139,7 +3166,7 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                 use tauri::Manager;
                 let start = std::time::Instant::now();
                 let mut state = platform_rs::kiosk::KioskState::default();
-                let mut keyboard_ready = true;
+                let mut hook_health = platform_rs::windows::KeyboardHookHealth::Ready;
                 loop {
                     std::thread::sleep(Duration::from_millis(750));
                     let now_ms = start.elapsed().as_millis() as u64;
@@ -3183,26 +3210,19 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         }
                         break;
                     }
-                    let ready = platform_rs::windows::keyboard_hook_ready();
-                    if ready != keyboard_ready {
+                    let health = platform_rs::windows::keyboard_hook_health();
+                    if health != hook_health {
+                        let (kind, detail) = keyboard_hook_event(hook_health, health);
                         record_watcher_event(
                             Some(&app_handle),
-                            if ready {
-                                "keyboard_hook_recovered"
-                            } else {
-                                "keyboard_hook_degraded"
-                            },
-                            if ready {
-                                "Keyboard hook installed again; callback delivery remains unverified"
-                            } else {
-                                "Keyboard hook unavailable or renewal failed; protection is degraded"
-                            },
+                            kind,
+                            detail,
                             serde_json::json!({
                                 "required": LOCKDOWN_REQUIRES_KEYBOARD.load(Ordering::SeqCst),
                                 "diagnostics": platform_rs::windows::keyboard_hook_delivery_diagnostics(),
                             }),
                         );
-                        keyboard_ready = ready;
+                        hook_health = health;
                     }
                     for action in platform_rs::kiosk::decide(&mut state, input) {
                         execute_kiosk_action(&app_handle, hwnd_raw, action);
