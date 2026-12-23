@@ -210,7 +210,7 @@ pub fn scan_displays() -> DisplayReport {
 // ── Hot-plug during the contest ──────────────────────────────────────────────
 
 static MONITORING: AtomicBool = AtomicBool::new(false);
-// Registered once per process and gated on MONITORING: a per-lockdown
+// Registered once per process, reports gated on MONITORING: a per-lockdown
 // registration that timed out on a busy main thread still ran later and was
 // never removed, so the next lockdown added a second copy.
 static REGISTERED: AtomicBool = AtomicBool::new(false);
@@ -222,8 +222,13 @@ extern "C" fn on_reconfigure(_display: CGDirectDisplayID, flags: u32, _user: *mu
     // Called by CoreGraphics on the main run loop; a panic must not unwind
     // into C.
     let _ = std::panic::catch_unwind(|| {
-        if flags & K_CG_DISPLAY_BEGIN_CONFIGURATION_FLAG != 0 || !MONITORING.load(Ordering::SeqCst)
-        {
+        if flags & K_CG_DISPLAY_BEGIN_CONFIGURATION_FLAG != 0 {
+            return;
+        }
+        // During setup too: the window covers a screen from its second stage,
+        // which is also where the candidate is asked to unplug a display.
+        super::kiosk_window::refit_soon();
+        if !MONITORING.load(Ordering::SeqCst) {
             return;
         }
         // One physical change produces a callback per display; report a
@@ -259,31 +264,45 @@ pub(super) fn start_monitoring(policy: LockdownPolicy) {
     LOG_ONLY.store(matches!(policy, LockdownPolicy::LogOnly), Ordering::SeqCst);
     LAST_STATE.store(online_state(), Ordering::SeqCst);
     MONITORING.store(true, Ordering::SeqCst);
-    if REGISTERED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    // Callbacks are delivered through the main run loop; register there.
-    let registered = super::kiosk_window::on_main(Duration::from_secs(2), || {
-        // SAFETY: a static callback with no user data, registered once per
-        // process and never removed; it does nothing while not monitoring.
-        unsafe { CGDisplayRegisterReconfigurationCallback(on_reconfigure, std::ptr::null_mut()) }
-    });
-    match registered {
+    match register() {
         Some(0) => {}
-        // Timed out: the queued registration will still run, so it stays
-        // marked as registered rather than risk a second copy.
+        // Cancelled, or still running: the next lockdown tries again.
         None => super::emit_lockdown_notice(
             "display_monitoring_delayed",
-            "Display-change monitoring is starting late; the main thread was busy",
+            "Display-change monitoring could not start yet; the main thread was busy",
         ),
-        Some(_) => {
-            REGISTERED.store(false, Ordering::SeqCst);
-            super::emit_lockdown_notice(
-                "display_monitoring_unavailable",
-                "Could not watch for display changes during the contest",
-            );
-        }
+        Some(_) => super::emit_lockdown_notice(
+            "display_monitoring_unavailable",
+            "Could not watch for display changes during the contest",
+        ),
     }
+}
+
+/// Register the callback once per process. `Some(0)` when it is registered,
+/// `None` when the main thread was too busy to do it; both failures can be
+/// retried.
+pub(super) fn register() -> Option<CGError> {
+    if REGISTERED.load(Ordering::SeqCst) {
+        return Some(0);
+    }
+    // Callbacks are delivered through the main run loop; register there. The
+    // flag is set by the job itself: `on_main` cancels a job that timed out,
+    // so only a job that ran may claim the registration.
+    super::kiosk_window::on_main(Duration::from_secs(2), || {
+        if REGISTERED.swap(true, Ordering::SeqCst) {
+            return 0;
+        }
+        // SAFETY: a static callback with no user data, registered once per
+        // process and never removed; outside a lockdown it only keeps the
+        // window on a screen.
+        let error = unsafe {
+            CGDisplayRegisterReconfigurationCallback(on_reconfigure, std::ptr::null_mut())
+        };
+        if error != 0 {
+            REGISTERED.store(false, Ordering::SeqCst);
+        }
+        error
+    })
 }
 
 pub(super) fn stop_monitoring() {

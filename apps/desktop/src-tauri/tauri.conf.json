@@ -20,7 +20,8 @@
         "decorations": true,
         "alwaysOnTop": false,
         "center": true,
-        "userAgent": "AMS Access"
+        "userAgent": "AMS Access",
+        "browserAcceleratorKeys": false
       }
     ],
     "security": {
@@ -118,6 +119,11 @@
       "helpers/ams-access-networkhelper": "helpers/ams-access-networkhelper",
       "helpers/ams-proctor-helper.service": "helpers/ams-proctor-helper.service",
       "helpers/com.ams.access.networkhelper.policy": "helpers/com.ams.access.networkhelper.policy"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": ""
     }
   }
 }

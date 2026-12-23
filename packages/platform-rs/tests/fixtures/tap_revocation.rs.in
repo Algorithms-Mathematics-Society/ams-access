@@ -1,0 +1,134 @@
+// The real tap watchdog is inserted below; every native call is a fake.
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+struct SendPtr(*mut c_void);
+unsafe impl Send for SendPtr {}
+
+static TAP_GENERATION: AtomicU64 = AtomicU64::new(1);
+static DESKTOP_GENERATION: AtomicU64 = AtomicU64::new(1);
+static INTERCEPT_ACTIVE: AtomicBool = AtomicBool::new(true);
+static TAP_REENABLED_IN_CALLBACK: AtomicBool = AtomicBool::new(false);
+static LOCKED: AtomicBool = AtomicBool::new(false);
+static TRUSTED: AtomicBool = AtomicBool::new(true);
+static TAP_ENABLED: AtomicBool = AtomicBool::new(true);
+static ENABLE_CALLS: AtomicUsize = AtomicUsize::new(0);
+static INSTALLS: AtomicUsize = AtomicUsize::new(0);
+static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static LIFECYCLE: Mutex<()> = Mutex::new(());
+static RUNLOOP: Mutex<Option<SendPtr>> = Mutex::new(None);
+
+fn tap_lifecycle() -> &'static Mutex<()> {
+    &LIFECYCLE
+}
+fn tap_runloop() -> &'static Mutex<Option<SendPtr>> {
+    &RUNLOOP
+}
+fn lockdown_active() -> bool {
+    LOCKED.load(Ordering::SeqCst)
+}
+fn desktop_generation() -> u64 {
+    DESKTOP_GENERATION.load(Ordering::SeqCst)
+}
+fn owns_desktop(generation: u64) -> bool {
+    desktop_generation() == generation && lockdown_active()
+}
+fn emit_lockdown_event(kind: &str, _detail: &str) {
+    EVENTS.lock().unwrap().push(kind.into());
+}
+fn emit_lockdown_notice(_kind: &str, _detail: &str) {}
+struct Intercept {
+    active: bool,
+}
+fn enable_keyboard_intercept() -> Intercept {
+    INSTALLS.fetch_add(1, Ordering::SeqCst);
+    TAP_GENERATION.fetch_add(1, Ordering::SeqCst);
+    INTERCEPT_ACTIVE.store(true, Ordering::SeqCst);
+    Intercept { active: true }
+}
+fn disable_keyboard_intercept() {
+    release_tap(None);
+}
+#[allow(non_snake_case)]
+unsafe fn CFRunLoopStop(_: *mut c_void) {}
+#[allow(non_snake_case)]
+unsafe fn AXIsProcessTrusted() -> bool {
+    TRUSTED.load(Ordering::SeqCst)
+}
+#[allow(non_snake_case)]
+unsafe fn CGEventTapIsEnabled(_: *mut c_void) -> bool {
+    TAP_ENABLED.load(Ordering::SeqCst)
+}
+#[allow(non_snake_case)]
+unsafe fn CGEventTapEnable(_: *mut c_void, on: bool) {
+    ENABLE_CALLS.fetch_add(1, Ordering::SeqCst);
+    TAP_ENABLED.store(on, Ordering::SeqCst);
+}
+
+// FUNCTIONS
+
+fn wait(what: &str, limit: Duration, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + limit;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn main() {
+    let tap = || Arc::new(Mutex::new(Some(SendPtr(std::ptr::null_mut()))));
+
+    // Setup, no lockdown: the candidate switches Accessibility off.
+    start_tap_watchdog(tap(), 1);
+    TRUSTED.store(false, Ordering::SeqCst);
+    TAP_ENABLED.store(false, Ordering::SeqCst);
+    wait("the untrusted tap to be removed", Duration::from_millis(1500), || {
+        !INTERCEPT_ACTIVE.load(Ordering::SeqCst)
+    });
+    assert_eq!(ENABLE_CALLS.load(Ordering::SeqCst), 0, "an untrusted tap was enabled again");
+    TRUSTED.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1300));
+    assert_eq!(INSTALLS.load(Ordering::SeqCst), 0, "setup installs its own tap");
+    assert_eq!(*EVENTS.lock().unwrap(), ["keyboard_lockdown_lost"]);
+
+    // In an exam the tap comes back with the permission.
+    EVENTS.lock().unwrap().clear();
+    LOCKED.store(true, Ordering::SeqCst);
+    INTERCEPT_ACTIVE.store(true, Ordering::SeqCst);
+    start_tap_watchdog(tap(), TAP_GENERATION.load(Ordering::SeqCst));
+    TRUSTED.store(false, Ordering::SeqCst);
+    wait("the exam tap to be removed", Duration::from_millis(1500), || {
+        !INTERCEPT_ACTIVE.load(Ordering::SeqCst)
+    });
+    TRUSTED.store(true, Ordering::SeqCst);
+    wait("the tap to be installed again", Duration::from_secs(4), || {
+        EVENTS.lock().unwrap().len() == 2
+    });
+    assert_eq!(
+        *EVENTS.lock().unwrap(),
+        ["keyboard_lockdown_lost", "keyboard_lockdown_restored"]
+    );
+    assert_eq!(INSTALLS.load(Ordering::SeqCst), 1);
+    assert!(INTERCEPT_ACTIVE.load(Ordering::SeqCst));
+
+    // The exam ends while the permission is missing: nothing comes back.
+    start_tap_watchdog(tap(), TAP_GENERATION.load(Ordering::SeqCst));
+    TRUSTED.store(false, Ordering::SeqCst);
+    wait("the tap to be removed", Duration::from_millis(1500), || {
+        !INTERCEPT_ACTIVE.load(Ordering::SeqCst)
+    });
+    LOCKED.store(false, Ordering::SeqCst);
+    DESKTOP_GENERATION.fetch_add(1, Ordering::SeqCst);
+    TRUSTED.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(INSTALLS.load(Ordering::SeqCst), 1);
+
+    // A newer tap is never taken down by the watchdog of an older one.
+    INTERCEPT_ACTIVE.store(true, Ordering::SeqCst);
+    let newer = TAP_GENERATION.load(Ordering::SeqCst);
+    assert!(!release_tap(Some(newer - 1)));
+    assert!(INTERCEPT_ACTIVE.load(Ordering::SeqCst));
+    assert!(release_tap(Some(newer)));
+}

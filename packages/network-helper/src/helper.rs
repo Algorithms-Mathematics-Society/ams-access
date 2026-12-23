@@ -287,8 +287,10 @@ fn remove_marker() -> Result<(), String> {
 /// 2: lockdown token ownership, team-signature client check, DNS-port-only
 ///    resolvers, token-less restore once the arming app has exited.
 /// 3: `relays` held to the TURN ports.
+/// 4: connections opened before lockdown stay up, and rules are lifted once the
+///    app that armed them is gone.
 #[cfg(target_os = "macos")]
-const MACOS_PROTOCOL: u32 = 3;
+const MACOS_PROTOCOL: u32 = 4;
 
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
@@ -396,7 +398,7 @@ pub fn run() {
 }
 
 /// Accept clients until the listener fails or, with `exit_when_idle`, until
-/// no client has connected or been served for `IDLE_EXIT`.
+/// `client_waiting` finds nothing left to do.
 fn serve(listener: UnixListener, exit_when_idle: bool) {
     let connections = Arc::new(ConnectionLimiter::new(MAX_CONNECTIONS));
     loop {
@@ -429,12 +431,37 @@ fn serve(listener: UnixListener, exit_when_idle: bool) {
 
 const IDLE_EXIT: Duration = Duration::from_secs(30);
 
+/// How often an idle helper looks at who armed the live rules.
+const OWNER_CHECK: Duration = Duration::from_secs(5);
+
+/// What an idle helper does about the rules that are live.
+#[derive(Debug, PartialEq)]
+enum IdleStep {
+    Exit,
+    Stay,
+    Lift,
+}
+
+/// `owner_alive` is `None` when no running lockdown is on record. The rules
+/// outlive the helper, so it stays while an app holds them: if that app is
+/// gone for `IDLE_EXIT` and neither it, its watchdog nor a new launch lifted
+/// them, nobody else would before a restart.
+fn idle_step(owner_alive: Option<bool>, idle: Duration, owner_gone: Duration) -> IdleStep {
+    match owner_alive {
+        None if idle >= IDLE_EXIT => IdleStep::Exit,
+        Some(false) if owner_gone >= IDLE_EXIT => IdleStep::Lift,
+        _ => IdleStep::Stay,
+    }
+}
+
 /// Wait for the next client. False once nothing has connected and no client
-/// has been in progress for `IDLE_EXIT`. Exiting is safe at any point after
-/// that: launchd keeps the socket, holds any connection that arrives, and
-/// starts the helper again for it.
+/// has been in progress for `IDLE_EXIT`, and no app holds the rules. Exiting is
+/// safe at any point after that: launchd keeps the socket, holds any connection
+/// that arrives, and starts the helper again for it.
 fn client_waiting(listener: &UnixListener, connections: &ConnectionLimiter) -> bool {
     let mut idle_since = Instant::now();
+    let mut owner_seen = Instant::now();
+    let mut next_check = Instant::now() + OWNER_CHECK;
     loop {
         let mut poll = libc::pollfd {
             fd: listener.as_raw_fd(),
@@ -445,13 +472,60 @@ fn client_waiting(listener: &UnixListener, connections: &ConnectionLimiter) -> b
         if unsafe { libc::poll(&mut poll, 1, 1000) } != 0 {
             return true;
         }
+        let now = Instant::now();
         if connections.active.load(Ordering::Acquire) != 0 {
-            idle_since = Instant::now();
-        } else if idle_since.elapsed() >= IDLE_EXIT {
-            return false;
+            idle_since = now;
+            owner_seen = now;
+        } else if now >= next_check {
+            next_check = now + OWNER_CHECK;
+            let owner_alive = rules_owner_alive();
+            if owner_alive != Some(false) {
+                owner_seen = now;
+            }
+            match idle_step(owner_alive, now - idle_since, now - owner_seen) {
+                IdleStep::Exit => return false,
+                IdleStep::Stay => {}
+                IdleStep::Lift => lift_abandoned_rules(),
+            }
         }
     }
 }
+
+/// Whether the app that armed the live rules still runs; `None` without a
+/// lockdown on record, or when the record does not name the app.
+#[cfg(target_os = "macos")]
+fn rules_owner_alive() -> Option<bool> {
+    pf_owner()
+        .filter(|(_, pid)| *pid > 0)
+        .map(|(_, pid)| pid_alive(pid))
+}
+
+/// Give the network back after the app that armed the rules died without
+/// doing so. A failure is tried again at the next check.
+#[cfg(target_os = "macos")]
+fn lift_abandoned_rules() {
+    let _deadline = FirewallDeadline::begin();
+    let Ok(_guard) = acquire_firewall(&FIREWALL_LOCK) else {
+        return;
+    };
+    // Read again under the lock: a new session may have armed meanwhile.
+    if rules_owner_alive() != Some(false) {
+        return;
+    }
+    match pfctl_disable().and_then(|()| remove_pf_owner()) {
+        Ok(()) => eprintln!("AMS helper: the app is gone; its network rules were lifted"),
+        Err(error) => eprintln!("AMS helper: could not lift rules left behind: {error}"),
+    }
+}
+
+// Only macOS starts the helper on demand; systemd keeps the Linux one running.
+#[cfg(not(target_os = "macos"))]
+fn rules_owner_alive() -> Option<bool> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+fn lift_abandoned_rules() {}
 
 /// The listening socket launchd created from the plist's `Listeners` entry,
 /// when launchd started this process for it.
@@ -1164,6 +1238,11 @@ fn firewall_disable(token: &str) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     check_pf_owner(token)?;
     pfctl_disable()?;
+    remove_pf_owner()
+}
+
+#[cfg(target_os = "macos")]
+fn remove_pf_owner() -> Result<(), String> {
     match std::fs::remove_file(OWNER_PATH) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("network restored but owner cleanup failed: {e}"))
@@ -1305,22 +1384,14 @@ fn pfctl_load_anchor(anchor: &str, rules: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn pfctl_enable(ips: &[Ipv4Addr], dns: &[Ipv4Addr], relays: &[Ipv4Addr]) -> Result<(), String> {
-    let enabled = command_output(Command::new(PFCTL).arg("-e"), None)
-        .map_err(|error| format!("pfctl enable: {error}"))?;
-    if !enabled.status.success()
-        && !String::from_utf8_lossy(&enabled.stderr)
-            .to_ascii_lowercase()
-            .contains("already enabled")
-    {
-        return Err(format!(
-            "pfctl enable failed: {}",
-            String::from_utf8_lossy(&enabled.stderr).trim()
-        ));
-    }
-
-    let table = |name: &str, ips: &[Ipv4Addr]| {
+/// The anchor's rules. Pure text, so any platform's tests can check it.
+#[cfg(any(target_os = "macos", test))]
+fn pf_rules(
+    ips: &[std::net::Ipv4Addr],
+    dns: &[std::net::Ipv4Addr],
+    relays: &[std::net::Ipv4Addr],
+) -> String {
+    let table = |name: &str, ips: &[std::net::Ipv4Addr]| {
         if ips.is_empty() {
             format!("table <{name}> persist")
         } else {
@@ -1338,7 +1409,12 @@ fn pfctl_enable(ips: &[Ipv4Addr], dns: &[Ipv4Addr], relays: &[Ipv4Addr]) -> Resu
 
     // The relay ports match the server's TURN URLs: turn:…:3478?transport=udp
     // and turns:…:443?transport=tcp.
-    let rules = format!(
+    //
+    // A stateful pass rule matches TCP only from its first packet (pf.conf(5):
+    // "flags S/SA is applied by default"), so on its own it would block the
+    // connections to the API that were open before lockdown. The `no state`
+    // rule after it passes the packets of those connections.
+    format!(
         "{allowed_table}\n\
          {dns_table}\n\
          {relay_table}\n\
@@ -1348,13 +1424,30 @@ fn pfctl_enable(ips: &[Ipv4Addr], dns: &[Ipv4Addr], relays: &[Ipv4Addr]) -> Resu
          pass out quick inet proto udp to <ams_relay> port 3478\n\
          pass out quick inet proto tcp to <ams_relay> port 443\n\
          pass out quick inet to <ams_allowed>\n\
+         pass out quick inet proto tcp to <ams_allowed> no state\n\
          block out quick inet all\n\
          block out quick inet6 all\n"
-    );
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn pfctl_enable(ips: &[Ipv4Addr], dns: &[Ipv4Addr], relays: &[Ipv4Addr]) -> Result<(), String> {
+    let enabled = command_output(Command::new(PFCTL).arg("-e"), None)
+        .map_err(|error| format!("pfctl enable: {error}"))?;
+    if !enabled.status.success()
+        && !String::from_utf8_lossy(&enabled.stderr)
+            .to_ascii_lowercase()
+            .contains("already enabled")
+    {
+        return Err(format!(
+            "pfctl enable failed: {}",
+            String::from_utf8_lossy(&enabled.stderr).trim()
+        ));
+    }
 
     // macOS' stock pf.conf evaluates com.apple/* anchors. Loading under that
     // namespace avoids editing /etc/pf.conf while still making the rules active.
-    pfctl_load_anchor(ANCHOR, &rules)
+    pfctl_load_anchor(ANCHOR, &pf_rules(ips, dns, relays))
 }
 
 #[cfg(target_os = "macos")]
@@ -2141,6 +2234,53 @@ mod bounded_firewall_tests {
         let unknown = dispatch(r#"{"cmd":"ping_v3"}"#);
         assert!(unknown.contains("invalid request"));
         assert!(unknown.contains("unknown variant"));
+    }
+
+    #[test]
+    fn an_idle_helper_stays_with_live_rules_and_lifts_them_once_their_app_is_gone() {
+        let (short, long) = (IDLE_EXIT - Duration::from_secs(1), IDLE_EXIT);
+        // No lockdown on record: leave after the idle time, as before.
+        assert_eq!(idle_step(None, short, Duration::ZERO), IdleStep::Stay);
+        assert_eq!(idle_step(None, long, Duration::ZERO), IdleStep::Exit);
+        // An exam in progress: never leave, never touch its rules.
+        assert_eq!(
+            idle_step(Some(true), long * 100, Duration::ZERO),
+            IdleStep::Stay
+        );
+        // The app died: its watchdog and a relaunch get time to act first.
+        assert_eq!(idle_step(Some(false), long * 100, short), IdleStep::Stay);
+        assert_eq!(idle_step(Some(false), long * 100, long), IdleStep::Lift);
+    }
+
+    #[test]
+    fn pf_rules_pass_connections_opened_before_lockdown_to_the_api_only() {
+        let ip = |text: &str| text.parse::<std::net::Ipv4Addr>().unwrap();
+        let rules = pf_rules(
+            &[ip("192.0.2.10"), ip("192.0.2.11")],
+            &[ip("9.9.9.9")],
+            &[ip("43.204.79.244")],
+        );
+        let lines: Vec<&str> = rules.lines().map(str::trim).collect();
+        assert!(lines.contains(&"table <ams_allowed> persist { 192.0.2.10, 192.0.2.11 }"));
+        // New connections keep their state; only what that rule leaves over
+        // (packets of a connection that is already open) reaches the next one.
+        let new = lines
+            .iter()
+            .position(|line| *line == "pass out quick inet to <ams_allowed>")
+            .unwrap();
+        assert_eq!(
+            lines[new + 1],
+            "pass out quick inet proto tcp to <ams_allowed> no state"
+        );
+        assert_eq!(
+            lines[new + 2..],
+            ["block out quick inet all", "block out quick inet6 all"]
+        );
+        // DNS servers and the relay never get more than their ports.
+        assert!(lines
+            .iter()
+            .filter(|line| line.starts_with("pass") && !line.contains("ams_allowed"))
+            .all(|line| line.contains(" port ") || line.contains("lo0")));
     }
 
     #[test]

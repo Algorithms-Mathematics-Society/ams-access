@@ -51,13 +51,19 @@ pub fn acquire(wait: Duration) -> Result<InstanceGuard, String> {
     }
 }
 
-/// Show a startup failure before the webview exists.
+/// Show that another instance prevented the start.
 pub fn show_startup_error(error: &str) {
-    use windows::core::{w, HSTRING};
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
-    let message = HSTRING::from(format!(
+    show_startup_message(&format!(
         "AMS Access could not start: {error}. Close the other instance before trying again."
     ));
+}
+
+/// Show why the app cannot start, before the webview exists. A release build
+/// has no console, so without this the candidate would see nothing at all.
+pub fn show_startup_message(message: &str) {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
+    let message = HSTRING::from(message);
     unsafe {
         MessageBoxW(None, &message, w!("AMS Access"), MB_OK | MB_ICONINFORMATION);
     }

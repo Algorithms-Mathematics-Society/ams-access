@@ -19,10 +19,12 @@ mod deferred_job;
 mod displays;
 pub mod instance;
 mod keyboard_policy;
+mod kiosk_rules;
 mod kiosk_window;
 mod network_path;
 mod power;
 mod power_registration;
+mod relaunch;
 mod remote_access;
 mod system_settings;
 mod watchdog;
@@ -30,11 +32,13 @@ mod watchdog;
 pub use allowlist::{enable_and_follow, resolve_allowlist};
 pub use displays::{scan_displays, DisplayReport};
 pub use kiosk_window::{
-    apply_kiosk, engage_simple_fullscreen, reapply_kiosk_later, restore_kiosk_window,
-    simple_fullscreen_engaged, top_safe_inset, wait_native_fullscreen_exit,
+    apply_kiosk, engage_simple_fullscreen, follow_display_changes, main_window_moved,
+    reapply_kiosk_later, restore_kiosk_window, simple_fullscreen_engaged, top_safe_inset,
+    wait_native_fullscreen_exit,
 };
 pub use network_path::network_path_warnings;
 pub use power::{install_power_observers, set_power_event_callback};
+pub use relaunch::reopen_after_exit;
 pub use system_settings::{restore_status, RestoreStatus, UnrestoredSetting};
 pub use watchdog::helper_mode_from_args;
 
@@ -628,10 +632,15 @@ unsafe fn typed_letter(event: *mut c_void) -> Option<u8> {
 
 /// macOS silently disables a CGEventTap when its callback is slow enough that
 /// the HID event queue overflows. This watchdog polls every 2 s and re-enables
-/// the tap if that happens. It also distinguishes that benign timeout from the
-/// hostile case, the user revoking Accessibility mid-exam, after which
-/// re-enabling fails and keys would silently flow again, and reports both
-/// through `emit_lockdown_event` so the violation/proctoring logs capture them.
+/// the tap if that happens, and reports it through `emit_lockdown_event` so the
+/// violation/proctoring logs capture it.
+///
+/// Losing the Accessibility permission is different. An active tap whose app
+/// is no longer trusted stops keyboard input for the whole Mac on macOS 15 and
+/// later, often until a forced restart (Apple developer forums, thread
+/// 844416), and setup sends candidates to that very switch. So trust is
+/// checked twice a second, and a tap without it is removed, never re-enabled.
+/// During a lockdown a new one is installed as soon as trust is back.
 ///
 /// The tap pointer is shared with the run-loop thread through a mutex-guarded
 /// cell: the cleanup path takes the pointer out under the lock before releasing
@@ -641,24 +650,29 @@ unsafe fn typed_letter(event: *mut c_void) -> Option<u8> {
 fn start_tap_watchdog(tap_cell: Arc<Mutex<Option<SendPtr>>>, generation: u64) {
     std::thread::spawn(move || {
         // Edge-triggered reporting: one event per state change, not per tick.
-        let mut revocation_reported = false;
         let mut reenable_failure_reported = false;
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            if TAP_GENERATION.load(Ordering::SeqCst) != generation
-                || !INTERCEPT_ACTIVE.load(Ordering::SeqCst)
-            {
-                break;
-            }
-
-            let trusted = unsafe { AXIsProcessTrusted() };
-            if !trusted && !revocation_reported {
-                revocation_reported = true;
-                emit_lockdown_event(
-                    "keyboard_lockdown_lost",
-                    "Accessibility permission was revoked mid-session; \
-                     keyboard intercept cannot be re-enabled until it is restored",
-                );
+            for _ in 0..4 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                if TAP_GENERATION.load(Ordering::SeqCst) != generation
+                    || !INTERCEPT_ACTIVE.load(Ordering::SeqCst)
+                {
+                    return;
+                }
+                if !unsafe { AXIsProcessTrusted() } {
+                    let desktop = lockdown_active().then(desktop_generation);
+                    if release_tap(Some(generation)) {
+                        emit_lockdown_event(
+                            "keyboard_lockdown_lost",
+                            "Accessibility permission was revoked mid-session; \
+                             keyboard intercept is off until it is restored",
+                        );
+                        if let Some(desktop) = desktop {
+                            reinstall_tap_when_trusted(desktop);
+                        }
+                    }
+                    return;
+                }
             }
 
             let Ok(cell) = tap_cell.lock() else {
@@ -669,29 +683,21 @@ fn start_tap_watchdog(tap_cell: Arc<Mutex<Option<SendPtr>>>, generation: u64) {
             };
             let mut event = None;
             unsafe {
-                if !CGEventTapIsEnabled(tap.0) {
+                if CGEventTapIsEnabled(tap.0) {
+                    reenable_failure_reported = false;
+                } else {
                     CGEventTapEnable(tap.0, true);
                     if CGEventTapIsEnabled(tap.0) {
                         event = Some((
                             "keyboard_tap_reenabled",
                             "CGEventTap was disabled by the OS and has been re-enabled",
                         ));
-                        revocation_reported = false;
                         reenable_failure_reported = false;
-                    } else if trusted && !reenable_failure_reported {
+                    } else if !reenable_failure_reported {
                         reenable_failure_reported = true;
                         event = Some((
                             "keyboard_lockdown_lost",
                             "CGEventTap was disabled and could not be re-enabled",
-                        ));
-                    }
-                } else {
-                    reenable_failure_reported = false;
-                    if trusted && revocation_reported {
-                        revocation_reported = false;
-                        event = Some((
-                            "keyboard_lockdown_restored",
-                            "Accessibility permission restored; keyboard intercept active",
                         ));
                     }
                 }
@@ -710,6 +716,30 @@ fn start_tap_watchdog(tap_cell: Arc<Mutex<Option<SendPtr>>>, generation: u64) {
             }
         }
     });
+}
+
+/// Install a fresh tap once Accessibility is granted again, for as long as the
+/// lockdown that lost it (`desktop`) is still the live one.
+fn reinstall_tap_when_trusted(desktop: u64) {
+    while owns_desktop(desktop) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if !unsafe { AXIsProcessTrusted() } || !owns_desktop(desktop) {
+            continue;
+        }
+        if !enable_keyboard_intercept().active {
+            continue;
+        }
+        if !lockdown_active() {
+            // The exam ended while the tap was being installed.
+            disable_keyboard_intercept();
+            return;
+        }
+        emit_lockdown_event(
+            "keyboard_lockdown_restored",
+            "Accessibility permission restored; keyboard intercept active",
+        );
+        return;
+    }
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -1029,9 +1059,18 @@ pub fn open_privacy_pane(section: &str) -> Result<(), String> {
 /// Stop the CGEventTap run loop and deactivate keyboard intercept.
 pub fn disable_keyboard_intercept() {
     let _budget = Budget::new(std::time::Duration::from_secs(8));
+    release_tap(None);
+}
+
+/// Take the live tap down. With `only` set, just the tap of that generation:
+/// false means a newer one, or a disable, has already replaced it.
+fn release_tap(only: Option<u64>) -> bool {
     let _lifecycle = tap_lifecycle()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if only.is_some_and(|generation| TAP_GENERATION.load(Ordering::SeqCst) != generation) {
+        return false;
+    }
     // Stop the run loop BEFORE superseding the generation. The tap thread
     // cannot exit while its generation is current, so its CFRunLoop is still
     // alive here; bumping first let the thread finish its slice, exit and
@@ -1045,6 +1084,7 @@ pub fn disable_keyboard_intercept() {
     // Superseding the generation is what actually ends the tap thread.
     TAP_GENERATION.fetch_add(1, Ordering::SeqCst);
     INTERCEPT_ACTIVE.store(false, Ordering::SeqCst);
+    true
 }
 
 // ── Crash-safe lockdown state ─────────────────────────────────────────────────
@@ -1712,7 +1752,7 @@ pub fn network_helper_running() -> bool {
 }
 
 /// Helper protocol this app needs; matches MACOS_PROTOCOL in network-helper.
-const HELPER_PROTOCOL: u32 = 3;
+const HELPER_PROTOCOL: u32 = 4;
 
 /// An installed helper older than this app needs, so setup reinstalls it: one
 /// from before on-demand start (launchd keeps it running all the time), or one
@@ -1734,6 +1774,9 @@ pub fn network_helper_outdated() -> bool {
 /// `helper_binary`, path to the compiled `com.ams.access.networkhelper` binary
 ///   (typically inside the .app bundle at Contents/MacOS/).
 /// `plist_source` , path to the bundled `.plist` file.
+///
+/// `/Library/PrivilegedHelperTools` is made first: a Mac may lack it until some
+/// app has installed a helper, and `install` does not create it.
 ///
 /// Both copy operations and `launchctl bootstrap` require root, so this function
 /// uses `osascript` to request administrator credentials via the standard macOS
@@ -1757,7 +1800,7 @@ set plistDest to "{HELPER_PLIST_DEST}"
 set configDir to "{HELPER_CONFIG_DIR}"
 set clientConfig to "{HELPER_CLIENT_CONFIG_DEST}"
 set helperSocket to "{HELPER_SOCKET}"
-do shell script "/bin/mkdir -p " & quoted form of configDir & " && (/bin/launchctl bootout system " & quoted form of plistDest & " 2>/dev/null || true) && /bin/rm -f " & quoted form of helperSocket & " && /usr/bin/install -o root -g wheel -m 755 " & quoted form of helperBinary & " " & quoted form of helperDest & " && /usr/bin/install -o root -g wheel -m 644 " & quoted form of plistSource & " " & quoted form of plistDest & " && /usr/bin/printf '%s\n' " & quoted form of clientBinary & " > " & quoted form of clientConfig & " && /usr/sbin/chown root:wheel " & quoted form of clientConfig & " && /bin/chmod 644 " & quoted form of clientConfig & " && /bin/launchctl bootstrap system " & quoted form of plistDest with administrator privileges with prompt "AMS Access needs to install a network component to restrict internet access during the exam. Enter your Mac password to continue.""#
+do shell script "/bin/mkdir -p " & quoted form of configDir & " /Library/PrivilegedHelperTools /Library/LaunchDaemons && (/bin/launchctl bootout system " & quoted form of plistDest & " 2>/dev/null || true) && /bin/rm -f " & quoted form of helperSocket & " && /usr/bin/install -o root -g wheel -m 755 " & quoted form of helperBinary & " " & quoted form of helperDest & " && /usr/bin/install -o root -g wheel -m 644 " & quoted form of plistSource & " " & quoted form of plistDest & " && /usr/bin/printf '%s\n' " & quoted form of clientBinary & " > " & quoted form of clientConfig & " && /usr/sbin/chown root:wheel " & quoted form of clientConfig & " && /bin/chmod 644 " & quoted form of clientConfig & " && /bin/launchctl bootstrap system " & quoted form of plistDest with administrator privileges with prompt "AMS Access needs to install a network component to restrict internet access during the exam. Enter your Mac password to continue.""#
     );
 
     let out = Command::new("osascript")
@@ -1766,12 +1809,7 @@ do shell script "/bin/mkdir -p " & quoted form of configDir & " && (/bin/launchc
         .map_err(|e| format!("osascript: {e}"))?;
 
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        // Exit code 1 from osascript when the user cancels the auth dialog.
-        if stderr.contains("cancelled") || stderr.contains("(-128)") {
-            return Err("admin_auth_cancelled".to_string());
-        }
-        return Err(stderr.trim().to_string());
+        return Err(install_error(&String::from_utf8_lossy(&out.stderr)));
     }
 
     // Give the daemon up to 3 s to create its socket before we return. A
@@ -1786,6 +1824,20 @@ do shell script "/bin/mkdir -p " & quoted form of configDir & " && (/bin/launchc
     }
 
     Err("helper installed but socket not ready within 3 s".to_string())
+}
+
+/// What osascript's failure means. The message text is in the Mac's language;
+/// the number at its end is not.
+fn install_error(stderr: &str) -> String {
+    let any = |marks: &[&str]| marks.iter().any(|mark| stderr.contains(mark));
+    if any(&["cancelled", "(-128)", "(-60006)"]) {
+        "admin_auth_cancelled".to_string()
+    } else if any(&["(-60005)", "(-60007)"]) {
+        // Wrong password, or an account that is not an administrator.
+        "admin_auth_failed".to_string()
+    } else {
+        stderr.trim().to_string()
+    }
 }
 
 /// A native alert before any window exists, for problems that stop startup.
@@ -1857,7 +1909,7 @@ pub fn enable_network_lockdown(
 
     // Marker-first: if the app or helper dies after the rules land, the
     // marker is what lets a later restore know the firewall may be active.
-    // Reused while this boot's lockdown is recorded: the 60 s refresh and a
+    // Reused while this boot's lockdown is recorded: the allowlist refresh and a
     // re-arm must present the token the helper already holds. This process
     // keeps its own copy, so a deleted marker cannot change it.
     let mut armed = armed_token();
@@ -1909,6 +1961,17 @@ pub fn disable_network_lockdown() -> Result<(), String> {
     helper_send(&serde_json::json!({ "cmd": "disable", "token": token }).to_string())?;
     *armed_token() = None;
     clear_lockdown_marker().map_err(|e| format!("network restored but marker cleanup failed: {e}"))
+}
+
+/// Whether this process still holds any exam protection: the keyboard tap (the
+/// one setup leaves on included), the desktop lockdown, or a network lockdown.
+/// Reads memory only.
+pub fn protections_active() -> bool {
+    INTERCEPT_ACTIVE.load(Ordering::SeqCst)
+        || LOCKDOWN_ACTIVE.load(Ordering::SeqCst)
+        || TAP_THREAD_PRESENT.load(Ordering::SeqCst)
+        || armed_token().is_some()
+        || allowlist::live()
 }
 
 /// The token this process armed the helper with, if its lockdown is live.
@@ -2420,6 +2483,22 @@ fn request_media_permission(audio: bool, completion: impl Fn(bool) + Send + 'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_failures_are_told_apart_by_number_in_any_language() {
+        assert_eq!(
+            install_error("0:512: execution error: User canceled. (-128)\n"),
+            "admin_auth_cancelled"
+        );
+        assert_eq!(
+            install_error("0:512: execution error: Der Name oder das Passwort des Administrators war nicht korrekt. (-60007)\n"),
+            "admin_auth_failed"
+        );
+        assert_eq!(
+            install_error("0:512: execution error: install: No space left on device (71)\n"),
+            "0:512: execution error: install: No space left on device (71)"
+        );
+    }
 
     #[test]
     fn disk_image_and_translocated_copies_are_unstable() {

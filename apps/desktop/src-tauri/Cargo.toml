@@ -14,13 +14,22 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "ams-access"
 path = "src/main.rs"
 
+[features]
+default = ["updater"]
+# The in-app updater. The Store build turns it off: the Store updates its own
+# packages, and must not contain another way.
+updater = ["dep:tauri-plugin-updater", "dep:plist", "dep:flate2", "dep:tar", "dep:tempfile"]
+# Updates from a server on this computer, for tests. A release build with it
+# does not compile. See src/updates/test_build.rs.
+updater-test-server = ["updater"]
+
 [dependencies]
 # NOTE: the "devtools" feature is intentionally NOT enabled. Tauri turns
 # DevTools on automatically for debug builds, so `pnpm tauri dev` still has
 # them, but enabling the feature would also compile DevTools into RELEASE
 # (lockdown) builds, letting a candidate open the inspector and drive
 # window.__TAURI__ directly. Keep it off so release bundles ship without it.
-tauri = { version = "2", features = [] }
+tauri = { version = "2.13.1", features = [] }
 platform-rs = { path = "../../../packages/platform-rs" }
 core-rs = { path = "../../../packages/core-rs" }
 serde = { version = "1", features = ["derive"] }
@@ -36,24 +45,44 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 sha2 = "0.10"
 hex = "0.4"
 brotli = "8.0.2"
+# Checks and installs updates. Exactly this version: src/updates/plugin.rs is
+# written against its behaviour. Its own downloads (rustls-tls, system-proxy) and
+# packed Windows and Linux files (zip) are not used.
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
-webkit2gtk = { version = "2.0", features = ["v2_22"] }
+gtk = "0.19"
+webkit2gtk = { version = "3", features = ["v2_22"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # WebView2 PermissionRequested auto-allow for camera/mic. Same version wry
 # already pins, so this adds no new transitive deps.
-webview2-com = "0.38"
-windows-core = "0.61"
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The exam window's WebKit configuration (Writing Tools off). Same versions
 # tauri already pins, so this adds no new transitive deps.
 objc2 = "0.6"
 objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "WKPreferences",
     "WKWebViewConfiguration",
 ] }
+# Unpack and read a new app before it replaces the old one. The updater plugin
+# and tauri use the same versions.
+flate2 = { version = "1", optional = true }
+plist = { version = "1", optional = true }
+tar = { version = "0.4", optional = true }
+tempfile = { version = "3", optional = true }
+
+[dev-dependencies]
+tauri = { version = "2.13.1", features = ["test"] }
+flate2 = "1"
+libc = "0.2"
+plist = "1"
+ring = "0.17"
+tar = "0.4"
+tempfile = "3"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8.1", features = [] }

@@ -2,6 +2,7 @@
 mod helper_client;
 pub mod kiosk;
 pub mod process_runner;
+pub mod system;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct BatteryStatus {
@@ -63,7 +64,18 @@ mod macos_deferred_job_tests;
 #[allow(dead_code)]
 mod macos_keyboard_policy_tests;
 
+// What the exam window goes back to after a lockdown is decided without AppKit.
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos/kiosk_rules.rs"]
+mod macos_kiosk_rules_tests;
+
 // Power observer ownership and rollback use fake handles on non-Mac hosts.
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos/power_registration.rs"]
 mod macos_power_registration_tests;
+
+// Reopening the app is a shell script plus a pipe; both behave the same here.
+#[cfg(all(test, unix, not(target_os = "macos")))]
+#[path = "macos/relaunch.rs"]
+#[allow(dead_code)]
+mod macos_relaunch_tests;

@@ -1522,6 +1522,17 @@ fn restore_saved_settings(
     }
 }
 
+/// Whether this process still holds any exam protection: the window and process
+/// guard, taken-over shortcuts, or a network lockdown. Reads memory only.
+pub fn protections_active() -> bool {
+    SHIELD_ACTIVE.load(Ordering::SeqCst)
+        || !saved().lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        || SESSION_TOKEN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+}
+
 /// Allows the app to report an incomplete restoration without changing the
 /// cross-platform command contract. No system probes or mutations are made.
 pub fn keyboard_recovery_pending() -> bool {
@@ -2620,6 +2631,18 @@ mod phase_f_resolver_tests {
 #[cfg(test)]
 mod review_regression_tests {
     use super::*;
+    #[test]
+    fn protections_count_as_active_until_each_one_is_given_back() {
+        assert!(!protections_active());
+        *SESSION_TOKEN.lock().unwrap() = Some("token".into());
+        assert!(protections_active());
+        *SESSION_TOKEN.lock().unwrap() = None;
+        saved().lock().unwrap().insert("key".into(), "value".into());
+        assert!(protections_active());
+        saved().lock().unwrap().clear();
+        assert!(!protections_active());
+    }
+
     #[test]
     fn advisory_desktop_budget_failure_does_not_escape_to_outer_required_scan() {
         let outer = Budget::new(std::time::Duration::from_secs(1));

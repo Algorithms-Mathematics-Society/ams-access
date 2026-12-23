@@ -23,6 +23,17 @@ pub(super) fn pending(path: &Path) -> bool {
     }
 }
 
+/// Move a recovery file nobody can parse out of the way, next to where it was.
+///
+/// Such a file can never be restored from, and while it is in place every exam
+/// is refused and Restore system settings fails the same way each time. It is
+/// renamed, not deleted, so support can still look at what is left in it.
+pub(super) fn set_aside(path: &Path) -> bool {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".unreadable");
+    std::fs::rename(path, name).is_ok()
+}
+
 /// `defaults read` distinguishes an absent original from command failure.
 /// Newer macOS words it differently, and both name the exact key.
 pub(super) fn explicitly_absent(stderr: &[u8], domain: &str, key: &str) -> bool {
@@ -117,9 +128,10 @@ pub(super) fn save(path: &Path, state: &LockdownState) -> std::io::Result<()> {
     result
 }
 
-/// False means the journal is positively absent. All failures retain the
-/// journal and return true, preventing the caller's no-journal fallback from
-/// overwriting the user's saved preferences.
+/// False means the journal is positively absent. A failed restore retains the
+/// journal and returns true. A journal that is not readable as one at all
+/// (older releases wrote it in place, so a power cut could leave half of it)
+/// is set aside: it would block every exam and could never be restored.
 pub(super) fn restore(
     path: &Path,
     mut apply: impl FnMut(&GesturePref) -> bool,
@@ -127,9 +139,16 @@ pub(super) fn restore(
 ) -> bool {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
-        Err(_) => return pending(path),
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                set_aside(path);
+                return true;
+            }
+            return pending(path);
+        }
     };
     let Ok(state) = serde_json::from_str::<LockdownState>(&raw) else {
+        set_aside(path);
         return true;
     };
     let mut restored = true;
@@ -274,16 +293,29 @@ mod tests {
     }
 
     #[test]
-    fn malformed_or_unreadable_journal_prevents_fallback_and_survives() {
+    fn half_written_journal_is_set_aside_and_no_longer_blocks_an_exam() {
+        for broken in [
+            &b""[..],
+            b"{\"gestures\":[{\"dom",
+            b"\0\0\0\0",
+            b"\xff\xfe{}",
+        ] {
+            let fixture = Fixture::new();
+            std::fs::write(fixture.path(), broken).unwrap();
+            assert!(restore(
+                &fixture.path(),
+                |_| panic!("no commands"),
+                |_| panic!("no cleanup")
+            ));
+            assert!(!pending(&fixture.path()));
+            let kept = fixture.0.join("journal.json.unreadable");
+            assert_eq!(std::fs::read(kept).unwrap(), broken);
+        }
+    }
+
+    #[test]
+    fn inaccessible_journal_prevents_fallback_and_survives() {
         let fixture = Fixture::new();
-        std::fs::write(fixture.path(), "malformed").unwrap();
-        assert!(restore(
-            &fixture.path(),
-            |_| panic!("no commands"),
-            |_| panic!("no cleanup")
-        ));
-        assert!(pending(&fixture.path()));
-        std::fs::remove_file(fixture.path()).unwrap();
         std::fs::create_dir(fixture.path()).unwrap();
         assert!(restore(
             &fixture.path(),

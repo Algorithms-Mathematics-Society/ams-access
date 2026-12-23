@@ -7,10 +7,14 @@ mod event_store;
 mod keyboard_probe;
 #[cfg(any(target_os = "linux", test))]
 mod keyboard_recovery;
+#[cfg(target_os = "linux")]
+mod linux_display_backend;
 #[cfg(any(target_os = "linux", test))]
 mod linux_media_permission;
 #[cfg(target_os = "linux")]
 mod linux_network;
+#[cfg(target_os = "linux")]
+mod linux_screen_edges;
 mod linux_voice;
 mod lockdown_lifecycle;
 #[cfg(target_os = "linux")]
@@ -19,6 +23,7 @@ mod network_allowlist;
 mod network_probe;
 mod reference_navigation;
 mod shutdown;
+mod updates;
 #[cfg(target_os = "windows")]
 mod windows_firewall;
 #[cfg(any(target_os = "windows", test))]
@@ -552,6 +557,8 @@ async fn configure_event_stream(
     device_id: Option<String>,
     preserve_binding: Option<bool>,
 ) -> Result<(), String> {
+    // Disarming must always work.
+    let _step = session_id.is_some().then(updates::exam_step).transpose()?;
     event_recorder()?
         .submit(move || {
             configure_event_stream_now(
@@ -1400,6 +1407,12 @@ macro_rules! platform_dispatch {
     }};
 }
 
+/// Whether this process still holds a protection of an exam or its setup.
+#[cfg(feature = "updater")]
+fn protections_active() -> bool {
+    platform_dispatch!(protections_active(), else false)
+}
+
 #[tauri::command]
 fn get_battery_status() -> Option<platform_rs::BatteryStatus> {
     platform_dispatch!(battery_status(), else None)
@@ -1664,6 +1677,7 @@ async fn start_secure_session(
     token: Option<String>,
     lockdown_config: Option<LockdownConfig>,
 ) -> Result<ReadinessReport, String> {
+    let _step = updates::exam_step()?;
     let entry_generation = lockdown_lifecycle()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1917,6 +1931,7 @@ mod external_url_tests {
 /// Install platform-level keyboard intercept.
 #[tauri::command]
 async fn enable_keyboard_intercept() -> Result<KeyboardInterceptResult, String> {
+    let _step = updates::exam_step()?;
     let epoch = KEYBOARD_PROBE_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     let queued_at = std::time::Instant::now();
     blocking_probe::run(blocking_probe::Priority::Readiness, move || {
@@ -2153,6 +2168,7 @@ fn native_network_helper_running() -> bool {
 /// renderer cannot choose an arbitrary root-installed binary.
 #[tauri::command]
 async fn install_network_helper(app: tauri::AppHandle) -> Result<(), String> {
+    let _step = updates::exam_step()?;
     // Installation owns its own single slot: a password prompt must not occupy
     // the readiness worker or allow multiple competing privileged installers.
     static INSTALLING: AtomicBool = AtomicBool::new(false);
@@ -2324,18 +2340,40 @@ async fn get_network_path_warnings() -> Vec<String> {
     Vec::new()
 }
 
-/// Set on a relaunched process. Tauri starts it just before this one exits,
-/// so on macOS it waits for the instance lock instead of taking the old
-/// process for a second instance and quitting.
+/// Set on a relaunched process. Tauri starts it just before this one exits, so
+/// it waits for the instance lock instead of taking the old process for a
+/// second instance and quitting. macOS starts it after this one has ended.
+#[cfg(target_os = "linux")]
 const RELAUNCH_ENV: &str = "AMS_ACCESS_RELAUNCHED";
+
+/// How long this start waits for another instance to go away.
+#[cfg(target_os = "linux")]
+fn relaunch_wait() -> Duration {
+    if std::env::var_os(RELAUNCH_ENV).is_some() {
+        Duration::from_secs(10)
+    } else {
+        Duration::ZERO
+    }
+}
 
 /// Quit and start AMS Access again, e.g. so a permission macOS grants only to
 /// new processes takes effect. The web side releases lockdown first; the
 /// normal exit path (window teardown, finish_shutdown) still runs.
 #[tauri::command]
-fn relaunch_app(app: tauri::AppHandle) {
-    std::env::set_var(RELAUNCH_ENV, "1");
-    app.request_restart();
+fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        platform_rs::macos::reopen_after_exit()
+            .map_err(|error| format!("AMS Access could not arrange to reopen: {error}"))?;
+        app.exit(0);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[cfg(target_os = "linux")]
+        std::env::set_var(RELAUNCH_ENV, "1");
+        app.request_restart();
+    }
+    Ok(())
 }
 
 /// Deep-link into the OS privacy settings page for `section`. Windows opens
@@ -2909,6 +2947,9 @@ impl lockdown_lifecycle::Operations for DesktopOperations {
 /// evaluated policy (including unsupported-platform and organizer exceptions).
 #[tauri::command]
 async fn lock_desktop(app: tauri::AppHandle) -> bool {
+    let Ok(_step) = updates::exam_step() else {
+        return false;
+    };
     let entry_generation = lockdown_lifecycle()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3448,6 +3489,7 @@ async fn enable_network_lockdown(
     app: tauri::AppHandle,
     allowed_domains: Vec<String>,
 ) -> Result<bool, String> {
+    let _step = updates::exam_step()?;
     #[cfg(target_os = "linux")]
     {
         let _ = app;
@@ -4129,9 +4171,21 @@ static SHUTDOWN: shutdown::Coordinator = shutdown::Coordinator::new();
 // Prevent setup from creating a recorder after shutdown observed it absent.
 static EVENT_LIFECYCLE: Mutex<bool> = Mutex::new(false);
 
+/// Only Windows tells a program that the session is ending while its cleanup
+/// runs; elsewhere the signal worker has the time it needs.
+fn exit_reason() -> shutdown::Reason {
+    #[cfg(target_os = "windows")]
+    if platform_rs::windows::session_is_ending() {
+        return shutdown::Reason::SessionEnding;
+    }
+    shutdown::Reason::AppExit
+}
+
 fn finish_shutdown() {
     linux_voice::shutdown();
     SHUTDOWN.run(|| {
+        let reason = exit_reason();
+        let plan = shutdown::Plan::for_reason(reason);
         let mut shutting_down = EVENT_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
         *shutting_down = true;
         // Restore input and stop native producers before waiting on the disk.
@@ -4141,20 +4195,39 @@ fn finish_shutdown() {
         #[cfg(not(target_os = "windows"))]
         platform_dispatch!(unlock_desktop(), else ());
         if let Some(Ok(recorder)) = EVENT_RECORDER.get() {
-            if let Err(error) = recorder.drain_on_exit(Duration::from_secs(5)) {
+            if let Err(error) = recorder.drain_on_exit(plan.event_drain) {
                 note_event_error("drain event recorder at exit", error);
             }
         }
         // Even a failed/timed-out drain must restore network access.
         #[cfg(target_os = "linux")]
         let _ = LINUX_NETWORK.close(platform_rs::linux::disable_network_lockdown);
+        // Removing and checking the rules runs several programs. A session that
+        // is ending has no time for them unless rules may really exist, and
+        // the next start removes any rule that outlives this one.
         #[cfg(target_os = "windows")]
-        let _ = platform_rs::windows::close_network_lockdown_on_exit();
+        if reason == shutdown::Reason::AppExit || windows_firewall::recovery_needed(WANTS_FIREWALL)
+        {
+            let _ = platform_rs::windows::close_network_lockdown_on_exit();
+        }
         #[cfg(target_os = "macos")]
         let _ = platform_dispatch!(disable_network_lockdown(), else Ok(()));
         // Network restored: send what is spooled (bounded), drains included.
-        flush_spool_on_exit(EVENT_STORE.get(), Duration::from_secs(3));
+        flush_spool_on_exit(EVENT_STORE.get(), plan.spool_upload);
+        updates::finish();
     });
+}
+
+/// Why the exam window must not be created on this computer, for the candidate
+/// to read. Ask after `build`, which points a supervised package at its own
+/// WebView2, and before `run`, which creates the window.
+#[cfg(target_os = "windows")]
+fn webview_refusal() -> Option<String> {
+    // `run` would panic out of sight if the runtime could not start.
+    let error = tauri::webview_version().err()?;
+    Some(format!(
+        "AMS Access could not start because Microsoft Edge WebView2 Runtime is missing or damaged ({error}).\n\nInstall AMS Access again, or install the WebView2 Runtime from Microsoft, then open AMS Access."
+    ))
 }
 
 /// WebKit's own right-click menu offers Writing Tools (Proofread, Rewrite),
@@ -4185,6 +4258,25 @@ fn macos_webview_configuration(
         let _: () = unsafe { msg_send![&*config, setWritingToolsBehavior: WRITING_TOOLS_NONE] };
     }
     Ok(config)
+}
+
+/// Keep page content from opening a fullscreen Space of its own, which would
+/// sit outside the exam window and its lockdown. wry enables page fullscreen
+/// on every web view after reading our configuration, so this has to run once
+/// the web view exists; the preferences object is the one the view uses.
+#[cfg(target_os = "macos")]
+fn disable_page_fullscreen(preferences: &objc2_web_kit::WKPreferences) {
+    use objc2::{msg_send, sel};
+    // Public since macOS 12.3.
+    let public: bool =
+        unsafe { msg_send![preferences, respondsToSelector: sel!(setElementFullscreenEnabled:)] };
+    if public {
+        unsafe { preferences.setElementFullscreenEnabled(false) };
+    } else {
+        // macOS 12.0 to 12.2: the accessor behind the `fullScreenEnabled` key
+        // that wry sets there.
+        let _: () = unsafe { msg_send![preferences, _setFullScreenEnabled: false] };
+    }
 }
 
 /// The helper processes that share this binary: the macOS lockdown watchdog
@@ -4224,10 +4316,13 @@ fn show_linux_startup_error(error: &str) {
 }
 
 pub fn run() {
+    // Even the startup error below starts GTK.
+    #[cfg(target_os = "linux")]
+    linux_display_backend::select();
     // Hold ownership before any startup or shutdown recovery. A second GUI
     // must never undo a first instance's live desktop/firewall protections.
     #[cfg(target_os = "linux")]
-    let _linux_instance = match platform_rs::linux::instance::acquire() {
+    let _linux_instance = match platform_rs::linux::instance::acquire(relaunch_wait()) {
         Ok(owner) => owner,
         Err(error) => {
             eprintln!("AMS Access cannot acquire desktop ownership: {error}");
@@ -4238,13 +4333,7 @@ pub fn run() {
     // On macOS a second launch brings the first forward and exits without
     // touching its lockdown.
     #[cfg(target_os = "macos")]
-    let _macos_instance = match platform_rs::macos::instance::acquire(
-        if std::env::var_os(RELAUNCH_ENV).is_some() {
-            Duration::from_secs(10)
-        } else {
-            Duration::ZERO
-        },
-    ) {
+    let _macos_instance = match platform_rs::macos::instance::acquire() {
         Ok(owner) => owner,
         Err(platform_rs::macos::instance::Refused::Running(pid)) => {
             eprintln!("AMS Access is already running; leaving it in charge");
@@ -4400,7 +4489,9 @@ pub fn run() {
         });
     }
 
-    tauri::Builder::default()
+    let mut context = tauri::generate_context!();
+    updates::configure(context.config_mut());
+    let app = updates::register(tauri::Builder::default(), context.config())
         // Plugin navigation hooks apply to config-created windows as well as
         // windows built in setup. Keep every top-level navigation on the app
         // origin so content references cannot replace the exam shell.
@@ -4417,6 +4508,7 @@ pub fn run() {
                         && payload.event() == tauri::webview::PageLoadEvent::Started
                     {
                         linux_voice::suspend();
+                        updates::page_load_started();
                     }
                 })
                 .build(),
@@ -4486,6 +4578,12 @@ pub fn run() {
             get_lockdown_restore_status,
             retry_lockdown_restore,
             discard_keyboard_recovery,
+            updates::update_status,
+            updates::update_check,
+            updates::update_download,
+            updates::update_cancel,
+            updates::update_install,
+            updates::set_setup_open,
         ])
         .setup(|app| {
             let shutting_down = EVENT_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
@@ -4505,6 +4603,7 @@ pub fn run() {
             // Organizer event stream: tail the violation/proctoring spool and
             // upload once the frontend arms it with a session id.
             spawn_event_sync_task(app.handle().clone());
+            updates::start(app.handle());
 
             // tauri.macos.conf.json declares the window with `create: false`:
             // Writing Tools can only be switched off in the WebKit
@@ -4519,11 +4618,15 @@ pub fn run() {
                     .find(|window| window.label == "main")
                     .cloned()
                     .ok_or_else(|| std::io::Error::other("Main window configuration missing"))?;
-                tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
-                    .with_webview_configuration(macos_webview_configuration()?)
+                let web_configuration = macos_webview_configuration()?;
+                let web_preferences = unsafe { web_configuration.preferences() };
+                let window = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                    .with_webview_configuration(web_configuration)
                     .initialization_script(BLOCK_NATIVE_CONTEXT_MENU)
                     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                     .build()?;
+                disable_page_fullscreen(&web_preferences);
+                platform_rs::macos::follow_display_changes(window.ns_window()? as usize);
             }
 
             #[cfg(target_os = "linux")]
@@ -4549,6 +4652,7 @@ pub fn run() {
                                 settings.set_property("enable-webrtc", true);
                             }
                         }
+                        linux_screen_edges::keep_usable(&wv.inner());
                         // This webview hosts only the app. Navigation and CSP provide
                         // the frame boundary: WebKitGTK 2.22 does not expose a
                         // permission request's originating frame/security origin.
@@ -4755,9 +4859,18 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|win, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(
+                event,
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
+            ) {
+                platform_rs::macos::main_window_moved();
+            }
             if let tauri::WindowEvent::Destroyed = event {
                 if win.label() == "main" {
                     linux_voice::shutdown();
+                    #[cfg(target_os = "macos")]
+                    platform_rs::macos::follow_display_changes(0);
                 }
                 // Preserve destruction-time recovery even if Exit is delayed,
                 // but never overlap platform teardown with the signal worker.
@@ -4791,13 +4904,20 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
-        .expect("error building AMS Access")
-        .run(|_, event| {
-            if let tauri::RunEvent::Exit = event {
-                finish_shutdown();
-            }
-        });
+        .build(context)
+        .expect("error building AMS Access");
+
+    #[cfg(target_os = "windows")]
+    if let Some(refusal) = webview_refusal() {
+        platform_rs::windows::instance::show_startup_message(&refusal);
+        return;
+    }
+
+    app.run(|_, event| {
+        if let tauri::RunEvent::Exit = event {
+            finish_shutdown();
+        }
+    });
 }
 
 #[cfg(test)]
@@ -4833,7 +4953,7 @@ mod event_integration_tests {
     }
     // Tests that arm or disarm the process-wide uploader take turns.
     static UPLOADER_GLOBALS: Mutex<()> = Mutex::new(());
-    fn uploader_globals() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn uploader_globals() -> std::sync::MutexGuard<'static, ()> {
         UPLOADER_GLOBALS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

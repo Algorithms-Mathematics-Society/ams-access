@@ -22,6 +22,12 @@ const MAX_PACK: u64 = 128 * 1024 * 1024;
 const MAX_BLOCKS: usize = 32;
 static CANCEL_EPOCH: AtomicU64 = AtomicU64::new(0);
 static INSTALLING: AtomicBool = AtomicBool::new(false);
+
+/// Whether a reference pack is being installed.
+#[cfg(feature = "updater")]
+pub(crate) fn installing() -> bool {
+    INSTALLING.load(Ordering::SeqCst)
+}
 struct InstallGuard;
 impl Drop for InstallGuard {
     fn drop(&mut self) {

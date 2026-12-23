@@ -10,12 +10,14 @@
 //! guard: AppKit raises for option combinations it dislikes, and an exception
 //! unwinding into Rust aborts the process.
 
+use super::kiosk_rules;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send, MainThreadMarker};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -396,6 +398,31 @@ unsafe impl objc2::Encode for Rect {
         objc2::Encoding::Struct("CGRect", &[Point::ENCODING, Size::ENCODING]);
 }
 
+impl From<Rect> for kiosk_rules::Frame {
+    fn from(rect: Rect) -> Self {
+        Self {
+            x: rect.origin.x,
+            y: rect.origin.y,
+            width: rect.size.width,
+            height: rect.size.height,
+        }
+    }
+}
+impl From<kiosk_rules::Frame> for Rect {
+    fn from(frame: kiosk_rules::Frame) -> Self {
+        Self {
+            origin: Point {
+                x: frame.x,
+                y: frame.y,
+            },
+            size: Size {
+                width: frame.width,
+                height: frame.height,
+            },
+        }
+    }
+}
+
 /// Wait until native fullscreen has really ended.
 ///
 /// tao's `is_fullscreen()` turns false as soon as an exit is requested, while
@@ -666,13 +693,16 @@ fn restore_window_shape(ns_window: usize) {
 }
 
 pub fn restore_kiosk_window(ns_window: usize) {
-    let Some((window, level, behavior)) = lock(&WINDOW).take() else {
-        return;
-    };
-    if ns_window == 0 || window != ns_window {
-        return;
-    }
     let _ = on_main(Duration::from_secs(2), move || {
+        // Taken here, not before the dispatch: a main thread too busy to run
+        // this job cancels it, and the originals must still be there for the
+        // next release instead of the pinned state being saved as original.
+        let Some((window, level, behavior)) = lock(&WINDOW).take() else {
+            return;
+        };
+        if ns_window == 0 || window != ns_window {
+            return;
+        }
         let window = ns_window as *mut AnyObject;
         guarded(|| unsafe {
             let _: () = msg_send![window, setCollectionBehavior: behavior];
@@ -693,22 +723,123 @@ pub fn restore_kiosk_window(ns_window: usize) {
 /// restores its own copy when simple fullscreen ends). Runs even when nothing
 /// was saved, for the same reason.
 pub(super) fn restore_kiosk_presentation() {
-    let saved = lock(&PRESENTATION).take();
     let _ = on_main(Duration::from_secs(2), move || {
+        // Taken here for the same reason as in `restore_kiosk_window`.
+        let saved = lock(&PRESENTATION).take();
         let Some(app) = shared_app() else {
             return;
         };
         let current: Option<usize> = guarded(|| unsafe { msg_send![app, presentationOptions] });
-        let Some(options) = saved.or(current) else {
+        let Some(options) = kiosk_rules::options_after_kiosk(saved, current, KIOSK_ONLY) else {
             return;
         };
-        let options = options & !KIOSK_ONLY;
         // The fullscreen state may have changed since the save, which makes
         // the original set invalid.
         let _ = set_presentation(app, options)
             || set_presentation(app, options & !FULL_SCREEN)
             || set_presentation(app, 0);
     });
+}
+
+// ── Display changes ───────────────────────────────────────────────────────────
+
+/// The app's window while it exists; 0 before and after.
+static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
+
+/// Keep `ns_window` on a screen when displays come, go or change size, during
+/// setup as well as the exam. Pass 0 once the window is being destroyed.
+pub fn follow_display_changes(ns_window: usize) {
+    MAIN_WINDOW.store(ns_window, Ordering::SeqCst);
+    if ns_window != 0 {
+        let _ = super::displays::register();
+    }
+}
+
+/// Main thread only: the window was moved or resized. Leaving simple
+/// fullscreen restores the frame from before it, which may have been on a
+/// display that has since been unplugged.
+pub fn main_window_moved() {
+    let window = MAIN_WINDOW.load(Ordering::SeqCst) as *mut AnyObject;
+    if window.is_null() {
+        return;
+    }
+    let on_no_screen = guarded(|| unsafe {
+        let screen: *mut AnyObject = msg_send![window, screen];
+        screen.is_null()
+    });
+    if on_no_screen == Some(true) {
+        refit_soon();
+    }
+}
+
+/// Refit once the change has settled: one unplugged cable produces a callback
+/// per display, and AppKit updates its screen list after CoreGraphics.
+pub(super) fn refit_soon() {
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    if MAIN_WINDOW.load(Ordering::SeqCst) == 0 || PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("ams-display-refit".into())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_secs(1));
+            // Cleared first: a change during the refit schedules another one.
+            PENDING.store(false, Ordering::SeqCst);
+            let _ = on_main(Duration::from_secs(10), refit_on_main);
+        });
+    if spawned.is_err() {
+        PENDING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn refit_on_main() {
+    let ns_window = MAIN_WINDOW.load(Ordering::SeqCst);
+    let window = ns_window as *mut AnyObject;
+    if window.is_null() {
+        return;
+    }
+    let moved = guarded(|| unsafe {
+        let style: usize = msg_send![window, styleMask];
+        let movable: Bool = msg_send![window, isMovable];
+        let minimized: Bool = msg_send![window, isMiniaturized];
+        // Native fullscreen belongs to AppKit, which follows displays itself.
+        if style & STYLE_FULL_SCREEN != 0 || minimized.as_bool() {
+            return None;
+        }
+        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+        let primary: *mut AnyObject = msg_send![screens, firstObject];
+        if primary.is_null() {
+            return None;
+        }
+        let screen: *mut AnyObject = msg_send![window, screen];
+        let screen: Option<Rect> = if screen.is_null() {
+            None
+        } else {
+            Some(msg_send![screen, frame])
+        };
+        let current: Rect = msg_send![window, frame];
+        let primary_frame: Rect = msg_send![primary, frame];
+        let primary_visible: Rect = msg_send![primary, visibleFrame];
+        // What tao's simple fullscreen leaves: no title bar, not movable.
+        let covering = style & STYLE_TITLED == 0 && !movable.as_bool();
+        let target: Rect = kiosk_rules::frame_after_display_change(
+            covering,
+            current.into(),
+            screen.map(Into::into),
+            primary_frame.into(),
+            primary_visible.into(),
+        )?
+        .into();
+        let _: () = msg_send![window, setFrame: target, display: Bool::YES];
+        covering.then_some(target)
+    })
+    .flatten();
+    // The frame saved for the way out was the old screen's.
+    if let (Some(target), Some((saved, _, frame))) = (moved, lock(&WINDOW_SHAPE).as_mut()) {
+        if *saved == ns_window {
+            *frame = target;
+        }
+    }
 }
 
 // ── Focus observers ───────────────────────────────────────────────────────────

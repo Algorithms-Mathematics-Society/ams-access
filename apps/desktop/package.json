@@ -17,6 +17,6 @@
     "@ams/web": "workspace:*"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.0.0"
+    "@tauri-apps/cli": "^2.13.1"
   }
 }

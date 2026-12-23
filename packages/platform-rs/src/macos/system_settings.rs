@@ -298,12 +298,12 @@ fn store(path: &Path, snapshot: &Snapshot) -> std::io::Result<()> {
 }
 
 /// Ok(None) when no snapshot exists. A snapshot that exists but cannot be
-/// parsed is an Err: it may hold the only record of the user's settings.
+/// parsed is an `InvalidData` error, told apart from one that cannot be read.
 fn load(path: &Path) -> std::io::Result<Option<Snapshot>> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
-            .map_err(std::io::Error::other),
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -537,7 +537,17 @@ fn restore_guarded(guard: Guard) -> RestoreOutcome {
             return RestoreOutcome::NothingToRestore;
         }
         Err(error) => {
-            return RestoreOutcome::Failed(vec![format!("Lockdown snapshot unreadable: {error}")])
+            // Nothing can be restored from it, and left in place it refuses
+            // every exam. Not for the watchdog, which cannot tell whose it is.
+            if error.kind() == std::io::ErrorKind::InvalidData
+                && !matches!(guard, Guard::OwnedBy { .. })
+                && super::lockdown_recovery::set_aside(&path)
+            {
+                eprintln!("AMS Access: unreadable lockdown snapshot set aside: {error}");
+                remove_login_agent();
+                return RestoreOutcome::NothingToRestore;
+            }
+            return RestoreOutcome::Failed(vec![format!("Lockdown snapshot unreadable: {error}")]);
         }
     };
     if let Guard::OwnedBy { pid, created_at_ms } = guard {

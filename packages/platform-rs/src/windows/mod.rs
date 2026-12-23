@@ -733,6 +733,13 @@ fn unlock_desktop_unlocked() {
     }
 }
 
+/// Whether Windows is signing out, shutting down or restarting. False when
+/// Restart Manager closes the app for an installer: the session goes on.
+pub fn session_is_ending() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
 // ── Remote desktop detection ──────────────────────────────────────────────────
 
 pub fn detect_remote_desktop() -> bool {
@@ -1093,6 +1100,23 @@ pub fn keyboard_hook_ready() -> bool {
         .unwrap_or_else(|error| error.into_inner())
         .as_ref()
         .is_some_and(|session| session.ready())
+}
+
+/// Whether this process still holds any exam protection: the keyboard hook (the
+/// one setup leaves on included), the window and process guard, or the
+/// clipboard monitor. Reads memory only.
+pub fn protections_active() -> bool {
+    SHIELD_ACTIVE.load(Ordering::SeqCst)
+        || CLIPBOARD_ACTIVE.load(Ordering::SeqCst)
+        || HOOK_SESSION
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .is_some_and(|session| {
+                session.active.load(Ordering::SeqCst)
+                    || session.installed.load(Ordering::SeqCst)
+                    || session.alive.load(Ordering::SeqCst)
+            })
 }
 
 /// Passive callback evidence; renewal failure is visible as install_failed even

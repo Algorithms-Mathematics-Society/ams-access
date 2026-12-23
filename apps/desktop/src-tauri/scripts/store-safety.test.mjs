@@ -7,12 +7,34 @@ import { fileURLToPath } from "node:url";
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "../../../..");
 
+// Where the app is built, with the context made in place or beforehand.
+const APP_BUILD = /\.build\((?:tauri::generate_context!\(\)|context)\)/;
+
 const read = (relative) => readFile(path.join(repoRoot, relative), "utf8");
 
 test("Windows executable rebuilds its embedded icon when the artwork changes", async () => {
   const build = await read("apps/desktop/src-tauri/build.rs");
   assert.match(build, /cargo:rerun-if-changed=icons\/icon\.ico/);
   assert.match(build, /\.window_icon_path\("icons\/icon\.ico"\)/);
+});
+
+test("a Store package has no updater of its own", async () => {
+  const [manifest, ci, store] = await Promise.all(
+    [
+      "apps/desktop/src-tauri/Cargo.toml",
+      ".github/workflows/ci.yml",
+      ".github/workflows/store-release.yml",
+    ].map(read)
+  );
+  assert.match(manifest, /^default = \["updater"\]$/m);
+  assert.match(manifest, /^tauri-plugin-updater = \{[^}]*optional = true/m);
+  for (const workflow of [ci.slice(ci.indexOf("\n  msix:\n")), store]) {
+    const build = workflow.match(/run: pnpm tauri build .*/)?.[0];
+    assert.match(
+      build ?? "",
+      / --config src-tauri\/tauri\.store\.conf\.json -- --no-default-features$/
+    );
+  }
 });
 
 test("release lockdown adds the native reviewed relay in every platform branch", async () => {
@@ -47,7 +69,7 @@ test("release lockdown adds the native reviewed relay in every platform branch",
     (onboarding.match(/allowedDomains: \[getNetworkLockdownAllowlistHost\(\)\]/g) ?? []).length,
     2
   );
-  assert.match(macos, /let next = merged\(&live\.ips, &fresh\);/);
+  assert.match(macos, /let next = merged\(&live\.ips, fresh\);/);
 });
 
 test("Windows installers and Store tiles use the shared icon assets", async () => {
@@ -65,6 +87,49 @@ test("Windows installers and Store tiles use the shared icon assets", async () =
     assert.ok((await readFile(path.join(repoRoot, "apps/desktop/src-tauri/icons", logo))).length);
     assert.ok(staging.includes(`"${logo}"`), `${logo} must be staged into the MSIX`);
   }
+});
+
+test("WebView2 browser shortcuts are off in the exam window", async () => {
+  const config = JSON.parse(await read("apps/desktop/src-tauri/tauri.conf.json"));
+  assert.equal(config.app.windows.length, 1);
+  // Print (which can save a PDF), reload, find in page, downloads and caret
+  // browsing. The page still receives every key press; editing keys still work.
+  assert.equal(config.app.windows[0].browserAcceleratorKeys, false);
+  assert.ok(!config.app.windows[0].zoomHotkeysEnabled);
+});
+
+test("Windows refuses a missing WebView2 before the window is created", async () => {
+  const desktop = await read("apps/desktop/src-tauri/src/lib.rs");
+  const start = desktop.slice(desktop.search(APP_BUILD));
+  const check = start.indexOf("webview_refusal()");
+  assert.ok(check > 0 && check < start.indexOf("app.run("));
+  assert.match(
+    start.slice(check, start.indexOf("app.run(")),
+    /instance::show_startup_message\(&refusal\);\s*return;/
+  );
+  const refusal = desktop.slice(
+    desktop.indexOf("fn webview_refusal()"),
+    desktop.indexOf("const BLOCK_NATIVE_CONTEXT_MENU")
+  );
+  assert.match(refusal, /tauri::webview_version\(\)/);
+});
+
+test("a Windows sign-out or restart gets the short shutdown plan", async () => {
+  const desktop = await read("apps/desktop/src-tauri/src/lib.rs");
+  const shutdown = desktop.slice(
+    desktop.indexOf("fn exit_reason()"),
+    desktop.indexOf("const BLOCK_NATIVE_CONTEXT_MENU")
+  );
+  assert.match(shutdown, /windows::session_is_ending\(\)/);
+  assert.match(shutdown, /drain_on_exit\(plan\.event_drain\)/);
+  assert.match(shutdown, /flush_spool_on_exit\(EVENT_STORE\.get\(\), plan\.spool_upload\)/);
+  // Input comes back first, and a build that may own firewall rules always
+  // tries to remove them.
+  assert.ok(shutdown.indexOf("close_desktop_on_exit()") < shutdown.indexOf("drain_on_exit("));
+  assert.match(
+    shutdown,
+    /Reason::AppExit \|\| windows_firewall::recovery_needed\(WANTS_FIREWALL\)/
+  );
 });
 
 test("Windows restricted-process handling is detection-only", async () => {
@@ -302,10 +367,7 @@ test("Windows shutdown closes native gates without waiting on UI-owned lifecycle
     desktop.indexOf("fn finish_shutdown()"),
     desktop.indexOf("const BLOCK_NATIVE_CONTEXT_MENU")
   );
-  const destroyed = desktop.slice(
-    desktop.indexOf(".on_window_event("),
-    desktop.indexOf(".build(tauri::generate_context!())")
-  );
+  const destroyed = desktop.slice(desktop.indexOf(".on_window_event("), desktop.search(APP_BUILD));
   for (const callback of [shutdown, destroyed]) {
     assert.match(callback, /windows::close_desktop_on_exit\(\)/);
     assert.match(callback, /windows::close_network_lockdown_on_exit\(\)/);
@@ -344,6 +406,68 @@ test("macOS helper uninstall keeps the recovery helper until firewall cleanup su
   const uninstall = source.slice(source.indexOf("pub fn uninstall_network_helper()"));
   assert.match(uninstall, /disable_network_lockdown\(\)\?;/);
   assert.ok(uninstall.indexOf("disable_network_lockdown()?;") < uninstall.indexOf("let script"));
+});
+
+// A helper that rejects the app's number is reinstalled at once: with the app
+// ahead of the helper it ships, setup would ask for the password every time.
+test("macOS app and the helper it ships agree on the protocol number", async () => {
+  const app = await read("packages/platform-rs/src/macos/mod.rs");
+  const helper = await read("packages/network-helper/src/helper.rs");
+  const needed = app.match(/const HELPER_PROTOCOL: u32 = (\d+);/)?.[1];
+  assert.ok(needed);
+  assert.equal(helper.match(/const MACOS_PROTOCOL: u32 = (\d+);/)?.[1], needed);
+});
+
+// wry turns page fullscreen on for every web view, after it has read our
+// configuration. Undone any earlier than the build, the switch comes back on.
+test("macOS switches page fullscreen off once the exam web view is built", async () => {
+  const source = await read("apps/desktop/src-tauri/src/lib.rs");
+  const setup = source.slice(source.indexOf("tauri::WebviewWindowBuilder::from_config("));
+  const built = setup.indexOf(".build()?;");
+  const disabled = setup.indexOf("disable_page_fullscreen(&web_preferences);");
+  const next = setup.indexOf("follow_display_changes(");
+  assert.ok(built > 0 && built < disabled && disabled < next);
+  const body = source.slice(source.indexOf("fn disable_page_fullscreen("));
+  assert.match(body, /setElementFullscreenEnabled\(false\)/);
+  assert.match(body, /_setFullScreenEnabled: false/);
+});
+
+// tauri's own restart starts the new copy while this one holds the instance
+// lock, and in the background. The page also needs the error: quitting with
+// nothing arranged to reopen would strand the candidate.
+test("macOS relaunch arranges the reopening before it quits", async () => {
+  const source = await read("apps/desktop/src-tauri/src/lib.rs");
+  const command = source.slice(source.indexOf("fn relaunch_app("));
+  const mac = command.slice(0, command.indexOf('#[cfg(not(target_os = "macos"))]'));
+  const arranged = mac.search(/reopen_after_exit\(\)\s*\.map_err\([^\n]+\)\?;/);
+  assert.ok(arranged > 0 && arranged < mac.indexOf("app.exit(0);"));
+  assert.doesNotMatch(mac, /restart/);
+});
+
+// Whoever holds the lockdown lock asks the main thread about the window and
+// waits for the answer. A command without `async` runs on the main thread, so
+// waiting for that lock there would freeze an exam at its start or its end.
+test("commands on the main thread never wait for the lockdown lock", async () => {
+  const source = await read("apps/desktop/src-tauri/src/lib.rs");
+  const commands = [...source.matchAll(/#\[tauri::command\]\n(?:pub(?:\(crate\))? )?fn (\w+)/g)];
+  assert.ok(commands.some(([, name]) => name === "quit_macos_when_idle"));
+  for (const { index, 1: name } of commands) {
+    const body = source.slice(index, source.indexOf("\n}\n", index));
+    assert.doesNotMatch(body, /lockdown_lifecycle\(\)\s*\.lock\(\)/, name);
+  }
+});
+
+// A Mac on which no app has installed a helper yet may lack the folder, and
+// `install` fails on a missing one.
+test("macOS helper install creates its folder before it copies the helper", async () => {
+  const source = await read("packages/platform-rs/src/macos/mod.rs");
+  const install = source.slice(source.indexOf("pub fn install_network_helper("));
+  const script = install.match(/do shell script "[^\n]+with administrator privileges/)?.[0] ?? "";
+  const made = script.search(
+    /\/bin\/mkdir -p [^&]*(?:& [^&]*)?& " \/Library\/PrivilegedHelperTools /
+  );
+  assert.ok(made >= 0 && made < script.indexOf("/usr/bin/install "));
+  assert.match(source, /HELPER_BINARY_DEST: &str = "\/Library\/PrivilegedHelperTools\//);
 });
 
 // The platform trust policy must never become an accept-invalid fallback.
