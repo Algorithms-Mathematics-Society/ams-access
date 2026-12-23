@@ -176,6 +176,9 @@ struct Marker {
     /// The app that has the lockdown up. `None` from an older helper.
     #[serde(default)]
     owner: Option<Owner>,
+    /// The person it runs for.
+    #[serde(default)]
+    user: Option<u32>,
 }
 
 /// One process, also after its number was given to another one.
@@ -207,6 +210,39 @@ impl Owner {
 
     fn gone(self) -> bool {
         Self::of(self.pid) != Some(self)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn user_of(pid: libc::pid_t) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    Some(std::fs::metadata(format!("/proc/{pid}")).ok()?.uid())
+}
+
+/// The begin of the refusal while the lockdown of another running app is in
+/// force. The app knows it by this: nothing of its own is left to clean up.
+#[cfg(target_os = "linux")]
+const HELD_BY_ANOTHER_APP: &str = "held_by_another_app";
+
+/// The rules are one for the whole computer. While the app that has them up
+/// runs and has not given them back, nobody else sets, changes or lifts them.
+#[cfg(target_os = "linux")]
+fn check_not_held(
+    state: &MarkerState,
+    token: &str,
+    gone: impl FnOnce(Owner) -> bool,
+) -> Result<(), String> {
+    match state {
+        MarkerState::Present(marker)
+            if marker.token != token
+                && !marker.disabling
+                && marker.owner.is_some_and(|owner| !gone(owner)) =>
+        {
+            Err(format!(
+                "{HELD_BY_ANOTHER_APP}: a running app on this computer has its network lockdown in force"
+            ))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -599,27 +635,35 @@ fn rules_owner_alive() -> Option<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn owner_alive(state: MarkerState, client_running: impl FnOnce() -> bool) -> Option<bool> {
+fn owner_alive(
+    state: MarkerState,
+    client_running: impl FnOnce(Option<u32>) -> bool,
+) -> Option<bool> {
     let MarkerState::Present(marker) = state else {
         return None;
     };
-    // An app that runs is in charge, also when it is not the one that put the
-    // rules up: it may be starting, or belong to another person logged in here.
-    marker.owner.map(|owner| !owner.gone() || client_running())
+    // The same person's app may just be starting again, and then puts things in
+    // order itself. Another person's app has no part in these rules.
+    let user = marker.user;
+    marker
+        .owner
+        .map(|owner| !owner.gone() || client_running(user))
 }
 
-/// Whether any AMS Access app runs on this computer.
+/// Whether an AMS Access app runs for this person, or for anybody when it is not
+/// known whose lockdown it was.
 #[cfg(target_os = "linux")]
-fn client_running() -> bool {
+fn client_running(user: Option<u32>) -> bool {
     // Without the list nothing is known, and unknown is not gone.
     let Ok(processes) = std::fs::read_dir("/proc") else {
         return true;
     };
     processes
         .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<libc::pid_t>().ok())
+        .filter(|pid| user.is_none() || user_of(*pid) == user)
         // One that ended a moment ago, or a thread of the kernel, has no program.
-        .any(|pid: libc::pid_t| check_client(pid).is_ok())
+        .any(|pid| check_client(pid).is_ok())
 }
 
 /// Give the network back after the app that put the rules up died without doing
@@ -1416,13 +1460,17 @@ fn acquire_firewall(lock: &std::sync::Mutex<()>) -> Result<std::sync::MutexGuard
 fn firewall_enable(ips: &[String], resolvers: &[String], token: &str) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     validate_linux_enable_input(ips, resolvers, token)?;
-    let live = live_lockdown(read_marker(), token);
+    let state = read_marker();
+    check_not_held(&state, token, Owner::gone)?;
+    let live = live_lockdown(state, token);
+    let client = PEER_PID.with(std::cell::Cell::get);
     let marker = Marker {
         disabling: false,
         token: token.to_string(),
         ips: ips.to_vec(),
         resolvers: resolvers.to_vec(),
-        owner: Owner::of(PEER_PID.with(std::cell::Cell::get)),
+        owner: Owner::of(client),
+        user: user_of(client),
     };
     write_marker(&marker).map_err(|e| format!("write marker: {e}"))?;
 
@@ -1465,6 +1513,7 @@ fn live_lockdown(state: MarkerState, token: &str) -> Option<Marker> {
 fn firewall_disable(token: &str) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     let state = read_marker();
+    check_not_held(&state, token, Owner::gone)?;
     let stored = match &state {
         MarkerState::Present(m) => Some(m),
         MarkerState::Absent => None,
@@ -2042,9 +2091,9 @@ fn iptables_disable() -> Result<(), String> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{
-        authorize_disable, read_marker_at, remove_marker_at, should_build_v6_chain,
+        authorize_disable, check_not_held, read_marker_at, remove_marker_at, should_build_v6_chain,
         split_ip_families, startup_action, write_marker_at, DisableDecision, Marker, MarkerState,
-        Owner, StartupAction,
+        Owner, StartupAction, HELD_BY_ANOTHER_APP,
     };
 
     #[test]
@@ -2126,6 +2175,7 @@ mod tests {
         let marker = Marker {
             disabling: false,
             owner: None,
+            user: None,
             token: "t".into(),
             ips,
             resolvers,
@@ -2157,6 +2207,7 @@ mod tests {
         let m = Marker {
             disabling: false,
             owner: None,
+            user: None,
             token: "t".into(),
             ips: vec!["1.2.3.4".into()],
             resolvers: vec![],
@@ -2175,6 +2226,7 @@ mod tests {
         let m = Marker {
             disabling: false,
             owner: None,
+            user: None,
             token: "t".into(),
             ips: vec!["1.2.3.4".into(), "9.9.9.9".into()],
             resolvers: vec!["9.9.9.9".into()],
@@ -2217,6 +2269,7 @@ mod tests {
         let m = Marker {
             disabling: false,
             owner: None,
+            user: None,
             token: "secret".into(),
             ips: vec![],
             resolvers: vec![],
@@ -2242,6 +2295,7 @@ mod tests {
         let marker = |owner| Marker {
             disabling: false,
             owner,
+            user: None,
             token: "secret".into(),
             ips: vec![],
             resolvers: vec![],
@@ -2265,6 +2319,36 @@ mod tests {
     }
 
     #[test]
+    fn the_lockdown_of_a_running_app_belongs_to_it_alone() {
+        let me = Owner::of(std::process::id() as libc::pid_t);
+        assert!(me.is_some());
+        let mut gone = me.unwrap();
+        gone.started += 1;
+        let held = |token: &str, owner, disabling| {
+            let state = MarkerState::Present(Marker {
+                token: "first".into(),
+                ips: vec![],
+                resolvers: vec![],
+                disabling,
+                owner,
+                user: None,
+            });
+            check_not_held(&state, token, Owner::gone).err()
+        };
+        for token in ["second", ""] {
+            let refusal = held(token, me, false).unwrap();
+            assert!(refusal.starts_with(HELD_BY_ANOTHER_APP), "{refusal}");
+            // Its app is gone, it is being given back, or it is by an older
+            // helper that does not say whose it is: nobody is shut out for good.
+            assert_eq!(held(token, Some(gone), false), None);
+            assert_eq!(held(token, me, true), None);
+            assert_eq!(held(token, None, false), None);
+        }
+        assert_eq!(held("first", me, false), None);
+        assert_eq!(check_not_held(&MarkerState::Absent, "", |_| false), Ok(()));
+    }
+
+    #[test]
     fn the_name_of_a_program_cannot_disguise_when_it_started() {
         let rest = "1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 9 0 4711 1000";
         let started = |stat: String| Owner::from_stat(7, &stat).map(|owner| owner.started);
@@ -2280,6 +2364,7 @@ mod tests {
         let m = Marker {
             disabling: false,
             owner: None,
+            user: None,
             token: "abc".into(),
             ips: vec!["10.0.0.1".into(), "::1".into()],
             resolvers: vec![],
@@ -2296,6 +2381,7 @@ mod tests {
         let m = Marker {
             disabling: false,
             owner: None,
+            user: None,
             token: "tok".into(),
             ips: vec!["1.1.1.1".into()],
             resolvers: vec![],
@@ -2325,6 +2411,7 @@ mod tests {
             &Marker {
                 disabling: false,
                 owner: None,
+                user: None,
                 token: "t".into(),
                 ips: vec![],
                 resolvers: vec![],
@@ -2548,9 +2635,10 @@ mod bounded_firewall_tests {
                 resolvers: vec![],
                 disabling: false,
                 owner,
+                user: None,
             })
         };
-        let alive = |another: bool| owner_alive(marker(owner), || another);
+        let alive = |another: bool| owner_alive(marker(owner), |_| another);
         assert_eq!(alive(false), Some(true));
         // Stopped is the slowest an app can be. It still has the exam.
         let pid = app.id() as libc::pid_t;
@@ -2561,9 +2649,9 @@ mod bounded_firewall_tests {
         assert_eq!(alive(false), Some(false));
         assert_eq!(alive(true), Some(true), "another app looks after them");
         // From an older helper, or not readable: nobody knows, so leave them.
-        assert_eq!(owner_alive(marker(None), || false), None);
-        assert_eq!(owner_alive(MarkerState::Corrupt, || false), None);
-        assert_eq!(owner_alive(MarkerState::Absent, || false), None);
+        assert_eq!(owner_alive(marker(None), |_| false), None);
+        assert_eq!(owner_alive(MarkerState::Corrupt, |_| false), None);
+        assert_eq!(owner_alive(MarkerState::Absent, |_| false), None);
     }
 
     #[test]
@@ -2813,6 +2901,7 @@ mod bounded_firewall_tests {
             MarkerState::Present(Marker {
                 disabling,
                 owner: None,
+                user: None,
                 token: "a".into(),
                 ips: vec!["192.0.2.10".into()],
                 resolvers: Vec::new(),

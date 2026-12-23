@@ -2281,7 +2281,14 @@ pub fn enable_scoped_network_lockdown(
         "token": token,
     })
     .to_string();
-    helper_send(&request).map_err(|e| {
+    let result = helper_send(&request);
+    if result.as_ref().is_err_and(|error| held_by_another(error)) {
+        // Nothing of ours came into force, so there is nothing to undo later.
+        *slot = None;
+        let _ = clear_session_token_at(&path);
+        return Err(HELD_BY_ANOTHER_REASON.to_string());
+    }
+    result.map_err(|e| {
         if e.starts_with(HELPER_CONNECT_ERR_PREFIX) {
             "network helper not installed/running: cannot lock egress. \
              Install it via install_network_helper (pkexec/systemd)."
@@ -2290,6 +2297,14 @@ pub fn enable_scoped_network_lockdown(
             e
         }
     })
+}
+
+/// The helper's answer while another running app has its lockdown in force.
+const HELD_BY_ANOTHER_APP: &str = "held_by_another_app";
+const HELD_BY_ANOTHER_REASON: &str = "Another AMS Access app on this computer has a contest open, for example of a second person who is logged in. Its network protection stays in force for the whole computer. The protection of this contest starts as soon as the other one ends.";
+
+fn held_by_another(error: &str) -> bool {
+    error.starts_with(HELD_BY_ANOTHER_APP)
 }
 
 const MARKER_PATH: &str = "/run/ams-proctor.lock";
@@ -2311,6 +2326,8 @@ fn disable_outcome(result: Result<(), String>, marker_present: bool) -> Result<(
                 Ok(())
             }
         }
+        // The rules belong to somebody else: nothing of ours is left to lift.
+        Err(e) if held_by_another(&e) => Ok(()),
         result => result,
     }
 }
@@ -2932,6 +2949,9 @@ mod tests {
                 super::disable_outcome(Err("token mismatch".into()), marker),
                 Err("token mismatch".into())
             );
+            // The network of another person's exam is not ours to give back.
+            let held = format!("{}: in force", super::HELD_BY_ANOTHER_APP);
+            assert!(super::disable_outcome(Err(held), marker).is_ok());
             let result = super::disable_outcome(
                 Err(format!("{}: refused", super::HELPER_CONNECT_ERR_PREFIX)),
                 marker,
