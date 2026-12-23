@@ -8,6 +8,8 @@ import {
   requestFinish,
   finishReceiptView,
 } from "./contest-confidence.ts";
+import { createLastSave } from "./draft-workspace.ts";
+import { finalDraftText, knownOnServer } from "./settled-drafts.ts";
 const current = { source: "answer", language: "cpp" };
 
 test("connection reassurance confirms only a successful local save, without promising upload", () => {
@@ -192,8 +194,22 @@ function finishHarness({
     clearSettledDrafts: (...args) => {
       clears.push(args);
       if (clearFails) throw new Error("storage");
-      return ["A"];
+      return { cleared: ["A"], onServer: ["A"] };
     },
+    createLastSave,
+    lastDraftSaveRef: { current: async () => {} },
+    knownOnServer,
+    finalDrafts: (_store, _session, _questions, _server, _cleared, unsaved) => ({
+      onServer: [],
+      onDevice: [],
+      unsaved,
+    }),
+    finalDraftText,
+    setFinalDraftNote() {},
+    editorDraft: () => null,
+    draftRevisionsRef: { current: {} },
+    serverRevisionsRef: { current: {} },
+    resumeCountRef: { current: undefined },
     window: {},
     stopNativeRecording() {},
     finishReceiptView,
@@ -277,8 +293,7 @@ test("concurrent finish clicks run only one request and one cleanup", async () =
       }),
   });
   const first = h.run();
-  await Promise.resolve();
-  await Promise.resolve();
+  await new Promise(setImmediate);
   await h.run();
   assert.equal(h.state.calls, 1);
   accept({ ok: true, json: async () => ({ status: "submitted" }) });
@@ -325,8 +340,7 @@ test("stalled Finish error body cannot hold native release", async () => {
       ]),
   });
   const finishing = h.run();
-  await Promise.resolve();
-  await Promise.resolve();
+  await new Promise(setImmediate);
   assert.equal(typeof expire, "function");
   assert.equal(h.state.releases, 0);
   expire();
@@ -614,10 +628,10 @@ test("the receipt for a session closed by the server is truthful and calm", () =
   assert.doesNotMatch(clientSource, /runExitTeardown\(timeUpState !== "submitted"\)/);
 });
 
-// Merge with #536: only `submitted` confirms a finish. A session that is over
-// in another way (terminated, closed by the server) gives up its untouched
-// starter copies only, and one that is not over (running, an error) nothing.
-test("drafts the server holds are cleared only when the server says the session is submitted", async () => {
+// A session that is over, however it ended, takes no more drafts, so what the
+// server confirmed stays there. One that is not over (running, an error)
+// clears nothing.
+test("drafts the server holds are cleared only when the server says the session is over", async () => {
   const answers = {
     submitted: { ok: true, json: async () => ({ status: "submitted" }) },
     terminated: { ok: true, json: async () => ({ status: "terminated" }) },
@@ -630,7 +644,7 @@ test("drafts the server holds are cleared only when the server says the session 
     await h.run();
     assert.deepEqual(
       h.clears.map((args) => args[3]),
-      { submitted: [{ A: "cpp\nx" }], terminated: [{}], closed: [{}] }[name] ?? [],
+      ["submitted", "terminated", "closed"].includes(name) ? [{ A: "cpp\nx" }] : [],
       name
     );
   }

@@ -79,6 +79,8 @@ function harness(random = 0.5) {
   const announcementRequests = [];
   const activeContestIdRef = { current: "contest-A" };
   const unauthorizedAtRef = { current: null };
+  const resumeCountRef = { current: undefined };
+  const draftBackupOffRef = { current: true };
   const clock = { now: Date.now() };
   const opened = clock.now;
   const wall = { jump: 0 };
@@ -161,6 +163,8 @@ function harness(random = 0.5) {
     Date: { now: () => clock.now + wall.jump, parse: Date.parse },
     performance: { now: () => performance.now() + clock.now - opened },
     unauthorizedAtRef,
+    resumeCountRef,
+    draftBackupOffRef,
     onUnauthorized,
     AUTH_RECHECK_MS,
   };
@@ -175,6 +179,8 @@ function harness(random = 0.5) {
     referenceFetchInFlightRef,
     seenRevisionRef,
     lastReplyRef,
+    resumeCountRef,
+    draftBackupOffRef,
     referenceDueRef,
     statementRevisionRef,
     announcementFetchInFlightRef,
@@ -235,6 +241,24 @@ const practiceLive = (revision) => ({
   ...live(),
   ends_at: null,
   ...(revision === undefined ? {} : { reference_revision: revision }),
+});
+
+// A backup refused at the bell switched backups off; the contest was extended
+// while the session was still active, and nothing switched them on again.
+test("a contest that goes on accepts backups again; a session that is over does not", async () => {
+  for (const [status, off] of [
+    ["active", false],
+    ["submitted", true],
+    ["terminated", true],
+  ]) {
+    const h = harness();
+    const stop = h.start(true);
+    h.requests[0].resolve({ ...live(status), resume_count: 2 });
+    await flush();
+    assert.equal(h.draftBackupOffRef.current, off, status);
+    assert.equal(h.resumeCountRef.current, 2);
+    stop();
+  }
 });
 
 test("unchanged practice revision sends no reference request", async () => {

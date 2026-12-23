@@ -123,16 +123,35 @@ function hasOtherPendingCode(
 }
 
 /**
+ * Whether the server's copy is all of this code. A draft goes out as the whole
+ * workspace only for a multi-file problem with an entrypoint, and otherwise as
+ * the active tab alone (see `draftPayload`).
+ */
+function serverHoldsAll(
+  buffered: BufferedAnswer,
+  multiFile: boolean,
+  serverHolds: string | undefined
+): boolean {
+  const fingerprint = bufferFingerprint(buffered, multiFile);
+  return (
+    fingerprint !== null &&
+    fingerprint === serverHolds &&
+    (buffered.files.length === 1 || (multiFile && Boolean(buffered.entrypoint)))
+  );
+}
+
+/**
  * After the session is over: removes the draft keys (buffer, records, kept
  * copy) of every problem that has no work left only on this device. That is a
- * buffer the server already holds (`serverHolds`: give none unless the finish
- * is confirmed), or one that is certainly still the starter (`isStarter`).
+ * buffer the server already holds (`serverHolds`: see `knownOnServer`), or one that is certainly still the starter (`isStarter`).
  * Nothing in doubt is cleared: a buffer that differs from the server's copy or
  * is not a valid workspace, tabs the server never receives, an entry that
  * cannot be read, code kept aside, a send or Submit of other code without an
  * answer, and a problem in `held` all stay, and Home asks before deleting
  * them. Without this, buffers were never cleared and Home asked on every
  * sign-out once any contest had been taken.
+ *
+ * Returns the problems cleared, and which of them had work the server holds.
  */
 export function clearSettledDrafts<Q extends { id: string; multi_file_enabled?: boolean }>(
   store: KeyValueStore,
@@ -141,8 +160,9 @@ export function clearSettledDrafts<Q extends { id: string; multi_file_enabled?: 
   serverHolds: Readonly<Record<string, string>>,
   held: ReadonlySet<string>,
   isStarter: (question: Q, buffered: BufferedAnswer) => boolean = () => false
-): string[] {
+): { cleared: string[]; onServer: string[] } {
   const cleared: string[] = [];
+  const onServer: string[] = [];
   for (const question of questions) {
     if (held.has(question.id) || isStored(store, keptKey(sessionId, question.id))) continue;
     const sent = readRecords(store, sessionId, question.id).sent ?? [];
@@ -156,16 +176,94 @@ export function clearSettledDrafts<Q extends { id: string; multi_file_enabled?: 
       const starter =
         isStarter(question, buffered) &&
         sent.every((copy) => copy.fingerprint === recordFingerprint(fingerprint));
-      // Without files of its own the server holds the active tab only.
-      const onServer =
-        sent.length === 0 &&
-        fingerprint === serverHolds[question.id] &&
-        (multiFile || buffered.files.length === 1);
-      if (!starter && !onServer) continue;
+      if (
+        !starter &&
+        (sent.length > 0 || !serverHoldsAll(buffered, multiFile, serverHolds[question.id]))
+      )
+        continue;
       if (hasOtherPendingCode(store, sessionId, question.id, buffered)) continue;
+      if (!starter) onServer.push(question.id);
     } else if (sent.length || isStored(store, bufferKey(sessionId, question.id))) continue;
     clear(store, sessionId, question.id);
     cleared.push(question.id);
   }
-  return cleared;
+  return { cleared, onServer };
+}
+
+/**
+ * The drafts the server is known to hold once the session is over, however it
+ * ended: a closed session takes no more drafts, so its last reply stands. Not
+ * a problem with a send after that reply (its record may not have fitted into
+ * the storage), and nothing at all when the session went on elsewhere since
+ * this device last heard from it (`resume_count` moved).
+ */
+export function knownOnServer(
+  serverHolds: Readonly<Record<string, string>>,
+  sentRevisions: Readonly<Record<string, number>>,
+  serverRevisions: Readonly<Record<string, number>>,
+  resumeCount: number | undefined,
+  finishedResumeCount: number | undefined
+): Record<string, string> {
+  if (finishedResumeCount !== undefined && finishedResumeCount !== resumeCount) return {};
+  return Object.fromEntries(
+    Object.entries(serverHolds).filter(
+      ([id]) => (sentRevisions[id] ?? 0) <= (serverRevisions[id] ?? 0)
+    )
+  );
+}
+
+/** Where the drafts of a finished session are, by problem. */
+export type FinalDrafts = {
+  /** The server confirmed exactly this code. */
+  onServer: string[];
+  /** Work, or an unreadable entry, stays on this device. */
+  onDevice: string[];
+  /** The latest code is in this window only. */
+  unsaved: string[];
+};
+
+/** `unsaved` are the problems whose latest code this device could not store;
+ * `screen` is what the editor holds for them. */
+export function finalDrafts<Q extends { id: string; multi_file_enabled?: boolean }>(
+  store: KeyValueStore,
+  sessionId: string,
+  questions: readonly Q[],
+  serverHolds: Readonly<Record<string, string>>,
+  clearedOnServer: readonly string[],
+  unsaved: readonly string[],
+  held: ReadonlySet<string>,
+  screen: (questionId: string) => BufferedAnswer | null
+): FinalDrafts {
+  const result: FinalDrafts = { onServer: [], onDevice: [], unsaved: [] };
+  for (const question of questions) {
+    const { id } = question;
+    if (unsaved.includes(id)) {
+      const draft = held.has(id) ? null : screen(id);
+      if (draft && serverHoldsAll(draft, question.multi_file_enabled === true, serverHolds[id]))
+        result.onServer.push(id);
+      else result.unsaved.push(id);
+    } else if (clearedOnServer.includes(id)) result.onServer.push(id);
+    else if (isStored(store, bufferKey(sessionId, id)) || isStored(store, keptKey(sessionId, id)))
+      result.onDevice.push(id);
+  }
+  return result;
+}
+
+/** The receipt's sentence about drafts. The unsaved ones have the receipt's
+ * warning instead. */
+export function finalDraftText({ onServer, onDevice, unsaved }: FinalDrafts): string | null {
+  const problems = (ids: string[]) =>
+    `${ids.length === 1 ? "problem" : "problems"} ${ids.join(", ")}`;
+  const parts = [
+    ...(onServer.length
+      ? [`Your latest code for ${problems(onServer)} is saved on the server.`]
+      : []),
+    ...(onDevice.length
+      ? [
+          `Code for ${problems(onDevice)} is kept on this device: the server has not confirmed a full copy.`,
+        ]
+      : []),
+  ];
+  if (parts.length) return `${parts.join(" ")} A draft is not a scored submission.`;
+  return unsaved.length ? null : "No unsent draft of this session is left on this device.";
 }

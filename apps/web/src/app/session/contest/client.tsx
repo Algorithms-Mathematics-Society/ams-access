@@ -233,6 +233,7 @@ import {
 import { deriveSubmitButton } from "./submit-button";
 import {
   DRAFT_BACKUP_MS,
+  createLastSave,
   createDraftSaveQueue,
   draftBackup,
   indexAfterReload,
@@ -299,7 +300,13 @@ import {
   type BufferedAnswer,
   type KeptAnswer,
 } from "./answer-buffer";
-import { clearSettledDrafts, isStarterCopy } from "./settled-drafts";
+import {
+  clearSettledDrafts,
+  finalDrafts,
+  finalDraftText,
+  isStarterCopy,
+  knownOnServer,
+} from "./settled-drafts";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss";
 import { attemptLimitError, runCooldownMessage } from "./attempt-limits";
 import {
@@ -875,6 +882,12 @@ export default function ContestPageClient() {
   const serverDraftRef = useRef<Record<string, string>>({});
   const draftBackupOffRef = useRef(false);
   const draftBackupFlightRef = useRef(false);
+  // The backup pass now running, and the last one before a finish (set by the
+  // backup effect; see `createLastSave`).
+  const draftBackupPassRef = useRef<Promise<void>>(Promise.resolve());
+  const lastDraftSaveRef = useRef<(isOver: () => boolean) => Promise<void>>(async () => {});
+  // `resume_count` when this device last heard of its session.
+  const resumeCountRef = useRef<number | undefined>(undefined);
   const submitInFlightRef = useRef(false);
   // Which press holds the in-flight flag: only that press releases it.
   const submitPressRef = useRef(0);
@@ -1190,6 +1203,7 @@ export default function ContestPageClient() {
   >({});
   const [dismissedRecoveryQuestions, setDismissedRecoveryQuestions] = useState<string[]>([]);
   const [finalDraftSaved, setFinalDraftSaved] = useState(false);
+  const [finalDraftNote, setFinalDraftNote] = useState<string | null>(null);
   const [savedAnswers, setSavedAnswers] = useState<
     Record<string, { language: string; content: string }>
   >({});
@@ -2160,6 +2174,7 @@ export default function ContestPageClient() {
       const live = entryReply && loadAttempt === 0 ? entryReply : await getSession(stored.id);
       if (!isCurrentLoad()) return;
       unauthorizedAtRef.current = null;
+      resumeCountRef.current = live.resume_count;
       livePhase = live.phase;
 
       if (live.status === "submitted" || live.status === "terminated") {
@@ -3113,8 +3128,8 @@ export default function ContestPageClient() {
   }
 
   // The problems whose latest code is not in their device buffer. The backup
-  // skips them: their buffer is not what the candidate has or chose. Only a
-  // successful buffer write takes a problem off this list.
+  // sends the editor's code for them: their buffer is not what the candidate
+  // has or chose. Only a successful buffer write takes a problem off this list.
   function markUnsavedOnDevice(questionId: string, unsaved: boolean) {
     const previous = unsavedOnDeviceRef.current;
     if (previous.includes(questionId) === unsaved) return;
@@ -3789,9 +3804,14 @@ export default function ContestPageClient() {
     setSubmitError(null);
     setSubmitWarning(null);
     setTimeUpState("submitting");
+    const lastSave = createLastSave((isOver) => lastDraftSaveRef.current(isOver));
     const finish = () =>
       requestFinish({
-        save: handleSave,
+        save: async () => {
+          const saved = await handleSave();
+          await lastSave();
+          return saved;
+        },
         isCancelled: () => leavingWorkspaceRef.current,
         finish: async () => {
           if (leavingWorkspaceRef.current) throw new Error("Workspace left");
@@ -3833,26 +3853,28 @@ export default function ContestPageClient() {
     // Leaving retains recovery for normal server reconciliation. A late finish
     // reply must not clear another session or navigate back into this workspace.
     if (leavingWorkspaceRef.current) return;
-    const draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
-    setFinalDraftSaved(draftSaved);
-    if (!draftSaved)
-      setSubmitWarning(
-        "The latest draft could not be saved on this device. Previously acknowledged submissions are separate from draft saves."
-      );
     // Closed at the end of the contest, or ended by an invigilator: as final
     // as a confirmed finish, with nothing to retry and nothing to resume.
     const { view, settled } = finishReceiptView(receipt);
+    let draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
     // Over for certain: starter code nobody changed need not stay on this
-    // device, nor, once the finish is confirmed, what the server already
-    // holds. Anything else stays (see `clearSettledDrafts`). A failure here
-    // must never stand between the candidate and the release below.
+    // device, nor what the server already holds. Anything else stays (see
+    // `clearSettledDrafts`). A failure here must never stand between the
+    // candidate and the release below.
     if (settled && sessionId) {
       try {
-        const cleared = clearSettledDrafts(
+        const serverHolds = knownOnServer(
+          serverDraftRef.current,
+          draftRevisionsRef.current,
+          serverRevisionsRef.current,
+          resumeCountRef.current,
+          receipt.resumeCount
+        );
+        const { cleared, onServer } = clearSettledDrafts(
           localStorage,
           sessionId,
           questions,
-          receipt.confirmed ? serverDraftRef.current : {},
+          serverHolds,
           new Set([...heldDraftsRef.current, ...unsavedOnDeviceRef.current]),
           (question, buffered) =>
             isStarterCopy(question, buffered, (source, language) =>
@@ -3860,10 +3882,27 @@ export default function ContestPageClient() {
             )
         );
         for (const id of cleared) settledDraftsRef.current.add(`${sessionId}:${id}`);
+        const drafts = finalDrafts(
+          localStorage,
+          sessionId,
+          questions,
+          serverHolds,
+          onServer,
+          unsavedOnDeviceRef.current,
+          heldDraftsRef.current,
+          editorDraft
+        );
+        if (unsavedOnDeviceRef.current.length > 0) draftSaved = drafts.unsaved.length === 0;
+        setFinalDraftNote(finalDraftText(drafts));
       } catch {
         // The copies stay, and Home asks about them.
       }
     }
+    setFinalDraftSaved(draftSaved);
+    if (!draftSaved)
+      setSubmitWarning(
+        "The latest draft could not be saved on this device. Previously acknowledged submissions are separate from draft saves."
+      );
     try {
       await runExitTeardown(!settled);
     } finally {
@@ -4303,6 +4342,7 @@ export default function ContestPageClient() {
     /** What a session reply means for the room, whichever request brought it. */
     const accept = (live: ProctorSession) => {
       unauthorizedAtRef.current = null;
+      resumeCountRef.current = live.resume_count;
       quickTries = 0;
       // A server reply is stronger evidence than navigator.onLine's hint.
       setBrowserOnline(true);
@@ -4369,6 +4409,8 @@ export default function ContestPageClient() {
         // A locally rung bell is provisional. The server, on a clock just
         // re-synced from this response, says time remains, so it does.
         setBellRung(false);
+        // Nor is a backup refused at the old end of a contest since extended.
+        if (live.status === "active") draftBackupOffRef.current = false;
       }
 
       reopenSessionRef.current(live);
@@ -4512,22 +4554,21 @@ export default function ContestPageClient() {
     // Drafts the server refused (too large, malformed), by fingerprint: sent
     // again only once they change, not on every tick.
     const refused: Record<string, string> = {};
-    const backup = async () => {
+    const backup = async (isOver = () => false) => {
       if (cancelled || draftBackupFlightRef.current) return;
       draftBackupFlightRef.current = true;
       try {
         for (const question of questions) {
-          if (cancelled || draftBackupOffRef.current) return;
+          if (cancelled || isOver() || draftBackupOffRef.current) return;
           // Skipped: a problem held after a restore (see `restoreProblem`),
-          // untouched until the candidate chooses, and a problem whose buffer
-          // does not hold its latest code (a buffer write failed; see
-          // `markUnsavedOnDevice`).
-          if (
-            heldDraftsRef.current.has(question.id) ||
-            unsavedOnDeviceRef.current.includes(question.id)
-          )
-            continue;
-          const buffered = readAnswerBuffer(localStorage, sessionId, question.id);
+          // untouched until the candidate chooses.
+          if (heldDraftsRef.current.has(question.id)) continue;
+          // A buffer write failed (see `markUnsavedOnDevice`): only the editor
+          // has the latest code, so the server's copy matters most here.
+          const inEditorOnly = unsavedOnDeviceRef.current.includes(question.id);
+          const buffered = inEditorOnly
+            ? editorDraft(question.id)
+            : readAnswerBuffer(localStorage, sessionId, question.id);
           // Never a buffer older than a copy the server is known to hold: the
           // highest revision seen this session, or the confirmed record.
           const confirmed = readDraftRecords(localStorage, sessionId, question.id).confirmed;
@@ -4595,6 +4636,10 @@ export default function ContestPageClient() {
               revision: saved.client_revision,
               fingerprint: serverDraftRef.current[question.id],
             });
+            // Another device's copy won. The editor's code has no revision of
+            // its own, so only typing sends it again, as with a buffer.
+            if (inEditorOnly && serverDraftRef.current[question.id] !== next.fingerprint)
+              refused[question.id] = next.fingerprint;
           } catch (caught) {
             if (
               !cancelled &&
@@ -4614,7 +4659,20 @@ export default function ContestPageClient() {
         draftBackupFlightRef.current = false;
       }
     };
-    const stopBackups = repeatInSlot(sessionId, DRAFT_BACKUP_MS, () => void backup());
+    const startPass = (isOver?: () => boolean) => {
+      if (!draftBackupFlightRef.current)
+        draftBackupPassRef.current = backup(isOver).catch(() => {});
+      return draftBackupPassRef.current;
+    };
+    // After the pass already running, so that two saves never cross.
+    lastDraftSaveRef.current = async (isOver) => {
+      await draftBackupPassRef.current;
+      if (!isOver()) await startPass(isOver);
+    };
+    const stopBackups = repeatInSlot(sessionId, DRAFT_BACKUP_MS, () => {
+      // Finishing sends its own last save.
+      if (!exitInFlightRef.current) void startPass();
+    });
     return () => {
       cancelled = true;
       stopBackups();
@@ -5570,6 +5628,21 @@ export default function ContestPageClient() {
       kept: keptDrafts[id] ?? null,
     };
   };
+
+  // What the editor holds for a problem, in the form of a device buffer.
+  function editorDraft(questionId: string): BufferedAnswer | null {
+    const draft = screenDraftRef.current(questionId)?.workspace;
+    if (!draft) return null;
+    const multiFile = questions.find((q) => q.id === questionId)?.multi_file_enabled === true;
+    return {
+      language: draft.language,
+      files: draft.files,
+      activeFileId: draft.activeFileId,
+      ...(multiFile && draft.entrypoint ? { entrypoint: draft.entrypoint } : {}),
+      savedAtMs: 0,
+      revision: draftRevisionsRef.current[questionId] ?? 0,
+    };
+  }
 
   // The local buffer is the only persistence. Written on every change rather
   // than debounced: a localStorage write costs nothing, and the debounce only
@@ -7182,12 +7255,7 @@ export default function ContestPageClient() {
                 The server acknowledged that this session is finished. Check results status for your
                 scored submissions.
               </Text>
-              {finalDraftSaved && (
-                <Text color="secondary">
-                  Your final draft is saved on this device. A local draft is not a scored
-                  submission.
-                </Text>
-              )}
+              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
               {submitWarning && (
                 <Banner
                   status="warning"
@@ -7208,12 +7276,7 @@ export default function ContestPageClient() {
                 finish. Everything you submitted before the end is recorded and safe. Check results
                 status for your scored submissions.
               </Text>
-              {finalDraftSaved && (
-                <Text color="secondary">
-                  Your final draft is saved on this device. A local draft is not a scored
-                  submission.
-                </Text>
-              )}
+              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
               {submitWarning && (
                 <Banner
                   status="warning"
@@ -7233,6 +7296,14 @@ export default function ContestPageClient() {
                 nothing. Work you submitted before then is recorded. Ask an invigilator if you have
                 questions.
               </Text>
+              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
+              {submitWarning && (
+                <Banner
+                  status="warning"
+                  title="Latest draft save not confirmed"
+                  description={submitWarning}
+                />
+              )}
             </VStack>
           )}
           {timeUpState === "running" && (

@@ -11,11 +11,14 @@ import { python } from "@codemirror/lang-python";
 import * as buffer from "./answer-buffer.ts";
 import { finishReceiptView, requestFinish } from "./contest-confidence.ts";
 import { formatSource } from "./format-code.ts";
-import { clearSettledDrafts, isStarterCopy } from "./settled-drafts.ts";
+import { DRAFT_BACKUP_MS, createLastSave } from "./draft-workspace.ts";
+import * as draftWorkspace from "./draft-workspace.ts";
+import * as settled from "./settled-drafts.ts";
 import { isCompilationUnit } from "./source-workspace.ts";
 import * as language from "./components/language.ts";
 import { hasOwnUnsentWork } from "../../../lib/participant-exit.ts";
 
+const { clearSettledDrafts, isStarterCopy, finalDraftText } = settled;
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile("client.tsx", source, ts.ScriptTarget.Latest, true, 4);
 const lifted = {};
@@ -36,6 +39,7 @@ const room = ts.transpileModule(
     "handleSave",
     "handleContestExpiry",
     "handleSubmitConfirmed",
+    "editorDraft",
   ]
     .map((name) => {
       assert.ok(lifted[name], `${name} must remain a contest handler`);
@@ -96,8 +100,12 @@ function open(
     formatSource,
     resolveLanguageBundle,
     isCompilationUnit,
-    clearSettledDrafts,
-    isStarterCopy,
+    ...settled,
+    createLastSave,
+    lastDraftSaveRef: { current: async () => {} },
+    screenDraftRef: { current: () => null },
+    serverRevisionsRef: { current: {} },
+    resumeCountRef: { current: 0 },
     finishReceiptView,
     requestFinish,
     API_URL: "https://fixture.invalid",
@@ -119,6 +127,8 @@ function open(
     submitInFlightRef: { current: false },
   };
   for (const match of room.matchAll(/\b(set[A-Z]\w+)\(/g)) s[match[1]] ??= () => {};
+  s.setFinalDraftNote = (note) => (s.note = note);
+  s.setSubmitWarning = (warning) => (s.warning = warning);
   for (const field of [
     "questionFiles",
     "questionActiveFile",
@@ -290,7 +300,7 @@ test("a finish that failed removes nothing", async () => {
   }
 });
 
-test("closed by the server or an invigilator: only the starter goes", async () => {
+test("closed by the server or an invigilator: the same rule as a confirmed finish", async () => {
   for (const body of [{ status: "abandoned", phase: "ended" }, { status: "terminated" }]) {
     const r = open([question("A"), question("B")], {
       answer: async () => ({ ok: true, json: async () => body }),
@@ -299,10 +309,39 @@ test("closed by the server or an invigilator: only the starter goes", async () =
     r.s.serverDraftRef.current.A = "cpp\nmy work";
     r.show(1);
     await r.finish();
-    assert.equal(r.copy("A").files[0].content, "my work", "not a confirmed finish");
+    assert.equal(r.copy("A"), null, "the server holds it");
     assert.equal(r.copy("B"), null);
-    assert.equal(r.asks(), true);
+    assert.equal(r.asks(), false);
+    // One character the server does not hold, and it stays.
+    const s = open([question("A")], { answer: async () => ({ ok: true, json: async () => body }) });
+    s.type("my work!");
+    s.s.serverDraftRef.current.A = "cpp\nmy work";
+    await s.finish();
+    assert.equal(s.copy("A").files[0].content, "my work!");
+    assert.equal(s.asks(), true);
   }
+});
+
+test("a session that went on elsewhere since the last reply keeps the copy", async () => {
+  for (const status of ["submitted", "terminated"]) {
+    const r = open([question("A")], {
+      answer: async () => ({ ok: true, json: async () => ({ status, resume_count: 1 }) }),
+    });
+    r.type("my work");
+    r.s.serverDraftRef.current.A = "cpp\nmy work";
+    await r.finish();
+    assert.equal(r.asks(), true, status);
+  }
+});
+
+test("a later save without an answer keeps the copy, even when its record could not be stored", async () => {
+  const r = open([question("A")]);
+  r.type("my work");
+  r.s.serverDraftRef.current.A = "cpp\nmy work";
+  r.s.serverRevisionsRef.current.A = 3;
+  r.s.draftRevisionsRef.current.A = 4;
+  await r.finish();
+  assert.equal(r.asks(), true);
 });
 
 test("only the finished session is touched", async () => {
@@ -361,8 +400,13 @@ test("tabs the server never receives keep the copy", async () => {
   ]) {
     const files = [main, { id: "A:scratch", name: "notes.cpp", content: "my notes" }];
     buffer.write(r.store, "s1", "A", { ...r.copy("A"), files });
-    const cleared = clearSettledDrafts(r.store, "s1", r.s.questions, server, new Set(), (q, copy) =>
-      isStarterCopy(q, copy, (text) => text)
+    const { cleared } = clearSettledDrafts(
+      r.store,
+      "s1",
+      r.s.questions,
+      server,
+      new Set(),
+      (q, copy) => isStarterCopy(q, copy, (text) => text)
     );
     assert.deepEqual(cleared, []);
     assert.equal(r.copy("A").files[1].content, "my notes");
@@ -443,4 +487,200 @@ test("a save that failed before the finish is still written when storage has roo
   r.store.setItem = setItem;
   await r.call("handleSave");
   assert.equal(r.copy("A").files[0].content, "only in the editor");
+});
+
+// Two tabs of a single-file problem that became a multi-file one: the device
+// copy has no entrypoint, so the server was only ever sent the active tab.
+test("a multi-file problem whose copy has no entrypoint keeps its other tabs", () => {
+  const store = makeStore();
+  buffer.write(store, "s1", "A", {
+    language: "cpp",
+    files: [
+      { id: "A:main", name: "A.cpp", content: "sent" },
+      { id: "A:scratch", name: "notes.cpp", content: "never sent" },
+    ],
+    activeFileId: "A:main",
+    savedAtMs: 0,
+    revision: 1,
+  });
+  const paper = [{ id: "A", multi_file_enabled: true }];
+  const held = { A: draftWorkspace.bufferFingerprint(buffer.read(store, "s1", "A"), true) };
+  assert.equal(held.A, "cpp\nsent");
+  assert.deepEqual(clearSettledDrafts(store, "s1", paper, held, new Set()).cleared, []);
+  assert.equal(buffer.read(store, "s1", "A").files[1].content, "never sent");
+});
+
+/** The room's backup effect, sharing the room's state. */
+function withBackup(r, saveDraft) {
+  const from = source.indexOf(
+    "  useEffect(() => {",
+    source.indexOf("// Background backup of the device buffer")
+  );
+  const code = ts.transpileModule(
+    source.slice(from, source.indexOf("  // Flush the moment", from)),
+    {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }
+  ).outputText;
+  class ProctorApiError extends Error {
+    constructor(status) {
+      super();
+      this.status = status;
+    }
+  }
+  Object.assign(r.s, {
+    ...draftWorkspace,
+    DRAFT_BACKUP_MS,
+    ProctorApiError,
+    saveDraft,
+    draftBackupFlightRef: { current: false },
+    draftBackupOffRef: { current: false },
+    draftBackupPassRef: { current: Promise.resolve() },
+    readAnswerBuffer: buffer.read,
+    readDraftRecords: buffer.readRecords,
+    noteDraftSend: buffer.noteSend,
+    noteDraftConfirmed: buffer.noteConfirmed,
+    useEffect: (effect) => void effect(),
+    repeatInSlot: (_session, _period, tick) => {
+      r.tick = tick;
+      return () => {};
+    },
+  });
+  r.s.editorDraft = (id) => r.call("editorDraft", id);
+  new Function("s", `with (s) { ${code} }`)(r.s);
+  return ProctorApiError;
+}
+
+test("the last edits reach the server before the finish, and only then leave the device", async () => {
+  const log = [];
+  const r = open([question("A"), question("B")], {
+    answer: async () => (log.push("finish"), SUBMITTED),
+  });
+  withBackup(r, async (_session, label, draft) => {
+    log.push(`${label} ${draft.source}`);
+    return {
+      source: draft.source,
+      language: draft.language,
+      client_revision: draft.clientRevision,
+    };
+  });
+  r.type("a, just typed");
+  r.show(1);
+  r.type("b, just typed");
+  await r.finish();
+  assert.deepEqual(log, ["A a, just typed", "B b, just typed", "finish"]);
+  assert.equal(r.asks(), false);
+  assert.match(r.s.note, /problems A, B is saved on the server/);
+});
+
+test("a last save that fails or never answers neither stops the finish nor loses the copy", async () => {
+  const failing = (status) => (ApiError) => Promise.reject(new (ApiError())(status));
+  for (const [name, save] of [
+    ...[0, 401, 409, 413, 429, 500, 503].map((status) => [status, failing(status)]),
+    ["no answer", () => new Promise(() => {})],
+  ]) {
+    let finishes = 0;
+    const r = open([question("A")], { answer: async () => (finishes++, SUBMITTED) });
+    const ApiError = withBackup(r, () => save(() => ApiError));
+    r.s.createLastSave = (work) => createLastSave(work, 30);
+    r.type("my work");
+    await r.finish();
+    assert.equal(finishes, 1, String(name));
+    assert.equal(r.copy("A").files[0].content, "my work", String(name));
+    assert.equal(r.asks(), true);
+    assert.match(r.s.note, /problem A is kept on this device/);
+  }
+});
+
+test("the last save waits for the one already running, so two never cross", async () => {
+  const puts = [];
+  const r = open([question("A")]);
+  withBackup(
+    r,
+    (_session, _label, draft) =>
+      new Promise((resolve) =>
+        puts.push({
+          draft,
+          answer: () =>
+            resolve({
+              source: draft.source,
+              language: draft.language,
+              client_revision: draft.clientRevision,
+            }),
+        })
+      )
+  );
+  r.type("first");
+  r.tick();
+  await new Promise(setImmediate);
+  r.type("second");
+  const finishing = r.finish();
+  await new Promise(setImmediate);
+  assert.deepEqual(
+    puts.map((put) => put.draft.source),
+    ["first"]
+  );
+  puts[0].answer();
+  await new Promise(setImmediate);
+  assert.deepEqual(
+    puts.map((put) => put.draft.source),
+    ["first", "second"]
+  );
+  assert.ok(puts[1].draft.clientRevision > puts[0].draft.clientRevision);
+  puts[1].answer();
+  await finishing;
+  assert.equal(r.asks(), false);
+});
+
+test("the time for the last save is one limit for all attempts of a finish", async () => {
+  let clock = 0;
+  let saves = 0;
+  const last = createLastSave(
+    async () => {
+      saves++;
+      clock += 3_000;
+    },
+    4_000,
+    () => clock
+  );
+  await last();
+  await last();
+  await last();
+  assert.equal(saves, 2);
+  // A save that throws at once is no reason to stop either.
+  await createLastSave(() => {
+    throw new Error("storage");
+  })();
+});
+
+test("the receipt says where the code is", async () => {
+  const text = (drafts) => finalDraftText({ onServer: [], onDevice: [], unsaved: [], ...drafts });
+  assert.match(text({}), /No unsent draft .* is left on this device/);
+  assert.equal(text({ unsaved: ["A"] }), null, "the warning says it");
+  const both = text({ onServer: ["A"], onDevice: ["B"] });
+  assert.match(both, /problem A is saved on the server/);
+  assert.match(both, /problem B is kept on this device/);
+  // Storage full: the server has the editor's code, so there is no warning.
+  for (const [server, warned] of [
+    ["cpp\nonly in the editor", false],
+    ["cpp\nolder", true],
+  ]) {
+    const r = open([question("A")]);
+    r.store.setItem = () => {
+      throw new Error("QuotaExceededError");
+    };
+    r.type("only in the editor");
+    r.s.screenDraftRef.current = () => ({
+      workspace: {
+        language: "cpp",
+        files: [{ id: "A:main", name: "A.cpp", content: "only in the editor" }],
+        activeFileId: "A:main",
+      },
+    });
+    r.s.serverDraftRef.current.A = server;
+    r.s.warning = null;
+    await r.finish();
+    assert.equal(Boolean(r.s.warning), warned);
+    if (!warned) assert.match(r.s.note, /problem A is saved on the server/);
+  }
 });

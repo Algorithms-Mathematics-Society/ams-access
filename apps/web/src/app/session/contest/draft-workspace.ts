@@ -227,6 +227,40 @@ export function restorePaper(
 /** How often the device buffer is backed up to the server, when it changed. */
 export const DRAFT_BACKUP_MS = 45_000;
 
+/** How long the last save may hold up a finish, over all its attempts. */
+export const LAST_SAVE_MS = 4_000;
+
+/**
+ * One last backup before the finish is sent: the edits since the latest backup
+ * (up to `DRAFT_BACKUP_MS`) are only on this device, and a finished session
+ * takes no more drafts. It never fails and never takes more than `limitMs` for
+ * one press of Finish, however often the finish is tried. A save that runs out
+ * of time counts as unanswered, so the copy on this device stays.
+ */
+export function createLastSave(
+  save: (isOver: () => boolean) => Promise<void>,
+  limitMs = LAST_SAVE_MS,
+  now: () => number = () => performance.now()
+): () => Promise<void> {
+  let left = limitMs;
+  return async () => {
+    if (left <= 0) return;
+    const started = now();
+    let over = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const saving = (async () => save(() => over))().catch(() => {});
+    await Promise.race([
+      saving,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, left);
+      }),
+    ]);
+    over = true;
+    clearTimeout(timer);
+    left -= now() - started;
+  };
+}
+
 /** What the server would hold for this buffer; null when it is not a valid
  * workspace to send. */
 export function bufferFingerprint(buffered: BufferedAnswer, multiFile: boolean): string | null {

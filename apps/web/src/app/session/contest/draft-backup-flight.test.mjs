@@ -38,6 +38,9 @@ function harness() {
     questions: [{ id: "p1" }],
     DRAFT_BACKUP_MS: 30000,
     draftBackupFlightRef: { current: false },
+    draftBackupPassRef: { current: Promise.resolve() },
+    lastDraftSaveRef: { current: null },
+    exitInFlightRef: { current: false },
     draftBackupOffRef: { current: false },
     heldDraftsRef: { current: new Set() },
     unsavedOnDeviceRef: { current: [] },
@@ -143,6 +146,9 @@ function room(labels, store = new Map()) {
     questions: labels.map((id) => ({ id })),
     DRAFT_BACKUP_MS: 45000,
     draftBackupFlightRef: { current: false },
+    draftBackupPassRef: { current: Promise.resolve() },
+    lastDraftSaveRef: { current: null },
+    exitInFlightRef: { current: false },
     draftBackupOffRef: { current: false },
     heldDraftsRef: { current: new Set() },
     unsavedOnDeviceRef: { current: [] },
@@ -718,7 +724,7 @@ test("a finished session clears only the drafts the server already holds", () =>
     savedAtMs: 0,
     revision: 3,
   });
-  const cleared = clearSettledDrafts(
+  const { cleared } = clearSettledDrafts(
     store,
     "s1",
     ["A", "B", "C", "D", "E", "F"].map((id) => ({ id, multi_file_enabled: id === "F" })),
@@ -961,7 +967,7 @@ test("a finished session keeps a problem whose backup is still in flight", () =>
   });
   answerBuffer.noteConfirmed(store, "s1", "A", { revision: 3, fingerprint: "cpp\nX" });
   answerBuffer.noteSend(store, "s1", "A", { revision: 4, fingerprint: "cpp\nY" });
-  const cleared = clearSettledDrafts(store, "s1", [{ id: "A" }], { A: "cpp\nX" }, new Set());
+  const { cleared } = clearSettledDrafts(store, "s1", [{ id: "A" }], { A: "cpp\nX" }, new Set());
   assert.deepEqual(cleared, []);
   assert.ok(answerBuffer.read(store, "s1", "A"));
 });

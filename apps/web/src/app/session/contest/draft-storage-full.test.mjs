@@ -60,6 +60,16 @@ function room() {
     ...shared,
     DRAFT_BACKUP_MS: 45000,
     draftBackupFlightRef: { current: false },
+    draftBackupPassRef: { current: Promise.resolve() },
+    lastDraftSaveRef: { current: null },
+    exitInFlightRef: { current: false },
+    editorDraft: (id) => ({
+      language: "cpp",
+      files: [{ id: `${id}:main`, name: `${id}.cpp`, content: state.screen }],
+      activeFileId: `${id}:main`,
+      savedAtMs: 0,
+      revision: shared.draftRevisionsRef.current[id] ?? 0,
+    }),
     draftBackupOffRef: { current: false },
     readAnswerBuffer: answerBuffer.read,
     draftBackup: draftWorkspace.draftBackup,
@@ -255,6 +265,39 @@ test("a dismissed held problem at the server's revision is not backed up while u
     r.puts.map((put) => put.label),
     []
   );
+});
+
+test("code this device cannot store is backed up from the editor", async () => {
+  const r = room();
+  r.type("stored earlier", 1);
+  r.storage.full = true;
+  r.state.screen = "only in the editor";
+  assert.equal(r.api().writeLocalAnswerBuffer(), false);
+  r.tick();
+  await flush();
+  assert.deepEqual(
+    r.puts.map((put) => [put.label, put.body.source, put.body.clientRevision]),
+    [["B", "only in the editor", 1]]
+  );
+  r.puts[0].resolve({ source: "only in the editor", language: "cpp", client_revision: 1 });
+  await flush();
+  r.tick();
+  await flush();
+  assert.equal(r.puts.length, 1, "the server holds it");
+});
+
+test("the editor's code does not go over another device's newer copy", async () => {
+  const r = room();
+  r.storage.full = true;
+  r.state.screen = "mine";
+  r.api().writeLocalAnswerBuffer();
+  r.tick();
+  await flush();
+  r.puts[0].resolve({ source: "another device's", language: "cpp", client_revision: 7 });
+  await flush();
+  r.tick();
+  await flush();
+  assert.equal(r.puts.length, 1);
 });
 
 // R2: when the records cannot be written, only the in-memory highest revision
