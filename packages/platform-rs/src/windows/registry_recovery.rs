@@ -37,6 +37,13 @@ const SETTINGS: [(&str, &str, u32); 6] = [
     ),
 ];
 static LOCK: Mutex<()> = Mutex::new(());
+/// Settings that were left as somebody chose them, for the record of the next
+/// exam. The recovery at the start runs before anything can be recorded.
+static KEPT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(super) fn take_kept() -> Vec<String> {
+    std::mem::take(&mut KEPT.lock().unwrap_or_else(|e| e.into_inner()))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -168,20 +175,26 @@ fn engage_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Resu
     Ok(())
 }
 
+/// Puts the values from before back. A value that is neither ours nor the one
+/// from before was chosen by a person since then: it stays, and is settled.
+/// Fails, and keeps the journal, only while one of ours cannot be put back.
 fn restore_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Result<(), String> {
     let Some(journal) = storage.load()? else {
         return Ok(());
     };
     validate(&journal)?;
     let mut errors = Vec::new();
+    let mut kept = Vec::new();
     for entry in &journal.entries {
+        let place = format!("{}\\{}", entry.key, entry.name);
         let attempt = (|| {
             let current = registry.read(&entry.key, &entry.name)?;
             if current == entry.original {
                 return Ok(());
             }
             if current != Some(applied(entry.applied)) {
-                return Err("external edit conflicts with applied value".to_string());
+                kept.push(place.clone());
+                return Ok(());
             }
             registry.write(&entry.key, &entry.name, entry.original.as_ref())?;
             if registry.read(&entry.key, &entry.name)? != entry.original {
@@ -190,7 +203,7 @@ fn restore_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Res
             Ok(())
         })();
         if let Err(error) = attempt {
-            errors.push(format!("{}\\{}: {error}", entry.key, entry.name));
+            errors.push(format!("{place}: {error}"));
         }
     }
     if !errors.is_empty() {
@@ -199,7 +212,12 @@ fn restore_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Res
             errors.join("; ")
         ));
     }
-    storage.remove()
+    storage.remove()?;
+    if !kept.is_empty() {
+        eprintln!("AMS Access: settings changed by somebody stay: {kept:?}");
+        KEPT.lock().unwrap_or_else(|e| e.into_inner()).extend(kept);
+    }
+    Ok(())
 }
 
 struct FileStorage(PathBuf);
@@ -608,19 +626,32 @@ mod tests {
         assert_eq!(fs::read(&store.storage.0).unwrap(), b"broken");
     }
 
+    /// What somebody chose after a crash keeps nobody out of the next exam.
     #[test]
-    fn unelevated_entry_preserves_external_edits_and_their_recovery_journal() {
+    fn entry_keeps_external_edits_and_goes_on() {
         let mut store = TestStore::new();
         let mut reg = Fake::default();
         engage_with(&mut reg, &mut store.storage).unwrap();
         let (key, name, _) = SETTINGS[0];
         reg.values.insert((key.into(), name.into()), applied(42));
-        assert!(engage_for_privilege_with(&mut reg, &mut store.storage, false).is_err());
+        assert_eq!(
+            engage_for_privilege_with(&mut reg, &mut store.storage, false).unwrap(),
+            RegistryLockdownStatus::SkippedUnelevated
+        );
+        let chosen = HashMap::from([((key.into(), name.into()), applied(42))]);
+        assert_eq!(reg.values, chosen);
+        assert!(store.storage.load().unwrap().is_none());
+        let place = format!("{key}\\{name}");
+        assert!(KEPT.lock().unwrap().contains(&place));
+
+        // From now on it is the value from before, also for an elevated exam.
+        engage_with(&mut reg, &mut store.storage).unwrap();
         assert_eq!(
             reg.values.get(&(key.into(), name.into())),
-            Some(&applied(42))
+            Some(&applied(1))
         );
-        assert!(store.storage.load().unwrap().is_some());
+        restore_with(&mut reg, &mut store.storage).unwrap();
+        assert_eq!(reg.values, chosen);
     }
 
     #[test]
@@ -744,29 +775,17 @@ mod tests {
     }
 
     #[test]
-    fn conflict_and_corruption_preserve_journal() {
+    fn corruption_preserves_the_journal() {
         let mut store = TestStore::new();
         let mut reg = Fake::default();
         engage_with(&mut reg, &mut store.storage).unwrap();
-        let (key, name, _) = SETTINGS[0];
-        reg.values.insert((key.into(), name.into()), applied(42));
-        assert!(restore_with(&mut reg, &mut store.storage)
-            .unwrap_err()
-            .contains("conflict"));
-        // The first value conflicts, but the remaining independent values
-        // must still be restored in this attempt.
-        assert_eq!(reg.values.len(), 1);
-        assert_eq!(
-            reg.values.get(&(key.into(), name.into())),
-            Some(&applied(42))
-        );
-        assert!(engage_with(&mut reg, &mut store.storage).is_err());
-        assert!(store.storage.load().unwrap().is_some());
         fs::write(&store.storage.0, b"broken").unwrap();
         assert!(restore_with(&mut reg, &mut store.storage).is_err());
         assert!(store.storage.0.exists());
     }
 
+    /// The refusal stays while a value is still ours, and somebody else's
+    /// choice beside it is not touched.
     #[test]
     fn external_edit_is_never_overwritten_and_restore_can_retry() {
         let mut store = TestStore::new();
@@ -774,19 +793,24 @@ mod tests {
         engage_with(&mut reg, &mut store.storage).unwrap();
         let (key, name, _) = SETTINGS[3];
         reg.values.insert((key.into(), name.into()), applied(98));
-        assert!(restore_with(&mut reg, &mut store.storage).is_err());
-        assert_eq!(
-            reg.values.get(&(key.into(), name.into())),
-            Some(&applied(98))
-        );
-        assert!(store.storage.load().unwrap().is_some());
-        reg.values.insert((key.into(), name.into()), applied(0));
         reg.fail_at = Some(reg.writes + 1);
         assert!(restore_with(&mut reg, &mut store.storage).is_err());
         assert!(store.storage.load().unwrap().is_some());
+        assert!(engage_for_privilege_with(
+            &mut Fake {
+                fail_at: Some(1),
+                values: reg.values.clone(),
+                ..Default::default()
+            },
+            &mut store.storage,
+            true
+        )
+        .is_err());
         reg.fail_at = None;
         restore_with(&mut reg, &mut store.storage).unwrap();
-        assert!(reg.values.is_empty());
+        let chosen = HashMap::from([((key.into(), name.into()), applied(98))]);
+        assert_eq!(reg.values, chosen);
+        assert!(store.storage.load().unwrap().is_none());
     }
 
     #[test]

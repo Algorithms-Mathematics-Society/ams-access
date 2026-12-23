@@ -547,6 +547,11 @@ pub fn recover_registry_if_crashed() -> Result<(), String> {
     registry_recovery::restore()
 }
 
+/// Settings a recovery found changed by somebody and left alone, once.
+pub fn take_kept_settings() -> Vec<String> {
+    registry_recovery::take_kept()
+}
+
 pub fn desktop_recovery_pending() -> bool {
     !is_packaged() && registry_recovery::pending()
 }

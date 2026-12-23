@@ -3223,6 +3223,15 @@ fn keyboard_hook_event(
 fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
     // Capture affinity is advisory; log and publish its result even without an HWND.
     request_windows_capture_protection(app, "monitor_start");
+    let kept = platform_rs::windows::take_kept_settings();
+    if !kept.is_empty() {
+        record_watcher_event(
+            Some(app),
+            "desktop_setting_kept",
+            "Settings an earlier exam had changed were changed again by somebody, and stay so",
+            serde_json::json!({ "severity": "info", "settings": kept }),
+        );
+    }
     // Start the virtual desktop guard for the exam window when an HWND exists.
     if let Some(win) = app.get_webview_window("main") {
         if let Ok(hwnd) = win.hwnd() {
