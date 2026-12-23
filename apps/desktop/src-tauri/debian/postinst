@@ -14,6 +14,39 @@ esac
 # the session owner automatically without requiring group membership or logout.
 UDEV_RULE_PATH="/etc/udev/rules.d/70-ams-access-camera.rules"
 
+PACKAGED="/usr/lib/AMS Access/helpers"
+HELPER_BIN="/usr/local/lib/ams-access/ams-access-networkhelper"
+HELPER_UNIT="ams-proctor-helper.service"
+HELPER_UNIT_PATH="/etc/systemd/system/${HELPER_UNIT}"
+
+# Put a file in place in one step, so that a helper starting now finds either
+# the old one or the new one.
+replace() {
+    cp "$1" "$2.new" && chmod "$3" "$2.new" && mv -f "$2.new" "$2" && return 0
+    rm -f "$2.new"
+    return 1
+}
+
+# The app installs its network helper outside this package, once, after the
+# person has agreed. An old helper still answers a newer app, which therefore
+# leaves it in place: bring it up to date here. A computer without one gets
+# none. During an exam the new helper puts the rules on record back at its start.
+update_helper() {
+    [ -f "$HELPER_BIN" ] && [ -f "$HELPER_UNIT_PATH" ] || return 0
+    new_bin="$PACKAGED/ams-access-networkhelper"
+    new_unit="$PACKAGED/$HELPER_UNIT"
+    [ -f "$new_bin" ] && [ -f "$new_unit" ] || return 0
+    if cmp -s "$new_bin" "$HELPER_BIN" && cmp -s "$new_unit" "$HELPER_UNIT_PATH"; then
+        return 0
+    fi
+    replace "$new_bin" "$HELPER_BIN" 0755 || return 1
+    replace "$new_unit" "$HELPER_UNIT_PATH" 0644 || return 1
+    if command -v systemctl > /dev/null 2>&1; then
+        timeout 20s systemctl daemon-reload || return 1
+        timeout 20s systemctl try-restart "$HELPER_UNIT" || return 1
+    fi
+}
+
 case "$1" in
     configure)
         # `mkdir -p` because the directory is NOT guaranteed to exist. udev
@@ -38,6 +71,9 @@ EOF
             udevadm control --reload-rules 2>/dev/null || true
             udevadm trigger --subsystem-match=video4linux 2>/dev/null || true
         fi
+
+        # The app works with the old helper as well: no reason to fail.
+        update_helper || echo "AMS Access: the network helper could not be updated." >&2
         ;;
 
     # Debian policy calls postinst on these too. Doing the work again is at
