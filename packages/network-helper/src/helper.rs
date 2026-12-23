@@ -1585,14 +1585,27 @@ fn teardown_with(
     Ok(())
 }
 
-/// The ICMPv6 messages that find the router and other computers on the local
-/// link: router solicitation, neighbour solicitation, neighbour advertisement.
+/// What IPv6 needs on the local link to work at all (RFC 4890, 4.4.1), as
+/// matches for `ip6tables`. No router passes any of it on.
 ///
-/// IPv4 does this with ARP, which iptables never sees. IPv6 does it with
-/// packets that pass OUTPUT, so without these rules the exam server becomes
-/// unreachable as soon as the kernel has to look up the router again.
+/// - ICMPv6 133, 135 and 136 find the router and the neighbours. IPv4 does this
+///   with ARP, which iptables never sees; without them the exam server becomes
+///   unreachable as soon as the kernel has to look up the router again.
+/// - ICMPv6 131, 132 and 143 say which groups this computer listens to. Some
+///   switches pass the questions of the router on only to those who said so.
+/// - DHCPv6, to the servers of this link. Some networks hand out addresses and
+///   DNS servers with it. The first questions of IPv4 go past iptables; these
+///   do not.
 #[cfg(target_os = "linux")]
-const NEIGHBOUR_DISCOVERY: &[&str] = &["133", "135", "136"];
+const IPV6_LOCAL_LINK: &[&str] = &[
+    "-p ipv6-icmp --icmpv6-type 131",
+    "-p ipv6-icmp --icmpv6-type 132",
+    "-p ipv6-icmp --icmpv6-type 133",
+    "-p ipv6-icmp --icmpv6-type 135",
+    "-p ipv6-icmp --icmpv6-type 136",
+    "-p ipv6-icmp --icmpv6-type 143",
+    "-d ff02::1:2 -p udp --sport 546 --dport 547",
+];
 
 /// Put the AMS_PROCTOR chain into one table, allowing only the given
 /// same-family IP strings, and make it the first rule of OUTPUT.
@@ -1602,8 +1615,8 @@ const NEIGHBOUR_DISCOVERY: &[&str] = &["133", "135", "136"];
 /// as it was before.
 #[cfg(target_os = "linux")]
 fn replace_chain(bin: &str, allowed: &[&str], resolvers: &[&str]) -> Result<(), String> {
-    let icmpv6_types = if bin == IP6TABLES {
-        NEIGHBOUR_DISCOVERY
+    let local_link = if bin == IP6TABLES {
+        IPV6_LOCAL_LINK
     } else {
         &[]
     };
@@ -1612,7 +1625,7 @@ fn replace_chain(bin: &str, allowed: &[&str], resolvers: &[&str]) -> Result<(), 
         return Err(format!("{bin}: cannot inspect firewall rules"));
     }
     let jumps = own_jumps(&String::from_utf8_lossy(&current.stdout))?;
-    let table = chain_table(allowed, resolvers, icmpv6_types, jumps);
+    let table = chain_table(allowed, resolvers, local_link, jumps);
     // Comes with `iptables` itself, in the same package. `--noflush` leaves
     // every rule that is not ours alone.
     let restore = format!("{bin}-restore");
@@ -1637,7 +1650,7 @@ fn replace_chain(bin: &str, allowed: &[&str], resolvers: &[&str]) -> Result<(), 
 fn chain_table(
     allowed: &[&str],
     resolvers: &[&str],
-    icmpv6_types: &[&str],
+    local_link: &[&str],
     old_jumps: usize,
 ) -> String {
     let mut lines = vec!["*filter".to_string(), format!(":{CHAIN} - [0:0]")];
@@ -1658,10 +1671,8 @@ fn chain_table(
             ));
         }
     }
-    for kind in icmpv6_types {
-        lines.push(format!(
-            "-A {CHAIN} -p ipv6-icmp --icmpv6-type {kind} -j ACCEPT"
-        ));
+    for matching in local_link {
+        lines.push(format!("-A {CHAIN} {matching} -j ACCEPT"));
     }
     lines.push(format!("-A {CHAIN} -j DROP"));
     lines.push(format!("-I OUTPUT 1 -j {CHAIN}"));
@@ -2492,16 +2503,20 @@ mod bounded_firewall_tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn ipv6_can_still_find_its_router_and_nothing_else_opens() {
+    fn ipv6_stays_on_its_network_and_nothing_else_opens() {
         assert_eq!(
-            chain_table(&["2001:db8::10"], &[], NEIGHBOUR_DISCOVERY, 0),
+            chain_table(&["2001:db8::10"], &[], IPV6_LOCAL_LINK, 0),
             "*filter\n\
              :AMS_PROCTOR - [0:0]\n\
              -A AMS_PROCTOR -o lo -j ACCEPT\n\
              -A AMS_PROCTOR -d 2001:db8::10 -j ACCEPT\n\
+             -A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 131 -j ACCEPT\n\
+             -A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 132 -j ACCEPT\n\
              -A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 133 -j ACCEPT\n\
              -A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 135 -j ACCEPT\n\
              -A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 136 -j ACCEPT\n\
+             -A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 143 -j ACCEPT\n\
+             -A AMS_PROCTOR -d ff02::1:2 -p udp --sport 546 --dport 547 -j ACCEPT\n\
              -A AMS_PROCTOR -j DROP\n\
              -I OUTPUT 1 -j AMS_PROCTOR\n\
              COMMIT\n"
