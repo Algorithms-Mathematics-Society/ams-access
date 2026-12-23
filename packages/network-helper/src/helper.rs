@@ -1265,11 +1265,13 @@ fn acquire_firewall(lock: &std::sync::Mutex<()>) -> Result<std::sync::MutexGuard
 
 /// Marker-first enable: persist intent, then apply. A crash between the two
 /// leaves a marker → next startup re-applies (fail-closed). An apply failure
+/// goes back to the lockdown this client already had, if any; otherwise it
 /// persists cleanup intent and retains the recovery capability.
 #[cfg(target_os = "linux")]
 fn firewall_enable(ips: &[String], resolvers: &[String], token: &str) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     validate_linux_enable_input(ips, resolvers, token)?;
+    let live = live_lockdown(read_marker(), token);
     let marker = Marker {
         disabling: false,
         token: token.to_string(),
@@ -1279,6 +1281,17 @@ fn firewall_enable(ips: &[String], resolvers: &[String], token: &str) -> Result<
     write_marker(&marker).map_err(|e| format!("write marker: {e}"))?;
 
     if let Err(e) = iptables_enable(ips, resolvers) {
+        if let Some(live) = live {
+            // An exam is running under the old rules: never open the network
+            // because a change to them failed. A restart applies them again.
+            write_marker(&live).map_err(|journal| format!("{e}; write marker: {journal}"))?;
+            return Err(match iptables_enable(&live.ips, &live.resolvers) {
+                Ok(()) => e,
+                Err(again) => format!("{e}; old rules: {again}"),
+            });
+        }
+        // No rules of ours were up before, so none may stay.
+        let _ = iptables_disable();
         // The deadline may have stopped rollback midway. Preserve the token
         // and cleanup intent; never hide potentially surviving kernel rules.
         let mut cleanup = marker;
@@ -1289,6 +1302,15 @@ fn firewall_enable(ips: &[String], resolvers: &[String], token: &str) -> Result<
         return Err(e);
     }
     Ok(())
+}
+
+/// The lockdown that this client has up right now, by its marker.
+#[cfg(target_os = "linux")]
+fn live_lockdown(state: MarkerState, token: &str) -> Option<Marker> {
+    match state {
+        MarkerState::Present(marker) if !marker.disabling && marker.token == token => Some(marker),
+        _ => None,
+    }
 }
 
 /// Token-gated restore. Journal cleanup intent before mutation and clear the
@@ -1482,6 +1504,19 @@ fn run_tables(bin: &str, args: &[&str]) -> Result<std::process::Output, String> 
         .map_err(|e| format!("{bin} {}: {e}", args.join(" ")))
 }
 
+/// How often OUTPUT leads into our chain, from the output of `iptables -S`.
+#[cfg(target_os = "linux")]
+fn own_jumps(rules: &str) -> Result<usize, String> {
+    let jumps = rules
+        .lines()
+        .filter(|line| *line == "-A OUTPUT -j AMS_PROCTOR")
+        .count();
+    if jumps > 64 {
+        return Err("unexpected number of AMS firewall jumps; recovery required".into());
+    }
+    Ok(jumps)
+}
+
 /// Verify scoped chain removal. A failed command is not proof of absence.
 #[cfg(target_os = "linux")]
 fn teardown_chain(bin: &str) -> Result<(), String> {
@@ -1497,14 +1532,7 @@ fn teardown_with(
         return Err("cannot inspect firewall rules".into());
     }
     let rules = String::from_utf8_lossy(&initial.stdout);
-    let jumps = rules
-        .lines()
-        .filter(|line| *line == "-A OUTPUT -j AMS_PROCTOR")
-        .count();
-    if jumps > 64 {
-        return Err("unexpected number of AMS firewall jumps; recovery required".into());
-    }
-    for _ in 0..jumps {
+    for _ in 0..own_jumps(&rules)? {
         let result = run(&["-D", "OUTPUT", "-j", CHAIN])?;
         if !result.status.success() {
             return Err("could not detach AMS firewall chain".into());
@@ -1547,108 +1575,79 @@ fn teardown_with(
 #[cfg(target_os = "linux")]
 const NEIGHBOUR_DISCOVERY: &[&str] = &["133", "135", "136"];
 
-/// Build the AMS_PROCTOR chain in `bin` (iptables OR ip6tables), allowing only
-/// the given same-family IP strings, and hook it into OUTPUT at position 1.
+/// Put the AMS_PROCTOR chain into one table, allowing only the given
+/// same-family IP strings, and make it the first rule of OUTPUT.
+///
+/// The kernel changes the whole table in one step, so a lockdown that is being
+/// replaced never leaves a moment without rules. When this fails, the table is
+/// as it was before.
 #[cfg(target_os = "linux")]
-fn build_chain(bin: &str, allowed: &[&str], resolvers: &[&str]) -> Result<(), String> {
+fn replace_chain(bin: &str, allowed: &[&str], resolvers: &[&str]) -> Result<(), String> {
     let icmpv6_types = if bin == IP6TABLES {
         NEIGHBOUR_DISCOVERY
     } else {
         &[]
     };
-    build_chain_with(allowed, resolvers, icmpv6_types, |args| {
-        run_tables(bin, args)
-    })
-    .map_err(|error| format!("{bin} {error}"))
-}
-
-#[cfg(target_os = "linux")]
-fn build_chain_with(
-    allowed: &[&str],
-    resolvers: &[&str],
-    icmpv6_types: &[&str],
-    mut run: impl FnMut(&[&str]) -> Result<std::process::Output, String>,
-) -> Result<(), String> {
-    let out = run(&["-N", CHAIN])?;
-    if !out.status.success() {
-        let msg = String::from_utf8_lossy(&out.stderr);
-        if !msg.contains("Chain already exists") {
-            return Err(format!("-N failed: {}", msg.trim()));
-        }
+    let current = run_tables(bin, &["-S"])?;
+    if !current.status.success() {
+        return Err(format!("{bin}: cannot inspect firewall rules"));
     }
-
-    let out = run(&["-A", CHAIN, "-o", "lo", "-j", "ACCEPT"])?;
+    let jumps = own_jumps(&String::from_utf8_lossy(&current.stdout))?;
+    let table = chain_table(allowed, resolvers, icmpv6_types, jumps);
+    // Comes with `iptables` itself, in the same package. `--noflush` leaves
+    // every rule that is not ours alone.
+    let restore = format!("{bin}-restore");
+    let out = command_output(
+        Command::new(&restore).arg("--noflush"),
+        Some(table.as_bytes()),
+    )
+    .map_err(|error| format!("{restore}: {error}"))?;
     if !out.status.success() {
         return Err(format!(
-            "loopback rule failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-
-    // Destination rules also match subsequent packets in connections that were
-    // open before lockdown. A blanket ESTABLISHED rule would preserve every
-    // unrelated pre-existing egress connection and bypass resolver port scope.
-    for ip in allowed {
-        let out = run(&["-A", CHAIN, "-d", ip, "-j", "ACCEPT"])?;
-        if !out.status.success() {
-            return Err(format!(
-                "allow {ip} failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-    }
-
-    // Resolvers get DNS ports ONLY, never a bare `-d` rule. Parsed-address
-    // filtering removes them from `allowed`, including equivalent IPv6 forms.
-    for ip in resolvers {
-        for (proto, port) in [("udp", "53"), ("tcp", "53"), ("tcp", "853")] {
-            let out = run(&[
-                "-A", CHAIN, "-d", ip, "-p", proto, "--dport", port, "-j", "ACCEPT",
-            ])?;
-            if !out.status.success() {
-                return Err(format!(
-                    "allow resolver {ip} {proto}/{port} failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
-            }
-        }
-    }
-
-    for kind in icmpv6_types {
-        let out = run(&[
-            "-A",
-            CHAIN,
-            "-p",
-            "ipv6-icmp",
-            "--icmpv6-type",
-            kind,
-            "-j",
-            "ACCEPT",
-        ])?;
-        if !out.status.success() {
-            return Err(format!(
-                "allow ICMPv6 type {kind} failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-    }
-
-    let out = run(&["-A", CHAIN, "-j", "DROP"])?;
-    if !out.status.success() {
-        return Err(format!(
-            "DROP rule failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-
-    let out = run(&["-I", "OUTPUT", "1", "-j", CHAIN])?;
-    if !out.status.success() {
-        return Err(format!(
-            "OUTPUT hook failed: {}",
+            "{restore} failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
     Ok(())
+}
+
+/// The change to the filter table, in the format of `iptables-restore`. Naming
+/// the chain creates it, or empties the one of a lockdown before this.
+/// `old_jumps`: how often OUTPUT leads into it already.
+#[cfg(target_os = "linux")]
+fn chain_table(
+    allowed: &[&str],
+    resolvers: &[&str],
+    icmpv6_types: &[&str],
+    old_jumps: usize,
+) -> String {
+    let mut lines = vec!["*filter".to_string(), format!(":{CHAIN} - [0:0]")];
+    lines.extend((0..old_jumps).map(|_| format!("-D OUTPUT -j {CHAIN}")));
+    lines.push(format!("-A {CHAIN} -o lo -j ACCEPT"));
+    // Destination rules also match subsequent packets in connections that were
+    // open before lockdown. A blanket ESTABLISHED rule would preserve every
+    // unrelated pre-existing egress connection and bypass resolver port scope.
+    for ip in allowed {
+        lines.push(format!("-A {CHAIN} -d {ip} -j ACCEPT"));
+    }
+    // Resolvers get DNS ports ONLY, never a bare `-d` rule. Parsed-address
+    // filtering removes them from `allowed`, including equivalent IPv6 forms.
+    for ip in resolvers {
+        for (proto, port) in [("udp", "53"), ("tcp", "53"), ("tcp", "853")] {
+            lines.push(format!(
+                "-A {CHAIN} -d {ip} -p {proto} --dport {port} -j ACCEPT"
+            ));
+        }
+    }
+    for kind in icmpv6_types {
+        lines.push(format!(
+            "-A {CHAIN} -p ipv6-icmp --icmpv6-type {kind} -j ACCEPT"
+        ));
+    }
+    lines.push(format!("-A {CHAIN} -j DROP"));
+    lines.push(format!("-I OUTPUT 1 -j {CHAIN}"));
+    lines.push("COMMIT\n".to_string());
+    lines.join("\n")
 }
 
 #[cfg(target_os = "linux")]
@@ -1763,6 +1762,8 @@ fn unrestricted_ips(ips: &[String], resolvers: &[String]) -> Result<Vec<String>,
     Ok(full)
 }
 
+/// Apply the lockdown, or replace the one that is up. On an error each table
+/// holds either its old rules or its new ones.
 #[cfg(target_os = "linux")]
 fn iptables_enable(ips: &[String], resolvers: &[String]) -> Result<(), String> {
     // Clients include resolvers in both lists for older helpers. Scope them
@@ -1789,30 +1790,19 @@ fn iptables_enable(ips: &[String], resolvers: &[String]) -> Result<(), String> {
         return Err("empty allowlist: refusing to apply a near-total egress block".to_string());
     }
 
-    // Idempotent: clear any leftovers in both tables first.
-    iptables_disable()?;
-
-    // Build v4. If this fails, roll back so we never leave a half-applied
-    // (and therefore unpredictable) firewall. v4 failure is ALWAYS fatal.
-    if let Err(e) = build_chain(IPTABLES, &v4, &r4) {
-        let _ = teardown_chain(IPTABLES);
-        return Err(e);
-    }
+    replace_chain(IPTABLES, &v4, &r4)?;
 
     // Build v6, but only if the kernel actually has an IPv6 stack. On a host
-    // booted `ipv6.disable=1` (or without `ip6_tables`), `ip6tables -N` exits
+    // booted `ipv6.disable=1` (or without `ip6_tables`), `ip6tables` exits
     // non-zero, which previously hard-blocked launch even though there is no
     // IPv6 egress to leak. We distinguish the two cases:
     //   * stack ABSENT  → skip the v6 chain entirely (nothing to leak), no error.
     //   * stack PRESENT → build it (even for an empty v6 allow-list, so a
     //     dual-stack host still blocks all v6 egress) and treat any genuine
-    //     ip6tables rule failure as FATAL: we must not claim lockdown while
-    //     IPv6 egress leaks. A v6 failure rolls back BOTH tables.
+    //     ip6tables failure as FATAL: we must not claim lockdown while IPv6
+    //     egress leaks. The caller decides what becomes of the v4 rules.
     if should_build_v6_chain(ipv6_stack_present()) {
-        if let Err(e) = build_chain(IP6TABLES, &v6, &r6) {
-            let _ = iptables_disable();
-            return Err(e);
-        }
+        replace_chain(IP6TABLES, &v6, &r6)?;
     } else {
         eprintln!(
             "AMS helper: skipping IPv6 lockdown: no IPv6 stack present \
@@ -2366,52 +2356,78 @@ mod bounded_firewall_tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn generated_chain_scopes_existing_connections_by_destination_and_port() {
-        let mut calls = Vec::new();
-        build_chain_with(&["192.0.2.10"], &["9.9.9.9"], &[], |args| {
-            calls.push(args.join(" "));
-            Ok(output(true, ""))
-        })
-        .unwrap();
-
-        assert!(!calls.iter().any(|call| call.contains("ESTABLISHED")));
-        assert!(!calls
-            .iter()
-            .any(|call| call == "-A AMS_PROCTOR -d 9.9.9.9 -j ACCEPT"));
-        assert!(calls
-            .iter()
-            .any(|call| { call == "-A AMS_PROCTOR -d 192.0.2.10 -j ACCEPT" }));
-        assert!(calls
-            .iter()
-            .any(|call| { call == "-A AMS_PROCTOR -d 9.9.9.9 -p udp --dport 53 -j ACCEPT" }));
+    fn the_chain_scopes_existing_connections_by_destination_and_port() {
         assert_eq!(
-            calls.last().map(String::as_str),
-            Some("-I OUTPUT 1 -j AMS_PROCTOR")
+            chain_table(&["192.0.2.10"], &["9.9.9.9"], &[], 0),
+            "*filter\n\
+             :AMS_PROCTOR - [0:0]\n\
+             -A AMS_PROCTOR -o lo -j ACCEPT\n\
+             -A AMS_PROCTOR -d 192.0.2.10 -j ACCEPT\n\
+             -A AMS_PROCTOR -d 9.9.9.9 -p udp --dport 53 -j ACCEPT\n\
+             -A AMS_PROCTOR -d 9.9.9.9 -p tcp --dport 53 -j ACCEPT\n\
+             -A AMS_PROCTOR -d 9.9.9.9 -p tcp --dport 853 -j ACCEPT\n\
+             -A AMS_PROCTOR -j DROP\n\
+             -I OUTPUT 1 -j AMS_PROCTOR\n\
+             COMMIT\n"
         );
     }
 
     #[test]
     #[cfg(target_os = "linux")]
     fn ipv6_can_still_find_its_router_and_nothing_else_opens() {
-        let mut calls = Vec::new();
-        build_chain_with(&["2001:db8::10"], &[], NEIGHBOUR_DISCOVERY, |args| {
-            calls.push(args.join(" "));
-            Ok(output(true, ""))
-        })
-        .unwrap();
         assert_eq!(
-            calls,
+            chain_table(&["2001:db8::10"], &[], NEIGHBOUR_DISCOVERY, 0),
+            "*filter\n\
+             :AMS_PROCTOR - [0:0]\n\
+             -A AMS_PROCTOR -o lo -j ACCEPT\n\
+             -A AMS_PROCTOR -d 2001:db8::10 -j ACCEPT\n\
+             -A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 133 -j ACCEPT\n\
+             -A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 135 -j ACCEPT\n\
+             -A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 136 -j ACCEPT\n\
+             -A AMS_PROCTOR -j DROP\n\
+             -I OUTPUT 1 -j AMS_PROCTOR\n\
+             COMMIT\n"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn replacing_a_lockdown_moves_its_jumps_in_the_same_step() {
+        let rules = "-P OUTPUT ACCEPT\n-N AMS_PROCTOR\n-A OUTPUT -j AMS_PROCTOR\n\
+                     -A OUTPUT -d 9.9.9.9/32 -j AMS_PROCTOR\n-A OUTPUT -j AMS_PROCTOR\n";
+        let jumps = own_jumps(rules).unwrap();
+        assert_eq!(jumps, 2, "a rule that only looks like ours is not touched");
+        let table = chain_table(&["192.0.2.10"], &[], &[], jumps);
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(
+            lines[..4],
             [
-                "-N AMS_PROCTOR",
-                "-A AMS_PROCTOR -o lo -j ACCEPT",
-                "-A AMS_PROCTOR -d 2001:db8::10 -j ACCEPT",
-                "-A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 133 -j ACCEPT",
-                "-A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 135 -j ACCEPT",
-                "-A AMS_PROCTOR -p ipv6-icmp --icmpv6-type 136 -j ACCEPT",
-                "-A AMS_PROCTOR -j DROP",
-                "-I OUTPUT 1 -j AMS_PROCTOR",
+                "*filter",
+                ":AMS_PROCTOR - [0:0]",
+                "-D OUTPUT -j AMS_PROCTOR",
+                "-D OUTPUT -j AMS_PROCTOR",
             ]
         );
+        assert_eq!(table.matches("COMMIT").count(), 1);
+        assert!(own_jumps(&"-A OUTPUT -j AMS_PROCTOR\n".repeat(65)).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_failed_change_goes_back_only_to_a_lockdown_of_the_same_client() {
+        let marker = |disabling| {
+            MarkerState::Present(Marker {
+                disabling,
+                token: "a".into(),
+                ips: vec!["192.0.2.10".into()],
+                resolvers: Vec::new(),
+            })
+        };
+        assert!(live_lockdown(marker(false), "a").is_some());
+        assert!(live_lockdown(marker(false), "b").is_none());
+        assert!(live_lockdown(marker(true), "a").is_none());
+        assert!(live_lockdown(MarkerState::Absent, "a").is_none());
+        assert!(live_lockdown(MarkerState::Corrupt, "a").is_none());
     }
 
     #[test]
@@ -2425,17 +2441,10 @@ mod bounded_firewall_tests {
         let resolvers = vec!["9.9.9.9".into()];
         let full = unrestricted_ips(&ips, &resolvers).unwrap();
         let allowed: Vec<&str> = full.iter().map(String::as_str).collect();
-        let mut calls = Vec::new();
-        build_chain_with(&allowed, &["9.9.9.9"], &[], |args| {
-            calls.push(args.join(" "));
-            Ok(output(true, ""))
-        })
-        .unwrap();
-
-        let destination_rules: Vec<&str> = calls
-            .iter()
-            .map(String::as_str)
-            .filter(|call| call.starts_with("-A AMS_PROCTOR -d "))
+        let table = chain_table(&allowed, &["9.9.9.9"], &[], 0);
+        let destination_rules: Vec<&str> = table
+            .lines()
+            .filter(|line| line.starts_with("-A AMS_PROCTOR -d "))
             .collect();
         assert_eq!(
             destination_rules,
@@ -2447,8 +2456,69 @@ mod bounded_firewall_tests {
                 "-A AMS_PROCTOR -d 9.9.9.9 -p tcp --dport 853 -j ACCEPT",
             ]
         );
-        assert_eq!(calls[calls.len() - 2], "-A AMS_PROCTOR -j DROP");
-        assert!(!calls.iter().any(|call| call.contains("ESTABLISHED")));
+        assert!(!table.contains("ESTABLISHED"));
+    }
+
+    /// With the real tools and the real kernel. It changes the firewall, so run
+    /// it as root in a throwaway container that has a network:
+    /// `<test binary> --ignored real_rules`
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "changes the firewall of the computer it runs on"]
+    fn real_rules_leave_no_gap_and_survive_a_failed_change() {
+        use std::net::UdpSocket;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        // Nothing has to answer: a packet that OUTPUT drops makes `send` fail.
+        let send = |address: &str| {
+            let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+            socket.send_to(b"x", (address, 9)).is_ok()
+        };
+        let rules = |bin| {
+            let out = run_tables(bin, &["-S"]).unwrap();
+            assert!(out.status.success(), "{bin} -S");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let list = |ips: &[&str]| -> Vec<String> { ips.iter().map(|ip| (*ip).into()).collect() };
+        let before = (rules(IPTABLES), rules(IP6TABLES));
+        assert!(send("192.0.2.66"), "the container needs a network");
+
+        let allowed = list(&["192.0.2.10", "2001:db8::10"]);
+        iptables_enable(&allowed, &list(&["9.9.9.9"])).unwrap();
+        let locked = (rules(IPTABLES), rules(IP6TABLES));
+        assert!(send("192.0.2.10"));
+        assert!(!send("192.0.2.66"));
+        assert!(!send("9.9.9.9"), "a DNS server is open for DNS only");
+
+        let (stop, tried, leaked) = (
+            AtomicBool::new(false),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    tried.fetch_add(1, Ordering::Relaxed);
+                    if send("192.0.2.66") {
+                        leaked.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+            for _ in 0..100 {
+                iptables_enable(&allowed, &list(&["9.9.9.9"])).unwrap();
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        println!("{tried:?} tries during 100 changes, {leaked:?} got out");
+        assert!(tried.load(Ordering::Relaxed) > 1000);
+        assert_eq!(leaked.load(Ordering::Relaxed), 0);
+        assert_eq!(locked, (rules(IPTABLES), rules(IP6TABLES)));
+
+        assert!(replace_chain(IPTABLES, &["192.0.2.66", "no address"], &[]).is_err());
+        assert_eq!(locked.0, rules(IPTABLES), "a failed change changes nothing");
+
+        iptables_disable().unwrap();
+        assert_eq!(before, (rules(IPTABLES), rules(IP6TABLES)));
+        assert!(send("192.0.2.66"));
     }
 
     #[test]
