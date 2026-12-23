@@ -67,6 +67,8 @@ const PLAN = {
     "pf really sends packets through our anchor, and its block rule counts them",
   "lockdown.allowed-host": "a new connection to an allowed host is accepted",
   "lockdown.open-connection": "a connection to an allowed host opened before the lockdown survives",
+  "lockdown.local-connection":
+    "an open connection between two programs on this Mac still gets answers",
   "lockdown.blocked-host": "a new connection to another host is not accepted",
   "lockdown.blocked-open-connection": "an open connection to another host stops answering",
   "lockdown.dns": "names still resolve through this Mac's own name servers",
@@ -223,13 +225,13 @@ await runSuite({
         expect(await tcpAnswers(allowed.ip, 443), `${allowed.ip} did not answer`)
       );
       if (open.allowed) {
-        await checks.run("lockdown.open-connection", async () => {
-          expect(await open.allowed.answers(), "the open connection stopped answering");
-          // Not promised to anyone, but it explains a program that stalls.
-          const local = (await loopback.answers()) ? "still answers" : "stopped answering";
-          return `an older connection between programs on this Mac ${local}`;
-        });
+        await checks.run("lockdown.open-connection", async () =>
+          expect(await open.allowed.answers(), "the open connection stopped answering")
+        );
       } else checks.block(["lockdown.open-connection"], "no connection was open before");
+      await checks.run("lockdown.local-connection", async () =>
+        expect(await loopback.answers(), "the open connection on this Mac stopped answering")
+      );
       await checks.run("lockdown.blocked-host", async () =>
         expect(!(await tcpAnswers(blocked.ip, 443)), `${blocked.ip} still answers`)
       );
