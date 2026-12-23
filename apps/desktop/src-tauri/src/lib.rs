@@ -4336,13 +4336,21 @@ pub fn run_helper_mode() -> Option<i32> {
 
 #[cfg(target_os = "linux")]
 fn show_linux_startup_error(error: &str) {
+    show_linux_message(&format!(
+        "{error}\n\nIf AMS Access is already open, use that window or close it before retrying. Otherwise, check that your local state folder is writable and supports file locking."
+    ));
+}
+
+/// Returns once the person has closed it. False when nothing can be shown.
+#[cfg(target_os = "linux")]
+fn show_linux_message(text: &str) -> bool {
     use gtk::prelude::*;
     // GTK is already a runtime requirement of the Linux webview. A native
     // dialog works before Tauri startup without acquiring desktop ownership or
     // running restoration that could affect the first instance.
     if let Err(init_error) = gtk::init() {
         eprintln!("Cannot display startup error: {init_error}");
-        return;
+        return false;
     }
     let dialog = gtk::MessageDialog::new(
         None::<&gtk::Window>,
@@ -4352,11 +4360,10 @@ fn show_linux_startup_error(error: &str) {
         "AMS Access could not start",
     );
     dialog.set_title("AMS Access");
-    dialog.set_secondary_text(Some(&format!(
-        "{error}\n\nIf AMS Access is already open, use that window or close it before retrying. Otherwise, check that your local state folder is writable and supports file locking."
-    )));
+    dialog.set_secondary_text(Some(text));
     dialog.run();
     dialog.close();
+    true
 }
 
 pub fn run() {
@@ -4365,6 +4372,7 @@ pub fn run() {
     {
         linux_display_backend::select();
         linux_display_backend::allow_x11_threads();
+        linux_display_backend::require_x11();
     }
     // Hold ownership before any startup or shutdown recovery. A second GUI
     // must never undo a first instance's live desktop/firewall protections.

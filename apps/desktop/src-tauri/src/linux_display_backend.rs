@@ -36,6 +36,87 @@ pub(crate) fn allow_x11_threads() {
     }
 }
 
+/// Ends the start with an explanation when an AppImage cannot draw at all: on a
+/// Wayland desktop without XWayland it would end without a word. To be called
+/// after the two above, and before anything is changed on the computer.
+pub(crate) fn require_x11() {
+    if std::env::var_os(GDK_BACKEND).as_deref() != Some(OsStr::new("x11")) || x11_answers() {
+        return;
+    }
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty());
+    let reason = without_x11(wayland);
+    eprintln!("AMS Access could not start: {reason}");
+    if wayland {
+        // Only this message may use Wayland. The app ends with it.
+        std::env::set_var(GDK_BACKEND, "wayland");
+        if !crate::show_linux_message(reason) {
+            notify(reason);
+        }
+    }
+    std::process::exit(1);
+}
+
+fn without_x11(wayland: bool) -> &'static str {
+    if wayland {
+        "This desktop runs without XWayland, which the AppImage of AMS Access needs to keep the exam window in front.\n\nInstall the package \"xwayland\" (on Fedora \"xorg-x11-server-Xwayland\"), log out and in again, then open AMS Access. Or install AMS Access from its .deb or .rpm package instead, or choose an X11 session when you log in."
+    } else {
+        "No desktop was found. Open AMS Access from the desktop of this computer, not from a remote or text session."
+    }
+}
+
+/// Asks as GTK will. Starts XWayland where the desktop does so on demand.
+fn x11_answers() -> bool {
+    // Without the library nothing is known: GTK decides, as before.
+    let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
+        return true;
+    };
+    // SAFETY: opens the display the environment names, and closes only that one.
+    unsafe {
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        if display.is_null() {
+            return false;
+        }
+        (xlib.XCloseDisplay)(display);
+    }
+    true
+}
+
+/// A notification of the desktop, which needs no window. Best effort.
+fn notify(text: &str) {
+    use gtk::gio::prelude::*;
+    use gtk::glib::{Variant, VariantDict};
+    let Ok(session) =
+        gtk::gio::bus_get_sync(gtk::gio::BusType::Session, gtk::gio::Cancellable::NONE)
+    else {
+        return;
+    };
+    let message: Variant = (
+        "AMS Access",
+        0u32,
+        "dialog-error",
+        "AMS Access could not start",
+        text,
+        Vec::<String>::new(),
+        VariantDict::new(None),
+        0i32,
+    )
+        .to_variant();
+    let sent = session.call_sync(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications",
+        "Notify",
+        Some(&message),
+        None,
+        gtk::gio::DBusCallFlags::NONE,
+        3000,
+        gtk::gio::Cancellable::NONE,
+    );
+    if let Err(error) = sent {
+        eprintln!("The desktop took no notification: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,6 +127,12 @@ mod tests {
             required_backend(Some(OsStr::new("/tmp/.mount_AMSabc"))),
             Some("x11")
         );
+    }
+
+    #[test]
+    fn a_start_without_x11_says_what_to_do() {
+        assert!(without_x11(true).contains("Install the package \"xwayland\""));
+        assert!(without_x11(false).contains("from the desktop of this computer"));
     }
 
     #[test]
