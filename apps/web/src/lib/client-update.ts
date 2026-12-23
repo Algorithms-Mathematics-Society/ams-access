@@ -1,11 +1,13 @@
 /**
  * Noticing that a newer proctor has been published.
  *
- * The app has no auto-updater and the exam machine's network lockdown
- * permits exactly one host, so the only way a candidate learns they are
- * behind is if the exam server tells them. `GET /client/version` is
- * unauthenticated for that reason: the question is asked on the login
- * screen, before anyone has signed in.
+ * Nothing updates by itself: the candidate starts every update, and none is
+ * possible between the start of setup and the end of the contest. The exam
+ * machine's network lockdown permits exactly one host, so a candidate learns
+ * they are behind only if the exam server tells them. `GET /client/version`
+ * is unauthenticated for that reason: the question is asked on the launch
+ * screen, before anyone has signed in. Whether the app can then install the
+ * update itself, or only point to the download page, is lib/app-update.ts.
  *
  * **Minor releases only.** A patch goes out to fix something for the people
  * it affects; interrupting a thousand candidates to reinstall over one is
@@ -29,7 +31,24 @@ export type ClientVersionInfo = {
   minimum: string;
   latest: string;
   download_url: string;
+  /** Whether the server takes emailed codes. False from a server that predates them. */
+  email_sign_in: boolean;
 };
+
+let answered: ClientVersionInfo | null = null;
+
+/** The server's last answer since the app opened, so Home need not ask again. */
+export function knownClientVersion(): ClientVersionInfo | null {
+  return answered;
+}
+
+let emailSignIn: boolean | null = null;
+
+/** The server's last word on emailed codes, or null before it has answered.
+ * The launch screen asks, so the login screen seldom has to. */
+export function knownEmailSignIn(): boolean | null {
+  return emailSignIn;
+}
 
 type Parsed = { major: number; minor: number };
 
@@ -94,14 +113,17 @@ export async function fetchClientVersion(
     if (!res.ok) return null;
     const body = (await res.json()) as Partial<ClientVersionInfo>;
     if (typeof body?.latest !== "string") return null;
-    return {
+    emailSignIn = body.email_sign_in === true;
+    answered = {
       minimum: typeof body.minimum === "string" ? body.minimum : "",
       latest: body.latest,
       download_url:
         typeof body.download_url === "string" && body.download_url
           ? body.download_url
           : DEFAULT_DOWNLOAD_URL,
+      email_sign_in: emailSignIn,
     };
+    return answered;
   } catch {
     // Offline, blocked, slow, or a server that does not serve this yet.
     return null;

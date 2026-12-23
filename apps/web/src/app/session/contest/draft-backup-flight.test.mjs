@@ -62,11 +62,10 @@ function harness() {
     useEffect: (f) => {
       cleanup = f();
     },
-    setInterval: (f) => {
+    repeatInSlot: (_session, _period, f) => {
       tick = f;
-      return 1;
+      return () => {};
     },
-    clearInterval: () => {},
   };
   const mount = () => vm.runInNewContext(code, context);
   mount();
@@ -165,11 +164,10 @@ function room(labels, store = new Map()) {
     noteDraftConfirmed: answerBuffer.noteConfirmed,
     readDraftRecords: answerBuffer.readRecords,
     useEffect: (f) => void f(),
-    setInterval: (f) => {
+    repeatInSlot: (_session, _period, f) => {
       tick = f;
-      return 1;
+      return () => {};
     },
-    clearInterval: () => {},
   };
   vm.runInNewContext(code, context);
   // What `writeLocalAnswerBuffer` does on every keystroke: the text, written

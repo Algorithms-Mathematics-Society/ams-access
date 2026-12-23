@@ -168,10 +168,28 @@ export function restoreProblem(
   return { workspace, kept, held };
 }
 
+/** Where the problem on screen is in a paper that replaces the one shown. Its
+ * label is its identity: the API sends no other, it outlives a new version of
+ * the package, and drafts and attempts are stored under it. */
+export function indexAfterReload(questions: readonly { id: string }[], onScreen: string): number {
+  return Math.max(
+    0,
+    questions.findIndex((question) => question.id === onScreen)
+  );
+}
+
+/** What the editor holds for a problem, and the other copy it offers. */
+export type ScreenDraft = Pick<ReturnType<typeof restoreProblem>, "workspace" | "kept">;
+
 /**
  * The room's restore for the whole paper: `restoreProblem` for every problem,
  * and the set of held problems rebuilt from the results (a problem is held
  * only for the restore that held it).
+ *
+ * `onScreen` are the problems whose latest code this device could not store,
+ * when the paper is loaded again behind an open editor. The editor holds the
+ * only copy, so they are not restored but handed back as they are, and one
+ * that was held stays held.
  */
 export function restorePaper(
   store: KeyValueStore,
@@ -183,20 +201,24 @@ export function restorePaper(
     server: ServerDraft | null;
     fingerprint: string | undefined;
   }[],
-  held: Set<string>
+  held: Set<string>,
+  onScreen: Readonly<Record<string, ScreenDraft>> = {}
 ) {
+  const wasHeld = new Set(held);
   held.clear();
   const results: Record<string, ReturnType<typeof restoreProblem>> = {};
   for (const item of items) {
-    const result = restoreProblem(
-      store,
-      sessionId,
-      item.id,
-      item.mainName,
-      item.buffered === undefined ? read(store, sessionId, item.id) : item.buffered,
-      item.server,
-      item.fingerprint
-    );
+    const result = onScreen[item.id]
+      ? { ...onScreen[item.id], held: wasHeld.has(item.id) }
+      : restoreProblem(
+          store,
+          sessionId,
+          item.id,
+          item.mainName,
+          item.buffered === undefined ? read(store, sessionId, item.id) : item.buffered,
+          item.server,
+          item.fingerprint
+        );
     if (result.held) held.add(item.id);
     results[item.id] = result;
   }

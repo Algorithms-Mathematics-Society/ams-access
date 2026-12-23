@@ -141,6 +141,7 @@ function fixture({ enumerateDevices, collectDeviceState, overrides = {} }) {
     setTimeout,
     ENTRY_TIMEOUT_MS: 75_000,
     serverNow: () => 0,
+    noteStart: (...note) => (state.start = note),
     startSession: async () => {
       state.sessions += 1;
       return {};
@@ -620,9 +621,9 @@ test("unmount releases prepared waiting controls but transfers controls to an en
 
 test("the room still waits for server activation before exposing the paper", () => {
   const room = readFileSync(new URL("../contest/client.tsx", import.meta.url), "utf8");
-  const read = room.indexOf("const live = await getSession(stored.id)");
+  const read = room.indexOf("await getSession(stored.id)");
   const pending = room.indexOf('if (live.status === "pending")', read);
-  const paper = room.indexOf("const paper = await loadContestPaper(", read);
+  const paper = room.indexOf("await loadWholePaper(", read);
   assert.ok(read > 0 && pending > read && paper > pending);
   assert.match(room.slice(pending, paper), /failRetryable/);
 });
@@ -654,6 +655,32 @@ test("failed completed-setup persistence stays retryable and never marks entry a
       starts,
       "retrying the handoff does not reacquire desktop controls"
     );
+  }
+});
+
+test("setup leaves the room the start and whether the server called the contest solo", async () => {
+  const startAt = new Date(1000).toISOString();
+  for (const [kind, solo] of [
+    ["solo", true],
+    ["team", false],
+    ["unpublished", false],
+    ["unchanged", false],
+    ["lost", false],
+  ]) {
+    const f = desktopFixture({
+      verify: async () => true,
+      overrides: {
+        contestWindow: { startAt, endAt: new Date(20000).toISOString() },
+        serverNow: () => 1000,
+        readVoiceTeam: async () => {
+          if (kind === "lost") throw new Error("offline");
+          return { kind };
+        },
+      },
+    });
+    await f.finalize();
+    assert.deepEqual(f.state.navigation, ["/session/contest?contestId=contest"], kind);
+    assert.deepEqual(f.state.start, ["contest", startAt, solo], kind);
   }
 });
 

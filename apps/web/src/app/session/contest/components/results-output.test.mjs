@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import * as summary from "../result-summary.ts";
+import * as scoring from "../classic-scoring.ts";
 import * as output from "../execution-output.ts";
 import * as language from "../rule-language.ts";
 import { GATE_KIND } from "../family-summary.ts";
@@ -22,6 +23,7 @@ const context = {
     if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
     if (name === "../result-summary") return summary;
     if (name === "../execution-output") return output;
+    if (name === "../classic-scoring") return scoring;
     if (name === "../rule-language") return language;
     if (name === "../memory-label")
       return { memoryLabel: (kb) => (kb > 0 ? `${Math.round(kb / 1024)} MB` : null) };
@@ -36,6 +38,12 @@ test("ordinary sample output is rendered including an explicit empty string", ()
   const empty = render({ input: "1", stdout_text: "", verdict: "WA" });
   assert.match(empty, /empty output/);
   assert.doesNotMatch(empty, /not included/);
+});
+test("a test the judge skipped asks for no help and shows no output", () => {
+  const skipped = render({ verdict: "SK", testcase_no: 5 });
+  assert.match(skipped, /This test was not run/);
+  assert.match(skipped, /This is normal/);
+  assert.doesNotMatch(skipped, /invigilator|not included/);
 });
 test("missing output stays distinct from empty and hidden cases", () => {
   assert.match(render({ input: "1", verdict: "WA" }), /not included/);

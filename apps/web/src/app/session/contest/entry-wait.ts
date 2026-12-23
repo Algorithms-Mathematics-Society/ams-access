@@ -1,3 +1,5 @@
+import type { PaperProgress } from "./load-contest-problems";
+
 /**
  * What to say while entry is queued, by how long the candidate has waited.
  *
@@ -47,6 +49,31 @@ export function entryWaitPhase(elapsedMs: number) {
     if (elapsedMs >= candidate.after) phase = candidate;
   }
   return phase;
+}
+
+/** What the boot screen says while the paper itself is on its way. `null`
+ * progress is the wait for this candidate's own moment (`start-slot.ts`). */
+export function paperWaitCopy(progress: PaperProgress | null): { label: string; detail: string } {
+  const label = "Loading the paper...";
+  if (!progress)
+    return {
+      label,
+      detail:
+        "The contest has started. Your problems open in a few seconds: everyone is let in one after another during the first 15 seconds. Keep this window open.",
+    };
+  const { loaded, total, trouble } = progress;
+  const count = total ? `${loaded} of ${total} problems loaded. ` : "";
+  if (trouble === "busy")
+    return {
+      label,
+      detail: `${count}The exam server is busy. Trying again by itself: keep this window open.`,
+    };
+  if (trouble === "offline")
+    return {
+      label,
+      detail: `${count}Cannot reach the exam server. Check the connection. This keeps trying by itself.`,
+    };
+  return { label, detail: count || "Reading the problem list." };
 }
 
 /**

@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getSession, heartbeat, ProctorApiError, setToken } from "./proctor-api.ts";
+import {
+  fetchProblemAsset,
+  getContest,
+  getProblem,
+  getSession,
+  heartbeat,
+  ProctorApiError,
+  serverNow,
+  setToken,
+} from "./proctor-api.ts";
 
 async function failWith(t, status, body, headers = {}) {
   t.mock.method(
@@ -101,4 +110,63 @@ test("nonfinite and negative retry hints cannot create a runaway countdown", () 
   for (const retry_after of [Infinity, NaN, -1, "5", null]) {
     assert.equal(new ProctorApiError("Wait", 429, "", { retry_after }).retryAfterSeconds, 0);
   }
+});
+
+// A revalidated statement can be the webview's kept copy, whose server_time is
+// the time of the first read. The countdown must not go back to it.
+test("a statement is revalidated and never moves the clock", async (t) => {
+  const modes = [];
+  const now = Date.now();
+  const reply = (body) => async (_url, options) => {
+    modes.push(options.cache);
+    return new Response(JSON.stringify(body), { status: 200 });
+  };
+  t.mock.method(
+    globalThis,
+    "fetch",
+    reply({ server_time: new Date(now).toISOString(), problems: [] })
+  );
+  await getContest("c1");
+  t.mock.method(
+    globalThis,
+    "fetch",
+    reply({ server_time: new Date(now - 3600_000).toISOString(), problem: { label: "A" } })
+  );
+  assert.equal((await getProblem("c1", "A")).label, "A");
+  assert.ok(Math.abs(serverNow() - now) < 5000, "the clock followed a kept copy");
+  assert.deepEqual(modes, ["no-store", "no-cache"]);
+});
+
+test("a statement image is asked for again when the server is busy", async (t) => {
+  const waits = [];
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms) => {
+    // The request's own 20 s deadline stays a timer; the waits end at once.
+    if (ms === 20_000) return real(() => {}, 0);
+    waits.push(ms);
+    return real(fn, 0);
+  });
+  const answers = (...list) => {
+    let calls = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+      const next = list[Math.min(calls++, list.length - 1)];
+      if (next === 0) throw new TypeError("Failed to fetch");
+      return new Response("bytes", { status: next, headers: { "Retry-After": "2" } });
+    });
+    return () => calls;
+  };
+  let calls = answers(503, 429, 200);
+  assert.equal((await fetchProblemAsset("c1", "A", "f".repeat(64))).size, 5);
+  assert.equal(calls(), 3);
+  assert.ok(waits.length === 2 && waits.every((ms) => ms >= 2500));
+  // Missing is missing; and neither trouble holds the paper for ever.
+  calls = answers(404);
+  assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64)), null);
+  assert.equal(calls(), 1);
+  calls = answers(503);
+  assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64)), null);
+  assert.equal(calls(), 4);
+  calls = answers(0);
+  assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64)), null);
+  assert.equal(calls(), 2);
 });

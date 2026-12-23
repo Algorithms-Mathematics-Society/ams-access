@@ -1,0 +1,123 @@
+// Prices and formulas in one statement. The real parseDescription runs here
+// with the real marked and KaTeX; only the sanitiser, which needs a DOM, is a
+// pass-through (its own behaviour is not under test).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import ts from "typescript";
+
+const require = createRequire(import.meta.url);
+const js = ts.transpileModule(readFileSync(new URL("./markdown.ts", import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const mod = { exports: {} };
+globalThis.window ??= globalThis;
+let sanitized = [];
+new Function("require", "exports", js)((name) => {
+  if (name === "dompurify")
+    return { __esModule: true, default: { sanitize: (html) => (sanitized.push(html), html) } };
+  if (name === "katex") return { __esModule: true, default: require("katex") };
+  if (name.startsWith("../")) return { resolveCandidateAssetURL: () => null };
+  return require(name);
+}, mod.exports);
+const { parseDescription } = mod.exports;
+
+/** The HTML with every formula written as [its letters and digits]. */
+function shown(md, options) {
+  const html = parseDescription(md, undefined, options);
+  const marker = '<span class="katex';
+  let out = "";
+  for (let at = 0; at < html.length; ) {
+    if (!html.startsWith(marker, at)) {
+      out += html[at++];
+      continue;
+    }
+    let depth = 0;
+    let end = at;
+    do {
+      const close = html.startsWith("</span>", end);
+      if (close) depth--;
+      else if (html.startsWith("<span", end)) depth++;
+      end = html.indexOf(">", end) + 1;
+      if (depth > 0) end = html.indexOf("<", end);
+    } while (depth > 0);
+    out += `[${html.slice(at, end).replace(/<[^>]*>|\u200b/g, "")}]`;
+    at = end;
+  }
+  return out.trim();
+}
+
+test("escaped prices are text and the formula after them is a formula", () => {
+  assert.equal(
+    shown("Each share costs \\$5 and the fee is \\$2. **Buy** exactly $n$ shares."),
+    "<p>Each share costs $5 and the fee is $2. <strong>Buy</strong> exactly [n] shares.</p>"
+  );
+  assert.equal(shown("Pay \\$5."), "<p>Pay $5.</p>");
+  assert.equal(shown("$n$ units at \\$1.50, $m$ at \\$2"), "<p>[n] units at $1.50, [m] at $2</p>");
+  assert.equal(shown("From \\$0 to \\$10^6"), "<p>From $0 to $10^6</p>");
+});
+
+test("a price inside a formula stays in the formula", () => {
+  assert.equal(shown("Profit $\\$5 + x$ and \\$3"), "<p>Profit [$5+x] and $3</p>");
+  assert.match(shown("$$\\$5 \\cdot n$$ costs \\$7"), /\[\$5⋅n\].* costs \$7/);
+});
+
+test("prices and formulas in tables, lists, bold, links and headings", () => {
+  const table = shown("| Item | Cost |\n|:-:|:-:|\n| $a_1$ | \\$5 |\n| **\\$2** | $|x|$ |");
+  assert.match(table, /<td align="center">\[a1\]<\/td>\n<td align="center">\$5<\/td>/);
+  assert.match(table, /<strong>\$2<\/strong><\/td>\n<td align="center">\[∣x∣\]/);
+  assert.equal(
+    shown("- buy at \\$5\n- sell $k$ at \\$6").replace(/\n/g, ""),
+    "<ul><li>buy at $5</li><li>sell [k] at $6</li></ul>"
+  );
+  assert.equal(shown("**\\$5 for $n$ shares**"), "<p><strong>$5 for [n] shares</strong></p>");
+  assert.equal(shown("## Fee \\$2 and $k$"), "<h2>Fee $2 and [k]</h2>");
+});
+
+// ams-api drops the space after a formatted word ("\textbf{exactly $n$} shares"),
+// so the closing ** can sit between a formula and a letter.
+test("bold text closes after a formula or a price that touches the next word", () => {
+  assert.equal(shown("**exactly $n$**shares"), "<p><strong>exactly [n]</strong>shares</p>");
+  assert.equal(shown("pay**\\$5**now"), "<p>pay<strong>$5</strong>now</p>");
+  assert.equal(shown("**use `x`**here"), "<p><strong>use <code>x</code></strong>here</p>");
+});
+
+test("code keeps its dollars, and a Polygon statement's LaTeX escapes are undone there", () => {
+  assert.equal(
+    shown("Print `$n$` and `a\\$b`"),
+    "<p>Print <code>$n$</code> and <code>a\\$b</code></p>"
+  );
+  assert.equal(
+    shown("Print `\\$5` for `max\\_n`, then $n$", { latexCode: true }),
+    "<p>Print <code>$5</code> for <code>max_n</code>, then [n]</p>"
+  );
+  assert.match(shown("```\necho \\$5 $n$\n```"), /<code>echo \\\$5 \$n\$<\/code>/);
+  // The other way to fence code, used by hand-written statements.
+  const tilde = shown("~~~\nbuy 5 $AAPL\nsell 2 $MSFT\n~~~\n\nthen $n$");
+  assert.match(tilde, /buy 5 \$AAPL\nsell 2 \$MSFT/);
+  assert.match(tilde, /then \[n\]/);
+});
+
+test("what worked before still does", () => {
+  assert.match(shown("$$x^2$$ then $y_1$"), /\[x2\].* then \[y1\]/);
+  assert.equal(shown("$ n $ with $1 \\le n$"), "<p>[n] with [1≤n]</p>");
+  assert.equal(shown("a lone $ sign"), "<p>a lone $ sign</p>");
+  assert.equal(shown("an escaped \\* star and \\_ line"), "<p>an escaped * star and _ line</p>");
+  assert.equal(shown("$a$$b$"), "<p>[a][b]</p>");
+});
+
+test("the markdown is sanitised before formulas return, and each formula on its own", () => {
+  sanitized = [];
+  parseDescription("<img src=x onerror=alert(1)> \\$5 $n$");
+  assert.equal(sanitized.length, 2);
+  assert.match(sanitized[0], /^<span class="katex/);
+  assert.match(sanitized[1], /onerror/);
+  assert.doesNotMatch(sanitized[1], /katex/);
+});
+
+test("a statement of unclosed dollars is read quickly", () => {
+  const started = performance.now();
+  parseDescription("\\$5 $$ a \\$ ".repeat(4000));
+  assert.ok(performance.now() - started < 3000);
+});

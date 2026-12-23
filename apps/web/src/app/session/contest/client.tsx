@@ -29,6 +29,16 @@ import {
 } from "./compiler-diagnostics";
 import { ContestOverlay } from "./components/ContestOverlay";
 import { KeptDraftNotice } from "./components/KeptDraftNotice";
+import { SubmitReminder } from "./components/SubmitReminder";
+import { problemLetter } from "./components/problem-letter";
+import {
+  NOT_AUTO_SUBMITTED,
+  bestScore,
+  classicMode,
+  contestRules,
+  outOf,
+  readContestScoring,
+} from "./classic-scoring";
 import { WorkspaceControls } from "./components/WorkspaceControls";
 import { WorkspaceResizeHandle } from "./components/WorkspaceResizeHandle";
 import { boundedPercent, parseQuestionMarks } from "./workspace-preferences";
@@ -96,8 +106,10 @@ import {
   attemptsForProblem,
   isPendingSubmissionStatus,
   isUiBlockingPending,
-  shouldPollVerdicts,
-  VERDICT_POLL_MS,
+  failedPollDelayMs,
+  jittered,
+  rateLimitWait,
+  verdictPollDelayMs,
   submitRefusal,
   submitRetryDelayMs,
   isSubmitReceipt,
@@ -147,6 +159,7 @@ import {
 } from "./components/language";
 import { type Question, type ContestMeta } from "./components/questions";
 import { useFocusTrap } from "./components/hooks";
+import { paperWaitCopy } from "./entry-wait";
 import { BootScreen, ContestLoadErrorScreen, entryWaitPhase } from "./components/GateScreens";
 import { teamRoundUnresolved, teamRoundWaitCopy } from "./team-entry-view";
 import { finishLockNotice } from "./finish-lock";
@@ -170,7 +183,6 @@ import { TopBar } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
 import { QuestionRail } from "./components/QuestionRail";
 import { ReferencePanel } from "./components/ReferencePanel";
-import { AssistantPanel } from "./components/AssistantPanel";
 import { ProblemPane } from "./components/ProblemPane";
 import { EditorPanel, type EditorFile } from "./components/EditorPanel";
 import { TerminalPanel } from "./components/TerminalPanel";
@@ -185,6 +197,11 @@ const TeamLobby = dynamic(
 );
 const TeamLobbyMembers = dynamic(
   () => import("./components/TeamLobby").then((module) => module.TeamLobbyMembers),
+  { ssr: false }
+);
+// Mounted on the first "Ask docs" only, so it is not part of the entry load.
+const AssistantPanel = dynamic(
+  () => import("./components/AssistantPanel").then((module) => module.AssistantPanel),
   { ssr: false }
 );
 const TeamWorkspacePanel = dynamic(() => import("./components/TeamWorkspacePanel"), { ssr: false });
@@ -214,12 +231,21 @@ import {
   createDraftSaveQueue,
   draftBackup,
   clearSettledDrafts,
+  indexAfterReload,
   restorePaper,
+  type ScreenDraft,
   skipsDraftBackup,
   stopsDraftBackup,
 } from "./draft-workspace";
 import { readReferenceSheet } from "./reference-sheet";
-import { loadContestPaper } from "./load-contest-problems";
+import {
+  isFirstEntry,
+  loadContestPaper,
+  loadWholePaper,
+  patiently,
+  type PaperProgress,
+} from "./load-contest-problems";
+import { readStart, startWaitMs } from "./start-slot";
 import {
   clearSetupHandoff,
   createSetupHandoffValidator,
@@ -236,8 +262,10 @@ import {
 import { AnnouncementOverlay } from "./components/AnnouncementOverlay";
 import { releaseCandidateQuestionAssets } from "./candidate-question-projection";
 import {
+  expectRejudge,
   mergeAttemptTestResults,
   newSubmissionHistory,
+  refreshPendingSubmissions,
   refreshSubmissionHistory,
   toAttemptRecords,
   type SubmissionHistory,
@@ -287,10 +315,12 @@ import {
 } from "./session-clock";
 import {
   connectionLevel,
+  heartbeatRetryMs,
   initialHeartbeatState,
   onFailure as onHeartbeatFailure,
   onSuccess as onHeartbeatSuccess,
 } from "@/lib/heartbeat-policy";
+import { repeatInSlot } from "@/lib/repeat-in-slot";
 import {
   ProctorApiError,
   authGeneration,
@@ -303,11 +333,13 @@ import {
   startSession,
   heartbeat,
   listAnnouncements,
+  listContests,
   listDrafts,
   listMySubmissions,
   SUBMISSION_HISTORY_LIMIT,
   saveDraft,
   type Draft,
+  type ProctorSession,
   run as runAgainstSamples,
   serverNow,
   newIdempotencyKey,
@@ -488,6 +520,13 @@ async function attachVideoStream(video: HTMLVideoElement, stream: MediaStream): 
 }
 
 const RecoveryBannerRegion = m.create(VStack);
+const LOBBY_UNKNOWN: LobbyState = {
+  board: null,
+  status: "loading",
+  pending: false,
+  error: null,
+  sampledAt: 0,
+};
 
 export default function ContestPageClient() {
   const reduceMotion = useReducedMotion();
@@ -518,13 +557,13 @@ export default function ContestPageClient() {
     !isDryRun &&
     typeof window !== "undefined" &&
     supportsTeamDesktopWebView(Boolean(window.__TAURI__), navigator.platform, navigator.userAgent);
-  const [lobbyState, setLobbyState] = useState<LobbyState>({
-    board: null,
-    status: "loading",
-    pending: false,
-    error: null,
-    sampledAt: 0,
-  });
+  const [lobbyState, setLobbyState] = useState<LobbyState>(LOBBY_UNKNOWN);
+  // The entry reply of a first entry that setup knows to be solo. It stands in
+  // for the session read, and for the team check until the one-request paper,
+  // which the server refuses for a team round, has confirmed it.
+  const [entryReply, setEntryReply] = useState<ProctorSession | null>(null);
+  // The last thing the server said about this session, on the monotonic clock.
+  const lastReplyRef = useRef<{ live: ProctorSession; at: number } | null>(null);
   const lobbyController = useRef<ReturnType<typeof createTeamLobbyController> | null>(null);
   const [cameraVoiceTarget, setCameraVoiceTarget] = useState<HTMLDivElement | null>(null);
   const [voiceFooterTarget, setVoiceFooterTarget] = useState<HTMLDivElement | null>(null);
@@ -545,6 +584,9 @@ export default function ContestPageClient() {
   useEffect(() => {
     setEnteredTeamPart(false);
     if (!desktopTeamRoom) return;
+    const stored = readStoredSession();
+    if (stored?.contest_id === contestId) setSessionId(stored.id);
+    if (entryReply) return;
     const generation = authGeneration();
     const token = participantToken();
     const controller = createTeamLobbyController({
@@ -562,15 +604,13 @@ export default function ContestPageClient() {
       if (!document.hidden) controller.refresh();
     };
     document.addEventListener("visibilitychange", visible);
-    const stored = readStoredSession();
-    if (stored?.contest_id === contestId) setSessionId(stored.id);
     return () => {
       stop();
       document.removeEventListener("visibilitychange", visible);
       controller.stop();
       lobbyController.current = null;
     };
-  }, [desktopTeamRoom, contestId]);
+  }, [desktopTeamRoom, contestId, entryReply]);
   // A native client that cannot run team rooms (e.g. Linux ARM) must learn
   // whether this is a team round before it loads any paper, so a team round
   // never opens as a solo workspace showing every part (#314).
@@ -755,14 +795,21 @@ export default function ContestPageClient() {
   const [bootWaitedMs, setBootWaitedMs] = useState(0);
 
   useEffect(() => {
+    setPaperWait(null);
     if (!loading) return;
     const startedAt = Date.now();
     const timer = setInterval(() => setBootWaitedMs(Date.now() - startedAt), 1_000);
     return () => clearInterval(timer);
   }, [loading]);
+  // Set from the wait before the first request until the paper is in.
+  const [paperWait, setPaperWait] = useState<{ progress: PaperProgress | null } | null>(null);
+  // The server does not offer the one-request paper: not asked twice.
+  const wholePaperGoneRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   // Bumped to re-run the load effect: by the backoff timer, or by Retry.
   const [loadAttempt, setLoadAttempt] = useState(0);
+  // How often a corrected paper has replaced one with judged attempts.
+  const [paperCorrections, setPaperCorrections] = useState(0);
   const [loadRetryable, setLoadRetryable] = useState(false);
   const autoLoadRetriesRef = useRef(0);
   // When an unconfirmed 401 arrived; see `auth-loss.ts`. Shared by the loader
@@ -778,6 +825,7 @@ export default function ContestPageClient() {
     files: EditorFile[];
     entrypoint?: string;
   } | null>(null);
+  const screenDraftRef = useRef<(id: string) => ScreenDraft | null>(() => null);
   // Bumped on a failed save so the debounced autosave effect re-arms and retries
   // even when the candidate has stopped typing (e.g. a transient network blip).
   const [saveRetryNonce, setSaveRetryNonce] = useState(0);
@@ -885,6 +933,8 @@ export default function ContestPageClient() {
   // caught up to it yet. The load above adopts this as its baseline.
   const lastStatementRevisionRef = useRef(0);
   const referenceFetchInFlightRef = useRef(false);
+  // The one-request paper leaves the reference sheet out: read it afterwards.
+  const referenceDueRef = useRef(false);
   // Set when the *server* says this session is over, terminated by an
   // invigilator, or finished elsewhere. Distinct from the bell.
   const [sessionEnded, setSessionEnded] = useState<"terminated" | "submitted" | null>(null);
@@ -1143,6 +1193,7 @@ export default function ContestPageClient() {
     const token = participantToken() ?? "";
     setupContextRef.current = null;
     setLockGate("checking");
+    setEntryReply(null);
     const unsubscribe = subscribeAuthChanges(() => {
       cancelled = true;
       setupContextRef.current = null;
@@ -1164,6 +1215,7 @@ export default function ContestPageClient() {
         (contestId === "mock-contest-dev" || contestId === "mock-contest-scheduled") &&
         isDryRun &&
         isGatingRelaxed();
+      let reply: ProctorSession | null = null;
       if (!mockFixture) {
         const stored = readStoredSession();
         const handoff =
@@ -1188,15 +1240,35 @@ export default function ContestPageClient() {
           }
         };
         currentSetup = current;
+        const enter = () =>
+          startSession({
+            contestUid: contestId,
+            entryAttemptId: handoff.entryAttemptId,
+            deviceFingerprint: getOrCreateDeviceId(),
+          });
+        const start = readStart(contestId);
+        const wait = start?.solo ? startWaitMs(start, serverNow()) : 0;
+        if (wait) {
+          setPaperWait({ progress: null });
+          await new Promise((resume) => setTimeout(resume, wait));
+          if (cancelled || leavingWorkspaceRef.current) return;
+        }
         await setupValidatorRef.current(
           handoff,
           generation,
-          () =>
-            startSession({
-              contestUid: contestId,
-              entryAttemptId: handoff.entryAttemptId,
-              deviceFingerprint: getOrCreateDeviceId(),
-            }),
+          async () => {
+            // The entry is idempotent. A solo candidate waits a busy or lost
+            // server out here: going back to setup only asks it for more.
+            const session = start?.solo
+              ? await patiently(
+                  enter,
+                  () => !cancelled && !leavingWorkspaceRef.current && current(),
+                  (trouble) => setPaperWait({ progress: { loaded: 0, total: 0, trouble } })
+                )
+              : await enter();
+            if (start?.solo && isFirstEntry(session)) reply = session;
+            return session;
+          },
           current
         );
         if (cancelled || leavingWorkspaceRef.current) return;
@@ -1228,6 +1300,11 @@ export default function ContestPageClient() {
         return;
       }
       setupContextRef.current = { contestId, generation, token, isCurrent: currentSetup };
+      if (reply) {
+        lastReplyRef.current = { live: reply, at: performance.now() };
+        setEntryReply(reply);
+        setLobbyState({ ...LOBBY_UNKNOWN, status: "solo" });
+      }
       setLockGate("ok");
     })().catch(redirect);
     return () => {
@@ -1243,6 +1320,13 @@ export default function ContestPageClient() {
     queued: Promise<void> | null;
     accepted: Map<string, SubmissionAttemptRecord>;
     history: SubmissionHistory;
+    /** The waiting refresh must read the whole history. */
+    queuedFull: boolean;
+    /** When the whole history was last read, on the monotonic clock. */
+    fullAt: number | null;
+    /** Failed reads in a row, and the last one's Retry-After. */
+    failures: number;
+    retryAfterSeconds: number;
   } | null>(null);
 
   useEffect(() => {
@@ -1253,6 +1337,10 @@ export default function ContestPageClient() {
       queued: null,
       accepted: new Map<string, SubmissionAttemptRecord>(),
       history: newSubmissionHistory(),
+      queuedFull: false,
+      fullAt: null,
+      failures: 0,
+      retryAfterSeconds: 0,
     };
     submissionRefreshRef.current = owner;
     return () => {
@@ -1260,62 +1348,86 @@ export default function ContestPageClient() {
     };
   }, [sessionId]);
 
-  const fetchSubmissions = useCallback((): Promise<void> => {
-    const owner = submissionRefreshRef.current;
-    if (!sessionId || !questions[activeQ] || !owner?.active || owner.sessionId !== sessionId) {
-      return Promise.resolve();
-    }
-    const isCurrent = () => owner.active && submissionRefreshRef.current === owner;
-    const refresh = (): Promise<void> => {
-      if (!isCurrent()) return Promise.resolve();
-      setLoadingSubmissions(true);
-      // Defer execution so ownership is installed even if the API call throws.
-      owner.pending = Promise.resolve().then(async () => {
-        try {
-          if (!isCurrent()) return;
-          // This session-wide list excludes Runs. Keep their separate polling
-          // and results intact; the active problem's history is derived below.
-          const attempts = toAttemptRecords(
-            await refreshSubmissionHistory(
-              owner.history,
-              questions.map((question) => question.id),
-              SUBMISSION_HISTORY_LIMIT,
-              (label) => listMySubmissions(sessionId, label)
-            )
-          );
-          if (!isCurrent()) return;
-          for (const attempt of attempts) owner.accepted.delete(attempt.id);
-          // A GET started before acceptance may not contain the new attempt.
-          // Retain the POST receipt until a fresh history response includes it.
-          setAllSubmissionsList([...attempts, ...owner.accepted.values()]);
-          setTestResults((previous) => mergeAttemptTestResults(previous, attempts));
-          setSubmissionHistoryStatus("available");
-        } catch (err) {
-          if (!isCurrent()) return;
-          setSubmissionHistoryStatus((prev) =>
-            prev === "available" || prev === "stale" ? "stale" : "unavailable"
-          );
-          console.error("Failed to fetch submissions:", err);
-        } finally {
-          owner.pending = null;
-          if (isCurrent() && !owner.queued) setLoadingSubmissions(false);
-        }
-      });
-      return owner.pending;
-    };
-    if (owner.queued) return owner.queued;
-    if (owner.pending) {
-      // A submission accepted during a GET needs a subsequent GET. Share that
-      // follow-up across question switches/poll ticks, and await only that GET
-      // so later poll ticks cannot keep the Submit action waiting indefinitely.
-      owner.queued ??= owner.pending.then(() => {
-        owner.queued = null;
-        return refresh();
-      });
-      return owner.queued;
-    }
-    return refresh();
-  }, [sessionId, activeQ, questions]);
+  // `pendingOnly` is the verdict poll: it reads just the rows still being
+  // judged, once the whole history has been read.
+  const fetchSubmissions = useCallback(
+    (pendingOnly = false): Promise<void> => {
+      const owner = submissionRefreshRef.current;
+      if (!sessionId || !questions[activeQ] || !owner?.active || owner.sessionId !== sessionId) {
+        return Promise.resolve();
+      }
+      const isCurrent = () => owner.active && submissionRefreshRef.current === owner;
+      const refresh = (full: boolean): Promise<void> => {
+        if (!isCurrent()) return Promise.resolve();
+        setLoadingSubmissions(true);
+        // Defer execution so ownership is installed even if the API call throws.
+        owner.pending = Promise.resolve().then(async () => {
+          try {
+            if (!isCurrent()) return;
+            // This session-wide list excludes Runs. Keep their separate polling
+            // and results intact; the active problem's history is derived below.
+            const narrowed =
+              !full &&
+              owner.fullAt !== null &&
+              (await refreshPendingSubmissions(
+                owner.history,
+                [...owner.accepted.values()],
+                SUBMISSION_HISTORY_LIMIT,
+                (label, limit) => listMySubmissions(sessionId, label, limit)
+              ));
+            if (!isCurrent()) return;
+            if (!narrowed) {
+              await refreshSubmissionHistory(
+                owner.history,
+                questions.map((question) => question.id),
+                SUBMISSION_HISTORY_LIMIT,
+                (label) => listMySubmissions(sessionId, label)
+              );
+              owner.fullAt = performance.now();
+            }
+            const attempts = toAttemptRecords([...owner.history.rows.values()]);
+            if (!isCurrent()) return;
+            owner.failures = 0;
+            owner.retryAfterSeconds = 0;
+            for (const attempt of attempts) owner.accepted.delete(attempt.id);
+            // A GET started before acceptance may not contain the new attempt.
+            // Retain the POST receipt until a fresh history response includes it.
+            setAllSubmissionsList([...attempts, ...owner.accepted.values()]);
+            setTestResults((previous) => mergeAttemptTestResults(previous, attempts));
+            setSubmissionHistoryStatus("available");
+          } catch (err) {
+            if (!isCurrent()) return;
+            owner.failures += 1;
+            owner.retryAfterSeconds = err instanceof ProctorApiError ? err.retryAfterSeconds : 0;
+            setSubmissionHistoryStatus((prev) =>
+              prev === "available" || prev === "stale" ? "stale" : "unavailable"
+            );
+            console.error("Failed to fetch submissions:", err);
+          } finally {
+            owner.pending = null;
+            if (isCurrent() && !owner.queued) setLoadingSubmissions(false);
+          }
+        });
+        return owner.pending;
+      };
+      if (owner.pending && !pendingOnly) owner.queuedFull = true;
+      if (owner.queued) return owner.queued;
+      if (owner.pending) {
+        // A submission accepted during a GET needs a subsequent GET. Share that
+        // follow-up across question switches/poll ticks, and await only that GET
+        // so later poll ticks cannot keep the Submit action waiting indefinitely.
+        owner.queued ??= owner.pending.then(() => {
+          owner.queued = null;
+          const full = owner.queuedFull;
+          owner.queuedFull = false;
+          return refresh(full);
+        });
+        return owner.queued;
+      }
+      return refresh(!pendingOnly);
+    },
+    [sessionId, activeQ, questions]
+  );
 
   /**
    * The active problem's attempts, newest first.
@@ -1333,38 +1445,66 @@ export default function ContestPageClient() {
     [allSubmissionsList, activeQLabel]
   );
 
+  // The room holds every problem's history, so moving between problems reads
+  // it again only if the last whole read is a minute old or something failed.
   useEffect(() => {
+    const owner = submissionRefreshRef.current;
+    if (
+      owner?.sessionId === sessionId &&
+      owner.fullAt !== null &&
+      owner.failures === 0 &&
+      performance.now() - owner.fullAt < 60_000
+    )
+      return;
     fetchSubmissions();
   }, [activeQ, sessionId, fetchSubmissions]);
 
   useEffect(() => {
-    const due = () =>
-      shouldPollVerdicts(
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    // One read at a time, each scheduled after the last has answered. A read
+    // that succeeds replaces the list and so restarts this effect; one that
+    // fails is followed by a longer wait here.
+    const arm = () => {
+      const owner = submissionRefreshRef.current;
+      const every = verdictPollDelayMs(
         allSubmissionsList,
         activeQLabel,
         serverNow(),
-        submissionRefreshRef.current?.history.unreachable
+        owner?.history.unreachable
       );
-    if (!due()) return;
-
-    // One interval at the fast step; a slower rate skips steps (B-09).
-    let waited = 0;
-    const interval = setInterval(() => {
-      const every = due();
-      waited += VERDICT_POLL_MS;
-      if (!every) clearInterval(interval);
-      else if (waited >= every) {
-        waited = 0;
-        fetchSubmissions();
-      }
-    }, VERDICT_POLL_MS);
-
-    return () => clearInterval(interval);
+      if (stopped || !every) return;
+      timer = setTimeout(
+        () => void fetchSubmissions(true).then(arm),
+        owner?.failures
+          ? Math.max(every, failedPollDelayMs(owner.failures, owner.retryAfterSeconds))
+          : every
+      );
+    };
+    arm();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, [allSubmissionsList, activeQLabel, fetchSubmissions]);
 
   const toggleExpandAttempt = useCallback((attemptId: string) => {
     setExpandedAttemptId((current) => (current === attemptId ? null : attemptId));
   }, []);
+
+  // Rejudging starts only after the corrected paper is out, and thousands of
+  // attempts take a while to queue: the read made with the new paper can still
+  // get the old verdict, with nothing pending to poll for. Read once more.
+  const fetchSubmissionsRef = useRef(fetchSubmissions);
+  fetchSubmissionsRef.current = fetchSubmissions;
+  useEffect(() => {
+    if (!paperCorrections) return;
+    const timer = setTimeout(
+      () => void fetchSubmissionsRef.current(),
+      60_000 + Math.random() * 60_000
+    );
+    return () => clearTimeout(timer);
+  }, [paperCorrections]);
 
   const prevSubmissionsRef = useRef<SubmissionAttemptRecord[]>([]);
   useEffect(() => {
@@ -1846,6 +1986,32 @@ export default function ContestPageClient() {
     [contest?.end_at, contestPhase, clockSynced]
   );
 
+  // The contest route does not send the scoring rules yet; the candidate's
+  // contest list does. Read it only for a paper whose rules are unknown, and
+  // not with the whole room at once. Without it the wording stays general.
+  const rulesUnknown =
+    contest !== null && !contest.scoring && questions.some((q) => q.judge_engine === "cp");
+  useEffect(() => {
+    if (!rulesUnknown) return;
+    let timer: number;
+    const read = (tries: number, waitMs: number) => {
+      timer = window.setTimeout(async () => {
+        const own = (await listContests().catch(() => [])).find((c) => c.uid === contestId);
+        const scoring = own && readContestScoring(own);
+        if (scoring)
+          setContest((prev) =>
+            prev?.id === contestId && !prev.scoring ? { ...prev, scoring } : prev
+          );
+        else if (tries > 1 && timer) read(tries - 1, 45_000 + Math.random() * 30_000);
+      }, waitMs);
+    };
+    read(3, Math.random() * 20_000);
+    return () => {
+      window.clearTimeout(timer);
+      timer = 0;
+    };
+  }, [rulesUnknown, contestId]);
+
   useEffect(() => {
     if (!entryReady || showTeamLobby) return;
     // The team lobby proved the sign-in is for another contest: only signing
@@ -1962,11 +2128,14 @@ export default function ContestPageClient() {
       setLoadRetryable(true);
       setLoading(false);
       if (autoLoadRetriesRef.current >= MAX_AUTO_LOAD_RETRIES) return;
-      const delay = Math.min(2000 * 2 ** autoLoadRetriesRef.current, 15_000);
+      const delay = jittered(Math.min(2000 * 2 ** autoLoadRetriesRef.current, 15_000));
       autoLoadRetriesRef.current += 1;
       retryTimer = setTimeout(() => setLoadAttempt((n) => n + 1), delay);
     };
 
+    // Loading again behind a paper already on screen: staff corrected it.
+    const paperShown = questions.length > 0 && contest?.id === contestId;
+    const firstPaper = questions.length === 0 && !wholePaperGoneRef.current;
     // Adopt only the completed setup whose exact nonce POST passed the gate.
     let loadedObjectUrls: string[] = [];
 
@@ -1979,7 +2148,7 @@ export default function ContestPageClient() {
     (async () => {
       // `getSession` validates ownership server-side, someone else's session
       // is a 404, not a 403, and syncs the clock offset as a side effect.
-      const live = await getSession(stored.id);
+      const live = entryReply && loadAttempt === 0 ? entryReply : await getSession(stored.id);
       if (!isCurrentLoad()) return;
       unauthorizedAtRef.current = null;
       livePhase = live.phase;
@@ -2035,10 +2204,41 @@ export default function ContestPageClient() {
         setLoading(true);
         return;
       }
-      const paper = await loadContestPaper(
-        contestId,
-        teamRoom ? teamWorkspaceLabels(lobbyState) : undefined
-      );
+      // A round only now known to be solo waits here for its moment instead of
+      // before its entry. After that moment there is nothing left to wait.
+      const wait = teamRoom ? 0 : startWaitMs(readStart(contestId), serverNow());
+      if (wait) {
+        setPaperWait({ progress: null });
+        await new Promise((resume) => setTimeout(resume, wait));
+        if (!isCurrentLoad()) return;
+      }
+      const options = {
+        isCurrent: () => Boolean(isCurrentLoad()),
+        onProgress: (progress: PaperProgress) => {
+          if (isCurrentLoad()) setPaperWait({ progress });
+        },
+      };
+      // Never before the start, and never for a correction to a paper already
+      // on screen, which keeps the reads that can answer "unchanged".
+      const askWhole = firstPaper && !teamRoom && live.phase === "running";
+      const whole = askWhole ? await loadWholePaper(contestId, options) : null;
+      if (askWhole && !whole) {
+        if (!isCurrentLoad()) return;
+        wholePaperGoneRef.current = true;
+        if (entryReply) {
+          // Nothing has confirmed the solo round: ask, as any other entry does.
+          setLobbyState(LOBBY_UNKNOWN);
+          setEntryReply(null);
+          return;
+        }
+      }
+      const paper =
+        whole ??
+        (await loadContestPaper(
+          contestId,
+          teamRoom ? teamWorkspaceLabels(lobbyState) : undefined,
+          options
+        ));
       const index = paper.index;
       const labels = teamRoom ? teamWorkspaceLabels(lobbyState) : null;
       const questions = labels
@@ -2064,11 +2264,15 @@ export default function ContestPageClient() {
 
       const initialReferenceSheet = readReferenceSheet(index.reference_sheet);
       referenceRevisionRef.current = initialReferenceSheet?.revision ?? 0;
+      referenceDueRef.current = whole !== null;
       // The paper on screen is now current as of whatever the last heartbeat
       // reported; a reload triggered by a correction must not retrigger.
       statementRevisionRef.current = lastStatementRevisionRef.current;
-      setContest({
+      const scoring = readContestScoring(index);
+      setContest((prev) => ({
         id: index.uid,
+        // A reloaded paper keeps what an earlier read said.
+        scoring: scoring ?? (prev?.id === index.uid ? prev.scoring : null),
         reference_sheet: initialReferenceSheet,
         title: index.title,
         start_at: index.starts_at,
@@ -2078,8 +2282,10 @@ export default function ContestPageClient() {
         // `allowed_languages` came from a contest endpoint v2 does not have.
         allowed_languages: ["C++23"],
         benchmarked: index.benchmarked === true,
-      });
-      setSelectedLanguage("C++23");
+      }));
+      // Not under an open editor: the room would store the candidate's code
+      // with this language before the drafts below are read.
+      if (!paperShown) setSelectedLanguage("C++23");
       setContestPhase(index.phase);
       // `Date.parse(null)` is NaN, which compares false against everything and
       // would have quietly meant "never rings", right answer, no reasoning.
@@ -2147,11 +2353,17 @@ export default function ContestPageClient() {
         });
       }
       // Every problem, not only the one on screen: see `restorePaper`.
+      const onScreen: Record<string, ScreenDraft> = {};
+      for (const id of paperShown ? unsavedOnDeviceRef.current : []) {
+        const draft = screenDraftRef.current(id);
+        if (draft) onScreen[id] = draft;
+      }
       const restoredPaper = restorePaper(
         localStorage,
         live.uid,
         restoreItems,
-        heldDraftsRef.current
+        heldDraftsRef.current,
+        onScreen
       );
       for (const question of questions) {
         const { workspace, kept, held } = restoredPaper[question.id];
@@ -2192,11 +2404,16 @@ export default function ContestPageClient() {
       setKeptDrafts(keptOnDevice);
       if (restored.length) setHasUnsavedChanges(true);
 
-      setActiveQ(0);
+      const submissions = submissionRefreshRef.current;
+      if (paperShown && submissions && expectRejudge(submissions))
+        setPaperCorrections((n) => n + 1);
+      // The candidate may have changed problem while this was loading.
+      const at = paperShown ? indexAfterReload(questions, activeProblemRef.current) : 0;
+      setActiveQ(at);
       setQuestions(questions);
       if (questions.length > 0) {
         loadedTeamWorkspace.current = workspaceIdentity;
-        loadQuestionWithAnswers(questions[0], answersMap, "C++23");
+        loadQuestionWithAnswers(questions[at], answersMap, "C++23");
         setLoadError(null);
         autoLoadRetriesRef.current = 0;
       } else {
@@ -2272,6 +2489,7 @@ export default function ContestPageClient() {
     teamOwnLabel,
     nativeTeamUnsupported,
     teamProbeResult,
+    entryReply,
   ]);
 
   function loadQuestionWithAnswers(
@@ -2767,7 +2985,7 @@ export default function ContestPageClient() {
     failureToClear: SubmissionFailure | null
   ) {
     for (const ms of delays) {
-      await new Promise<void>((r) => setTimeout(r, ms));
+      await new Promise<void>((r) => setTimeout(r, jittered(ms)));
       if (runVisit !== runVisitRef.current) return;
       try {
         // The run is polled by its own uid, not by scanning the submission
@@ -3264,7 +3482,8 @@ export default function ContestPageClient() {
               ...refusal,
               message:
                 typeof last === "number"
-                  ? heldKeyMessage((last + SUBMIT_SETTLE_MS - serverNow()) / 60_000)
+                  ? (refused.status === 429 ? `${rateLimitWait(refused)} ` : "") +
+                    heldKeyMessage((last + SUBMIT_SETTLE_MS - serverNow()) / 60_000)
                   : refusal.message,
             };
           }
@@ -3368,7 +3587,7 @@ export default function ContestPageClient() {
     }
     // Acceptance is complete; history refresh must not block Finish or hold
     // the POST guard, and its completion must not clear a newer request.
-    await fetchSubmissions();
+    await fetchSubmissions(true);
   }
 
   // Exit teardown: release every OS-level lock and stop proctoring. This MUST run
@@ -3946,6 +4165,8 @@ export default function ContestPageClient() {
 
     let cancelled = false;
     let recheckTimer: ReturnType<typeof setTimeout> | null = null;
+    let quickTimer: ReturnType<typeof setTimeout> | null = null;
+    let quickTries = 0;
     let latestRequest = 0;
     let acceptedSuccess = 0;
     let authExpired = false;
@@ -4014,6 +4235,7 @@ export default function ContestPageClient() {
         const sheet = readReferenceSheet(latest.reference_sheet);
         if ((sheet?.revision ?? 0) !== latest.revision) return;
         referenceRevisionRef.current = latest.revision;
+        referenceDueRef.current = false;
         setContest((prev) => (prev?.id === contestId ? { ...prev, reference_sheet: sheet } : prev));
       } catch (caught) {
         if (
@@ -4054,6 +4276,111 @@ export default function ContestPageClient() {
       }
     };
 
+    /** What a session reply means for the room, whichever request brought it. */
+    const accept = (live: ProctorSession) => {
+      unauthorizedAtRef.current = null;
+      quickTries = 0;
+      // A server reply is stronger evidence than navigator.onLine's hint.
+      setBrowserOnline(true);
+      setHeartbeatState((prev) => onHeartbeatSuccess(prev, Date.now()));
+
+      // The server's word on where we are, once a minute. This corrects any
+      // drift and is authoritative over local deadline arithmetic.
+      setContestPhase(live.phase);
+      setClockSynced(true);
+
+      // An announcement is waiting. Staggered like the reference refresh
+      // below: a thousand clients learning of the same publish within the
+      // same minute must not all fetch on the same tick.
+      if (shouldFetch(seenRevisionRef.current, live.announcement_revision)) {
+        requestedAnnouncementRevision = live.announcement_revision!;
+        if (announcementTimer === null && !announcementFetchInFlightRef.current) {
+          announcementTimer = setTimeout(
+            () => void refreshAnnouncements(),
+            Math.floor(Math.random() * 10_001)
+          );
+        }
+      }
+      // A statement changed under us. Reuse the ordinary paper load rather
+      // than patching markdown in place, so assets and saved answers travel
+      // the same tested path; drafts are autosaved server-side, so the
+      // editor comes back with the candidate's own code. Staggered like the
+      // announcement fetch above: a correction must not have every client
+      // reload on the same tick.
+      if (typeof live.statement_revision === "number") {
+        lastStatementRevisionRef.current = live.statement_revision;
+        if (statementRevisionRef.current === 0) {
+          // First report of the round. The paper on screen was loaded from
+          // this same server moments ago, so adopt it rather than treating
+          // it as a change and reloading the instant anyone opens the room.
+          statementRevisionRef.current = live.statement_revision;
+        } else if (
+          live.statement_revision > statementRevisionRef.current &&
+          statementTimer === null
+        ) {
+          statementTimer = setTimeout(
+            () => {
+              statementTimer = null;
+              // Seen only now: a restart of this effect clears the timer, and
+              // the correction must still be waiting for the next reply.
+              statementRevisionRef.current = lastStatementRevisionRef.current;
+              setLoadAttempt((n) => n + 1);
+            },
+            Math.floor(Math.random() * 10_001)
+          );
+        }
+      }
+      if (live.ends_at) setContest((prev) => (prev ? { ...prev, end_at: live.ends_at! } : prev));
+      if (
+        isBell(
+          { endsAtMs: live.ends_at ? Date.parse(live.ends_at) : null, phase: live.phase },
+          serverNow()
+        )
+      ) {
+        // Through the ref, like the countdown: this effect outlives the
+        // render that created it, and that render's handler has a stale
+        // bell state and a stale draft.
+        expiryHandlerRef.current();
+      } else {
+        // A locally rung bell is provisional. The server, on a clock just
+        // re-synced from this response, says time remains, so it does.
+        setBellRung(false);
+      }
+
+      reopenSessionRef.current(live);
+      if (live.status === "terminated") {
+        terminal = true;
+        setSessionEnded("terminated");
+      } else if (live.status === "submitted") {
+        terminal = true;
+        setSessionEnded("submitted");
+      }
+      if (
+        activeContestIdRef.current === contestId &&
+        (live.ends_at === null || referenceDueRef.current) &&
+        live.status === "active"
+      ) {
+        // Older API deployments omit the revision. Keep the entry preload until the API is upgraded.
+        if (Number.isSafeInteger(live.reference_revision) && live.reference_revision! >= 0) {
+          requestedReferenceRevision = live.reference_revision!;
+          if (requestedReferenceRevision !== referenceRevisionRef.current) {
+            if (referenceTimer === null && !referenceFetchInFlightRef.current) {
+              referenceTimer = setTimeout(
+                () => void refreshReference(),
+                Math.floor(Math.random() * 10_001)
+              );
+            }
+          } else if (referenceTimer !== null) {
+            clearTimeout(referenceTimer);
+            referenceTimer = null;
+          }
+        }
+      } else if (referenceTimer !== null) {
+        clearTimeout(referenceTimer);
+        referenceTimer = null;
+      }
+    };
+
     /**
      * Liveness, and the only way the app learns anything changed.
      *
@@ -4062,109 +4389,24 @@ export default function ContestPageClient() {
      * into a dead session and found out at submit time; the clock never
      * resynced; and a dropped network was invisible because nothing counted
      * the failures.
+     *
+     * After a miss it is sent again within seconds (`heartbeatRetryMs`) until
+     * one succeeds. Those `quick` beats can only clear the outage, not deepen
+     * it: "offline" still means the minute's beats went unanswered.
      */
-    const beat = async () => {
+    const beat = async (quick = false) => {
       if (cancelled || authExpired) return;
+      // One at a time: this beat's own outcome decides whether to retry.
+      if (quickTimer !== null) clearTimeout(quickTimer);
+      quickTimer = null;
       const request = ++latestRequest;
       try {
         const live = await heartbeat(sessionId);
         if (cancelled || authExpired || request !== latestRequest) return;
         acceptedSuccess = request;
 
-        unauthorizedAtRef.current = null;
-        // A server reply is stronger evidence than navigator.onLine's hint.
-        setBrowserOnline(true);
-        setHeartbeatState((prev) => onHeartbeatSuccess(prev, Date.now()));
-
-        // The server's word on where we are, once a minute. This corrects any
-        // drift and is authoritative over local deadline arithmetic.
-        setContestPhase(live.phase);
-        setClockSynced(true);
-
-        // An announcement is waiting. Staggered like the reference refresh
-        // below: a thousand clients learning of the same publish within the
-        // same minute must not all fetch on the same tick.
-        if (shouldFetch(seenRevisionRef.current, live.announcement_revision)) {
-          requestedAnnouncementRevision = live.announcement_revision!;
-          if (announcementTimer === null && !announcementFetchInFlightRef.current) {
-            announcementTimer = setTimeout(
-              () => void refreshAnnouncements(),
-              Math.floor(Math.random() * 10_001)
-            );
-          }
-        }
-        // A statement changed under us. Reuse the ordinary paper load rather
-        // than patching markdown in place, so assets and saved answers travel
-        // the same tested path; drafts are autosaved server-side, so the
-        // editor comes back with the candidate's own code. Staggered like the
-        // announcement fetch above: a correction must not have every client
-        // reload on the same tick.
-        if (typeof live.statement_revision === "number") {
-          lastStatementRevisionRef.current = live.statement_revision;
-          if (statementRevisionRef.current === 0) {
-            // First report of the round. The paper on screen was loaded from
-            // this same server moments ago, so adopt it rather than treating
-            // it as a change and reloading the instant anyone opens the room.
-            statementRevisionRef.current = live.statement_revision;
-          } else if (live.statement_revision > statementRevisionRef.current) {
-            statementRevisionRef.current = live.statement_revision;
-            if (statementTimer === null) {
-              statementTimer = setTimeout(
-                () => setLoadAttempt((n) => n + 1),
-                Math.floor(Math.random() * 10_001)
-              );
-            }
-          }
-        }
-        if (live.ends_at) setContest((prev) => (prev ? { ...prev, end_at: live.ends_at! } : prev));
-        if (
-          isBell(
-            { endsAtMs: live.ends_at ? Date.parse(live.ends_at) : null, phase: live.phase },
-            serverNow()
-          )
-        ) {
-          // Through the ref, like the countdown: this effect outlives the
-          // render that created it, and that render's handler has a stale
-          // bell state and a stale draft.
-          expiryHandlerRef.current();
-        } else {
-          // A locally rung bell is provisional. The server, on a clock just
-          // re-synced from this response, says time remains, so it does.
-          setBellRung(false);
-        }
-
-        reopenSessionRef.current(live);
-        if (live.status === "terminated") {
-          terminal = true;
-          setSessionEnded("terminated");
-        } else if (live.status === "submitted") {
-          terminal = true;
-          setSessionEnded("submitted");
-        }
-        if (
-          activeContestIdRef.current === contestId &&
-          live.ends_at === null &&
-          live.status === "active"
-        ) {
-          // Older API deployments omit the revision. Keep the entry preload until the API is upgraded.
-          if (Number.isSafeInteger(live.reference_revision) && live.reference_revision! >= 0) {
-            requestedReferenceRevision = live.reference_revision!;
-            if (requestedReferenceRevision !== referenceRevisionRef.current) {
-              if (referenceTimer === null && !referenceFetchInFlightRef.current) {
-                referenceTimer = setTimeout(
-                  () => void refreshReference(),
-                  Math.floor(Math.random() * 10_001)
-                );
-              }
-            } else if (referenceTimer !== null) {
-              clearTimeout(referenceTimer);
-              referenceTimer = null;
-            }
-          }
-        } else if (referenceTimer !== null) {
-          clearTimeout(referenceTimer);
-          referenceTimer = null;
-        }
+        lastReplyRef.current = { live, at: performance.now() };
+        accept(live);
       } catch (caught) {
         if (cancelled || authExpired) return;
         if (caught instanceof ProctorApiError && caught.code === "SESSION_DEVICE_MISMATCH") {
@@ -4181,8 +4423,12 @@ export default function ContestPageClient() {
           return;
         }
         if (request !== latestRequest) return;
-        setHeartbeatState(onHeartbeatFailure);
+        if (!quick) setHeartbeatState(onHeartbeatFailure);
+        retrySoon(caught instanceof ProctorApiError ? caught : null);
       }
+    };
+    const retrySoon = (missed: ProctorApiError | null) => {
+      quickTimer = setTimeout(() => void beat(true), heartbeatRetryMs(quickTries++, missed));
     };
 
     // `beat` is defined above; expose it now that it exists.
@@ -4202,9 +4448,17 @@ export default function ContestPageClient() {
       if (!cancelled && !authExpired) unauthorized(caught);
     };
     // A browser "offline" hint suppresses only the immediate request. The
-    // minute poll still checks for recovery if an online event never arrives.
-    if (browserOnline) void beat();
-    const id = setInterval(() => void beat(), 60_000);
+    // quick retries still find a recovery whose online event never arrives.
+    //
+    // This effect starts again when the paper arrives and when the connection
+    // returns. A reply only seconds old is applied again, which restores the
+    // timers cleared below, instead of asking the server the same question.
+    if (!browserOnline) lastReplyRef.current = null;
+    const last = lastReplyRef.current;
+    if (last?.live.uid === sessionId && performance.now() - last.at < 30_000) accept(last.live);
+    else if (browserOnline) void beat();
+    else retrySoon(null);
+    const stopBeats = repeatInSlot(sessionId, 60_000, () => void beat());
     return () => {
       cancelled = true;
       if (referenceTimer !== null) clearTimeout(referenceTimer);
@@ -4212,8 +4466,9 @@ export default function ContestPageClient() {
       if (statementTimer !== null) clearTimeout(statementTimer);
       if (retryBeatRef.current === retry) retryBeatRef.current = () => {};
       authRefusedRef.current = () => {};
-      clearInterval(id);
+      stopBeats();
       if (recheckTimer) clearTimeout(recheckTimer);
+      if (quickTimer) clearTimeout(quickTimer);
     };
     // Recheck immediately on reconnect; ignore the previous connection's replies.
   }, [sessionId, contestId, contest?.id, router, browserOnline]);
@@ -4335,10 +4590,10 @@ export default function ContestPageClient() {
         draftBackupFlightRef.current = false;
       }
     };
-    const id = setInterval(() => void backup(), DRAFT_BACKUP_MS);
+    const stopBackups = repeatInSlot(sessionId, DRAFT_BACKUP_MS, () => void backup());
     return () => {
       cancelled = true;
-      clearInterval(id);
+      stopBackups();
     };
   }, [sessionId, questions]);
 
@@ -5274,6 +5529,25 @@ export default function ContestPageClient() {
     sessionId,
   ]);
 
+  // For a corrected paper: what the editor holds, not what was last stored.
+  screenDraftRef.current = (id) => {
+    const latest = latestActiveDraftRef.current;
+    const live = latest?.sessionId === sessionId && latest.questionId === id ? latest : null;
+    const files = live?.files ?? questionFiles[id];
+    if (!files) return null;
+    return {
+      workspace: {
+        files,
+        activeFileId: live?.fileId ?? questionActiveFile[id] ?? files[0]?.id ?? "",
+        entrypoint: live?.entrypoint ?? questionEntrypoints[id],
+        language: live?.language ?? savedAnswers[id]?.language ?? toLanguageId(selectedLanguage),
+        recovered: false,
+        superseded: false,
+      },
+      kept: keptDrafts[id] ?? null,
+    };
+  };
+
   // The local buffer is the only persistence. Written on every change rather
   // than debounced: a localStorage write costs nothing, and the debounce only
   // ever existed to rate-limit the network call that no longer happens.
@@ -5308,7 +5582,8 @@ export default function ContestPageClient() {
               statementPath: currentQuestion.cxxprobe.statement.path,
               assets: currentQuestion.cxxprobe.assets,
             }
-          : undefined
+          : undefined,
+        { latexCode: currentQuestion?.judge_engine === "cp" }
       ),
     [activeProblemTab, currentDescriptionMd, currentQuestion, problemSections]
   );
@@ -5671,6 +5946,57 @@ export default function ContestPageClient() {
     submissionsByQuestion,
     unsavedOnDevice,
   ]);
+  // ICPC and IOI: the rules on screen, and an IOI candidate's best scores. The
+  // board counts the best single submission, not the latest one.
+  const classic = classicMode(contest?.scoring, questions);
+  const penaltyMinutes = contest?.scoring?.penaltyMinutes ?? null;
+  const rules = useMemo(
+    () =>
+      classic.mode
+        ? [...contestRules(classic.mode, classic.confirmed, penaltyMinutes), NOT_AUTO_SUBMITTED]
+        : undefined,
+    [classic.mode, classic.confirmed, penaltyMinutes]
+  );
+  const historyKnown =
+    submissionHistoryStatus === "available" || submissionHistoryStatus === "stale";
+  const showScores = classic.mode === "ioi" && historyKnown;
+  const bestScores = useMemo(
+    () =>
+      Object.fromEntries(
+        showScores ? questions.map((q) => [q.id, bestScore(submissionsByQuestion[q.id] ?? [])]) : []
+      ),
+    [showScores, questions, submissionsByQuestion]
+  );
+  const railStatus = useMemo(() => {
+    if (!showScores) return questionStatusMap;
+    return Object.fromEntries(
+      questions.map((q) => {
+        const status = questionStatusMap[q.id];
+        const best = bestScores[q.id];
+        if (!best) return [q.id, status];
+        const points = outOf(best.score, q.points);
+        // Partial points are a result, not a fault to review.
+        return [
+          q.id,
+          status.shortLabel === "Review" && best.score > 0
+            ? { ...status, label: `Best score ${points}`, shortLabel: "Partial", points }
+            : { ...status, label: `${status.label}, best score ${points}`, points },
+        ];
+      })
+    );
+  }, [showScores, questionStatusMap, bestScores, questions]);
+  const totalScore = showScores
+    ? outOf(
+        questions.reduce((sum, q) => sum + (bestScores[q.id]?.score ?? 0), 0),
+        questions.reduce((sum, q) => sum + (q.points ?? 0), 0)
+      )
+    : null;
+  const notSubmitted = historyKnown
+    ? questions
+        .map((q, i) => (submissionsByQuestion[q.id]?.length ? "" : problemLetter(q, i)))
+        .filter(Boolean)
+        .join(", ")
+    : null;
   const attemptedQuestionCount = questions.filter(
     (q) => (submissionsByQuestion[q.id] ?? []).length > 0
   ).length;
@@ -5902,8 +6228,13 @@ export default function ContestPageClient() {
   // unlocked direct-entry back to onboarding, render a neutral securing screen.
   // Never flash the contest UI before lockdown is confirmed engaged.
   if (!entryReady && timeUpState === "idle") {
+    const waiting = paperWait && paperWaitCopy(paperWait.progress);
     return (
-      <BootScreen label="Securing session…" onExit={() => void redirectAfterRelease("/home")} />
+      <BootScreen
+        label={waiting?.label ?? "Securing session…"}
+        detail={waiting?.detail}
+        onExit={() => void redirectAfterRelease("/home")}
+      />
     );
   }
 
@@ -6041,7 +6372,7 @@ export default function ContestPageClient() {
     );
 
   if (loading && !renderTeamLobby) {
-    const phase = entryWaitPhase(bootWaitedMs);
+    const phase = paperWait ? paperWaitCopy(paperWait.progress) : entryWaitPhase(bootWaitedMs);
     return withHelp(
       <BootScreen
         label={phase.label}
@@ -6171,6 +6502,7 @@ export default function ContestPageClient() {
               </>
             }
             contest={contest}
+            rules={rules}
             clock={clock}
             handleContestExpiry={onContestExpiry}
             setShowSupportModal={setShowSupportChat}
@@ -6195,6 +6527,9 @@ export default function ContestPageClient() {
               hasAccepted: (submissionsByQuestion[q.id] ?? []).some(
                 (sub) => (sub.final_verdict ?? sub.status) === "AC"
               ),
+              bestScore: bestScores[q.id]
+                ? outOf(bestScores[q.id]!.score, questions.find((x) => x.id === q.id)?.points)
+                : undefined,
             }))}
             finishDraftStatus={
               unsavedOnDevice.length
@@ -6330,7 +6665,8 @@ export default function ContestPageClient() {
                   switchQuestion={onSwitchQuestion}
                   sidebarCollapsed={sidebarCollapsed}
                   setSidebarCollapsed={setSidebarCollapsed}
-                  questionStatusMap={questionStatusMap}
+                  questionStatusMap={railStatus}
+                  totalScore={totalScore}
                   acceptedQuestionCount={acceptedQuestionCount}
                   cameraPreviewAvailable={Boolean(cameraStream ?? cameraError)}
                   cameraPreviewVisible={!cameraCollapsed && Boolean(cameraStream ?? cameraError)}
@@ -6380,6 +6716,9 @@ export default function ContestPageClient() {
                   activeQ={activeQ}
                   problemBodyHtml={problemBodyHtml}
                   handleProblemBodyClick={handleProblemBodyClick}
+                  classicMode={classic.mode}
+                  rulesConfirmed={classic.confirmed}
+                  penaltyMinutes={penaltyMinutes}
                 />
                 <WorkspaceResizeHandle
                   className="contest-splitter"
@@ -6466,6 +6805,13 @@ export default function ContestPageClient() {
                       container="section"
                       title="Your code is not saved"
                       description={`This device refused to store your draft (storage full or blocked). Your code is still in the editor: do not reload or close this window. Saving is retried on every change.${Object.keys(keptDrafts).length ? " Discarding kept copies of your code frees space on this device." : ""}`}
+                    />
+                  )}
+                  {classic.mode && !editorLocked && (
+                    <SubmitReminder
+                      clock={clock}
+                      announceAtStart={classic.confirmed}
+                      notSubmitted={notSubmitted}
                     />
                   )}
                   <EditorPanel
@@ -6557,6 +6903,9 @@ export default function ContestPageClient() {
                  need to -- the candidate is reading both a few inches up. */
                     sampleExamples={questions[activeQ]?.samples}
                     cpInteractive={Boolean(questions[activeQ]?.cp?.interactive)}
+                    sampleTests={questions[activeQ]?.cp?.sample_tests}
+                    bestScore={bestScores[activeQLabel]}
+                    worth={questions[activeQ]?.points}
                     sampleTestCount={questions[activeQ]?.cp?.sample_count ?? 0}
                     cpScoring={
                       questions[activeQ]?.judge_engine === "cp"

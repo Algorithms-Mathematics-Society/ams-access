@@ -90,6 +90,7 @@ export function toAttemptRecords(submissions: SubmissionResult[]): AttemptRecord
       status: normalizeStatus(submission.status),
       final_verdict: submission.verdict,
       score: submission.score,
+      total_count: submission.total_count,
       runtime_ms: submission.max_runtime_ms,
       memory_kb: submission.max_memory_kb,
       error_message: submission.error_message ?? null,
@@ -206,6 +207,66 @@ export async function refreshSubmissionHistory(
     }
   }
   return [...history.rows.values()];
+}
+
+/**
+ * The verdict poll's read: only the problems with a pending row, and only as
+ * many of their newest rows as it takes to reach the oldest pending one. A
+ * session's full history is up to 200 judged rows with their tests, which is
+ * what every two seconds of waiting used to cost.
+ *
+ * `accepted` are receipts no history reply has included yet; they are the
+ * newest of their problem. False when a pending row was not in the reply (the
+ * same candidate submitted from another device, or the row is out of reach):
+ * the caller then reads the whole history, which knows how to settle those.
+ */
+export async function refreshPendingSubmissions(
+  history: SubmissionHistory,
+  accepted: readonly { id: string; problem_id: string }[],
+  limit: number,
+  list: (problemLabel: string, limit: number) => Promise<SubmissionResult[]>
+): Promise<boolean> {
+  const rows = [...history.rows.values()];
+  const unseen = accepted.filter((receipt) => !history.rows.has(receipt.id));
+  const pending = rows.filter(
+    (row) => isPendingStatus(row.status) && !history.unreachable.has(row.uid)
+  );
+  const labels = new Set([
+    ...pending.map((row) => row.problem_label ?? ""),
+    ...unseen.map((receipt) => receipt.problem_id),
+  ]);
+  let complete = true;
+  for (const label of labels) {
+    if (!label) return false;
+    const own = pending.filter((row) => row.problem_label === label);
+    const oldest = Math.min(...own.map((row) => Date.parse(row.created_at)));
+    const fresh = unseen.filter((receipt) => receipt.problem_id === label);
+    const newer = rows.filter(
+      (row) => row.problem_label === label && Date.parse(row.created_at) >= oldest
+    );
+    const wanted = Math.min(limit, Math.max(1, newer.length + fresh.length));
+    const page = await list(label, wanted);
+    for (const row of page) history.rows.set(row.uid, row);
+    const held = new Set(page.map((row) => row.uid));
+    if (own.some((row) => !held.has(row.uid)) || fresh.some((receipt) => !held.has(receipt.id)))
+      complete = false;
+  }
+  return complete;
+}
+
+/**
+ * Staff replaced a problem's version, so attempts already judged may be judged
+ * again. A read narrowed to the pending ones cannot notice that (see
+ * `session_submissions` in ams-api): the next one reads everything, the
+ * problems whose older attempts were read once included.
+ *
+ * False when nothing here has been judged, so there is nothing to ask about.
+ */
+export function expectRejudge(owner: { fullAt: number | null; history: SubmissionHistory }) {
+  if (owner.history.rows.size === 0) return false;
+  owner.fullAt = null;
+  owner.history.backfilled.clear();
+  return true;
 }
 
 /** Reuse results from list refreshes without discarding separately polled runs. */

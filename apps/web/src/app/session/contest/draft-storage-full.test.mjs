@@ -71,11 +71,10 @@ function room() {
     noteDraftConfirmed: answerBuffer.noteConfirmed,
     readDraftRecords: answerBuffer.readRecords,
     useEffect: (f) => void f(),
-    setInterval: (f) => {
+    repeatInSlot: (_session, _period, f) => {
       tick = f;
-      return 1;
+      return () => {};
     },
-    clearInterval: () => {},
   });
   const context = {
     ...shared,

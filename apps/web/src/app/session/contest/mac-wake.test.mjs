@@ -101,8 +101,8 @@ function harness(options = {}) {
       vm.runInNewContext(code, context);
     },
     heartbeatEnded: (status) => {
-      const from = source.indexOf('        if (live.status === "terminated")');
-      const to = source.indexOf("        if (", from + 12);
+      const from = source.indexOf('      if (live.status === "terminated")');
+      const to = source.indexOf("      if (\n", from + 12);
       vm.runInNewContext(source.slice(from, to), {
         live: { status },
         terminal: false,

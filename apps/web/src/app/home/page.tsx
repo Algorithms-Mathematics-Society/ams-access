@@ -2,7 +2,7 @@
 
 import { CloseAppButton } from "@/components/CloseAppButton";
 
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 
 import {
@@ -103,6 +103,22 @@ import {
 import { deriveContestantReadiness } from "./components/readiness-context";
 import { flushNativeEvents } from "@/lib/native-events";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
+import type { HomeUpdateOffer as HomeOffer } from "@/components/AppUpdate";
+
+// Only the desktop app can update itself, and only that app loads this.
+const HomeUpdateOffer = lazy<typeof HomeOffer>(() =>
+  import("@/components/AppUpdate").then(
+    (module) => ({ default: module.HomeUpdateOffer }),
+    () => ({ default: () => null })
+  )
+);
+
+/** An update that is waiting must not hold up setup, and setup never waits for this. */
+function cancelWaitingUpdate() {
+  void import("@/lib/setup-open")
+    .then((setup) => setup.cancelWaitingUpdate(window.__TAURI__))
+    .catch(() => {});
+}
 
 /** The participant API's contest shape, in the one the home UI already reads.
  *
@@ -576,6 +592,7 @@ export default function HomePage() {
       try {
         if (!resuming) clearSetupHandoff(sessionStorage);
         setupAttemptId(sessionStorage, contestId, () => crypto.randomUUID(), !resuming);
+        cancelWaitingUpdate();
         router.push(`/session/onboarding?contestId=${encodeURIComponent(contestId)}`);
         return "navigating" as const;
       } catch {
@@ -1164,6 +1181,14 @@ export default function HomePage() {
     (!hasToken() ||
       (invitedContestsQuery.error instanceof ProctorApiError &&
         invitedContestsQuery.error.status === 401));
+  // The update offer needs the server's own list and no exam session that may
+  // still be open. Anything less counts as no answer, and hides it.
+  const openSession =
+    activeSession && !contests.some((c) => c.id === activeSession.contest_id && c.is_practice);
+  const contestsForUpdate =
+    signInExpired || openSession || !invitedContestsQuery.data || invitedContestsQuery.error
+      ? null
+      : contests;
   const contestsPanel = signInExpired ? (
     <Banner
       key="contests"
@@ -1259,10 +1284,18 @@ export default function HomePage() {
                 theme={theme}
                 onResolve={(key) => setActiveResolveModal(key)}
                 context={contestantReadiness}
-                onPracticeRun={() => router.push("/session/onboarding?mode=dry-run")}
+                onPracticeRun={() => {
+                  cancelWaitingUpdate();
+                  router.push("/session/onboarding?mode=dry-run");
+                }}
               />
             }
           >
+            {identityHydrated && hasNativeBridge() && (
+              <Suspense fallback={null}>
+                <HomeUpdateOffer contests={contestsForUpdate} />
+              </Suspense>
+            )}
             {sessionMoved && (
               <Banner
                 status="warning"

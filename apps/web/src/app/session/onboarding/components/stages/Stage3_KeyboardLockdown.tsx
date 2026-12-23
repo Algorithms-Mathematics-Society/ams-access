@@ -196,16 +196,17 @@ export function Stage3_KeyboardLockdown({
         <VStack gap={2}>
           <Text color="secondary">1. Select Open System Settings below.</Text>
           <Text color="secondary">
-            2. In Privacy &amp; Security → {paneName}, turn on AMS Access. If it is not listed,
-            select +, choose AMS Access from Applications, and turn it on.
+            2. In Privacy &amp; Security → {paneName}, turn on AMS Access. If it is not listed, add
+            it with + from Applications. On macOS 12 this is Security &amp; Privacy: click the lock
+            first.
           </Text>
           <Text color="secondary">
-            3. Come back here. The check runs again automatically every few seconds. If it still
-            fails, quit and reopen AMS Access so macOS applies the permission.
+            3. Come back here. The check repeats every few seconds. If it still fails, quit and
+            reopen AMS Access so macOS applies the permission.
           </Text>
           <Text color="secondary">
-            If AMS Access is already switched on, select it, click –, add it again with +, then quit
-            and reopen.
+            If it is already on, remove it with the minus button, add it again with +, then quit and
+            reopen.
           </Text>
         </VStack>
         <HStack gap={3} wrap="wrap">

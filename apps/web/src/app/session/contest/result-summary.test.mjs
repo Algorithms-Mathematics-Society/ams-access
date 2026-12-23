@@ -9,6 +9,7 @@ import {
   failedTestTitle,
   failedTestNote,
 } from "./result-summary.ts";
+import * as classicScoring from "./classic-scoring.ts";
 import { outputText } from "./execution-output.ts";
 import { contestTimestamp, clockDifferenceMessage } from "./contest-information.ts";
 
@@ -82,7 +83,8 @@ function renderedPanel(props) {
         };
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "../result-summary")
-        return { resultSummary, candidateCheckFailed, RUN_FAILED_NOTE };
+        return { resultSummary, candidateCheckFailed, pointsLabel, RUN_FAILED_NOTE };
+      if (name === "../classic-scoring") return classicScoring;
       if (name === "../sample-join") return { sampleOrdinals: () => [], exampleFor: () => null };
       if (name === "../memory-label")
         return { memoryLabel: (kb) => (kb > 0 ? `${Math.round(kb / 1024)} MB` : null) };
@@ -123,6 +125,37 @@ test("actual panel does not blame a broken source rule for an infrastructure err
   });
   assert.match(text, /Judging could not be completed/);
   assert.doesNotMatch(text, /A source rule was broken/);
+});
+
+// An ICPC judge stops at the first failure, so its rows are not the test set.
+test("actual panel counts a Polygon submission against the real number of tests", () => {
+  const rows = ["AC", "AC", "WA"].map((verdict, i) => ({ verdict, testcase_no: i + 1 }));
+  const text = renderedPanel({
+    verdict: "WA",
+    tests: rows,
+    submitted: true,
+    cpScoring: "icpc",
+    totalTests: 50,
+  });
+  assert.match(text, /2 of 50 tests passed, then judging stopped/);
+  assert.doesNotMatch(text, /2\s*\/\s*3/);
+  // Any other problem keeps its own count.
+  assert.match(
+    renderedPanel({ verdict: "WA", tests: rows, submitted: true }),
+    /2\s*\/\s*3\s+passed/
+  );
+});
+test("actual panel labels IOI points as this attempt's, not the problem's result", () => {
+  const text = renderedPanel({
+    verdict: "WA",
+    tests: [{ verdict: "AC" }, { verdict: "WA" }, { verdict: "SK" }],
+    submitted: true,
+    cpScoring: "ioi",
+    points: 40,
+    totalTests: 3,
+  });
+  assert.match(text, /This attempt:\s+40 points/);
+  assert.match(text, /1 of 3 tests passed, 1 not run/);
 });
 
 test("IOI points read as a score, not as a float", () => {

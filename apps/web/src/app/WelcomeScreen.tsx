@@ -16,7 +16,7 @@ interface WelcomeScreenProps {
 }
 
 const steps = [
-  { number: "01", title: "Sign in", detail: "Use your organizer’s credentials." },
+  { number: "01", title: "Sign in", detail: "Use the details from your organizer." },
   { number: "02", title: "Check your setup", detail: "Prepare your camera and device." },
   { number: "03", title: "Enter your contest", detail: "Review the schedule and entry checks." },
 ];

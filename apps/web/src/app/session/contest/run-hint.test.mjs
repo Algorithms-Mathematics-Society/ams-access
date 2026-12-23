@@ -37,6 +37,21 @@ test("the pre-Run hint says what a Run checks in each case", () => {
   );
 });
 
+// cp-judge runs test 1 only for a Run of a Polygon problem without samples
+// (judge.py `_icpc`, `samples_only`): "the hidden tests" promised all of them.
+test("a Polygon problem without samples says its Run covers the first test only", () => {
+  const hint = emptyRunHint({
+    custom: false,
+    showRun: true,
+    noExamples: true,
+    sampleTests: 0,
+    cp: true,
+  });
+  assert.match(hint, /the first test only/);
+  assert.match(hint, /not a submission/);
+  assert.doesNotMatch(hint, /hidden tests/);
+});
+
 test("the room passes the problem's sample test count to the results panel", () => {
   const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
   assert.match(client, /sampleTestCount=\{questions\[activeQ\]\?\.cp\?\.sample_count \?\? 0\}/);

@@ -599,6 +599,7 @@ test("entering at the bell resumes the attempt the candidate armed with", () => 
     },
     sessionStorage: {},
     crypto: { randomUUID: () => "attempt" },
+    cancelWaitingUpdate() {},
     router: { push: (path) => calls.push(path) },
     setResumeStatus: (message) => calls.push(message),
   };
@@ -639,6 +640,7 @@ test("Enter owns one navigation and cannot reuse an old attempt when fresh persi
       },
       sessionStorage: {},
       crypto: { randomUUID: () => "fresh-attempt" },
+      cancelWaitingUpdate() {},
       router: { push: (path) => calls.push(path) },
       setResumeStatus: (message) => calls.push(message),
     };

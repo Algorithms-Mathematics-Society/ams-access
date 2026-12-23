@@ -15,12 +15,16 @@
  */
 
 import {
+  ENTRY_TIMEOUT_MS,
   fetchProblemAsset,
   getContest,
   getProblem,
+  request,
   type ContestIndex,
   type ProblemProjection,
+  type ProctorSession,
 } from "@/lib/proctor-api";
+import { jitteredDelayMs } from "@/lib/retry-jitter";
 import type { CandidateQuestion } from "./candidate-question-projection";
 import { parseCpQuestionInfo } from "./cp-question";
 
@@ -174,6 +178,140 @@ export function toCandidateQuestion(
   };
 }
 
+/** How many problems, and images of one problem, are read at once. */
+const AT_ONCE = 3;
+async function inLanes(count: number, run: (at: number) => Promise<void>): Promise<void> {
+  let next = 0;
+  const lane = async () => {
+    while (next < count) await run(next++);
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, lane));
+}
+export type PaperProgress = {
+  loaded: number;
+  total: number;
+  /** Why the last request is being repeated, or null while all is well. */
+  trouble: "busy" | "offline" | null;
+};
+type PaperOptions = {
+  /** False once the screen no longer wants the paper: nothing more is sent. */
+  isCurrent?: () => boolean;
+  onProgress?: (progress: PaperProgress) => void;
+};
+
+/**
+ * Whether an entry reply is a session's first contact with the running
+ * contest. The server stamps `started_at` at that moment, so it is seconds
+ * old here and older for anyone coming back.
+ *
+ * For such an entry the session read that used to follow is redundant: the
+ * server builds both replies with the same function, the entry has just
+ * activated the session, and the one check the read adds (which device holds
+ * the session) applies only once a session has been resumed.
+ */
+export function isFirstEntry(session: ProctorSession): boolean {
+  const age = Date.parse(session.server_time) - Date.parse(session.started_at ?? "");
+  return (
+    session.status === "active" &&
+    session.phase === "running" &&
+    session.resume_count === 0 &&
+    age >= 0 &&
+    age < 30_000
+  );
+}
+
+/** Repeats a request the server was too busy for, or that never arrived, until
+ * it is answered. Any other refusal is an answer, and is thrown. */
+export async function patiently<T>(
+  read: () => Promise<T>,
+  isCurrent: () => boolean,
+  onTrouble: (trouble: PaperProgress["trouble"]) => void
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await read();
+    } catch (error) {
+      const failed = error as { status?: number; retryAfterSeconds?: number } | null;
+      const status = failed?.status;
+      const passing =
+        status === 0 || status === 408 || status === 429 || (status !== undefined && status >= 500);
+      if (!passing || !isCurrent()) throw error;
+      onTrouble(status === 0 ? "offline" : "busy");
+      const wait = jitteredDelayMs(attempt, {
+        baseMs: 1000,
+        capMs: 15_000,
+        floorMs: 500,
+        random: Math.random,
+      });
+      // Retry-After is a floor, with the random part on top: a room told the
+      // same number must not come back together.
+      await new Promise((resume) =>
+        setTimeout(resume, Math.min(failed?.retryAfterSeconds ?? 0, 60) * 1000 + wait)
+      );
+      if (!isCurrent()) throw error;
+    }
+  }
+}
+
+/**
+ * The whole paper in one reply, for the first load of a solo contest.
+ *
+ * Null when the server does not offer it: an older one, or a team round (both
+ * 404). Also null for a refusal the older routes word better, an unreadable
+ * reply, and a link too slow to bring it all inside one request twice over.
+ * The caller then reads the index and each problem as before.
+ *
+ * The reply carries no reference sheet; see `referenceDueRef` in the room.
+ */
+export async function loadWholePaper(
+  contestUid: string,
+  { isCurrent = () => true, onProgress }: PaperOptions = {}
+): Promise<{ index: ContestIndex; questions: CandidateQuestion[] } | null> {
+  let loaded = 0;
+  let timeouts = 0;
+  type WholePaper = {
+    contest?: ContestIndex;
+    problems?: { label: string; problem: ProblemProjection }[];
+  };
+  const paper = await patiently<WholePaper | null>(
+    async () => {
+      try {
+        return await request<WholePaper>(
+          "GET",
+          `/participant/contests/${encodeURIComponent(contestUid)}/paper`,
+          undefined,
+          ENTRY_TIMEOUT_MS
+        );
+      } catch (error) {
+        const { status, code } = error as { status?: number; code?: string };
+        if (status === 403 || status === 404 || status === 405) return null;
+        if (code === "TIMEOUT" && ++timeouts > 1) return null;
+        throw error;
+      }
+    },
+    isCurrent,
+    (trouble) => onProgress?.({ loaded: 0, total: 0, trouble })
+  );
+  if (!paper?.contest || !Array.isArray(paper.problems)) return null;
+  const { contest: index, problems } = paper;
+  const report = () => onProgress?.({ loaded, total: problems.length, trouble: null });
+  report();
+  const questions: CandidateQuestion[] = [];
+  const show = async (at: number) => {
+    if (!isCurrent()) return;
+    const { problem } = problems[at];
+    const urls = await loadStatementAssets(contestUid, problem);
+    questions[at] = toCandidateQuestion(problem, at, contestUid, urls);
+    loaded += 1;
+    report();
+  };
+  if (problems.length) await show(0);
+  // The images are the only requests left, a few at a time as before.
+  await inLanes(problems.length - 1, (at) => show(at + 1));
+  // Left half way: hand back what was read, so the caller releases its images.
+  return { index, questions: questions.filter(Boolean) };
+}
+
 /** The whole paper: the contest index, and every problem in label order.
  *
  * The index is returned rather than discarded because it carries `ends_at`,
@@ -182,53 +320,75 @@ export function toCandidateQuestion(
  * the room asked a *staff* route for the same thing, unauthenticated, which
  * 403'd, which is why every candidate got a fabricated one-hour timer.
  *
- * All statements are fetched concurrently and awaited together. A contest is
- * a handful of problems, so the round trips overlap into roughly one, and the
- * room needs the full list before it can render its problem tabs anyway,
- * arriving progressively would only let a candidate click a tab that has no
- * statement behind it yet.
+ * The first problem is read alone, then the others a few at a time, and all
+ * are awaited together: the room needs the full list before it can render its
+ * problem tabs, arriving progressively would only let a candidate click a tab
+ * that has no statement behind it yet. A busy server is waited out here, one
+ * request at a time, so what has already arrived is never asked for again.
  */
 export async function loadContestPaper(
   contestUid: string,
-  problemLabel?: string | readonly string[]
+  problemLabel?: string | readonly string[],
+  { isCurrent = () => true, onProgress }: PaperOptions = {}
 ): Promise<{ index: ContestIndex; questions: CandidateQuestion[] }> {
-  let index = await getContest(contestUid);
-  let projections = await Promise.all(
-    index.problems
+  let loaded = 0;
+  let total = 0;
+  const report = (trouble: PaperProgress["trouble"] = null) =>
+    onProgress?.({ loaded, total, trouble });
+  const readIndex = () => patiently(() => getContest(contestUid), isCurrent, report);
+  const readProblems = async (index: ContestIndex) => {
+    const labels = index.problems
+      .map((problem) => problem.label)
       .filter(
-        (problem) =>
+        (label) =>
           !problemLabel ||
-          (typeof problemLabel === "string"
-            ? problem.label === problemLabel
-            : problemLabel.includes(problem.label))
-      )
-      .map((problem) => getProblem(contestUid, problem.label))
-  );
+          (typeof problemLabel === "string" ? label === problemLabel : problemLabel.includes(label))
+      );
+    loaded = 0;
+    total = labels.length;
+    report();
+    const read: { projection: ProblemProjection; urls: Map<string, string> }[] = [];
+    let failed = false;
+    const readOne = async (at: number) => {
+      if (failed || !isCurrent()) return;
+      const projection = await patiently(
+        () => getProblem(contestUid, labels[at]),
+        () => !failed && isCurrent(),
+        report
+      );
+      const urls = await loadStatementAssets(contestUid, projection);
+      if (failed) return void urls.forEach((url) => URL.revokeObjectURL(url));
+      read[at] = { projection, urls };
+      loaded += 1;
+      report();
+    };
+    try {
+      if (total) await readOne(0);
+      await inLanes(total - 1, (at) => readOne(at + 1));
+      if (loaded < total) throw new DOMException("The paper is no longer wanted.", "AbortError");
+    } catch (error) {
+      failed = true;
+      for (const problem of read) problem?.urls.forEach((url) => URL.revokeObjectURL(url));
+      throw error;
+    }
+    return read;
+  };
+
+  let index = await readIndex();
+  let problems = await readProblems(index);
   // Statements are available only once the contest starts. If the index was
   // fetched just before that boundary, pick up the final published reference
   // and running clock before mounting the workspace. Normal entry stays one call.
   if (index.phase === "verification" || index.phase === "before_window") {
-    index = await getContest(contestUid);
+    for (const problem of problems) problem.urls.forEach((url) => URL.revokeObjectURL(url));
+    index = await readIndex();
     // Keep the paper aligned if the organizer also finalized its problem list.
-    projections = await Promise.all(
-      index.problems
-        .filter(
-          (problem) =>
-            !problemLabel ||
-            (typeof problemLabel === "string"
-              ? problem.label === problemLabel
-              : problemLabel.includes(problem.label))
-        )
-        .map((problem) => getProblem(contestUid, problem.label))
-    );
+    problems = await readProblems(index);
   }
-  const assetUrls = await Promise.all(
-    projections.map((projection) => loadStatementAssets(contestUid, projection))
-  );
   return {
     index,
-    questions: projections.map((projection, i) =>
-      toCandidateQuestion(projection, i, contestUid, assetUrls[i])
+    questions: problems.map(({ projection, urls }, i) =>
+      toCandidateQuestion(projection, i, contestUid, urls)
     ),
   };
 }
@@ -256,12 +416,10 @@ export async function loadStatementAssets(
   const assets = projection.assets ?? [];
   if (assets.length === 0) return urls;
 
-  const blobs = await Promise.all(
-    assets.map((asset) => fetchProblemAsset(contestUid, projection.label, asset.sha256))
-  );
-  assets.forEach((asset, i) => {
-    const blob = blobs[i];
-    if (blob) urls.set(asset.sha256, URL.createObjectURL(blob));
+  await inLanes(assets.length, async (i) => {
+    const { sha256 } = assets[i];
+    const blob = await fetchProblemAsset(contestUid, projection.label, sha256);
+    if (blob) urls.set(sha256, URL.createObjectURL(blob));
   });
   return urls;
 }

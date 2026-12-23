@@ -5,7 +5,16 @@ import { supportsNativeTeamPlatform } from "@/lib/team-platform";
 import { entryProgressLabel } from "./entry-progress";
 import { CloseAppButton } from "@/components/CloseAppButton";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { BatteryStatus } from "../contest/components/BatteryStatus";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@astryxdesign/core/AppShell";
@@ -95,6 +104,7 @@ import {
   type SetupAccess,
 } from "./setup-authorization";
 import { markSetupHandoff, clearSetupHandoff } from "./setup-handoff";
+import { noteStart } from "../contest/start-slot";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 import {
   setupGateFooter,
@@ -111,7 +121,6 @@ import {
   type FaceReviewContext,
 } from "./face-review";
 import { ProgressBar } from "./components/ProgressBar";
-import { DryRunSummary } from "./components/DryRunSummary";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { AccessLogo } from "@/components/AccessLogo";
 
@@ -199,8 +208,20 @@ declare const window: Window & {
 
 // ─── Main orchestrator ────────────────────────────────────────────────────────
 
+// Only the end of a practice run shows it.
+const DryRunSummary = lazy(() =>
+  import("./components/DryRunSummary").then((module) => ({ default: module.DryRunSummary }))
+);
+
 export default function OnboardingPage() {
   const router = useRouter();
+  // No update may start while setup is open. Setup never waits for this.
+  useEffect(() => {
+    const leave = import("@/lib/setup-open")
+      .then((m) => m.enterSetup(window.__TAURI__))
+      .catch(() => null);
+    return () => void leave.then((left) => left?.());
+  }, []);
   const contestId =
     typeof window !== "undefined"
       ? (new URLSearchParams(window.location.search).get("contestId") ?? "")
@@ -1281,6 +1302,7 @@ export default function OnboardingPage() {
       // Only a fully secured Windows/macOS/Linux desktop team entry may reach the precontest room.
       // A failed team lookup retains the existing setup wait, never grants entry.
       let teamRoom = false;
+      let solo = false;
       // Not AbortSignal.timeout: macOS 12 WebKit can predate it. A late abort is harmless.
       if (supportsNativeTeamPlatform(nativeAvailable, devicePlatform) && !dryRun) {
         const membership = await attempts.runAdvisory(
@@ -1305,7 +1327,9 @@ export default function OnboardingPage() {
           (membership.value.kind === "team" ||
             membership.value.kind === "unpublished" ||
             membership.value.kind === "unchanged");
+        solo = membership.status === "completed" && membership.value.kind === "solo";
       }
+      noteStart(contestId, windowMeta?.startAt, solo);
       if (
         windowMeta &&
         !isTestAccount &&
@@ -1972,12 +1996,14 @@ export default function OnboardingPage() {
                   marginInline: "auto",
                 }}
               >
-                <DryRunSummary
-                  results={results}
-                  warningDetails={warningDetails}
-                  networkOutcome={dryRunNetwork}
-                  onDone={() => router.push("/home")}
-                />
+                <Suspense fallback={<Spinner />}>
+                  <DryRunSummary
+                    results={results}
+                    warningDetails={warningDetails}
+                    networkOutcome={dryRunNetwork}
+                    onDone={() => router.push("/home")}
+                  />
+                </Suspense>
               </VStack>
             )}
 

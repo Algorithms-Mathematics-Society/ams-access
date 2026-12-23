@@ -7,6 +7,7 @@ import { toAttemptRecords } from "./attempt-adapter.ts";
 import {
   submitRefusal,
   submitRetryDelayMs,
+  rateLimitWait,
   isSubmitReceipt,
   keptKeyIsOld,
   uncertainRowPresent,
@@ -69,6 +70,7 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     toAttemptRecords,
     submitRefusal,
     submitRetryDelayMs,
+    rateLimitWait,
     isSubmitReceipt,
     keptKeyIsOld,
     uncertainRowPresent,
@@ -443,6 +445,7 @@ test("a failed final Run poll cannot time out a newer visit", async () => {
   const context = {
     runVisitRef: { current: 1 },
     classifyRunPollError,
+    jittered: (ms) => ms,
     RUN_GONE_LABEL,
     RUN_GONE_MESSAGE,
     authRefusedRef: { current: () => {} },
@@ -482,6 +485,7 @@ async function pollWith(error, delays = [0, 0, 0], unsaved = null) {
   const context = {
     runVisitRef: { current: 1 },
     classifyRunPollError,
+    jittered: (ms) => ms,
     RUN_GONE_LABEL,
     RUN_GONE_MESSAGE,
     authRefusedRef: { current: (caught) => auth.push(caught) },
@@ -2165,4 +2169,51 @@ test("a 401 on a Run poll says which editor code is not saved on this device", a
   const [, [, slice]] = writes;
   assert.doesNotMatch(slice.error, /stays on this device/);
   assert.match(slice.error, /code in the editor for Paths is not saved on this device/);
+});
+
+// The submit rate limit (429 with Retry-After): one request, a message that
+// says how long, the code untouched, and a fresh key for the next press.
+test("a rate-limited Submit sends once, names the wait and frees the next press", async () => {
+  const f = fixture();
+  let limited = true;
+  const post = f.state.submitSolution;
+  f.state.loseResponse = false;
+  f.state.submitSolution = async (sessionId, payload) => {
+    if (!limited) return post(sessionId, payload);
+    f.posts.push({ ...payload });
+    const error = new f.state.ProctorApiError("Not submitted: wait. Try again in 12 seconds.");
+    error.status = 429;
+    error.code = "";
+    error.detail = { retry_after: 12 };
+    throw error;
+  };
+  await f.submit();
+  assert.equal(f.posts.length, 1, "a rate limit was retried");
+  assert.deepEqual(f.state.delays, []);
+  assert.match(f.state.error, /Try again in 12 seconds\. Your code is still in the editor\./);
+  limited = false;
+  await f.submit();
+  assert.equal(f.accepted.size, 1);
+  assert.notEqual(f.posts[1].idempotencyKey, f.posts[0].idempotencyKey);
+});
+
+test("a rate limit on an unconfirmed submission names the wait and keeps its key", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async () => {
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  const kept = JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey;
+  f.shared.now += 60_000;
+  f.state.submitSolution = async () => {
+    const error = new f.state.ProctorApiError("Request failed (429).");
+    error.status = 429;
+    error.code = "";
+    error.detail = { retry_after: 12 };
+    throw error;
+  };
+  await f.submit();
+  assert.match(f.state.error, /Try again in 12 seconds\..*may still be recorded/);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, kept);
 });

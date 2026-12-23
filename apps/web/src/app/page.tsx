@@ -24,12 +24,15 @@
  * token stops at "Continue as {name}?" rather than opening that candidate's
  * workspace for whoever sat down next.
  *
+ * Except in the middle of a contest. An app that restarts then must take the
+ * candidate straight on, and must not offer to sign them out.
+ *
  * The version check runs first on purpose. A client below the server's
  * minimum should not be quietly signed in to sit a contest; it should be told
  * to update. A newer advisory release is only a dismissible notice.
  */
 
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@astryxdesign/core/AppShell";
 import { Banner } from "@astryxdesign/core/Banner";
@@ -40,15 +43,40 @@ import { invoke } from "@ams/api-client";
 import { RouteLoadingShell } from "@/components/RouteLoadingShell";
 import WelcomeScreen from "./WelcomeScreen";
 import { StartupAnimation } from "@/components/StartupAnimation";
-import { UpdateRequiredDialog } from "./login/UpdateRequiredDialog";
 import { belowMinimum, fetchClientVersion, minorUpgradeAvailable } from "@/lib/client-update";
+import { contestInProgress, recordedSession } from "@/lib/launch-session";
 import { resolveApiBase } from "@/lib/api-base";
-import { ProctorApiError, currentToken, listContests } from "@/lib/proctor-api";
+import {
+  type ContestSummary,
+  ProctorApiError,
+  currentToken,
+  getSession,
+  listContests,
+} from "@/lib/proctor-api";
 import { endParticipantSession } from "@/lib/participant-exit";
 import { clearQueryCache } from "@/lib/api-client";
 import { openExternal } from "@/lib/open-external";
 import { STORAGE_KEYS } from "@/constants/storage-keys";
 import { flushNativeEvents } from "@/lib/native-events";
+import type { LaunchUpdateOffer as LaunchOffer } from "@/components/AppUpdate";
+
+// Few launches need it, and this screen is the first thing every launch loads.
+const UpdateRequiredDialog = lazy(() =>
+  import("./login/UpdateRequiredDialog").then((module) => ({
+    default: module.UpdateRequiredDialog,
+  }))
+);
+
+// Only the desktop app can update itself. If this cannot load, today's notice stands.
+const LaunchUpdateOffer = lazy<typeof LaunchOffer>(() =>
+  import("@/components/AppUpdate").then(
+    (module) => ({ default: module.LaunchUpdateOffer }),
+    () => ({ default: ({ fallback }) => fallback })
+  )
+);
+
+/** Short: without an answer, a candidate mid-contest is taken on anyway. */
+const SESSION_CHECK_TIMEOUT_MS = 8_000;
 
 type Gate = "checking" | "update" | "confirm" | "signed-in" | "welcome";
 
@@ -81,6 +109,9 @@ export default function RootPage() {
   const [update, setUpdate] = useState<{ latest: string; url: string } | null>(null);
   const [name, setName] = useState<string | null>(null);
   const [slow, setSlow] = useState(false);
+  // What the contest check below learned, for the update offer: the list,
+  // "ask" when only one session was asked about, or null without an answer.
+  const [contests, setContests] = useState<ContestSummary[] | "ask" | null>(null);
   const appVersion = process.env.NEXT_PUBLIC_APP_VERSION ?? "";
 
   useEffect(() => {
@@ -114,9 +145,20 @@ export default function RootPage() {
       //    sending everyone to the login endpoint during an outage is the
       //    storm this gate exists to prevent; Home shows its own error and
       //    retry.
+      //
+      //    With a contest session on record, that session is the question:
+      //    it checks the token too, and says whether they are mid-contest.
       if (currentToken()) {
+        const recorded = recordedSession();
+        let midContest = false;
         try {
-          await listContests();
+          if (recorded) {
+            midContest = contestInProgress(await getSession(recorded.id, SESSION_CHECK_TIMEOUT_MS));
+            if (!cancelled) setContests("ask");
+          } else {
+            const list = await listContests();
+            if (!cancelled) setContests(list);
+          }
         } catch (caught) {
           if (cancelled) return;
           if (caught instanceof ProctorApiError && caught.status === 401) {
@@ -125,8 +167,18 @@ export default function RootPage() {
             setGate("welcome");
             return;
           }
+          // No answer about the session: a recent record stands. Home keeps
+          // it and offers a retry.
+          const status = caught instanceof ProctorApiError ? caught.status : 0;
+          midContest =
+            Boolean(recorded?.fresh) && (status === 0 || status === 429 || status >= 500);
         }
         if (cancelled) return;
+        if (midContest) {
+          setGate("signed-in");
+          router.replace("/home");
+          return;
+        }
         setName(storedDisplayName());
         setGate("confirm");
         return;
@@ -143,16 +195,18 @@ export default function RootPage() {
 
   if (gate === "update" && update) {
     return (
-      <UpdateRequiredDialog
-        currentVersion={appVersion}
-        latestVersion={update.latest}
-        downloadUrl={update.url}
-        onInstall={openExternal}
-      />
+      <Suspense fallback={<RouteLoadingShell variant="home" label="Checking your access…" />}>
+        <UpdateRequiredDialog
+          currentVersion={appVersion}
+          latestVersion={update.latest}
+          downloadUrl={update.url}
+          onInstall={openExternal}
+        />
+      </Suspense>
     );
   }
 
-  const notice = update && (
+  const downloadNotice = update && (
     <Banner
       status="info"
       container="section"
@@ -169,6 +223,15 @@ export default function RootPage() {
       }
     />
   );
+
+  const notice =
+    update && window.__TAURI__ ? (
+      <Suspense fallback={null}>
+        <LaunchUpdateOffer contests={contests} downloadUrl={update.url} fallback={downloadNotice} />
+      </Suspense>
+    ) : (
+      downloadNotice
+    );
 
   // Keep a visible status after Skip, reduced motion, or the intro deadline
   // while the gates finish. Entry remains unavailable until they resolve.
@@ -203,6 +266,7 @@ export default function RootPage() {
                 variant="secondary"
                 onClick={() => {
                   signOutPreviousCandidate();
+                  setContests(null);
                   setGate("welcome");
                 }}
               />

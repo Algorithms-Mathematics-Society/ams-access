@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { newSubmissionHistory, refreshSubmissionHistory } from "./attempt-adapter.ts";
+import {
+  newSubmissionHistory,
+  refreshPendingSubmissions,
+  refreshSubmissionHistory,
+} from "./attempt-adapter.ts";
 import * as submissionState from "./submission-state.ts";
 const { attemptsForProblem, isPendingSubmissionStatus } = submissionState;
-// Absent before the B-09 fix; the harness then runs the effect as it was.
-const shouldPollVerdicts = submissionState.shouldPollVerdicts;
+const { failedPollDelayMs, verdictPollDelayMs } = submissionState;
 
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 // Exercise the actual local hooks without mounting unrelated native effects.
@@ -49,13 +52,21 @@ function harness() {
     setSubmissionHistoryStatus: set("history"),
     setAllSubmissionsList: set("attempts"),
     setTestResults: set("results"),
-    listMySubmissions: (session, label) =>
-      new Promise((resolve, reject) => requests.push({ session, label, resolve, reject })),
+    performance: { now: () => 0 },
+    ProctorApiError: class extends Error {
+      retryAfterSeconds = 30;
+    },
+    listMySubmissions: (session, label, limit) =>
+      new Promise((resolve, reject) => requests.push({ session, label, limit, resolve, reject })),
     // The real history fold; the fixtures' rows are already in the room's shape.
     newSubmissionHistory,
     refreshSubmissionHistory: (history, labels, limit, list) =>
       refreshSubmissionHistory(history, labels, limit, async (label) =>
         (await list(label)).map((row) => ({ uid: row.id, ...row }))
+      ),
+    refreshPendingSubmissions: (history, accepted, limit, list) =>
+      refreshPendingSubmissions(history, accepted, limit, async (label, wanted) =>
+        (await list(label, wanted)).map((row) => ({ uid: row.id, ...row }))
       ),
     SUBMISSION_HISTORY_LIMIT: 3,
     toAttemptRecords: (records) => records,
@@ -71,6 +82,7 @@ function harness() {
     requests,
     writes,
     errors,
+    ApiError: context.ProctorApiError,
     owner: () => ref.current,
     render: (session = "A", activeQ = 0, questions = [{ id: "A" }, { id: "B" }]) =>
       context.render(session, activeQ, questions),
@@ -302,9 +314,110 @@ test("a full history reply reads each problem once and keeps what it has already
   assert.equal(h.state.attempts.length, 0);
 });
 
+// 10,000 candidates: waiting for one verdict used to re-read up to 200 judged
+// rows with their tests every two seconds.
+const judged = (id, problem, status, minute) => ({
+  id,
+  problem_id: problem,
+  problem_label: problem,
+  status,
+  created_at: new Date(Date.UTC(2026, 11, 15, 10, minute)).toISOString(),
+  testcases: [],
+});
+test("the verdict poll reads only the pending problem's newest rows", async () => {
+  const h = harness();
+  const refresh = h.render();
+  const first = refresh(true);
+  await flush();
+  // Nothing read yet: even a poll reads the whole history.
+  assert.equal(h.requests[0].label, undefined);
+  h.requests[0].resolve([judged("a2", "A", "running", 2), judged("a1", "A", "completed", 1)]);
+  await first;
+  const poll = refresh(true);
+  await flush();
+  assert.equal(h.requests.length, 2);
+  assert.deepEqual([h.requests[1].label, h.requests[1].limit], ["A", 1]);
+  h.requests[1].resolve([judged("a2", "A", "completed", 2)]);
+  await poll;
+  assert.equal(h.requests.length, 2);
+  // The older attempt is still listed, and the verdict has landed.
+  const listed = h.state.attempts.map((a) => `${a.id} ${a.status}`).sort();
+  assert.equal(listed.join(", "), "a1 completed, a2 completed");
+  // A receipt no reply has included yet is read the same way.
+  const receipt = judged("b1", "B", "QUEUED", 3);
+  h.owner().accepted.set("b1", receipt);
+  const next = refresh(true);
+  await flush();
+  assert.deepEqual([h.requests[2].label, h.requests[2].limit], ["B", 1]);
+  h.requests[2].resolve([judged("b1", "B", "running", 3)]);
+  await next;
+  assert.equal(h.owner().accepted.size, 0);
+  assert.equal(h.state.attempts.length, 3);
+});
+
+test("a poll reply without the pending row falls back to the whole history", async () => {
+  const h = harness();
+  const refresh = h.render();
+  const first = refresh();
+  await flush();
+  h.requests[0].resolve([judged("a1", "A", "running", 1)]);
+  await first;
+  const poll = refresh(true);
+  await flush();
+  // Another device submitted A meanwhile.
+  h.requests[1].resolve([judged("a2", "A", "queued", 2)]);
+  await flush();
+  assert.equal(h.requests[2].label, undefined);
+  h.requests[2].resolve([judged("a2", "A", "queued", 2), judged("a1", "A", "completed", 1)]);
+  await poll;
+  const again = refresh(true);
+  await flush();
+  assert.deepEqual([h.requests[3].label, h.requests[3].limit], ["A", 1]);
+  h.requests[3].resolve([judged("a2", "A", "completed", 2)]);
+  await again;
+  assert.equal(h.requests.length, 4);
+});
+
+test("a whole read asked for during a poll is not narrowed to it", async () => {
+  const h = harness();
+  const refresh = h.render();
+  const first = refresh();
+  await flush();
+  h.requests[0].resolve([judged("a1", "A", "running", 1)]);
+  await first;
+  const poll = refresh(true);
+  refresh(true);
+  const whole = refresh();
+  await flush();
+  h.requests[1].resolve([judged("a1", "A", "running", 1)]);
+  await poll;
+  await flush();
+  assert.equal(h.requests[2].label, undefined);
+  h.requests[2].resolve([judged("a1", "A", "completed", 1)]);
+  await whole;
+});
+
+test("failed reads are counted with the server's Retry-After until one succeeds", async () => {
+  const h = harness();
+  const refresh = h.render();
+  for (let n = 0; n < 2; n++) {
+    const read = refresh();
+    await flush();
+    h.requests[n].reject(new h.ApiError("busy"));
+    await read;
+  }
+  assert.deepEqual([h.owner().failures, h.owner().retryAfterSeconds], [2, 30]);
+  const read = refresh();
+  await flush();
+  h.requests[2].resolve([]);
+  await read;
+  assert.deepEqual([h.owner().failures, h.owner().retryAfterSeconds], [0, 0]);
+});
+
 // B-09: the rail is the only place a candidate on B can see A's verdict, so
-// the verdict poll must run while a recent submission on any problem is pending.
-function pollHarness(attempts, activeLabel, nowMs, unreachable = new Set()) {
+// the verdict poll must run while a submission on any problem is pending.
+// One timer at a time: the next read is scheduled when the last has answered.
+function pollHarness(attempts, activeLabel, nowMs, owner = {}) {
   const from = source.indexOf("  const activeQLabel = questions[activeQ]?.id");
   const to = source.indexOf("  const toggleExpandAttempt", from);
   assert.ok(from >= 0 && to > from);
@@ -312,28 +425,40 @@ function pollHarness(attempts, activeLabel, nowMs, unreachable = new Set()) {
     `function render(questions, activeQ, allSubmissionsList, sessionId) {${source.slice(from, to)}}`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }
   );
-  const poll = { fetches: 0, timers: new Map(), now: nowMs, cleanups: [], unreachable };
+  const poll = { fetches: [], timers: new Map(), now: nowMs, cleanups: [] };
+  poll.owner = {
+    sessionId: "session-1",
+    fullAt: 0,
+    failures: 0,
+    retryAfterSeconds: 0,
+    history: { unreachable: new Set() },
+    ...owner,
+  };
   let nextTimer = 0;
   const context = {
     useMemo: (fn) => fn(),
     useRef: (current) => ({ current }),
-    // Mount effects only; the first one is the fetch on a problem switch.
     useEffect: (effect) => {
       const cleanup = effect();
       if (cleanup) poll.cleanups.push(cleanup);
     },
-    VERDICT_POLL_MS: submissionState.VERDICT_POLL_MS,
-    submissionRefreshRef: { current: { history: { unreachable: poll.unreachable } } },
+    performance: { now: () => 30_000 },
+    submissionRefreshRef: { current: poll.owner },
     attemptsForProblem,
     isPendingSubmissionStatus,
-    shouldPollVerdicts,
+    failedPollDelayMs,
+    // The middle of the jitter.
+    verdictPollDelayMs: (rows, active, now, unreachable) =>
+      verdictPollDelayMs(rows, active, now, unreachable, () => 0.5),
     serverNow: () => poll.now,
-    fetchSubmissions: () => poll.fetches++,
-    setInterval: (fn) => {
-      poll.timers.set(++nextTimer, fn);
+    fetchSubmissions: async (pendingOnly) => {
+      poll.fetches.push(pendingOnly);
+    },
+    setTimeout: (fn, ms) => {
+      poll.timers.set(++nextTimer, { fn, ms });
       return nextTimer;
     },
-    clearInterval: (id) => poll.timers.delete(id),
+    clearTimeout: (id) => poll.timers.delete(id),
   };
   vm.runInNewContext(js, context);
   context.render(
@@ -342,14 +467,18 @@ function pollHarness(attempts, activeLabel, nowMs, unreachable = new Set()) {
     attempts,
     "session-1"
   );
-  poll.fetches = 0; // discount the switch fetch
-  // One tick is one 2 s step of the interval.
-  poll.tick = () => [...poll.timers.values()].forEach((fn) => fn());
+  poll.waits = () => [...poll.timers.values()].map((timer) => timer.ms);
+  poll.fire = async () => {
+    const due = [...poll.timers.values()];
+    poll.timers.clear();
+    due.forEach((timer) => timer.fn());
+    await flush();
+  };
   poll.unmount = () => poll.cleanups.forEach((cleanup) => cleanup());
   return poll;
 }
 const NOW = Date.parse("2026-12-15T10:00:00Z");
-const onA = (status, ageMs = 10_000) => ({
+const onA = (status, ageMs = 5_000) => ({
   id: "a-1",
   problem_id: "A",
   attempt_no: 1,
@@ -357,58 +486,49 @@ const onA = (status, ageMs = 10_000) => ({
   created_at: new Date(NOW - ageMs).toISOString(),
 });
 
-test("a verdict pending on another problem keeps arriving while the candidate works elsewhere", () => {
+test("a verdict pending on another problem keeps arriving while the candidate works elsewhere", async () => {
   const poll = pollHarness([onA("QUEUED")], "B", NOW);
-  assert.equal(poll.timers.size, 1, "no poll was armed for A's pending submission");
-  poll.tick();
-  assert.equal(poll.fetches, 1);
+  assert.deepEqual(poll.waits(), [5000]);
+  await poll.fire();
+  assert.deepEqual(poll.fetches, [true], "the poll must not re-read the whole history");
+  // Old and still queued: slower, but never dropped.
+  assert.deepEqual(pollHarness([onA("QUEUED", 10 * 60_000)], "B", NOW).waits(), [15_000]);
   // Nothing pending anywhere: no poll.
-  assert.equal(pollHarness([onA("COMPLETED")], "B", NOW).timers.size, 0);
+  assert.deepEqual(pollHarness([onA("COMPLETED")], "B", NOW).waits(), []);
 });
 
-test("a verdict pending on another problem keeps arriving after 3 minutes, every 15 s", () => {
-  // Old and still queued on A while the candidate is on B: one interval,
-  // fetching about every 15 s, not every 2 s.
-  const old = pollHarness([onA("QUEUED", 10 * 60_000)], "B", NOW);
-  assert.equal(old.timers.size, 1, "an old pending row on another problem was never fetched again");
-  for (let step = 0; step < 7; step++) old.tick();
-  assert.equal(old.fetches, 0, "fetched faster than every 15 s");
-  old.tick();
-  assert.equal(old.fetches, 1);
-  for (let step = 0; step < 8; step++) old.tick();
-  assert.equal(old.fetches, 2);
-  assert.equal(old.timers.size, 1, "one poller, not one per rate");
-
-  // A recent row is fetched every 2 s, then slows down once 3 minutes old.
-  const row = onA("QUEUED", 60_000);
-  const poll = pollHarness([row], "B", NOW);
-  poll.tick();
-  poll.tick();
-  assert.equal(poll.fetches, 2);
-  poll.now = NOW + 10 * 60_000;
-  for (let step = 0; step < 7; step++) poll.tick();
-  assert.equal(poll.fetches, 2);
-  poll.tick();
-  assert.equal(poll.fetches, 3);
-  // Settled: the poll stops itself.
+test("the poll slows with the submission's age and stops once it settles", async () => {
+  const row = onA("QUEUED");
+  const poll = pollHarness([row], "A", NOW);
+  assert.deepEqual(poll.waits(), [1500]);
+  poll.now = NOW + 60_000;
+  await poll.fire();
+  assert.deepEqual(poll.waits(), [5000], "one timer, at the slower rate");
   row.status = "COMPLETED";
-  poll.tick();
-  assert.equal(poll.timers.size, 0);
-  assert.equal(poll.fetches, 3);
-
-  // Unmount clears it.
-  const unmounted = pollHarness([onA("QUEUED", 10 * 60_000)], "B", NOW);
+  await poll.fire();
+  assert.deepEqual(poll.waits(), []);
+  const unmounted = pollHarness([onA("QUEUED")], "A", NOW);
+  const fire = unmounted.fire();
   unmounted.unmount();
-  assert.equal(unmounted.timers.size, 0);
+  await fire;
+  assert.deepEqual(unmounted.waits(), [], "an answer after unmount armed a new poll");
+});
 
-  // The problem on screen is polled every 2 s for as long as it is pending.
-  const active = pollHarness([onA("RUNNING", 10 * 60_000)], "A", NOW);
-  assert.equal(active.timers.size, 1);
-  active.tick();
-  assert.equal(active.fetches, 1);
+test("failed reads wait longer, and at least the server's Retry-After", () => {
+  const failing = { failures: 3, retryAfterSeconds: 60 };
+  assert.deepEqual(pollHarness([onA("QUEUED")], "A", NOW, failing).waits(), [60_000]);
+});
+
+test("a problem switch reads the history again only when it is old or failed", () => {
+  // The clock in the harness reads 30 s.
+  assert.deepEqual(pollHarness([], "A", NOW).fetches, []);
+  assert.equal(pollHarness([], "A", NOW, { fullAt: null }).fetches.length, 1);
+  assert.equal(pollHarness([], "A", NOW, { fullAt: -31_000 }).fetches.length, 1);
+  assert.equal(pollHarness([], "A", NOW, { failures: 1 }).fetches.length, 1);
+  assert.equal(pollHarness([], "A", NOW, { sessionId: "other" }).fetches.length, 1);
 });
 
 test("a pending row no read can reach does not keep the poll running", () => {
-  const poll = pollHarness([onA("QUEUED", 60 * 60_000)], "A", NOW, new Set(["a-1"]));
-  assert.equal(poll.timers.size, 0);
+  const history = { unreachable: new Set(["a-1"]) };
+  assert.deepEqual(pollHarness([onA("QUEUED", 60 * 60_000)], "A", NOW, { history }).waits(), []);
 });

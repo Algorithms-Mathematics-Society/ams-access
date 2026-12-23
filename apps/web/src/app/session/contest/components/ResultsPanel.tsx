@@ -14,6 +14,13 @@ import { outputText } from "../execution-output";
 import { GATE_KIND } from "../family-summary";
 import { behaviourLanguage, ruleLanguage, shortChip } from "../rule-language";
 import { exampleFor, sampleOrdinals, type WorkedExample } from "../sample-join";
+import {
+  isSkipped,
+  passedTests,
+  sampleOfTest,
+  SKIPPED_NOTE,
+  SKIPPED_TITLE,
+} from "../classic-scoring";
 
 /**
  * What the judge said, for one run or one submission.
@@ -145,6 +152,8 @@ export function ResultsPanel({
   onRunAsCustom,
   cpScoring = null,
   points = null,
+  totalTests = null,
+  sampleTests,
   failureNote = null,
 }: {
   tests: TestRow[] | null | undefined;
@@ -179,6 +188,10 @@ export function ResultsPanel({
    *  Codeforces verdict, and (IOI) shows the points this attempt earned. */
   cpScoring?: "icpc" | "ioi" | null;
   points?: number | null;
+  /** The submission's real test count: an ICPC judge stops at a failure. */
+  totalTests?: number | null;
+  /** Which test numbers are the samples (`cp.sample_tests`). */
+  sampleTests?: readonly number[];
   /** The server's sentence about a submission it could not judge. */
   failureNote?: string | null;
 }) {
@@ -300,7 +313,7 @@ export function ResultsPanel({
         </Text>
         {cpScoring === "ioi" && submitted && pointsLabel(points) && (
           <Text weight="semibold" hasTabularNumbers>
-            {pointsLabel(points)}
+            This attempt: {pointsLabel(points)}
           </Text>
         )}
         {typeof runtimeMs === "number" && !hiddenRun && (
@@ -315,15 +328,18 @@ export function ResultsPanel({
         )}
         {judgedCount > 0 && (
           <Text type="supporting" color="secondary">
-            {rows.filter(passed).length}/{judgedCount} passed
+            {cpScoring && submitted
+              ? passedTests(cpScoring, rows, totalTests)
+              : `${rows.filter(passed).length}/${judgedCount} passed`}
           </Text>
         )}
       </HStack>
 
       {hiddenRun && !isRunning && verdict && (
         <Text type="supporting" color="secondary">
-          This problem has no sample tests, so this Run was checked against the hidden tests and is
-          not a submission. Submit to score.
+          {cpScoring
+            ? "This problem has no sample tests, so this Run used only the first test and is not a submission. Submit to have every test judged."
+            : "This problem has no sample tests, so this Run was checked against the hidden tests and is not a submission. Submit to score."}
         </Text>
       )}
 
@@ -415,7 +431,13 @@ export function ResultsPanel({
             {current && (
               <CaseDetail
                 row={current}
-                example={exampleFor(current, ordinals[selected] ?? -1, examples)}
+                // Which row is a sample is known by its test number. Without
+                // the numbers, only a Run's rows are all samples.
+                example={
+                  cpScoring && !customRun && (sampleTests || submitted)
+                    ? sampleOfTest(current, sampleTests ?? [], examples)
+                    : exampleFor(current, ordinals[selected] ?? -1, examples)
+                }
                 onRunAsCustom={onRunAsCustom}
               />
             )}
@@ -567,7 +589,7 @@ function CaseChip({
       tabIndex={active ? 0 : -1}
       onClick={onSelect}
       title={`${described || full}: ${
-        notChecked ? "ran, not checked" : ok ? "passed" : "failed"
+        isSkipped(row) ? "not run" : notChecked ? "ran, not checked" : ok ? "passed" : "failed"
       }. ${FAMILY[family].hint}`}
       style={{
         display: "inline-flex",
@@ -617,6 +639,17 @@ function CaseDetail({
 }) {
   const family = familyOf(row);
   const ok = passed(row);
+
+  if (isSkipped(row)) {
+    return (
+      <VStack gap={3}>
+        <Text>{SKIPPED_TITLE}</Text>
+        <Text type="supporting" color="secondary">
+          {SKIPPED_NOTE}
+        </Text>
+      </VStack>
+    );
+  }
 
   if (!ok && unjudged(row) && (family !== "io" || String(row.verdict ?? "").trim())) {
     return (

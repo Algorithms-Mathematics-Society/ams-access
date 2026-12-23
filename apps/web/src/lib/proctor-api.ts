@@ -17,7 +17,7 @@ import { clearSetupAttempt } from "../app/session/onboarding/setup-authorization
  */
 
 import { resolveApiBase } from "./api-base.ts";
-import { retryAfterSeconds } from "./retry-jitter.ts";
+import { jitteredDelayMs, retryAfterSeconds } from "./retry-jitter.ts";
 import { STORAGE_KEYS } from "../constants/storage-keys.ts";
 import type { LockdownConfig } from "@ams/api-client";
 
@@ -337,11 +337,14 @@ export function currentToken(): string | null {
 
 // ── transport ────────────────────────────────────────────────────────────
 
-async function request<T>(
+export async function request<T>(
   method: string,
   path: string,
   body?: unknown,
-  timeoutMs = DEFAULT_TIMEOUT_MS
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  /** `no-cache` lets the webview keep the reply and ask the server whether it
+   * changed (`If-None-Match`); a server that sends no ETag answers in full. */
+  cache: "no-store" | "no-cache" = "no-store"
 ): Promise<T> {
   const headers: Record<string, string> = { "X-AMS-Client-Version": CLIENT_VERSION };
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -366,7 +369,7 @@ async function request<T>(
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: controller.signal,
-      cache: "no-store",
+      cache,
     });
     // Headers do not complete the request. A stalled body must release callers
     // such as the single-flight resume poller within the same deadline.
@@ -456,6 +459,8 @@ async function request<T>(
     throw new ProctorApiError(String(detail), res.status, "", retryDetail);
   }
 
+  // A revalidated reply can be the kept copy, whose time is the first read's.
+  if (cache === "no-cache") return data as T;
   noteServerTime(
     (data as { server_time?: string } | null)?.server_time ?? res.headers?.get("Date") ?? undefined
   );
@@ -595,6 +600,9 @@ export type ContestSummary = {
   frozen: boolean;
   organization_name: string;
   verification_window_minutes: number;
+  /** "ams", "icpc", "ioi" or "bench". Absent from older servers. */
+  scoring_mode?: string;
+  penalty_minutes?: number;
   problems: { uid: string; label: string; title: string; score: number }[];
 };
 
@@ -614,6 +622,9 @@ export type ContestIndex = {
    *  individual benchmarking round, which is what makes the Judge panel
    *  appear. Absent from older servers, where no such round can exist. */
   benchmarked?: boolean;
+  /** Not sent by ams-api yet; the room reads the contest list until it is. */
+  scoring_mode?: string;
+  penalty_minutes?: number;
   /** Per-contest desktop lockdown settings. Absent from older servers, in
    *  which case the desktop applies the full default lockdown. */
   lockdown?: LockdownConfig | null;
@@ -713,6 +724,11 @@ export async function studentLogin(loginId: string, password: string): Promise<L
     login_id: loginId.trim(),
     password: password.trim(),
   });
+  return acceptSignIn(result);
+}
+
+/** Every sign-in ends here, so none can skip the previous person's cleanup. */
+export function acceptSignIn(result: LoginResult): LoginResult {
   setToken(result.token, result.expires_in);
   claimResumeRecord();
   noteServerTime(result.server_time);
@@ -747,12 +763,15 @@ export async function startSession(input: {
   );
 }
 
-export async function getSession(sessionUid: string): Promise<ProctorSession> {
+export async function getSession(
+  sessionUid: string,
+  timeoutMs = ENTRY_TIMEOUT_MS
+): Promise<ProctorSession> {
   return request<ProctorSession>(
     "GET",
     `/participant/sessions/${encodeURIComponent(sessionUid)}`,
     undefined,
-    ENTRY_TIMEOUT_MS
+    timeoutMs
   );
 }
 
@@ -911,7 +930,8 @@ export async function getProblem(contestUid: string, label: string): Promise<Pro
     "GET",
     `/participant/contests/${encodeURIComponent(contestUid)}/problems/${encodeURIComponent(label)}`,
     undefined,
-    ENTRY_TIMEOUT_MS
+    ENTRY_TIMEOUT_MS,
+    "no-cache"
   );
   return body.problem;
 }
@@ -1078,12 +1098,13 @@ export const SUBMISSION_HISTORY_LIMIT = 200;
  * design, candidates see their own results and nobody else's. */
 export async function listMySubmissions(
   sessionUid: string,
-  problemLabel?: string
+  problemLabel?: string,
+  limit: number = SUBMISSION_HISTORY_LIMIT
 ): Promise<SubmissionResult[]> {
   const label = problemLabel ? `&problem_label=${encodeURIComponent(problemLabel)}` : "";
   return request<SubmissionResult[]>(
     "GET",
-    `/participant/sessions/${encodeURIComponent(sessionUid)}/submissions?limit=${SUBMISSION_HISTORY_LIMIT}${label}`
+    `/participant/sessions/${encodeURIComponent(sessionUid)}/submissions?limit=${limit}${label}`
   );
 }
 
@@ -1101,34 +1122,50 @@ export async function listMySubmissions(
  * Returns null rather than throwing. A missing diagram should leave a gap in
  * a statement the candidate can still read and still solve, failing the
  * whole paper load over one image would turn a cosmetic problem into an
- * exam-stopping one.
+ * exam-stopping one. A busy server is asked again first: at the start of a
+ * contest that is the ordinary reason, and the gap would stay for the round.
+ *
+ * The webview's own cache is used: the API marks the bytes immutable, and a
+ * reload then costs no request.
  */
 export async function fetchProblemAsset(
   contestUid: string,
   label: string,
   sha256: string
 ): Promise<Blob | null> {
-  const bearer = currentToken();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
-  try {
-    const res = await fetch(
-      `${API}/participant/contests/${encodeURIComponent(contestUid)}/problems/` +
-        `${encodeURIComponent(label)}/assets/${encodeURIComponent(sha256)}`,
-      {
-        headers: {
-          "X-AMS-Client-Version": CLIENT_VERSION,
-          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
-        },
-        signal: controller.signal,
-      }
-    );
-    if (!res.ok) return null;
-    return await res.blob();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  for (let attempt = 0; ; attempt++) {
+    const bearer = currentToken();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+    let serverWait = 0;
+    try {
+      const res = await fetch(
+        `${API}/participant/contests/${encodeURIComponent(contestUid)}/problems/` +
+          `${encodeURIComponent(label)}/assets/${encodeURIComponent(sha256)}`,
+        {
+          headers: {
+            "X-AMS-Client-Version": CLIENT_VERSION,
+            ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+          },
+          signal: controller.signal,
+        }
+      );
+      if (res.ok) return await res.blob();
+      if ((res.status !== 429 && res.status < 500) || attempt >= 3) return null;
+      serverWait = Math.min(retryAfterSeconds(res.headers), 30) * 1000;
+    } catch {
+      // Unreachable or too slow: once more, not for as long as a busy server.
+      if (attempt >= 1) return null;
+    } finally {
+      clearTimeout(timer);
+    }
+    const wait = jitteredDelayMs(attempt, {
+      baseMs: 1000,
+      capMs: 8000,
+      floorMs: 500,
+      random: Math.random,
+    });
+    await new Promise((resume) => setTimeout(resume, serverWait + wait));
   }
 }
 

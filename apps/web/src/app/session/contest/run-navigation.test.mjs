@@ -63,6 +63,7 @@ function harness() {
     previousSession,
     cleanup;
   const context = {
+    jittered: (ms) => ms,
     questions: [
       { id: "A", title: "Two Sums" },
       { id: "B", title: "Paths" },

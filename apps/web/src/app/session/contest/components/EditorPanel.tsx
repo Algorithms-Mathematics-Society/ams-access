@@ -46,6 +46,12 @@ const EditorPane = dynamic(() => import("../editor-pane"), {
   ),
 });
 
+// CodeMirror's Mod-s is Command+S on a Mac, where Ctrl+S does nothing.
+const formatHint = () =>
+  typeof navigator !== "undefined" && /^Mac/.test(navigator.platform)
+    ? "Format code (⌘S)"
+    : "Format code (Ctrl+S)";
+
 export type EditorFile = {
   id: string;
   name: string;
@@ -318,7 +324,7 @@ export function EditorPanel({
           {!readOnly && !activeReference && (
             <IconButton
               label="Format code"
-              {...{ title: "Format code (Ctrl+S)" }}
+              {...{ title: formatHint() }}
               variant="secondary"
               icon={<AlignLeft size={16} aria-hidden="true" />}
               onClick={() => formatActiveEditor()}

@@ -5,9 +5,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import * as cpQuestion from "./cp-question.ts";
+import * as retryJitter from "../../../lib/retry-jitter.ts";
 
 const source = readFileSync(new URL("./load-contest-problems.ts", import.meta.url), "utf8");
 const loaded = { exports: {} };
+// Filled in by the paper tests below.
+const api = {};
 new Function(
   "require",
   "module",
@@ -16,7 +19,8 @@ new Function(
 )(
   (name) => {
     if (name === "./cp-question") return cpQuestion;
-    if (name === "@/lib/proctor-api") return {};
+    if (name === "@/lib/proctor-api") return api;
+    if (name === "@/lib/retry-jitter") return retryJitter;
     throw new Error(`unexpected import ${name}`);
   },
   loaded,
@@ -249,4 +253,208 @@ test("B-10 the server label travels with the question, for every surface to show
       ["AA", "AA"],
     ]
   );
+});
+
+// ── the start of a 10,000 candidate contest ───────────────────────────────
+
+const { isFirstEntry, loadContestPaper, loadWholePaper } = loaded.exports;
+const refused = (status, retryAfterSeconds = 0) =>
+  Object.assign(new Error(`refused ${status}`), { status, retryAfterSeconds });
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+/** A paper of `labels`; `fail` maps a label to the errors its reads meet. */
+function paper(t, labels, fail = {}) {
+  const run = { reads: [], open: 0, peak: 0, waits: [], progress: [], hold: null };
+  t.mock.method(globalThis, "setTimeout", (resume, ms) => {
+    run.waits.push(ms);
+    queueMicrotask(resume);
+    return 0;
+  });
+  const answer = async (name) => {
+    run.reads.push(name);
+    run.peak = Math.max(run.peak, ++run.open);
+    await (run.hold?.(name) ?? flush());
+    run.open--;
+    const error = fail[name]?.shift();
+    if (error) throw error;
+  };
+  api.getContest = async () => {
+    await answer("index");
+    return { phase: "running", problems: labels.map((label) => ({ label })) };
+  };
+  api.getProblem = async (_uid, label) => {
+    await answer(label);
+    return projection({ label });
+  };
+  run.load = (options = {}) =>
+    loadContestPaper("contest", undefined, { onProgress: (p) => run.progress.push(p), ...options });
+  return run;
+}
+
+test("the first problem is read alone, then the others three at a time, in order", async (t) => {
+  const run = paper(t, ["A", "B", "C", "D", "E", "F", "G"]);
+  let peakAtFirst = 0;
+  const release = {};
+  run.hold = (name) => {
+    if (name !== "A") return null;
+    peakAtFirst = run.reads.length;
+    return new Promise((resolve) => (release.A = resolve));
+  };
+  const loading = run.load();
+  for (let i = 0; i < 5; i++) await flush();
+  assert.deepEqual(run.reads, ["index", "A"], "something was read beside the first problem");
+  release.A();
+  const { questions } = await loading;
+  assert.equal(peakAtFirst, 2);
+  assert.equal(run.peak, 3);
+  assert.equal(questions.map((q) => q.id).join(""), "ABCDEFG");
+  assert.deepEqual(run.progress.at(-1), { loaded: 7, total: 7, trouble: null });
+  assert.deepEqual(run.waits, []);
+});
+
+test("a busy or unreachable server is waited out, and nothing read is read again", async (t) => {
+  t.mock.method(Math, "random", () => 0.5);
+  const run = paper(t, ["A", "B"], {
+    index: [refused(503, 4)],
+    B: [refused(429, 7), refused(0), refused(502)],
+  });
+  const { questions } = await run.load();
+  assert.equal(questions.length, 2);
+  assert.deepEqual(run.reads, ["index", "index", "A", "B", "B", "B", "B"]);
+  // Retry-After first, then the jittered part on top of it.
+  assert.deepEqual(run.waits, [5000, 8000, 1500, 2500]);
+  assert.deepEqual(run.progress.map((p) => p.trouble).filter(Boolean), [
+    "busy",
+    "busy",
+    "offline",
+    "busy",
+  ]);
+});
+
+test("a refusal that is an answer ends the load at once", async (t) => {
+  for (const status of [401, 403, 404, 409, 426]) {
+    const run = paper(t, ["A", "B", "C"], { A: [refused(status)] });
+    await assert.rejects(run.load(), { status });
+    assert.deepEqual(run.reads, ["index", "A"]);
+    assert.deepEqual(run.waits, []);
+    t.mock.restoreAll();
+  }
+});
+
+test("a screen that no longer wants the paper sends nothing more", async (t) => {
+  const run = paper(t, ["A", "B", "C"], { A: [refused(503)] });
+  let current = true;
+  run.hold = (name) => {
+    if (name === "A") current = false;
+    return flush();
+  };
+  await assert.rejects(run.load({ isCurrent: () => current }));
+  assert.deepEqual(run.reads, ["index", "A"]);
+});
+
+test("only a session seconds old on a running contest is a first entry", () => {
+  const T = Date.parse("2026-12-23T10:00:00Z");
+  const session = (age, over = {}) => ({
+    status: "active",
+    phase: "running",
+    resume_count: 0,
+    started_at: new Date(T).toISOString(),
+    server_time: new Date(T + age).toISOString(),
+    ...over,
+  });
+  assert.equal(isFirstEntry(session(0)), true);
+  assert.equal(isFirstEntry(session(29_000)), true);
+  assert.equal(isFirstEntry(session(60_000)), false, "restarted in the middle of the contest");
+  for (const over of [
+    { status: "pending", started_at: null },
+    { phase: "verification" },
+    { resume_count: 1 },
+    { started_at: null },
+  ])
+    assert.equal(isFirstEntry(session(500, over)), false, JSON.stringify(over));
+});
+
+// ── the paper in one request ──────────────────────────────────────────────
+
+/** `answers` are the replies of the paper route, in order; the last repeats. */
+function wholePaper(t, ...answers) {
+  const run = paper(t, ["A", "B"]);
+  api.request = async (method, path) => {
+    run.reads.push(`${method} ${path}`);
+    const answer = answers.length > 1 ? answers.shift() : answers[0];
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+  run.whole = (options = {}) =>
+    loadWholePaper("contest", { onProgress: (p) => run.progress.push(p), ...options });
+  return run;
+}
+const WHOLE = "GET /participant/contests/contest/paper";
+const reply = {
+  contest_uid: "contest",
+  server_time: "2026-12-23T10:00:05Z",
+  contest: { uid: "contest", phase: "running", reference_sheet: null, problems: [] },
+  problems: ["B", "A", "C"].map((label) => ({ label, problem: projection({ label }) })),
+};
+
+test("one request brings the index and every statement, in paper order", async (t) => {
+  const run = wholePaper(t, reply);
+  const { index, questions } = await run.whole();
+  assert.deepEqual(run.reads, [WHOLE]);
+  assert.equal(index, reply.contest);
+  assert.equal(questions.map((q) => q.id).join(""), "BAC");
+  assert.deepEqual(
+    questions.map((q) => q.order_index),
+    [0, 1, 2]
+  );
+  assert.deepEqual(run.progress.at(-1), { loaded: 3, total: 3, trouble: null });
+});
+
+test("both ways of loading give the room the same questions", async (t) => {
+  const run = wholePaper(t, {
+    ...reply,
+    problems: ["A", "B"].map((label) => ({ label, problem: projection({ label }) })),
+  });
+  assert.deepEqual((await run.whole()).questions, (await run.load()).questions);
+});
+
+test("a server without the route, a team round or an odd reply leaves it to the old reads", async (t) => {
+  for (const answer of [refused(404), refused(403), refused(405), "<html>", null, {}]) {
+    const run = wholePaper(t, answer);
+    assert.equal(await run.whole(), null);
+    assert.deepEqual(run.reads, [WHOLE], "asked once");
+    t.mock.restoreAll();
+  }
+});
+
+test("a busy or lost server is waited out, never sooner than it asked", async (t) => {
+  t.mock.method(Math, "random", () => 0.5);
+  const run = wholePaper(t, refused(503, 4), refused(429, 7), refused(0), reply);
+  assert.equal((await run.whole()).questions.length, 3);
+  assert.equal(run.reads.length, 4);
+  assert.deepEqual(run.waits, [5000, 8500, 2500]);
+  assert.deepEqual(run.progress.map((p) => p.trouble).filter(Boolean), ["busy", "busy", "offline"]);
+});
+
+test("an answer about this candidate ends the load, as the old reads do", async (t) => {
+  for (const status of [401, 409, 426]) {
+    const run = wholePaper(t, refused(status));
+    await assert.rejects(run.whole(), { status });
+    assert.deepEqual(run.reads, [WHOLE]);
+    t.mock.restoreAll();
+  }
+});
+
+test("a link too slow for one large reply goes back to small ones", async (t) => {
+  const run = wholePaper(t, Object.assign(refused(0), { code: "TIMEOUT" }));
+  assert.equal(await run.whole(), null);
+  assert.equal(run.reads.length, 2);
+});
+
+test("a screen that no longer wants the paper does not ask again", async (t) => {
+  const run = wholePaper(t, refused(503));
+  await assert.rejects(run.whole({ isCurrent: () => false }));
+  assert.deepEqual(run.reads, [WHOLE]);
+  assert.deepEqual(run.waits, []);
 });
