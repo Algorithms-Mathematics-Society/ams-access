@@ -1242,6 +1242,19 @@ pub fn recover_lockdown_if_crashed() {
             system_settings::ensure_retry();
         }
     }
+    tell_what_to_check();
+}
+
+/// A damaged record cannot be put back, so say which settings it was about.
+fn tell_what_to_check() {
+    if system_settings::take_lost_settings() {
+        std::thread::spawn(|| {
+            show_startup_message(
+                "Please check your Mac settings",
+                "An earlier exam changed some Mac settings, and the note of what they were is damaged, so AMS Access could not put them back.\n\nIf trackpad or mouse gestures, hot corners, Siri or the Globe key work differently than before, choose them again in the settings of your Mac. You can take your exam.",
+            );
+        });
+    }
 }
 
 /// Run the restore now, the Restore system settings action, and report
@@ -1254,6 +1267,7 @@ pub fn retry_restore() -> RestoreStatus {
             system_settings::ensure_retry();
         }
     }
+    tell_what_to_check();
     restore_status()
 }
 

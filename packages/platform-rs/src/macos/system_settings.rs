@@ -309,6 +309,21 @@ fn load(path: &Path) -> std::io::Result<Option<Snapshot>> {
     }
 }
 
+/// A damaged record was set aside that may have held changed settings.
+static LOST_SETTINGS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the candidate has to be told about it. True once.
+pub(super) fn take_lost_settings() -> bool {
+    LOST_SETTINGS.swap(false, Ordering::SeqCst)
+}
+
+/// Records of this release say that they hold no settings; what is left of an
+/// older one names the settings, or nothing at all.
+fn lost_settings(text: &str) -> bool {
+    let text: String = text.split_whitespace().collect();
+    !text.contains(r#""prefs":[]"#)
+}
+
 pub(super) fn pending() -> bool {
     let Some(path) = snapshot_path() else {
         return true;
@@ -518,12 +533,16 @@ fn restore_guarded(guard: Guard) -> RestoreOutcome {
             return RestoreOutcome::NothingToRestore;
         }
         Err(error) => {
+            let kept = std::fs::read_to_string(&path);
             // Nothing can be restored from it, and left in place it refuses
             // every exam. Not for the watchdog, which cannot tell whose it is.
             if error.kind() == std::io::ErrorKind::InvalidData
                 && !matches!(guard, Guard::OwnedBy { .. })
                 && super::lockdown_recovery::set_aside(&path)
             {
+                if lost_settings(kept.as_deref().unwrap_or_default()) {
+                    LOST_SETTINGS.store(true, Ordering::SeqCst);
+                }
                 eprintln!("AMS Access: unreadable lockdown snapshot set aside: {error}");
                 remove_login_agent();
                 return RestoreOutcome::NothingToRestore;
