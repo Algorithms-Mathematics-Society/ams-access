@@ -258,6 +258,8 @@ mod tests {
         use std::sync::atomic::AtomicU32;
         const ALLOWED: &str = "1.1.1.1";
         const FORBIDDEN: &str = "8.8.8.8";
+        // An address no computer has. Windows refuses its own, ::1.
+        const SECOND: &str = "2001:db8::1";
         if std::env::var_os("AMS_TEST_REAL_FIREWALL").is_none() {
             return;
         }
@@ -309,7 +311,7 @@ mod tests {
         ];
         let addresses = |last: &str| plan(&[ALLOWED.into(), last.into()]).unwrap();
         let started = Instant::now();
-        replace(&addresses("::1"), &programs, &mut firewall, || Ok(())).unwrap();
+        replace(&addresses(SECOND), &programs, &mut firewall, || Ok(())).unwrap();
         println!("the first rules took {:?}", started.elapsed());
         assert_eq!(ours(&mut firewall).len(), 6);
         wait_until(FORBIDDEN, false);
@@ -338,9 +340,12 @@ mod tests {
                 }));
                 println!("change {turn} took {:?}", started.elapsed());
             }
-            results.push(replace(&addresses("::1"), &programs, &mut firewall, || {
-                Err("too late".into())
-            }));
+            results.push(replace(
+                &addresses(SECOND),
+                &programs,
+                &mut firewall,
+                || Err("too late".into()),
+            ));
             going.store(false, Ordering::SeqCst);
             results
         });
