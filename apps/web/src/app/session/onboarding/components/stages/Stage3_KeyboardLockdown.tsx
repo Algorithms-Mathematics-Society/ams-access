@@ -47,6 +47,13 @@ function outcomeCopy(kind: KeyboardOutcome["kind"]) {
   };
 }
 
+/** The keys as this system names them (each `keyboard_policy.rs` blocks its own). */
+const controlledKeys = () => {
+  const platform = typeof navigator === "undefined" ? "" : navigator.platform;
+  if (/^Mac/.test(platform)) return ["Cmd+Tab", "Cmd+Space", "Cmd+Q", "Cmd+Shift+3 / 4 / 5"];
+  return ["Alt+Tab", /^Win/.test(platform) ? "Windows key" : "Super key", "Alt+F4", "PrintScreen"];
+};
+
 /**
  * The native command owns the probe and restoration. The 40-second frontend
  * envelope is a presentation safeguard around its 20-second admission guard;
@@ -261,7 +268,7 @@ export function Stage3_KeyboardLockdown({
       </Text>
       {detail && <Banner status="warning" title={detail.title} description={detail.description} />}
       <MetadataList>
-        {["Alt+Tab", "Super / Win", "Alt+F4 / Cmd+Q", "PrintScreen"].map((label) => (
+        {controlledKeys().map((label) => (
           <MetadataListItem key={label} label={label}>
             {itemValue}
           </MetadataListItem>
