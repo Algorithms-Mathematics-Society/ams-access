@@ -1924,8 +1924,11 @@ pub fn parse_resolv_nameservers(contents: &str) -> Vec<String> {
         if fields.next() != Some("nameserver") {
             continue;
         }
+        // A router that offers DNS on its link-local address is written with the
+        // interface to it, `fe80::1%wlan0`. Firewall rules take the address.
         let Some(address) = fields
             .next()
+            .and_then(|s| s.split('%').next())
             .and_then(|s| s.parse::<std::net::IpAddr>().ok())
         else {
             continue;
@@ -1941,9 +1944,25 @@ pub fn parse_resolv_nameservers(contents: &str) -> Vec<String> {
     result
 }
 
-fn configured_nameservers() -> Vec<String> {
+/// Where the DNS servers of this computer are written. The first file may name
+/// only a program on this computer that passes questions on. The servers that
+/// one asks are in the other files: of systemd-resolved, and of NetworkManager
+/// when it runs dnsmasq.
+const RESOLV_CONFS: [&str; 3] = [
+    "/etc/resolv.conf",
+    "/run/systemd/resolve/resolv.conf",
+    "/run/NetworkManager/no-stub-resolv.conf",
+];
+
+/// Every DNS server that has to stay reachable for names to be found under
+/// lockdown. Missing files are skipped.
+pub fn configured_nameservers() -> Vec<String> {
+    nameservers_in(&RESOLV_CONFS)
+}
+
+fn nameservers_in(paths: &[impl AsRef<std::path::Path>]) -> Vec<String> {
     let mut result = Vec::new();
-    for path in ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"] {
+    for path in paths {
         if let Ok(contents) = std::fs::read_to_string(path) {
             for address in parse_resolv_nameservers(&contents) {
                 if !result.contains(&address) {
@@ -2718,6 +2737,26 @@ mod phase_f_resolver_tests {
         let result = super::parse_resolv_nameservers(
             "nameserver 2001:0db8:0:0:0:0:0:1 # primary\nnameserver 2001:db8::1; duplicate\nnameserver 1.1.1.1 # dns\nnameserver1.2.3.4\nnameserver 2.2.2.2 extra\nnameserver invalid\n");
         assert_eq!(result, vec!["2001:db8::1", "1.1.1.1"]);
+    }
+
+    #[test]
+    fn a_link_local_dns_server_is_one_without_its_interface() {
+        let result = super::parse_resolv_nameservers(
+            "nameserver fe80::1%wlan0\nnameserver fe80::1%3\nnameserver %wlan0\nnameserver 192.168.1.1\n",
+        );
+        assert_eq!(result, ["fe80::1", "192.168.1.1"]);
+    }
+
+    #[test]
+    fn the_servers_behind_a_program_on_this_computer_are_found_too() {
+        let folder = std::env::temp_dir().join(format!("ams-resolv-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let paths = ["etc", "missing", "manager"].map(|name| folder.join(name));
+        std::fs::write(&paths[0], "nameserver 127.0.0.1\n").unwrap();
+        std::fs::write(&paths[2], "nameserver 192.168.1.1\nnameserver 127.0.0.1\n").unwrap();
+        let found = super::nameservers_in(&paths);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(found, ["127.0.0.1", "192.168.1.1"]);
     }
 }
 

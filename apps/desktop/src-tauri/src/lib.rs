@@ -3625,29 +3625,16 @@ async fn enable_network_lockdown(
 
 /// Parse `nameserver <ip>` lines out of a resolv.conf-format string.
 /// Returns valid IP literals only, in order, deduped.
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 fn parse_resolv_nameservers(contents: &str) -> Vec<String> {
     platform_rs::linux::parse_resolv_nameservers(contents)
 }
 
 /// Nameservers the default-DROP firewall must keep reachable so name
-/// resolution survives the lockdown. Unions /etc/resolv.conf with
-/// /run/systemd/resolve/resolv.conf: on systemd-resolved hosts /etc only holds
-/// the 127.0.0.53 stub, while the REAL upstream servers (which the stub must
-/// reach) live in the /run file. Missing files are skipped.
+/// resolution survives the lockdown.
 #[cfg(target_os = "linux")]
 fn resolv_conf_nameservers() -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for path in ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"] {
-        if let Ok(contents) = std::fs::read_to_string(path) {
-            for ns in parse_resolv_nameservers(&contents) {
-                if !out.contains(&ns) {
-                    out.push(ns);
-                }
-            }
-        }
-    }
-    out
+    platform_rs::linux::configured_nameservers()
 }
 
 #[cfg(all(test, target_os = "linux"))]
