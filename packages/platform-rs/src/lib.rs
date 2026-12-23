@@ -84,3 +84,8 @@ mod macos_relaunch_tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos/dns_servers.rs"]
 mod macos_dns_servers_tests;
+
+// flock behaves the same on every Unix.
+#[cfg(all(test, unix, not(target_os = "macos")))]
+#[path = "macos/state_lock.rs"]
+mod macos_state_lock_tests;

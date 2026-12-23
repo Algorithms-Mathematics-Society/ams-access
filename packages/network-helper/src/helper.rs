@@ -1100,16 +1100,28 @@ fn dispatch(json: &str) -> String {
 #[cfg(target_os = "macos")]
 const OWNER_PATH: &str = "/private/var/run/ams-proctor.owner";
 
+/// `kern.boottime`, written the way sysctl(8) prints it. Asked of the kernel
+/// itself: a program that is slow to start under load gave no answer, and the
+/// live rules then counted as unclaimed.
 #[cfg(target_os = "macos")]
 fn pf_boot_time() -> String {
-    command_output(
-        Command::new("/usr/sbin/sysctl").args(["-n", "kern.boottime"]),
-        None,
-    )
-    .ok()
-    .filter(|out| out.status.success())
-    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    .unwrap_or_default()
+    let mut boot: libc::timeval = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of_val(&boot);
+    // SAFETY: `boot` is a timeval, which is what this name returns, and `size`
+    // is its size.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"kern.boottime".as_ptr(),
+            (&raw mut boot).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return String::new();
+    }
+    format!("{{ sec = {}, usec = {} }}", boot.tv_sec, boot.tv_usec)
 }
 
 // The connected client's pid, taken from the socket (never from the request),
@@ -2386,6 +2398,19 @@ mod bounded_firewall_tests {
             "{said}"
         );
         assert!(!said.contains("syntax error"), "{said}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_boot_time_is_the_one_sysctl_prints() {
+        let printed = command_output(
+            Command::new("/usr/sbin/sysctl").args(["-n", "kern.boottime"]),
+            None,
+        )
+        .unwrap();
+        let printed = String::from_utf8_lossy(&printed.stdout).trim().to_string();
+        assert!(printed.starts_with(&pf_boot_time()), "{printed}");
+        assert!(same_boot(&printed, &pf_boot_time()));
     }
 
     #[test]

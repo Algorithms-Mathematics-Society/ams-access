@@ -27,6 +27,7 @@ mod power;
 mod power_registration;
 mod relaunch;
 mod remote_access;
+mod state_lock;
 mod system_settings;
 mod watchdog;
 
@@ -1107,22 +1108,28 @@ fn lockdown_state_path() -> Option<std::path::PathBuf> {
     home_dir().map(|h| h.join("Library/Application Support/AMS Access/lockdown-state.json"))
 }
 
+/// The program `pid` runs, asked of the kernel itself: starting `ps` on a slow
+/// Mac could run out of time and make a finished restore count as failed.
+fn program_of(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the kernel writes at most the given length into `path`.
+    let length = unsafe {
+        libc::proc_pidpath(
+            pid.try_into().ok()?,
+            path.as_mut_ptr().cast(),
+            path.len() as u32,
+        )
+    };
+    let path = path.get(..usize::try_from(length).ok()?)?;
+    (!path.is_empty()).then(|| std::ffi::OsStr::from_bytes(path).into())
+}
+
 /// Kill `pid` only if it is still a caffeinate process, guards against pid
 /// reuse when restoring from a stale state file.
 fn kill_if_caffeinate(pid: u32) {
-    let is_caffeinate = Command::new("/bin/ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
-        .bounded_output()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .ends_with("caffeinate")
-        })
-        .unwrap_or(false);
-    if is_caffeinate {
-        let _ = Command::new("/bin/kill")
-            .arg(pid.to_string())
-            .bounded_output();
+    if program_of(pid).is_some_and(|program| program.ends_with("caffeinate")) {
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
     }
 }
 
@@ -1510,7 +1517,8 @@ pub fn lock_desktop() -> bool {
     }
     watchdog::spawn();
     if config.disable_siri {
-        quit_siri();
+        // The poll repeats it, so a slow `ps` here must not refuse the exam.
+        crate::process_runner::optional(quit_siri);
     }
 
     let result = enable_keyboard_intercept();
@@ -1994,14 +2002,23 @@ fn lockdown_marker_path() -> Option<std::path::PathBuf> {
     home_dir().map(|h| h.join("Library/Application Support/AMS Access/network-lockdown.marker"))
 }
 
+/// `kern.boottime`, written the way sysctl(8) prints it. Asked of the kernel
+/// itself, so a Mac too busy to start a program in time still has an answer.
 fn boot_time() -> Option<String> {
-    Command::new("sysctl")
-        .args(["-n", "kern.boottime"])
-        .bounded_output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
+    let mut boot: libc::timeval = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of_val(&boot);
+    // SAFETY: `boot` is a timeval, which is what this name returns, and `size`
+    // is its size.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"kern.boottime".as_ptr(),
+            (&raw mut boot).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (status == 0).then(|| format!("{{ sec = {}, usec = {} }}", boot.tv_sec, boot.tv_usec))
 }
 
 /// `kern.boottime` is derived from the wall clock, so a clock adjustment
@@ -2484,6 +2501,16 @@ fn request_media_permission(audio: bool, completion: impl Fn(bool) + Send + 'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_program_of_a_process_is_known_without_starting_another() {
+        let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+        assert_eq!(program_of(std::process::id()), Some(own));
+        assert_eq!(program_of(u32::MAX), None);
+        assert!(boot_time().is_some_and(|boot| boot.starts_with("{ sec = ")));
+        // Not caffeinate, so this very process must survive it.
+        kill_if_caffeinate(std::process::id());
+    }
 
     #[test]
     fn install_failures_are_told_apart_by_number_in_any_language() {

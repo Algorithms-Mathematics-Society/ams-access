@@ -344,28 +344,16 @@ pub(super) fn guards(owner: u32, created_at_ms: u64) -> bool {
     }
 }
 
+/// As long as a restore may take, so a healthy one is always waited for.
+const STATE_LOCK_LIMIT: Duration = Duration::from_secs(30);
+
 /// Exclusive cross-process lock on the state directory, released on drop.
-/// `None` when the lock file cannot be opened; callers then proceed under the
-/// in-process mutex only, which is no worse than before.
+/// `None` when it could not be had; callers then proceed under the in-process
+/// mutex only, which is no worse than before.
 fn lock_state() -> Option<std::fs::File> {
-    extern "C" {
-        fn flock(fd: i32, operation: i32) -> i32;
-    }
-    const LOCK_EX: i32 = 2;
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
     let dir = state_dir()?;
     std::fs::create_dir_all(&dir).ok()?;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(dir.join(".lockdown.lock"))
-        .ok()?;
-    // Blocks until the other process finishes its restore or engage.
-    (unsafe { flock(file.as_raw_fd(), LOCK_EX) } == 0).then_some(file)
+    super::state_lock::acquire(&dir.join(".lockdown.lock"), STATE_LOCK_LIMIT)
 }
 
 fn process_alive(pid: u32) -> bool {
@@ -389,20 +377,13 @@ pub(super) fn owner_alive_elsewhere() -> bool {
     if owner == std::process::id() || owner == 0 || !process_alive(owner) {
         return false;
     }
-    let Some(ours) = std::env::current_exe().ok().and_then(|exe| {
-        exe.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-    }) else {
-        return false;
-    };
-    Command::new("/bin/ps")
-        .args(["-p", &owner.to_string(), "-o", "comm="])
-        .bounded_output()
-        .map(|output| {
-            let comm = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            comm.rsplit('/').next().unwrap_or(&comm) == ours
-        })
-        .unwrap_or(false)
+    let ours = std::env::current_exe().ok();
+    let ours = ours.as_deref().and_then(Path::file_name);
+    ours.is_some()
+        && super::program_of(owner)
+            .as_deref()
+            .and_then(Path::file_name)
+            == ours
 }
 
 // ── Login agent ──────────────────────────────────────────────────────────────
@@ -526,7 +507,7 @@ fn restore_guarded(guard: Guard) -> RestoreOutcome {
     if matches!(guard, Guard::UnlessLockdownActive) && super::lockdown_active() {
         return RestoreOutcome::Deferred;
     }
-    let _budget = crate::process_runner::Budget::new(Duration::from_secs(30));
+    let _budget = crate::process_runner::Budget::new(STATE_LOCK_LIMIT);
     let Some(path) = snapshot_path() else {
         return RestoreOutcome::Failed(vec!["Desktop recovery directory is unavailable".into()]);
     };
