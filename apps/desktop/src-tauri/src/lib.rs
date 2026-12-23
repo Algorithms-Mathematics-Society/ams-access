@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future as _;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -3535,21 +3535,26 @@ async fn enable_network_lockdown(
         .await
         .map_err(|error| error.to_string())?
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
     {
         // A build that never asked for elevation cannot raise a firewall, so say
-        // so instead of resolving every allowlist host and then handing netsh a
-        // command it will refuse. `false` is the existing "not applied" answer,
-        // the caller already treats it as advisory, because this has always been
-        // best-effort on machines where it could not engage.
-        #[cfg(target_os = "windows")]
+        // so instead of resolving every allowlist host and then asking Windows
+        // for a change it will refuse. `false` is the existing "not applied"
+        // answer, the caller already treats it as advisory, because this has
+        // always been best-effort on machines where it could not engage.
         if !WANTS_FIREWALL {
             return Ok(false);
         }
-        #[cfg(target_os = "windows")]
-        let enable_ticket = windows_firewall::enable_ticket();
-
-        #[cfg(not(target_os = "windows"))]
+        let ticket = windows_firewall::enable_ticket();
+        let domains = allowed_domains.clone();
+        let ips = tauri::async_runtime::spawn_blocking(move || windows_firewall::resolve(&domains))
+            .await
+            .map_err(|error| error.to_string())?;
+        let ips = network_allowlist::with_reviewed_voice_relay(ips)?;
+        windows_firewall::enable(app, allowed_domains, ips, ticket).await
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
         let _ = app;
         let mut ips: Vec<String> = Vec::new();
 
@@ -3593,9 +3598,6 @@ async fn enable_network_lockdown(
         // installed/running. Propagate that failure to ContestLaunch's final network
         // gate; the earlier readiness policy treats CheckKind::Network as advisory.
         // The frontend's decideNetworkLockdown applies the final platform policy.
-        #[cfg(target_os = "windows")]
-        return windows_firewall::enable(app, ips, enable_ticket).await;
-        #[cfg(not(target_os = "windows"))]
         platform_dispatch!(
             enable_network_lockdown(&ips),
             else Err("Network lockdown not supported on this platform".to_string())

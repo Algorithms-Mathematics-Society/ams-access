@@ -1,6 +1,7 @@
 //! Pure address planning for process-scoped outbound firewall rules.
 //! Callers must validate the plan and all target programs before changing rules.
 
+use super::firewall_recovery::{remove, Rule, Rules, Set};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,70 +51,110 @@ pub(super) fn plan(allowed_ips: &[String]) -> Result<Plan, String> {
     })
 }
 
-/// Install a prevalidated plan. `cleanup` must verify removal of old rules;
-/// `rollback` must remove and verify any partially installed rules. The caller
-/// owns the time budget for each callback, including independent rollback.
-#[cfg(test)]
-pub(super) fn install_with(
-    plan: &Plan,
-    cleanup: impl FnMut() -> Result<(), String>,
-    mut add_rule: impl FnMut(&str, &str, &str) -> Result<(), String>,
-    rollback: impl FnMut() -> Result<(), String>,
-) -> Result<(), String> {
-    install_programs_with(
-        plan,
-        &[("native", "")],
-        cleanup,
-        |_, action, name, addresses| add_rule(action, name, addresses),
-        rollback,
-    )
+/// Why the new rules are not in force.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NotInstalled {
+    pub reason: String,
+    /// Whether everything is exactly as before: the rules from before, or none.
+    /// If not, the rules must be removed before the network is trusted.
+    pub unchanged: bool,
 }
 
-/// All targets share one cleanup/rollback boundary. A second-target failure
-/// must not leave the first target's restrictions active.
-pub(super) fn install_programs_with(
+impl NotInstalled {
+    pub(super) fn as_before(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            unchanged: true,
+        }
+    }
+
+    pub(super) fn halfway(reason: String) -> Self {
+        Self {
+            reason,
+            unchanged: false,
+        }
+    }
+}
+
+/// Puts the rules of `plan` in force for all `programs`, each a path and the
+/// ending of its rule names.
+///
+/// The new set is complete and checked before the old one goes. Windows blocks
+/// an address as soon as one rule blocks it, so in between only addresses both
+/// sets allow can be reached, and at no moment are there no rules. If anything
+/// fails, the new set is removed and the old one was never touched.
+///
+/// `commit` is asked once, before the old set goes. An error ends the change.
+pub(super) fn replace(
     plan: &Plan,
     programs: &[(&str, &str)],
-    mut cleanup: impl FnMut() -> Result<(), String>,
-    mut add_rule: impl FnMut(&str, &str, &str, &str) -> Result<(), String>,
-    mut rollback: impl FnMut() -> Result<(), String>,
-) -> Result<(), String> {
+    rules: &mut impl Rules,
+    commit: impl FnOnce() -> Result<(), String>,
+) -> Result<(), NotInstalled> {
     if plan.allowed.is_empty() || plan.allowed.iter().any(String::is_empty) {
-        return Err("Cannot install firewall policy without allowed IPs".into());
+        return Err(NotInstalled::as_before(
+            "Cannot install firewall policy without allowed IPs",
+        ));
     }
     if programs.is_empty() || programs.iter().any(|(path, _)| path.is_empty()) {
-        return Err("Cannot install firewall policy without verified programs".into());
+        return Err(NotInstalled::as_before(
+            "Cannot install firewall policy without verified programs",
+        ));
     }
-    cleanup()?;
-    let install = (|| {
-        for (program, suffix) in programs {
-            for addresses in [&plan.blocked_ipv4, &plan.blocked_ipv6] {
-                if !addresses.is_empty() {
-                    add_rule(
-                        program,
-                        "block",
-                        &format!("AMS_PROCTOR_BLOCK_ALL{suffix}"),
-                        &addresses.join(","),
-                    )
-                    .map_err(|error| format!("Cannot install block rule: {error}"))?;
-                }
+    let present = rules.names().map_err(NotInstalled::as_before)?;
+    // The set with more rules is the one in force. The other can only be what
+    // was left when a change was cut off.
+    let set = if Set::A.count(&present) > Set::B.count(&present) {
+        Set::B
+    } else {
+        Set::A
+    };
+    remove(rules, |name| set.contains(name)).map_err(NotInstalled::halfway)?;
+
+    if let Err(reason) = add(plan, programs, rules, set).and_then(|()| commit()) {
+        return Err(match remove(rules, |name| set.contains(name)) {
+            Ok(()) => NotInstalled::as_before(reason),
+            Err(error) => NotInstalled::halfway(format!("{reason}; rollback failed: {error}")),
+        });
+    }
+    remove(rules, |name| !set.contains(name)).map_err(|error| {
+        NotInstalled::halfway(format!("Cannot remove the previous rules: {error}"))
+    })
+}
+
+fn add(
+    plan: &Plan,
+    programs: &[(&str, &str)],
+    rules: &mut impl Rules,
+    set: Set,
+) -> Result<(), String> {
+    let mut added = Vec::new();
+    for (program, ending) in programs {
+        for (kind, addresses) in [
+            ("BLOCK_V4", &plan.blocked_ipv4),
+            ("BLOCK_V6", &plan.blocked_ipv6),
+            ("ALLOW", &plan.allowed),
+        ] {
+            // Without addresses a rule would hold for all of them.
+            if addresses.is_empty() {
+                continue;
             }
-            add_rule(
-                program,
-                "allow",
-                &format!("AMS_PROCTOR_ALLOW{suffix}"),
-                &plan.allowed.join(","),
-            )
-            .map_err(|error| format!("Cannot install allow rule: {error}"))?;
+            let name = set.rule(kind, ending);
+            rules
+                .add(&Rule {
+                    name: &name,
+                    program,
+                    block: kind != "ALLOW",
+                    addresses: &addresses.join(","),
+                })
+                .map_err(|error| format!("Cannot install firewall rule {name}: {error}"))?;
+            added.push(name);
         }
-        Ok(())
-    })();
-    match install {
-        Ok(()) => Ok(()),
-        Err(error) => match rollback() {
-            Ok(()) => Err(error),
-            Err(rollback_error) => Err(format!("{error}; rollback failed: {rollback_error}")),
-        },
+    }
+    let present = rules.names()?;
+    match added.iter().find(|name| !present.contains(name)) {
+        Some(name) => Err(format!("Windows did not keep the firewall rule {name}")),
+        None => Ok(()),
     }
 }
 
@@ -144,6 +185,7 @@ fn range(start: u128, end: u128, render: &impl Fn(u128) -> String) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::firewall_recovery::{testing::Computer, OLD_RULES};
     use super::*;
 
     fn make(addresses: &[&str]) -> Plan {
@@ -188,62 +230,10 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn detached_windows_com_rule_accepts_planned_remote_addresses() {
-        use super::super::{hidden_command, CommandDeadlineExt};
-        use std::time::Duration;
-
-        let planned = make(&[
-            "203.0.113.10",
-            "203.0.113.12",
-            "2001:db8::10",
-            "2001:db8::12",
-        ]);
-        let script = format!(
-            r#"
-$ErrorActionPreference = 'Stop'
-try {{
-    foreach ($addresses in @('{ipv4}', '{ipv6}', '{allowed}')) {{
-        # Detached rule only: never create FwPolicy2 or register with Rules.Add.
-        $rule = New-Object -ComObject HNetCfg.FWRule
-        $rule.RemoteAddresses = $addresses
-        if ([string]::IsNullOrEmpty([string]$rule.RemoteAddresses)) {{
-            throw "Detached RemoteAddresses readback was empty"
-        }}
-    }}
-    exit 0
-}} catch {{
-    [Console]::Error.WriteLine($_.Exception.Message)
-    exit 1
-}}
-"#,
-            ipv4 = planned.blocked_ipv4.join(","),
-            ipv6 = planned.blocked_ipv6.join(","),
-            allowed = planned.allowed.join(","),
-        );
-        let output = hidden_command("powershell.exe")
-            .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &script,
-            ])
-            .bounded_output_with_timeout(Duration::from_secs(30))
-            .expect("detached COM validation must finish within 30 seconds");
-        assert!(
-            output.status.success(),
-            "detached COM RemoteAddresses rejected plan: stdout={}, stderr={}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-    }
+    const PROGRAMS: [(&str, &str); 2] = [("ams.exe", ""), ("webview.exe", "_WEBVIEW2")];
 
     #[test]
-    fn installs_grouped_mixed_family_ranges_before_allow_without_overlaps() {
-        use std::cell::RefCell;
-
+    fn each_program_gets_its_blocks_before_its_allow_and_none_overlap() {
         let plan = make(&[
             "2001:db8::12",
             "10.0.0.12",
@@ -251,31 +241,30 @@ try {{
             "2001:db8::10",
             "10.0.0.10",
         ]);
-        let events = RefCell::new(Vec::new());
-        install_with(
-            &plan,
-            || {
-                events.borrow_mut().push("cleanup".to_string());
-                Ok(())
-            },
-            |action, name, addresses| {
-                events
-                    .borrow_mut()
-                    .push(format!("{action}:{name}:{addresses}"));
-                Ok(())
-            },
-            || {
-                events.borrow_mut().push("rollback".to_string());
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(*events.borrow(), [
-            "cleanup",
-            "block:AMS_PROCTOR_BLOCK_ALL:0.0.0.0-10.0.0.9,10.0.0.11,10.0.0.13-255.255.255.255",
-            "block:AMS_PROCTOR_BLOCK_ALL:::-2001:db8::f,2001:db8::11,2001:db8::13-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-            "allow:AMS_PROCTOR_ALLOW:10.0.0.10,10.0.0.12,2001:db8::10,2001:db8::12",
-        ]);
+        let mut computer = Computer::with(&["Other rule"]);
+        replace(&plan, &PROGRAMS, &mut computer, || Ok(())).unwrap();
+        let v4 = "0.0.0.0-10.0.0.9,10.0.0.11,10.0.0.13-255.255.255.255";
+        let v6 = "::-2001:db8::f,2001:db8::11,2001:db8::13-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff";
+        let allowed = "10.0.0.10,10.0.0.12,2001:db8::10,2001:db8::12";
+        let rule = |name: &str, program: &str, block: bool, addresses: &str| {
+            (name.into(), program.into(), block, addresses.into())
+        };
+        assert_eq!(
+            computer.rules[1..],
+            [
+                rule("AMS_PROCTOR_BLOCK_V4_A", "ams.exe", true, v4),
+                rule("AMS_PROCTOR_BLOCK_V6_A", "ams.exe", true, v6),
+                rule("AMS_PROCTOR_ALLOW_A", "ams.exe", false, allowed),
+                rule("AMS_PROCTOR_BLOCK_V4_WEBVIEW2_A", "webview.exe", true, v4),
+                rule("AMS_PROCTOR_BLOCK_V6_WEBVIEW2_A", "webview.exe", true, v6),
+                rule(
+                    "AMS_PROCTOR_ALLOW_WEBVIEW2_A",
+                    "webview.exe",
+                    false,
+                    allowed
+                ),
+            ]
+        );
         for allowed in &plan.allowed {
             let ip = allowed.parse::<IpAddr>().unwrap();
             let blocks = if ip.is_ipv4() {
@@ -287,171 +276,177 @@ try {{
         }
     }
 
+    /// Whether Windows lets `program` reach `address`, as it decides: a block
+    /// wins, and without one everything is open.
+    fn open(rules: &[(String, String, bool, String)], program: &str, address: &str) -> bool {
+        !rules.iter().any(|(_, of, block, addresses)| {
+            let same_family = |range: &&str| range.contains(':') == address.contains(':');
+            let addresses = addresses.split(',').filter(same_family);
+            let addresses: Vec<String> = addresses.map(String::from).collect();
+            *block && of == program && contains(&addresses, address.parse().unwrap())
+        })
+    }
+
+    /// A change whose last step failed leaves some old rules beside the new.
     #[test]
-    fn both_programs_install_together_and_every_failure_rolls_back_all_owned_rules() {
-        use std::cell::RefCell;
+    fn leftovers_never_take_the_place_of_the_complete_rules() {
+        let plan = make(&["203.0.113.10"]);
+        for old in [Set::A, Set::B] {
+            let new = if old == Set::A { Set::B } else { Set::A };
+            let blocks = plan.blocked_ipv4.join(",");
+            let mut computer = Computer::watched(&[], |rules| {
+                for (program, _) in PROGRAMS {
+                    assert!(!open(rules, program, "8.8.8.8"), "{rules:?}");
+                }
+            });
+            for (set, kind, count) in [(new, "BLOCK_V4", 2), (new, "ALLOW", 2), (old, "ALLOW", 1)] {
+                for (program, ending) in &PROGRAMS[..count] {
+                    let name = set.rule(kind, ending);
+                    let rule = (name, program.to_string(), kind != "ALLOW", blocks.clone());
+                    computer.rules.push(rule);
+                }
+            }
+            replace(&plan, &PROGRAMS, &mut computer, || Ok(())).unwrap();
+            assert!(computer.ours().iter().all(|name| old.contains(name)));
+        }
+    }
+
+    /// The exam goes on while its rules are replaced, whatever goes wrong.
+    #[test]
+    fn at_no_moment_is_the_network_open_or_the_exam_server_cut_off() {
+        let old = make(&["203.0.113.10"]);
+        let new = make(&["203.0.113.10", "203.0.113.99"]);
+        for refused in [
+            (|_, _| false) as fn(usize, &str) -> bool,
+            |change, _| change == 0,
+            |change, _| change == 3,
+            |change, _| change == 5,
+            |_, step| step == "remove",
+        ] {
+            let moments = std::cell::Cell::new(0);
+            let mut computer = Computer::watched(&[], |rules| {
+                moments.set(moments.get() + 1);
+                for (program, _) in PROGRAMS {
+                    assert!(!open(rules, program, "8.8.8.8"), "{rules:?}");
+                    assert!(open(rules, program, "203.0.113.10"), "{rules:?}");
+                }
+            });
+            // The first set, put up before the exam began.
+            for (program, ending) in PROGRAMS {
+                for (kind, addresses) in [("BLOCK_V4", &old.blocked_ipv4), ("ALLOW", &old.allowed)]
+                {
+                    let name = Set::A.rule(kind, ending);
+                    let addresses = addresses.join(",");
+                    computer
+                        .rules
+                        .push((name, program.into(), kind != "ALLOW", addresses));
+                }
+            }
+            computer.refused = refused;
+            let _ = replace(&new, &PROGRAMS, &mut computer, || Ok(()));
+            assert!(moments.get() > 0 || computer.changes == 1);
+        }
+    }
+
+    #[test]
+    fn a_failed_change_leaves_exactly_what_was_there_before() {
         let plan = make(&["203.0.113.10", "2001:db8::10"]);
-        for failure in 0..=6 {
-            let active = RefCell::new(Vec::new());
-            let rollbacks = RefCell::new(0);
-            let mut adds = 0;
-            let result = install_programs_with(
-                &plan,
-                &[("ams.exe", ""), ("private/msedgewebview2.exe", "_WEBVIEW2")],
-                || {
-                    active.borrow_mut().clear();
-                    Ok(())
-                },
-                |program, _, name, _| {
-                    active
-                        .borrow_mut()
-                        .push((program.to_owned(), name.to_owned()));
-                    let failed = adds == failure;
-                    adds += 1;
-                    if failed {
-                        Err("mock add failure".into())
-                    } else {
-                        Ok(())
-                    }
-                },
-                || {
-                    *rollbacks.borrow_mut() += 1;
-                    active.borrow_mut().clear();
-                    Ok(())
-                },
-            );
-            if failure < 6 {
-                assert!(result.is_err());
-                assert!(
-                    active.borrow().is_empty(),
-                    "both targets must be removed after failure {failure}"
-                );
-                assert_eq!(*rollbacks.borrow(), 1);
-            } else {
-                result.unwrap();
-                assert_eq!(active.borrow().len(), 6);
-                assert!(active.borrow()[3..]
-                    .iter()
-                    .all(|(program, name)| program == "private/msedgewebview2.exe"
-                        && name.ends_with("_WEBVIEW2")));
-                assert_eq!(*rollbacks.borrow(), 0);
+        for there in [
+            vec![],
+            OLD_RULES.to_vec(),
+            vec!["AMS_PROCTOR_BLOCK_V4_A", "AMS_PROCTOR_ALLOW_A"],
+            vec!["AMS_PROCTOR_BLOCK_V4_B", "AMS_PROCTOR_ALLOW_B"],
+        ] {
+            // Each of the six new rules, and then the last question.
+            for failure in 0..=6 {
+                let mut computer = Computer::with(&there);
+                computer.refused = match failure {
+                    0 => |change, _| change == 0,
+                    1 => |change, _| change == 1,
+                    2 => |change, _| change == 2,
+                    3 => |change, _| change == 3,
+                    4 => |change, _| change == 4,
+                    5 => |change, _| change == 5,
+                    _ => |_, _| false,
+                };
+                let commit = || match failure {
+                    6 => Err("too late".into()),
+                    _ => Ok(()),
+                };
+                let error = replace(&plan, &PROGRAMS, &mut computer, commit).unwrap_err();
+                assert!(error.unchanged, "{there:?}, {failure}: {}", error.reason);
+                assert_eq!(computer.ours(), there, "{failure}");
             }
         }
     }
 
     #[test]
-    fn each_add_failure_triggers_one_rollback() {
-        use std::cell::RefCell;
-
-        let plan = make(&["10.0.0.10", "2001:db8::10"]);
-        for failed_add in 0..3 {
-            let events = RefCell::new(Vec::new());
-            let mut add_count = 0;
-            let error = install_with(
-                &plan,
-                || {
-                    events.borrow_mut().push("cleanup");
-                    Ok(())
-                },
-                |action, _, _| {
-                    events
-                        .borrow_mut()
-                        .push(if action == "block" { "block" } else { "allow" });
-                    let index = add_count;
-                    add_count += 1;
-                    if index == failed_add {
-                        Err("add failed".into())
-                    } else {
-                        Ok(())
-                    }
-                },
-                || {
-                    events.borrow_mut().push("rollback");
-                    Ok(())
-                },
-            )
-            .unwrap_err();
-            assert!(error.contains("add failed"));
-            let mut expected = vec!["cleanup"];
-            expected.extend(std::iter::repeat_n("block", (failed_add + 1).min(2)));
-            if failed_add == 2 {
-                expected.push("allow");
-            }
-            expected.push("rollback");
-            assert_eq!(*events.borrow(), expected);
+    fn the_rules_change_places_and_nothing_old_stays() {
+        let plan = make(&["203.0.113.10"]);
+        let mut computer = Computer::with(&OLD_RULES);
+        for set in [Set::A, Set::B, Set::A] {
+            replace(&plan, &PROGRAMS, &mut computer, || Ok(())).unwrap();
+            assert_eq!(computer.ours().len(), 6);
+            assert!(computer.ours().iter().all(|name| set.contains(name)));
         }
+        // Both sets, because the app ended in the middle of a change.
+        computer.rules.push((
+            "AMS_PROCTOR_ALLOW_B".into(),
+            "x".into(),
+            false,
+            "::1".into(),
+        ));
+        replace(&plan, &PROGRAMS, &mut computer, || Ok(())).unwrap();
+        assert_eq!(computer.ours().len(), 6);
+        assert!(computer.ours().iter().all(|name| Set::B.contains(name)));
     }
 
     #[test]
-    fn skips_empty_block_group_instead_of_sending_empty_remoteip() {
+    fn rules_that_cannot_be_removed_again_are_reported() {
+        let plan = make(&["203.0.113.10"]);
+        let mut computer = Computer::with(&[]);
+        computer.refused = |change, step| change == 1 || step == "remove";
+        let error = replace(&plan, &PROGRAMS, &mut computer, || Ok(())).unwrap_err();
+        assert!(!error.unchanged);
+        assert!(error.reason.contains("Cannot install"), "{}", error.reason);
+        assert!(error.reason.contains("rollback failed"), "{}", error.reason);
+
+        let mut computer = Computer::with(&OLD_RULES);
+        computer.refused = |_, step| step == "remove";
+        let error = replace(&plan, &PROGRAMS, &mut computer, || Ok(())).unwrap_err();
+        assert!(!error.unchanged);
+    }
+
+    #[test]
+    fn skips_an_empty_block_instead_of_blocking_every_address() {
         let plan = Plan {
             allowed: vec!["::1".into()],
             blocked_ipv4: vec![],
             blocked_ipv6: vec!["::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff".into()],
         };
-        let mut calls = Vec::new();
-        install_with(
-            &plan,
-            || Ok(()),
-            |action, name, addresses| {
-                calls.push((action.to_owned(), name.to_owned(), addresses.to_owned()));
-                Ok(())
-            },
-            || panic!("successful install must not roll back"),
-        )
-        .unwrap();
+        let mut computer = Computer::with(&[]);
+        replace(&plan, &PROGRAMS[..1], &mut computer, || Ok(())).unwrap();
         assert_eq!(
-            calls,
-            [
-                (
-                    "block".into(),
-                    "AMS_PROCTOR_BLOCK_ALL".into(),
-                    "::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff".into()
-                ),
-                ("allow".into(), "AMS_PROCTOR_ALLOW".into(), "::1".into()),
-            ]
+            computer.ours(),
+            ["AMS_PROCTOR_BLOCK_V6_A", "AMS_PROCTOR_ALLOW_A"]
         );
     }
 
     #[test]
-    fn rollback_failure_is_reported_with_original_add_failure() {
-        let error = install_with(
-            &make(&["10.0.0.10"]),
-            || Ok(()),
-            |_, _, _| Err("add denied".into()),
-            || Err("recovery timed out".into()),
-        )
-        .unwrap_err();
-        assert!(error.contains("add denied"), "{error}");
-        assert!(error.contains("recovery timed out"), "{error}");
-    }
-
-    #[test]
-    fn cleanup_failure_does_not_add_or_rollback() {
-        let error = install_with(
-            &make(&["10.0.0.10"]),
-            || Err("cleanup not verified".into()),
-            |_, _, _| panic!("must not add after failed cleanup"),
-            || panic!("must not roll back if cleanup never succeeded"),
-        )
-        .unwrap_err();
-        assert_eq!(error, "cleanup not verified");
-    }
-
-    #[test]
-    fn empty_allow_plan_cannot_install_or_mutate() {
-        let invalid = Plan {
+    fn a_wrong_plan_or_an_unreadable_list_changes_nothing() {
+        let good = make(&["10.0.0.10"]);
+        let empty = Plan {
             allowed: vec![],
             blocked_ipv4: vec!["0.0.0.0-255.255.255.255".into()],
             blocked_ipv6: vec![],
         };
-        assert!(install_with(
-            &invalid,
-            || panic!("must validate before cleanup"),
-            |_, _, _| panic!("must not add an unfiltered allow"),
-            || panic!("must not rollback before mutation"),
-        )
-        .is_err());
+        let mut computer = Computer::with(&OLD_RULES);
+        assert!(replace(&empty, &PROGRAMS, &mut computer, || Ok(())).is_err());
+        assert!(replace(&good, &[], &mut computer, || Ok(())).is_err());
+        assert!(replace(&good, &[("", "")], &mut computer, || Ok(())).is_err());
+        computer.unreadable = true;
+        assert!(replace(&good, &PROGRAMS, &mut computer, || Ok(())).is_err());
+        assert_eq!(computer.changes, 0);
     }
 
     #[test]

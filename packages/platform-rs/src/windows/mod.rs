@@ -1705,97 +1705,56 @@ static NETWORK_GATE: TerminalGate = TerminalGate::new();
 /// Restrict this executable's outbound destinations without overlapping blocks
 /// and allows: explicit Windows firewall blocks always take precedence.
 /// The verified private WebView2 image is covered by the same policy.
-/// The global outbound policy remains unchanged.
+/// The global outbound policy remains unchanged. Rules already in force are
+/// replaced without a moment in which the network is open.
 pub fn enable_network_lockdown(
     allowed_ips: &[String],
     runtime: &VerifiedRuntime,
-) -> Result<(), String> {
+) -> Result<(), NotInstalled> {
     if !instance::owns_instance() {
-        return Err("Windows firewall changes require instance ownership".into());
+        return Err(NotInstalled::as_before(
+            "Windows firewall changes require instance ownership",
+        ));
     }
-    // Validate before removing any existing policy.
-    let plan = firewall_policy::plan(allowed_ips)?;
-    let _policy_owner = NETWORK_GATE
-        .enter()
-        .ok_or("Windows firewall lockdown cannot start during shutdown")?;
-    runtime.revalidate_layout()?;
+    let plan = firewall_policy::plan(allowed_ips).map_err(NotInstalled::as_before)?;
+    let _policy_owner = NETWORK_GATE.enter().ok_or_else(|| {
+        NotInstalled::as_before("Windows firewall lockdown cannot start during shutdown")
+    })?;
+    runtime
+        .revalidate_layout()
+        .map_err(NotInstalled::as_before)?;
     // Firewall program identities use DOS paths; canonicalize returns the
     // extended-length prefix, which is not part of the executable identity.
     let native_path = runtime.app_image.to_string_lossy();
     let browser_path = runtime.browser_image.to_string_lossy();
     let native = native_path.strip_prefix(r"\\?\").unwrap_or(&native_path);
     let browser = browser_path.strip_prefix(r"\\?\").unwrap_or(&browser_path);
-    firewall_policy::install_programs_with(
-        &plan,
-        &[(native, ""), (browser, "_WEBVIEW2")],
-        disable_network_lockdown_unlocked,
-        |program, action, name, addresses| {
-            let program_arg = format!("program=\"{program}\"");
-            let output = hidden_command("netsh")
-                .args([
-                    "advfirewall",
-                    "firewall",
-                    "add",
-                    "rule",
-                    &format!("name={name}"),
-                    "dir=out",
-                    &format!("action={action}"),
-                    "enable=yes",
-                    "profile=any",
-                    &format!("remoteip={addresses}"),
-                    &program_arg,
-                ])
-                .bounded_output()
-                .map_err(|error| error.to_string())?;
-            if output.status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "netsh {action} failed: {} {}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                ))
-            }
-        },
-        || {
-            // A timed-out creation may have exhausted this thread's budget.
-            // Give verified rollback its own bounded cleanup worker.
-            std::thread::spawn(disable_network_lockdown_unlocked)
-                .join()
-                .unwrap_or_else(|_| Err("Windows firewall rollback worker failed".into()))
-        },
-    )
+    let (native, browser) = (native.to_owned(), browser.to_owned());
+    // Entry waits eight seconds for all of this.
+    let limit = std::time::Duration::from_secs(5);
+    firewall_com::bounded(&FIREWALL_TURN, limit, move |work| {
+        let programs = [(native.as_str(), ""), (browser.as_str(), "_WEBVIEW2")];
+        let mut firewall = firewall_com::WindowsFirewall::open()?;
+        Ok(firewall_policy::replace(
+            &plan,
+            &programs,
+            &mut firewall,
+            || work.commit(),
+        ))
+    })
+    // Given up on, so nobody knows yet how it ends.
+    .unwrap_or_else(|reason| Err(NotInstalled::halfway(reason)))
 }
 
 mod firewall_policy;
 mod firewall_recovery;
+/// One change of the firewall at a time, also after its caller has given up.
+static FIREWALL_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+mod firewall_com;
+pub use firewall_policy::NotInstalled;
 mod private_webview;
 pub use private_webview::{prepare_private_runtime, VerifiedRuntime};
-
-// Read actual INetFwRule.Name values, not localized netsh display text. Keep COM
-// enumeration in a bounded child so a stalled firewall service cannot strand
-// the app's worker. Filter complete names before serialization to bound output;
-// -InputObject preserves an array for zero, one, or multiple matching rules.
-const FIREWALL_INVENTORY_SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-try {
-    $policy = New-Object -ComObject HNetCfg.FwPolicy2
-    $names = @(foreach ($rule in $policy.Rules) {
-        $name = [string]$rule.Name
-        if ([string]::Equals($name, 'AMS_PROCTOR_BLOCK_ALL', [StringComparison]::OrdinalIgnoreCase) -or
-            [string]::Equals($name, 'AMS_PROCTOR_ALLOW', [StringComparison]::OrdinalIgnoreCase) -or
-            [string]::Equals($name, 'AMS_PROCTOR_BLOCK_ALL_WEBVIEW2', [StringComparison]::OrdinalIgnoreCase) -or
-            [string]::Equals($name, 'AMS_PROCTOR_ALLOW_WEBVIEW2', [StringComparison]::OrdinalIgnoreCase)) {
-            $name
-        }
-    })
-    [Console]::WriteLine((ConvertTo-Json -InputObject $names -Compress))
-    exit 0
-} catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
-    exit 1
-}
-"#;
 
 /// Remove AMS firewall rules and verify their absence before reporting recovery.
 pub fn disable_network_lockdown() -> Result<(), String> {
@@ -1814,39 +1773,10 @@ pub fn close_network_lockdown_on_exit() -> Result<(), String> {
     disable_network_lockdown_unlocked()
 }
 
-// The public operation retains NETWORK_GATE through installation and
-// rollback, including when the bounded rollback runs on a separate worker.
 fn disable_network_lockdown_unlocked() -> Result<(), String> {
-    let _budget = Budget::new(std::time::Duration::from_secs(8));
-    firewall_recovery::cleanup(
-        |name| {
-            hidden_command("netsh")
-                .args([
-                    "advfirewall",
-                    "firewall",
-                    "delete",
-                    "rule",
-                    &format!("name={name}"),
-                ])
-                .bounded_output()
-                .map(|_| ())
-                .map_err(|error| format!("Cannot delete firewall rule: {error}"))
-        },
-        || {
-            let output = hidden_command("powershell.exe")
-                .args([
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    FIREWALL_INVENTORY_SCRIPT,
-                ])
-                .bounded_checked_output()
-                .map_err(|error| format!("Cannot verify firewall recovery: {error}"))?;
-            String::from_utf8(output.stdout)
-                .map_err(|error| format!("Invalid firewall inventory encoding: {error}"))
-        },
-    )
+    firewall_com::bounded(&FIREWALL_TURN, std::time::Duration::from_secs(8), |_| {
+        firewall_recovery::cleanup(&mut firewall_com::WindowsFirewall::open()?)
+    })
 }
 
 /// Returns true if `name` (without .exe) is in the Windows RESTRICTED list.
@@ -2323,52 +2253,5 @@ mod display_tests {
     fn negative_reads_are_treated_as_failure() {
         let count = resolve_monitor_count(2, || -1, |_| {});
         assert_eq!(count, 0);
-    }
-}
-
-#[cfg(test)]
-mod firewall_inventory_query_tests {
-    use super::{hidden_command, CommandDeadlineExt, FIREWALL_INVENTORY_SCRIPT};
-
-    // Execute the production serialization/filtering in Windows PowerShell,
-    // replacing only its COM data source. Never inspect or mutate host rules.
-    fn mock_inventory(source: &str) -> std::process::Output {
-        let factory = "$policy = New-Object -ComObject HNetCfg.FwPolicy2";
-        assert!(FIREWALL_INVENTORY_SCRIPT.contains(factory));
-        let script = FIREWALL_INVENTORY_SCRIPT.replace(factory, source);
-        // Allow for cold PowerShell startup on shared CI runners.
-        hidden_command("powershell.exe")
-            .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &script,
-            ])
-            .bounded_output_with_timeout(std::time::Duration::from_secs(30))
-            .expect("mock inventory script must finish")
-    }
-
-    #[test]
-    fn powershell_inventory_preserves_zero_one_and_multiple_name_arrays() {
-        for (rules, expected) in [
-            ("@()", vec![]),
-            ("@([pscustomobject]@{Name='ams_proctor_allow'})", vec!["ams_proctor_allow"]),
-            ("@([pscustomobject]@{Name='AMS_PROCTOR_ALLOW'}, [pscustomobject]@{Name='AMS_PROCTOR_BLOCK_ALL'})", vec!["AMS_PROCTOR_ALLOW", "AMS_PROCTOR_BLOCK_ALL"]),
-            ("@([pscustomobject]@{Name='AMS_PROCTOR_ALLOW_WEBVIEW2'}, [pscustomobject]@{Name='AMS_PROCTOR_BLOCK_ALL_WEBVIEW2'})", vec!["AMS_PROCTOR_ALLOW_WEBVIEW2", "AMS_PROCTOR_BLOCK_ALL_WEBVIEW2"]),
-            ("@([pscustomobject]@{Name='AMS_PROCTOR_ALLOW (backup)'}, [pscustomobject]@{Name='Other'; Description='AMS_PROCTOR_ALLOW'})", vec![]),
-        ] {
-            let output = mock_inventory(&format!("$policy = [pscustomobject]@{{Rules={rules}}}"));
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            let names: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(names, expected);
-        }
-    }
-
-    #[test]
-    fn powershell_inventory_failure_does_not_serialize_an_empty_success() {
-        let output = mock_inventory("throw 'mock inventory unavailable'");
-        assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
     }
 }

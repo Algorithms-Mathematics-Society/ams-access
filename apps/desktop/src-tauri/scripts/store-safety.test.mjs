@@ -49,14 +49,13 @@ test("release lockdown adds the native reviewed relay in every platform branch",
     desktop.indexOf("async fn enable_network_lockdown("),
     desktop.indexOf("/// Parse `nameserver <ip>`")
   );
-  const branches = [
-    enable.slice(0, enable.indexOf('#[cfg(target_os = "macos")]')),
-    enable.slice(
-      enable.indexOf('#[cfg(target_os = "macos")]'),
-      enable.indexOf('#[cfg(not(any(target_os = "linux", target_os = "macos")))]')
-    ),
-    enable.slice(enable.indexOf('#[cfg(not(any(target_os = "linux", target_os = "macos")))]')),
-  ];
+  const starts = [
+    '#[cfg(target_os = "macos")]',
+    '#[cfg(target_os = "windows")]',
+    '#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]',
+  ].map((start) => enable.indexOf(start));
+  assert.ok(starts.every((start, i) => start > (starts[i - 1] ?? 0)));
+  const branches = [0, ...starts].map((start, i) => enable.slice(start, starts[i]));
   for (const branch of branches) {
     assert.match(branch, /network_allowlist::with_reviewed_voice_relay\(/);
   }
@@ -312,26 +311,36 @@ test("Windows capture affinity outcomes are recorded and remain advisory", async
 });
 
 test("Windows firewall installation is scoped, validated and serialized with cleanup", async () => {
-  const [windows, desktop] = await Promise.all([
+  const [windows, desktop, rules, policy] = await Promise.all([
     read("packages/platform-rs/src/windows/mod.rs"),
     read("apps/desktop/src-tauri/src/lib.rs"),
+    read("packages/platform-rs/src/windows/firewall_com.rs"),
+    read("packages/platform-rs/src/windows/firewall_policy.rs"),
   ]);
   const enable = windows.slice(
     windows.indexOf("pub fn enable_network_lockdown("),
     windows.indexOf("mod firewall_policy;")
   );
-  const install = enable.indexOf("firewall_policy::install_programs_with(");
+  const install = enable.indexOf("firewall_policy::replace(");
   assert.ok(install >= 0);
-  for (const preflight of ["firewall_policy::plan(allowed_ips)?", "runtime.revalidate_layout()?"]) {
+  for (const preflight of ["firewall_policy::plan(allowed_ips)", ".revalidate_layout()"]) {
     const position = enable.indexOf(preflight);
     assert.ok(position >= 0 && position < install);
   }
-  assert.match(enable, /\&\[\(native, ""\), \(browser, "_WEBVIEW2"\)\]/);
+  assert.match(enable, /\[\(native\.as_str\(\), ""\), \(browser\.as_str\(\), "_WEBVIEW2"\)\]/);
   assert.match(enable, /NETWORK_GATE\s*\.enter\(\)/);
   assert.ok(enable.indexOf("NETWORK_GATE") < install);
-  assert.match(enable, /remoteip=\{addresses\}/);
-  assert.match(enable, /std::thread::spawn\(disable_network_lockdown_unlocked\)/);
-  assert.match(enable, /program=/);
+  // One change at a time, and the old rules go only after the new ones are in.
+  assert.match(enable, /firewall_com::bounded\(&FIREWALL_TURN, limit,/);
+  assert.match(rules, /SetApplicationName\(/);
+  assert.match(rules, /SetRemoteAddresses\(/);
+  const replace = policy.slice(policy.indexOf("pub(super) fn replace("));
+  const [added, committed, oldGone] = [
+    "add(plan, programs, rules, set)",
+    "commit()",
+    "!set.contains(name)",
+  ].map((step) => replace.indexOf(step));
+  assert.ok(added >= 0 && added < committed && committed < oldGone);
   const disable = windows.slice(
     windows.indexOf("pub fn disable_network_lockdown()"),
     windows.indexOf("fn disable_network_lockdown_unlocked()")
@@ -341,7 +350,7 @@ test("Windows firewall installation is scoped, validated and serialized with cle
   assert.doesNotMatch(enable, /set.*firewallpolicy|outbound.*block/i);
   assert.match(
     desktop,
-    /cfg\(target_os = "windows"\)\]\s*if !WANTS_FIREWALL \{\s*return Ok\(false\);/
+    /cfg\(target_os = "windows"\)\]\s*\{\s*(?:\/\/.*\s*)*if !WANTS_FIREWALL \{\s*return Ok\(false\);/
   );
 });
 

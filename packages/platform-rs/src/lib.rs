@@ -29,15 +29,14 @@ cfg_if::cfg_if! {
 #[path = "macos/lockdown_recovery.rs"]
 mod macos_lockdown_recovery_tests;
 
-// Verify Windows cleanup decisions without invoking real firewall commands.
+// Verify the changes and the removal of the Windows rules on an invented
+// computer, without real firewall commands.
 #[cfg(all(test, not(target_os = "windows")))]
-#[path = "windows/firewall_recovery.rs"]
-mod windows_firewall_recovery_tests;
-
-// Verify destination complements without installing real Windows rules.
-#[cfg(all(test, not(target_os = "windows")))]
-#[path = "windows/firewall_policy.rs"]
-mod windows_firewall_policy_tests;
+#[path = "windows"]
+mod windows_firewall_tests {
+    mod firewall_policy;
+    mod firewall_recovery;
+}
 
 // Test callback-delivery classification without installing a native hook.
 #[cfg(all(test, not(target_os = "windows")))]
