@@ -5,6 +5,7 @@
 //! another network, and the exam server's own addresses. Both are checked while
 //! the lockdown is live. macOS does the same (`platform_rs::macos::allowlist`).
 
+use crate::network_allowlist::REVIEWED_VOICE_RELAY_IP;
 use crate::{resolv_conf_nameservers, LINUX_NETWORK};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +18,11 @@ const CHECK_EVERY: Duration = Duration::from_secs(10);
 /// How often the exam server is looked up again on an unchanged network. Not
 /// every computer keeps the answer, so this one may go out as a request.
 const LOOK_UP_EVERY: Duration = Duration::from_secs(60);
+
+/// The most addresses of the exam server that are kept. The helper refuses a
+/// lockdown with more than 64 destinations in all, and with it a new DNS server;
+/// this leaves room for the voice relay and the DNS servers.
+const MOST_ADDRESSES: usize = 48;
 
 /// What the live lockdown was built from.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,10 +48,11 @@ impl Live {
     }
 
     /// With new addresses of the exam server, or `None` when all are known. Old
-    /// ones are kept so that open connections to them are not cut.
+    /// ones are kept so that open connections to them are not cut, until there
+    /// are too many: then the oldest that are no longer in use go.
     fn extended_by(&self, fresh: &[String]) -> Option<Self> {
-        let ips = merged(&self.ips, fresh);
-        (ips.len() != self.ips.len()).then(|| Self {
+        let ips = bounded(&self.ips, fresh);
+        (ips != self.ips).then(|| Self {
             ips,
             ..self.clone()
         })
@@ -73,7 +80,7 @@ pub fn addresses(ticket: u64, domains: &[String]) -> Vec<String> {
         .filter(|live| live.ticket == ticket && live.domains == domains)
         .map(|live| live.ips.clone())
         .unwrap_or_default();
-    merged(&known, &look_up(domains))
+    bounded(&known, &look_up(domains))
 }
 
 /// Apply the lockdown and keep it current until it is released. Call it inside
@@ -170,6 +177,21 @@ fn merged(current: &[String], fresh: &[String]) -> Vec<String> {
     all
 }
 
+/// `known` and `fresh` together, at most `MOST_ADDRESSES` of them. The oldest go
+/// first, but neither a fresh one nor the voice relay, which has no name to
+/// look up here.
+fn bounded(known: &[String], fresh: &[String]) -> Vec<String> {
+    let fresh = &fresh[..fresh.len().min(MOST_ADDRESSES)];
+    let mut all = merged(known, fresh);
+    let mut surplus = all.len().saturating_sub(MOST_ADDRESSES);
+    all.retain(|ip| {
+        let stays = surplus == 0 || ip == REVIEWED_VOICE_RELAY_IP || fresh.contains(ip);
+        surplus -= usize::from(!stays);
+        stays
+    });
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +232,31 @@ mod tests {
         assert_eq!(more.resolvers, at_home().resolvers);
         assert_eq!(at_home().extended_by(&list(&["192.0.2.10"])), None);
         assert_eq!(at_home().extended_by(&[]), None, "a failed lookup");
+    }
+
+    #[test]
+    fn a_server_that_keeps_changing_its_address_never_fills_the_list() {
+        let mut live = at_home();
+        for round in 0..200 {
+            let fresh: Vec<_> = (0..4).map(|n| format!("198.51.{round}.{n}")).collect();
+            live = live.extended_by(&fresh).unwrap();
+            assert!(live.ips.len() <= MOST_ADDRESSES);
+            assert!(fresh.iter().all(|ip| live.ips.contains(ip)));
+            assert!(live.ips.iter().any(|ip| ip == REVIEWED_VOICE_RELAY_IP));
+        }
+        assert!(!live.ips.contains(&"192.0.2.10".to_string()), "the oldest");
+        assert!(live.ips.contains(&"198.51.190.0".to_string()));
+        let last = live.ips.last().cloned().unwrap();
+        assert_eq!(live.extended_by(&[last]), None);
+    }
+
+    #[test]
+    fn an_answer_with_very_many_addresses_is_cut_short_once() {
+        let answer: Vec<_> = (0..=255).map(|n| format!("198.51.100.{n}")).collect();
+        assert_eq!(bounded(&[], &answer), answer[..MOST_ADDRESSES]);
+        let live = at_home().extended_by(&answer).unwrap();
+        assert_eq!(live.ips.len(), MOST_ADDRESSES + 1, "and the voice relay");
+        assert_eq!(live.extended_by(&answer), None);
     }
 
     #[test]
