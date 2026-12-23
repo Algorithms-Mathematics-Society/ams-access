@@ -172,3 +172,63 @@ test("a dialog that takes focus before it opens still gets Escape from the nativ
     globalThis.MutationObserver = previousObserver;
   }
 });
+
+test("the native hook lets Escape through after a mouse click left nothing focused", async () => {
+  const { watchDialogEscape } = await import("./escape-ownership.ts");
+  const previousWindow = globalThis.window;
+  const previousObserver = globalThis.MutationObserver;
+  const calls = [];
+  globalThis.window = {
+    __TAURI__: { core: { invoke: async (_command, args) => calls.push(args.blocked) } },
+  };
+  let changed;
+  globalThis.MutationObserver = class {
+    constructor(callback) {
+      changed = callback;
+    }
+    observe() {}
+    disconnect() {}
+  };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const listeners = {};
+  const view = {};
+  const events = (map) => ({
+    addEventListener: (type, fn) => (map[type] = fn),
+    removeEventListener: (type) => delete map[type],
+  });
+  let open = true;
+  let windowFocused = true;
+  const doc = {
+    ...events(listeners),
+    defaultView: events(view),
+    documentElement: {},
+    hasFocus: () => windowFocused,
+    querySelector: () => (open ? {} : null),
+  };
+  doc.body = { closest: () => null, ownerDocument: doc };
+  doc.activeElement = doc.body;
+  try {
+    const stop = watchDialogEscape(doc);
+    listeners.focusin({ target: { closest: () => ({}) } });
+    listeners.focusout({ relatedTarget: null });
+    await flush();
+    assert.equal(calls.at(-1), false, "still the dialog's");
+    windowFocused = false;
+    listeners.focusout({ relatedTarget: null });
+    await flush();
+    assert.equal(calls.at(-1), true, "the window lost the focus");
+    windowFocused = true;
+    view.focus();
+    await flush();
+    assert.equal(calls.at(-1), false);
+    open = false;
+    changed();
+    await flush();
+    assert.equal(calls.at(-1), true, "the dialog closed");
+    stop();
+    assert.deepEqual([Object.keys(listeners), Object.keys(view)], [[], []]);
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.MutationObserver = previousObserver;
+  }
+});

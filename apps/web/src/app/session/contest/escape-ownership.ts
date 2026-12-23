@@ -41,16 +41,26 @@ type EscapeEvent = {
   metaKey?: boolean;
   target: EventTarget | null;
 };
+type Focusable = { closest?: (selector: string) => unknown; ownerDocument?: Document | null };
+
+/**
+ * The page itself, which is what has the focus when nothing else does. macOS
+ * WebKit gives a clicked button no focus, so that is the normal state after a
+ * mouse click inside a dialog.
+ */
+function pageOf(target: Focusable | null): Document | null {
+  const doc = target?.ownerDocument;
+  const page: unknown = target;
+  return doc && (page === doc.body || page === doc.documentElement) ? doc : null;
+}
+
+function bareEscape(e: EscapeEvent): boolean {
+  return e.key === "Escape" && !e.altKey && !e.ctrlKey && !e.metaKey;
+}
+
 function bareEscapeWithin(e: EscapeEvent, selector: string): boolean {
-  const target = e.target as { closest?: (selector: string) => unknown } | null;
-  return (
-    e.key === "Escape" &&
-    !e.altKey &&
-    !e.ctrlKey &&
-    !e.metaKey &&
-    typeof target?.closest === "function" &&
-    target.closest(selector) != null
-  );
+  const target = e.target as Focusable | null;
+  return bareEscape(e) && typeof target?.closest === "function" && target.closest(selector) != null;
 }
 
 /**
@@ -78,7 +88,10 @@ export const ESCAPE_DISMISS_ATTRIBUTE = "data-escape-dismiss";
  * unchanged.
  */
 export function escapeReachesPage(e: EscapeEvent): boolean {
-  return bareEscapeWithin(e, `.cm-editor, dialog[open], [${ESCAPE_DISMISS_ATTRIBUTE}]`);
+  const dialogs = `dialog[open], [${ESCAPE_DISMISS_ATTRIBUTE}]`;
+  if (bareEscapeWithin(e, `.cm-editor, ${dialogs}`)) return true;
+  // Nothing has the focus: the key belongs to the dialog that is open.
+  return bareEscape(e) && pageOf(e.target as Focusable | null)?.querySelector(dialogs) != null;
 }
 
 /** Read by screen readers on the editor (its accessible description). */
@@ -92,8 +105,10 @@ export const EDITOR_KEYS_HINT = "Tab indents code. To leave the editor, press Es
  * (V-10). The contest calls this from focusin and focusout.
  */
 export function dialogEscapeFocus(target: EventTarget | null) {
-  const el = target as { closest?: (selector: string) => unknown } | null;
-  const focused = typeof el?.closest === "function" && el.closest("dialog[open]") != null;
+  const el = target as Focusable | null;
+  const focused =
+    (typeof el?.closest === "function" && el.closest("dialog[open]") != null) ||
+    pageOf(el)?.querySelector("dialog[open]") != null;
   if (focused === dialogFocused) return;
   dialogFocused = focused;
   syncNativeEscape();
@@ -107,8 +122,11 @@ export function dialogEscapeFocus(target: EventTarget | null) {
  */
 export function watchDialogEscape(doc: Document): () => void {
   const focusIn = (e: FocusEvent) => dialogEscapeFocus(e.target);
-  const focusOut = (e: FocusEvent) => dialogEscapeFocus(e.relatedTarget);
-  const observer = new MutationObserver(() => dialogEscapeFocus(doc.activeElement));
+  // Focus that goes nowhere stays with the page, unless the window lost it.
+  const focusOut = (e: FocusEvent) =>
+    dialogEscapeFocus(e.relatedTarget ?? (doc.hasFocus?.() ? doc.body : null));
+  const recheck = () => dialogEscapeFocus(doc.activeElement);
+  const observer = new MutationObserver(recheck);
   observer.observe(doc.documentElement, {
     subtree: true,
     attributes: true,
@@ -116,10 +134,12 @@ export function watchDialogEscape(doc: Document): () => void {
   });
   doc.addEventListener("focusin", focusIn);
   doc.addEventListener("focusout", focusOut);
+  doc.defaultView?.addEventListener("focus", recheck);
   return () => {
     observer.disconnect();
     doc.removeEventListener("focusin", focusIn);
     doc.removeEventListener("focusout", focusOut);
+    doc.defaultView?.removeEventListener("focus", recheck);
     dialogEscapeFocus(null);
   };
 }
