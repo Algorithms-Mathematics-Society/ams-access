@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, readdirSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { alive, run, until } from "../lib/process.mjs";
+import { alive, expect, run, until } from "../lib/process.mjs";
 
 export const INSTALLED_APP = "/Applications/AMS Access.app";
 const EXECUTABLE = "Contents/MacOS/ams-access";
@@ -19,14 +19,19 @@ export async function installApp(source) {
 
 /** Take the app out of a disk image, as a person does. */
 export async function installFromDiskImage(image) {
-  const mount = path.join("/Volumes", `ams-system-test-${process.pid}`);
-  await run("hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mount, image], {
-    timeoutMs: 90_000,
+  const mount = mkdtempSync(path.join(tmpdir(), "ams-disk-image-"));
+  const attach = ["attach", "-nobrowse", "-readonly", "-mountpoint", mount, image];
+  // A Mac that just started may say "Resource busy" to the first attempt.
+  await until("the disk image opens", () => run("hdiutil", attach, { timeoutMs: 60_000 }), {
+    timeoutMs: 30_000,
+    everyMs: 3_000,
   });
   try {
     await installApp(path.join(mount, "AMS Access.app"));
   } finally {
-    await run("hdiutil", ["detach", "-force", mount], { timeoutMs: 60_000 });
+    // An image that stays mounted does not change what the installed copy does.
+    const detach = ["detach", "-force", mount];
+    await run("hdiutil", detach, { timeoutMs: 60_000, allowFailure: true });
   }
 }
 
@@ -63,11 +68,33 @@ export async function runningApp(app = INSTALLED_APP) {
   return { ...appProcesses(parseProcesses(stdout), app), all: parseProcesses(stdout) };
 }
 
+let windowReader;
+
+/** Compile the program that lists the windows, once: run as a script it takes seconds each time. */
+export async function prepareScreenState() {
+  const program = path.join(mkdtempSync(path.join(tmpdir(), "ams-windows-")), "windows");
+  const source = path.join(import.meta.dirname, "windows.swift");
+  // The first use of the compiler on a new machine also fills its caches.
+  await run("xcrun", ["swiftc", source, "-o", program], { timeoutMs: 180_000 });
+  windowReader = program;
+  await screenState(); // macOS looks at a new program once, which can take a while.
+}
+
 /** Windows on screen [{pid, layer, x, y, width, height, id}], the display, the app in front. */
 export async function screenState() {
-  const script = path.join(import.meta.dirname, "windows.swift");
-  const { stdout } = await run("swift", [script], { timeoutMs: 90_000 });
+  expect(windowReader, "the program that lists the windows was not compiled");
+  const { stdout } = await run(windowReader, [], { timeoutMs: 15_000 });
   return JSON.parse(stdout);
+}
+
+/** Whether a window leaves no part of the display free. */
+export function covers(window, display) {
+  return (
+    window.x <= 0 &&
+    window.y <= 0 &&
+    window.x + window.width >= display.width &&
+    window.y + window.height >= display.height
+  );
 }
 
 export function largestWindow(state, pid) {
@@ -80,17 +107,32 @@ export async function photographWindow(id, file) {
   return file;
 }
 
+export async function photographScreen(file) {
+  await run("screencapture", ["-x", file], { timeoutMs: 20_000 });
+}
+
 export async function hasEnded(pid, timeoutMs = 20_000) {
   await until(`process ${pid} ends`, () => !alive(pid), { timeoutMs });
 }
 
-/** Crash reports of the app or its helper written after `since`. */
-export function crashReports(since, folders = reportFolders()) {
+/** Reports of any program written after `since`. */
+export function reportsSince(since, folders = reportFolders()) {
   return folders
     .filter((folder) => existsSync(folder))
-    .flatMap((folder) => readdirSync(folder).map((name) => path.join(folder, name)))
-    .filter((file) => /ams[-. ]access/i.test(path.basename(file)))
+    .flatMap((folder) => readdirSync(folder, { withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name))
     .filter((file) => statSync(file).mtimeMs >= since);
+}
+
+/**
+ * Crash reports of the app or its helper written after `since`. Notes about a
+ * program that was only slow or busy end in .diag, .spin or .hang.
+ */
+export function crashReports(since, folders) {
+  return reportsSince(since, folders).filter((file) =>
+    /ams[-. ]access.*\.(ips|crash)$/i.test(path.basename(file))
+  );
 }
 
 function reportFolders() {

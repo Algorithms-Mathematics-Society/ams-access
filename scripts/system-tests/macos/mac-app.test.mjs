@@ -3,7 +3,7 @@ import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { appProcesses, crashReports, largestWindow, parseProcesses } from "./mac-app.mjs";
+import { appProcesses, covers, crashReports, largestWindow, parseProcesses } from "./mac-app.mjs";
 
 const PROGRAM = "/Applications/AMS Access.app/Contents/MacOS/ams-access";
 
@@ -31,10 +31,22 @@ test("picks the largest window of the right process", () => {
   assert.equal(largestWindow(state, 3), undefined);
 });
 
+test("a large window that lies low does not cover the display", () => {
+  const display = { width: 1024, height: 768 };
+  assert.equal(covers({ x: 0, y: 0, width: 1024, height: 768 }, display), true);
+  assert.equal(covers({ x: -128, y: 30, width: 1280, height: 800 }, display), false);
+  assert.equal(covers({ x: 0, y: 0, width: 1024, height: 738 }, display), false);
+});
+
 test("finds only new crash reports of our programs", () => {
   const folder = mkdtempSync(path.join(tmpdir(), "ams-reports-"));
   const file = (name) => path.join(folder, name);
-  for (const name of ["ams-access-new.ips", "ams-access-old.ips", "Safari-new.ips"]) {
+  for (const name of [
+    "ams-access-new.ips",
+    "ams-access-old.ips",
+    "ams-access-new.diag",
+    "Safari-new.ips",
+  ]) {
     writeFileSync(file(name), "");
   }
   writeFileSync(file("com.ams.access.networkhelper-new.ips"), "");

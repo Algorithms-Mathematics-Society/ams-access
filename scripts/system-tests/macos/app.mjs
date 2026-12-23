@@ -12,20 +12,23 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { replaceLiveApi } from "../lib/live-host.mjs";
+import { nameLeadsHere, replaceLiveApi } from "../lib/live-host.mjs";
 import { countColours } from "../lib/png.mjs";
 import { openProbeChannel } from "../lib/probe-channel.mjs";
-import { alive, expect, run, sleep, until } from "../lib/process.mjs";
+import { alive, expect, sleep, until } from "../lib/process.mjs";
 import { runSuite } from "../lib/suite.mjs";
 import { workspaceVersion } from "../lib/version.mjs";
+import { keepCrashReports, keepLogs, keepMoment } from "./evidence.mjs";
 import {
+  covers,
   crashReports,
   hasEnded,
-  INSTALLED_APP,
   installApp,
   installFromDiskImage,
   largestWindow,
+  photographScreen,
   photographWindow,
+  prepareScreenState,
   runningApp,
   screenState,
   startApp,
@@ -59,221 +62,318 @@ const ALLOWED_SKIPS = {
     "The keyboard filter needs the Accessibility permission, which only a person or the runner image can grant.",
 };
 
+const idsOf = (...groups) =>
+  Object.keys(PLAN).filter((id) => groups.some((group) => id.startsWith(`${group}.`)));
+/** The checks that need the engaged exam window, and all that need the test build's page. */
+const EXAM_WINDOW = idsOf("lock", "unlock").filter((id) => id !== "lock.enters");
+const TEST_APP = idsOf("probe", "lock", "unlock", "crash", "relaunch", "quit").filter(
+  (id) => id !== "probe.page"
+);
+
 const [diskImage, testBuild] = process.argv.slice(2);
 
 await runSuite({
   suite: "macos-app",
   plan: PLAN,
   allowedSkips: ALLOWED_SKIPS,
-  timeoutMs: 12 * 60_000,
-  async body({ checks, artefacts, defer }) {
+  timeoutMs: 14 * 60_000,
+  async body({ checks, artefacts, attempt, defer }) {
     expect(process.platform === "darwin", "this test needs macOS");
     expect(diskImage && testBuild, "usage: app.mjs <shipped>.dmg <test build>.app");
     const began = Date.now();
     const picture = (name) => path.join(artefacts, `${name}.png`);
     const started = [];
-    const start = (env) => {
-      const app = startApp(INSTALLED_APP, env);
+    const start = () => {
+      const app = startApp();
       started.push(app);
       return app;
     };
-    defer("stop every copy of the app", async () => {
+    const stopAll = async () => {
       const { main, helpers } = await runningApp();
       for (const { pid } of [...main, ...helpers]) if (alive(pid)) process.kill(pid, "SIGKILL");
-    });
+    };
+    defer("keep the logs", () => checks.report().ok || keepLogs(artefacts, began));
+    defer("keep the crash reports", () => keepCrashReports(artefacts, began));
+    defer("stop every copy of the app", stopAll);
     defer("keep what the app printed", () =>
       writeFileSync(
         path.join(artefacts, "app-output.txt"),
         started.map(({ pid, exitCode, output }) => `${pid} exit ${exitCode}\n${output}`).join("\n")
       )
     );
-    defer("photograph the screen", () => run("screencapture", ["-x", picture("at-the-end")]));
+    checks.onFailure = (id) => keepMoment(path.join(artefacts, `failed-${id}`));
 
-    const api = await replaceLiveApi({ version: workspaceVersion(), defer });
-    const windowOf = (pid) =>
-      until("the app's window", async () => largestWindow(await screenState(), pid), {
-        timeoutMs: 45_000,
-        everyMs: 1_000,
-      });
+    await attempt("compile the program that lists the windows", prepareScreenState);
+    const api = await attempt("replace the exam server", () =>
+      replaceLiveApi({ version: workspaceVersion(), defer })
+    );
+    defer("photograph the screen", () => photographScreen(picture("at-the-end")));
+    const windowOf = ({ pid }) => {
+      const look = async () => {
+        expect(alive(pid), `process ${pid} has ended`);
+        return largestWindow(await screenState(), pid);
+      };
+      return until("the app's window", look, { timeoutMs: 45_000, everyMs: 1_000 });
+    };
 
     // Part one: the app as it ships.
-    await installFromDiskImage(diskImage);
-    const shipped = start();
-    await checks.run("shipped.window", async () => {
-      const window = await windowOf(shipped.pid);
-      expect(window.width >= 800 && window.height >= 600, JSON.stringify(window));
-      return window;
-    });
-    await checks.run("shipped.page", async () => {
-      await until("the launch screen asks for the version", () => api.asked("/client/version"));
-      return api.requests.find(({ path }) => path === "/client/version");
-    });
-    await checks.run("shipped.painted", () => paintedWindow(shipped.pid, picture("launch-screen")));
-    await checks.run("shipped.quits", async () => {
-      process.kill(shipped.pid, "SIGTERM");
-      await hasEnded(shipped.pid);
-      expect(shipped.exitCode === 0, `exit ${shipped.exitCode}`);
-    });
+    const shippedApp = async () => {
+      // Whatever else is missing, the app must not get to the live server.
+      await nameLeadsHere();
+      await installFromDiskImage(diskImage);
+      const shipped = start();
+      await checks.run("shipped.window", async () => {
+        const window = await windowOf(shipped);
+        expect(window.width >= 800 && window.height >= 600, JSON.stringify(window));
+        return window;
+      });
+      await checks.run("shipped.page", () => pageAsksForVersion(api));
+      await checks.run("shipped.painted", async () =>
+        paintedWindow(await windowOf(shipped), picture("launch-screen"))
+      );
+      await checks.run("shipped.quits", async () => {
+        expect(alive(shipped.pid), `it had ended before, with ${shipped.exitCode}`);
+        process.kill(shipped.pid, "SIGTERM");
+        await hasEnded(shipped.pid);
+        expect(shipped.exitCode === 0, `exit ${shipped.exitCode}`);
+      });
+    };
+    await attempt("the app as it ships", shippedApp, idsOf("shipped"));
+    await attempt("stop what is left of the app", stopAll);
 
     // Part two: the test build.
-    await installApp(testBuild);
-    const channel = await openProbeChannel();
-    defer("close the channel to the app", channel.close);
-    let app = start();
-    const connected = await checks.run("probe.page", async () => {
-      const page = await channel.nextPage(0);
-      expect(page.href.startsWith("tauri://localhost"), `served from ${page.href}`);
-      expect(page.bridge === "function", "the page has no command bridge");
-      return page;
-    });
-    if (!connected) return;
-    await checks.run("probe.commands", async () => {
-      const system = await channel.invoke("get_platform");
-      expect(system.os === "macos" && system.arch === expectedArch(), JSON.stringify(system));
-      expect((await channel.invoke("count_monitors")) >= 1, "no display found");
-      const model = await channel.invoke("verify_face_model_assets");
-      expect(model.ok, JSON.stringify(model));
-      return system;
-    });
-    await checks.run("probe.second-copy", async () => {
-      const second = start();
-      await hasEnded(second.pid, 15_000);
-      expect(second.exitCode === 0, `the second copy ended with ${second.exitCode}`);
-      expect(/already running/.test(second.output), `it said: ${second.output}`);
-      expect(alive(app.pid), "the first copy is gone");
-      expect(channel.pageCount() === 1, "the second copy opened a page");
-    });
+    const testApp = async () => {
+      await installApp(testBuild);
+      const channel = await openProbeChannel();
+      defer("close the channel to the app", channel.close);
+      let app = start();
+      const connected = await checks.run("probe.page", async () => {
+        const page = await channel.nextPage(0);
+        expect(page.href.startsWith("tauri://localhost"), `served from ${page.href}`);
+        expect(page.bridge === "function", "the page has no command bridge");
+        return page;
+      });
+      if (!connected) return checks.block(TEST_APP, "the page of the test build never connected");
 
-    const unlocked = await windowOf(app.pid);
-    const accessibility = await channel.invoke("check_accessibility_permission");
-    const guards = async (pid) => {
-      const { helpers, all } = await runningApp();
-      const sleepGuard = all.filter(({ command }) =>
-        command.startsWith(`/usr/bin/caffeinate -d -i -w ${pid}`)
-      );
-      return { watchdog: helpers.length, sleepGuard: sleepGuard.length };
-    };
-    const lock = async () => {
-      expect(await channel.invoke("lock_desktop"), "the app reports no lockdown");
-      expect(await channel.invoke("is_lockdown_engaged"), "the lockdown is not engaged");
-    };
+      /** Every step needs a running app without a lockdown, whatever the step before did. */
+      const readyApp = async () => {
+        const { main } = await runningApp();
+        if (main.length === 0) {
+          const pages = channel.pageCount();
+          app = start();
+          await channel.nextPage(pages);
+        } else if (!main.some(({ pid }) => pid === app.pid)) app = main[0];
+        if (await channel.invoke("is_lockdown_engaged")) await channel.invoke("unlock_desktop");
+      };
+      const lock = async () => {
+        const engaged = await channel.invoke("lock_desktop");
+        if (!engaged) {
+          const log = await channel.invoke("get_proctoring_log_now").catch(() => []);
+          throw new Error(`the app reports no lockdown: ${JSON.stringify(log.slice(-3))}`);
+        }
+        expect(await channel.invoke("is_lockdown_engaged"), "the lockdown is not engaged");
+      };
+      const guards = async (pid) => {
+        const { helpers, all } = await runningApp();
+        const sleepGuard = all.filter(({ command }) =>
+          command.startsWith(`/usr/bin/caffeinate -d -i -w ${pid}`)
+        );
+        return { watchdog: helpers.length, sleepGuard: sleepGuard.length };
+      };
 
-    const locked = await checks.run("lock.enters", lock);
-    if (!locked) return;
-    await checks.run("lock.covers-screen", async () => {
-      const { display, window } = await until("the exam window covers the display", async () => {
-        const state = await screenState();
-        const window = largestWindow(state, app.pid);
-        const covers = window.width >= state.display.width && window.height >= state.display.height;
-        return covers && window.layer > 0 && { display: state.display, window };
+      await checks.run("probe.commands", async () => {
+        const system = await channel.invoke("get_platform");
+        expect(system.os === "macos" && system.arch === expectedArch(), JSON.stringify(system));
+        expect((await channel.invoke("count_monitors")) >= 1, "no display found");
+        const model = await channel.invoke("verify_face_model_assets");
+        expect(model.ok, JSON.stringify(model));
+        return system;
       });
-      await photographWindow(window.id, picture("locked"));
-      return { display, window };
-    });
-    await checks.run("lock.guards", async () => {
-      const found = await guards(app.pid);
-      expect(found.watchdog === 1 && found.sleepGuard === 1, JSON.stringify(found));
-    });
-    if (accessibility) {
-      await checks.run("lock.keyboard", async () => {
-        const keyboard = await channel.invoke("enable_keyboard_intercept");
-        expect(keyboard.active, JSON.stringify(keyboard));
-        return keyboard;
+      await checks.run("probe.second-copy", async () => {
+        const pages = channel.pageCount();
+        const second = start();
+        try {
+          await hasEnded(second.pid, 15_000);
+        } finally {
+          if (alive(second.pid)) process.kill(second.pid, "SIGKILL");
+        }
+        expect(second.exitCode === 0, `the second copy ended with ${second.exitCode}`);
+        // Its last words may arrive a moment after its end.
+        await until(
+          "the second copy says why",
+          () => {
+            expect(/already running/.test(second.output), `it said: ${second.output}`);
+            return true;
+          },
+          { timeoutMs: 2_000 }
+        );
+        expect(alive(app.pid), "the first copy is gone");
+        expect(channel.pageCount() === pages, "the second copy opened a page");
       });
-    } else {
-      checks.skip("lock.keyboard", "check_accessibility_permission answered false");
-    }
-    await checks.run("lock.no-idle-quit", async () => {
-      const refusal = await channel.invoke("quit_macos_when_idle").then(
-        () => "",
-        (error) => error.message
-      );
-      expect(/exit control/.test(refusal), `not refused: ${refusal}`);
-      expect(alive(app.pid), "the app is gone");
-    });
-    await checks.run("unlock.leaves", async () => {
-      await channel.invoke("unlock_desktop");
-      expect(!(await channel.invoke("is_lockdown_engaged")), "the lockdown is still engaged");
-      await until("the window has its old size", async () => {
-        const window = largestWindow(await screenState(), app.pid);
-        return window.width === unlocked.width && window.height === unlocked.height;
-      });
-      await until("watchdog and sleep guard end", async () => {
-        const { watchdog, sleepGuard } = await guards(app.pid);
-        return watchdog === 0 && sleepGuard === 0;
-      });
-    });
 
-    await checks.run("crash.cleans-up", async () => {
-      await lock();
-      process.kill(app.pid, "SIGKILL");
-      await until(
-        "every process of the app ends",
-        async () => {
+      const examWindow = async () => {
+        await readyApp();
+        const accessibility = await channel.invoke("check_accessibility_permission");
+        const unlocked = await attempt("the window before the lockdown", () => windowOf(app));
+        if (!(await checks.run("lock.enters", lock))) {
+          return checks.block(EXAM_WINDOW, "the exam window did not engage");
+        }
+        await checks.run("lock.covers-screen", async () => {
+          const found = await until("the exam window covers the display", async () => {
+            const state = await screenState();
+            const window = largestWindow(state, app.pid);
+            const seen = JSON.stringify({ window, display: state.display });
+            expect(window && covers(window, state.display) && window.layer > 0, seen);
+            return { display: state.display, window };
+          });
+          // The picture is for a person: its absence says nothing about the window.
+          await photographWindow(found.window.id, picture("locked")).catch(({ message }) =>
+            console.log(`no picture of the exam window: ${message}`)
+          );
+          return found;
+        });
+        await checks.run("lock.guards", async () => {
+          const found = await guards(app.pid);
+          expect(found.watchdog === 1 && found.sleepGuard === 1, JSON.stringify(found));
+        });
+        if (accessibility) {
+          await checks.run("lock.keyboard", async () => {
+            const keyboard = await channel.invoke("enable_keyboard_intercept");
+            expect(keyboard.active, JSON.stringify(keyboard));
+            return keyboard;
+          });
+        } else {
+          checks.skip("lock.keyboard", "check_accessibility_permission answered false");
+        }
+        await checks.run("lock.no-idle-quit", async () => {
+          const refusal = await channel.invoke("quit_macos_when_idle").then(
+            () => "",
+            (error) => error.message
+          );
+          expect(/exit control/.test(refusal), `not refused: ${refusal}`);
+          expect(alive(app.pid), "the app is gone");
+        });
+        await checks.run("unlock.leaves", async () => {
+          await channel.invoke("unlock_desktop");
+          expect(!(await channel.invoke("is_lockdown_engaged")), "the lockdown is still engaged");
+          await until("watchdog and sleep guard end", async () => {
+            const { watchdog, sleepGuard } = await guards(app.pid);
+            expect(watchdog === 0 && sleepGuard === 0, JSON.stringify({ watchdog, sleepGuard }));
+            return true;
+          });
+          expect(unlocked, "the size before the lockdown is not known");
+          await until("the window has its old size", async () => {
+            const window = largestWindow(await screenState(), app.pid);
+            const same = window?.width === unlocked.width && window.height === unlocked.height;
+            expect(same, JSON.stringify({ before: unlocked, now: window }));
+            return true;
+          });
+        });
+      };
+      await attempt("the exam window", examWindow, ["lock.enters", ...EXAM_WINDOW]);
+
+      await checks.run("crash.cleans-up", async () => {
+        await readyApp();
+        await lock();
+        const { pid } = app;
+        process.kill(pid, "SIGKILL");
+        const allEnded = async () => {
           const { main, helpers } = await runningApp();
-          return main.length + helpers.length + (await guards(app.pid)).sleepGuard === 0;
-        },
-        { timeoutMs: 45_000 }
-      );
-    });
-    await checks.run("crash.restarts", async () => {
-      const pages = channel.pageCount();
-      app = start();
-      await channel.nextPage(pages);
-      const left = await channel.invoke("get_lockdown_restore_status");
-      expect(!left.pending, JSON.stringify(left));
-      await lock();
-      await channel.invoke("unlock_desktop");
-    });
+          const left = { main, helpers, guards: await guards(pid) };
+          expect(main.length + helpers.length + left.guards.sleepGuard === 0, JSON.stringify(left));
+          return true;
+        };
+        await until("every process of the app ends", allEnded, { timeoutMs: 45_000 });
+      });
+      await checks.run("crash.restarts", async () => {
+        // After a failed crash check the app may still be there: this is about a new start.
+        await stopAll();
+        await until("no copy runs", async () => (await runningApp()).main.length === 0);
+        const pages = channel.pageCount();
+        app = start();
+        await channel.nextPage(pages);
+        const left = await channel.invoke("get_lockdown_restore_status");
+        expect(!left.pending, JSON.stringify(left));
+        await lock();
+        await channel.invoke("unlock_desktop");
+      });
 
-    await checks.run("relaunch.one-new-copy", async () => {
-      const pages = channel.pageCount();
-      // The page may be gone before the answer is: only the new page counts.
-      channel.invoke("relaunch_app").catch(() => {});
-      await hasEnded(app.pid);
-      await channel.nextPage(pages);
-      const { main } = await runningApp();
-      expect(main.length === 1 && main[0].pid !== app.pid, JSON.stringify(main));
-      app = main[0];
-      const inFront = async () => {
-        const { frontmost } = await screenState();
-        expect(frontmost === app.pid, `process ${frontmost} is in front, not ${app.pid}`);
-        return true;
-      };
-      await until("the new copy is in front", inFront, { timeoutMs: 30_000, everyMs: 1_000 });
-    });
-    await checks.run("quit.clean", async () => {
-      const quit = async ({ pid }) => {
-        channel.invoke("quit_macos_when_idle").catch(() => {});
+      await checks.run("relaunch.one-new-copy", async () => {
+        await readyApp();
+        const pages = channel.pageCount();
+        const { pid } = app;
+        // The page may be gone before the answer is: only the new page counts.
+        channel.invoke("relaunch_app").catch(() => {});
         await hasEnded(pid);
-      };
-      await quit(app);
-      // The relaunched copy was not started here, so only a new one has an exit code.
-      const pages = channel.pageCount();
-      const last = start();
-      await channel.nextPage(pages);
-      await quit(last);
-      expect(last.exitCode === 0, `exit ${last.exitCode}`);
-      const { main, helpers } = await runningApp();
-      expect(main.length + helpers.length === 0, "a process of the app is left");
-    });
+        await channel.nextPage(pages);
+        const { main } = await runningApp();
+        expect(main.length === 1 && main[0].pid !== pid, JSON.stringify(main));
+        app = main[0];
+        const inFront = async () => {
+          const { frontmost } = await screenState();
+          expect(frontmost === app.pid, `process ${frontmost} is in front, not ${app.pid}`);
+          return true;
+        };
+        await until("the new copy is in front", inFront, { timeoutMs: 30_000, everyMs: 1_000 });
+      });
+      await checks.run("quit.clean", async () => {
+        const quit = async ({ pid }) => {
+          channel.invoke("quit_macos_when_idle").catch(() => {});
+          await hasEnded(pid);
+        };
+        await readyApp();
+        await quit(app);
+        // The relaunched copy was not started here, so only a new one has an exit code.
+        const pages = channel.pageCount();
+        const last = start();
+        await channel.nextPage(pages);
+        await quit(last);
+        expect(last.exitCode === 0, `exit ${last.exitCode}`);
+        const { main, helpers } = await runningApp();
+        expect(main.length + helpers.length === 0, "a process of the app is left");
+      });
+    };
+    await attempt("the test build", testApp, ["probe.page", ...TEST_APP]);
 
-    await sleep(5_000); // ReportCrash writes its file a moment after the end.
+    await sleep(10_000); // ReportCrash writes its file a moment after the end.
     await checks.run("all.no-crash-report", async () => {
       const reports = crashReports(began);
-      for (const file of reports) await run("cp", [file, artefacts]);
       expect(reports.length === 0, reports.join(", "));
     });
   },
 });
 
-async function paintedWindow(pid, file) {
+/** The page's own request: the updater in the app asks the same address, without an origin. */
+async function pageAsksForVersion(api) {
+  expect(api, "the exam server could not be replaced on this Mac");
+  const { way, problem } = api.trust;
+  const turnedAway = `${api.refusals.length} connections ended at the certificate`;
+  expect(way, `this Mac does not trust the test authority: ${problem}. ${turnedAway}`);
+  const request = await until(
+    "the launch screen asks for the version",
+    () => {
+      const { requests, refusals } = api;
+      const isPage = ({ path, origin }) =>
+        path === "/client/version" && origin.startsWith("tauri://");
+      const found = requests.find(isPage);
+      expect(found, `seen: ${JSON.stringify({ requests, refusals }).slice(0, 2_000)}`);
+      return found;
+    },
+    { timeoutMs: 45_000 }
+  );
+  return { ...request, authority: way };
+}
+
+async function paintedWindow(window, file) {
   return until(
     "the window shows a page",
     async () => {
-      const window = largestWindow(await screenState(), pid);
-      const colours = countColours(readFileSync(await photographWindow(window.id, file)));
-      return colours >= PAINTED_COLOURS && `${colours} colours`;
+      await photographWindow(window.id, file);
+      // Without the title bar and the round corners, which have colours of their own.
+      const page = { top: 0.1, bottom: 0.06, sides: 0.05 };
+      const colours = countColours(readFileSync(file), 7, page);
+      expect(colours >= PAINTED_COLOURS, `${colours} colours in ${file}`);
+      return `${colours} colours`;
     },
     { timeoutMs: 30_000, everyMs: 1_000 }
   );

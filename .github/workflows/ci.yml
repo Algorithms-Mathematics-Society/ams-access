@@ -728,7 +728,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: macos-latest
     name: System test (macOS app)
-    timeout-minutes: 20
+    timeout-minutes: 24
     env:
       SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
     steps:
@@ -745,7 +745,7 @@ jobs:
         run: tar -xzf build/test-app.tar.gz -C build
 
       - name: Start, lock, crash, relaunch and quit the app
-        timeout-minutes: 14
+        timeout-minutes: 18
         run: node scripts/system-tests/macos/app.mjs build/shipped.dmg "build/AMS Access.app"
 
       - name: Keep the evidence
@@ -782,7 +782,7 @@ jobs:
         run: tar -xzf build/test-app.tar.gz -C build
 
       - name: Engage, enforce, release and abandon the lockdown
-        timeout-minutes: 13
+        timeout-minutes: 15
         run: node scripts/system-tests/macos/network-lockdown.mjs "build/AMS Access.app"
 
       - name: Give the network back
