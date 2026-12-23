@@ -17,6 +17,8 @@ mod linux_display_backend;
 #[cfg(any(target_os = "linux", test))]
 mod linux_media_permission;
 #[cfg(target_os = "linux")]
+mod linux_media_scan;
+#[cfg(target_os = "linux")]
 mod linux_network;
 #[cfg(target_os = "linux")]
 mod linux_screen_edges;
@@ -4554,6 +4556,7 @@ pub fn run() {
         linux_display_backend::select();
         linux_display_backend::allow_x11_threads();
         linux_display_backend::require_x11();
+        linux_media_scan::share_one_helper();
     }
     // Hold ownership before any startup or shutdown recovery. A second GUI
     // must never undo a first instance's live desktop/firewall protections.
