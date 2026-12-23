@@ -1921,6 +1921,24 @@ pub fn network_helper_running() -> bool {
     network_helper_status().is_ok()
 }
 
+/// What this app needs the helper to be; matches the Linux `PROTOCOL` in
+/// network-helper.
+const HELPER_PROTOCOL: u32 = 1;
+
+/// Whether the installed helper works but is older than the one this app
+/// brings. The packages replace it themselves; an AppImage has to ask. Only a
+/// clear answer counts: a busy or silent helper is not called old.
+pub fn network_helper_outdated() -> bool {
+    let probe = serde_json::json!({ "cmd": "ping_protocol", "protocol": HELPER_PROTOCOL });
+    says_outdated(&helper_send(&probe.to_string()))
+}
+
+fn says_outdated(answer: &Result<(), String>) -> bool {
+    // A helper from before the question does not know it.
+    matches!(answer, Err(error)
+        if error == "unsupported protocol" || error.starts_with("invalid request"))
+}
+
 /// Apply the outbound firewall via the privileged helper.
 ///
 /// `allowed_ips` may contain BOTH IPv4 and IPv6 literals; the helper splits them
@@ -2102,6 +2120,97 @@ pub fn disable_network_lockdown() -> Result<(), String> {
     Ok(())
 }
 
+/// One script for root, so that there is exactly one pkexec prompt. Its paths
+/// are arguments and quoted, to avoid injection.
+const INSTALL_SCRIPT: &str = r#"
+set -e
+HELPER_SRC="$1"
+UNIT_SRC="$2"
+HELPER_DEST="$3"
+UNIT_DEST="$4"
+CLIENT_PIN="$5"
+CONFIG_DEST="$6"
+if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+  echo systemd_not_available >&2
+  exit 69
+fi
+# A helper that works may be there already. Each file is replaced in one step,
+# so that a full disk leaves the old one.
+replace() {
+  install -o root -g root -m "$3" "$1" "$2.new" && mv -f "$2.new" "$2" && return 0
+  rm -f "$2.new"
+  return 1
+}
+install -d "$(dirname "$HELPER_DEST")"
+replace "$HELPER_SRC" "$HELPER_DEST" 755
+replace "$UNIT_SRC" "$UNIT_DEST" 644
+if [ -n "$CLIENT_PIN" ]; then
+  install -d "$(dirname "$CONFIG_DEST")"
+  printf '%s\n' "$CLIENT_PIN" > "$CONFIG_DEST"
+  chown root:root "$CONFIG_DEST"
+  chmod 644 "$CONFIG_DEST"
+else
+  rm -f "$CONFIG_DEST"
+fi
+systemctl daemon-reload
+systemctl enable ams-proctor-helper.service
+systemctl restart ams-proctor-helper.service
+"#;
+
+/// A file of the app in a place where root can read it.
+///
+/// An AppImage is a file system mounted by the person who opened it, and Linux
+/// shows it to nobody else, not even to root. So root gets a copy in memory,
+/// which nothing can change between here and the installation.
+struct ForRoot {
+    path: String,
+    _copy: Option<std::fs::File>,
+}
+
+impl ForRoot {
+    fn new(source: &str) -> Self {
+        use std::os::fd::AsRawFd;
+        match Self::sealed_copy(source) {
+            Ok(copy) => Self {
+                path: format!("/proc/{}/fd/{}", std::process::id(), copy.as_raw_fd()),
+                _copy: Some(copy),
+            },
+            // A system without such files. The original does for a package.
+            Err(error) => {
+                eprintln!("cannot copy {source} for its installation: {error}");
+                Self {
+                    path: source.to_string(),
+                    _copy: None,
+                }
+            }
+        }
+    }
+
+    fn sealed_copy(source: &str) -> std::io::Result<std::fs::File> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        // SAFETY: the name ends in a zero byte.
+        let fd = unsafe {
+            libc::memfd_create(
+                c"ams-access-install".as_ptr(),
+                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: just opened, and nobody else has it.
+        let mut copy = unsafe { std::fs::File::from_raw_fd(fd) };
+        std::io::copy(&mut std::fs::File::open(source)?, &mut copy)?;
+        let seals =
+            libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
+        // SAFETY: changes only this file, which stays open.
+        if unsafe { libc::fcntl(copy.as_raw_fd(), libc::F_ADD_SEALS, seals) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(copy)
+    }
+}
+
 /// Install the helper binary + systemd unit and start it as root.
 ///
 /// Best-effort: this shells `pkexec` (one polkit auth prompt) to run a small
@@ -2113,6 +2222,8 @@ pub fn disable_network_lockdown() -> Result<(), String> {
 ///   * systemd is the init system (true for ~all desktop distros AMS targets).
 ///   * `pkexec` (polkit) is present; if not, this returns an error and the
 ///     organizer must pre-install the unit out of band.
+///   * A helper that is there already is replaced, and keeps running when the
+///     prompt is dismissed.
 ///   * `helper_binary` is the path to the compiled `ams-access-networkhelper`
 ///     (resolved by the caller from the Tauri resource dir).
 ///   * `unit_source` is the bundled `ams-proctor-helper.service` file.
@@ -2133,44 +2244,16 @@ pub fn install_network_helper(
         client_binary
     };
 
-    // Build a single root shell script so there is exactly one pkexec prompt.
-    // Paths are passed as positional args and quoted to avoid injection.
-    let script = r#"
-set -e
-HELPER_SRC="$1"
-UNIT_SRC="$2"
-HELPER_DEST="$3"
-UNIT_DEST="$4"
-CLIENT_PIN="$5"
-CONFIG_DEST="$6"
-if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
-  echo systemd_not_available >&2
-  exit 69
-fi
-install -d "$(dirname "$HELPER_DEST")"
-install -o root -g root -m 755 "$HELPER_SRC" "$HELPER_DEST"
-install -o root -g root -m 644 "$UNIT_SRC" "$UNIT_DEST"
-if [ -n "$CLIENT_PIN" ]; then
-  install -d "$(dirname "$CONFIG_DEST")"
-  printf '%s\n' "$CLIENT_PIN" > "$CONFIG_DEST"
-  chown root:root "$CONFIG_DEST"
-  chmod 644 "$CONFIG_DEST"
-else
-  rm -f "$CONFIG_DEST"
-fi
-systemctl daemon-reload
-systemctl enable ams-proctor-helper.service
-systemctl restart ams-proctor-helper.service
-"#;
-
+    let helper = ForRoot::new(helper_binary);
+    let unit = ForRoot::new(unit_source);
     let out = std::process::Command::new("pkexec")
         .args([
             "/bin/sh",
             "-c",
-            script,
+            INSTALL_SCRIPT,
             "sh", // $0
-            helper_binary,
-            unit_source,
+            &helper.path,
+            &unit.path,
             HELPER_BINARY_DEST,
             SYSTEMD_UNIT_DEST,
             client_pin,
@@ -2442,6 +2525,118 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         assert!(super::store_session_token_at(&path, &mint_token()).is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_helper_that_says_so_is_an_old_one() {
+        let says = |error: &str| super::says_outdated(&Err(error.into()));
+        // The answer of the helper in 6.0.1, and of a later one that is too old.
+        assert!(says(
+            "invalid request: unknown variant `ping_protocol`, expected one of `ping`, `ping_v2`, `enable`, `disable`"
+        ));
+        assert!(says("unsupported protocol"));
+        assert!(!super::says_outdated(&Ok(())));
+        for unclear in [
+            "helper_busy",
+            "connect to helper (/run/ams-proctor.sock: timed out)",
+            "read response: helper closed before a complete response",
+            "read response: timed out",
+        ] {
+            assert!(!says(unclear), "{unclear}");
+        }
+    }
+
+    #[test]
+    fn the_app_asks_for_the_helper_it_is_built_with() {
+        let helper = include_str!("../../../network-helper/src/helper.rs").replace("\r\n", "\n");
+        let needed = format!(
+            "#[cfg(target_os = \"linux\")]\nconst PROTOCOL: u32 = {};",
+            super::HELPER_PROTOCOL
+        );
+        assert!(
+            helper.contains(&needed),
+            "HELPER_PROTOCOL and PROTOCOL differ"
+        );
+    }
+
+    #[test]
+    fn root_gets_a_copy_that_nobody_can_change() {
+        use std::io::Write;
+        let dir = recovery_dir("for-root");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("helper");
+        std::fs::write(&source, "the helper").unwrap();
+        let copy = super::ForRoot::new(&source.to_string_lossy());
+        std::fs::remove_dir_all(&dir).unwrap();
+        // As the script reads it: by its path, from another program.
+        let seen = std::process::Command::new("cat").arg(&copy.path).output();
+        assert_eq!(seen.unwrap().stdout, b"the helper");
+        let change = std::fs::OpenOptions::new().write(true).open(&copy.path);
+        assert!(change.and_then(|mut file| file.write_all(b"x")).is_err());
+
+        let missing = super::ForRoot::new("/nowhere/helper");
+        assert_eq!(missing.path, "/nowhere/helper");
+    }
+
+    /// Runs the script for root as this person, with stand-ins for what only
+    /// root may do.
+    #[test]
+    fn a_failed_installation_leaves_the_helper_that_works() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = recovery_dir("install");
+        let tools = dir.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        // Copies like `install`, and stops halfway through a file named `full`.
+        write(
+            "tools/install",
+            "#!/bin/sh\n[ \"$1\" = -d ] && exec mkdir -p \"$2\"\nfor to; do from=$last; last=$to; done\n\
+             cat \"$from\" > \"$to\"\ncase \"$from\" in *full) exit 1 ;; esac\n",
+        );
+        write("tools/systemctl", "#!/bin/sh\necho \"$*\" >> \"$0.log\"\n");
+        for tool in ["install", "systemctl"] {
+            let mode = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(tools.join(tool), mode).unwrap();
+        }
+        let script = super::INSTALL_SCRIPT.replace("[ ! -d /run/systemd/system ]", "false");
+        assert_ne!(script, super::INSTALL_SCRIPT, "the script changed");
+        let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+        let unit = write("new-unit", "new unit");
+        let (helper, installed_unit) = (write("helper", "old"), write("unit", "old unit"));
+        let install = |source: &str| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script, "sh", source, &unit, &helper, &installed_unit])
+                .args(["", &dir.join("config").to_string_lossy()])
+                .env("PATH", &path)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let read = |path: &str| std::fs::read_to_string(path).unwrap();
+
+        assert!(!install(&write("full", "ne")));
+        assert_eq!(
+            (read(&helper), read(&installed_unit)),
+            ("old".into(), "old unit".into())
+        );
+        assert!(!dir.join("helper.new").exists());
+        assert!(
+            !tools.join("systemctl.log").exists(),
+            "nothing was restarted"
+        );
+
+        assert!(install(&write("whole", "new")));
+        assert_eq!(
+            (read(&helper), read(&installed_unit)),
+            ("new".into(), "new unit".into())
+        );
+        assert!(read(&tools.join("systemctl.log").to_string_lossy()).contains("restart"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -2172,6 +2172,20 @@ fn native_network_helper_running() -> bool {
     true
 }
 
+/// Whether the network helper answers but this app brings a newer one, so that
+/// setup can offer it. macOS counts an old one as not running instead.
+#[tauri::command]
+async fn network_helper_outdated() -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    return blocking_probe::run(
+        blocking_probe::Priority::Informational,
+        platform_rs::linux::network_helper_outdated,
+    )
+    .await;
+    #[cfg(not(target_os = "linux"))]
+    Ok(false)
+}
+
 /// Install the network helper daemon and request admin credentials via the
 /// standard macOS auth dialog. Resource paths are resolved inside Rust so the
 /// renderer cannot choose an arbitrary root-installed binary.
@@ -2217,7 +2231,9 @@ fn native_install_network_helper(app: tauri::AppHandle) -> Result<(), String> {
         // client config so the daemon can full-path-authorize the peer.
         let client_binary = std::env::current_exe().map_err(|e| e.to_string())?;
 
-        if !helper_binary.exists() {
+        // A build without the real helper packs an empty file in its place. It
+        // must not replace one that works.
+        if !std::fs::metadata(&helper_binary).is_ok_and(|file| file.len() > 0) {
             return Err(format!(
                 "helper_binary_missing:{}",
                 helper_binary.to_string_lossy()
@@ -4586,6 +4602,7 @@ pub fn run() {
             get_screen_capture_permitted_apps,
             detect_active_screen_share,
             network_helper_running,
+            network_helper_outdated,
             install_network_helper,
             detect_screen_capture_active,
             apply_capture_protection,
