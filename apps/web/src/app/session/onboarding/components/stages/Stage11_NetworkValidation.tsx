@@ -6,7 +6,13 @@ import { Button } from "@astryxdesign/core/Button";
 import { Text } from "@astryxdesign/core/Text";
 import { CheckLine, Spinner, StageHeader } from "../ui";
 import { type TauriGlobals } from "../tauri-globals";
-import { getNetworkProbeHost, invoke, invokeStrict, withNullableTimeout } from "../../support";
+import {
+  API_URL,
+  getNetworkProbeHost,
+  invoke,
+  invokeStrict,
+  withNullableTimeout,
+} from "../../support";
 import { ensureNetworkHelper } from "../../network-helper";
 
 // Tauri global typing for the direct window.__TAURI__ uses in this file.
@@ -29,6 +35,8 @@ export function Stage11_NetworkValidation({
   // Proxy or VPN routes the native check reports. Lockdown allows only the
   // exam server's own addresses, so traffic sent through either is cut off.
   const [pathWarnings, setPathWarnings] = useState<string[]>([]);
+  // The Wi-Fi shows its own login page instead of the exam server.
+  const [loginPage, setLoginPage] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
   const completedRef = useRef(false);
 
@@ -49,6 +57,7 @@ export function Stage11_NetworkValidation({
       setHelperPhase("skipped");
       setHelperMessage("Network lockdown helper ready");
       setPathWarnings([]);
+      setLoginPage(false);
       // Asked before lockdown is ever enabled, and in relaxed builds too.
       const warningsCheck = withNullableTimeout(
         invoke<string[]>("get_network_path_warnings"),
@@ -70,7 +79,7 @@ export function Stage11_NetworkValidation({
         return;
       }
 
-      const [result, helperReady, warnings] = await Promise.all([
+      const [result, helperReady, warnings, login] = await Promise.all([
         withNullableTimeout(
           invoke<{
             reachable: boolean;
@@ -90,15 +99,17 @@ export function Stage11_NetworkValidation({
             })
           : Promise.resolve(true),
         warningsCheck,
+        withNullableTimeout(invoke<boolean>("network_login_page", { apiUrl: API_URL }), 5000),
       ]);
 
       if (controller.signal.aborted) return;
       setPathWarnings(warnings ?? []);
+      setLoginPage(login === true);
       let nextPhase: "pass" | "warn";
       if (result?.reachable) {
         setLatency(result.latency_ms);
         setQuality(result.quality);
-        nextPhase = result.quality === "poor" || !helperReady ? "warn" : "pass";
+        nextPhase = result.quality === "poor" || !helperReady || login ? "warn" : "pass";
         setPhase(nextPhase);
       } else {
         setLatency(null);
@@ -124,8 +135,9 @@ export function Stage11_NetworkValidation({
   const continueWithWarning = () => {
     if (completedRef.current || phase !== "warn") return;
     completedRef.current = true;
-    const detail =
-      helperPhase === "warn"
+    const detail = loginPage
+      ? "The network showed its own login page instead of the exam server."
+      : helperPhase === "warn"
         ? helperMessage
         : quality === "unreachable"
           ? "Connection check did not receive a response."
@@ -191,6 +203,13 @@ export function Stage11_NetworkValidation({
           {phase === "pass" && (
             <CheckLine label="Server connection established" status="pass" delay={600} />
           )}
+          {loginPage && (
+            <Banner
+              status="warning"
+              title="Log in to this Wi-Fi first"
+              description="This network shows its own login page instead of the exam server. Open your web browser, log in to the Wi-Fi, then retry. The page cannot be opened during the contest. If you cannot leave this window, exit setup first."
+            />
+          )}
           {pathWarnings.length > 0 && (
             <Banner
               status="warning"
@@ -201,8 +220,8 @@ export function Stage11_NetworkValidation({
                     <Text key={warning}>{warning}</Text>
                   ))}
                   <Text>
-                    During the contest this Mac may only reach the exam server directly. Turn off
-                    the proxy or VPN now if you can, then retry. You can still continue.
+                    During the contest this computer may only reach the exam server directly. Turn
+                    it off now if you can, then retry. You can still continue.
                   </Text>
                 </VStack>
               }

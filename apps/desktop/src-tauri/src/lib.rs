@@ -2353,15 +2353,20 @@ fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
     }
 }
 
-/// Warnings for a system proxy or a full-tunnel VPN, which lockdown would cut
-/// off. Empty when the path is direct, and on other platforms.
+/// Warnings for a system proxy, a full-tunnel VPN or a DNS program on this
+/// computer, which lockdown would cut off. Empty when the path is direct, and on
+/// Windows.
 #[tauri::command]
 async fn get_network_path_warnings() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    use platform_rs::linux::network_path_warnings;
     #[cfg(target_os = "macos")]
-    return tauri::async_runtime::spawn_blocking(platform_rs::macos::network_path_warnings)
+    use platform_rs::macos::network_path_warnings;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return tauri::async_runtime::spawn_blocking(network_path_warnings)
         .await
         .unwrap_or_default();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Vec::new()
 }
 
@@ -2567,6 +2572,12 @@ async fn check_network_stability(host: String, api_url: Option<String>) -> Netwo
         }
     }
     result
+}
+
+/// Whether the Wi-Fi answers with its own login page instead of the exam server.
+#[tauri::command]
+async fn network_login_page(api_url: String) -> bool {
+    network_probe::login_page(&api_url).await
 }
 
 /// Measure device-clock skew (server − local, ms) from the HTTP `Date` header
@@ -4603,6 +4614,7 @@ pub fn run() {
             detect_active_screen_share,
             network_helper_running,
             network_helper_outdated,
+            network_login_page,
             install_network_helper,
             detect_screen_capture_active,
             apply_capture_protection,

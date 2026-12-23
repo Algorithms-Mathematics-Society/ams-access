@@ -273,20 +273,24 @@ const program = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 ).outputText;
 
-function stageHarness(h, pathWarnings = []) {
+function stageHarness(h, pathWarnings = [], loginPage = false) {
   const phases = [],
     advances = [],
-    shownWarnings = [];
+    shownWarnings = [],
+    loginPages = [];
   const context = {
     window: { __TAURI__: {} },
     ensureNetworkHelper,
     invokeStrict: h.invoke,
     invoke: async (command) => {
       if (command === "get_network_path_warnings") return pathWarnings;
+      if (command === "network_login_page") return loginPage;
       assert.equal(command, "check_network_stability", "Helper checks must use the strict bridge");
       return { reachable: true, latency_ms: 10, quality: "excellent" };
     },
     setPathWarnings: (value) => shownWarnings.push(value),
+    setLoginPage: (value) => loginPages.push(value),
+    API_URL: "https://api.example.invalid",
     withNullableTimeout: (promise) => promise,
     getNetworkProbeHost: () => "example.invalid",
     isGatingRelaxed: () => false,
@@ -302,7 +306,7 @@ function stageHarness(h, pathWarnings = []) {
   const start = new Function(...Object.keys(context), `${program}; return effect;`)(
     ...Object.values(context)
   );
-  return { phases, advances, shownWarnings, start };
+  return { phases, advances, shownWarnings, loginPages, start };
 }
 
 test("a proxy or VPN warning is shown and holds the stage instead of auto-advancing", async (t) => {
@@ -317,6 +321,24 @@ test("a proxy or VPN warning is shown and holds the stage instead of auto-advanc
   t.mock.timers.tick(1400);
   assert.deepEqual(stage.advances, [], "the candidate continues by hand once they have read it");
   cleanup();
+});
+
+test("a Wi-Fi login page holds the stage, and an answer that never comes does not", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [answer, phase, advances] of [
+    [true, "warn", []],
+    [false, "pass", ["pass"]],
+    [null, "pass", ["pass"]],
+  ]) {
+    const stage = stageHarness(harness([true]), [], answer),
+      cleanup = stage.start();
+    await settle();
+    assert.deepEqual(stage.phases, ["checking", phase]);
+    assert.equal(stage.loginPages.at(-1), answer === true);
+    t.mock.timers.tick(1400);
+    assert.deepEqual(stage.advances, advances);
+    cleanup();
+  }
 });
 
 test("actual onboarding effect warns on persistent busy without requesting installation", async (t) => {

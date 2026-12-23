@@ -244,9 +244,134 @@ pub(crate) async fn check(host: String, api_url: Option<String>) -> NetworkCheck
         .unwrap_or_else(|_| result(&[]))
 }
 
+const SERVER_TIMEOUT: Duration = Duration::from_millis(2500);
+const LOGIN_PAGE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Whether the network answers with a login page of its own instead of the exam
+/// server, as Wi-Fi in hotels and on campuses does. Under lockdown that page
+/// cannot be opened any more. "No" also when it cannot be told.
+pub(crate) async fn login_page(api_url: &str) -> bool {
+    let Ok(server) = reqwest::Url::parse(api_url.trim()) else {
+        return false;
+    };
+    // Only a name has a certificate that a login page cannot show.
+    if server.scheme() != "https" || server.domain().is_none() {
+        return false;
+    }
+    let mut plain = server.clone();
+    if plain.set_scheme("http").is_err() || plain.set_port(None).is_err() {
+        return false;
+    }
+    login_page_instead_of(server, plain).await
+}
+
+async fn login_page_instead_of(server: reqwest::Url, plain: reqwest::Url) -> bool {
+    let Some(_permit) = Permit::acquire(&PROBES, MAX_PROBES) else {
+        return false;
+    };
+    let Ok(client) = crate::platform_http_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    else {
+        return false;
+    };
+    // Any answer over a connection with the right certificate is the server's.
+    let ours = client.get(server).timeout(SERVER_TIMEOUT).send().await;
+    if ours.is_ok() {
+        return false;
+    }
+    let asked = client.get(plain).timeout(LOGIN_PAGE_TIMEOUT).send().await;
+    asked.is_ok_and(|answer| {
+        let location = answer
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|location| location.to_str().ok());
+        is_login_page(answer.url(), answer.status(), location)
+    })
+}
+
+/// Whether this answer to a plain request to the exam server is not its own. It
+/// only ever sends people on to its encrypted address.
+fn is_login_page(
+    asked: &reqwest::Url,
+    status: reqwest::StatusCode,
+    location: Option<&str>,
+) -> bool {
+    if status.is_redirection() {
+        return location
+            .and_then(|location| asked.join(location).ok())
+            .is_some_and(|to| to.scheme() != "https" || to.host_str() != asked.host_str());
+    }
+    status.is_success() || status == reqwest::StatusCode::NETWORK_AUTHENTICATION_REQUIRED
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers every connection with `answer`, as a login page does.
+    async fn answering(answer: &'static str) -> reqwest::Url {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0; 1024];
+                let _ = stream.read(&mut request).await;
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+        format!("http://{address}/").parse().unwrap()
+    }
+
+    #[test]
+    fn a_wifi_login_page_is_told_from_the_exam_server() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            const LOGIN: &str = "HTTP/1.1 302 Found\r\nLocation: http://login.wifi.example/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            const OTHER_ERROR: &str = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            // It has no certificate for the server and answers in plain text.
+            let page = answering(LOGIN).await;
+            let mut intercepted = page.clone();
+            intercepted.set_scheme("https").unwrap();
+            assert!(login_page_instead_of(intercepted.clone(), page.clone()).await);
+            // The server's own certificate settles it: here a plain address
+            // stands in for that, as a test has no certificate to show.
+            assert!(!login_page_instead_of(page.clone(), page).await);
+            // Broken in some other way, or no network at all.
+            let broken = answering(OTHER_ERROR).await;
+            assert!(!login_page_instead_of(intercepted.clone(), broken).await);
+            let (_closed, nobody) = non_listening_address();
+            let nobody: reqwest::Url = format!("http://{nobody}/").parse().unwrap();
+            assert!(!login_page_instead_of(intercepted, nobody).await);
+            // A server under development is not behind a login page.
+            assert!(!login_page("http://localhost:8080").await);
+            assert!(!login_page("https://127.0.0.1").await);
+            assert!(!login_page("not a url").await);
+        });
+    }
+
+    #[test]
+    fn every_kind_of_login_page_is_recognised() {
+        let page = |status: u16, location| {
+            let asked = "http://api.example.test/".parse().unwrap();
+            is_login_page(&asked, status.try_into().unwrap(), location)
+        };
+        assert!(page(200, None));
+        assert!(page(511, None));
+        assert!(page(302, Some("http://10.0.0.1/login?to=api.example.test")));
+        assert!(page(307, Some("https://login.campus.example/")));
+        // Its name resolves to the login page as well.
+        assert!(page(302, Some("/login")));
+        // What the exam server itself answers.
+        assert!(!page(308, Some("https://api.example.test/")));
+        assert!(!page(404, None));
+        assert!(!page(503, None));
+        assert!(!page(302, None));
+    }
 
     fn non_listening_address() -> (tokio::net::TcpSocket, SocketAddr) {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
