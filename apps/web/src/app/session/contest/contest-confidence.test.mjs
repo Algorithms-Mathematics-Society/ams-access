@@ -138,8 +138,10 @@ function finishHarness({
   finish = async () => ({ ok: true, json: async () => ({ status: "submitted" }) }),
   withTimeout = (promise) => promise,
   unsaved = [],
+  clearFails = false,
 } = {}) {
   const signals = [];
+  const clears = [];
   const finalDraft = {};
   const state = {
     active: "session-1",
@@ -181,14 +183,16 @@ function finishHarness({
       signals.push(init.signal);
       return finish();
     },
-    // Review F6: settled drafts are cleared only after a confirmed finish.
+    // Review F6: drafts the server holds are cleared only after a confirmed finish.
     questions: [{ id: "A" }],
     serverDraftRef: { current: { A: "cpp\nx" } },
     heldDraftsRef: { current: new Set() },
     localStorage: {},
+    settledDraftsRef: { current: new Set() },
     clearSettledDrafts: (...args) => {
-      state.cleared = (state.cleared ?? 0) + 1;
-      state.clearedArgs = args;
+      clears.push(args);
+      if (clearFails) throw new Error("storage");
+      return ["A"];
     },
     window: {},
     stopNativeRecording() {},
@@ -213,6 +217,8 @@ function finishHarness({
     state,
     finalDraft,
     signals,
+    clears,
+    settledDraftsRef: deps.settledDraftsRef,
     exitInFlightRef,
     leavingWorkspaceRef,
     submitInFlightRef,
@@ -373,15 +379,31 @@ test("leaving during a failed finish prevents further network attempts", async (
 test("a confirmed finish clears the drafts the server holds; a failed one clears nothing", async () => {
   const ok = finishHarness();
   await ok.run();
-  assert.equal(ok.state.cleared, 1);
-  assert.equal(ok.state.clearedArgs[1], "session-1");
+  assert.equal(ok.clears.length, 1);
+  assert.equal(ok.clears[0][1], "session-1");
+  assert.deepEqual([...ok.settledDraftsRef.current], ["session-1:A"]);
   const failed = finishHarness({
     finish: async () => {
       throw Error("offline");
     },
   });
   await failed.run();
-  assert.equal(failed.state.cleared, undefined);
+  assert.equal(failed.clears.length, 0);
+});
+
+test("the device is released even when the drafts cannot be cleared", async () => {
+  const h = finishHarness({ clearFails: true });
+  await h.run();
+  assert.equal(h.clears.length, 1);
+  assert.equal(h.state.releases, 1);
+  assert.equal(h.state.phase, "submitted");
+  assert.deepEqual([...h.settledDraftsRef.current], [], "nothing was cleared");
+});
+
+test("a problem whose code is only in the open editor is never cleared", async () => {
+  const h = finishHarness({ unsaved: ["B"] });
+  await h.run();
+  assert.deepEqual([...h.clears[0][4]], ["B"]);
 });
 
 // Review round 5, F2: a held problem (its code only in memory) is counted as
@@ -592,10 +614,10 @@ test("the receipt for a session closed by the server is truthful and calm", () =
   assert.doesNotMatch(clientSource, /runExitTeardown\(timeUpState !== "submitted"\)/);
 });
 
-// Merge with #536: only `submitted` confirms a finish. Every other answer
-// (terminated, closed by the server, still running, an error) leaves the
-// drafts on this device.
-test("drafts are cleared only when the server says the session is submitted", async () => {
+// Merge with #536: only `submitted` confirms a finish. A session that is over
+// in another way (terminated, closed by the server) gives up its untouched
+// starter copies only, and one that is not over (running, an error) nothing.
+test("drafts the server holds are cleared only when the server says the session is submitted", async () => {
   const answers = {
     submitted: { ok: true, json: async () => ({ status: "submitted" }) },
     terminated: { ok: true, json: async () => ({ status: "terminated" }) },
@@ -606,6 +628,10 @@ test("drafts are cleared only when the server says the session is submitted", as
   for (const [name, answer] of Object.entries(answers)) {
     const h = finishHarness({ finish: async () => answer });
     await h.run();
-    assert.equal(h.state.cleared, name === "submitted" ? 1 : undefined, name);
+    assert.deepEqual(
+      h.clears.map((args) => args[3]),
+      { submitted: [{ A: "cpp\nx" }], terminated: [{}], closed: [{}] }[name] ?? [],
+      name
+    );
   }
 });

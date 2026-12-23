@@ -49,6 +49,7 @@ function room() {
     sessionId: "s1",
     questions: [{ id: "A" }, { id: "B" }],
     localStorage: store,
+    settledDraftsRef: { current: new Set() },
     heldDraftsRef: { current: new Set() },
     unsavedOnDeviceRef: { current: [] },
     serverRevisionsRef: { current: {} },

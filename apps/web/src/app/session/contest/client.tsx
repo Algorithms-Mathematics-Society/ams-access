@@ -296,6 +296,7 @@ import {
   type BufferedAnswer,
   type KeptAnswer,
 } from "./answer-buffer";
+import { isStarterCopy } from "./starter-copy";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss";
 import { attemptLimitError, runCooldownMessage } from "./attempt-limits";
 import {
@@ -859,6 +860,10 @@ export default function ContestPageClient() {
   // which runs after awaits and would otherwise see a stale closure.
   const [unsavedOnDevice, setUnsavedOnDevice] = useState<string[]>([]);
   const unsavedOnDeviceRef = useRef<string[]>([]);
+  // Copies removed once the session was over (`session:problem`). The room can
+  // stay open behind the receipt for hours, and the bell or a connection that
+  // returns saves once more: that must not bring a removed copy back.
+  const settledDraftsRef = useRef(new Set<string>());
   // Per-problem autosave revision. A ref rather than state: it is read and
   // bumped inside the save path and must never trigger a render.
   const draftRevisionsRef = useRef<Record<string, number>>({});
@@ -3081,6 +3086,9 @@ export default function ContestPageClient() {
     if (!sessionId) return false;
     const qId = questions[activeQ]?.id;
     if (!qId) return false;
+    // Over, and the editor is closed: there is nothing newer than what was
+    // settled (see `settledDraftsRef`).
+    if (settledDraftsRef.current.has(`${sessionId}:${qId}`)) return true;
     const draft = activeDraftSnapshot();
     // A held problem's buffer is left alone; the edit is not saved on this
     // device, and is counted so (Finish, banners, backup).
@@ -3824,16 +3832,6 @@ export default function ContestPageClient() {
     if (leavingWorkspaceRef.current) return;
     const draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
     setFinalDraftSaved(draftSaved);
-    // Finished for certain: what the server already holds need not stay on
-    // this device. Anything unconfirmed stays (see `clearSettledDrafts`).
-    if (receipt.confirmed && sessionId)
-      clearSettledDrafts(
-        localStorage,
-        sessionId,
-        questions,
-        serverDraftRef.current,
-        heldDraftsRef.current
-      );
     if (!draftSaved)
       setSubmitWarning(
         "The latest draft could not be saved on this device. Previously acknowledged submissions are separate from draft saves."
@@ -3841,6 +3839,28 @@ export default function ContestPageClient() {
     // Closed at the end of the contest, or ended by an invigilator: as final
     // as a confirmed finish, with nothing to retry and nothing to resume.
     const { view, settled } = finishReceiptView(receipt);
+    // Over for certain: starter code nobody changed need not stay on this
+    // device, nor, once the finish is confirmed, what the server already
+    // holds. Anything else stays (see `clearSettledDrafts`). A failure here
+    // must never stand between the candidate and the release below.
+    if (settled && sessionId) {
+      try {
+        const cleared = clearSettledDrafts(
+          localStorage,
+          sessionId,
+          questions,
+          receipt.confirmed ? serverDraftRef.current : {},
+          new Set([...heldDraftsRef.current, ...unsavedOnDeviceRef.current]),
+          (question, buffered) =>
+            isStarterCopy(question, buffered, (source, language) =>
+              formatSource(source, resolveLanguageBundle(language))
+            )
+        );
+        for (const id of cleared) settledDraftsRef.current.add(`${sessionId}:${id}`);
+      } catch {
+        // The copies stay, and Home asks about them.
+      }
+    }
     try {
       await runExitTeardown(!settled);
     } finally {

@@ -2084,6 +2084,7 @@ async function submitEditThen401(mode) {
       removeItem: (key) => store.delete(key),
     },
     // A held problem's buffer is not replaced (the held-memory variant).
+    settledDraftsRef: { current: new Set() },
     heldDraftsRef: { current: new Set(mode === "held" ? ["A"] : []) },
     writeAnswerBuffer,
     draftRevisionsRef: { current: { A: 2 } },

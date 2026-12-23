@@ -1,12 +1,15 @@
 import {
   activeContent,
+  bufferKey,
   chooseRestore,
   clear,
   keep,
+  keptKey,
   noteConfirmed,
   read,
   readKept,
   readRecords,
+  recordFingerprint,
   type KeptAnswer,
   sameContent,
   serverIsOurs,
@@ -16,6 +19,7 @@ import {
   type BufferedFile,
   type ServerDraft,
 } from "./answer-buffer.ts";
+import { PENDING_PREFIX } from "./draft-keys.ts";
 import {
   isCompilationUnit,
   sourceWorkspaceError,
@@ -296,31 +300,86 @@ export function skipsDraftBackup(status: number): boolean {
   return [400, 404, 413, 422].includes(status);
 }
 
-/**
- * After the session is confirmed finished: removes the draft keys (buffer,
- * records, kept copy) of every problem whose buffer the server already holds.
- * Nothing unconfirmed is cleared: a buffer that differs from the server's copy
- * or is not a valid workspace, code kept aside, and a held problem all stay,
- * and Home asks before deleting them. Without this, buffers were never
- * cleared and Home asked on every sign-out once any contest had been taken.
- */
-export function clearSettledDrafts(
+/** Whether something is stored under `key` (or storage will not say). A stored
+ * entry that cannot be read is still somebody's, and is never cleaned up. */
+function isStored(store: KeyValueStore, key: string): boolean {
+  try {
+    return store.getItem(key) !== null;
+  } catch {
+    return true;
+  }
+}
+
+/** Whether a Submit whose outcome is unknown holds code that `buffered` does
+ * not: that code may exist nowhere else. */
+function hasOtherPendingCode(
   store: KeyValueStore,
   sessionId: string,
-  questions: readonly { id: string; multi_file_enabled?: boolean }[],
+  questionId: string,
+  buffered: BufferedAnswer
+): boolean {
+  try {
+    const pending = JSON.parse(
+      store.getItem(`${PENDING_PREFIX}:${sessionId}:${questionId}`) ?? "null"
+    );
+    if (pending === null || pending.acknowledged === true) return false;
+    const files = Array.isArray(pending.sourceFiles)
+      ? pending.sourceFiles.map((file: { path: string; content: string }) => [
+          file.path,
+          file.content,
+        ])
+      : null;
+    return files
+      ? JSON.stringify(files) !==
+          JSON.stringify(buffered.files.map((file) => [file.name, file.content]))
+      : pending.source !== activeContent(buffered);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * After the session is over: removes the draft keys (buffer, records, kept
+ * copy) of every problem that has no work left only on this device. That is a
+ * buffer the server already holds (`serverHolds`: give none unless the finish
+ * is confirmed), or one that is certainly still the starter (`isStarter`).
+ * Nothing in doubt is cleared: a buffer that differs from the server's copy or
+ * is not a valid workspace, tabs the server never receives, an entry that
+ * cannot be read, code kept aside, a send or Submit of other code without an
+ * answer, and a problem in `held` all stay, and Home asks before deleting
+ * them. Without this, buffers were never cleared and Home asked on every
+ * sign-out once any contest had been taken.
+ */
+export function clearSettledDrafts<Q extends { id: string; multi_file_enabled?: boolean }>(
+  store: KeyValueStore,
+  sessionId: string,
+  questions: readonly Q[],
   serverHolds: Readonly<Record<string, string>>,
-  held: ReadonlySet<string>
+  held: ReadonlySet<string>,
+  isStarter: (question: Q, buffered: BufferedAnswer) => boolean = () => false
 ): string[] {
   const cleared: string[] = [];
   for (const question of questions) {
-    if (held.has(question.id) || readKept(store, sessionId, question.id)) continue;
-    // A backup still in flight may yet land: not settled.
-    if (readRecords(store, sessionId, question.id).sent?.length) continue;
+    if (held.has(question.id) || isStored(store, keptKey(sessionId, question.id))) continue;
+    const sent = readRecords(store, sessionId, question.id).sent ?? [];
     const buffered = read(store, sessionId, question.id);
     if (buffered) {
-      const fingerprint = bufferFingerprint(buffered, question.multi_file_enabled === true);
-      if (fingerprint === null || fingerprint !== serverHolds[question.id]) continue;
-    }
+      const multiFile = question.multi_file_enabled === true;
+      const fingerprint = bufferFingerprint(buffered, multiFile);
+      if (fingerprint === null) continue;
+      // A backup still in flight may yet land: not settled, unless what it
+      // carries is this very starter.
+      const starter =
+        isStarter(question, buffered) &&
+        sent.every((copy) => copy.fingerprint === recordFingerprint(fingerprint));
+      // Without files of its own the server holds the active tab only.
+      const onServer =
+        sent.length === 0 &&
+        fingerprint === serverHolds[question.id] &&
+        (multiFile || buffered.files.length === 1);
+      if (!starter && !onServer) continue;
+      if (hasOtherPendingCode(store, sessionId, question.id, buffered)) continue;
+    } else if (sent.length || isStored(store, bufferKey(sessionId, question.id))) continue;
     clear(store, sessionId, question.id);
     cleared.push(question.id);
   }
