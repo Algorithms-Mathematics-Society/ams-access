@@ -234,7 +234,7 @@ impl EventStore {
         #[cfg(not(unix))]
         let _ = directory_metadata;
         let path = directory.join(format!("{}.jsonl", self.run_key));
-        let reopened = match fs::remove_file(path.with_extension("closed")) {
+        let reopened = match while_held(|| fs::remove_file(path.with_extension("closed"))) {
             Ok(()) => true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(error),
@@ -243,7 +243,7 @@ impl EventStore {
         let _ = reopened;
         let mut options = private_options();
         options.create(true).read(true).append(true);
-        let mut file = options.open(&path)?;
+        let mut file = while_held(|| options.open(&path))?;
         let metadata = file.metadata()?;
         #[cfg(unix)]
         {
@@ -722,6 +722,36 @@ pub fn event_identity<T: Serialize>(entry: &T) -> io::Result<String> {
     )))
 }
 
+/// Repeats file work while another program, such as a virus scanner or a
+/// backup, holds the file. Only Windows locks files that way, and otherwise the
+/// event would be missing from the record of the exam.
+fn while_held<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        // A file that stays closed to this app does not delay every event.
+        static GAVE_UP: AtomicBool = AtomicBool::new(false);
+        let began = Instant::now();
+        loop {
+            let result = work();
+            // Access denied, sharing violation, lock violation.
+            let held = matches!(&result, Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)));
+            if !held {
+                GAVE_UP.store(false, Ordering::Relaxed);
+                return result;
+            }
+            if began.elapsed() >= Duration::from_secs(3) || GAVE_UP.load(Ordering::Relaxed) {
+                GAVE_UP.store(true, Ordering::Relaxed);
+                return result;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    #[cfg(not(windows))]
+    work()
+}
+
 fn write_checkpoint(path: &Path, checkpoint: &Checkpoint) -> io::Result<()> {
     let checkpoint_path = path.with_extension("checkpoint.json");
     let temporary = path.with_extension("checkpoint.tmp");
@@ -732,7 +762,7 @@ fn write_checkpoint(path: &Path, checkpoint: &Checkpoint) -> io::Result<()> {
     serde_json::to_writer(&mut file, checkpoint).map_err(invalid)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&temporary, &checkpoint_path)?;
+    while_held(|| fs::rename(&temporary, &checkpoint_path))?;
     sync_directory(checkpoint_path.parent().expect("checkpoint parent"))
 }
 
@@ -1030,6 +1060,38 @@ mod tests {
         let decoded: Value = serde_json::from_slice(&batch.body).unwrap();
         assert_eq!(decoded["events"], Value::Array(batch.events));
     }
+    /// As a virus scanner that has just seen the file change.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_second_loses_no_event_and_no_progress() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::Duration;
+        let fixture = Fixture::new();
+        let store = fixture.store("run");
+        let binding = binding("session");
+        let add = |seq| store.append(Some(&binding), EventStream::Violation, &event(seq));
+        add(0).unwrap();
+        let path = pending(&store, &binding).path;
+        let hold = |path: &Path| {
+            let alone = OpenOptions::new().read(true).share_mode(0).open(path);
+            let alone = alone.unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(1));
+                drop(alone);
+            })
+        };
+        let scanner = hold(&path);
+        add(1).unwrap();
+        scanner.join().unwrap();
+        let batch = pending(&store, &binding);
+        assert_eq!(batch.events.len(), 2);
+
+        write_checkpoint(&path, &batch.checkpoint).unwrap();
+        let scanner = hold(&path.with_extension("checkpoint.json"));
+        write_checkpoint(&path, &batch.checkpoint).unwrap();
+        scanner.join().unwrap();
+    }
+
     // C-05: the server's event schema reads `evidence`, `occurred_at` and
     // `severity`. The spool's own names (`payload`, `ts`) were ignored, so
     // every native row arrived without its evidence or its time.
