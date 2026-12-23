@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { alive, run, until } from "../lib/process.mjs";
+import { alive, expect, run, until } from "../lib/process.mjs";
 
 export const INSTALLED_PROGRAM = path.join(
   process.env.ProgramFiles ?? "C:\\Program Files",
