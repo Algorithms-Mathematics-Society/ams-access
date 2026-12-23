@@ -310,8 +310,13 @@ test("a check that failed by itself shows today's notice; a useful reason is sai
     const s = await launch({ native: { update_check: status("failed", { reason }) } });
     assert.equal(s.fallback(), true, reason);
   }
-  for (const reason of ["not_writable", "system_too_old", "no_space"]) {
-    const s = await launch({ native: { update_check: status("failed", { reason }) } });
+  // The states are the ones the app answers with (updates/status.rs).
+  for (const [state, reason] of [
+    ["unavailable", "not_writable"],
+    ["unavailable", "system_too_old"],
+    ["failed", "no_space"],
+  ]) {
+    const s = await launch({ native: { update_check: status(state, { reason }) } });
     assert.equal(s.banner().title, "Update not installed", reason);
     assert.ok(s.buttons().includes("Open download page"));
   }

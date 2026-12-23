@@ -59,6 +59,15 @@ const FINAL: ReadonlySet<UpdateReason | null> = new Set<UpdateReason | null>([
   "bad_file",
 ]);
 
+/** Why there is no updater here, when the person can do something about it.
+ * Every other reason leaves the plain download notice as it was. */
+const EXPLAINED: ReadonlySet<UpdateReason | null> = new Set<UpdateReason | null>([
+  "not_writable",
+  "system_too_old",
+]);
+
+export const isExplained = (status: UpdateStatus): boolean => EXPLAINED.has(status.reason);
+
 /** What this system does and asks when the update is installed. */
 const INSTALLING: Record<UpdateKind, string> = {
   nsis: "AMS Access closes, Windows asks for permission, and then the new version opens.",
@@ -126,7 +135,9 @@ export function updateView(status: UpdateStatus, stalled = false): UpdateView | 
         actions: stalled ? ["page"] : [],
       };
     }
+    case "unavailable":
     case "failed": {
+      if (status.state === "unavailable" && !isExplained(status)) return null;
       const text = reasonSentence(status.reason, status.current);
       const title = status.reason === "cancelled" ? "Update cancelled" : "Update not installed";
       return {

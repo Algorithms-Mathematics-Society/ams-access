@@ -26,7 +26,7 @@ import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { appUpdater } from "@/lib/app-updater";
 import { updateInProgress } from "@/lib/app-update";
-import { updateView, type UpdateAction, type UpdateView } from "@/lib/app-update-copy";
+import { isExplained, updateView, type UpdateAction, type UpdateView } from "@/lib/app-update-copy";
 import { resolveApiBase } from "@/lib/api-base";
 import {
   DEFAULT_DOWNLOAD_URL,
@@ -266,7 +266,7 @@ function AppUpdateOffer({
     void (action === "install" ? appUpdater.install() : appUpdater.start());
   }
 
-  if (status?.state === "unavailable") return fallback;
+  if (status?.state === "unavailable" && !isExplained(status)) return fallback;
   // The server names a newer version that cannot be had from here: its release
   // carries no file for this, or the app finds nothing newer. Not an error,
   // so the notice is the one there was before there was an updater.
@@ -283,9 +283,7 @@ function AppUpdateOffer({
     // A check nobody asked for failed: that is only worth a sentence when it
     // tells the person something they can act on.
     const useful =
-      asked ||
-      status.state !== "failed" ||
-      ["not_writable", "system_too_old", "no_space"].includes(status.reason ?? "");
+      asked || status.state !== "failed" || isExplained(status) || status.reason === "no_space";
     if (later || (current !== "clear" && !asked)) view = null;
     else if (!useful) return current === "clear" ? fallback : null;
     else if (current !== "clear") {
@@ -359,7 +357,8 @@ export function LaunchUpdateOffer({
   downloadUrl: string;
   fallback: ReactNode;
 }): ReactNode {
-  const supported = !["unavailable", undefined].includes(useUpdateStatus()?.state);
+  const status = useUpdateStatus();
+  const supported = !!status && (status.state !== "unavailable" || isExplained(status));
   const [schedule, setSchedule] = useState<OfferContest[] | null>(null);
   useEffect(() => {
     setSchedule(null);
