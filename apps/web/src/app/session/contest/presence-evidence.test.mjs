@@ -97,6 +97,8 @@ function mountPresenceEffect(pendingKind, sessionIdRef = { current: "synthetic-s
       },
     },
     keepPlaying() {},
+    showCamera() {},
+    retirePreview() {},
     PRESENCE_SAMPLE_MS: 5000,
     ANOMALY_STREAK: 3,
     setTimeout(fn) {

@@ -83,6 +83,7 @@ import { clearQueryCache, fetchJson, postJsonKeepalive } from "@/lib/api-client"
 import { createWakeIncidentDelivery } from "./wake-incident-delivery";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
+import { retirePreview, showCamera } from "@/lib/camera-preview";
 import { startCameraPreview } from "@/lib/camera-readiness";
 import { INTERVAL_MS, captureFrame, jitterOffset } from "@/lib/identity-photo";
 import { drawForObjects, loadObjectDetector, sampleObjects } from "@/lib/object-watch";
@@ -4818,8 +4819,7 @@ export default function ContestPageClient() {
     video.muted = true;
     video.playsInline = true;
     keepPlaying(video);
-    video.srcObject = cameraStream;
-    void video.play().catch(() => {});
+    showCamera(video, cameraStream);
 
     // A small JPEG for an invigilator to look at, matching the one a
     // presence anomaly attaches. Returns null rather than throwing on a
@@ -5072,7 +5072,7 @@ export default function ContestPageClient() {
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
-      video.srcObject = null;
+      retirePreview(video);
       detector?.dispose?.();
       detector = null;
       objectDetector?.close?.();

@@ -20,6 +20,7 @@ import { SettingsAbout, SettingsPermissions, SettingsSecurity } from "./Settings
 import type { ReadinessState, SecurityLogLevel, TelemetryQueryState } from "./types";
 import { createMediaRequestOwner } from "./media-availability";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
+import { retirePreview } from "@/lib/camera-preview";
 import { startCameraPreview } from "@/lib/camera-readiness";
 import { useCameraDevices } from "@/lib/use-camera-devices";
 import { useAppVersion } from "@/lib/use-app-version";
@@ -159,7 +160,7 @@ export const SettingsPanel = memo(function SettingsPanel({
       stopWatchingFrames();
       track?.removeEventListener("ended", lost);
       track?.removeEventListener("mute", lost);
-      if (video.srcObject === stream) video.srcObject = null;
+      retirePreview(video);
     };
   }, [camStream, onSecurityEvent, setReadiness]);
 

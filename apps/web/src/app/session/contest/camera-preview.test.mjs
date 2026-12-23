@@ -6,6 +6,7 @@ import React from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { startCameraPreview } from "../../../lib/camera-readiness.ts";
+import { cameraStream } from "../../../lib/fake-media-stream.mjs";
 
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
@@ -46,12 +47,12 @@ function video() {
 }
 
 test("contest attachment resolves false when play remains pending with no frame", async () => {
-  assert.equal(await attach(video(), {}), false);
+  assert.equal(await attach(video(), cameraStream()), false);
 });
 
 test("contest attachment resolves true from a real frame even while play remains pending", async () => {
   const preview = video();
-  const ready = attach(preview, {});
+  const ready = attach(preview, cameraStream());
   preview.dispatchEvent(new Event("loadeddata"));
   Object.assign(preview, { readyState: 2, videoWidth: 640, videoHeight: 480 });
   preview.dispatchEvent(new Event("playing"));

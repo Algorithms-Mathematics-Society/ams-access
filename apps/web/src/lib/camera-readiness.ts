@@ -1,3 +1,5 @@
+import { showCamera } from "./camera-preview.ts";
+
 /** Camera operations can remain pending in a WebView even after permission is granted. */
 export class CameraTimeoutError extends Error {}
 
@@ -65,13 +67,7 @@ export function startCameraPreview(
 ): Promise<void> {
   video.muted = true;
   video.playsInline = true;
-  if (video.srcObject !== stream) video.srcObject = stream;
-  // Never await play(): WebKit can leave it pending while no frames arrive.
-  // Readiness has its own deadline and must still prove there is a frame.
-  try {
-    void video.play().catch(() => {});
-  } catch {
-    // A synchronous playback error also goes through the frame deadline.
-  }
+  showCamera(video, stream);
+  // Playing or not, readiness has its own deadline and must prove there is a frame.
   return waitForVideoReady(video, ms);
 }
