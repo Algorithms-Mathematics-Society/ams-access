@@ -12,6 +12,9 @@ use tauri::{AppHandle, Runtime};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const NAME: &str = "updater";
+/// How long an antivirus program may look at the installer before it starts.
+#[cfg(windows)]
+const SCAN_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Prepares the configuration for [`register`].
 ///
@@ -109,11 +112,17 @@ pub(crate) fn install<R: Runtime>(
 }
 
 fn update<R: Runtime>(app: &AppHandle<R>, offer: &Offer) -> Result<Update, Reason> {
+    #[cfg(windows)]
+    let (name, new) = (app.package_info().name.clone(), offer.version);
     let updater = app
         .updater_builder()
         // The plugin's own hook hides the windows, and it runs before Windows
         // asks for permission: after "No" the app would be gone from the screen.
-        .on_before_exit(|| ())
+        // It runs between writing the installer and starting it.
+        .on_before_exit(move || {
+            #[cfg(windows)]
+            super::leftovers::wait_until_free(&std::env::temp_dir(), &name, new, SCAN_LIMIT);
+        })
         .build()
         .map_err(|_| Reason::InstallFailed)?;
     updater

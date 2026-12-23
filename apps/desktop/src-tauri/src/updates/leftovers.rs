@@ -1,4 +1,5 @@
-//! Removes installers earlier updates left in the temporary folder of Windows.
+//! The installers the plugin puts in the temporary folder of Windows. Removes
+//! those of earlier updates, and waits until the new one can be started.
 //!
 //! The installer runs after this app has closed, so its file can only be
 //! removed at a later start. Only our own exact names are touched, and only
@@ -42,6 +43,46 @@ pub(crate) fn remove(temporary: &Path, app: &str, running: Release) {
             );
         }
         let _ = fs::remove_dir(entry.path());
+    }
+}
+
+/// Waits until nobody holds the installer of `new` any more, at most `limit`.
+///
+/// Antivirus programs open a new program file to check it. While they do,
+/// Windows refuses to start it, and the whole update failed with a download
+/// that was in order.
+#[cfg(windows)]
+pub(crate) fn wait_until_free(temporary: &Path, app: &str, new: Release, limit: Duration) {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Others may read and delete, which is what Windows allows for a program it
+    // starts: FILE_SHARE_READ and FILE_SHARE_DELETE.
+    const LIKE_A_START: u32 = 1 | 4;
+    const HELD: [i32; 2] = [32, 33]; // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+
+    let folders = fs::read_dir(temporary).into_iter().flatten().flatten();
+    let files: Vec<_> = folders
+        .filter(|entry| {
+            let name = entry.file_name();
+            name.to_str().and_then(|name| version_in(name, app)) == Some(new)
+        })
+        .flat_map(|entry| {
+            ["exe", "msi"].map(|kind| entry.path().join(format!("{app}-{new}-installer.{kind}")))
+        })
+        .collect();
+    let held = |file: &std::path::PathBuf| {
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(LIKE_A_START)
+            .open(file);
+        opened.is_err_and(|error| {
+            error
+                .raw_os_error()
+                .is_some_and(|code| HELD.contains(&code))
+        })
+    };
+    let deadline = std::time::Instant::now() + limit;
+    while files.iter().any(held) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -130,5 +171,43 @@ mod tests {
         std::os::unix::fs::symlink(elsewhere.path(), link).unwrap();
         remove(temporary.path(), APP, Release::new(6, 0, 1));
         assert!(file.exists());
+    }
+
+    /// Like an antivirus program that looks at the new file for a moment.
+    #[cfg(windows)]
+    #[test]
+    fn the_installer_is_started_once_nobody_holds_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::Instant;
+        let temporary = tempfile::tempdir().unwrap();
+        let folder = temporary.path().join("AMS Access-6.1.0-updater-aaaaaa");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("AMS Access-6.1.0-installer.exe");
+        fs::write(&file, "x").unwrap();
+        let hold = || fs::OpenOptions::new().read(true).share_mode(0).open(&file);
+        let wait = |version, limit| {
+            let started = Instant::now();
+            wait_until_free(temporary.path(), APP, version, limit);
+            started.elapsed()
+        };
+        let new = Release::new(6, 1, 0);
+        let long = Duration::from_secs(20);
+        assert!(wait(new, long) < Duration::from_secs(5), "nobody holds it");
+
+        let held = hold().unwrap();
+        assert!(fs::File::open(&file).is_err(), "Windows refuses it now");
+        let limit = Duration::from_millis(300);
+        assert!(wait(new, limit) >= limit, "still held");
+        assert!(wait(Release::new(6, 2, 0), long) < Duration::from_secs(5));
+
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                drop(held);
+            });
+            let waited = wait(new, long);
+            assert!(waited < Duration::from_secs(10), "{waited:?}");
+            assert!(fs::File::open(&file).is_ok());
+        });
     }
 }
