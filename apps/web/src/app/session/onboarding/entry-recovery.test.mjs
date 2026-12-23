@@ -346,6 +346,62 @@ test("real final entry awaits recorder binding before network lockdown can emit 
   assert.ok(lockdown > recorder, "network lockdown must start after the bounded recorder binding");
 });
 
+async function lockdownWithoutAnswer(devicePlatform) {
+  let step;
+  function find(node) {
+    if (
+      ts.isTryStatement(node) &&
+      node.tryBlock.getText(ast).includes('"enable_network_lockdown"') &&
+      node.tryBlock.getText(ast).includes("timed out after 8s")
+    )
+      step = node;
+    ts.forEachChild(node, find);
+  }
+  find(callbackNode);
+  assert.ok(step, "test must run the real network lockdown step");
+  const time = fakeClock();
+  const attempts = createEntryAttemptController(time.clock);
+  attempts.activate();
+  const calls = [];
+  const context = {
+    attempts,
+    attempt: attempts.begin(),
+    devicePlatform,
+    EntryCancelledError,
+    getNetworkLockdownAllowlistHost: () => "api.invalid",
+    tauriBridge: {
+      core: {
+        invoke(command, args) {
+          calls.push([command, args?.keepTrying]);
+          return command === "enable_network_lockdown" ? new Promise(() => {}) : Promise.resolve();
+        },
+      },
+    },
+  };
+  const code = ts.transpileModule(step.getText(ast), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const done = new Function(
+    ...Object.keys(context),
+    `return (async () => { let engaged = false, lockdownError = null; ${code} return { engaged, lockdownError }; })()`
+  )(...Object.values(context));
+  await flush();
+  time.fire(8000);
+  const result = await done;
+  assert.equal(result.engaged, false);
+  assert.match(result.lockdownError, /timed out/);
+  return calls.slice(1);
+}
+
+test("a network lockdown without an answer goes on by itself on macOS and Linux", async () => {
+  const goOn = [["disable_network_lockdown", true]];
+  assert.deepEqual(await lockdownWithoutAnswer("macos"), goOn);
+  assert.deepEqual(await lockdownWithoutAnswer("linux"), goOn);
+  // The command would remove the protection there.
+  assert.deepEqual(await lockdownWithoutAnswer("windows"), []);
+  assert.deepEqual(await lockdownWithoutAnswer(null), []);
+});
+
 test("entry retains normal recovery without unsupported device or idle lockouts", () => {
   assert.doesNotMatch(
     callbackCode,

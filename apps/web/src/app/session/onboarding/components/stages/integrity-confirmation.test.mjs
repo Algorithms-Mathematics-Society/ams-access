@@ -81,6 +81,13 @@ test("blocked review displays the exact reason locally even with green setup che
   assert.ok(!tree.some((node) => node.type === "Button"));
 });
 
+test("a blocked review shows the restore buttons, a passed one does not", () => {
+  const recovery = element("EntryRestore", {});
+  const has = (props) => render(props).some((node) => node.type === "EntryRestore");
+  assert.equal(has({ blocked: true, recovery }), true);
+  assert.equal(has({ recovery }), false);
+});
+
 test("blocked review has actionable fallback guidance when the reason is unavailable", () => {
   const banner = render({ blocked: true }).find((node) => node.type === "Banner");
   assert.match(text(banner.props.description), /invigilator|organizer/i);

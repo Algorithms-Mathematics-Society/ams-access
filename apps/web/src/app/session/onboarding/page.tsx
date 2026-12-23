@@ -213,6 +213,10 @@ declare const window: Window & {
 const DryRunSummary = lazy(() =>
   import("./components/DryRunSummary").then((module) => ({ default: module.DryRunSummary }))
 );
+// Only a blocked entry shows it.
+const EntryRestore = lazy(() =>
+  import("./components/EntryRestore").then((module) => ({ default: module.EntryRestore }))
+);
 
 export default function OnboardingPage() {
   const router = useRouter();
@@ -1153,7 +1157,7 @@ export default function OnboardingPage() {
             8000,
             "network lockdown timed out after 8s (helper unresponsive?)",
             async () => {
-              // Failed, and the candidate still goes in: macOS goes on trying.
+              // Failed, and the candidate still goes in: macOS and Linux go on trying.
               await tauriBridge.core.invoke("disable_network_lockdown", {
                 keepTrying: attempts.current(attempt),
               });
@@ -1164,6 +1168,16 @@ export default function OnboardingPage() {
           else
             lockdownError =
               lockdown.error instanceof Error ? lockdown.error.message : String(lockdown.error);
+          // No answer in time, so the record will say that the network is open.
+          // These two go on by themselves and record when the protection holds;
+          // Windows would remove it.
+          if (
+            lockdown.status === "timed_out" &&
+            ["macos", "linux"].includes((devicePlatform ?? "").toLowerCase())
+          )
+            void tauriBridge.core
+              .invoke("disable_network_lockdown", { keepTrying: true })
+              .catch(() => {});
         } catch (err) {
           if (err instanceof EntryCancelledError) throw err;
           lockdownError = err instanceof Error ? err.message : String(err);
@@ -2303,6 +2317,18 @@ export default function OnboardingPage() {
                               blockReason={policyBlock || entryBlockedMessage}
                               platform={platform}
                               action={retryEntry}
+                              recovery={
+                                policyBlock && hasNativeBridge() ? (
+                                  <Suspense fallback={null}>
+                                    <EntryRestore
+                                      key={policyBlock}
+                                      reason={policyBlock}
+                                      platform={platform}
+                                      isDisabled={transitioning}
+                                    />
+                                  </Suspense>
+                                ) : undefined
+                              }
                               blockedKinds={blockReport?.[0] === policyBlock ? blockReport[1] : []}
                             />
                           )}
