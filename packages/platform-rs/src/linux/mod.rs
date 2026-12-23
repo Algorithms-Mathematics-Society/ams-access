@@ -915,12 +915,45 @@ fn kde_control_family(component: &str, action: &str) -> KdeControlFamily {
     }
 }
 
+/// Where to look for the description of a setting, first match first.
+///
+/// An AppImage brings those of the computer it was built on and puts them
+/// before the computer's own. A shortcut that only the desktop here knows would
+/// be missing, and stay free without a word, so the computer's own come first.
+fn schema_sources(in_app_image: bool) -> Vec<gio::SettingsSchemaSource> {
+    let own = in_app_image
+        .then(|| gio::SettingsSchemaSource::from_directory(OWN_SCHEMAS, None, false).ok())
+        .flatten();
+    own.into_iter()
+        .chain(gio::SettingsSchemaSource::default())
+        .collect()
+}
+
+const OWN_SCHEMAS: &str = "/usr/share/glib-2.0/schemas";
+
+fn known_schemas(sources: &[gio::SettingsSchemaSource]) -> Vec<glib::GString> {
+    let of = |source: &gio::SettingsSchemaSource| source.list_schemas(true).0;
+    sources.iter().flat_map(of).collect()
+}
+
+fn schema_in(sources: &[gio::SettingsSchemaSource], id: &str) -> Option<gio::SettingsSchema> {
+    sources.iter().find_map(|source| source.lookup(id, true))
+}
+
+fn in_app_image() -> bool {
+    std::env::var_os("APPDIR").is_some()
+}
+
+fn schema(id: &str) -> Option<gio::SettingsSchema> {
+    schema_in(&schema_sources(in_app_image()), id)
+}
+
 /// What `gsettings` would print for a read, without starting it. A lockdown
 /// reads about four values for each setting it changes, and starting a program
 /// for each took most of its time budget: slow computers could not enter.
 fn read_setting(question: &str, schema_id: &str, key: &str) -> Option<String> {
     use gio::prelude::SettingsExt;
-    let schema = gio::SettingsSchemaSource::default()?.lookup(schema_id, true)?;
+    let schema = schema(schema_id)?;
     if !schema.has_key(key) || schema.path().is_none() {
         return None;
     }
@@ -958,7 +991,7 @@ fn write_setting(schema_id: &str, key: &str, value: Option<&str>) -> Option<bool
     ) {
         return None;
     }
-    let schema = gio::SettingsSchemaSource::default()?.lookup(schema_id, true)?;
+    let schema = schema(schema_id)?;
     if !schema.has_key(key) || schema.path().is_none() {
         return None;
     }
@@ -1000,14 +1033,13 @@ fn settings_command(program: &str, args: &[&str]) -> Option<String> {
     };
     match (program, args) {
         ("gsettings", ["list-schemas"]) => {
-            if let Some(source) = gio::SettingsSchemaSource::default() {
-                return Some(lines(source.list_schemas(true).0));
+            let known = known_schemas(&schema_sources(in_app_image()));
+            if !known.is_empty() {
+                return Some(lines(known));
             }
         }
-        ("gsettings", ["list-keys", schema]) => {
-            if let Some(schema) =
-                gio::SettingsSchemaSource::default().and_then(|source| source.lookup(schema, true))
-            {
+        ("gsettings", ["list-keys", id]) => {
+            if let Some(schema) = schema(id) {
                 return Some(lines(schema.list_keys()));
             }
         }
@@ -2569,8 +2601,14 @@ mod tests {
             .iter()
             .chain(super::GNOME_DOCK_SETTINGS);
         let ask = |question: &str, schema: &str, key: &str| {
+            // The desktop's own view, also when this runs with the variables
+            // of an AppImage.
             let out = std::process::Command::new("gsettings")
                 .args([question, schema, key])
+                .env_remove("GSETTINGS_SCHEMA_DIR")
+                .env_remove("GIO_MODULE_DIR")
+                .env_remove("LD_LIBRARY_PATH")
+                .env("XDG_DATA_DIRS", "/usr/share")
                 .output()
                 .unwrap();
             out.status
@@ -2614,7 +2652,11 @@ mod tests {
             result.method
         );
         assert!(result.active, "{}", result.method);
-        assert_ne!(before, everything());
+        let locked = everything();
+        assert_ne!(before, locked);
+        for (&(schema, key, _), (_, value)) in keys.clone().zip(&locked) {
+            println!("{} {schema} {key}", value.as_deref().unwrap_or("open"));
+        }
 
         let started = std::time::Instant::now();
         super::disable_keyboard_intercept();
@@ -2981,6 +3023,51 @@ mod tests {
         (0..count)
             .map(|n| (format!("gnome/schema/{n}"), "original".into()))
             .collect()
+    }
+
+    #[test]
+    fn the_first_description_of_a_setting_counts_and_the_others_fill_the_gaps() {
+        let root = recovery_dir("schemas");
+        let source = |name: &str, schemas: &[(&str, &str)]| {
+            let dir = root.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let schemas: String = schemas
+                .iter()
+                .map(|(id, key)| {
+                    format!(
+                        "<schema id='{id}' path='/{id}/'><key name='{key}' type='s'><default>''</default></key></schema>"
+                    )
+                })
+                .collect();
+            std::fs::write(
+                dir.join("test.gschema.xml"),
+                format!("<schemalist>{schemas}</schemalist>"),
+            )
+            .unwrap();
+            assert!(std::process::Command::new("glib-compile-schemas")
+                .arg(&dir)
+                .status()
+                .unwrap()
+                .success());
+            gio::SettingsSchemaSource::from_directory(&dir, None, false).unwrap()
+        };
+        let sources = [
+            source("computer", &[("shell", "new-shortcut")]),
+            source("app-image", &[("shell", "old-shortcut"), ("extra", "key")]),
+        ];
+        let has = |id, key| super::schema_in(&sources, id).is_some_and(|s| s.has_key(key));
+        assert!(has("shell", "new-shortcut"));
+        assert!(!has("shell", "old-shortcut"));
+        assert!(has("extra", "key"));
+        let known = super::known_schemas(&sources);
+        assert!(["shell", "extra"]
+            .iter()
+            .all(|id| known.iter().any(|k| k == id)));
+        std::fs::remove_dir_all(root).unwrap();
+
+        // Outside an AppImage nothing changes: the usual order alone counts.
+        let usual = usize::from(gio::SettingsSchemaSource::default().is_some());
+        assert_eq!(super::schema_sources(false).len(), usual);
     }
 
     #[test]
