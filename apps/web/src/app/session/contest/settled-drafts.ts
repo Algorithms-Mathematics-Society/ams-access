@@ -195,7 +195,7 @@ export function clearSettledDrafts<Q extends { id: string; multi_file_enabled?: 
  * ended: a closed session takes no more drafts, so its last reply stands. Not
  * a problem with a send after that reply (its record may not have fitted into
  * the storage), and nothing at all when the session went on elsewhere since
- * this device last heard from it (`resume_count` moved).
+ * this device last heard from it (`resume_count` moved, or was not told).
  */
 export function knownOnServer(
   serverHolds: Readonly<Record<string, string>>,
@@ -204,7 +204,7 @@ export function knownOnServer(
   resumeCount: number | undefined,
   finishedResumeCount: number | undefined
 ): Record<string, string> {
-  if (finishedResumeCount !== undefined && finishedResumeCount !== resumeCount) return {};
+  if (finishedResumeCount === undefined || finishedResumeCount !== resumeCount) return {};
   return Object.fromEntries(
     Object.entries(serverHolds).filter(
       ([id]) => (sentRevisions[id] ?? 0) <= (serverRevisions[id] ?? 0)

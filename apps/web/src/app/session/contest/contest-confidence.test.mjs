@@ -209,7 +209,7 @@ function finishHarness({
     editorDraft: () => null,
     draftRevisionsRef: { current: {} },
     serverRevisionsRef: { current: {} },
-    resumeCountRef: { current: undefined },
+    resumeCountRef: { current: 0 },
     window: {},
     stopNativeRecording() {},
     finishReceiptView,
@@ -633,9 +633,12 @@ test("the receipt for a session closed by the server is truthful and calm", () =
 // clears nothing.
 test("drafts the server holds are cleared only when the server says the session is over", async () => {
   const answers = {
-    submitted: { ok: true, json: async () => ({ status: "submitted" }) },
-    terminated: { ok: true, json: async () => ({ status: "terminated" }) },
-    closed: { ok: true, json: async () => ({ status: "abandoned", phase: "ended" }) },
+    submitted: { ok: true, json: async () => ({ status: "submitted", resume_count: 0 }) },
+    terminated: { ok: true, json: async () => ({ status: "terminated", resume_count: 0 }) },
+    closed: {
+      ok: true,
+      json: async () => ({ status: "abandoned", phase: "ended", resume_count: 0 }),
+    },
     running: { ok: true, json: async () => ({ status: "active", phase: "running" }) },
     error: { ok: false, json: async () => ({ detail: { code: "SOMETHING" } }) },
   };

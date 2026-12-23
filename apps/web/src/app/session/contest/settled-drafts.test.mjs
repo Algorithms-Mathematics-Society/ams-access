@@ -72,7 +72,7 @@ const question = (id, extra = {}) => ({
   starter_code: CUSTOM,
   ...extra,
 });
-const SUBMITTED = { ok: true, json: async () => ({ status: "submitted" }) };
+const SUBMITTED = { ok: true, json: async () => ({ status: "submitted", resume_count: 0 }) };
 
 /** The room with React state as plain fields; `render` is one commit. */
 function open(
@@ -303,7 +303,7 @@ test("a finish that failed removes nothing", async () => {
 test("closed by the server or an invigilator: the same rule as a confirmed finish", async () => {
   for (const body of [{ status: "abandoned", phase: "ended" }, { status: "terminated" }]) {
     const r = open([question("A"), question("B")], {
-      answer: async () => ({ ok: true, json: async () => body }),
+      answer: async () => ({ ok: true, json: async () => ({ resume_count: 0, ...body }) }),
     });
     r.type("my work");
     r.s.serverDraftRef.current.A = "cpp\nmy work";
@@ -313,7 +313,9 @@ test("closed by the server or an invigilator: the same rule as a confirmed finis
     assert.equal(r.copy("B"), null);
     assert.equal(r.asks(), false);
     // One character the server does not hold, and it stays.
-    const s = open([question("A")], { answer: async () => ({ ok: true, json: async () => body }) });
+    const s = open([question("A")], {
+      answer: async () => ({ ok: true, json: async () => ({ resume_count: 0, ...body }) }),
+    });
     s.type("my work!");
     s.s.serverDraftRef.current.A = "cpp\nmy work";
     await s.finish();
@@ -683,4 +685,15 @@ test("the receipt says where the code is", async () => {
     assert.equal(Boolean(r.s.warning), warned);
     if (!warned) assert.match(r.s.note, /problem A is saved on the server/);
   }
+});
+
+test("an answer that does not say who last held the session keeps the copy", async () => {
+  const r = open([question("A")], {
+    answer: async () => ({ ok: true, json: async () => ({ status: "submitted" }) }),
+  });
+  r.type("my work");
+  r.s.serverDraftRef.current.A = "cpp\nmy work";
+  await r.finish();
+  assert.equal(r.copy("A").files[0].content, "my work");
+  assert.equal(r.asks(), true);
 });
