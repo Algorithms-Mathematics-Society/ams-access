@@ -170,6 +170,41 @@ struct Marker {
     /// Durable cleanup intent: a timed-out restore must not be re-applied on restart.
     #[serde(default)]
     disabling: bool,
+    /// The app that has the lockdown up. `None` from an older helper.
+    #[serde(default)]
+    owner: Option<Owner>,
+}
+
+/// One process, also after its number was given to another one.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Owner {
+    pid: libc::pid_t,
+    /// When it started, in clock ticks since boot.
+    started: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl Owner {
+    fn of(pid: libc::pid_t) -> Option<Self> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        Self::from_stat(pid, &stat)
+    }
+
+    /// From `/proc/<pid>/stat`. A program that has ended and only waits for its
+    /// parent to notice is gone. Its name, in brackets, may contain anything.
+    fn from_stat(pid: libc::pid_t, stat: &str) -> Option<Self> {
+        let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+        if matches!(fields.next()?, "Z" | "X" | "x") {
+            return None;
+        }
+        let started = fields.nth(18)?.parse().ok()?;
+        Some(Self { pid, started })
+    }
+
+    fn gone(self) -> bool {
+        Self::of(self.pid) != Some(self)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -209,14 +244,22 @@ fn startup_action(state: MarkerState) -> StartupAction {
 }
 
 /// Authorize a disable request against the stored marker. Only the owning
-/// session's exact, non-empty token may lift an active lockdown.
+/// session's exact, non-empty token may lift an active lockdown. Once the app
+/// behind it is gone, any app may: the token is in a folder that the system
+/// removes when the person logs out or the desktop fails, and without this the
+/// computer would stay cut off until a restart.
 #[cfg(target_os = "linux")]
-fn authorize_disable(stored: Option<&Marker>, presented_token: &str) -> DisableDecision {
+fn authorize_disable(
+    stored: Option<&Marker>,
+    presented_token: &str,
+    gone: impl FnOnce(Owner) -> bool,
+) -> DisableDecision {
     match stored {
         None => DisableDecision::NoOp,
         Some(m) if !presented_token.is_empty() && m.token == presented_token => {
             DisableDecision::Proceed
         }
+        Some(m) if m.owner.is_some_and(gone) => DisableDecision::Proceed,
         Some(_) => DisableDecision::Reject,
     }
 }
@@ -615,7 +658,7 @@ fn admit_client(
 }
 
 fn handle_client(stream: UnixStream) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Ok(pid) = peer_pid(&stream) {
         PEER_PID.with(|peer| peer.set(pid));
     }
@@ -938,11 +981,7 @@ mod peer_signature {
 /// the filesystem layer; that fallback therefore relies on the basename check.
 /// Pinning a stable executable path removes this particular fallback weakness.
 #[cfg(target_os = "linux")]
-fn authorize_client(stream: &UnixStream) -> Result<(), String> {
-    // Expected basenames for the AMS Access client binary. `ams-access` is the
-    // Cargo bin/product name; the dev binary and the packaged binary share it.
-    const EXPECTED_CLIENT_BASENAMES: &[&str] = &["ams-access", "AMS Access"];
-
+fn peer_pid(stream: &UnixStream) -> Result<libc::pid_t, String> {
     #[repr(C)]
     struct Ucred {
         pid: libc::pid_t,
@@ -968,11 +1007,20 @@ fn authorize_client(stream: &UnixStream) -> Result<(), String> {
     if rc != 0 || cred.pid <= 0 {
         return Err("unable to read peer credentials".to_string());
     }
+    Ok(cred.pid)
+}
+
+#[cfg(target_os = "linux")]
+fn authorize_client(stream: &UnixStream) -> Result<(), String> {
+    // Expected basenames for the AMS Access client binary. `ams-access` is the
+    // Cargo bin/product name; the dev binary and the packaged binary share it.
+    const EXPECTED_CLIENT_BASENAMES: &[&str] = &["ams-access", "AMS Access"];
 
     // Resolve the peer executable. A dead/zombie peer or a hidden /proc (e.g.
     // hidepid=2 in a namespace) makes this unreadable → fail closed.
-    let exe = std::fs::read_link(format!("/proc/{}/exe", cred.pid))
-        .map_err(|e| format!("resolve peer exe (/proc/{}/exe): {e}", cred.pid))?;
+    let pid = peer_pid(stream)?;
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
+        .map_err(|e| format!("resolve peer exe (/proc/{pid}/exe): {e}"))?;
     // `readlink` may append " (deleted)" if the binary was replaced after exec.
     let exe_path = exe.to_string_lossy().replace(" (deleted)", "");
 
@@ -1126,7 +1174,7 @@ fn pf_boot_time() -> String {
 
 // The connected client's pid, taken from the socket (never from the request),
 // so an enable can record which process armed the rules.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 thread_local! {
     static PEER_PID: std::cell::Cell<libc::pid_t> = const { std::cell::Cell::new(0) };
 }
@@ -1269,6 +1317,7 @@ fn firewall_enable(ips: &[String], resolvers: &[String], token: &str) -> Result<
         token: token.to_string(),
         ips: ips.to_vec(),
         resolvers: resolvers.to_vec(),
+        owner: Owner::of(PEER_PID.with(std::cell::Cell::get)),
     };
     write_marker(&marker).map_err(|e| format!("write marker: {e}"))?;
 
@@ -1317,7 +1366,7 @@ fn firewall_disable(token: &str) -> Result<(), String> {
         // Unreadable lock: cannot authorize, leave rules in place (fail-closed).
         MarkerState::Corrupt => return Err("disable refused: lock state unreadable".to_string()),
     };
-    match authorize_disable(stored, token) {
+    match authorize_disable(stored, token, Owner::gone) {
         DisableDecision::NoOp => iptables_disable(),
         DisableDecision::Reject => Err("unauthorized disable: token mismatch".to_string()),
         DisableDecision::Proceed => {
@@ -1887,7 +1936,7 @@ mod tests {
     use super::{
         authorize_disable, read_marker_at, remove_marker_at, should_build_v6_chain,
         split_ip_families, startup_action, write_marker_at, DisableDecision, Marker, MarkerState,
-        StartupAction,
+        Owner, StartupAction,
     };
 
     #[test]
@@ -1968,6 +2017,7 @@ mod tests {
         );
         let marker = Marker {
             disabling: false,
+            owner: None,
             token: "t".into(),
             ips,
             resolvers,
@@ -1998,6 +2048,7 @@ mod tests {
     fn startup_reapplies_when_marker_present() {
         let m = Marker {
             disabling: false,
+            owner: None,
             token: "t".into(),
             ips: vec!["1.2.3.4".into()],
             resolvers: vec![],
@@ -2015,6 +2066,7 @@ mod tests {
         // full egress on every restart, the bypass returning by the back door.
         let m = Marker {
             disabling: false,
+            owner: None,
             token: "t".into(),
             ips: vec!["1.2.3.4".into(), "9.9.9.9".into()],
             resolvers: vec!["9.9.9.9".into()],
@@ -2056,28 +2108,70 @@ mod tests {
     fn disable_proceeds_only_on_exact_token_match() {
         let m = Marker {
             disabling: false,
+            owner: None,
             token: "secret".into(),
             ips: vec![],
             resolvers: vec![],
         };
-        assert_eq!(
-            authorize_disable(Some(&m), "secret"),
-            DisableDecision::Proceed
-        );
-        assert_eq!(
-            authorize_disable(Some(&m), "wrong"),
-            DisableDecision::Reject
-        );
+        let decide = |stored, token| authorize_disable(stored, token, |_| false);
+        assert_eq!(decide(Some(&m), "secret"), DisableDecision::Proceed);
+        assert_eq!(decide(Some(&m), "wrong"), DisableDecision::Reject);
         // An empty presented token never matches an active lockdown.
-        assert_eq!(authorize_disable(Some(&m), ""), DisableDecision::Reject);
+        assert_eq!(decide(Some(&m), ""), DisableDecision::Reject);
         // No active lockdown → nothing to do.
-        assert_eq!(authorize_disable(None, "secret"), DisableDecision::NoOp);
+        assert_eq!(decide(None, "secret"), DisableDecision::NoOp);
+    }
+
+    #[test]
+    fn a_lost_token_is_needed_only_while_the_app_of_the_lockdown_runs() {
+        let mut app = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = app.id() as libc::pid_t;
+        let owner = Owner::of(pid);
+        assert!(owner.is_some());
+        let marker = |owner| Marker {
+            disabling: false,
+            owner,
+            token: "secret".into(),
+            ips: vec![],
+            resolvers: vec![],
+        };
+        let decide = |owner| authorize_disable(Some(&marker(owner)), "", Owner::gone);
+        assert_eq!(decide(owner), DisableDecision::Reject);
+        app.kill().unwrap();
+        // Not collected yet: the system still lists it.
+        let gone_by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while decide(owner) == DisableDecision::Reject {
+            assert!(std::time::Instant::now() < gone_by);
+        }
+        app.wait().unwrap();
+        assert_eq!(decide(owner), DisableDecision::Proceed);
+        // A lockdown by an older helper does not say who has it up.
+        assert_eq!(decide(None), DisableDecision::Reject);
+        // The number belongs to another program now.
+        let mut other = Owner::of(std::process::id() as libc::pid_t).unwrap();
+        other.started += 1;
+        assert_eq!(decide(Some(other)), DisableDecision::Proceed);
+    }
+
+    #[test]
+    fn the_name_of_a_program_cannot_disguise_when_it_started() {
+        let rest = "1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 9 0 4711 1000";
+        let started = |stat: String| Owner::from_stat(7, &stat).map(|owner| owner.started);
+        assert_eq!(started(format!("7 (AMS Access) S {rest}")), Some(4711));
+        assert_eq!(started(format!("7 (a) Z 1 (b) S {rest}")), Some(4711));
+        assert_eq!(started(format!("7 (AMS Access) Z {rest}")), None);
+        assert_eq!(started("7 (AMS Access) S 1".into()), None);
+        assert_eq!(started(String::new()), None);
     }
 
     #[test]
     fn marker_json_round_trips() {
         let m = Marker {
             disabling: false,
+            owner: None,
             token: "abc".into(),
             ips: vec!["10.0.0.1".into(), "::1".into()],
             resolvers: vec![],
@@ -2093,6 +2187,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let m = Marker {
             disabling: false,
+            owner: None,
             token: "tok".into(),
             ips: vec!["1.1.1.1".into()],
             resolvers: vec![],
@@ -2121,6 +2216,7 @@ mod tests {
             &path,
             &Marker {
                 disabling: false,
+                owner: None,
                 token: "t".into(),
                 ips: vec![],
                 resolvers: vec![],
@@ -2574,6 +2670,7 @@ mod bounded_firewall_tests {
         let marker = |disabling| {
             MarkerState::Present(Marker {
                 disabling,
+                owner: None,
                 token: "a".into(),
                 ips: vec!["192.0.2.10".into()],
                 resolvers: Vec::new(),
