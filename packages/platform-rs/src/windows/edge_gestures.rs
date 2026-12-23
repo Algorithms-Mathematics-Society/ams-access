@@ -63,7 +63,9 @@ mod tests {
             SHGetPropertyStoreForWindow::<IPropertyStore>(window)
                 .and_then(|store| store.GetValue(&OFF_IN_FULL_SCREEN))
         };
-        assert_eq!(kept.unwrap(), PROPVARIANT::from(true));
+        // Windows gives the value back as text, so the types differ.
+        let on = PROPVARIANT::from(true).to_string();
+        assert_eq!(kept.unwrap().to_string(), on);
         if started {
             unsafe { CoUninitialize() };
         }
