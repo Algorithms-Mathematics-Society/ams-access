@@ -88,10 +88,11 @@ import { startCameraPreview } from "@/lib/camera-readiness";
 import { INTERVAL_MS, captureFrame, jitterOffset } from "@/lib/identity-photo";
 import {
   drawForObjects,
-  loadObjectDetector,
   objectMonitorFailure,
   sampleObjects,
+  type ObjectDetector,
 } from "@/lib/object-watch";
+import { loadBackgroundObjectDetector, ObjectMonitorLost } from "@/lib/object-watch-client";
 import { isGatingRelaxed } from "@/lib/gating";
 import {
   loadPresenceDetector,
@@ -4906,8 +4907,9 @@ export default function ContestPageClient() {
     let timer: ReturnType<typeof setTimeout> | null = null;
     let detectorFailed = false;
     let detector: PresenceDetector | null = null;
-    let objectDetector: Awaited<ReturnType<typeof loadObjectDetector>> | null = null;
+    let objectDetector: ObjectDetector | null = null;
     let objectDetectorFailed = false;
+    let lookingForObjects = false;
     // Consecutive bad samples, and whether this run of them has been sent.
     // Reported once per run: a candidate who steps away for two minutes is
     // one event, not twenty-four.
@@ -4932,12 +4934,16 @@ export default function ContestPageClient() {
     // A small JPEG for an invigilator to look at, matching the one a
     // presence anomaly attaches. Returns null rather than throwing on a
     // frame the browser will not encode.
-    const thumbnailOf = (source: HTMLVideoElement): string | null => {
+    const thumbnailOf = (
+      source: HTMLVideoElement | HTMLCanvasElement,
+      width: number,
+      height: number
+    ): string | null => {
       try {
-        if (!source.videoWidth || !source.videoHeight) return null;
+        if (!width || !height) return null;
         const thumb = document.createElement("canvas");
         thumb.width = 160;
-        thumb.height = Math.max(1, Math.round((160 * source.videoHeight) / source.videoWidth));
+        thumb.height = Math.max(1, Math.round((160 * height) / width));
         thumb.getContext("2d")?.drawImage(source, 0, 0, thumb.width, thumb.height);
         return thumb.toDataURL("image/jpeg", 0.5);
       } catch {
@@ -4986,6 +4992,98 @@ export default function ContestPageClient() {
         signalDeps()
       );
     };
+
+    /** Phone detection for one frame. One look at a time: the next sample
+     * skips it while one is still running. */
+    async function lookForObjects() {
+      if (cancelled || objectDetectorFailed || lookingForObjects) return;
+      lookingForObjects = true;
+      const unavailable = (error: unknown) => {
+        // One attempt. A machine that cannot load this must not
+        // retry every minute for two hours.
+        objectDetectorFailed = true;
+        setObjectHint(null);
+        // Said out loud, which it was not before. The presence
+        // detector logs `presence_monitor_unavailable` when it
+        // cannot start; this latch was silent, so a bundle that
+        // shipped without the wasm runtime looked exactly like a
+        // room with no phones in it.
+        logPresence(
+          "object_monitor_unavailable",
+          `object detector failed to initialise; phone detection disabled: ${objectMonitorFailure(error)}`,
+          { reason: objectMonitorFailure(error) },
+          "info"
+        );
+      };
+      try {
+        if (!objectDetector) {
+          try {
+            const loaded = await loadBackgroundObjectDetector();
+            if (cancelled) {
+              loaded.close?.();
+              return;
+            }
+            objectDetector = loaded;
+          } catch (error) {
+            if (!cancelled) unavailable(error);
+            return;
+          }
+        }
+        // Switched off while the detector was loading.
+        if (!cameraEnabledRef.current) return;
+        // Drawn fresh at the detector's own resolution rather than
+        // reusing the 128px presence canvas, which is what kept
+        // this from ever detecting anything.
+        const drawn = drawForObjects(video, objectCanvas);
+        const frame = drawn ? await sampleObjects(objectCanvas, objectDetector) : null;
+        if (cancelled) return;
+        const seen = frame?.found ?? null;
+        // Every frame, in dev only: the whole candidate list with
+        // scores. This is the difference between "the detector is
+        // dead" and "the phone scored 0.31", which look identical
+        // from the outside and want opposite fixes.
+        if (frame && process.env.NODE_ENV !== "production") {
+          console.debug(
+            "[proctor] objects:",
+            frame.candidates.length
+              ? frame.candidates.map((c) => `${c.label} ${c.score.toFixed(2)}`).join(", ")
+              : "(nothing above the detector threshold)"
+          );
+        }
+        // Told to the candidate as well as logged. Cleared as
+        // soon as a later sample is clean, the same way the
+        // presence border is: the banner tracks the frame, so
+        // moving the phone off the desk takes it away.
+        setObjectHint(seen && cameraEnabledRef.current ? (seen.label ?? null) : null);
+        if (seen) {
+          // Advisory, with a thumbnail, for a human to look at. At
+          // webcam resolution a dark rectangle is a phone, a wallet
+          // or a calculator case, so this decides nothing.
+          logPresence(
+            "object_suspected",
+            `possible ${seen.label} in frame`,
+            {
+              label: seen.label,
+              score: Number(seen.score.toFixed(3)),
+              // The very frame that was looked at.
+              thumbnail: thumbnailOf(objectCanvas, objectCanvas.width, objectCanvas.height),
+            },
+            objectReported ? undefined : "warning"
+          );
+          objectReported = true;
+        } else {
+          // Clean frame: re-arm, so a phone put away and brought
+          // back out is two flags rather than one.
+          objectReported = false;
+        }
+      } catch (error) {
+        // A detector that throws mid-exam is not the candidate's
+        // problem either, but staff see when it is gone for good.
+        if (!cancelled && error instanceof ObjectMonitorLost) unavailable(error);
+      } finally {
+        lookingForObjects = false;
+      }
+    }
 
     async function tick() {
       if (cancelled) return;
@@ -5054,7 +5152,8 @@ export default function ContestPageClient() {
                       samples: anomalyStreak,
                       // A readable frame, not the 96px indicator thumbnail:
                       // this is the one an invigilator opens.
-                      thumbnail: thumbnailOf(video) ?? sample.thumbnail,
+                      thumbnail:
+                        thumbnailOf(video, video.videoWidth, video.videoHeight) ?? sample.thumbnail,
                       framing: sample.framing,
                     },
                     "warning"
@@ -5068,89 +5167,8 @@ export default function ContestPageClient() {
               setFramingHint(sample.status === "presence_ok" ? sample.framing : "ok");
             }
 
-            // Phone detection shares this tick deliberately: the frame is
-            // already drawn and the models never run on the same pass, which
-            // is what keeps the cost off an old laptop's main thread.
-            if (!objectDetectorFailed && !cancelled) {
-              if (!objectDetector) {
-                try {
-                  const loaded = await loadObjectDetector();
-                  if (cancelled) {
-                    loaded.close?.();
-                    return;
-                  }
-                  objectDetector = loaded;
-                } catch (error) {
-                  if (cancelled) return;
-                  // One attempt. A machine that cannot load this must not
-                  // retry every minute for two hours.
-                  objectDetectorFailed = true;
-                  // Said out loud, which it was not before. The presence
-                  // detector logs `presence_monitor_unavailable` when it
-                  // cannot start; this latch was silent, so a bundle that
-                  // shipped without the wasm runtime looked exactly like a
-                  // room with no phones in it.
-                  logPresence(
-                    "object_monitor_unavailable",
-                    `object detector failed to initialise; phone detection disabled: ${objectMonitorFailure(error)}`,
-                    { reason: objectMonitorFailure(error) },
-                    "info"
-                  );
-                }
-              }
-              if (objectDetector && !cancelled) {
-                try {
-                  // Drawn fresh at the detector's own resolution rather than
-                  // reusing the 128px presence canvas, which is what kept
-                  // this from ever detecting anything.
-                  const drawn = drawForObjects(video, objectCanvas);
-                  const frame = drawn ? sampleObjects(objectCanvas, objectDetector) : null;
-                  const seen = frame?.found ?? null;
-                  // Every frame, in dev only: the whole candidate list with
-                  // scores. This is the difference between "the detector is
-                  // dead" and "the phone scored 0.31", which look identical
-                  // from the outside and want opposite fixes.
-                  if (frame && process.env.NODE_ENV !== "production") {
-                    console.debug(
-                      "[proctor] objects:",
-                      frame.candidates.length
-                        ? frame.candidates.map((c) => `${c.label} ${c.score.toFixed(2)}`).join(", ")
-                        : "(nothing above the detector threshold)"
-                    );
-                  }
-                  if (!cancelled) {
-                    // Told to the candidate as well as logged. Cleared as
-                    // soon as a later sample is clean, the same way the
-                    // presence border is: the banner tracks the frame, so
-                    // moving the phone off the desk takes it away.
-                    setObjectHint(seen ? (seen.label ?? null) : null);
-                  }
-                  if (seen && !cancelled) {
-                    // Advisory, with a thumbnail, for a human to look at. At
-                    // webcam resolution a dark rectangle is a phone, a wallet
-                    // or a calculator case, so this decides nothing.
-                    logPresence(
-                      "object_suspected",
-                      `possible ${seen.label} in frame`,
-                      {
-                        label: seen.label,
-                        score: Number(seen.score.toFixed(3)),
-                        thumbnail: thumbnailOf(video),
-                      },
-                      objectReported ? undefined : "warning"
-                    );
-                    objectReported = true;
-                  } else if (!cancelled) {
-                    // Clean frame: re-arm, so a phone put away and brought
-                    // back out is two flags rather than one.
-                    objectReported = false;
-                  }
-                } catch {
-                  // A detector that throws mid-exam is not the candidate's
-                  // problem either.
-                }
-              }
-            }
+            // Not awaited: the face check keeps its rhythm on a slow computer.
+            void lookForObjects();
           }
         }
       } catch {

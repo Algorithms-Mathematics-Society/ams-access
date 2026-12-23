@@ -88,12 +88,15 @@ export function drawForObjects(video: HTMLVideoElement, canvas: HTMLCanvasElemen
   return true;
 }
 
+/** A canvas on the page, its pixels in a worker. */
+export type ObjectInput = HTMLCanvasElement | ImageData;
+export type ObjectResult = {
+  detections: Array<{
+    categories?: Array<{ categoryName?: string; score?: number }>;
+  }>;
+};
 export type ObjectDetector = {
-  detect: (input: HTMLCanvasElement) => {
-    detections: Array<{
-      categories?: Array<{ categoryName?: string; score?: number }>;
-    }>;
-  };
+  detect: (input: ObjectInput) => ObjectResult | Promise<ObjectResult>;
   close?: () => void;
 };
 
@@ -113,7 +116,8 @@ export function objectMonitorFailure(error: unknown): string {
 }
 
 /**
- * Load the detector, or throw.
+ * Load the detector on this thread, or throw. The exam takes it from
+ * `object-watch-client.ts`, which prefers a worker.
  *
  * The caller treats a throw as "this machine cannot do object detection"
  * and stops asking -- an old laptop that cannot spare the cycles must not
@@ -137,9 +141,7 @@ export async function loadObjectDetector(): Promise<ObjectDetector> {
 }
 
 /** The highest-scoring watched object in one frame. */
-export function watchedObject(result: {
-  detections: Array<{ categories?: Array<{ categoryName?: string; score?: number }> }>;
-}): ObjectSample {
+export function watchedObject(result: ObjectResult): ObjectSample {
   let best: ObjectSample = { label: null, score: 0 };
   for (const detection of result.detections ?? []) {
     for (const category of detection.categories ?? []) {
@@ -172,8 +174,11 @@ export type ObjectFrame = {
  * `found` is null when nothing watched cleared `MIN_SCORE`, so the caller
  * acts on the interesting case rather than a steady stream of "no phone".
  */
-export function sampleObjects(canvas: HTMLCanvasElement, detector: ObjectDetector): ObjectFrame {
-  const result = detector.detect(canvas);
+export async function sampleObjects(
+  canvas: HTMLCanvasElement,
+  detector: ObjectDetector
+): Promise<ObjectFrame> {
+  const result = await detector.detect(canvas);
   const candidates: ObjectSample[] = [];
   for (const detection of result.detections ?? []) {
     for (const category of detection.categories ?? []) {

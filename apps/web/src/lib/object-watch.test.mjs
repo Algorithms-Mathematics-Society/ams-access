@@ -96,7 +96,7 @@ test("malformed detector output does not throw", () => {
   assert.equal(watchedObject({}).label, null);
 });
 
-test("the detector keeps near misses so a non-flag can be told apart from a dead model", () => {
+test("the detector keeps near misses so a non-flag can be told apart from a dead model", async () => {
   // Built with scoreThreshold: MIN_SCORE, MediaPipe dropped everything
   // weaker before this file saw it, so "scored the phone 0.31" and "never
   // loaded" were the same silence. They want opposite fixes.
@@ -110,7 +110,7 @@ test("the detector keeps near misses so a non-flag can be told apart from a dead
       ],
     }),
   };
-  const frame = sampleObjects({}, detector);
+  const frame = await sampleObjects({}, detector);
   assert.equal(frame.found, null, "0.28 is below MIN_SCORE, so nothing is flagged");
   assert.deepEqual(
     frame.candidates.map((c) => c.label),
@@ -119,17 +119,17 @@ test("the detector keeps near misses so a non-flag can be told apart from a dead
   );
 });
 
-test("a webcam-grade phone score is flagged now that the bar is not a stock-photo bar", () => {
+test("a webcam-grade phone score is flagged now that the bar is not a stock-photo bar", async () => {
   const detector = {
     detect: () => ({ detections: [{ categories: [{ categoryName: "cell phone", score: 0.42 }] }] }),
   };
-  assert.equal(sampleObjects({}, detector).found?.label, "cell phone");
+  assert.equal((await sampleObjects({}, detector)).found?.label, "cell phone");
   assert.ok(MIN_SCORE <= 0.42, "0.42 is a realistic handheld-phone score on int8 Lite0");
 });
 
-test("an empty candidate list is distinguishable from a quiet one", () => {
+test("an empty candidate list is distinguishable from a quiet one", async () => {
   const detector = { detect: () => ({ detections: [] }) };
-  const frame = sampleObjects({}, detector);
+  const frame = await sampleObjects({}, detector);
   assert.equal(frame.found, null);
   assert.deepEqual(frame.candidates, []);
 });

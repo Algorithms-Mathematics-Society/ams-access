@@ -33,6 +33,7 @@ test("no-stream evidence states the missing measurement without claiming a face 
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { objectMonitorFailure } from "../../../lib/object-watch.ts";
+import { ObjectMonitorLost } from "../../../lib/object-watch-client.ts";
 import ts from "typescript";
 
 const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -135,7 +136,9 @@ function mountPresenceEffect(
     setPresenceStatus() {},
     setFramingHint() {},
     loadPresenceDetector: () => (pendingKind === "presence" ? pending : Promise.resolve(face)),
-    loadObjectDetector: () => (pendingKind === "object" ? pending : Promise.resolve(object)),
+    ObjectMonitorLost,
+    loadBackgroundObjectDetector: () =>
+      pendingKind === "object" ? pending : Promise.resolve(object),
     samplePresence: async () => {
       calls.sample++;
       return null;
@@ -172,6 +175,20 @@ for (const kind of ["presence", "object"]) {
     assert.equal(h.calls.scheduled, scheduled);
   });
 }
+
+test("a slow look for phones does not hold up the face check", async () => {
+  const h = mountPresenceEffect("object");
+  h.tick();
+  await flushPresence();
+  assert.equal(h.calls.scheduled, 2, "the next face check is planned while the model loads");
+  h.tick();
+  await flushPresence();
+  assert.equal(h.calls.sample, 2);
+  h.resolve();
+  await flushPresence();
+  assert.equal(h.calls.objectSample, 1, "one look at once, not one for each check that passed");
+  h.cleanup();
+});
 
 test("twenty mutes of one camera use one presence video", () => {
   const presenceVideoRef = { current: null };
