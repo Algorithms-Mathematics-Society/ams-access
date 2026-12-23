@@ -573,7 +573,13 @@ export function SessionReadinessModal({
                   <Button
                     theme={theme}
                     variant="secondary"
-                    onClick={() => void invoke("relaunch_app").catch(() => {})}
+                    onClick={() =>
+                      void invoke("relaunch_app").catch(() =>
+                        setRescanError(
+                          "AMS Access could not reopen by itself. Close it, then open it again."
+                        )
+                      )
+                    }
                   >
                     Quit &amp; reopen AMS Access
                   </Button>

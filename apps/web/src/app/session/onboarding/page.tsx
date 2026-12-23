@@ -217,10 +217,14 @@ export default function OnboardingPage() {
   const router = useRouter();
   // No update may start while setup is open. Setup never waits for this.
   useEffect(() => {
-    const leave = import("@/lib/setup-open")
-      .then((m) => m.enterSetup(window.__TAURI__))
+    let left = false;
+    const entered = import("@/lib/setup-open")
+      .then((m) => (left ? null : m.enterSetup(window.__TAURI__)))
       .catch(() => null);
-    return () => void leave.then((left) => left?.());
+    return () => {
+      left = true;
+      void entered.then((leave) => leave?.());
+    };
   }, []);
   const contestId =
     typeof window !== "undefined"
