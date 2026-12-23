@@ -406,10 +406,16 @@ mod tests {
 
     #[test]
     fn a_server_that_is_not_there_is_a_network_error() {
+        // Windows tries a closed port for two seconds before it says so.
+        let limits = Limits {
+            connect: Duration::from_secs(15),
+            answer: Duration::from_secs(20),
+            ..TEST_LIMITS
+        };
         let source = Source::new(
             "http://127.0.0.1:9/client/version",
             "http://127.0.0.1:9/",
-            TEST_LIMITS,
+            limits,
         );
         assert_eq!(run(source.current_release()), Err(Reason::Network));
     }
