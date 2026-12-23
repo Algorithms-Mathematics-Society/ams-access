@@ -2347,11 +2347,11 @@ async fn get_network_path_warnings() -> Vec<String> {
 /// Set on a relaunched process. Tauri starts it just before this one exits, so
 /// it waits for the instance lock instead of taking the old process for a
 /// second instance and quitting. macOS starts it after this one has ended.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 const RELAUNCH_ENV: &str = "AMS_ACCESS_RELAUNCHED";
 
 /// How long this start waits for another instance to go away.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 fn relaunch_wait() -> Duration {
     if std::env::var_os(RELAUNCH_ENV).is_some() {
         Duration::from_secs(10)
@@ -2373,11 +2373,9 @@ fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        std::env::set_var(RELAUNCH_ENV, "1");
         #[cfg(target_os = "linux")]
-        {
-            std::env::set_var(RELAUNCH_ENV, "1");
-            linux_appimage_restart::request();
-        }
+        linux_appimage_restart::request();
         app.request_restart();
     }
     Ok(())
@@ -4447,7 +4445,7 @@ pub fn run() {
         let wait = if std::env::args().any(|arg| arg == platform_rs::windows::RELAUNCH_MARKER) {
             Duration::from_secs(30)
         } else {
-            Duration::ZERO
+            relaunch_wait()
         };
         match platform_rs::windows::instance::acquire(wait) {
             Ok(owner) => owner,
