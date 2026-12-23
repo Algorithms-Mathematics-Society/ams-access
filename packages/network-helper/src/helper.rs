@@ -1439,7 +1439,9 @@ fn pf_rules(ips: &[String], dns: &[String], relays: &[String]) -> String {
     // A stateful pass rule matches TCP only from its first packet (pf.conf(5):
     // "flags S/SA is applied by default"), so on its own it would block the
     // connections to the API that were open before lockdown. The `no state`
-    // rule after it passes the packets of those connections.
+    // rule after it passes the packets of those connections. For the same reason
+    // the rule for this Mac itself (lo0) keeps no state: programs that talk to
+    // each other over an open connection would stop getting answers.
     //
     // IPv6 is held to the same tables. Some networks have IPv6 DNS servers only
     // or no IPv4 at all (NAT64, as behind some phone hotspots).
@@ -1453,7 +1455,7 @@ fn pf_rules(ips: &[String], dns: &[String], relays: &[String]) -> String {
         "{allowed_table}\n\
          {dns_table}\n\
          {relay_table}\n\
-         pass out quick on lo0 all\n\
+         pass out quick on lo0 all no state\n\
          pass out quick inet6 proto icmp6 all icmp6-type {{ 131, 132, 133, 135, 136, 143 }} no state\n\
          pass out quick inet6 proto udp from any port 546 to ff02::1:2 port 547 no state\n\
          pass out quick proto {{ udp tcp }} to <ams_dns> port 53\n\
@@ -2319,6 +2321,8 @@ mod bounded_firewall_tests {
             lines[new + 2..],
             ["block out quick inet all", "block out quick inet6 all"]
         );
+        // So do connections between programs on this Mac itself.
+        assert!(lines.contains(&"pass out quick on lo0 all no state"));
         // DNS servers and the relay never get more than their ports.
         assert!(lines
             .iter()
