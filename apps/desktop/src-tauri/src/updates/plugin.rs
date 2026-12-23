@@ -82,6 +82,14 @@ pub(crate) fn verify<R: Runtime>(
 
 /// Starts the installer, which closes this app, or swaps the app folder. The
 /// plugin checks the signature once more first.
+///
+/// The Mac needs no swap of our own. This version of the plugin unpacks on the
+/// volume of the app and exchanges both folders in one step (`RENAME_SWAP`).
+/// Where a volume cannot do that it renames twice and puts the old app back on
+/// failure. It asks for the administrator password only if macOS refuses the
+/// exchange although `Installed::check_writable` found the place writable;
+/// "Cancel" then leaves the old app and leads to the download page. Read this
+/// part of the plugin again before changing its pinned version.
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn install<R: Runtime>(
     app: &AppHandle<R>,
