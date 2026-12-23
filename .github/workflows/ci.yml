@@ -484,16 +484,26 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
-      # macOS has no WebDriver for the system web view. This is the program that
-      # was just built, linked once more with a page that carries out the
-      # commands of the system tests. The release workflows never build it, which
+      # The system tests need an app that carries out commands. This is the
+      # program that was just built, linked once more with a page that does. It
+      # comes after the uploads and checks above, because it replaces their
+      # files. The release workflows never build it, which
       # scripts/system-tests/probe-app/probe-app.test.mjs guards.
-      - name: Build the test app for the macOS system tests
-        if: runner.os == 'macOS'
+      - name: Build the test app for the system tests
+        if: runner.os != 'Linux'
         working-directory: apps/desktop
         run: >-
-          pnpm tauri build --bundles app
+          pnpm tauri build ${{ runner.os == 'macOS' && '--bundles app' || '--no-bundle' }}
           --config ../../scripts/system-tests/probe-app/tauri.probe.conf.json
+
+      - name: Upload the Windows test program
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-program
+          path: target/release/ams-access.exe
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Collect the macOS apps
         if: runner.os == 'macOS'
@@ -778,6 +788,80 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: system-macos-network-evidence
+          path: system-test-evidence
+          if-no-files-found: warn
+          retention-days: 7
+
+  system-windows-app:
+    # Starts the installed app on Windows, and takes it through a lockdown.
+    needs: bundle-smoke
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: windows-latest
+    name: System test (Windows app)
+    timeout-minutes: 20
+    env:
+      SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installers
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test-program
+          path: test-program
+
+      - name: Install, start, lock, crash, recover and close the app
+        timeout-minutes: 13
+        shell: bash
+        run: node scripts/system-tests/windows/app.mjs build/nsis/*.exe test-program/ams-access.exe
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: system-windows-app-evidence
+          path: system-test-evidence
+          if-no-files-found: warn
+          retention-days: 7
+
+  system-windows-installers:
+    # Installs, upgrades from the public releases and removes both installers.
+    needs: bundle-smoke
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: windows-latest
+    name: System test (Windows installers)
+    timeout-minutes: 30
+    env:
+      SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installers
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test-program
+          path: test-program
+
+      - name: Install, upgrade and remove
+        timeout-minutes: 23
+        shell: bash
+        run: node scripts/system-tests/windows/installers.mjs build/nsis/*.exe build/msi/*.msi test-program/ams-access.exe
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: system-windows-installers-evidence
           path: system-test-evidence
           if-no-files-found: warn
           retention-days: 7
