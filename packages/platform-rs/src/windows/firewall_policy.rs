@@ -215,6 +215,18 @@ mod tests {
         })
     }
 
+    /// firewall_probe relies on this: whatever is not allowed is blocked,
+    /// whole, also the name server of the network.
+    #[test]
+    fn a_name_server_has_no_exception_of_its_own() {
+        let plan = make(&["203.0.113.10"]);
+        assert_eq!(plan.allowed, ["203.0.113.10"]);
+        assert_eq!(
+            plan.blocked_ipv4,
+            ["0.0.0.0-203.0.113.9", "203.0.113.11-255.255.255.255"]
+        );
+    }
+
     #[test]
     fn dedicated_voice_relay_is_reachable_without_opening_adjacent_or_ipv6_destinations() {
         let planned = make(&["192.0.2.10", "43.204.79.244"]);

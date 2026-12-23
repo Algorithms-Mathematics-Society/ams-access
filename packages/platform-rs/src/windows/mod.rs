@@ -1845,7 +1845,7 @@ pub fn network_lockdown_state(allowed: &[String]) -> FirewallAnswer {
         };
     // Outside the time limit of the question: a slow network is not a firewall
     // that does not answer.
-    let reach = firewall_probe::try_out(firewall_probe::router(), allowed, firewall_probe::connect);
+    let reach = firewall_probe::check(allowed);
     firewall_state::answer(reported, other, reach)
 }
 
