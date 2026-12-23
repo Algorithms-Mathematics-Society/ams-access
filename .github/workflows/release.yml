@@ -445,6 +445,9 @@ jobs:
               trap 'rm -rf "$rewriter_dir"' EXIT
               # The bundler keeps the linuxdeploy it ran beside the AppImage.
               linuxdeploy=("$PWD/target/${{ matrix.target }}/release/bundle/appimage/tools"/linuxdeploy-*-x86_64.AppImage)
+              # A rebuilt tag up to v6.0.1 brings Tauri 2.11, which keeps it in the cache.
+              cached="${XDG_CACHE_HOME:-$HOME/.cache}/tauri/linuxdeploy-x86_64.AppImage"
+              if [ "${#linuxdeploy[@]}" -eq 0 ] && [ -f "$cached" ]; then linuxdeploy=("$cached"); fi
               [ "${#linuxdeploy[@]}" -eq 1 ] || { echo "Expected the linuxdeploy that built the AppImage"; exit 1; }
               (cd "$rewriter_dir" && "${linuxdeploy[0]}" --appimage-extract >/dev/null)
               validation_args=(--appimage-patchelf "$rewriter_dir/squashfs-root/usr/bin/patchelf")

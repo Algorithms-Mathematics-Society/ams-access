@@ -331,3 +331,45 @@ test("the last job uploads nothing when anything is wrong", { skip }, () => {
     assert.equal(uploaded, null);
   }
 });
+
+/** The Linux package check as written, with each `linuxdeploy` file a stand-in that unpacks its own name. */
+function checkLinuxPackages(...linuxdeploy) {
+  const cwd = mkdtempSync(path.join(work, "linux-"));
+  const put = (file, text) => {
+    mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    writeFileSync(path.join(cwd, file), text, { mode: 0o755 });
+  };
+  for (const file of BUILT["x86_64-unknown-linux-gnu"]) put(`${BUNDLE}/${file}`, "");
+  for (const file of linuxdeploy) {
+    const unpack = `mkdir -p squashfs-root/usr/bin && echo '${file}' > squashfs-root/usr/bin/patchelf`;
+    put(file, `#!/bin/sh\n[ "$1" = --appimage-extract ] && ${unpack}\n`);
+  }
+  put(
+    "scripts/validate-linux-artifact.py",
+    "import sys\nif '--appimage-patchelf' in sys.argv: print(open(sys.argv[-1]).read().strip())\n"
+  );
+  const step = stepsOf(release.get("build")).get("Validate Linux package payloads");
+  const script = scriptOf(step, { "matrix.target": "x86_64-unknown-linux-gnu" });
+  const result = shell(script, cwd, { HOME: cwd, XDG_CACHE_HOME: "" });
+  const evidence = path.join(cwd, "artifact-validation/appimage.json");
+  return {
+    ...result,
+    used: result.status === 0 ? readFileSync(evidence, "utf8").trim() : null,
+  };
+}
+const BUNDLE = "target/x86_64-unknown-linux-gnu/release/bundle";
+
+// A rebuild runs this file on an older tag, and that tag brings its own Tauri.
+test("the AppImage check finds the linuxdeploy of this Tauri and of the tags before 6.1", () => {
+  const now = `${BUNDLE}/appimage/tools/linuxdeploy-07333c6-x86_64.AppImage`;
+  const before = ".cache/tauri/linuxdeploy-x86_64.AppImage";
+  assert.equal(checkLinuxPackages(now).used, now);
+  assert.equal(checkLinuxPackages(before).used, before);
+  assert.equal(checkLinuxPackages(before, now).used, now, "the one that built this AppImage");
+  const other = now.replace("07333c6", "1111111");
+  for (const wrong of [[], [now, other]]) {
+    const { status, stdout } = checkLinuxPackages(...wrong);
+    assert.equal(status, 1);
+    assert.match(stdout, /Expected the linuxdeploy that built the AppImage/);
+  }
+});
