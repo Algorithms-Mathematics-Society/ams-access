@@ -4481,6 +4481,9 @@ pub fn run() {
     let mut context = tauri::generate_context!();
     updates::configure(context.config_mut());
     let app = updates::register(tauri::Builder::default(), context.config())
+        // Nothing here reads raw keyboard and mouse events, and the keyboard hook on
+        // Windows needs them off: `lock.keyboard` in the system tests checks it.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         // Plugin navigation hooks apply to config-created windows as well as
         // windows built in setup. Keep every top-level navigation on the app
         // origin so content references cannot replace the exam shell.
