@@ -20,6 +20,8 @@ mod linux_media_permission;
 mod linux_network;
 #[cfg(target_os = "linux")]
 mod linux_screen_edges;
+#[cfg(target_os = "linux")]
+mod linux_touchpad;
 mod linux_voice;
 mod lockdown_lifecycle;
 #[cfg(target_os = "linux")]
@@ -3310,6 +3312,7 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
     if let Some(win) = app.get_webview_window("main") {
         if let Ok(hwnd) = win.hwnd() {
             platform_rs::windows::spawn_virtual_desktop_guard(hwnd.0 as isize);
+            platform_rs::windows::block_edge_swipes(hwnd.0 as isize);
 
             // F6: native clipboard monitor. Subscribes to WM_CLIPBOARDUPDATE and
             // emits classified clipboard events (image capture / external write /
@@ -4641,6 +4644,8 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     {
         platform_rs::linux::recover_keyboard_if_crashed();
+        // After the recovery, which may have switched it on already.
+        linux_touchpad::offer_to_switch_on();
         // Startup precedes the webview/login and owns the sole GUI instance.
         // Reuse the durable session token; never blindly flush a shared chain.
         // Keep failed recovery visible and retain its capability for retry.
@@ -4904,6 +4909,7 @@ pub fn run() {
                             }
                         }
                         linux_screen_edges::keep_usable(&wv.inner());
+                        linux_touchpad::keep_page_size(&wv.inner());
                         // This webview hosts only the app. Navigation and CSP provide
                         // the frame boundary: WebKitGTK 2.22 does not expose a
                         // permission request's originating frame/security origin.

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 mod kde;
 mod kde_live;
 mod network_path;
+pub mod touchpad;
 pub use network_path::network_path_warnings;
 
 static SHIELD_ACTIVE: AtomicBool = AtomicBool::new(false);
