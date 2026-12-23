@@ -3,6 +3,7 @@ mod boost_reference;
 mod cppref;
 mod event_recorder;
 mod event_store;
+mod held_events;
 #[cfg(any(target_os = "linux", test))]
 mod keyboard_probe;
 #[cfg(any(target_os = "linux", test))]
@@ -360,15 +361,49 @@ fn persist_jsonl<T: Serialize>(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    local_event_store(app)
-        .append(binding.as_ref(), stream, entry)
-        .map_err(|error| {
-            event_status()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .failed_writes += 1;
-            format!("append audit event: {error}")
-        })
+    let refused = |error: std::io::Error| {
+        event_status()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failed_writes += 1;
+        format!("append audit event: {error}")
+    };
+    match local_event_store(app).append(binding.as_ref(), stream, entry) {
+        Ok(event_store::Appended::Stored(size)) => Ok(size),
+        // Kept in memory and sent from there, so the page need not send its copy.
+        Ok(event_store::Appended::Held(size, error)) => {
+            note_event_error("kept in memory", refused(error));
+            if let Some(binding) = binding {
+                report_full_storage(app, binding);
+            }
+            Ok(size)
+        }
+        Err(error) => Err(refused(error)),
+    }
+}
+
+/// Tell staff once per session that events may be missing after a restart. The page
+/// reports the same of its own storage, but the browser answers from memory and
+/// learns of a full disk late or never; this is the first to know. The caller holds
+/// `EVENT_RECORD_LOCK`.
+fn report_full_storage(app: Option<&tauri::AppHandle>, binding: event_store::SessionBinding) {
+    static REPORTED: Mutex<Vec<event_store::SessionBinding>> = Mutex::new(Vec::new());
+    {
+        let mut reported = REPORTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if reported.contains(&binding) {
+            return;
+        }
+        reported.push(binding);
+    }
+    let _ = write_proctoring_event(
+        app,
+        "device_storage_full",
+        "The storage of this device is full or cannot be written. Events are kept in the open app until they are sent, and are lost if it closes first. This is not an action of the candidate.",
+        serde_json::json!({ "severity": "info" }),
+        unix_ts_ms(),
+    );
 }
 
 const RECENT_EVENT_BYTES: usize = 4 * 1024 * 1024;
@@ -970,7 +1005,11 @@ async fn upload_next_batch(
             let config = config.clone();
             match tauri::async_runtime::spawn_blocking(move || {
                 if let Some(reason) = &refused {
-                    store.quarantine_refused(&config.binding, &batch, reason)?;
+                    // Without room for the note the events still move on: the ones
+                    // behind them would wait for ever.
+                    if let Err(error) = store.quarantine_refused(&config.binding, &batch, reason) {
+                        note_event_error("note refused events", error);
+                    }
                     event_status()
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1055,6 +1094,7 @@ fn end_drain(config: &EventSyncConfig) {
 /// One attempt on each disarmed session's backlog. True when any batch went
 /// out (the loop then uses its normal interval rather than a backoff).
 async fn drain_backlog(client: &reqwest::Client, store: &'static event_store::EventStore) -> bool {
+    write_down_held_events(store).await;
     let mut sent = false;
     for config in live_drains() {
         let outcome = upload_next_batch(client, store, &config).await;
@@ -1065,6 +1105,19 @@ async fn drain_backlog(client: &reqwest::Client, store: &'static event_store::Ev
         sent |= outcome == BatchOutcome::Sent;
     }
     sent
+}
+
+/// Put on the disk what it refused before, if it has room again. Also for sessions
+/// nobody uploads any more. Not while a batch is on its way.
+async fn write_down_held_events(store: &'static event_store::EventStore) {
+    if !store.waits_for_room() {
+        return;
+    }
+    let _gate = EVENT_UPLOAD_GATE.lock().await;
+    let written = tauri::async_runtime::spawn_blocking(|| store.write_down_held()).await;
+    if !matches!(written, Ok(Ok(()))) {
+        note_event_error("write down held events", format!("{written:?}"));
+    }
 }
 
 /// How long a flush's upload may keep running in the background after the
@@ -1174,6 +1227,8 @@ fn flush_spool_on_exit(store: Option<&'static event_store::EventStore>, limit: D
     };
     run_bounded_on_own_thread(limit, move || {
         tauri::async_runtime::block_on(async {
+            // First: what is only in memory ends with the app.
+            write_down_held_events(store).await;
             if let Ok(client) = event_upload_client() {
                 flush_all_backlogs(&client, store, limit).await;
             }
@@ -1225,6 +1280,16 @@ fn record_proctoring_event_now(
     let _scope = EVENT_RECORD_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write_proctoring_event(app, kind, detail, payload, ts)
+}
+/// The caller holds `EVENT_RECORD_LOCK`.
+fn write_proctoring_event(
+    app: Option<&tauri::AppHandle>,
+    kind: &str,
+    detail: &str,
+    payload: serde_json::Value,
+    ts: u64,
+) -> Result<(), String> {
     let digest = payload_digest(&payload);
     let (seq, prev_hash, hash) = next_chain_link(ts, kind, detail, &digest);
     let entry = ProctoringEventEntry {
@@ -5472,6 +5537,43 @@ mod event_integration_tests {
         assert!(shutdown.find("disable_network_lockdown").unwrap() < flush);
         // The in-flight window (1 s in tests) passes before the next test.
         std::thread::sleep(FLUSH_IN_FLIGHT_WINDOW);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    // Native watchers have no second way out, and the page is told that its event
+    // is taken, so it sends no copy of its own.
+    #[test]
+    fn a_full_disk_is_recorded_once_and_its_events_go_out_at_the_end_too() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        let store = local_event_store(None);
+        store.full.store(true, Ordering::SeqCst);
+        let (config, requests) = tauri::async_runtime::block_on(async {
+            let (url, requests) = events_endpoint(true).await;
+            (arm(&url, "full-disk"), requests)
+        });
+        let record = |kind: &str| {
+            record_proctoring_event_now(None, kind, "example", serde_json::json!({}), 1)
+        };
+        assert_eq!(record("first"), Ok(()));
+        assert_eq!(record_violation_now(None, "second", "example", 2), Ok(()));
+        let kinds = |store: &event_store::EventStore| {
+            let batch = store.next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES);
+            let events = batch.unwrap().map_or(Vec::new(), |batch| batch.events);
+            Vec::from_iter(
+                events
+                    .iter()
+                    .map(|event| event["kind"].as_str().unwrap().to_owned()),
+            )
+        };
+        assert_eq!(kinds(store), ["first", "device_storage_full", "second"]);
+        // Finish: recording stops, and the app exits.
+        stop_event_recording_now();
+        flush_spool_on_exit(Some(store), Duration::from_secs(3));
+        store.full.store(false, Ordering::SeqCst);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(kinds(store), [""; 0]);
+        configure_event_stream_now(String::new(), None, None, None, false);
         EVENT_DRAINS.lock().unwrap().clear();
     }
 
