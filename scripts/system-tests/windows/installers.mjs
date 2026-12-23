@@ -105,10 +105,12 @@ await runSuite({
 
     const install = (kind, file) => silentInstall(kind, file, artefacts);
     for (const kind of ["nsis", "msi"]) {
+      let ended;
       const removes = (id) =>
         checks.run(id, async () => {
-          await remove(kind, artefacts);
+          ended = await remove(kind, artefacts);
           rmSync(APP_DATA, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+          return ended;
         });
 
       await checks.run(`${kind}.first.installs`, async () => {
@@ -134,8 +136,10 @@ await runSuite({
       // By the program that was installed. The MSI runs it as the system.
       await checks.run(`${kind}.first.restores`, async () => {
         const { settings } = await desktopState();
-        expect(JSON.stringify(settings) === JSON.stringify(before), JSON.stringify(settings));
-        expect(!existsSync(JOURNAL), `${JOURNAL} is still there`);
+        const journal = existsSync(JOURNAL);
+        const seen = JSON.stringify({ settings, journal, ended });
+        expect(JSON.stringify(settings) === JSON.stringify(before) && !journal, seen);
+        return seen;
       });
 
       for (const base of bases) {
@@ -175,6 +179,15 @@ async function msiexec(action, subject, artefacts) {
   const args = [action, subject, "/qn", "/norestart", "/l*v", log];
   const { code } = await run("msiexec", args, { timeoutMs: INSTALL_MS, allowFailure: true });
   expect(code === 0, `msiexec ${action} ended with ${code}, see ${path.basename(log)}`);
+  return log;
+}
+
+/** How the app ended that puts the settings back: Windows Installer only writes numbers other than 0. */
+function restoreNumber(log) {
+  const line = readFileSync(log, "utf16le").match(
+    /RestoreComputer returned actual error code (-?\d+)/
+  );
+  return `restore_before_removal ended with ${line?.[1] ?? 0}`;
 }
 
 async function expectOneEntry(wanted) {
@@ -197,7 +210,8 @@ async function remove(kind, artefacts) {
   const { entries } = await installedState();
   expect(entries.length === 1, `nothing to remove: ${JSON.stringify(entries)}`);
   const [{ key, uninstall }] = entries;
-  if (kind === "msi") await msiexec("/x", key, artefacts);
+  let ended = "only Windows Installer keeps the number";
+  if (kind === "msi") ended = restoreNumber(await msiexec("/x", key, artefacts));
   // The NSIS uninstaller copies itself away and returns at once.
   else await run(uninstall.replaceAll('"', ""), ["/S"], { timeoutMs: INSTALL_MS });
 
@@ -213,6 +227,7 @@ async function remove(kind, artefacts) {
     { timeoutMs: 60_000, everyMs: 2_000 }
   );
   expect(!existsSync(path.dirname(INSTALLED_PROGRAM)), "the program folder is left");
+  return ended;
 }
 
 async function closeInOrder(app) {

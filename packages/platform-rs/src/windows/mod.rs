@@ -560,19 +560,33 @@ pub const RESTORE_MARKER: &str = "--restore-computer";
 
 /// Never while the app runs, which may hold an exam: that copy puts everything
 /// back itself. Nobody can answer a question here, and nobody waits for long.
-pub fn restore_before_removal() {
+///
+/// Returns the exit code. No installer stops for it, but Windows Installer
+/// writes it to its log: the number of `registry_recovery::Outcome`, 10 when the
+/// app was running, 14 when time ran out; 100 more when the firewall rules are
+/// still there, 200 more when the environment is that of another account.
+pub fn restore_before_removal() -> i32 {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(15));
-        std::process::exit(0);
+        std::process::exit(14);
     });
     let _owner = match instance::acquire(std::time::Duration::ZERO) {
         Ok(owner) => owner,
-        Err(error) => return eprintln!("AMS Access: nothing restored: {error}"),
+        Err(error) => {
+            eprintln!("AMS Access: nothing restored: {error}");
+            return 10;
+        }
     };
-    registry_recovery::restore_all_accounts();
+    let (outcome, foreign) = registry_recovery::restore_all_accounts();
+    let mut code = outcome as i32;
+    if foreign {
+        code += 200;
+    }
     if let Err(error) = disable_network_lockdown() {
         eprintln!("AMS Access: firewall rules not removed: {error}");
+        code += 100;
     }
+    code
 }
 
 pub fn desktop_recovery_pending() -> bool {

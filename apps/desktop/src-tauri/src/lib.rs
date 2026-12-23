@@ -4611,8 +4611,7 @@ pub fn run() {
     // waits for this.
     #[cfg(target_os = "windows")]
     if std::env::args().any(|arg| arg == platform_rs::windows::RESTORE_MARKER) {
-        platform_rs::windows::restore_before_removal();
-        return;
+        std::process::exit(platform_rs::windows::restore_before_removal());
     }
 
     // The GUI must run inside the user's desktop session for WebKit camera,

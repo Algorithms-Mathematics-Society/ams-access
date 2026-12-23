@@ -131,7 +131,7 @@ test("both Windows uninstallers put the computer back before the app is gone", a
 
   // Before the question for administrator rights and before any window.
   const desktop = await read(`${root}/src/lib.rs`);
-  const restore = desktop.indexOf("restore_before_removal();");
+  const restore = desktop.indexOf("restore_before_removal()");
   assert.ok(restore > 0 && restore < desktop.indexOf("windows::relaunch_as_admin() {"));
 });
 

@@ -185,12 +185,23 @@ fn engage_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Resu
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Restored {
+    NothingToDo,
+    All,
+    /// Somebody had changed a setting since, and it stays like that.
+    SomeKept,
+}
+
 /// Puts the values from before back. A value that is neither ours nor the one
 /// from before was chosen by a person since then: it stays, and is settled.
 /// Fails, and keeps the journal, only while one of ours cannot be put back.
-fn restore_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Result<(), String> {
+fn restore_with(
+    registry: &mut impl Registry,
+    storage: &mut impl Storage,
+) -> Result<Restored, String> {
     let Some(journal) = storage.load()? else {
-        return Ok(());
+        return Ok(Restored::NothingToDo);
     };
     validate(&journal)?;
     let mut errors = Vec::new();
@@ -223,11 +234,12 @@ fn restore_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Res
         ));
     }
     storage.remove()?;
-    if !kept.is_empty() {
-        eprintln!("AMS Access: settings changed by somebody stay: {kept:?}");
-        KEPT.lock().unwrap_or_else(|e| e.into_inner()).extend(kept);
+    if kept.is_empty() {
+        return Ok(Restored::All);
     }
-    Ok(())
+    eprintln!("AMS Access: settings changed by somebody stay: {kept:?}");
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).extend(kept);
+    Ok(Restored::SomeKept)
 }
 
 struct FileStorage(PathBuf);
@@ -513,26 +525,124 @@ pub(super) fn restore() -> Result<(), String> {
     let _lock = LOCK
         .lock()
         .map_err(|_| "Registry transaction lock poisoned")?;
-    restore_with(&mut WindowsRegistry::own(), &mut FileStorage::local()?)
+    restore_with(&mut WindowsRegistry::own(), &mut FileStorage::local()?).map(drop)
 }
 
-/// The same for everybody who is signed in to this computer, as far as this
+/// What came of putting back the settings of every account. The numbers are the
+/// exit code of the program, which an installer writes to its log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Restored = 0,
+    /// No account that is signed in had anything to put back.
+    NothingToDo = 3,
+    SomeKept = 4,
+    NoAccounts = 11,
+    Failed = 12,
+}
+
+/// The settings of everybody who is signed in to this computer, as far as this
 /// process may: an uninstaller can run as somebody else than the candidate, or
-/// as the system. Errors are only printed.
-pub(super) fn restore_all_accounts() {
-    let say = |whose: &str, result: Result<(), String>| {
-        if let Err(error) = result {
-            eprintln!("AMS Access: settings of {whose} not restored: {error}");
-        }
+/// as the system. The second value says whether the folder in LOCALAPPDATA is
+/// that of another account.
+pub(super) fn restore_all_accounts() -> (Outcome, bool) {
+    let Ok(_lock) = LOCK.lock() else {
+        return (Outcome::Failed, false);
     };
-    say("this account", restore());
-    let Ok(_lock) = LOCK.lock() else { return };
-    for (sid, profile) in accounts() {
-        let Some(mut registry) = WindowsRegistry::of_account(&sid) else {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let own = own_account().unwrap_or_default();
+    restore_accounts(&own, &accounts(), local, |sid| {
+        if sid == own {
+            Some(WindowsRegistry::own())
+        } else {
+            WindowsRegistry::of_account(sid)
+        }
+    })
+}
+
+const THE_SYSTEM: &str = "S-1-5-18";
+
+/// Each account by its own folder. Windows Installer starts a program as the
+/// system with the environment of whoever removes the app: the journal found
+/// through LOCALAPPDATA is then that of the candidate, but the settings of this
+/// process are those of the system. Put together, every setting of the candidate
+/// looked as if somebody had changed it, and the journal was gone.
+fn restore_accounts<R: Registry>(
+    own: &str,
+    accounts: &[(String, PathBuf)],
+    local_app_data: Option<PathBuf>,
+    mut open: impl FnMut(&str) -> Option<R>,
+) -> (Outcome, bool) {
+    let mut places: Vec<(&str, PathBuf)> = accounts
+        .iter()
+        .map(|(sid, profile)| (sid.as_str(), profile.join("AppData").join("Local")))
+        .collect();
+    // Short names such as RUNNER~1 and a backslash at the end are the same folder.
+    let full = |path: &PathBuf| {
+        let path = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        path.components().collect::<PathBuf>().into_os_string()
+    };
+    let same = |a: &PathBuf, b: &PathBuf| full(a).eq_ignore_ascii_case(full(b));
+    let mut foreign = false;
+    if let Some(local) = local_app_data.filter(|path| path.is_absolute()) {
+        match places.iter().find(|(_, folder)| same(folder, &local)) {
+            Some((sid, _)) => foreign = *sid != own,
+            // The system has no folder but its own: this is somebody's.
+            None if own == THE_SYSTEM => foreign = true,
+            // The own folder can be somewhere else.
+            None => places.push((own, local)),
+        }
+    }
+    let mut outcome = if accounts.is_empty() {
+        Outcome::NoAccounts
+    } else {
+        Outcome::NothingToDo
+    };
+    for (sid, folder) in places {
+        let Some(mut registry) = open(sid) else {
             continue;
         };
-        let mut storage = FileStorage::below(profile.join("AppData").join("Local"));
-        say(&sid, restore_with(&mut registry, &mut storage));
+        let result = restore_with(&mut registry, &mut FileStorage::below(folder));
+        outcome = match result {
+            Err(error) => {
+                eprintln!("AMS Access: settings of {sid} not restored: {error}");
+                Outcome::Failed
+            }
+            Ok(_) if outcome == Outcome::Failed => outcome,
+            Ok(Restored::SomeKept) => Outcome::SomeKept,
+            Ok(Restored::All) if outcome != Outcome::SomeKept => Outcome::Restored,
+            Ok(_) => outcome,
+        };
+    }
+    (outcome, foreign)
+}
+
+/// The account of this process, by the name of its settings in the registry.
+fn own_account() -> Option<String> {
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = HANDLE::default();
+    // Aligned for the pointer at its start, and larger than any answer.
+    let mut user = [0u64; 32];
+    let mut length = 0;
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let answer = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(user.as_mut_ptr().cast()),
+            std::mem::size_of_val(&user) as u32,
+            &mut length,
+        );
+        let _ = CloseHandle(token);
+        answer.ok()?;
+        let mut text = windows::core::PWSTR::null();
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        ConvertSidToStringSidW(sid, &mut text).ok()?;
+        let own = text.to_string().ok();
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        own
     }
 }
 
@@ -595,7 +705,9 @@ pub(super) fn pending() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
@@ -915,14 +1027,116 @@ mod tests {
 
     #[test]
     fn everybody_with_a_profile_is_found_and_only_loaded_settings_are_opened() {
-        for (sid, profile) in accounts() {
+        let accounts = accounts();
+        for (sid, profile) in &accounts {
             assert!(sid.starts_with("S-1-"), "{sid}");
             assert!(profile.is_absolute(), "{profile:?}");
         }
+        // With the folder this account really has.
+        let own = own_account().unwrap();
+        let (_, profile) = accounts.iter().find(|(sid, _)| *sid == own).unwrap();
+        let real = std::env::var("USERPROFILE").unwrap();
+        assert!(
+            profile.as_os_str().eq_ignore_ascii_case(&real),
+            "{accounts:?}"
+        );
+        assert!(WindowsRegistry::of_account(&own).is_some());
         assert!(WindowsRegistry::of_account("S-1-5-21-1-2-3-4").is_none());
         // Exists on every Windows, for the system itself.
         let mut system = WindowsRegistry::of_account(".DEFAULT").unwrap();
         assert_eq!(system.read("Software\\AMS-no-such-key", "x"), Ok(None));
+    }
+
+    /// The settings of two accounts, and the profile folder of the candidate with
+    /// what an exam that crashed has left.
+    struct TwoAccounts {
+        system: Rc<RefCell<Fake>>,
+        candidate: Rc<RefCell<Fake>>,
+        store: TestStore,
+        accounts: Vec<(String, PathBuf)>,
+    }
+    impl Registry for Rc<RefCell<Fake>> {
+        fn read(&mut self, key: &str, name: &str) -> Result<Option<RawValue>, String> {
+            self.borrow_mut().read(key, name)
+        }
+        fn write(&mut self, key: &str, name: &str, value: Option<&RawValue>) -> Result<(), String> {
+            self.borrow_mut().write(key, name, value)
+        }
+    }
+    impl TwoAccounts {
+        fn after_a_crash() -> Self {
+            let store = TestStore::new();
+            let folder = |name: &str| store.dir.join(name);
+            let accounts = vec![
+                ("S-1-5-18".to_owned(), folder("system")),
+                ("S-1-5-21-1".to_owned(), folder("candidate")),
+            ];
+            let mut candidate = Rc::new(RefCell::new(Fake::default()));
+            let mut storage = FileStorage::below(accounts[1].1.join("AppData").join("Local"));
+            engage_with(&mut candidate, &mut storage).unwrap();
+            assert_eq!(candidate.borrow().values.len(), SETTINGS.len());
+            Self {
+                system: Rc::default(),
+                candidate,
+                store,
+                accounts,
+            }
+        }
+        fn restore(&self, own: &str, local: &str) -> (Outcome, bool) {
+            let local = self.store.dir.join(local).join("AppData").join("Local");
+            restore_accounts(own, &self.accounts, Some(local), |sid| match sid {
+                "S-1-5-18" => Some(self.system.clone()),
+                "S-1-5-21-1" => Some(self.candidate.clone()),
+                _ => None,
+            })
+        }
+        fn journal(&self) -> bool {
+            let mut storage = FileStorage::below(self.accounts[1].1.join("AppData").join("Local"));
+            storage.load().unwrap().is_some()
+        }
+    }
+
+    /// Whoever removes the app, and whichever folder the environment names.
+    #[test]
+    fn every_account_is_restored_with_its_own_journal() {
+        for (own, local, foreign) in [
+            ("S-1-5-18", "candidate", true),
+            ("S-1-5-18", "candidate\\.", true),
+            ("S-1-5-18", "CANDIDATE", true),
+            ("S-1-5-18", "system", false),
+            ("S-1-5-18", "moved elsewhere", true),
+            ("S-1-5-21-1", "candidate", false),
+            ("S-1-5-21-1", "moved elsewhere", false),
+        ] {
+            let test = TwoAccounts::after_a_crash();
+            let result = test.restore(own, local);
+            assert_eq!(result, (Outcome::Restored, foreign), "{own} {local}");
+            assert!(test.candidate.borrow().values.is_empty(), "{own} {local}");
+            assert_eq!(test.system.borrow().writes, 0, "{own} {local}");
+            assert!(!test.journal());
+            assert_eq!(test.restore(own, local).0, Outcome::NothingToDo);
+        }
+    }
+
+    #[test]
+    fn what_was_not_restored_has_a_number_of_its_own() {
+        let test = TwoAccounts::after_a_crash();
+        test.candidate.borrow_mut().silent_write = true;
+        assert_eq!(
+            test.restore("S-1-5-18", "candidate"),
+            (Outcome::Failed, true)
+        );
+        assert!(test.journal(), "the next start has to try again");
+        test.candidate.borrow_mut().silent_write = false;
+        let (key, name, _) = SETTINGS[0];
+        let chosen = (key.to_owned(), name.to_owned());
+        test.candidate
+            .borrow_mut()
+            .values
+            .insert(chosen, applied(9));
+        assert_eq!(test.restore("S-1-5-18", "candidate").0, Outcome::SomeKept);
+        let nobody = restore_accounts("S-1-5-18", &[], None, |_| None::<Fake>);
+        assert_eq!(nobody, (Outcome::NoAccounts, false));
     }
 
     #[test]

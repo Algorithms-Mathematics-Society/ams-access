@@ -6,7 +6,8 @@
         <ComponentGroup Id="RestoreComputer" />
         <!-- As the system, because the rules of the firewall need that. The app
              finds the settings of every account by itself. An error is ignored,
-             and the app ends after 15 seconds at the latest. -->
+             its number is in the log (restore_before_removal says what it
+             means), and the app ends after 15 seconds at the latest. -->
         <CustomAction Id="RestoreComputer" FileKey="Path" ExeCommand="--restore-computer" Execute="deferred" Impersonate="no" Return="ignore" />
         <InstallExecuteSequence>
             <Custom Action="RestoreComputer" Before="RemoveFiles"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>
