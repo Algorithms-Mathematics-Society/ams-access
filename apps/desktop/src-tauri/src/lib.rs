@@ -4312,7 +4312,10 @@ fn show_linux_startup_error(error: &str) {
 pub fn run() {
     // Even the startup error below starts GTK.
     #[cfg(target_os = "linux")]
-    linux_display_backend::select();
+    {
+        linux_display_backend::select();
+        linux_display_backend::allow_x11_threads();
+    }
     // Hold ownership before any startup or shutdown recovery. A second GUI
     // must never undo a first instance's live desktop/firewall protections.
     #[cfg(target_os = "linux")]

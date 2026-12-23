@@ -23,6 +23,19 @@ pub(crate) fn select() {
     }
 }
 
+/// The window library reads the keyboard of an X11 desktop on a thread of its
+/// own. Xlib allows a second thread only after this call, which must be the
+/// first one to it. From libX11 1.8 on Xlib does it by itself; Ubuntu 22.04
+/// has 1.7.
+pub(crate) fn allow_x11_threads() {
+    // Without the library this is a Wayland desktop, and nothing uses X11.
+    if let Ok(xlib) = x11_dl::xlib::Xlib::open() {
+        // SAFETY: takes nothing, and may be called again. GTK keeps the library
+        // loaded, so the setting stays when `xlib` goes.
+        unsafe { (xlib.XInitThreads)() };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
