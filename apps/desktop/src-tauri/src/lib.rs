@@ -1125,10 +1125,7 @@ async fn write_down_held_events(store: &'static event_store::EventStore) {
 /// How long a flush's upload may keep running in the background after the
 /// caller stopped waiting: a request already sent gets this long to be
 /// answered and acknowledged before it counts as unsent.
-#[cfg(not(test))]
 const FLUSH_IN_FLIGHT_WINDOW: Duration = Duration::from_secs(15);
-#[cfg(test)]
-const FLUSH_IN_FLIGHT_WINDOW: Duration = Duration::from_secs(1);
 
 /// Upload everything spooled for `config` now. The caller waits until the
 /// spool is empty or `limit` passes, and gets true when nothing is left. The
@@ -5229,17 +5226,48 @@ mod event_integration_tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// A loopback `/events` endpoint. `respond: false` accepts the request
-    /// and never answers, like a black-holed network.
-    async fn events_endpoint(respond: bool) -> (String, Arc<AtomicU64>) {
-        events_endpoint_after(if respond { Some(Duration::ZERO) } else { None }).await
+    /// Ends a test that would hang. No test measures the computer against it.
+    const PLENTY: Duration = Duration::from_secs(60);
+
+    /// Holds the answers of an endpoint back until the test opens it, so that no
+    /// test depends on how fast the computer is.
+    #[derive(Clone)]
+    struct Gate(Arc<tokio::sync::Semaphore>);
+    impl Gate {
+        fn closed() -> Self {
+            Self(Arc::new(tokio::sync::Semaphore::new(0)))
+        }
+        fn open(&self) {
+            self.0.close();
+        }
+        async fn opened(&self) {
+            let _ = self.0.acquire().await;
+        }
     }
-    /// Answers 202 after `delay`, or never (`None`).
-    async fn events_endpoint_after(delay: Option<Duration>) -> (String, Arc<AtomicU64>) {
-        events_endpoint_answering(delay, 202).await
+
+    /// Waits until the endpoint has seen its first request.
+    async fn first_request(requests: &AtomicU64) {
+        tokio::time::timeout(PLENTY, async {
+            while requests.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a request arrives");
+    }
+
+    /// A loopback `/events` endpoint that answers 202 at once.
+    async fn events_endpoint() -> (String, Arc<AtomicU64>) {
+        events_endpoint_answering(None, 202).await
+    }
+    /// One that answers only when the gate opens, like a network that hangs.
+    async fn gated_events_endpoint() -> (String, Arc<AtomicU64>, Gate) {
+        let gate = Gate::closed();
+        let (url, requests) = events_endpoint_answering(Some(gate.clone()), 202).await;
+        (url, requests, gate)
     }
     async fn events_endpoint_answering(
-        delay: Option<Duration>,
+        gate: Option<Gate>,
         status: u16,
     ) -> (String, Arc<AtomicU64>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -5252,7 +5280,7 @@ mod event_integration_tests {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     return;
                 };
-                let seen = seen.clone();
+                let (seen, gate) = (seen.clone(), gate.clone());
                 tokio::spawn(async move {
                     let mut buffer = Vec::new();
                     let mut chunk = [0u8; 8192];
@@ -5280,11 +5308,9 @@ mod event_integration_tests {
                             continue;
                         }
                         seen.fetch_add(1, Ordering::SeqCst);
-                        let Some(delay) = delay else {
-                            tokio::time::sleep(Duration::from_secs(60)).await;
-                            return;
-                        };
-                        tokio::time::sleep(delay).await;
+                        if let Some(gate) = gate {
+                            gate.opened().await;
+                        }
                         let answer = format!(
                             "HTTP/1.1 {status} Fixture\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
                         );
@@ -5332,13 +5358,13 @@ mod event_integration_tests {
     fn flush_sends_the_whole_backlog_before_a_disarm() {
         let _globals = uploader_globals();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint(true).await;
+            let (url, requests) = events_endpoint().await;
             let store = spooled_store("sends");
             let config = arm(&url, "flush-sends");
             // More than one batch: the flush keeps going until nothing is left.
             spool(store, &config, EVENT_SYNC_MAX_BATCH as u64 + 5);
             let client = reqwest::Client::new();
-            assert!(flush_event_backlog(&client, store, &config, Duration::from_secs(5)).await);
+            assert!(flush_event_backlog(&client, store, &config, PLENTY).await);
             assert_eq!(requests.load(Ordering::SeqCst), 2);
             assert!(store
                 .next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES)
@@ -5352,7 +5378,7 @@ mod event_integration_tests {
     fn a_flush_that_times_out_keeps_the_spool_and_the_disarm_keeps_delivering_it() {
         let _globals = uploader_globals();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint(false).await;
+            let (url, requests, gate) = gated_events_endpoint().await;
             let store = spooled_store("timeout");
             let config = arm(&url, "flush-timeout");
             spool(store, &config, 3);
@@ -5362,10 +5388,10 @@ mod event_integration_tests {
                 !flush_event_backlog(&client, store, &config, Duration::from_millis(300)).await
             );
             assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "the flush is bounded"
+                started.elapsed() < FLUSH_IN_FLIGHT_WINDOW,
+                "the flush does not wait for its upload"
             );
-            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            first_request(&requests).await;
             // Nothing acknowledged: all three are still spooled.
             let left = store
                 .next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES)
@@ -5385,6 +5411,8 @@ mod event_integration_tests {
             let again = arm(&url, "flush-timeout");
             assert!(drained(&config.binding).is_none());
             assert_eq!(again.binding, config.binding);
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            gate.open();
         });
         configure_event_stream_now(String::new(), None, None, None, false);
         EVENT_DRAINS.lock().unwrap().clear();
@@ -5438,7 +5466,7 @@ mod event_integration_tests {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint_after(Some(Duration::from_millis(600))).await;
+            let (url, requests, gate) = gated_events_endpoint().await;
             let store = spooled_store("cut-off");
             let config = arm(&url, "cut-off");
             spool(store, &config, 3);
@@ -5449,16 +5477,21 @@ mod event_integration_tests {
                 !flush_event_backlog(&client, store, &config, Duration::from_millis(200)).await
             );
             assert!(
-                started.elapsed() < Duration::from_millis(500),
+                started.elapsed() < FLUSH_IN_FLIGHT_WINDOW,
                 "the exit is not held"
             );
+            first_request(&requests).await;
             // Leave: the backlog goes to the drain while the request is out.
             configure_event_stream_now(String::new(), None, None, None, false);
             // The drain waits for the in-flight batch, finds it acknowledged.
-            let _ = tokio::time::timeout(Duration::from_secs(3), async {
-                while drain_backlog(&client, store).await {}
-            })
-            .await;
+            let drain = async { while drain_backlog(&client, store).await {} };
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                gate.open();
+            });
+            tokio::time::timeout(PLENTY, drain)
+                .await
+                .expect("the drain ends");
             assert_eq!(
                 requests.load(Ordering::SeqCst),
                 1,
@@ -5483,8 +5516,7 @@ mod event_integration_tests {
     fn the_flush_and_the_exit_also_send_what_the_drains_hold() {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
-        let (url, requests) =
-            tauri::async_runtime::block_on(events_endpoint_after(Some(Duration::ZERO)));
+        let (url, requests) = tauri::async_runtime::block_on(events_endpoint());
         let store = spooled_store("drain-flush");
         let first = arm(&url, "drain-flush-a");
         spool(store, &first, 2);
@@ -5496,9 +5528,7 @@ mod event_integration_tests {
         // The Quit button's flush: nothing armed, two drains.
         let client = reqwest::Client::new();
         assert!(tauri::async_runtime::block_on(flush_all_backlogs(
-            &client,
-            store,
-            Duration::from_secs(3)
+            &client, store, PLENTY
         )));
         assert_eq!(requests.load(Ordering::SeqCst), 2);
         assert!(
@@ -5510,8 +5540,8 @@ mod event_integration_tests {
         spool(store, &third, 1);
         configure_event_stream_now(String::new(), None, None, None, false);
         let started = Instant::now();
-        flush_spool_on_exit(Some(store), Duration::from_secs(3));
-        assert!(started.elapsed() < Duration::from_secs(3));
+        flush_spool_on_exit(Some(store), PLENTY);
+        assert!(started.elapsed() < PLENTY, "it ends when all is sent");
         assert_eq!(requests.load(Ordering::SeqCst), 3);
         assert!(store
             .next_batch(&third.binding, 200, event_store::MAX_BATCH_BYTES)
@@ -5524,16 +5554,18 @@ mod event_integration_tests {
     fn the_exit_flush_never_holds_the_exit_past_its_bound() {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
-        let (url, _requests) = tauri::async_runtime::block_on(events_endpoint(false));
+        let (url, _requests, gate) = tauri::async_runtime::block_on(gated_events_endpoint());
         let store = spooled_store("exit-bound");
         let config = arm(&url, "exit-bound");
         spool(store, &config, 1);
         configure_event_stream_now(String::new(), None, None, None, false);
         let started = Instant::now();
         flush_spool_on_exit(Some(store), Duration::from_millis(300));
-        assert!(started.elapsed() < Duration::from_millis(900));
-        flush_spool_on_exit(None, Duration::from_secs(3)); // No store: returns.
-                                                           // Wired into the exit, after the network is restored.
+        assert!(started.elapsed() < FLUSH_IN_FLIGHT_WINDOW);
+        gate.open();
+        flush_spool_on_exit(None, PLENTY); // No store: returns.
+
+        // Wired into the exit, after the network is restored.
         let source = include_str!("lib.rs").replace("\r\n", "\n");
         let shutdown = &source[source.find("fn finish_shutdown() {").unwrap()..];
         let shutdown = &shutdown[..shutdown.find("\n}\n").unwrap()];
@@ -5541,8 +5573,6 @@ mod event_integration_tests {
             .find("flush_spool_on_exit(EVENT_STORE.get()")
             .unwrap();
         assert!(shutdown.find("disable_network_lockdown").unwrap() < flush);
-        // The in-flight window (1 s in tests) passes before the next test.
-        std::thread::sleep(FLUSH_IN_FLIGHT_WINDOW);
         EVENT_DRAINS.lock().unwrap().clear();
     }
 
@@ -5587,20 +5617,13 @@ mod event_integration_tests {
     fn a_flush_with_nothing_to_send_returns_at_once() {
         let _globals = uploader_globals();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint(true).await;
+            let (url, requests) = events_endpoint().await;
             let store = spooled_store("empty");
             let config = arm(&url, "flush-empty");
-            let started = Instant::now();
-            assert!(
-                flush_event_backlog(
-                    &reqwest::Client::new(),
-                    store,
-                    &config,
-                    Duration::from_secs(5)
-                )
-                .await
-            );
-            assert!(started.elapsed() < Duration::from_millis(500));
+            // One that waited for its limit would not be back in time.
+            let client = reqwest::Client::new();
+            let flush = flush_event_backlog(&client, store, &config, PLENTY * 60);
+            assert_eq!(tokio::time::timeout(PLENTY, flush).await, Ok(true));
             assert_eq!(requests.load(Ordering::SeqCst), 0);
         });
         configure_event_stream_now(String::new(), None, None, None, false);
@@ -5676,7 +5699,7 @@ mod event_integration_tests {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint_after(Some(Duration::from_millis(200))).await;
+            let (url, requests, gate) = gated_events_endpoint().await;
             let store = spooled_store("gate");
             let config = arm(&url, "gate");
             spool(store, &config, 2);
@@ -5688,6 +5711,10 @@ mod event_integration_tests {
             };
             let first = spawn(client.clone(), config.clone());
             let second = spawn(client.clone(), config.clone());
+            // Time for the second to send as well, if nothing held it back.
+            first_request(&requests).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            gate.open();
             let (one, two) = (first.await.unwrap(), second.await.unwrap());
             assert_eq!(requests.load(Ordering::SeqCst), 1, "one POST for one batch");
             assert!(matches!(
@@ -5714,7 +5741,7 @@ mod event_integration_tests {
             move || {
                 tauri::async_runtime::block_on(async {
                     tokio::time::timeout(
-                        Duration::from_secs(2),
+                        PLENTY,
                         park_after_unauthorized(
                             &reqwest::Client::new(),
                             spooled_store("park-a"),
@@ -5746,7 +5773,7 @@ mod event_integration_tests {
             move || {
                 tauri::async_runtime::block_on(async {
                     tokio::time::timeout(
-                        Duration::from_secs(2),
+                        PLENTY,
                         park_after_unauthorized(
                             &reqwest::Client::new(),
                             spooled_store("park-r"),
@@ -5781,8 +5808,7 @@ mod event_integration_tests {
     fn drains_keep_moving_while_the_loop_is_parked() {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
-        let (url, requests) =
-            tauri::async_runtime::block_on(events_endpoint_after(Some(Duration::ZERO)));
+        let (url, requests) = tauri::async_runtime::block_on(events_endpoint());
         let store = spooled_store("park-drain");
         let left = arm(&url, "park-drain-left");
         spool(store, &left, 2);
@@ -5790,12 +5816,13 @@ mod event_integration_tests {
         let parked_on = arm("https://exam.invalid", "park-drain-armed");
         let seen = config_generation_now();
         let woke = tauri::async_runtime::block_on(async {
-            tokio::time::timeout(
-                Duration::from_millis(1500),
-                park_after_unauthorized(&reqwest::Client::new(), store, &parked_on, seen),
-            )
-            .await
-            .is_ok()
+            let parked = tokio::spawn(async move {
+                park_after_unauthorized(&reqwest::Client::new(), store, &parked_on, seen).await;
+            });
+            first_request(&requests).await;
+            let woke = parked.is_finished();
+            parked.abort();
+            woke
         });
         assert!(!woke, "nothing changed: still parked");
         assert_eq!(
@@ -5857,7 +5884,7 @@ mod event_integration_tests {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint_answering(Some(Duration::ZERO), 401).await;
+            let (url, requests) = events_endpoint_answering(None, 401).await;
             let store = spooled_store("drain-401");
             let config = arm(&url, "drain-401");
             spool(store, &config, 1);
@@ -5877,15 +5904,20 @@ mod event_integration_tests {
     // work itself never ends.
     #[test]
     fn the_exit_wait_is_bounded_even_if_the_work_never_ends() {
-        let started = Instant::now();
-        run_bounded_on_own_thread(Duration::from_millis(100), || {
-            std::thread::sleep(Duration::from_secs(5));
+        // The work goes on until this test is over.
+        let (over, wait_for_the_end) = std::sync::mpsc::channel::<()>();
+        run_bounded_on_own_thread(Duration::from_millis(100), move || {
+            let _ = wait_for_the_end.recv();
         });
-        assert!(started.elapsed() < Duration::from_millis(900));
-        let started = Instant::now();
-        run_bounded_on_own_thread(Duration::from_secs(3), || panic!("contained"));
+        assert!(over.send(()).is_ok(), "the work was still going on");
+        // Hours to wait, unless the panic ends it.
+        let (back, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            run_bounded_on_own_thread(PLENTY * 60, || panic!("contained"));
+            let _ = back.send(());
+        });
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            returned.recv_timeout(PLENTY).is_ok(),
             "a panic ends the wait at once"
         );
     }
@@ -6033,7 +6065,7 @@ mod event_integration_tests {
             );
             configure_event_stream_now(String::new(), None, None, None, true);
             // Bounded, so a lease that is never revoked fails here at once.
-            let cancelled = tokio::time::timeout(Duration::from_secs(1), upload).await;
+            let cancelled = tokio::time::timeout(Duration::from_secs(60), upload).await;
             assert!(
                 matches!(cancelled, Ok(None)),
                 "re-arming revokes the drain's request"
