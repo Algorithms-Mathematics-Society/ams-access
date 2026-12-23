@@ -910,26 +910,43 @@ fn kde_control_family(component: &str, action: &str) -> KdeControlFamily {
     }
 }
 
-fn settings_command(program: &str, args: &[&str]) -> Option<String> {
-    if program == "ams-gsettings-user-value" {
-        use gio::prelude::SettingsExt;
-        let [schema_id, key] = args else {
-            return None;
-        };
-        let source = gio::SettingsSchemaSource::default()?;
-        let schema = source.lookup(schema_id, true)?;
-        if !schema.has_key(key) || schema.path().is_none() {
-            return None;
-        }
-        let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+/// What `gsettings` would print for a read, without starting it. A lockdown
+/// reads about four values for each setting it changes, and starting a program
+/// for each took most of its time budget: slow computers could not enter.
+/// Writes still go through `gsettings`, which returns only once they are done.
+fn read_setting(question: &str, schema_id: &str, key: &str) -> Option<String> {
+    use gio::prelude::SettingsExt;
+    let schema = gio::SettingsSchemaSource::default()?.lookup(schema_id, true)?;
+    if !schema.has_key(key) || schema.path().is_none() {
+        return None;
+    }
+    // A new object each time: one that is kept would need a running main loop
+    // to hear about the writes of other programs.
+    let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+    match question {
+        "writable" => Some(settings.is_writable(key).to_string()),
+        "get" => Some(settings.value(key).print(true).to_string()),
         // Unlike `dconf read`, this excludes system/default database values.
-        // Local backend reads are not subprocesses and cannot be hard-cancelled.
-        return Some(
+        "user" => Some(
             settings
                 .user_value(key)
-                .map(|v| v.print(true).to_string())
+                .map(|value| value.print(true).to_string())
                 .unwrap_or_default(),
-        );
+        ),
+        _ => None,
+    }
+}
+
+fn settings_command(program: &str, args: &[&str]) -> Option<String> {
+    // Local backend reads are not subprocesses and cannot be hard-cancelled.
+    match (program, args) {
+        ("ams-gsettings-user-value", [schema, key]) => return read_setting("user", schema, key),
+        ("gsettings", [question @ ("writable" | "get"), schema, key]) => {
+            if let Some(answer) = read_setting(question, schema, key) {
+                return Some(answer);
+            }
+        }
+        _ => {}
     }
     crate::process_runner::optional(|| {
         let output = std::process::Command::new(program)
@@ -2232,6 +2249,67 @@ mod tests {
             .create(&path)
             .unwrap();
         path
+    }
+
+    /// With the real settings store. It changes desktop settings, so run it only
+    /// in a throwaway container, with XDG_CURRENT_DESKTOP=GNOME and its own HOME:
+    /// `dbus-run-session -- <test binary> --ignored real_settings --nocapture`
+    #[test]
+    #[ignore = "changes the desktop settings of the user who runs it"]
+    fn real_settings_are_locked_in_time_and_come_back() {
+        let keys = super::GNOME_SHORTCUTS
+            .iter()
+            .chain(super::GNOME_DOCK_SETTINGS);
+        let ask = |question: &str, schema: &str, key: &str| {
+            let out = std::process::Command::new("gsettings")
+                .args([question, schema, key])
+                .output()
+                .unwrap();
+            out.status
+                .success()
+                .then(|| String::from_utf8(out.stdout).unwrap().trim().to_owned())
+        };
+        let everything = || -> Vec<_> {
+            keys.clone()
+                .map(|&(schema, key, _)| {
+                    for question in ["writable", "get"] {
+                        assert_eq!(
+                            super::read_setting(question, schema, key),
+                            ask(question, schema, key),
+                            "{question} {schema} {key}"
+                        );
+                    }
+                    (
+                        super::read_setting("get", schema, key),
+                        super::read_setting("user", schema, key),
+                    )
+                })
+                .collect()
+        };
+        // One setting of the person's own, to tell it from a default.
+        let set = |value: &str| {
+            let schema = "org.gnome.desktop.wm.keybindings";
+            let done = std::process::Command::new("gsettings")
+                .args(["set", schema, "close", value])
+                .status();
+            assert!(done.unwrap().success());
+        };
+        set("['<Super>q']");
+        let before = everything();
+        let present = before.iter().filter(|(value, _)| value.is_some()).count();
+
+        let started = std::time::Instant::now();
+        let result = super::enable_keyboard_intercept();
+        println!(
+            "{present} settings, locked in {:?}: {}",
+            started.elapsed(),
+            result.method
+        );
+        assert!(result.active, "{}", result.method);
+        assert_ne!(before, everything());
+
+        super::disable_keyboard_intercept();
+        assert_eq!(before, everything());
     }
 
     #[test]
