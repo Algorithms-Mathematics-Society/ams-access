@@ -1517,9 +1517,15 @@ fn pfctl_disable() -> Result<(), String> {
 
 // ── Linux firewall (iptables + ip6tables) ─────────────────────────────────────
 
+/// How many seconds to wait for another program that is changing the firewall.
+/// Without it the tools give up at once where they need a lock (`iptables-legacy`);
+/// where they need none they ignore it.
+#[cfg(target_os = "linux")]
+const LOCK_WAIT: &str = "2";
+
 #[cfg(target_os = "linux")]
 fn run_tables(bin: &str, args: &[&str]) -> Result<std::process::Output, String> {
-    command_output(Command::new(bin).args(args), None)
+    command_output(Command::new(bin).args(["-w", LOCK_WAIT]).args(args), None)
         .map_err(|e| format!("{bin} {}: {e}", args.join(" ")))
 }
 
@@ -1630,7 +1636,9 @@ fn replace_chain(bin: &str, allowed: &[&str], resolvers: &[&str]) -> Result<(), 
     // every rule that is not ours alone.
     let restore = format!("{bin}-restore");
     let out = command_output(
-        Command::new(&restore).arg("--noflush"),
+        Command::new(&restore)
+            .arg("--noflush")
+            .arg(format!("--wait={LOCK_WAIT}")),
         Some(table.as_bytes()),
     )
     .map_err(|error| format!("{restore}: {error}"))?;
@@ -1843,11 +1851,26 @@ fn iptables_enable(ips: &[String], resolvers: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Remove the AMS_PROCTOR chain from BOTH tables.
+/// Whether a program is on this computer. Only a search that finds nothing says
+/// no: with no list of folders to search, it may be anywhere.
+#[cfg(target_os = "linux")]
+fn installed(bin: &str, folders: Option<std::ffi::OsString>) -> bool {
+    folders.is_none_or(|folders| {
+        std::env::split_paths(&folders).any(|folder| folder.join(bin).exists())
+    })
+}
+
+/// Remove the AMS_PROCTOR chain from BOTH tables. Without its tool a table has no
+/// rule of ours: they are put there with the same one.
 #[cfg(target_os = "linux")]
 fn iptables_disable() -> Result<(), String> {
-    let v4 = teardown_chain(IPTABLES);
-    let v6 = if ipv6_stack_present() {
+    let has = |bin| installed(bin, std::env::var_os("PATH"));
+    let v4 = if has(IPTABLES) {
+        teardown_chain(IPTABLES)
+    } else {
+        Ok(())
+    };
+    let v6 = if ipv6_stack_present() && has(IP6TABLES) {
         teardown_chain(IP6TABLES)
     } else {
         Ok(())
@@ -2652,6 +2675,15 @@ mod bounded_firewall_tests {
         iptables_disable().unwrap();
         assert_eq!(before, (rules(IPTABLES), rules(IP6TABLES)));
         assert!(send("192.0.2.66"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_tool_counts_as_missing_only_after_a_search() {
+        let folders = |list: &str| Some(std::ffi::OsString::from(list));
+        assert!(installed("sh", folders("/nowhere:/bin")));
+        assert!(!installed("no-such-tool", folders("/usr/bin:/bin")));
+        assert!(installed("no-such-tool", None));
     }
 
     #[test]
