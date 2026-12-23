@@ -385,6 +385,7 @@ test("same team assignment recovery preserves live unsaved edits and assets with
     readStoredSession: () => ({ id: "session", contest_id: "contest" }),
     getSession: async () => ({ uid: "session", status: "active", phase: "running" }),
     unauthorizedAtRef: { current: null },
+    resumeCountRef: {},
     desktopTeamRoom: true,
     nativeTeamUnsupported: false,
     teamProbeResult: null,
@@ -452,6 +453,7 @@ test("unsupported native client loads no paper until the probe proves a solo con
         return { uid: "session", status: "pending", phase: "running" };
       },
       unauthorizedAtRef: { current: null },
+      resumeCountRef: {},
       desktopTeamRoom: false,
       nativeTeamUnsupported: true,
       teamProbeResult: result,
@@ -526,6 +528,7 @@ function nativeLoadFixture({
     teamDeferPassesRef: deferPasses,
     TEAM_WRONG_CONTEST_MESSAGE,
     unauthorizedAtRef,
+    resumeCountRef: {},
     onUnauthorized: (firstAt, now) => ({ firstAt: firstAt ?? now, signedOut: false }),
     AUTH_RECHECK_MS: 0,
     redirectAfterRelease: async (route) => reads.push(route),
@@ -677,6 +680,7 @@ test("a team lobby wrong-contest status shows the sign-in screen and reads nothi
         return { uid: "session", status: "pending", phase: "running" };
       },
       unauthorizedAtRef: { current: null },
+      resumeCountRef: {},
       desktopTeamRoom: true,
       nativeTeamUnsupported: false,
       teamProbeResult: null,
@@ -1042,6 +1046,7 @@ function paperFixture(overrides) {
       return firstReply;
     },
     unauthorizedAtRef: { current: null },
+    resumeCountRef: {},
     desktopTeamRoom: true,
     nativeTeamUnsupported: false,
     teamProbeResult: null,
