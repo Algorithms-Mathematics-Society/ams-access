@@ -37,6 +37,13 @@ test("a blank window has one colour", () => {
   assert.equal(countColours(png(2, [[0, 1, 2, 3, 1, 2, 3]]), 1), 1);
 });
 
+test("leaves out the edges, where a window has colours of its own", () => {
+  const row = (...greys) => [0, ...greys.flatMap((grey) => [grey, grey, grey])];
+  const picture = png(4, [row(9, 8, 7, 6), row(5, 1, 1, 4), row(3, 1, 1, 2), row(6, 7, 8, 9)]);
+  assert.equal(countColours(picture, 1), 9);
+  assert.equal(countColours(picture, 1, { top: 0.25, bottom: 0.25, sides: 0.25 }), 1);
+});
+
 test("refuses what it cannot read instead of guessing", () => {
   assert.throws(() => countColours(Buffer.from("GIF89a..")), /not a PNG/);
   assert.throws(() => countColours(png(1, [[0, 1, 2, 3]], { interlace: 1 })), /unsupported/);

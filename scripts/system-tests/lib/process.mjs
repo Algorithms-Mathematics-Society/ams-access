@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export { sleep };
@@ -12,10 +13,12 @@ export function run(command, args = [], options = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env, cwd, windowsHide: true });
     const output = { stdout: "", stderr: "" };
-    let timedOut = false;
+    const shown = [command, ...args].join(" ").slice(0, 200);
+    // Settle at once: a program the command started may keep its output open.
     const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
+      const said = (output.stderr || output.stdout).trim().slice(-500);
+      reject(new Error(`${shown}: no end within ${timeoutMs} ms${said && `: ${said}`}`));
+      stop(child, command);
     }, timeoutMs);
     for (const name of ["stdout", "stderr"]) {
       child[name].setEncoding("utf8").on("data", (text) => (output[name] += text));
@@ -28,13 +31,21 @@ export function run(command, args = [], options = {}) {
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      const shown = [command, ...args].join(" ").slice(0, 200);
-      if (timedOut) reject(new Error(`${shown}: no end within ${timeoutMs} ms`));
-      else if (code !== 0 && !allowFailure) {
+      if (code !== 0 && !allowFailure) {
         reject(new Error(`${shown}: exit ${code}: ${(output.stderr || output.stdout).trim()}`));
       } else resolve({ code, ...output });
     });
   });
+}
+
+/** sudo runs as root, so only root may end it. It passes the signal on to what it runs. */
+function stop(child, command) {
+  if (path.basename(command) === "sudo") {
+    const kill = ["-n", "/bin/kill", "-TERM", String(child.pid)];
+    spawn(command, kill, { stdio: "ignore" }).on("error", () => {});
+  } else child.kill("SIGKILL");
+  child.stdout.destroy();
+  child.stderr.destroy();
 }
 
 /**

@@ -12,6 +12,9 @@ export class Checks {
   #results = new Map();
   #log;
 
+  /** Called with the id of a check that just failed, to keep what explains it. */
+  onFailure = async () => {};
+
   /**
    * @param {Record<string, string>} plan check id to what it proves
    * @param {Record<string, string>} allowedSkips check id to why a hosted machine may not show it
@@ -36,6 +39,9 @@ export class Checks {
       return true;
     } catch (error) {
       this.#record(id, "failed", error?.message ?? String(error), started);
+      await Promise.resolve(id)
+        .then(this.onFailure)
+        .catch((problem) => this.#log(`no evidence kept for ${id}: ${problem.message}`));
       return false;
     }
   }
@@ -49,6 +55,14 @@ export class Checks {
       return;
     }
     this.#record(id, "skipped", `${reason} Observed: ${observed}`);
+  }
+
+  /** Record what can no longer be tried, and why. Checks that have a result keep it. */
+  block(ids, why) {
+    for (const id of ids) {
+      if (!(id in this.#plan)) throw new Error(`undeclared check: ${id}`);
+      if (!this.#results.has(id)) this.#record(id, "failed", `not tried: ${why}`);
+    }
   }
 
   /** Everything declared, with checks that were never reached counted as failed. */

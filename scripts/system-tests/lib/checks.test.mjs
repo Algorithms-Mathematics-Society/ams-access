@@ -45,6 +45,31 @@ test("a failing check is recorded and reported, not thrown", async () => {
   assert.equal(checks.report().checks[0].evidence, "no window");
 });
 
+test("a failing check keeps its evidence, and trouble with that changes nothing", async () => {
+  const checks = new Checks({ a: "first", b: "second", c: "third" }, {}, quiet);
+  const asked = [];
+  checks.onFailure = async (id) => {
+    asked.push(id);
+    if (id === "b") throw new Error("no screen");
+  };
+  const fail = () => Promise.reject(new Error("no window"));
+  assert.equal(await checks.run("a", fail), false);
+  assert.equal(await checks.run("b", fail), false);
+  assert.equal(await checks.run("c", quiet), true);
+  assert.deepEqual(asked, ["a", "b"]);
+  assert.equal(checks.report().totals.failed, 2);
+});
+
+test("what can no longer be tried fails with the reason, and results stay", async () => {
+  const checks = new Checks({ a: "first", b: "second" }, {}, quiet);
+  await checks.run("a", () => "seen");
+  checks.block(["a", "b"], "the app is gone");
+  const [first, second] = checks.report().checks;
+  assert.equal(first.outcome, "passed");
+  assert.deepEqual([second.outcome, second.evidence], ["failed", "not tried: the app is gone"]);
+  assert.throws(() => checks.block(["x"], "why"), /undeclared/);
+});
+
 test("undeclared and repeated checks are programming errors", async () => {
   const checks = new Checks({ a: "first" }, {}, quiet);
   await checks.run("a", quiet);

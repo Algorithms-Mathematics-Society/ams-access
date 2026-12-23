@@ -16,6 +16,15 @@ test("a command that hangs is ended", async () => {
   await assert.rejects(hang, /no end within 200 ms/);
 });
 
+test("a command that hangs is given up even when its child keeps the output open", async () => {
+  const child =
+    "spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: 'inherit' })";
+  const code = `console.error("asking"); require("child_process").${child}; setInterval(() => {}, 1000)`;
+  const began = Date.now();
+  await assert.rejects(node(code, { timeoutMs: 1_000 }), /no end within 1000 ms: asking/);
+  assert.ok(Date.now() - began < 2_500);
+});
+
 test("a missing command is an error even when failure is allowed", async () => {
   await assert.rejects(run("ams-no-such-command", [], { allowFailure: true }), /ENOENT/);
 });

@@ -15,7 +15,7 @@ function runBody(body, { timeoutMs = 5_000 } = {}) {
     file,
     `import { runSuite } from ${JSON.stringify(suite)};
      await runSuite({ suite: "example", plan: { a: "first" }, timeoutMs: ${timeoutMs},
-       body: async ({ checks, defer }) => { ${body} } });`
+       body: async ({ checks, attempt, defer }) => { ${body} } });`
   );
   const env = { ...process.env, SYSTEM_TEST_ARTEFACTS: dir, GITHUB_STEP_SUMMARY: "" };
   const { status, stdout, stderr } = spawnSync(process.execPath, [file], { env, encoding: "utf8" });
@@ -39,6 +39,17 @@ test("an error outside the checks fails the job", () => {
   const { status, report } = runBody(`await checks.run("a", () => {}); throw new Error("lost");`);
   assert.equal(status, 1);
   assert.match(report.problems[0], /lost/);
+});
+
+test("a part that breaks fails the run and its checks, and the next part still runs", () => {
+  const { status, stdout, report } = runBody(
+    `const value = await attempt("part one", () => { throw new Error("lost"); }, ["a"]);
+     console.log("part two", value, await attempt("part two", () => 2));`
+  );
+  assert.equal(status, 1);
+  assert.match(stdout, /part two undefined 2/);
+  assert.match(report.problems[0], /^part one: Error: lost/);
+  assert.equal(report.checks[0].evidence, "not tried: part one: lost");
 });
 
 test("cleanup runs in reverse order, also after a timeout", () => {

@@ -7,8 +7,9 @@ const CHANNELS = { 2: 3, 6: 4 };
  * How many different colours a screenshot has, looking at every `step`th pixel.
  * A page that never painted is one flat colour. Reads the PNG kinds that
  * screenshots come in: 8 or 16 bits, with or without alpha, not interlaced.
+ * `inset` leaves out that share of the height or width at each edge.
  */
-export function countColours(png, step = 7) {
+export function countColours(png, step = 7, { top = 0, bottom = 0, sides = 0 } = {}) {
   if (png.subarray(0, 8).toString("hex") !== SIGNATURE) throw new Error("not a PNG file");
   let header;
   const data = [];
@@ -34,10 +35,12 @@ export function countColours(png, step = 7) {
   for (let y = 0; y < height; y++) {
     const start = y * (rowBytes + 1);
     const row = unfilter(raw[start], raw.subarray(start + 1, start + 1 + rowBytes), above);
+    above = row;
+    if (y < height * top || y >= height * (1 - bottom)) continue;
     for (let x = y % step; x < width; x += step) {
+      if (x < width * sides || x >= width * (1 - sides)) continue;
       colours.add(row.toString("hex", x * pixelBytes, (x + 1) * pixelBytes));
     }
-    above = row;
   }
   return colours.size;
 
