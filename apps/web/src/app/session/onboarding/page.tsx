@@ -958,7 +958,8 @@ export default function OnboardingPage() {
                 ...mediaFacts,
                 activateKeyboard: true,
               }),
-            45000,
+            // 20 s scan, 34 s keyboard check and 9 s network check at most.
+            65000,
             async () => {
               await invokeStrict("disable_keyboard_intercept");
             }

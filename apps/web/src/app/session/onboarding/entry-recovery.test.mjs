@@ -185,7 +185,7 @@ test("real final entry prevents overlapping native scans and allows a fresh scan
   });
   const first = f.finalize();
   await flushUntil(() => scans === 1);
-  f.time.fire(45_000);
+  f.time.fire(65_000);
   await first;
   assert.equal(scans, 1);
   assert.equal(f.state.sessions, 0);
