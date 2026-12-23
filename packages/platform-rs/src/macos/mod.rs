@@ -1787,6 +1787,10 @@ pub fn network_helper_outdated() -> bool {
 /// `/Library/PrivilegedHelperTools` is made first: a Mac may lack it until some
 /// app has installed a helper, and `install` does not create it.
 ///
+/// `bootout` can return while launchd is still taking the old helper down, and
+/// `bootstrap` then fails: the candidate would have to enter the password again.
+/// So the script waits for the old one to be gone, 10 s at most.
+///
 /// Both copy operations and `launchctl bootstrap` require root, so this function
 /// uses `osascript` to request administrator credentials via the standard macOS
 /// auth dialog. The dialog shows the reason string so the candidate understands
@@ -1809,7 +1813,7 @@ set plistDest to "{HELPER_PLIST_DEST}"
 set configDir to "{HELPER_CONFIG_DIR}"
 set clientConfig to "{HELPER_CLIENT_CONFIG_DEST}"
 set helperSocket to "{HELPER_SOCKET}"
-do shell script "/bin/mkdir -p " & quoted form of configDir & " /Library/PrivilegedHelperTools /Library/LaunchDaemons && (/bin/launchctl bootout system " & quoted form of plistDest & " 2>/dev/null || true) && /bin/rm -f " & quoted form of helperSocket & " && /usr/bin/install -o root -g wheel -m 755 " & quoted form of helperBinary & " " & quoted form of helperDest & " && /usr/bin/install -o root -g wheel -m 644 " & quoted form of plistSource & " " & quoted form of plistDest & " && /usr/bin/printf '%s\n' " & quoted form of clientBinary & " > " & quoted form of clientConfig & " && /usr/sbin/chown root:wheel " & quoted form of clientConfig & " && /bin/chmod 644 " & quoted form of clientConfig & " && /bin/launchctl bootstrap system " & quoted form of plistDest with administrator privileges with prompt "AMS Access needs to install a network component to restrict internet access during the exam. Enter your Mac password to continue.""#
+do shell script "/bin/mkdir -p " & quoted form of configDir & " /Library/PrivilegedHelperTools /Library/LaunchDaemons && (/bin/launchctl bootout system " & quoted form of plistDest & " 2>/dev/null || true) && (n=0; while [ $n -lt 50 ] && /bin/launchctl print system/com.ams.access.networkhelper >/dev/null 2>&1; do n=$((n+1)); /bin/sleep 0.2; done; true) && /bin/rm -f " & quoted form of helperSocket & " && /usr/bin/install -o root -g wheel -m 755 " & quoted form of helperBinary & " " & quoted form of helperDest & " && /usr/bin/install -o root -g wheel -m 644 " & quoted form of plistSource & " " & quoted form of plistDest & " && /usr/bin/printf '%s\n' " & quoted form of clientBinary & " > " & quoted form of clientConfig & " && /usr/sbin/chown root:wheel " & quoted form of clientConfig & " && /bin/chmod 644 " & quoted form of clientConfig & " && /bin/launchctl bootstrap system " & quoted form of plistDest with administrator privileges with prompt "AMS Access needs to install a network component to restrict internet access during the exam. Enter your Mac password to continue.""#
     );
 
     let out = Command::new("osascript")
