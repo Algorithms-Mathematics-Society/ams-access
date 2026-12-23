@@ -381,17 +381,14 @@ const K_CG_SESSION_EVENT_TAP: u32 = 1;
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
 // CGEventTapOptions, 0 = active intercepting tap (not passive observer)
 const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
-// CGEventType values for trackpad gesture events (matches NSEventType* values)
-const CG_EVENT_GESTURE: u32 = 29; // NSEventTypeGesture , begin/end of any gesture
-const CG_EVENT_SWIPE: u32 = 31; // NSEventTypeSwipe   , 3/4-finger space-switch swipe
 
-// CGEventMask bits, keyboard + gesture/swipe (so the tap sees swipes too)
+// What the tap receives. Keys only: moving, clicking, scrolling and the trackpad
+// gestures (event types 29 to 34) never pass through this process, so no fault or
+// delay here can take the pointer from the candidate. Swipes between Spaces and
+// Mission Control are held back by the presentation options, see kiosk_window.rs.
 const KB_EVENT_MASK: u64 =
     (1u64 << CG_EVENT_KEY_DOWN) | (1u64 << CG_EVENT_KEY_UP) | (1u64 << CG_EVENT_FLAGS_CHANGED);
-const FULL_LOCK_MASK: u64 = KB_EVENT_MASK
-    | (1u64 << CG_EVENT_GESTURE)
-    | (1u64 << CG_EVENT_SWIPE)
-    | (1u64 << CG_EVENT_SYSTEM_DEFINED);
+const FULL_LOCK_MASK: u64 = KB_EVENT_MASK | (1u64 << CG_EVENT_SYSTEM_DEFINED);
 
 use keyboard_policy::{FLAG_CMD, FLAG_CTRL, FLAG_OPT, FLAG_SHIFT, VK_FN};
 
@@ -591,11 +588,6 @@ unsafe fn kb_tap_should_block(event_type: u32, event: *mut c_void) -> bool {
     // onboarding kept a tap that swallowed Cmd+Q and the rest with no test
     // running. Outside a lockdown the tap passes everything through.
     if !INTERCEPT_ACTIVE.load(Ordering::Relaxed) || !LOCKDOWN_ACTIVE.load(Ordering::Relaxed) {
-        return false;
-    }
-    // Layer 2: swallow 3/4-finger swipe and gesture events so WindowServer
-    // never sees them and cannot switch spaces or open Mission Control.
-    if event_type == CG_EVENT_SWIPE || event_type == CG_EVENT_GESTURE {
         return false;
     }
     // Media, brightness, volume and power keys. All of them, rather than
@@ -984,7 +976,7 @@ pub fn enable_keyboard_intercept() -> KeyboardInterceptResult {
                 K_CG_HID_EVENT_TAP,
                 K_CG_HEAD_INSERT_EVENT_TAP,
                 K_CG_EVENT_TAP_OPTION_DEFAULT,
-                FULL_LOCK_MASK, // includes gesture/swipe bits for space-switch prevention
+                FULL_LOCK_MASK,
                 kb_tap_callback,
                 std::ptr::null_mut(),
             );
