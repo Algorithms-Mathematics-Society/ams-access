@@ -49,6 +49,9 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
 
   const server = http.createServer(async (request, response) => {
     response.setHeader("access-control-allow-origin", "*");
+    // Each request on a connection of its own: the network lockdown of macOS cuts
+    // connections that were open before it, and with one the answer would be lost.
+    response.setHeader("connection", "close");
     const route = routes[request.url];
     if (request.method !== "POST" || !route) return response.writeHead(404).end();
     const chunks = [];

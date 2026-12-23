@@ -28,6 +28,27 @@ export function tcpAnswers(host, port, timeoutMs) {
   }, timeoutMs);
 }
 
+/** A connection between two programs on this Mac that stays open, here with ourselves. */
+export async function openLoopback() {
+  const server = net.createServer((socket) => socket.on("error", () => {}).pipe(socket));
+  await new Promise((resolve, reject) => {
+    server.once("error", reject).listen(0, "127.0.0.1", resolve);
+  });
+  const socket = net.connect(server.address().port, "127.0.0.1").on("error", () => {});
+  return {
+    answers: () =>
+      answered((finish) => {
+        const got = () => finish(true);
+        socket.once("data", got).write("?");
+        return () => socket.off("data", got);
+      }),
+    close: () => {
+      socket.destroy();
+      server.close();
+    },
+  };
+}
+
 /** Whether `server` answers a DNS question over UDP. */
 export function dnsAnswers(server, name = `${randomBytes(6).toString("hex")}.example.com`) {
   return answered((finish) => {

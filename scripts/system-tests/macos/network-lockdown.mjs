@@ -24,7 +24,7 @@ import {
   prepareScreenState,
   startApp,
 } from "./mac-app.mjs";
-import { dnsAnswers, openConnection, tcpAnswers } from "./network-probe.mjs";
+import { dnsAnswers, openConnection, openLoopback, tcpAnswers } from "./network-probe.mjs";
 import {
   chooseTargets,
   parseResolvers,
@@ -209,6 +209,9 @@ await runSuite({
     const whileLocked = async () => {
       const token = "system-test-phase-1";
       const request = enable(token, await peers());
+      const loopback = await openLoopback();
+      defer("close the connection on this Mac", loopback.close);
+      expect(await loopback.answers(), "a connection on this Mac itself does not answer");
       const engaged = await checks.run("lockdown.engages", async () => {
         const answer = await askHelper(request);
         expect(answer.ok, JSON.stringify(answer));
@@ -220,9 +223,12 @@ await runSuite({
         expect(await tcpAnswers(allowed.ip, 443), `${allowed.ip} did not answer`)
       );
       if (open.allowed) {
-        await checks.run("lockdown.open-connection", async () =>
-          expect(await open.allowed.answers(), "the open connection stopped answering")
-        );
+        await checks.run("lockdown.open-connection", async () => {
+          expect(await open.allowed.answers(), "the open connection stopped answering");
+          // Not promised to anyone, but it explains a program that stalls.
+          const local = (await loopback.answers()) ? "still answers" : "stopped answering";
+          return `an older connection between programs on this Mac ${local}`;
+        });
       } else checks.block(["lockdown.open-connection"], "no connection was open before");
       await checks.run("lockdown.blocked-host", async () =>
         expect(!(await tcpAnswers(blocked.ip, 443)), `${blocked.ip} still answers`)

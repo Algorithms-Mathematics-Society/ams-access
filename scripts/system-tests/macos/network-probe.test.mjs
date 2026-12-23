@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import test from "node:test";
-import { dnsQuestion, isAnswerTo, tcpAnswers } from "./network-probe.mjs";
+import { dnsQuestion, isAnswerTo, tcpAnswers, openLoopback } from "./network-probe.mjs";
 
 test("asks a well formed question for an address", () => {
   const question = dnsQuestion("ab.example");
@@ -29,4 +29,11 @@ test("tells an open port from a closed one", async () => {
   assert.equal(await tcpAnswers("127.0.0.1", port), true);
   await new Promise((resolve) => server.close(resolve));
   assert.equal(await tcpAnswers("127.0.0.1", port), false);
+});
+
+test("a connection on this machine answers, again and again, until it is closed", async () => {
+  const loopback = await openLoopback();
+  assert.equal(await loopback.answers(), true);
+  assert.equal(await loopback.answers(), true);
+  loopback.close();
 });

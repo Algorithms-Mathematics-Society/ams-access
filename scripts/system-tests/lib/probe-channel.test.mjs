@@ -71,6 +71,17 @@ test("a value kept by one page can be read by the next one", async () => {
   }
 });
 
+test("no connection to the page outlives its answer", async () => {
+  const channel = await openProbeChannel({ port: 0 });
+  try {
+    const url = `http://localhost:${channel.port}/hello`;
+    const answer = await fetch(url, { method: "POST", body: "{}" });
+    assert.equal(answer.headers.get("connection"), "close");
+  } finally {
+    await channel.close();
+  }
+});
+
 test("a restarted app is a new page, and a lost command does not reach it", async () => {
   const channel = await openProbeChannel({ port: 0, pollMs: 50 });
   const seen = [];
