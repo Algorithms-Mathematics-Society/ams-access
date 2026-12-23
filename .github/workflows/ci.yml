@@ -618,8 +618,11 @@ jobs:
     # Run through `docker run` rather than a `container:` job: a bare
     # ubuntu:22.04 image lacks what the JS actions need, and an install smoke
     # that fails for runner-infrastructure reasons teaches nobody anything.
+    # Each of these jobs needs the installer of its own system only, so it also
+    # runs when another system's bundle failed or never got a runner. Without its
+    # own installer the download fails and says so.
     needs: bundle-smoke
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-22.04
     name: Deb install smoke
     timeout-minutes: 25
@@ -674,6 +677,7 @@ jobs:
 
   rpm-install-smoke:
     needs: bundle-smoke
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     name: RPM install smoke (Fedora 43)
@@ -718,7 +722,7 @@ jobs:
     # Starts the real app on a real Mac. Until this job existed the macOS code
     # was compiled and unit tested, and first ran on a candidate's computer.
     needs: bundle-smoke
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: macos-latest
     name: System test (macOS app)
     timeout-minutes: 20
@@ -755,7 +759,7 @@ jobs:
     # Its own job, because it takes the network away: an independent root process
     # gives it back after eight minutes, and the step below does so in any case.
     needs: bundle-smoke
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: macos-latest
     name: System test (macOS network lockdown)
     timeout-minutes: 20
@@ -795,7 +799,7 @@ jobs:
   system-windows-app:
     # Starts the installed app on Windows, and takes it through a lockdown.
     needs: bundle-smoke
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: windows-latest
     name: System test (Windows app)
     timeout-minutes: 20
@@ -832,7 +836,7 @@ jobs:
   system-windows-installers:
     # Installs, upgrades from the public releases and removes both installers.
     needs: bundle-smoke
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: windows-latest
     name: System test (Windows installers)
     timeout-minutes: 30
