@@ -66,6 +66,14 @@ impl Coordinator {
         result
     }
 
+    /// Change the rules of the engagement behind `ticket`, or `None` when it was
+    /// released meanwhile. Unlike `apply`, a failure asks for no recovery: the
+    /// helper keeps the rules that were up.
+    pub fn adjust<T>(&self, ticket: u64, operation: impl FnOnce() -> T) -> Option<T> {
+        let _guard = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
+        (self.ticket() == Ok(ticket)).then(operation)
+    }
+
     // Invalidate before waiting: an older DNS request must not get admitted
     // after this cleanup. An already-admitted helper operation finishes first.
     pub fn invalidate(&self) {
@@ -139,6 +147,21 @@ mod tests {
         state.restore(|| Ok(())).unwrap();
         assert!(!state.recovery_pending());
         assert!(state.ticket().is_ok());
+    }
+
+    #[test]
+    fn a_live_lockdown_can_be_adjusted_until_it_is_released() {
+        let state = Coordinator::new();
+        let ticket = state.ticket().unwrap();
+        state
+            .apply(ticket, Instant::now() + Duration::from_secs(1), || Ok(()))
+            .unwrap();
+        assert_eq!(state.adjust(ticket, || "failed"), Some("failed"));
+        assert!(!state.recovery_pending());
+        state.invalidate();
+        assert_eq!(state.adjust(ticket, || panic!("during a release")), None);
+        state.restore(|| Ok(())).unwrap();
+        assert_eq!(state.adjust(ticket, || panic!("after a release")), None);
     }
 
     #[test]

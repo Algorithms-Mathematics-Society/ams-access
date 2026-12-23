@@ -8,6 +8,8 @@ mod keyboard_probe;
 #[cfg(any(target_os = "linux", test))]
 mod keyboard_recovery;
 #[cfg(target_os = "linux")]
+mod linux_allowlist;
+#[cfg(target_os = "linux")]
 mod linux_display_backend;
 #[cfg(any(target_os = "linux", test))]
 mod linux_media_permission;
@@ -38,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future as _;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -3496,32 +3498,14 @@ async fn enable_network_lockdown(
         let ticket = LINUX_NETWORK.ticket()?;
         let deadline = Instant::now() + Duration::from_secs(8);
         tauri::async_runtime::spawn_blocking(move || {
-            let mut ips = Vec::new();
-            for domain in allowed_domains {
-                if let Ok(ip) = domain.parse::<std::net::IpAddr>() {
-                    let ip = ip.to_string();
-                    if !ips.contains(&ip) {
-                        ips.push(ip);
-                    }
-                } else if let Ok(addresses) = (domain.as_str(), 443).to_socket_addrs() {
-                    for address in addresses {
-                        let ip = address.ip().to_string();
-                        if !ips.contains(&ip) {
-                            ips.push(ip);
-                        }
-                    }
-                }
-            }
             // DNS-only destinations must never turn an unresolved API allowlist
             // into a successful lockdown that prevents reaching the contest.
-            let mut ips = network_allowlist::with_reviewed_voice_relay(ips)?;
-            for ns in resolv_conf_nameservers() {
-                if !ips.contains(&ns) {
-                    ips.push(ns);
-                }
-            }
+            let ips = network_allowlist::with_reviewed_voice_relay(linux_allowlist::addresses(
+                ticket,
+                &allowed_domains,
+            ))?;
             LINUX_NETWORK.apply(ticket, deadline, || {
-                platform_rs::linux::enable_network_lockdown(&ips).map(|_| true)
+                linux_allowlist::engage(ticket, allowed_domains, ips).map(|()| true)
             })
         })
         .await

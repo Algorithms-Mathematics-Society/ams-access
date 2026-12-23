@@ -1939,6 +1939,23 @@ fn configured_nameservers() -> Vec<String> {
 }
 
 pub fn enable_network_lockdown(allowed_ips: &[String]) -> Result<(), String> {
+    let nameservers = configured_nameservers();
+    let resolvers: Vec<String> = allowed_ips
+        .iter()
+        .filter_map(|ip| ip.parse::<std::net::IpAddr>().ok())
+        .map(|address| address.to_string())
+        .filter(|address| nameservers.contains(address))
+        .collect();
+    enable_scoped_network_lockdown(allowed_ips, &resolvers)
+}
+
+/// Like `enable_network_lockdown`, for a caller that knows which addresses are
+/// DNS servers. The helper opens only the DNS ports of `resolvers`, also when
+/// they are in `allowed_ips`.
+pub fn enable_scoped_network_lockdown(
+    allowed_ips: &[String],
+    resolvers: &[String],
+) -> Result<(), String> {
     // Old helpers cannot promise resolver scoping/recovery validation. Updating
     // is required for new enforcement; legacy disable remains usable.
     network_helper_status().map_err(|error| format!("network_helper_update_required: {error}"))?;
@@ -1955,22 +1972,20 @@ pub fn enable_network_lockdown(allowed_ips: &[String]) -> Result<(), String> {
         .map_err(|e| format!("cannot store network recovery token: {e}"))?;
     *slot = Some(token.clone());
 
-    // Split out the resolvers so the helper can restrict them to DNS ports.
-    // They stay in `ips` as well: an older helper ignores `resolvers`, and
-    // dropping them from `ips` would leave that helper with no DNS at all,
-    // failing the exam shut rather than merely leaving it as wide as before.
-    let nameservers = configured_nameservers();
-    let resolvers: Vec<&String> = allowed_ips
-        .iter()
-        .filter(|ip| {
-            ip.parse::<std::net::IpAddr>()
-                .is_ok_and(|address| nameservers.contains(&address.to_string()))
-        })
-        .collect();
+    // The resolvers go into `ips` as well: an older helper ignores `resolvers`,
+    // and without them it would be left with no DNS at all, failing the exam
+    // shut rather than merely leaving it as wide as before.
+    let mut ips = allowed_ips.to_vec();
+    ips.extend(
+        resolvers
+            .iter()
+            .filter(|ip| !allowed_ips.contains(ip))
+            .cloned(),
+    );
 
     let request = serde_json::json!({
         "cmd": "enable",
-        "ips": allowed_ips,
+        "ips": ips,
         "resolvers": resolvers,
         "token": token,
     })
