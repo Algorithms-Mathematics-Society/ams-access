@@ -80,6 +80,8 @@ function harness(random = 0.5) {
   const activeContestIdRef = { current: "contest-A" };
   const unauthorizedAtRef = { current: null };
   const clock = { now: Date.now() };
+  const opened = clock.now;
+  const wall = { jump: 0 };
   class ProctorApiError extends Error {
     constructor(status, code = "") {
       super(`HTTP ${status}`);
@@ -156,7 +158,8 @@ function harness(random = 0.5) {
       timer.cancelled = true;
     },
     Math: { random: () => random, floor: Math.floor },
-    Date: { now: () => clock.now, parse: Date.parse },
+    Date: { now: () => clock.now + wall.jump, parse: Date.parse },
+    performance: { now: () => performance.now() + clock.now - opened },
     unauthorizedAtRef,
     onUnauthorized,
     AUTH_RECHECK_MS,
@@ -181,6 +184,7 @@ function harness(random = 0.5) {
     retryBeatRef,
     authRefusedRef,
     clock,
+    wall,
     state,
     start(browserOnline) {
       const scope = { ...bindings, browserOnline, contest: state.contest };
@@ -985,4 +989,14 @@ test("while the browser says offline the server is still asked every few seconds
   assert.equal(h.state.browserOnline, true);
   assert.deepEqual(waiting(h), []);
   stopOffline();
+});
+
+test("a computer clock that jumps between two refusals does not sign the candidate out", async () => {
+  const h = harness();
+  h.start(true);
+  h.requests[0].reject(new h.ProctorApiError(401));
+  await flush();
+  h.wall.jump = 60 * 60 * 1000;
+  h.authRefusedRef.current(new h.ProctorApiError(401));
+  assert.deepEqual(h.redirects, [], "the pause between the two has not passed");
 });

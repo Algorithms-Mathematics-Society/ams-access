@@ -126,7 +126,7 @@ for (const over of [true, false]) {
       contestId: "contest-1",
       sittingOverRef,
       lastFocusLossRef: { current: 0 },
-      Date,
+      performance: { now: () => 5_000 },
       recordProctorSignal,
       signalDeps: c.signalDeps,
       document: { hidden: false, addEventListener() {}, removeEventListener() {} },
@@ -206,7 +206,7 @@ for (const over of [true, false]) {
       contestId: "contest-1",
       sittingOverRef,
       lastStatementCopyRef: { current: 0 },
-      Date,
+      performance: { now: () => 5_000 },
       String,
       Element,
       recordProctorSignal,
@@ -882,4 +882,33 @@ test("setup records each incident once, through the proctoring stream", () => {
     /kind: gate\.eventKind,[\s\S]{0,300}\.\.\.\(gate\.violation && \{ severity: "warning" \}\)/
   );
   assert.equal(page.match(/kind: "lockdown_failed"/g)?.length, 1);
+});
+
+test("leaving the window is still recorded after the computer's clock was set back", () => {
+  const c = channels();
+  const listeners = {};
+  let sinceLoad = 5_000;
+  let wall = 1_800_000_000_000;
+  runEffect('reportFocusLoss("window_blur")', {
+    entryReady: true,
+    contestId: "contest-1",
+    sittingOverRef: { current: false },
+    lastFocusLossRef: { current: 0 },
+    performance: { now: () => sinceLoad },
+    Date: { now: () => wall },
+    recordProctorSignal,
+    signalDeps: c.signalDeps,
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    window: {
+      addEventListener: (type, fn) => (listeners[type] = fn),
+      removeEventListener() {},
+      __TAURI__: c.bridge,
+    },
+  });
+  listeners.blur();
+  listeners.blur();
+  sinceLoad += 2_000;
+  wall -= 60 * 60 * 1000;
+  listeners.blur();
+  assert.equal(c.native.length + c.queued.length, 2, "one per switch, whatever the clock says");
 });

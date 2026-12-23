@@ -2434,7 +2434,7 @@ export default function ContestPageClient() {
         return;
       }
       if (error instanceof ProctorApiError && error.status === 401) {
-        const step = onUnauthorized(unauthorizedAtRef.current, Date.now());
+        const step = onUnauthorized(unauthorizedAtRef.current, performance.now());
         unauthorizedAtRef.current = step.firstAt;
         if (step.signedOut) {
           void redirectAfterRelease("/login");
@@ -2919,10 +2919,10 @@ export default function ContestPageClient() {
       if (caught instanceof ProctorApiError && caught.status === 429) {
         // A live countdown: "Please wait ~300s" was a number to do sums with.
         // Stops when the candidate runs again or switches problem.
-        const until = Date.now() + (caught.retryAfterSeconds || 5) * 1000;
+        const until = performance.now() + (caught.retryAfterSeconds || 5) * 1000;
         const code = caught.code;
         const tick = () => {
-          const left = (until - Date.now()) / 1000;
+          const left = (until - performance.now()) / 1000;
           if (runVisit !== runVisitRef.current) return clearInterval(timer);
           if (left <= 0) {
             clearInterval(timer);
@@ -4277,7 +4277,7 @@ export default function ContestPageClient() {
     // AUTH-1: one 401 is provisional; it signs out only if it repeats after a
     // recheck (see `auth-loss.ts`). Every 401 path here goes through this.
     const unauthorized = (caught: ProctorApiError) => {
-      const step = onUnauthorized(unauthorizedAtRef.current, Date.now());
+      const step = onUnauthorized(unauthorizedAtRef.current, performance.now());
       unauthorizedAtRef.current = step.firstAt;
       if (step.signedOut) {
         authExpired = true;
@@ -5389,7 +5389,7 @@ export default function ContestPageClient() {
     const reportFocusLoss = (detail: "document_hidden" | "window_blur") => {
       // The candidate's own machine again: the device has been released.
       if (sittingOverRef.current) return;
-      const now = Date.now();
+      const now = performance.now();
       if (now - lastFocusLossRef.current < 1000) return;
       lastFocusLossRef.current = now;
       // Leaving the exam window is the least ambiguous signal this app
@@ -5433,7 +5433,7 @@ export default function ContestPageClient() {
       const anchorEl = anchor instanceof Element ? anchor : (anchor?.parentElement ?? null);
       if (!anchorEl?.closest(".pb-body")) return;
 
-      const now = Date.now();
+      const now = performance.now();
       if (now - lastStatementCopyRef.current < 1000) return;
       lastStatementCopyRef.current = now;
 
