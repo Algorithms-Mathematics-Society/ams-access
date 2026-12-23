@@ -134,6 +134,11 @@ test("a layer keeps the asked side and alignment, and stays inside the window", 
   assert.deepEqual(spot("self-block-start", { ...at, top: 5, bottom: 35 }), [120, 35]);
   assert.deepEqual(spot("self-block-end", { ...at, top: 760, bottom: 790 }), [120, 740]);
   assert.deepEqual(spot("self-block-end", { ...at, left: 1240, right: 1280 }), [1220, 330]);
+  // No room on either side: over the button, never out of the window.
+  assert.deepEqual(spot("self-block-end", at, 60, 480), [120, 320]);
+  assert.deepEqual(spot("self-block-start", at, 60, 480), [120, 0]);
+  assert.deepEqual(spot("self-block-end", at, 60, 900), [120, 0]);
+  assert.deepEqual(spot("self-inline-end", { ...at, left: 600, right: 700 }, 700), [580, 305]);
   // A menu that the library pulls up over its button counts with that margin.
   assert.deepEqual(spot("self-block-end", { ...at, top: 760, bottom: 790 }, 60, -90), [120, 790]);
 });

@@ -24,7 +24,11 @@ function beside({ from, to }: Edges, before: boolean, size: number, room: number
   const fitsBefore = from >= size;
   const fitsAfter = to + size <= room;
   const goesBefore = before ? fitsBefore || !fitsAfter : fitsBefore && !fitsAfter;
-  return goesBefore ? from - size : to;
+  const start = goesBefore ? from - size : to;
+  if (fitsBefore || fitsAfter) return start;
+  // Too big for either side: over the button rather than out of the window,
+  // where nobody could reach the rest of it. The start of it wins.
+  return Math.max(0, Math.min(start, room - size));
 }
 
 /** Along the button: centred, or lined up with one of its ends, inside the window. */
