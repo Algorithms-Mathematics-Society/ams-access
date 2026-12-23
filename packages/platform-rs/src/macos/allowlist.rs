@@ -7,7 +7,7 @@
 //! every locked Mac off). So the resolvers are allowed, and both are looked up
 //! again every few seconds while the lockdown is live.
 
-use super::dns_servers::{all, blocked_by_lockdown};
+use super::dns_servers::{all, blocked_by_lockdown, ipv6_only};
 use crate::process_runner::CommandDeadlineExt;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::process::Command;
@@ -41,18 +41,10 @@ pub(super) fn live() -> bool {
         .is_some()
 }
 
-/// Every allowed domain resolved to IPs, plus the system's DNS resolvers.
+/// Every allowed domain resolved to IPs. Without the DNS servers, which
+/// `enable_and_follow` reads itself: a list of nothing but DNS servers must not
+/// pass for a working lockdown.
 pub fn resolve_allowlist(domains: &[String]) -> Vec<String> {
-    let ips = resolve_domains(domains);
-    // Resolvers only when the API itself resolved: a list of nothing but DNS
-    // servers must not pass for a working lockdown.
-    if ips.is_empty() {
-        return Vec::new();
-    }
-    merged(&ips, &dns_resolvers())
-}
-
-fn resolve_domains(domains: &[String]) -> Vec<String> {
     let mut ips: Vec<String> = Vec::new();
     for domain in domains {
         if domain.parse::<IpAddr>().is_ok() {
@@ -83,14 +75,16 @@ pub fn enable_and_follow(
             "dns_blocked_by_lockdown: this Mac's DNS server is not reachable under lockdown".into(),
         );
     }
-    // `ips` comes from resolve_allowlist: split the resolvers and relays back
-    // out so the helper can hold them to their ports.
-    let current = all(&dns);
-    let (resolvers, ips): (Vec<String>, Vec<String>) = ips
-        .iter()
-        .filter(|ip| !relays.contains(ip))
-        .cloned()
-        .partition(|ip| current.contains(ip));
+    // A helper from before IPv6 support stays when its replacement was
+    // refused. It drops IPv6 servers and still reports a working lockdown.
+    if ipv6_only(&dns) && super::network_helper_outdated() {
+        return Err(
+            "dns_blocked_by_lockdown: this Mac's IPv6 DNS servers need the current network helper"
+                .into(),
+        );
+    }
+    let resolvers = all(&dns);
+    let ips = on_every_port(ips, &resolvers, relays);
     super::enable_network_lockdown(&ips, &resolvers, relays)?;
     *live = Some(Live {
         domains: domains.to_vec(),
@@ -113,6 +107,14 @@ pub fn enable_and_follow(
     Ok(())
 }
 
+/// The addresses open on every port: DNS servers and relays keep to their own.
+fn on_every_port(ips: &[String], resolvers: &[String], relays: &[String]) -> Vec<String> {
+    ips.iter()
+        .filter(|ip| !resolvers.contains(ip) && !relays.contains(ip))
+        .cloned()
+        .collect()
+}
+
 /// Stop following; called before the rules are flushed so a refresh can
 /// never put them back.
 pub(super) fn forget() {
@@ -130,7 +132,7 @@ fn refresh() {
     else {
         return;
     };
-    follow(&domains, resolve_domains, dns_resolvers, allow);
+    follow(&domains, resolve_allowlist, dns_resolvers, allow);
 }
 
 /// The current DNS servers go into the rules first and on their own: after a
@@ -239,10 +241,22 @@ mod tests {
     }
 
     #[test]
-    fn resolvers_are_not_added_when_the_api_did_not_resolve() {
+    fn only_the_api_is_resolved_and_open_on_every_port() {
         assert!(resolve_allowlist(&["nonexistent.invalid".to_string()]).is_empty());
         // An API with IPv6 addresses only, as on a NAT64 network, is reachable.
-        let nat64 = "64:ff9b::c000:20a".to_string();
-        assert!(resolve_allowlist(std::slice::from_ref(&nat64)).contains(&nat64));
+        // This Mac's DNS servers are never in the list: read a second time after
+        // a change of network, one of them would count as the API.
+        let api = ["192.0.2.10".to_string(), "64:ff9b::c000:20a".to_string()];
+        assert_eq!(resolve_allowlist(&api), api);
+
+        let list = |ips: &[&str]| ips.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            on_every_port(
+                &list(&["192.0.2.10", "9.9.9.9", "43.204.79.244"]),
+                &list(&["9.9.9.9"]),
+                &list(&["43.204.79.244"]),
+            ),
+            ["192.0.2.10"]
+        );
     }
 }

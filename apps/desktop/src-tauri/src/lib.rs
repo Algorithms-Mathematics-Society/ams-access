@@ -3520,9 +3520,8 @@ async fn enable_network_lockdown(
         // Resolvers are included and the API host is re-resolved while the
         // lockdown is live; see platform_rs::macos::allowlist.
         tauri::async_runtime::spawn_blocking(move || {
-            // resolve_allowlist is empty (so the relay is refused) unless the
-            // API resolves; it then adds DNS. The live follower retains these
-            // initial IPs when it refreshes API DNS.
+            // Empty (so the relay is refused) unless the API resolves. The live
+            // follower retains these initial IPs when it refreshes API DNS.
             let ips = network_allowlist::with_reviewed_voice_relay(
                 platform_rs::macos::resolve_allowlist(&allowed_domains),
             )?;

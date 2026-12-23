@@ -8,9 +8,20 @@ use std::net::IpAddr;
 /// that is not in the rules. `None` when one of them stays reachable, or
 /// nothing is known.
 pub(super) fn blocked_by_lockdown(scutil: &str) -> Option<Vec<String>> {
+    without_any(scutil, |ip| !ip.is_loopback())
+}
+
+/// Whether the default DNS servers are reached over IPv6 only, which a network
+/// helper before protocol 5 blocks.
+pub(super) fn ipv6_only(scutil: &str) -> bool {
+    without_any(scutil, |ip| ip.is_ipv4() && !ip.is_loopback()).is_some()
+}
+
+/// The default servers, when there are some and none of them is `usable`.
+fn without_any(scutil: &str, usable: impl Fn(IpAddr) -> bool) -> Option<Vec<String>> {
     let servers = default_servers(scutil);
-    let reachable = |server: &String| address(server).is_some_and(|ip| !ip.is_loopback());
-    (!servers.is_empty() && !servers.iter().any(reachable)).then_some(servers)
+    let usable = |server: &String| address(server).is_some_and(&usable);
+    (!servers.is_empty() && !servers.iter().any(usable)).then_some(servers)
 }
 
 /// Nameservers of the resolvers that serve every name: those before the scoped
@@ -88,6 +99,9 @@ mod tests {
             "  nameserver[0] : 2001:4860:4860::6464\n",
         ] {
             assert_eq!(blocked_by_lockdown(&dns(reachable)), None, "{reachable}");
+            // An older helper lets IPv4 servers through and no others.
+            let ipv4 = reachable.contains("192.168.1.1");
+            assert_eq!(ipv6_only(&dns(reachable)), !ipv4, "{reachable}");
         }
         for local in [&["127.0.2.2", "127.0.2.3"][..], &["::1"]] {
             let lines: String = (local.iter().enumerate())
@@ -97,6 +111,7 @@ mod tests {
             assert_eq!(blocked, local);
         }
         // Nothing readable is not evidence.
+        assert!(!ipv6_only(""));
         assert_eq!(blocked_by_lockdown(""), None);
         assert_eq!(
             blocked_by_lockdown("No DNS configuration available\n"),
