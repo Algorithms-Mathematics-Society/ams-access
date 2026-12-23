@@ -881,9 +881,35 @@ pub fn detect_external_displays() -> core_rs::exam::DisplayScan {
 /// false (we never manufacture a wireless signal we can't prove).
 fn detect_wireless_display() -> bool {
     use windows::Win32::Devices::Display::{
-        GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_MODE_INFO,
         DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL,
         DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST,
+    };
+    active_paths().iter().any(|p| {
+        let tech = p.targetInfo.outputTechnology;
+        tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST
+            || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL
+            || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED
+    })
+}
+
+/// How many screens show a picture that another screen shows as well. Windows
+/// counts such a group as one display.
+fn mirrored_screens() -> u32 {
+    let pictures: Vec<_> = active_paths()
+        .iter()
+        .map(|path| {
+            let source = &path.sourceInfo;
+            let adapter = source.adapterId;
+            (adapter.HighPart, adapter.LowPart, source.id)
+        })
+        .collect();
+    crate::surroundings::shown_again(&pictures)
+}
+
+/// One entry for every screen that shows a picture. Empty on any error.
+fn active_paths() -> Vec<windows::Win32::Devices::Display::DISPLAYCONFIG_PATH_INFO> {
+    use windows::Win32::Devices::Display::{
+        GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_MODE_INFO,
         DISPLAYCONFIG_PATH_INFO, QDC_ONLY_ACTIVE_PATHS,
     };
     use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -894,10 +920,10 @@ fn detect_wireless_display() -> bool {
         if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
             != ERROR_SUCCESS
         {
-            return false;
+            return Vec::new();
         }
         if path_count == 0 {
-            return false;
+            return Vec::new();
         }
 
         let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> =
@@ -914,18 +940,13 @@ fn detect_wireless_display() -> bool {
             None,
         ) != ERROR_SUCCESS
         {
-            return false;
+            return Vec::new();
         }
 
         // QueryDisplayConfig may report fewer paths than the buffer it sized;
         // honour the returned count so we don't read stale/zeroed entries.
         paths.truncate(path_count as usize);
-        paths.iter().any(|p| {
-            let tech = p.targetInfo.outputTechnology;
-            tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST
-                || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL
-                || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED
-        })
+        paths
     }
 }
 
@@ -2458,6 +2479,7 @@ pub fn surroundings() -> crate::surroundings::Moment {
         up_ms,
         awake_ms: if known { awake / 10_000 } else { up_ms },
         displays: unsafe { GetSystemMetrics(SM_CMONITORS) }.max(0) as u32,
+        mirrored: mirrored_screens(),
         remote: unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0,
     }
 }

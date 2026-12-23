@@ -12,6 +12,8 @@ pub struct Moment {
     pub awake_ms: u64,
     /// Displays that belong to the desktop, or 0 when Windows does not say.
     pub displays: u32,
+    /// Screens that show the same picture as one of these.
+    pub mirrored: u32,
     /// Whether the session is shown on another computer.
     pub remote: bool,
 }
@@ -26,8 +28,20 @@ pub enum Change {
         before: u32,
         now: u32,
     },
+    /// Another number of screens repeats the picture of the exam. Also when
+    /// there are some at the start.
+    Mirrored {
+        before: u32,
+        now: u32,
+    },
     RemoteStarted,
     RemoteEnded,
+}
+
+/// How many screens repeat a picture that is in the list already.
+pub fn shown_again<T: PartialEq>(pictures: &[T]) -> u32 {
+    let again = |&(place, picture): &(usize, &T)| pictures[..place].contains(picture);
+    pictures.iter().enumerate().filter(again).count() as u32
 }
 
 /// Both clocks move in steps, so a small difference is no sleep.
@@ -40,9 +54,8 @@ const SAME_COUNT: u32 = 3;
 
 pub struct Surroundings {
     asleep_ms: u64,
-    displays: u32,
-    /// Another count, and how many times in a row it was seen.
-    counted: (u32, u32),
+    displays: Settling,
+    mirrored: Settling,
     remote: bool,
 }
 
@@ -50,8 +63,8 @@ impl Surroundings {
     pub fn new(now: Moment) -> Self {
         Self {
             asleep_ms: asleep(now),
-            displays: now.displays,
-            counted: (now.displays, 0),
+            displays: Settling::from(now.displays),
+            mirrored: Settling::from(0),
             remote: now.remote,
         }
     }
@@ -70,10 +83,21 @@ impl Surroundings {
         if gone > 0 {
             changes.push(Change::Slept { secs: gone / 1000 });
         }
-        if let Some(before) = self.new_count(now.displays) {
-            changes.push(Change::Displays {
+        // 0 is no count of displays, and an unknown one at the start is nothing
+        // to compare with.
+        if now.displays != 0 {
+            match self.displays.settle(now.displays) {
+                None | Some(0) => {}
+                Some(before) => changes.push(Change::Displays {
+                    before,
+                    now: now.displays,
+                }),
+            }
+        }
+        if let Some(before) = self.mirrored.settle(now.mirrored) {
+            changes.push(Change::Mirrored {
                 before,
-                now: now.displays,
+                now: now.mirrored,
             });
         }
         if std::mem::replace(&mut self.remote, now.remote) != now.remote {
@@ -85,23 +109,33 @@ impl Surroundings {
         }
         changes
     }
+}
 
-    /// The count from before, once another one has settled.
-    fn new_count(&mut self, displays: u32) -> Option<u32> {
-        if displays == 0 || displays == self.displays {
-            self.counted = (displays, 0);
+/// A count that only changes once another one was seen several times in a row.
+struct Settling {
+    count: u32,
+    other: (u32, u32),
+}
+
+impl Settling {
+    fn from(count: u32) -> Self {
+        Self {
+            count,
+            other: (count, 0),
+        }
+    }
+
+    /// The count from before, once `seen` has settled.
+    fn settle(&mut self, seen: u32) -> Option<u32> {
+        if seen == self.count {
+            self.other = (seen, 0);
             return None;
         }
-        self.counted = match self.counted {
-            (same, times) if same == displays => (same, times + 1),
-            _ => (displays, 1),
+        self.other = match self.other {
+            (same, times) if same == seen => (same, times + 1),
+            _ => (seen, 1),
         };
-        if self.counted.1 < SAME_COUNT {
-            return None;
-        }
-        // Unknown at the start is nothing to compare with.
-        let before = std::mem::replace(&mut self.displays, displays);
-        (before != 0).then_some(before)
+        (self.other.1 >= SAME_COUNT).then(|| std::mem::replace(&mut self.count, seen))
     }
 }
 
@@ -127,6 +161,7 @@ mod tests {
                 up_ms: 900_000,
                 awake_ms: 600_000,
                 displays: 1,
+                mirrored: 0,
                 remote: false,
             };
             Self {
@@ -200,6 +235,34 @@ mod tests {
             assert_eq!(look(displays), []);
         }
         assert_eq!(look(1), [Change::Displays { before: 2, now: 1 }]);
+    }
+
+    #[test]
+    fn a_mirrored_screen_is_reported_also_when_it_was_there_before() {
+        let mut computer = Computer::new();
+        computer.now.mirrored = 1;
+        computer.watch = Surroundings::new(computer.now);
+        assert_eq!(computer.pause(TICK), []);
+        assert_eq!(computer.pause(TICK), []);
+        assert_eq!(
+            computer.pause(TICK),
+            [Change::Mirrored { before: 0, now: 1 }]
+        );
+        assert_eq!(computer.pause(TICK), []);
+        computer.now.mirrored = 0;
+        assert_eq!(computer.pause(TICK), []);
+        assert_eq!(computer.pause(TICK), []);
+        assert_eq!(
+            computer.pause(TICK),
+            [Change::Mirrored { before: 1, now: 0 }]
+        );
+    }
+
+    #[test]
+    fn only_a_repeated_picture_is_mirrored() {
+        assert_eq!(shown_again::<u32>(&[]), 0);
+        assert_eq!(shown_again(&[1, 2, 3]), 0);
+        assert_eq!(shown_again(&[1, 2, 1, 1]), 2);
     }
 
     #[test]

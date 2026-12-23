@@ -1354,6 +1354,15 @@ fn record_surroundings_change(app: &tauri::AppHandle, change: platform_rs::surro
                 "now": now,
             }),
         ),
+        Change::Mirrored { before, now } => (
+            "display_configuration_changed",
+            format!("Screens that repeat the picture of another one: {before} before, {now} now"),
+            serde_json::json!({
+                "severity": if now > before { "high" } else { "info" },
+                "mirrored_before": before,
+                "mirrored": now,
+            }),
+        ),
         Change::RemoteStarted => (
             "remote_session_started",
             "The exam is shown on another computer through Remote Desktop".to_owned(),
