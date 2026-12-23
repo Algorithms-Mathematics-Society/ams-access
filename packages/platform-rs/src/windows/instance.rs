@@ -9,11 +9,13 @@ use std::rc::Rc;
 use std::time::Duration;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_ACCESS_DENIED, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 const INSTANCE_MUTEX_NAME: &str = "Global\\AMS_ACCESS_INSTANCE_OWNER";
+const ALREADY_RUNNING: &str = "Another application instance is already running";
 
 /// A held named mutex. Deliberately neither `Send` nor `Sync`: Windows mutex
 /// release must occur on the same thread that acquired ownership.
@@ -53,6 +55,12 @@ pub fn acquire(wait: Duration) -> Result<InstanceGuard, String> {
 
 /// Show that another instance prevented the start.
 pub fn show_startup_error(error: &str) {
+    // Nobody can close a window they cannot see.
+    if only_in_other_sessions() {
+        return show_startup_message(
+            "AMS Access is already open in another account on this computer.\n\nSwitch to that account and close AMS Access there, or restart the computer. Then open AMS Access again.",
+        );
+    }
     show_startup_message(&format!(
         "AMS Access could not start: {error}. Close the other instance before trying again."
     ));
@@ -78,10 +86,45 @@ pub fn owns_instance() -> bool {
 // 0 = unclaimed, 1 = waiting for the kernel mutex, 2 = owned.
 static PRODUCTION_OWNERSHIP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// Whether AMS Access runs for another person signed in to this computer, and
+/// not for this one as well.
+fn only_in_other_sessions() -> bool {
+    let own = std::process::id();
+    let program = std::env::current_exe().ok();
+    let program = program.as_ref().and_then(|path| path.file_name());
+    let (Some(program), Some(here)) = (program, session_of(own)) else {
+        return false;
+    };
+    let program = program.to_string_lossy().to_lowercase();
+    let others = super::running_programs().unwrap_or_default().into_iter();
+    let sessions: Vec<u32> = others
+        .filter(|(name, pid)| *name == program && *pid != own)
+        .filter_map(|(_, pid)| session_of(pid))
+        .collect();
+    elsewhere(here, &sessions)
+}
+
+fn elsewhere(here: u32, sessions: &[u32]) -> bool {
+    !sessions.is_empty() && !sessions.contains(&here)
+}
+
+fn session_of(pid: u32) -> Option<u32> {
+    let mut session = 0;
+    unsafe { ProcessIdToSessionId(pid, &mut session) }.ok()?;
+    Some(session)
+}
+
 fn acquire_named(name: &str, wait: Duration, production: bool) -> Result<InstanceGuard, String> {
     let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-    let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
-        .map_err(|e| format!("Could not create instance mutex: {e}"))?;
+    let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.map_err(|error| {
+        // Somebody else holds it: another person, or this one with
+        // administrator rights.
+        if error.code() == ERROR_ACCESS_DENIED.to_hresult() {
+            ALREADY_RUNNING.to_owned()
+        } else {
+            format!("Could not create instance mutex: {error}")
+        }
+    })?;
     let millis = wait.as_millis().min((u32::MAX - 1) as u128) as u32;
     let result = unsafe { WaitForSingleObject(handle, millis) };
     if result == WAIT_OBJECT_0 || result == WAIT_ABANDONED {
@@ -94,7 +137,7 @@ fn acquire_named(name: &str, wait: Duration, production: bool) -> Result<Instanc
         unsafe { CloseHandle(handle) }
             .map_err(|e| format!("Could not close unused instance mutex handle: {e}"))?;
         if result == WAIT_TIMEOUT {
-            Err("Another application instance is already running".into())
+            Err(ALREADY_RUNNING.into())
         } else {
             Err(format!("Waiting for instance mutex failed ({})", result.0))
         }
@@ -144,6 +187,49 @@ mod tests {
         contender.join().unwrap();
         drop(first);
         assert!(acquire_named(&name, Duration::from_secs(1), false).is_ok());
+    }
+
+    #[test]
+    fn another_account_is_named_only_when_the_app_is_not_open_here() {
+        assert!(elsewhere(2, &[1, 1]));
+        assert!(!elsewhere(2, &[1, 2]));
+        assert!(!elsewhere(2, &[]));
+        assert!(session_of(std::process::id()).is_some());
+    }
+
+    /// A mutex this program may not open, as that of another account is.
+    #[test]
+    fn a_mutex_of_somebody_else_counts_as_a_running_instance() {
+        use windows::Win32::Security::{
+            InitializeSecurityDescriptor, SetSecurityDescriptorDacl, ACL, PSECURITY_DESCRIPTOR,
+            SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+        };
+        let name = unique_name();
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let mut descriptor = SECURITY_DESCRIPTOR::default();
+        let pointer = PSECURITY_DESCRIPTOR((&raw mut descriptor).cast());
+        // An empty list lets nobody in.
+        let mut nobody = [0u32; 2];
+        let nobody: *mut ACL = nobody.as_mut_ptr().cast();
+        let holder = unsafe {
+            windows::Win32::Security::InitializeAcl(
+                nobody,
+                8,
+                windows::Win32::Security::ACL_REVISION,
+            )
+            .unwrap();
+            InitializeSecurityDescriptor(pointer, 1).unwrap();
+            SetSecurityDescriptorDacl(pointer, true, Some(nobody), false).unwrap();
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: pointer.0,
+                bInheritHandle: false.into(),
+            };
+            CreateMutexW(Some(&attributes), true, PCWSTR(wide.as_ptr())).unwrap()
+        };
+        let refused = acquire_named(&name, Duration::ZERO, false);
+        assert_eq!(refused.err().as_deref(), Some(ALREADY_RUNNING));
+        unsafe { CloseHandle(holder).unwrap() };
     }
 
     #[test]
