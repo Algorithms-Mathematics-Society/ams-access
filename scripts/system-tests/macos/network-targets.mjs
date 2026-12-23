@@ -12,18 +12,47 @@ const PUBLIC_SERVERS = [
   { ip: "149.112.112.112", name: "dns.quad9.net" },
 ];
 
-/** Processes that keep a hosted runner in touch with GitHub. */
-const RUNNER_PROCESS = /^(Runner\.|hosted-comp|provisione|provjobd)/;
+/** Processes that keep a hosted runner in touch with GitHub. lsof may cut a name to 9 letters. */
+const RUNNER_PROCESS = /^(Runner\.|hosted-co|provision|provjobd)/;
+
+/** Ports the lockdown leaves closed on the relay, in the order of preference. */
+const OTHER_PORTS = [853, 53, 80];
 
 /**
- * One server for each part of the rules. Servers this Mac already uses for DNS
- * are left out: the helper holds those to the DNS ports, which would change
- * what the test may expect of them.
+ * What each public server answers on this network, asked all at once. Servers
+ * this Mac already uses for DNS are left out: the helper holds those to the DNS
+ * ports, which would change what the test may expect of them.
  */
-export function chooseTargets(systemResolvers) {
+export function probeServers(systemResolvers, { tcpAnswers, dnsAnswers }) {
   const free = PUBLIC_SERVERS.filter(({ ip }) => !systemResolvers.includes(ip));
-  if (free.length < 4) throw new Error(`too few test servers beside ${systemResolvers}`);
-  const [allowed, blocked, dnsOnly, relay] = free;
+  return Promise.all(
+    free.map(async ({ ip, name }) => {
+      const [https, dns, ...others] = await Promise.all([
+        tcpAnswers(ip, 443),
+        dnsAnswers(ip),
+        ...OTHER_PORTS.map((port) => tcpAnswers(ip, port)),
+      ]);
+      return { ip, name, https, dns, otherPort: OTHER_PORTS.find((_, at) => others[at]) };
+    })
+  );
+}
+
+/**
+ * One server for each part of the rules, or none when this network has no fit
+ * one: then only the checks of that part are lost. The blocked server has
+ * another name than the allowed one, because the app allows all addresses of a
+ * name.
+ */
+export function chooseTargets(servers) {
+  const left = servers.filter(({ https }) => https);
+  const take = (fits) => {
+    const at = left.findIndex(fits);
+    return at < 0 ? undefined : left.splice(at, 1)[0];
+  };
+  const allowed = take(() => true);
+  const blocked = take(({ name }) => name !== allowed.name);
+  const dnsOnly = take(({ dns }) => dns);
+  const relay = take(({ otherPort }) => otherPort);
   return { allowed, blocked, dnsOnly, relay };
 }
 
