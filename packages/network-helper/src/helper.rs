@@ -12,6 +12,7 @@
 //!             {"cmd":"ping_protocol","protocol":N}   (macOS: ok when N <= MACOS_PROTOCOL)
 //!             {"cmd":"enable","ips":["1.2.3.4"],"resolvers":["9.9.9.9"],"relays":["5.6.7.8"],"token":"<hex>"}
 //!             {"cmd":"disable","token":"<token from enable>"}
+//!             {"cmd":"check"}                        (macOS: does pf act on the rules?)
 //!   Response: {"ok":true}
 //!             {"ok":false,"error":"<message>"}
 
@@ -331,7 +332,7 @@ fn remove_marker() -> Result<(), String> {
 /// 3: `relays` held to the TURN ports.
 /// 4: connections opened before lockdown stay up, and rules are lifted once the
 ///    app that armed them is gone.
-/// 5: IPv6 addresses of the API and of DNS servers.
+/// 5: IPv6 addresses of the API and of DNS servers; `check`.
 #[cfg(target_os = "macos")]
 const MACOS_PROTOCOL: u32 = 5;
 
@@ -368,6 +369,9 @@ enum Request {
         #[serde(default)]
         token: String,
     },
+    /// Whether pf acts on the live rules. Changes nothing.
+    #[cfg(target_os = "macos")]
+    Check,
 }
 
 #[derive(Serialize)]
@@ -1141,6 +1145,11 @@ fn dispatch(json: &str) -> String {
                 Err(e) => json_err(&e),
             }
         }
+        #[cfg(target_os = "macos")]
+        Ok(Request::Check) => match firewall_check() {
+            Ok(()) => json_ok(),
+            Err(e) => json_err(&e),
+        },
         Err(e) => json_err(&format!("invalid request: {e}")),
     }
 }
@@ -1239,6 +1248,38 @@ fn firewall_disable(token: &str) -> Result<(), String> {
     check_pf_owner(token)?;
     pfctl_disable()?;
     remove_pf_owner()
+}
+
+/// Rules that are loaded prove nothing: another program can switch pf off, or
+/// put main rules in place that never reach ours. So send something the rules
+/// must stop, and see whether they counted it. An error that begins with
+/// `NOT_ENFORCED` says what is wrong; any other means that nothing is known.
+#[cfg(target_os = "macos")]
+fn firewall_check() -> Result<(), String> {
+    use crate::enforcement::{counted, problem, send_probes, NOT_ENFORCED};
+    // Loading rules sets their counters back, so not during a change.
+    let _guard = acquire_firewall(&FIREWALL_LOCK)?;
+    let ask = |args: &[&str]| -> Result<String, String> {
+        let out = command_output(Command::new(PFCTL).args(args), None)
+            .map_err(|e| format!("pfctl {args:?}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("pfctl {args:?} failed"));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let stopped = || ask(&["-a", ANCHOR, "-v", "-s", "rules"]).map(|rules| counted(&rules));
+    let before = stopped()?;
+    let sent = send_probes();
+    let mut after = stopped()?;
+    if after == before {
+        // Something that looks at traffic before pf may hold a packet for a moment.
+        std::thread::sleep(Duration::from_millis(250));
+        after = stopped()?;
+    }
+    match problem(before, after, sent, || ask(&["-s", "info"])) {
+        Some(problem) => Err(format!("{NOT_ENFORCED}{problem}")),
+        None => Ok(()),
+    }
 }
 
 #[cfg(target_os = "macos")]

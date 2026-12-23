@@ -10,6 +10,8 @@
 #[cfg(any(target_os = "macos", test))]
 #[path = "../../platform-rs/src/macos/boot_session.rs"]
 mod boot_session;
+#[cfg(any(target_os = "macos", test))]
+mod enforcement;
 #[cfg(unix)]
 mod helper;
 #[cfg(unix)]

@@ -24,7 +24,9 @@ pub mod instance;
 mod keyboard_policy;
 mod kiosk_rules;
 mod kiosk_window;
+mod nat64;
 mod network_path;
+mod network_record;
 mod power;
 mod power_registration;
 mod relaunch;
@@ -33,7 +35,7 @@ mod state_lock;
 mod system_settings;
 mod watchdog;
 
-pub use allowlist::{enable_and_follow, resolve_allowlist};
+pub use allowlist::{enable_and_follow, lift_and_keep_trying, resolve_allowlist};
 pub use app_setup::prepare_app;
 use boot_session::{boot_session, same_boot};
 pub use displays::{scan_displays, DisplayReport};
@@ -1990,9 +1992,20 @@ pub fn enable_network_lockdown(
     helper_send(&request)
 }
 
+/// What keeps the live rules from having an effect, if anything is known to.
+/// A helper from before protocol 5 cannot say, and neither can a busy one.
+fn network_lockdown_problem() -> Option<String> {
+    let answer = helper_send(r#"{"cmd":"check"}"#).err()?;
+    answer.strip_prefix("not_enforced: ").map(str::to_string)
+}
+
 /// Lift the network lockdown via the privileged helper.
 pub fn disable_network_lockdown() -> Result<(), String> {
     allowlist::forget();
+    lift_network_lockdown()
+}
+
+fn lift_network_lockdown() -> Result<(), String> {
     if !network_helper_running() {
         // pf rules outlive the helper, so an unreachable helper only means
         // "nothing to flush" when no lockdown was recorded this boot.

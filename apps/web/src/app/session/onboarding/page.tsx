@@ -1153,7 +1153,10 @@ export default function OnboardingPage() {
             8000,
             "network lockdown timed out after 8s (helper unresponsive?)",
             async () => {
-              await tauriBridge.core.invoke("disable_network_lockdown");
+              // Failed, and the candidate still goes in: macOS goes on trying.
+              await tauriBridge.core.invoke("disable_network_lockdown", {
+                keepTrying: attempts.current(attempt),
+              });
             },
             (devicePlatform ?? "").toLowerCase() !== "linux"
           );

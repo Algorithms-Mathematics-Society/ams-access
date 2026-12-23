@@ -94,6 +94,15 @@ mod macos_dns_servers_tests;
 #[path = "macos/boot_session.rs"]
 mod macos_boot_session_tests;
 
+// Which addresses stand for the voice relay on a network without IPv4, and what
+// the record says about the network protection, are decided without a Mac.
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos"]
+mod macos_network_tests {
+    mod nat64;
+    mod network_record;
+}
+
 // flock behaves the same on every Unix.
 #[cfg(all(test, unix, not(target_os = "macos")))]
 #[path = "macos/state_lock.rs"]

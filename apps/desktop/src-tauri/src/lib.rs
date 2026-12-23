@@ -3545,14 +3545,16 @@ async fn enable_network_lockdown(
         // Resolvers are included and the API host is re-resolved while the
         // lockdown is live; see platform_rs::macos::allowlist.
         tauri::async_runtime::spawn_blocking(move || {
-            // Empty (so the relay is refused) unless the API resolves. The live
-            // follower retains these initial IPs when it refreshes API DNS.
-            let ips = network_allowlist::with_reviewed_voice_relay(
-                platform_rs::macos::resolve_allowlist(&allowed_domains),
-            )?;
+            // Empty (so the relay is refused) unless the API resolves.
+            let addresses = |domains: &[String]| {
+                network_allowlist::with_reviewed_voice_relay(platform_rs::macos::resolve_allowlist(
+                    domains,
+                ))
+            };
             // The helper holds the relay to its TURN ports.
             let relays = [network_allowlist::REVIEWED_VOICE_RELAY_IP.to_string()];
-            platform_rs::macos::enable_and_follow(&allowed_domains, &ips, &relays).map(|_| true)
+            platform_rs::macos::enable_and_follow(&allowed_domains, &relays, addresses)
+                .map(|()| true)
         })
         .await
         .map_err(|error| error.to_string())?
@@ -3671,9 +3673,14 @@ mod resolv_tests {
     }
 }
 
-/// Remove all AMS firewall rules and restore normal internet access.
+/// Remove all AMS firewall rules and restore normal internet access. With
+/// `keep_trying` the exam goes on after a lockdown that failed: macOS then tries
+/// in the background until it holds. The other systems have no such retry.
 #[tauri::command]
-async fn disable_network_lockdown() -> Result<bool, String> {
+async fn disable_network_lockdown(keep_trying: Option<bool>) -> Result<bool, String> {
+    let keep_trying = keep_trying.unwrap_or(false);
+    #[cfg(not(target_os = "macos"))]
+    let _ = keep_trying;
     #[cfg(target_os = "linux")]
     {
         LINUX_NETWORK.invalidate();
@@ -3698,7 +3705,11 @@ async fn disable_network_lockdown() -> Result<bool, String> {
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         // Waits for the helper, which on a slow Mac takes seconds.
-        tauri::async_runtime::spawn_blocking(|| {
+        tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(target_os = "macos")]
+            if keep_trying {
+                return platform_rs::macos::lift_and_keep_trying().map(|()| true);
+            }
             platform_dispatch!(
                 disable_network_lockdown(),
                 else Err("Network lockdown not supported on this platform".to_string())

@@ -194,6 +194,30 @@ test("failed entry cleans late advisory success while committed entry transfers 
   }
 });
 
+// macOS goes on trying to protect the network only while the candidate goes in.
+test("a cleanup can tell a failed step from the end of the attempt", async () => {
+  for (const end of ["finish", "cancel"]) {
+    const controller = createEntryAttemptController(fakeClock().clock);
+    const goesOn = [];
+    controller.activate();
+    const attempt = controller.begin();
+    const outcome = await controller.runAdvisory(
+      attempt,
+      "network lockdown",
+      () => Promise.reject(new Error("pf is switched off")),
+      8_000,
+      "slow",
+      () => goesOn.push(controller.current(attempt)),
+      true
+    );
+    assert.equal(outcome.status, "failed");
+    assert.deepEqual(goesOn, [true]);
+    controller[end](attempt);
+    await new Promise(setImmediate);
+    assert.deepEqual(goesOn, [true, false], end);
+  }
+});
+
 test("committed advisory ownership survives late settlement and route cancellation in either order", async () => {
   for (const cancelBeforeSettlement of [false, true]) {
     const time = fakeClock();
