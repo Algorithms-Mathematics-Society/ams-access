@@ -10,6 +10,8 @@ mod keyboard_recovery;
 #[cfg(target_os = "linux")]
 mod linux_allowlist;
 #[cfg(target_os = "linux")]
+mod linux_appimage_restart;
+#[cfg(target_os = "linux")]
 mod linux_display_backend;
 #[cfg(any(target_os = "linux", test))]
 mod linux_media_permission;
@@ -2372,7 +2374,10 @@ fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
         #[cfg(target_os = "linux")]
-        std::env::set_var(RELAUNCH_ENV, "1");
+        {
+            std::env::set_var(RELAUNCH_ENV, "1");
+            linux_appimage_restart::request();
+        }
         app.request_restart();
     }
     Ok(())
@@ -4905,9 +4910,11 @@ pub fn run() {
         return;
     }
 
-    app.run(|_, event| {
+    app.run(|_app, event| {
         if let tauri::RunEvent::Exit = event {
             finish_shutdown();
+            #[cfg(target_os = "linux")]
+            linux_appimage_restart::run_if_requested(_app);
         }
     });
 }
