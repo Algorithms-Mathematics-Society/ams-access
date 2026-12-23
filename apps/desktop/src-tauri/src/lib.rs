@@ -5587,7 +5587,7 @@ mod event_integration_tests {
         let store = local_event_store(None);
         store.full.store(true, Ordering::SeqCst);
         let (config, requests) = tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint(true).await;
+            let (url, requests) = events_endpoint().await;
             (arm(&url, "full-disk"), requests)
         });
         let record = |kind: &str| {
@@ -5607,7 +5607,7 @@ mod event_integration_tests {
         assert_eq!(kinds(store), ["first", "device_storage_full", "second"]);
         // Finish: recording stops, and the app exits.
         stop_event_recording_now();
-        flush_spool_on_exit(Some(store), Duration::from_secs(3));
+        flush_spool_on_exit(Some(store), PLENTY);
         store.full.store(false, Ordering::SeqCst);
         assert_eq!(requests.load(Ordering::SeqCst), 1);
         assert_eq!(kinds(store), [""; 0]);
