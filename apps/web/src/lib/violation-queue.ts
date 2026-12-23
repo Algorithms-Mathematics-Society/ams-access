@@ -17,9 +17,9 @@ import {
 } from "./violation-queue-core";
 
 // A queue is bound to one session, but the session id is only known after
-// login, so the queue is created lazily and rebound if the session changes.
-let queue: ViolationQueue | null = null;
-let boundSession: string | null = null;
+// login, so the queue is created lazily, one for each session.
+// Each is kept: on a full device it holds events that are nowhere else.
+const queues = new Map<string, ViolationQueue>();
 
 // Server-Side Rendering has no localStorage. An in-memory fallback keeps the
 // module importable during a build rather than throwing at module scope.
@@ -39,13 +39,16 @@ try {
 }
 
 function forSession(sessionUid: string): ViolationQueue {
-  if (queue === null || boundSession !== sessionUid) {
-    boundSession = sessionUid;
+  let queue = queues.get(sessionUid);
+  if (!queue) {
     queue = new ViolationQueue(
       store,
       (events: StoredEvent[]) => reportEvents(sessionUid, events),
-      sessionUid
+      sessionUid,
+      undefined,
+      () => (typeof sessionStorage === "undefined" ? null : sessionStorage)
     );
+    queues.set(sessionUid, queue);
   }
   return queue;
 }
