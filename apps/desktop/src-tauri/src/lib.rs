@@ -3681,11 +3681,16 @@ async fn disable_network_lockdown() -> Result<bool, String> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
-        platform_dispatch!(
-            disable_network_lockdown(),
-            else Err("Network lockdown not supported on this platform".to_string())
-        )
-        .map(|_| true)
+        // Waits for the helper, which on a slow Mac takes seconds.
+        tauri::async_runtime::spawn_blocking(|| {
+            platform_dispatch!(
+                disable_network_lockdown(),
+                else Err("Network lockdown not supported on this platform".to_string())
+            )
+            .map(|_| true)
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 }
 
