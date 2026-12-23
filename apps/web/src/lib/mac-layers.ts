@@ -1,13 +1,17 @@
 /**
- * Tooltips, menus and the voice panel on a Mac that is not on macOS 26.
+ * Tooltips, menus and the voice panel on WebKit: macOS and Linux.
  *
  * The component library shows them with the Popover API (WebKit 17, macOS 14)
- * and places them with CSS anchor positioning (WebKit 26, macOS 26). WKWebView
- * comes with the system, so an older Mac has only the first, or neither:
- * without anchor positioning every layer opens in the top left corner, and
- * without the Popover API the closed ones are never hidden (globals.css hides
- * them for `data-layers`). This does both jobs there. AccessThemeProvider
- * loads it on those Macs only, and loading it is what turns it on.
+ * and places them with CSS anchor positioning (WebKit 26, macOS 26, WebKitGTK
+ * 2.50). WebKit comes with the system, so an older one has only the first, or
+ * neither: without anchor positioning every layer opens in the top left corner,
+ * and without the Popover API the closed ones are never hidden. The first
+ * versions with both never finish a style update once an element that holds a
+ * layer with `position-try-fallbacks` gets `display: none`, even if the layer
+ * is closed (webkit.org/b/299742): finishing an exam or closing a dialog froze
+ * the page. So this places every layer on every WebKit, and globals.css takes
+ * the library's own placement away for `data-layers`. AccessThemeProvider
+ * loads it there, and loading it is what turns it on.
  */
 
 type Box = { left: number; top: number; right: number; bottom: number };
@@ -40,7 +44,10 @@ export function layerSpot(
   windowWidth: number,
   windowHeight: number
 ) {
-  const [side = "", span = ""] = area.replace(/self-/g, "").split(" ");
+  // An engine that knows the property may put the span first.
+  const words = area.replace(/self-/g, "").split(" ");
+  const span = words.find((word) => word.startsWith("span-")) ?? "";
+  const side = words.find((word) => word !== span) ?? "";
   const before = side.endsWith("start");
   const across = { from: button.left, to: button.right };
   const down = { from: button.top, to: button.bottom };
@@ -148,7 +155,7 @@ function closeOnPressOutside(event: PointerEvent) {
 
 addEventListener("resize", placeAll);
 addEventListener("scroll", placeAll, true);
+document.documentElement.dataset.layers = hasPopovers ? "placed" : "own";
 if (!hasPopovers) {
-  document.documentElement.dataset.layers = "own";
   addEventListener("pointerdown", closeOnPressOutside, true);
 }
