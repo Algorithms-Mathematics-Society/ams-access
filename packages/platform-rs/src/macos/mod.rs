@@ -11,7 +11,7 @@ use block2::RcBlock;
 use core_rs::exam::{CloseAppsResult, KeyboardInterceptResult, LockdownConfig, ProcessScanResult};
 use std::ffi::c_void;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 mod allowlist;
@@ -33,6 +33,7 @@ mod relaunch;
 mod remote_access;
 mod state_lock;
 mod system_settings;
+mod tap_witness;
 mod watchdog;
 
 pub use allowlist::{enable_and_follow, lift_and_keep_trying, resolve_allowlist};
@@ -233,6 +234,9 @@ static LIVE_TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 // Set by the callback after such a re-enable; the watchdog reports it, since
 // the callback must not do anything slow.
 static TAP_REENABLED_IN_CALLBACK: AtomicBool = AtomicBool::new(false);
+/// Keys the tap was called for, whatever became of them. See `tap_witness`.
+static TAP_KEYS: AtomicU32 = AtomicU32::new(0);
+static OWED_SPACE: keyboard_policy::OwedSpace = keyboard_policy::OwedSpace::new();
 static LOCKDOWN_CONFIG: Mutex<Option<LockdownConfig>> = Mutex::new(None);
 // Ensures the Accessibility consent dialog / System Settings deep-link fires at
 // most once per app run, readiness rescans must not spam Settings windows.
@@ -354,6 +358,8 @@ fn caffeinate_pid() -> &'static Mutex<Option<u32>> {
 
 // CGEventField numeric constants
 const CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+// kCGKeyboardEventAutorepeat, 1 for the repeats of a key held down
+const CG_KEYBOARD_EVENT_AUTOREPEAT: u32 = 8;
 
 // CGEventType numeric values
 const CG_EVENT_KEY_DOWN: u32 = 10;
@@ -417,6 +423,9 @@ extern "C" {
         user_info: *mut c_void,
     ) -> *mut c_void;
     fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+    fn CGEventTapPostEvent(proxy: *mut c_void, event: *mut c_void);
+    fn CGEventSetFlags(event: *mut c_void, flags: u64);
+    fn CGEventSourceCounterForEventType(state: i32, event_type: u32) -> u32;
     fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
     fn CGEventGetFlags(event: *mut c_void) -> u64;
     fn CGEventCreateKeyboardEvent(source: *mut c_void, keycode: u16, key_down: bool)
@@ -462,6 +471,11 @@ extern "C" {
     fn CFNumberGetValue(number: *const c_void, number_type: i64, value: *mut c_void) -> bool;
 }
 
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -504,7 +518,7 @@ extern "C" {
 /// fails OPEN, passing the event through rather than killing the exam app or
 /// leaving the candidate with a frozen keyboard.
 unsafe extern "C" fn kb_tap_callback(
-    _proxy: *mut c_void,
+    proxy: *mut c_void,
     event_type: u32,
     event: *mut c_void,
     _user_info: *mut c_void,
@@ -522,12 +536,48 @@ unsafe extern "C" fn kb_tap_callback(
         }
         return event;
     }
+    if event_type == CG_EVENT_KEY_DOWN {
+        TAP_KEYS.fetch_add(1, Ordering::Relaxed);
+    }
     let decision = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        type_owed_space(proxy, event_type, event);
         kb_tap_should_block(event_type, event)
     }));
     match decision {
         Ok(true) => std::ptr::null_mut(),
         Ok(false) | Err(_) => event,
+    }
+}
+
+/// Type the space that a dropped Option+Space stood for, before `event`. It is a
+/// whole press without modifiers, so it is no shortcut and nothing is held. Events
+/// posted here do not come back to this tap.
+unsafe fn type_owed_space(proxy: *mut c_void, event_type: u32, event: *mut c_void) {
+    if !matches!(
+        event_type,
+        CG_EVENT_KEY_DOWN | CG_EVENT_KEY_UP | CG_EVENT_FLAGS_CHANGED
+    ) || !INTERCEPT_ACTIVE.load(Ordering::Relaxed)
+        || !LOCKDOWN_ACTIVE.load(Ordering::Relaxed)
+    {
+        return;
+    }
+    let key = (event_type == CG_EVENT_KEY_DOWN).then(|| {
+        (
+            CGEventGetIntegerValueField(event, CG_KEYBOARD_EVENT_KEYCODE),
+            CGEventGetIntegerValueField(event, CG_KEYBOARD_EVENT_AUTOREPEAT) != 0,
+        )
+    });
+    if !OWED_SPACE.due(key, CGEventGetFlags(event)) {
+        return;
+    }
+    for down in [true, false] {
+        let space =
+            CGEventCreateKeyboardEvent(std::ptr::null_mut(), keyboard_policy::SPACE_BAR, down);
+        if !space.is_null() {
+            CGEventSetFlags(space, 0);
+            CGEventTapPostEvent(proxy, space);
+            CFRelease(space);
+        }
     }
 }
 
@@ -601,6 +651,8 @@ unsafe fn kb_tap_should_block(event_type: u32, event: *mut c_void) -> bool {
             if let Ok(code) = u16::try_from(kc) {
                 let bare = CGEventCreateKeyboardEvent(std::ptr::null_mut(), code, true);
                 if !bare.is_null() {
+                    // It starts with the modifiers held right now.
+                    CGEventSetFlags(bare, 0);
                     letter = typed_letter(bare);
                     CFRelease(bare);
                 }
@@ -727,6 +779,42 @@ fn start_tap_watchdog(tap_cell: Arc<Mutex<Option<SendPtr>>>, generation: u64) {
             }
             if let Some((kind, detail)) = event {
                 emit_lockdown_event(kind, detail);
+            }
+        }
+    });
+}
+
+/// Record it when keys go past the tap although macOS calls it on. Nothing is
+/// refused or changed for it.
+fn watch_tap_keys(generation: u64) {
+    // kCGEventSourceStateHIDSystemState: the keyboards, not events of programs.
+    const HID_SYSTEM_STATE: i32 = 1;
+    let look = || tap_witness::Look {
+        // Before the count: a key between the two is then only a late one.
+        called: TAP_KEYS.load(Ordering::Relaxed),
+        counted: unsafe { CGEventSourceCounterForEventType(HID_SYSTEM_STATE, CG_EVENT_KEY_DOWN) },
+        secure: unsafe { IsSecureEventInputEnabled() } != 0,
+    };
+    std::thread::spawn(move || {
+        let mut witness = tap_witness::Witness::new(look());
+        while TAP_GENERATION.load(Ordering::SeqCst) == generation
+            && INTERCEPT_ACTIVE.load(Ordering::SeqCst)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let news = witness.look(look());
+            if !lockdown_active() {
+                continue;
+            }
+            match news {
+                tap_witness::News::Nothing => {}
+                tap_witness::News::Passing => emit_lockdown_notice(
+                    "keyboard_tap_passed",
+                    "Keys go past the keyboard protection although macOS reports it as on",
+                ),
+                tap_witness::News::Arriving => emit_lockdown_notice(
+                    "keyboard_tap_restored",
+                    "Keys reach the keyboard protection again",
+                ),
             }
         }
     });
@@ -965,6 +1053,7 @@ pub fn enable_keyboard_intercept() -> KeyboardInterceptResult {
             let tap_cell = Arc::new(Mutex::new(Some(SendPtr(tap))));
             if !superseded {
                 start_tap_watchdog(tap_cell.clone(), generation);
+                watch_tap_keys(generation);
             }
             // Run in short slices rather than one CFRunLoopRun. The readiness
             // probe enables and immediately disables the tap, and a

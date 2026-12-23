@@ -107,3 +107,28 @@ fn a_damaged_snapshot_is_set_aside_except_by_the_watchdog() {
     let owner_check = position(&restore, "!matches!(guard, Guard::OwnedBy { .. })");
     assert!(owner_check < position(&restore, "set_aside(&path)"));
 }
+
+/// These need AppKit or a real keyboard to run, so what is kept here is that they
+/// are still wired up.
+#[test]
+fn the_app_setup_and_the_tap_witness_are_used() {
+    let tap = include_str!("../src/macos/mod.rs");
+    let enable = function(tap, "enable_keyboard_intercept");
+    assert!(enable.contains("watch_tap_keys(generation)"));
+    let callback = function(tap, "kb_tap_callback");
+    assert!(callback.contains("TAP_KEYS.fetch_add"));
+    assert!(
+        position(&callback, "type_owed_space(proxy") < position(&callback, "kb_tap_should_block(")
+    );
+    // The letter of a key under Control and Command, on any layout.
+    let block = function(tap, "kb_tap_should_block");
+    assert!(position(&block, "CGEventSetFlags(bare, 0)") < position(&block, "typed_letter(bare)"));
+    // A slow program must not hold the battery level back for ever.
+    assert!(function(tap, "battery_status").contains(".bounded_output()"));
+
+    let main = include_str!("../../../apps/desktop/src-tauri/src/lib.rs");
+    assert!(
+        position(main, "macos::prepare_app()") < position(main, "tauri::generate_context!()"),
+        "before the web view exists"
+    );
+}

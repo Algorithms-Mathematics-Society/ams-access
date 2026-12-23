@@ -10,6 +10,7 @@ const FLAG_FN: u64 = 0x0080_0000;
 // macOS virtual key codes (from <Carbon/Carbon.h> HIToolbox/Events.h)
 const VK_TAB: i64 = 48;
 const VK_SPACE: i64 = 49;
+pub(super) const SPACE_BAR: u16 = 49;
 const VK_BACKTICK: i64 = 50; // ` / ~, Cmd+` cycles windows
 const VK_ESCAPE: i64 = 53;
 const VK_H: i64 = 4;
@@ -64,6 +65,31 @@ pub(super) fn is_clipboard_key(kc: i64) -> bool {
     matches!(kc, VK_C | VK_V | VK_X)
 }
 
+/// Option+Space is dropped because holding it opens Siri. On a layout that types
+/// | or { with Option, a space often comes before Option is let go, and that space
+/// belongs in the code. So the press is dropped and noted here, and a plain space
+/// is typed for it as soon as anything else happens on the keyboard. Holding the
+/// keys types nothing.
+pub(super) struct OwedSpace(std::sync::atomic::AtomicBool);
+
+impl OwedSpace {
+    pub const fn new() -> Self {
+        Self(std::sync::atomic::AtomicBool::new(false))
+    }
+
+    /// `key` is the key that goes down, with whether it only repeats, or `None`
+    /// for any other keyboard event. True means: type a space before this event.
+    pub fn due(&self, key: Option<(i64, bool)>, flags: u64) -> bool {
+        let dropped = flags & FLAG_OPT != 0 && flags & (FLAG_CTRL | FLAG_CMD) == 0;
+        let (owed, due) = match key {
+            Some((VK_SPACE, true)) if dropped => (false, false),
+            Some((VK_SPACE, false)) if dropped => (true, true),
+            _ => (false, true),
+        };
+        self.0.swap(owed, std::sync::atomic::Ordering::Relaxed) && due
+    }
+}
+
 /// The shortcut policy, free of FFI so it reads as one table.
 pub(super) fn should_block_key(kc: i64, flags: u64, policy: Policy) -> bool {
     let cmd = (flags & FLAG_CMD) != 0;
@@ -99,8 +125,8 @@ pub(super) fn should_block_key(kc: i64, flags: u64, policy: Policy) -> bool {
         VK_SPACE if cmd => true,
         // Option+Space and Fn+Space: the other Siri triggers. Siri sees the
         // hold from the first key-down, so the press itself is dropped (it
-        // only types a non-breaking space). Not with Control: Control+Option+
-        // Space switches input source.
+        // only types a non-breaking space; `OwedSpace` types a plain one). Not
+        // with Control: Control+Option+Space switches input source.
         VK_SPACE if (opt && !ctrl) || fn_only => true,
         // Cmd+Option+Esc (Force Quit dialog)
         VK_ESCAPE if cmd && opt => true,
@@ -179,6 +205,43 @@ mod tests {
             (VK_SPACE, FLAG_CMD),
         ] {
             assert!(should_block_key(key, flags, Policy::default()));
+        }
+    }
+
+    #[test]
+    fn a_space_typed_before_option_is_let_go_reaches_the_editor_in_its_place() {
+        const VK_L: i64 = 37;
+        let space = Some((VK_SPACE, false));
+        let owed = OwedSpace::new();
+        assert!(should_block_key(VK_SPACE, FLAG_OPT, Policy::default()));
+
+        // Option+L types |, then the space, then Option goes up: one space.
+        assert!(!owed.due(Some((VK_L, false)), FLAG_OPT));
+        assert!(!owed.due(space, FLAG_OPT));
+        assert!(owed.due(None, 0));
+        assert!(!owed.due(None, 0));
+
+        // The next key comes while Option and the space are still down.
+        assert!(!owed.due(space, FLAG_OPT));
+        assert!(owed.due(Some((VK_L, false)), FLAG_OPT));
+        // Two spaces in a row: the first is typed before the second is noted.
+        assert!(!owed.due(space, FLAG_OPT));
+        assert!(owed.due(space, FLAG_OPT));
+        assert!(owed.due(None, FLAG_OPT));
+    }
+
+    #[test]
+    fn a_held_option_space_and_a_plain_space_type_nothing_extra() {
+        let owed = OwedSpace::new();
+        assert!(!owed.due(Some((VK_SPACE, false)), FLAG_OPT));
+        for _ in 0..5 {
+            assert!(!owed.due(Some((VK_SPACE, true)), FLAG_OPT));
+        }
+        assert!(!owed.due(None, 0));
+        // Other uses of the space bar are not dropped for Siri, or not typed.
+        for flags in [0, FLAG_SHIFT, FLAG_CMD, FLAG_OPT | FLAG_CTRL, FLAG_FN] {
+            assert!(!owed.due(Some((VK_SPACE, false)), flags));
+            assert!(!owed.due(None, 0));
         }
     }
 }
