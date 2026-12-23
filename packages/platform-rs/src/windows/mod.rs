@@ -307,6 +307,8 @@ pub fn open_privacy_settings(section: &str) -> Result<(), String> {
     let uri = match section {
         "camera" => "ms-settings:privacy-webcam",
         "microphone" => "ms-settings:privacy-microphone",
+        // The page of Windows Security where the firewall is switched on.
+        "firewall" => "windowsdefender://network",
         _ => return Err(format!("unknown_settings_section:{section}")),
     };
     // explorer.exe resolves ms-settings: URIs without flashing a console window.
@@ -1817,7 +1819,8 @@ pub fn enable_network_lockdown(
         let programs = [(native.as_str(), ""), (browser.as_str(), "_WEBVIEW2")];
         let mut firewall = firewall_com::WindowsFirewall::open()?;
         // Rules that change nothing are the same as rules that cannot be made.
-        if let Some(problem) = firewall.problem().unwrap_or_else(Some) {
+        let problem = firewall.problem();
+        if let Some(problem) = problem.map_or_else(Some, |found| found.map(|p| p.to_string())) {
             return Ok(Err(NotInstalled::as_before(problem)));
         }
         Ok(firewall_policy::replace(
@@ -1831,15 +1834,39 @@ pub fn enable_network_lockdown(
     .unwrap_or_else(|reason| Err(NotInstalled::halfway(reason)))
 }
 
-/// Why the exam rules have no effect right now, if so: the firewall is switched
-/// off, a policy ignores them, or its service does not answer. Reads only.
-pub fn network_lockdown_problem() -> Option<String> {
+/// Whether the exam rules have an effect right now: the firewall can be switched
+/// off or not answer, a policy can ignore them, and another firewall can have
+/// taken over. `allowed` is what the rules let through. Changes nothing.
+pub fn network_lockdown_state(allowed: &[String]) -> FirewallAnswer {
+    let (reported, other) =
+        match ask_firewall(|firewall| Ok((firewall.problem()?, firewall_com::replacement()))) {
+            Ok((problem, other)) => (Ok(problem), other),
+            Err(error) => (Err(error), None),
+        };
+    // Outside the time limit of the question: a slow network is not a firewall
+    // that does not answer.
+    let reach = firewall_probe::try_out(firewall_probe::router(), allowed, firewall_probe::connect);
+    firewall_state::answer(reported, other, reach)
+}
+
+/// What stands in the way of the exam rules before the exam, in words for the
+/// candidate, or `None`. Changes nothing.
+pub fn firewall_advice() -> Option<&'static str> {
+    match ask_firewall(|firewall| firewall.problem()) {
+        Ok(None) => None,
+        Ok(problem) => Some(firewall_state::advice(problem)),
+        Err(_) => Some(firewall_state::advice(None)),
+    }
+}
+
+fn ask_firewall<T: Send + 'static>(
+    question: impl FnOnce(&firewall_com::WindowsFirewall) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     // A turn of its own, so a question never keeps a change waiting.
     static QUESTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
     firewall_com::bounded(&QUESTION, std::time::Duration::from_secs(5), |_| {
-        firewall_com::WindowsFirewall::open()?.problem()
+        question(&firewall_com::WindowsFirewall::open()?)
     })
-    .unwrap_or_else(Some)
 }
 
 /// One change of the firewall at a time, also after its caller has given up.
@@ -1848,9 +1875,10 @@ static FIREWALL_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod firewall_com;
 pub use firewall_policy::NotInstalled;
 mod firewall_policy;
+mod firewall_probe;
 mod firewall_recovery;
 mod firewall_state;
-pub use firewall_state::{FirewallChange, FirewallWatch};
+pub use firewall_state::{FirewallAnswer, FirewallChange, FirewallWatch};
 mod private_webview;
 pub use private_webview::{prepare_private_runtime, VerifiedRuntime};
 

@@ -37,6 +37,8 @@ export function Stage11_NetworkValidation({
   const [pathWarnings, setPathWarnings] = useState<string[]>([]);
   // The Wi-Fi shows its own login page instead of the exam server.
   const [loginPage, setLoginPage] = useState(false);
+  // Windows only: why its firewall would not protect the exam.
+  const [firewall, setFirewall] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const completedRef = useRef(false);
 
@@ -58,10 +60,16 @@ export function Stage11_NetworkValidation({
       setHelperMessage("Network lockdown helper ready");
       setPathWarnings([]);
       setLoginPage(false);
+      setFirewall(null);
       // Asked before lockdown is ever enabled, and in relaxed builds too.
       const warningsCheck = withNullableTimeout(
         invoke<string[]>("get_network_path_warnings"),
         3000
+      );
+      // Longer than Windows gets to answer, so that no answer is reported too.
+      const firewallCheck = withNullableTimeout(
+        invoke<string | null>("get_firewall_warning"),
+        6000
       );
       // TEST-ONLY relaxation (build-time flag). Default builds run the real
       // probe + helper install below. Never a hardcoded bypass in a ship build.
@@ -72,14 +80,16 @@ export function Stage11_NetworkValidation({
         setHelperPhase("skipped");
         setHelperMessage(RELAXED_MODE_BADGE);
         const warnings = (await warningsCheck) ?? [];
+        const firewallWarning = await firewallCheck;
         if (controller.signal.aborted) return;
         setPathWarnings(warnings);
+        setFirewall(firewallWarning);
         setPhase("pass");
-        if (warnings.length === 0) scheduleAdvance(onPass);
+        if (warnings.length === 0 && !firewallWarning) scheduleAdvance(onPass);
         return;
       }
 
-      const [result, helperReady, warnings, login] = await Promise.all([
+      const [result, helperReady, warnings, login, firewallWarning] = await Promise.all([
         withNullableTimeout(
           invoke<{
             reachable: boolean;
@@ -100,11 +110,13 @@ export function Stage11_NetworkValidation({
           : Promise.resolve(true),
         warningsCheck,
         withNullableTimeout(invoke<boolean>("network_login_page", { apiUrl: API_URL }), 5000),
+        firewallCheck,
       ]);
 
       if (controller.signal.aborted) return;
       setPathWarnings(warnings ?? []);
       setLoginPage(login === true);
+      setFirewall(firewallWarning);
       let nextPhase: "pass" | "warn";
       if (result?.reachable) {
         setLatency(result.latency_ms);
@@ -118,7 +130,7 @@ export function Stage11_NetworkValidation({
         setPhase("warn");
       }
       // Warnings hold the stage until the candidate has read them and continues.
-      if (nextPhase === "pass" && !warnings?.length) scheduleAdvance(onPass);
+      if (nextPhase === "pass" && !warnings?.length && !firewallWarning) scheduleAdvance(onPass);
     }
     void go();
     return () => {
@@ -151,7 +163,7 @@ export function Stage11_NetworkValidation({
   const continueDespitePath = () => {
     if (completedRef.current) return;
     completedRef.current = true;
-    if (onWarn) onWarn(`Network route warning: ${pathWarnings.join(" ")}`);
+    if (onWarn) onWarn(firewall ?? `Network route warning: ${pathWarnings.join(" ")}`);
     else onPass();
   };
 
@@ -227,7 +239,25 @@ export function Stage11_NetworkValidation({
               }
             />
           )}
-          {phase === "pass" && pathWarnings.length > 0 && (
+          {firewall && (
+            <Banner
+              status="warning"
+              title="Windows Firewall is not ready"
+              description={
+                <VStack gap={2}>
+                  <Text>{firewall} You can still continue.</Text>
+                  <Button
+                    variant="secondary"
+                    label="Open firewall settings"
+                    onClick={() =>
+                      void invoke("open_privacy_settings", { section: "firewall" }).catch(() => {})
+                    }
+                  />
+                </VStack>
+              }
+            />
+          )}
+          {phase === "pass" && (firewall || pathWarnings.length > 0) && (
             <HStack gap={3} wrap="wrap">
               <Button variant="secondary" label="Retry connection check" onClick={retry} />
               <Button variant="primary" label="Continue" onClick={continueDespitePath} />

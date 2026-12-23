@@ -36,6 +36,8 @@ mod macos_lockdown_recovery_tests;
 #[path = "windows"]
 mod windows_firewall_tests {
     mod firewall_policy;
+    #[allow(dead_code)]
+    mod firewall_probe;
     mod firewall_recovery;
     #[allow(dead_code)]
     mod firewall_state;

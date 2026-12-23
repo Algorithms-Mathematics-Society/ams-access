@@ -2422,6 +2422,20 @@ async fn get_network_path_warnings() -> Vec<String> {
     Vec::new()
 }
 
+/// Why Windows Firewall would not act on the exam rules, in words for the
+/// candidate, or `None`. Only builds that make such rules ask.
+#[tauri::command]
+async fn get_firewall_warning() -> Option<&'static str> {
+    #[cfg(target_os = "windows")]
+    if WANTS_FIREWALL && process_elevated() {
+        return tauri::async_runtime::spawn_blocking(platform_rs::windows::firewall_advice)
+            .await
+            .ok()
+            .flatten();
+    }
+    None
+}
+
 /// Set on a relaunched process. Tauri starts it just before this one exits, so
 /// it waits for the instance lock instead of taking the old process for a
 /// second instance and quitting. macOS starts it after this one has ended.
@@ -2460,7 +2474,7 @@ fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 /// Deep-link into the OS privacy settings page for `section`. Windows opens
-/// the matching ms-settings page ("camera" / "microphone"). macOS opens the
+/// the matching settings page ("camera" / "microphone" / "firewall"). macOS opens the
 /// System Settings pane: "accessibility", "input_monitoring",
 /// "screen_recording", "camera", "microphone" or "sharing". Linux is a no-op.
 #[tauri::command]
@@ -4691,6 +4705,7 @@ pub fn run() {
             relaunch_as_admin,
             relaunch_app,
             get_network_path_warnings,
+            get_firewall_warning,
             open_privacy_settings,
             check_screen_sharing,
             get_screen_capture_permitted_apps,

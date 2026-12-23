@@ -3,8 +3,8 @@
 //! when Windows stops acting on the rules, and let them follow the exam server
 //! to a new address.
 use platform_rs::windows::{
-    network_lockdown_problem, prepare_private_runtime, FirewallChange, FirewallWatch, NotInstalled,
-    VerifiedRuntime,
+    network_lockdown_state, prepare_private_runtime, FirewallAnswer, FirewallChange, FirewallWatch,
+    NotInstalled, VerifiedRuntime,
 };
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::Path;
@@ -314,7 +314,7 @@ const ROUNDS_PER_LOOKUP: u32 = 5;
 fn guard(app: tauri::AppHandle, generation: u64) {
     tauri::async_runtime::spawn(async move {
         let mut lookup: Option<tauri::async_runtime::JoinHandle<Vec<String>>> = None;
-        let mut question: Option<tauri::async_runtime::JoinHandle<Option<String>>> = None;
+        let mut question: Option<tauri::async_runtime::JoinHandle<FirewallAnswer>> = None;
         let mut watch = FirewallWatch::default();
         for round in 1u32.. {
             tokio::time::sleep(ROUND).await;
@@ -364,9 +364,10 @@ fn guard(app: tauri::AppHandle, generation: u64) {
                     }
                 }
                 None if watch.unsure() || round % ROUNDS_PER_LOOKUP == 0 => {
-                    question = Some(tauri::async_runtime::spawn_blocking(
-                        network_lockdown_problem,
-                    ));
+                    let allowed = policy.ips.clone();
+                    question = Some(tauri::async_runtime::spawn_blocking(move || {
+                        network_lockdown_state(&allowed)
+                    }));
                 }
                 None => {}
             }

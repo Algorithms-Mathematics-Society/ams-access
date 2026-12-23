@@ -4,23 +4,27 @@
 //! on a slow computer longer than the callers wait.
 
 use super::firewall_recovery::{Rule, Rules};
-use super::firewall_state::{self, Network};
+use super::firewall_state::{self, Network, Problem};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Duration;
 use windows::core::{Interface, BSTR, HSTRING};
 use windows::Win32::Foundation::{S_OK, VARIANT_TRUE};
 use windows::Win32::NetworkManagement::WindowsFirewall::{
-    INetFwPolicy2, INetFwRule, INetFwRules, NetFwPolicy2, NetFwRule, NET_FW_ACTION_ALLOW,
-    NET_FW_ACTION_BLOCK, NET_FW_MODIFY_STATE_GP_OVERRIDE, NET_FW_PROFILE2_ALL,
-    NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC, NET_FW_RULE_DIR_OUT,
+    INetFwPolicy2, INetFwProduct, INetFwProducts, INetFwRule, INetFwRules, NetFwPolicy2,
+    NetFwProducts, NetFwRule, NET_FW_ACTION_ALLOW, NET_FW_ACTION_BLOCK,
+    NET_FW_MODIFY_STATE_GP_OVERRIDE, NET_FW_PROFILE2_ALL, NET_FW_PROFILE2_DOMAIN,
+    NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC, NET_FW_RULE_CATEGORY_FIREWALL,
+    NET_FW_RULE_DIR_OUT,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, CLSCTX_INPROC_SERVER,
     COINIT_MULTITHREADED,
 };
-use windows::Win32::System::Ole::IEnumVARIANT;
-use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::System::Ole::{
+    IEnumVARIANT, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
+};
+use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_I4, VT_VARIANT};
 
 /// Ends COM on the thread that started it.
 struct Com;
@@ -60,7 +64,7 @@ impl WindowsFirewall {
 
     /// Why rules have no effect on this computer right now, or `None`. An error
     /// when Windows does not say, as when the firewall service is stopped.
-    pub fn problem(&self) -> Result<Option<String>, String> {
+    pub fn problem(&self) -> Result<Option<Problem>, String> {
         let read = || -> windows::core::Result<_> {
             let connected = unsafe { self.policy.CurrentProfileTypes()? };
             let mut networks = Vec::new();
@@ -103,6 +107,59 @@ impl WindowsFirewall {
             names.push(unsafe { rule.Name()? }.to_string());
         }
     }
+}
+
+/// The name of a firewall that has registered itself in the place of Windows
+/// Firewall. Windows then keeps our rules and does not act on them. An error
+/// counts as none: the rules are tried out as well.
+pub(super) fn replacement() -> Option<String> {
+    let find = || -> windows::core::Result<Option<String>> {
+        let products: INetFwProducts =
+            unsafe { CoCreateInstance(&NetFwProducts, None, CLSCTX_INPROC_SERVER)? };
+        for index in 0..unsafe { products.Count()? } {
+            let product = unsafe { products.Item(index)? };
+            if replaces_the_rules(&product)? {
+                let name = unsafe { product.DisplayName()? }.to_string();
+                // Other programs write this name. It goes into the record.
+                let name: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+                let name = name.trim();
+                let unnamed = "Another firewall";
+                return Ok(Some(
+                    if name.is_empty() { unnamed } else { name }.to_owned(),
+                ));
+            }
+        }
+        Ok(None)
+    };
+    let _com = Com::start().ok()?;
+    find().unwrap_or_default()
+}
+
+/// Some products only take over other parts, such as IPsec.
+fn replaces_the_rules(product: &INetFwProduct) -> windows::core::Result<bool> {
+    let categories = unsafe { product.RuleCategories()? };
+    Ok(numbers(&categories)?.contains(&NET_FW_RULE_CATEGORY_FIREWALL.0))
+}
+
+/// The numbers in an array of VARIANTs, which is how Windows hands out lists.
+fn numbers(list: &VARIANT) -> windows::core::Result<Vec<i32>> {
+    let mut found = Vec::new();
+    unsafe {
+        let list = &list.Anonymous.Anonymous;
+        if list.vt.0 != VT_ARRAY.0 | VT_VARIANT.0 {
+            return Ok(found);
+        }
+        let array = list.Anonymous.parray;
+        for index in SafeArrayGetLBound(array, 1)?..=SafeArrayGetUBound(array, 1)? {
+            let mut item = VARIANT::default();
+            SafeArrayGetElement(array, &index, (&raw mut item).cast())?;
+            let item = &item.Anonymous.Anonymous;
+            if item.vt == VT_I4 {
+                found.push(item.Anonymous.lVal);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// What a policy of the organisation says about the firewall. The interface
@@ -237,6 +294,7 @@ mod tests {
     use std::time::Instant;
     use windows::Win32::Foundation::VARIANT_BOOL;
     use windows::Win32::NetworkManagement::WindowsFirewall::NET_FW_PROFILE_TYPE2;
+    use windows::Win32::System::Variant::VARENUM;
 
     #[test]
     fn work_nobody_waits_for_cannot_commit_or_start() {
@@ -302,12 +360,32 @@ mod tests {
         assert!(!firewall.names().unwrap().is_empty());
     }
 
+    #[test]
+    fn a_list_from_windows_is_read_and_anything_else_is_empty() {
+        use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
+        assert_eq!(numbers(&VARIANT::default()), Ok(vec![]));
+        assert_eq!(numbers(&VARIANT::from(2)), Ok(vec![]));
+        let mut list = VARIANT::default();
+        unsafe {
+            let array = SafeArrayCreateVector(VT_VARIANT, 0, 3);
+            for (index, number) in [0, 2, 3].into_iter().enumerate() {
+                let item = VARIANT::from(number);
+                SafeArrayPutElement(array, &(index as i32), (&raw const item).cast()).unwrap();
+            }
+            // The list owns the array from here and frees it.
+            (*list.Anonymous.Anonymous).vt = VARENUM(VT_ARRAY.0 | VT_VARIANT.0);
+            (*list.Anonymous.Anonymous).Anonymous.parray = array;
+        }
+        assert_eq!(numbers(&list), Ok(vec![0, 2, 3]));
+    }
+
     /// The rules of an exam on a real firewall, for this test program itself,
     /// which tries both an allowed and a forbidden address all the time.
     /// Only where it is asked for: it needs administrator rights and a network.
     #[test]
     fn a_real_firewall_replaces_and_removes_our_rules() {
         use super::super::firewall_policy::{plan, replace};
+        use super::super::firewall_probe::{self, Reach};
         use super::super::firewall_recovery::{cleanup, is_ours, Set};
         use std::io::ErrorKind;
         use std::net::{SocketAddr, TcpStream};
@@ -348,6 +426,18 @@ mod tests {
         for ip in [ALLOWED, FORBIDDEN] {
             wait_until(ip, true);
         }
+        // The check the exam makes, with the router of this computer.
+        let try_router = || {
+            firewall_probe::try_out(
+                firewall_probe::router(),
+                &[ALLOWED.into()],
+                firewall_probe::connect,
+            )
+        };
+        assert!(firewall_probe::router().is_some());
+        let without_rules = try_router();
+        println!("without rules the router is {without_rules:?}");
+        assert_ne!(without_rules, Reach::Blocked);
         // As versions up to 6.0.1 left them: one name, two rules.
         for _ in 0..2 {
             firewall
@@ -373,6 +463,12 @@ mod tests {
         assert_eq!(ours(&mut firewall).len(), 6);
         wait_until(FORBIDDEN, false);
         wait_until(ALLOWED, true);
+        assert_eq!(try_router(), Reach::Blocked);
+        let allowed = [ALLOWED.to_owned()];
+        assert_eq!(
+            super::super::network_lockdown_state(&allowed),
+            firewall_state::FirewallAnswer::Fine
+        );
 
         let going = AtomicBool::new(true);
         let (tries, wrong) = (AtomicU32::new(0), AtomicU32::new(0));
@@ -458,7 +554,13 @@ mod tests {
         let problem = firewall.problem();
         switched.to(true).unwrap();
         println!("switched off: {problem:?}");
-        assert!(problem.unwrap().unwrap().contains("is switched off"));
+        assert!(matches!(
+            problem,
+            Ok(Some(Problem::Off {
+                by_policy: false,
+                ..
+            }))
+        ));
         assert_eq!(firewall.problem(), Ok(None));
     }
 }

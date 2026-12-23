@@ -273,11 +273,12 @@ const program = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 ).outputText;
 
-function stageHarness(h, pathWarnings = [], loginPage = false) {
+function stageHarness(h, pathWarnings = [], loginPage = false, firewall = null) {
   const phases = [],
     advances = [],
     shownWarnings = [],
-    loginPages = [];
+    loginPages = [],
+    shownFirewall = [];
   const context = {
     window: { __TAURI__: {} },
     ensureNetworkHelper,
@@ -285,12 +286,14 @@ function stageHarness(h, pathWarnings = [], loginPage = false) {
     invoke: async (command) => {
       if (command === "get_network_path_warnings") return pathWarnings;
       if (command === "network_login_page") return loginPage;
+      if (command === "get_firewall_warning") return firewall;
       assert.equal(command, "check_network_stability", "Helper checks must use the strict bridge");
       return { reachable: true, latency_ms: 10, quality: "excellent" };
     },
     setPathWarnings: (value) => shownWarnings.push(value),
     setLoginPage: (value) => loginPages.push(value),
     API_URL: "https://api.example.invalid",
+    setFirewall: (value) => shownFirewall.push(value),
     withNullableTimeout: (promise) => promise,
     getNetworkProbeHost: () => "example.invalid",
     isGatingRelaxed: () => false,
@@ -306,7 +309,7 @@ function stageHarness(h, pathWarnings = [], loginPage = false) {
   const start = new Function(...Object.keys(context), `${program}; return effect;`)(
     ...Object.values(context)
   );
-  return { phases, advances, shownWarnings, loginPages, start };
+  return { phases, advances, shownWarnings, loginPages, shownFirewall, start };
 }
 
 test("a proxy or VPN warning is shown and holds the stage instead of auto-advancing", async (t) => {
@@ -339,6 +342,20 @@ test("a Wi-Fi login page holds the stage, and an answer that never comes does no
     assert.deepEqual(stage.advances, advances);
     cleanup();
   }
+});
+
+test("a firewall that would not protect the contest is shown and holds the stage", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const off = "Windows Firewall is switched off.";
+  const h = harness([true]),
+    stage = stageHarness(h, [], false, off),
+    cleanup = stage.start();
+  await settle();
+  assert.deepEqual(stage.phases, ["checking", "pass"], "it keeps nobody out");
+  assert.deepEqual(stage.shownFirewall, [null, off]);
+  t.mock.timers.tick(1400);
+  assert.deepEqual(stage.advances, []);
+  cleanup();
 });
 
 test("actual onboarding effect warns on persistent busy without requesting installation", async (t) => {
