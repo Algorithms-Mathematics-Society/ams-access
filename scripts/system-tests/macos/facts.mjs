@@ -17,3 +17,15 @@ export function factBook(file) {
     return facts[name];
   };
 }
+
+/** Each call notes the milliseconds since the one before it, and returns all of them. */
+export function stopwatch(now = () => performance.now()) {
+  const parts = {};
+  let last = now();
+  return (part) => {
+    const at = now();
+    parts[part] = Math.round(at - last);
+    last = at;
+    return { ...parts };
+  };
+}

@@ -15,7 +15,7 @@ import { openProbeChannel } from "../lib/probe-channel.mjs";
 import { alive, expect, run, sleep, until } from "../lib/process.mjs";
 import { runSuite } from "../lib/suite.mjs";
 import { keepCrashReports, keepLogs, keepMoment } from "./evidence.mjs";
-import { factBook } from "./facts.mjs";
+import { factBook, stopwatch } from "./facts.mjs";
 import { askHelper, HELPER_SOCKET } from "./helper-client.mjs";
 import { helperScript } from "./helper-script.mjs";
 import {
@@ -382,19 +382,25 @@ await runSuite({
       const channel = await openProbeChannel();
       defer("close the channel to the app", channel.close);
       const engaged = await checks.run("app.engages", async () => {
+        const lap = stopwatch();
         await installHelper(executableOf(INSTALLED_APP));
+        lap("install the helper");
         const app = startApp();
         defer("stop the app", () => {
           writeFileSync(path.join(artefacts, "app-output.txt"), app.output);
           if (alive(app.pid)) process.kill(app.pid, "SIGKILL");
         });
         await channel.nextPage(0);
+        lap("start the app to its first page");
         expect(await channel.invoke("network_helper_running"), "the app cannot use the helper");
+        lap("network_helper_running");
         const allowedDomains = [allowed.name];
         expect(
           await channel.invoke("enable_network_lockdown", { allowedDomains }),
           "the app reports no lockdown"
         );
+        // The setup screen waits 8 s for this one.
+        return lap("enable_network_lockdown");
       });
       if (!engaged) return checks.block(idsOf("app"), "the app did not engage the lockdown");
       await checks.run("app.enforced", async () => {
