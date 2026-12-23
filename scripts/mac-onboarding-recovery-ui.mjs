@@ -41,6 +41,8 @@ export async function runMacOnboardingRecoveryScenes({ browser, base, capture, a
               "disable_keyboard_intercept",
               "disable_network_lockdown",
               "set_escape_blocked",
+              "set_setup_open",
+              "update_cancel",
             ].includes(command)
           )
             return null;
