@@ -34,6 +34,31 @@ export function getOrCreateDeviceId() {
   return generated;
 }
 
+/**
+ * Records the session the contest room opens next. A full device can refuse
+ * the write. The record already there will do when it names this very session,
+ * and only then: the room, and the drafts it restores, follow that record.
+ */
+export function rememberActiveSession(
+  record: { id: string; contest_id: string } & Record<string, unknown>
+): void {
+  const key = "ams_active_session";
+  try {
+    localStorage.setItem(key, JSON.stringify(record));
+  } catch {
+    let kept: { id?: unknown; contest_id?: unknown } | null = null;
+    try {
+      kept = JSON.parse(localStorage.getItem(key) ?? "null");
+    } catch {
+      // Unreadable: it names nothing.
+    }
+    if (kept?.id !== record.id || kept?.contest_id !== record.contest_id)
+      throw new Error(
+        "This computer's storage is full, so the exam cannot be opened here. Ask your invigilator for help."
+      );
+  }
+}
+
 export function normalizeVerificationWindowMinutes(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }

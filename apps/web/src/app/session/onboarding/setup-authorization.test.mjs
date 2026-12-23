@@ -140,11 +140,20 @@ const approvalError = {
   code: "REENTRY_APPROVAL_REQUIRED",
   detail: { session_uid: "session" },
 };
+const support = readFileSync(new URL("./support.ts", import.meta.url), "utf8");
+const rememberAt = support.indexOf("export function rememberActiveSession(");
+const rememberCode = ts
+  .transpileModule(support.slice(rememberAt, support.indexOf("\n}\n", rememberAt) + 3), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  })
+  .outputText.replace("export ", "");
+
 function fixture({
   start = async () => ready,
   latest = async () => null,
   request,
   persistFails = false,
+  stored = null,
 } = {}) {
   const calls = [];
   const removed = [];
@@ -189,6 +198,7 @@ function fixture({
       return request?.();
     },
     localStorage: {
+      getItem: () => stored && JSON.stringify(stored),
       removeItem: (key) => removed.push(key),
       setItem(key, value) {
         if (persistFails) throw Error("full");
@@ -198,6 +208,10 @@ function fixture({
     readinessErrorText: (error) => error?.message ?? "Unavailable",
     setupRefusal,
   };
+  context.rememberActiveSession = new Function(
+    "localStorage",
+    `${rememberCode}; return rememberActiveSession;`
+  )(context.localStorage);
   return {
     context,
     calls,
@@ -207,6 +221,30 @@ function fixture({
     gate: () => context.setupGateRef.current,
   };
 }
+
+test("a full device opens a session its record already names, and no other", async () => {
+  const named = { id: ready.uid, contest_id: "contest" };
+  const h = fixture({ persistFails: true, stored: named });
+  await h.authorize();
+  assert.equal(h.gate().kind, "ready");
+  for (const stored of [null, { ...named, id: "other" }, { ...named, contest_id: "other" }]) {
+    const refused = fixture({ persistFails: true, stored });
+    await refused.authorize();
+    assert.equal(refused.gate().kind, "unavailable");
+    assert.match(refused.gate().message, /storage is full/);
+  }
+});
+
+test("a full device can still ask for approval to come back", async () => {
+  const h = fixture({
+    persistFails: true,
+    start: async () => {
+      throw approvalError;
+    },
+  });
+  await h.authorize();
+  assert.equal(h.gate().kind, "approval");
+});
 
 test("only an authorized re-entry clears the participant's contest finish receipt", async () => {
   const allowed = fixture();

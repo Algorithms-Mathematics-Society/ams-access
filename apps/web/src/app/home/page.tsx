@@ -91,7 +91,7 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { SecurityOperationsLog } from "./components/SecurityOperationsLog";
 import { ResolveModal } from "./components/ResolveModal";
-import { approvalMessage } from "./components/approval-feedback";
+import { approvalMessage, STORAGE_FULL_NOTE } from "./components/approval-feedback";
 import { mergeResumeRequestIntoSession, startResumePolling } from "./components/resume-polling";
 import { dateTimeFormatter } from "@/lib/date-time-format";
 import { exitToHome } from "@/lib/exit-to-home";
@@ -967,21 +967,28 @@ export default function HomePage() {
       };
       const withResume = mergeResumeRequestIntoSession(verifiedSession, data.resume_request);
       const resumeRequestStatus = String(data.resume_request_status ?? "").toUpperCase();
+      let statusText: string | null = null;
       if (resumeRequestStatus === "PENDING") {
-        setResumeStatus(approvalMessage("PENDING"));
+        statusText = approvalMessage("PENDING");
       } else if (resumeRequestStatus === "REJECTED") {
-        setResumeStatus(
+        statusText =
           data.resume_request?.review_note?.trim() ||
-            "Organizer rejected the previous resume request."
-        );
+          "Organizer rejected the previous resume request.";
       } else if (resumeRequestStatus === "EXPIRED") {
-        setResumeStatus("Previous resume request expired. Submit again to rejoin.");
+        statusText = "Previous resume request expired. Submit again to rejoin.";
       } else if (mode === "hydrate") {
-        setResumeStatus("Stored session verified.");
-      } else {
-        setResumeStatus(null);
+        statusText = "Stored session verified.";
       }
-      localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(withResume));
+      try {
+        localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(withResume));
+      } catch {
+        // The server has just confirmed this session for this sign-in, and the
+        // record on the device still names it (`isStale`). Only its details are
+        // older, so a full device must not keep the candidate out.
+        statusText = [statusText, STORAGE_FULL_NOTE].filter(Boolean).join(" ");
+        appendSecurityEvent("RECOVERY: this device has no room to update the session", "warn");
+      }
+      setResumeStatus(statusText);
       setActiveSession(withResume);
       setResumeVerification("verified");
       appendSecurityEvent("SESSION: Active session verified for contest " + contestId);

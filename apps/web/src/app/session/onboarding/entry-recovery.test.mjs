@@ -476,6 +476,7 @@ test("prepare session and readiness before T=0, then enter once without repeatin
       FINAL_STAGE: 13,
       serverNow: () => now,
       localStorage: { setItem() {} },
+      rememberActiveSession() {},
       startSession: async () => {
         sessions++;
         return {

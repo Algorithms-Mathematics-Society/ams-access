@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { approvalMessage } from "./components/approval-feedback.ts";
+import { approvalMessage, STORAGE_FULL_NOTE } from "./components/approval-feedback.ts";
 import { finishedContestKey } from "../../constants/storage-keys.ts";
 import { endParticipantSession } from "../../lib/participant-exit.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8").replaceAll(
@@ -226,6 +226,7 @@ function validationHarness({ error, approvalError, live, writeDenied = false } =
     recoveryEpochRef: { current: 0 },
     ProctorApiError: ApiError,
     approvalMessage,
+    STORAGE_FULL_NOTE,
     setApprovalUnavailable: (value) => {
       state.approvalUnavailable = value;
     },
@@ -397,13 +398,33 @@ test("unknown approval state keeps saved pending request and blocks entry", asyn
   assert.equal(h.state.session.resume_request_status, "PENDING");
   assert.equal(h.state.verification, "retryable");
 });
-test("denied verification persistence does not erase existing recovery", async () => {
+test("a full device keeps its recovery record and still lets a confirmed session resume", async () => {
   const h = validationHarness({ writeDenied: true });
   const before = h.state.stored;
-  assert.equal(await h.validate("resume"), null);
+  const verified = await h.validate("resume");
+  assert.equal(verified.id, "saved");
+  assert.equal(verified.contest_id, "contest");
   assert.equal(h.state.stored, before);
   assert.equal(h.state.removed, 0);
-  assert.equal(h.state.verification, "retryable");
+  assert.equal(h.state.verification, "verified");
+  assert.ok(h.state.status.startsWith(approvalMessage("PENDING")), "the approval state stays");
+  assert.ok(h.state.status.endsWith(STORAGE_FULL_NOTE));
+  // The panel shows statuses with these words as errors; this one is not.
+  assert.doesNotMatch(STORAGE_FULL_NOTE, /rejected|expired|failed|not found|mismatch|could not/i);
+});
+
+test("a full device never resumes a session the server does not confirm, or another's record", async () => {
+  const gone = validationHarness({ writeDenied: true, error: new ApiError(404) });
+  assert.equal(await gone.validate("resume"), null);
+  const other = validationHarness({
+    writeDenied: true,
+    live: { uid: "saved", contest_uid: "other", status: "ACTIVE" },
+  });
+  assert.equal(await other.validate("resume"), null);
+  const replaced = validationHarness({ writeDenied: true });
+  replaced.state.stored = JSON.stringify({ id: "someone-else", contest_id: "contest" });
+  assert.equal(await replaced.validate("resume"), null);
+  assert.notEqual(replaced.state.verification, "verified");
 });
 
 test("Resume routes a verified approval to the early setup gate without consuming", async () => {

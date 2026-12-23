@@ -134,6 +134,7 @@ import {
   getNetworkLockdownAllowlistHost,
   getNetworkProbeHost,
   getOrCreateDeviceId,
+  rememberActiveSession,
   getVerificationOpenMs,
   invoke,
   invokeStrict,
@@ -351,15 +352,12 @@ export default function OnboardingPage() {
         )
           return;
         if (access.kind === "ready") {
-          localStorage.setItem(
-            "ams_active_session",
-            JSON.stringify({
-              id: access.session.uid,
-              contest_id: contestId,
-              status: access.session.status,
-              updated_at: new Date().toISOString(),
-            })
-          );
+          rememberActiveSession({
+            id: access.session.uid,
+            contest_id: contestId,
+            status: access.session.status,
+            updated_at: new Date().toISOString(),
+          });
           const participant = currentParticipantUid();
           if (participant) {
             try {
@@ -377,17 +375,21 @@ export default function OnboardingPage() {
             // Retired in memory even when the stored copy cannot be removed.
           }
           // Recovery metadata is presentation only. The next POST still authorizes setup.
-          localStorage.setItem(
-            "ams_active_session",
-            JSON.stringify({
-              id: access.sessionId,
-              contest_id: contestId,
-              resume_request_id: access.request?.uid,
-              resume_request_status: access.request?.status,
-              resume_request_requested_at: access.request?.created_at,
-              resume_request_review_note: access.request?.review_note,
-            })
-          );
+          try {
+            localStorage.setItem(
+              "ams_active_session",
+              JSON.stringify({
+                id: access.sessionId,
+                contest_id: contestId,
+                resume_request_id: access.request?.uid,
+                resume_request_status: access.request?.status,
+                resume_request_requested_at: access.request?.created_at,
+                resume_request_review_note: access.request?.review_note,
+              })
+            );
+          } catch {
+            // A full device: the request for approval must still be possible.
+          }
         }
         authorizedContextRef.current = { contestId, auth };
         setSetupGate(access);
@@ -1005,14 +1007,11 @@ export default function OnboardingPage() {
           setupGateRef.current.kind === "ready" ? setupGateRef.current.session.uid : undefined
         );
         if (body?.uid) {
-          localStorage.setItem(
-            "ams_active_session",
-            JSON.stringify({
-              id: body.uid,
-              contest_id: contestId,
-              updated_at: new Date().toISOString(),
-            })
-          );
+          rememberActiveSession({
+            id: body.uid,
+            contest_id: contestId,
+            updated_at: new Date().toISOString(),
+          });
           // SEC-3/SEC-4: arm the proctoring event uploader as soon as the
           // session exists, so onboarding-phase events, including a failed
           // network lockdown below, stream to the server promptly instead of
