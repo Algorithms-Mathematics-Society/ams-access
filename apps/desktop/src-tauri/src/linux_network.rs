@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
+pub(crate) const CANCELLED: &str = "Network protection attempt was cancelled";
+
 pub(crate) struct Coordinator {
     epoch: AtomicU64,
     closed: AtomicBool,
@@ -25,6 +27,15 @@ impl Coordinator {
 
     pub fn recovery_pending(&self) -> bool {
         self.recovery_required.load(Ordering::SeqCst) || self.cleanups.load(Ordering::SeqCst) != 0
+    }
+
+    /// The engagement of now. A release begins the next one.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    pub fn is_current(&self, ticket: u64) -> bool {
+        !self.closed.load(Ordering::SeqCst) && self.epoch() == ticket
     }
 
     pub fn ticket(&self) -> Result<u64, String> {
@@ -51,7 +62,7 @@ impl Coordinator {
             || self.cleanups.load(Ordering::SeqCst) != 0
             || ticket != self.epoch.load(Ordering::SeqCst)
         {
-            return Err("Network protection attempt was cancelled".into());
+            return Err(CANCELLED.into());
         }
         if Instant::now() >= deadline {
             return Err("Network protection preparation timed out".into());
@@ -72,6 +83,23 @@ impl Coordinator {
     pub fn adjust<T>(&self, ticket: u64, operation: impl FnOnce() -> T) -> Option<T> {
         let _guard = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
         (self.ticket() == Ok(ticket)).then(operation)
+    }
+
+    /// Clean up after an `apply` that failed, without ending the engagement behind
+    /// `ticket`. A release that waits for its turn does this itself.
+    pub fn recover(
+        &self,
+        ticket: u64,
+        operation: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _guard = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.is_current(ticket) || self.cleanups.load(Ordering::SeqCst) != 0 {
+            return Err(CANCELLED.into());
+        }
+        let result = operation();
+        self.recovery_required
+            .store(result.is_err(), Ordering::SeqCst);
+        result
     }
 
     // Invalidate before waiting: an older DNS request must not get admitted

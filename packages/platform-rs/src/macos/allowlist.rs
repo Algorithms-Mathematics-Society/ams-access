@@ -9,7 +9,7 @@
 
 use super::dns_servers::{all, blocked_by_lockdown, ipv6_only};
 use super::nat64::with_nat64;
-use super::network_record::{Found, News, Record};
+use super::network_record::{Found, Record};
 use crate::process_runner::CommandDeadlineExt;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::process::Command;
@@ -303,23 +303,13 @@ fn tell(id: u64, found: Found) {
         };
         (exam.record.found(found), exam.asked)
     };
-    match news {
-        Some(News::Open(why)) => super::emit_lockdown_event(
-            "network_lockdown_degraded",
-            &format!("The network may be open: {why}"),
-        ),
-        Some(News::Holds) => super::emit_lockdown_notice(
-            "network_lockdown_restored",
-            &format!(
-                "The network protection holds, {} s after it was asked for",
-                asked.elapsed().as_secs()
-            ),
-        ),
-        Some(News::Odd(why)) => super::emit_lockdown_notice(
-            "network_lockdown_unconfirmed",
-            &format!("The rules are loaded. {why}. Security software or a VPN can cause this"),
-        ),
-        None => {}
+    let Some(entry) = news.map(|news| news.entry(asked.elapsed())) else {
+        return;
+    };
+    if entry.violation {
+        super::emit_lockdown_event(entry.kind, &entry.detail);
+    } else {
+        super::emit_lockdown_notice(entry.kind, &entry.detail);
     }
 }
 

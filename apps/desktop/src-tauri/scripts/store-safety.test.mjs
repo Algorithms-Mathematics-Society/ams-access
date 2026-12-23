@@ -38,8 +38,9 @@ test("a Store package has no updater of its own", async () => {
 });
 
 test("release lockdown adds the native reviewed relay in every platform branch", async () => {
-  const [desktop, allowlist, onboarding, macos] = await Promise.all([
+  const [desktop, linux, allowlist, onboarding, macos] = await Promise.all([
     read("apps/desktop/src-tauri/src/lib.rs"),
+    read("apps/desktop/src-tauri/src/linux_allowlist.rs"),
     read("apps/desktop/src-tauri/src/network_allowlist.rs"),
     read("apps/web/src/app/session/onboarding/page.tsx"),
     read("packages/platform-rs/src/macos/allowlist.rs"),
@@ -56,7 +57,11 @@ test("release lockdown adds the native reviewed relay in every platform branch",
   ].map((start) => enable.indexOf(start));
   assert.ok(starts.every((start, i) => start > (starts[i - 1] ?? 0)));
   const branches = [0, ...starts].map((start, i) => enable.slice(start, starts[i]));
-  for (const branch of branches) {
+  // On Linux the addresses are put together where the rules are kept in force.
+  assert.match(branches[0], /linux_allowlist::start\(allowed_domains, /);
+  assert.match(linux, /^use crate::network_allowlist::\{with_reviewed_voice_relay,/m);
+  assert.match(linux.split("#[cfg(test)]")[0], /let ips = with_reviewed_voice_relay\(/);
+  for (const branch of branches.slice(1)) {
     assert.match(branch, /network_allowlist::with_reviewed_voice_relay\(/);
   }
   assert.match(allowlist, /const REVIEWED_VOICE_RELAY_IP: &str = "43\.204\.79\.244";/);
@@ -466,6 +471,10 @@ test("the app and the helper it ships agree on the protocol number", async () =>
     const own = new RegExp(`target_os = "${os}"\\)\\]\nconst PROTOCOL: u32 = (\\d+);`);
     assert.equal(helper.match(own)?.[1], needed, os);
   }
+  const held = /const HELD_BY_ANOTHER_APP: &str = "(\w+)";/;
+  const linux = await read("packages/platform-rs/src/linux/mod.rs");
+  assert.ok(helper.match(held));
+  assert.equal(linux.match(held)?.[1], helper.match(held)[1]);
 });
 
 // wry turns page fullscreen on for every web view, after it has read our

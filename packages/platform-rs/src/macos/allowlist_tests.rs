@@ -4,7 +4,6 @@
 #![allow(dead_code)]
 
 mod allowlist;
-mod network_record;
 /// The real one asks macOS.
 mod nat64 {
     pub fn with_nat64(relays: &[String]) -> Vec<String> {
@@ -13,8 +12,8 @@ mod nat64 {
 }
 
 use super::macos_dns_servers_tests as dns_servers;
+use crate::network_record::{self, Found};
 use allowlist::{enable_and_follow, keep_trying, refresh};
-use network_record::Found;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 

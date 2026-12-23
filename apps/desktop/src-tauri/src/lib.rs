@@ -2035,7 +2035,7 @@ fn end_keyboard_probe() -> Result<(), String> {
     platform_rs::linux::disable_keyboard_intercept();
     if platform_rs::linux::keyboard_recovery_pending() {
         return Err(
-            "Some of your keyboard shortcuts could not be put back after the check. AMS Access keeps a record of them. Close other programs and try again. If this message stays, open Settings on the home screen and select Restore system settings; if that does not help, select Discard saved keyboard recovery there."
+            "Some of your keyboard shortcuts could not be put back after the check. AMS Access keeps a record of them. Close other programs and try again. If this message stays, select Restore system settings. You find it where contest entry is blocked, and in Settings on the home screen. If that does not help, select Discard saved keyboard recovery there."
                 .into(),
         );
     }
@@ -3656,19 +3656,21 @@ async fn enable_network_lockdown(
     let _step = updates::exam_step()?;
     #[cfg(target_os = "linux")]
     {
-        let _ = app;
-        let ticket = LINUX_NETWORK.ticket()?;
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let tell = move |entry: &platform_rs::network_record::Entry| {
+            use tauri::Emitter;
+            record_watcher_event(
+                Some(&app),
+                entry.kind,
+                &entry.detail,
+                serde_json::json!({ "source": "platform_lockdown" }),
+            );
+            let _ = app.emit(
+                "lockdown-event",
+                serde_json::json!({ "kind": entry.kind, "detail": entry.detail }),
+            );
+        };
         tauri::async_runtime::spawn_blocking(move || {
-            // DNS-only destinations must never turn an unresolved API allowlist
-            // into a successful lockdown that prevents reaching the contest.
-            let ips = network_allowlist::with_reviewed_voice_relay(linux_allowlist::addresses(
-                ticket,
-                &allowed_domains,
-            ))?;
-            LINUX_NETWORK.apply(ticket, deadline, || {
-                linux_allowlist::engage(ticket, allowed_domains, ips).map(|()| true)
-            })
+            linux_allowlist::start(allowed_domains, tell).map(|()| true)
         })
         .await
         .map_err(|error| error.to_string())?
@@ -3809,15 +3811,22 @@ mod resolv_tests {
 
 /// Remove all AMS firewall rules and restore normal internet access. With
 /// `keep_trying` the exam goes on after a lockdown that failed or took too long:
-/// macOS then keeps rules that are in force by now, and otherwise tries in the
-/// background until they are. The other systems have no such retry.
+/// macOS and Linux then keep rules that are in force by now, and otherwise try in
+/// the background until they are. Windows has no such retry.
 #[tauri::command]
 async fn disable_network_lockdown(keep_trying: Option<bool>) -> Result<bool, String> {
     let keep_trying = keep_trying.unwrap_or(false);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = keep_trying;
     #[cfg(target_os = "linux")]
     {
+        if keep_trying {
+            return tauri::async_runtime::spawn_blocking(|| {
+                linux_allowlist::keep_trying().map(|()| true)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        }
         LINUX_NETWORK.invalidate();
         tauri::async_runtime::spawn_blocking(|| {
             LINUX_NETWORK

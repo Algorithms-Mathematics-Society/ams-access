@@ -3,13 +3,16 @@
 //! The helper lets through a list of addresses and nothing else. Two of them go
 //! stale while the lockdown is up: the DNS servers, when the computer moves to
 //! another network, and the exam server's own addresses. Both are checked while
-//! the lockdown is live. macOS does the same (`platform_rs::macos::allowlist`).
+//! the lockdown is live. One that did not come up is tried again until it does.
+//! macOS does the same (`platform_rs::macos::allowlist`).
 
-use crate::network_allowlist::REVIEWED_VOICE_RELAY_IP;
+use crate::linux_network::{Coordinator, CANCELLED};
+use crate::network_allowlist::{with_reviewed_voice_relay, REVIEWED_VOICE_RELAY_IP};
 use crate::{resolv_conf_nameservers, LINUX_NETWORK};
+use platform_rs::network_record::{Entry, Found, Record};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long a new DNS server can stay blocked. Short, because the candidate is
@@ -19,6 +22,9 @@ const CHECK_EVERY: Duration = Duration::from_secs(10);
 /// every computer keeps the answer, so this one may go out as a request.
 const LOOK_UP_EVERY: Duration = Duration::from_secs(60);
 
+/// How long one try waits for another change of the rules to end.
+const WAIT_FOR_OTHERS: Duration = Duration::from_secs(8);
+
 /// The most addresses of the exam server that are kept. The helper refuses a
 /// lockdown with more than 64 destinations in all, and with it a new DNS server;
 /// this leaves room for the voice relay and the DNS servers.
@@ -27,9 +33,6 @@ const MOST_ADDRESSES: usize = 48;
 /// What the live lockdown was built from.
 #[derive(Clone, Debug, PartialEq)]
 struct Live {
-    /// Of the engagement in `LINUX_NETWORK`; a release makes it invalid.
-    ticket: u64,
-    domains: Vec<String>,
     /// The exam server and the voice relay: every port.
     ips: Vec<String>,
     /// DNS servers: DNS ports only.
@@ -57,43 +60,74 @@ impl Live {
             ..self.clone()
         })
     }
+}
 
-    fn apply(&self) -> Result<(), String> {
-        platform_rs::linux::enable_scoped_network_lockdown(&self.ips, &self.resolvers)
+/// What a lockdown needs from the computer.
+trait Computer {
+    /// Whether the helper can be asked at all. Cheap, and changes nothing.
+    fn ready(&self) -> Result<(), String>;
+    fn enable(&self, rules: &Live) -> Result<(), String>;
+    fn lift(&self) -> Result<(), String>;
+    fn look_up(&self, domains: &[String]) -> Vec<String>;
+    fn dns_servers(&self) -> Vec<String>;
+}
+
+struct ThisComputer;
+
+impl Computer for ThisComputer {
+    fn ready(&self) -> Result<(), String> {
+        platform_rs::linux::network_helper_status()
+            .map_err(|error| format!("network_helper_update_required: {error}"))
+    }
+    fn enable(&self, rules: &Live) -> Result<(), String> {
+        platform_rs::linux::enable_scoped_network_lockdown(&rules.ips, &rules.resolvers)
+    }
+    fn lift(&self) -> Result<(), String> {
+        platform_rs::linux::disable_network_lockdown()
+    }
+    fn look_up(&self, domains: &[String]) -> Vec<String> {
+        look_up(domains)
+    }
+    fn dns_servers(&self) -> Vec<String> {
+        resolv_conf_nameservers()
     }
 }
 
-/// Locked only inside an operation of `LINUX_NETWORK` or on its own, never the
-/// other way round.
-static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+/// Writes one piece of news to the exam's record.
+type Tell = Arc<dyn Fn(&Entry) + Send + Sync>;
+
+/// A lockdown somebody asked for and has not given back.
+struct Exam {
+    /// Of the engagement in the coordinator; a release makes it invalid.
+    ticket: u64,
+    domains: Vec<String>,
+    asked: Instant,
+    tell: Tell,
+    /// The rules in force, and what was said about them.
+    record: Record<Live>,
+}
+
+struct Lockdown<C> {
+    network: &'static Coordinator,
+    computer: C,
+    /// Locked only inside an operation of `network` or on its own, never the
+    /// other way round.
+    exam: Mutex<Option<Exam>>,
+}
+
+static LOCKDOWN: Lockdown<ThisComputer> = Lockdown {
+    network: &LINUX_NETWORK,
+    computer: ThisComputer,
+    exam: Mutex::new(None),
+};
 static FOLLOWER: AtomicBool = AtomicBool::new(false);
 
-fn live() -> MutexGuard<'static, Option<Live>> {
-    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The addresses of `domains`, together with those of a lockdown that is up for
-/// them already: its own rules may be what keeps the lookup from working.
-pub fn addresses(ticket: u64, domains: &[String]) -> Vec<String> {
-    let known = live()
-        .as_ref()
-        .filter(|live| live.ticket == ticket && live.domains == domains)
-        .map(|live| live.ips.clone())
-        .unwrap_or_default();
-    bounded(&known, &look_up(domains))
-}
-
-/// Apply the lockdown and keep it current until it is released. Call it inside
-/// `LINUX_NETWORK.apply`.
-pub fn engage(ticket: u64, domains: Vec<String>, ips: Vec<String>) -> Result<(), String> {
-    let next = Live {
-        ticket,
-        domains,
-        ips,
-        resolvers: resolv_conf_nameservers(),
-    };
-    next.apply()?;
-    *live() = Some(next);
+/// Apply the lockdown for `domains` and keep it current until it is released. An
+/// error means that no rules of ours are in force.
+pub fn start(
+    domains: Vec<String>,
+    tell: impl Fn(&Entry) + Send + Sync + 'static,
+) -> Result<(), String> {
     if !FOLLOWER.swap(true, Ordering::SeqCst) {
         let spawned = std::thread::Builder::new()
             .name("ams-allowlist".into())
@@ -101,57 +135,196 @@ pub fn engage(ticket: u64, domains: Vec<String>, ips: Vec<String>) -> Result<(),
                 let mut looked_up = Instant::now();
                 loop {
                     std::thread::sleep(CHECK_EVERY);
-                    follow(&mut looked_up);
+                    LOCKDOWN.turn(&mut looked_up);
                 }
             });
         if spawned.is_err() {
             FOLLOWER.store(false, Ordering::SeqCst);
         }
     }
-    Ok(())
+    LOCKDOWN.start(domains, Arc::new(tell))
 }
 
-fn follow(looked_up: &mut Instant) {
-    let Some(current) = live().clone() else {
-        return;
-    };
-    // The new DNS server goes into the rules first and on its own: until then a
-    // lookup through it would wait out its whole timeout.
-    let moved = change(current.ticket, |live| {
-        live.moved_to(resolv_conf_nameservers())
-    });
-    if moved || looked_up.elapsed() >= LOOK_UP_EVERY {
-        // Without any lock: a slow lookup must not hold up a release.
-        let fresh = look_up(&current.domains);
-        *looked_up = Instant::now();
-        change(current.ticket, |live| live.extended_by(&fresh));
+/// The page no longer waits for the lockdown, and the exam goes on. Rules that are
+/// in force stay. Of a start that failed nothing is left, and it is tried again.
+pub fn keep_trying() -> Result<(), String> {
+    LOCKDOWN.keep_trying()
+}
+
+impl<C: Computer> Lockdown<C> {
+    fn exam(&self) -> MutexGuard<'_, Option<Exam>> {
+        self.exam.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
 
-/// Replace the live rules when `next` has something new, and say whether it had.
-/// A change that fails leaves the old rules up and is tried again next time.
-fn change(ticket: u64, next: impl FnOnce(&Live) -> Option<Live>) -> bool {
-    let done = LINUX_NETWORK.adjust(ticket, || {
-        let mut live = live();
-        let Some(next) = live
-            .as_ref()
-            .filter(|live| live.ticket == ticket)
-            .and_then(next)
-        else {
-            return false;
-        };
-        if let Err(error) = next.apply() {
-            eprintln!("AMS network: could not follow a change of network: {error}");
-            return false;
+    /// Something about the exam behind `ticket`, unless it is over.
+    fn with<T>(&self, ticket: u64, look: impl FnOnce(&mut Exam) -> T) -> Option<T> {
+        let mut exam = self.exam();
+        exam.as_mut()
+            .filter(|exam| exam.ticket == ticket && self.network.is_current(ticket))
+            .map(look)
+    }
+
+    fn rules(&self, ticket: u64) -> Option<Live> {
+        self.with(ticket, |exam| exam.record.live.clone()).flatten()
+    }
+
+    fn start(&self, domains: Vec<String>, tell: Tell) -> Result<(), String> {
+        let ticket = self.network.epoch();
+        {
+            let mut exam = self.exam();
+            // Asked again for the same exam: its rules may be up already.
+            let record = exam
+                .take()
+                .filter(|exam| exam.ticket == ticket && exam.domains == domains)
+                .map(|exam| exam.record)
+                .unwrap_or_default();
+            *exam = Some(Exam {
+                ticket,
+                domains,
+                asked: Instant::now(),
+                tell,
+                record,
+            });
         }
-        *live = Some(next);
-        true
-    });
-    done.unwrap_or_else(|| {
-        // Released, or engaged anew, meanwhile.
-        live().take_if(|live| live.ticket == ticket);
-        false
-    })
+        let result = self.raise(ticket);
+        match &result {
+            Ok(()) => self.tell(ticket),
+            Err(_) => {
+                self.with(ticket, |exam| exam.record.given_back());
+            }
+        }
+        result
+    }
+
+    /// Put the rules in place, once. Nothing of a failed try stays behind.
+    fn raise(&self, ticket: u64) -> Result<(), String> {
+        self.computer.ready()?;
+        let (domains, known) = self
+            .with(ticket, |exam| {
+                (exam.domains.clone(), exam.record.live.clone())
+            })
+            .ok_or(CANCELLED)?;
+        // Without any lock: a slow lookup must not hold up a release. Rules that
+        // are up already may be what keeps it from working. DNS-only destinations
+        // must never turn an unresolved API allowlist into a successful lockdown
+        // that prevents reaching the contest.
+        let old = known.as_ref().map_or(&[][..], |live| &live.ips);
+        let ips = with_reviewed_voice_relay(bounded(old, &self.computer.look_up(&domains)))?;
+        let next = Live {
+            ips,
+            resolvers: self.computer.dns_servers(),
+        };
+        let enable = || {
+            self.computer.enable(&next)?;
+            self.with(ticket, |exam| exam.record.live = Some(next.clone()));
+            Ok(())
+        };
+        if known.is_some() {
+            // The helper keeps the rules that are up when a change to them fails.
+            return self
+                .network
+                .adjust(ticket, enable)
+                .unwrap_or_else(|| Err(CANCELLED.into()));
+        }
+        // An earlier try or a release may have left something to clean up.
+        if self.network.recovery_pending() {
+            self.lift_what_is_not_in_force(ticket)?;
+        }
+        let deadline = Instant::now() + WAIT_FOR_OTHERS;
+        let result = self.network.apply(ticket, deadline, || {
+            // The start and the follower can both be here.
+            if self.rules(ticket).is_some() {
+                return Ok(());
+            }
+            enable()
+        });
+        if result.is_err() {
+            // The answer can be lost after the rules are in, and nobody would
+            // follow them to another network.
+            let _ = self.lift_what_is_not_in_force(ticket);
+        }
+        result
+    }
+
+    fn lift_what_is_not_in_force(&self, ticket: u64) -> Result<(), String> {
+        self.network.recover(ticket, || {
+            // Rules that came into force meanwhile stay.
+            if self.rules(ticket).is_some() {
+                return Ok(());
+            }
+            self.computer.lift()
+        })
+    }
+
+    fn keep_trying(&self) -> Result<(), String> {
+        let ticket = self.network.epoch();
+        self.with(ticket, |exam| exam.record.given_back());
+        // Waits for a start that is at the helper, so it sees how that ended.
+        self.lift_what_is_not_in_force(ticket)?;
+        self.tell(ticket);
+        Ok(())
+    }
+
+    /// The rules in force hold as far as anybody can tell: the helper confirmed
+    /// them. Says so if the record says that the network is open.
+    fn tell(&self, ticket: u64) {
+        let news = self.with(ticket, |exam| {
+            let news = exam.record.found(Found::Fine)?;
+            Some((news.entry(exam.asked.elapsed()), exam.tell.clone()))
+        });
+        if let Some((entry, tell)) = news.flatten() {
+            tell(&entry);
+        }
+    }
+
+    /// Every few seconds: put the rules in place if they are not, and let them
+    /// follow the network.
+    fn turn(&self, looked_up: &mut Instant) {
+        let ticket = self.network.epoch();
+        let Some((live, again)) = self.with(ticket, |exam| {
+            (exam.record.live.is_some(), exam.record.wants_another_try())
+        }) else {
+            return;
+        };
+        if live {
+            self.follow(ticket, looked_up);
+        } else if !again || self.raise(ticket).is_err() {
+            return;
+        }
+        self.tell(ticket);
+    }
+
+    fn follow(&self, ticket: u64, looked_up: &mut Instant) {
+        // The new DNS server goes into the rules first and on its own: until then
+        // a lookup through it would wait out its whole timeout.
+        let moved = self.change(ticket, |live| live.moved_to(self.computer.dns_servers()));
+        if moved || looked_up.elapsed() >= LOOK_UP_EVERY {
+            let Some(domains) = self.with(ticket, |exam| exam.domains.clone()) else {
+                return;
+            };
+            // Without any lock: a slow lookup must not hold up a release.
+            let fresh = self.computer.look_up(&domains);
+            *looked_up = Instant::now();
+            self.change(ticket, |live| live.extended_by(&fresh));
+        }
+    }
+
+    /// Replace the live rules when `next` has something new, and say whether it had.
+    /// A change that fails leaves the old rules up and is tried again next time.
+    fn change(&self, ticket: u64, next: impl FnOnce(&Live) -> Option<Live>) -> bool {
+        let done = self.network.adjust(ticket, || {
+            let Some(next) = self.rules(ticket).as_ref().and_then(next) else {
+                return false;
+            };
+            if let Err(error) = self.computer.enable(&next) {
+                eprintln!("AMS network: could not follow a change of network: {error}");
+                return false;
+            }
+            self.with(ticket, |exam| exam.record.live = Some(next));
+            true
+        });
+        done.unwrap_or(false)
+    }
 }
 
 fn look_up(domains: &[String]) -> Vec<String> {
@@ -195,6 +368,7 @@ fn bounded(known: &[String], fresh: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     fn list(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| (*item).to_string()).collect()
@@ -202,8 +376,6 @@ mod tests {
 
     fn at_home() -> Live {
         Live {
-            ticket: 1,
-            domains: list(&["api.example"]),
             ips: list(&["192.0.2.10", "43.204.79.244"]),
             resolvers: list(&["192.168.1.1"]),
         }
@@ -263,5 +435,173 @@ mod tests {
     fn literal_addresses_need_no_lookup_and_are_listed_once() {
         let domains = list(&["192.0.2.10", "2001:db8:0::10", "192.0.2.10"]);
         assert_eq!(look_up(&domains), ["192.0.2.10", "2001:db8::10"]);
+    }
+
+    /// A helper that only writes down what it is asked.
+    #[derive(Default)]
+    struct Pretend {
+        in_force: AtomicBool,
+        refuses: AtomicBool,
+        slow: AtomicBool,
+        loading: AtomicBool,
+        lifts: AtomicUsize,
+    }
+
+    impl Computer for Arc<Pretend> {
+        fn ready(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn enable(&self, _: &Live) -> Result<(), String> {
+            self.loading.store(true, Ordering::SeqCst);
+            wait_until(|| !self.slow.load(Ordering::SeqCst));
+            if self.refuses.load(Ordering::SeqCst) {
+                return Err("no answer".into());
+            }
+            self.in_force.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        fn lift(&self) -> Result<(), String> {
+            self.lifts.fetch_add(1, Ordering::SeqCst);
+            self.in_force.store(false, Ordering::SeqCst);
+            Ok(())
+        }
+        fn look_up(&self, _: &[String]) -> Vec<String> {
+            list(&["192.0.2.10"])
+        }
+        fn dns_servers(&self) -> Vec<String> {
+            list(&["192.168.1.1"])
+        }
+    }
+
+    fn wait_until(done: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed() < Duration::from_secs(8), "never happened");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    struct Scene {
+        helper: Arc<Pretend>,
+        lockdown: Arc<Lockdown<Arc<Pretend>>>,
+        told: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Scene {
+        fn new() -> Self {
+            let helper = Arc::new(Pretend::default());
+            Self {
+                lockdown: Arc::new(Lockdown {
+                    network: Box::leak(Box::new(Coordinator::new())),
+                    computer: helper.clone(),
+                    exam: Mutex::new(None),
+                }),
+                helper,
+                told: Arc::default(),
+            }
+        }
+        fn start(&self) -> Result<(), String> {
+            let told = self.told.clone();
+            let tell = Arc::new(move |entry: &Entry| told.lock().unwrap().push(entry.kind));
+            self.lockdown.start(list(&["api.example"]), tell)
+        }
+        fn some_turns(&self) {
+            for _ in 0..4 {
+                self.lockdown.turn(&mut Instant::now());
+            }
+        }
+        fn in_force(&self) -> bool {
+            self.helper.in_force.load(Ordering::SeqCst)
+        }
+        fn told(&self) -> Vec<&'static str> {
+            self.told.lock().unwrap().clone()
+        }
+        fn release(&self) {
+            self.lockdown.network.invalidate();
+            let lift = || self.helper.lift();
+            self.lockdown.network.restore(lift).unwrap();
+        }
+    }
+
+    const HOLDS: &str = "network_lockdown_restored";
+
+    #[test]
+    fn a_start_that_works_says_nothing_and_ends_with_the_exam() {
+        let scene = Scene::new();
+        scene.start().unwrap();
+        scene.some_turns();
+        assert!(scene.in_force());
+        assert!(scene.told().is_empty());
+        scene.release();
+        scene.some_turns();
+        assert!(!scene.in_force(), "nobody asks for it any more");
+        scene.start().unwrap();
+        assert!(scene.in_force(), "the next exam");
+    }
+
+    #[test]
+    fn a_start_that_failed_is_lifted_tried_again_and_told_once() {
+        let scene = Scene::new();
+        scene.helper.refuses.store(true, Ordering::SeqCst);
+        assert!(scene.start().is_err());
+        assert_eq!(scene.helper.lifts.load(Ordering::SeqCst), 1);
+        scene.lockdown.keep_trying().unwrap();
+        scene.some_turns();
+        assert!(!scene.in_force());
+        assert!(scene.told().is_empty());
+        assert!(!scene.lockdown.network.recovery_pending());
+
+        scene.helper.refuses.store(false, Ordering::SeqCst);
+        scene.some_turns();
+        assert!(scene.in_force());
+        assert_eq!(scene.told(), [HOLDS]);
+    }
+
+    #[test]
+    fn an_exam_that_is_over_is_not_tried_again() {
+        let scene = Scene::new();
+        scene.helper.refuses.store(true, Ordering::SeqCst);
+        assert!(scene.start().is_err());
+        scene.lockdown.keep_trying().unwrap();
+        scene.release();
+        scene.helper.refuses.store(false, Ordering::SeqCst);
+        scene.some_turns();
+        assert!(!scene.in_force());
+        assert!(scene.told().is_empty());
+    }
+
+    /// The page gives up on a slow computer while the start is at the helper.
+    #[test]
+    fn rules_that_come_into_force_late_stay_and_are_told_once() {
+        let scene = Scene::new();
+        scene.helper.slow.store(true, Ordering::SeqCst);
+        std::thread::scope(|threads| {
+            let starting = threads.spawn(|| scene.start());
+            wait_until(|| scene.helper.loading.load(Ordering::SeqCst));
+            let giving_up = threads.spawn(|| scene.lockdown.keep_trying());
+            std::thread::sleep(Duration::from_millis(50));
+            scene.helper.slow.store(false, Ordering::SeqCst);
+            starting.join().unwrap().unwrap();
+            giving_up.join().unwrap().unwrap();
+        });
+        scene.lockdown.keep_trying().unwrap();
+        scene.some_turns();
+        assert!(scene.in_force());
+        assert_eq!(scene.helper.lifts.load(Ordering::SeqCst), 0);
+        assert_eq!(scene.told(), [HOLDS]);
+    }
+
+    /// Asked again for the same exam while its rules are up.
+    #[test]
+    fn a_second_start_that_fails_never_opens_the_network() {
+        let scene = Scene::new();
+        scene.start().unwrap();
+        scene.helper.refuses.store(true, Ordering::SeqCst);
+        assert!(scene.start().is_err());
+        scene.lockdown.keep_trying().unwrap();
+        scene.some_turns();
+        assert!(scene.in_force());
+        assert_eq!(scene.helper.lifts.load(Ordering::SeqCst), 0);
+        assert_eq!(scene.told(), [HOLDS]);
     }
 }

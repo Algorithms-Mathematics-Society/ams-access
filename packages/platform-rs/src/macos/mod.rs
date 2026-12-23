@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 mod allowlist;
+use crate::network_record;
 mod app_setup;
 mod boot_session;
 mod deferred_job;
@@ -26,7 +27,6 @@ mod kiosk_rules;
 mod kiosk_window;
 mod nat64;
 mod network_path;
-mod network_record;
 mod power;
 mod power_registration;
 mod relaunch;

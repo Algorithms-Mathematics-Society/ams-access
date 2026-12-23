@@ -1,9 +1,11 @@
 //! Whether an exam's network rules are in force, what its record says about them,
-//! and when there is something to add to it.
+//! and when there is something to add to it. macOS and Linux share this.
+
+use std::time::Duration;
 
 /// What a look at the live rules found.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Found {
+pub enum Found {
     Fine,
     /// The rules have no effect. Loading them again helps.
     Gone(String),
@@ -38,14 +40,53 @@ impl Found {
 
 /// What to add to the exam's record.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum News {
+pub enum News {
     Open(String),
     Holds,
     /// For the logs. It says nothing against the candidate.
     Odd(String),
 }
 
-pub(super) struct Record<Rules> {
+/// How a piece of news is recorded.
+pub struct Entry {
+    pub kind: &'static str,
+    pub detail: String,
+    /// Whether an invigilator should weigh it, or it is only good to know.
+    pub violation: bool,
+}
+
+impl News {
+    /// `waited` is the time since the lockdown was asked for.
+    pub fn entry(self, waited: Duration) -> Entry {
+        let (kind, detail, violation) = match self {
+            Self::Open(why) => (
+                "network_lockdown_degraded",
+                format!("The network may be open: {why}"),
+                true,
+            ),
+            Self::Holds => (
+                "network_lockdown_restored",
+                format!(
+                    "The network protection holds, {} s after it was asked for",
+                    waited.as_secs()
+                ),
+                false,
+            ),
+            Self::Odd(why) => (
+                "network_lockdown_unconfirmed",
+                format!("The rules are loaded. {why}. Security software or a VPN can cause this"),
+                false,
+            ),
+        };
+        Entry {
+            kind,
+            detail,
+            violation,
+        }
+    }
+}
+
+pub struct Record<Rules> {
     /// The rules in force, which the follower keeps current. `None` until they are.
     pub live: Option<Rules>,
     /// The record says that the network is open.
