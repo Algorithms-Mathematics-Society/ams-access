@@ -708,8 +708,11 @@ export default function HomePage() {
           " for " +
           (strict ? "contest preflight" : "hub baseline")
       );
-    } catch {
+    } catch (error) {
       if (isCancelled()) return;
+      // An update or a recovery ended this scan early, which says nothing about
+      // the computer. Measure again.
+      if (/superseded/.test(String(error))) return runIntegrityScan(cancelledRef);
       setReadinessReport(null);
       // Camera and microphone come from the browser, so they are real results
       // either way. The rest are native probes: in a browser they do not exist

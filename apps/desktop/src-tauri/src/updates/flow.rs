@@ -16,6 +16,14 @@ use tauri::async_runtime::{spawn, spawn_blocking};
 /// At most five reports of progress a second.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 
+/// How long a check or an installation waits for something that holds the
+/// desktop for a moment, such as the check of this computer Home starts with.
+const BUSY_LIMIT: Duration = if cfg!(test) {
+    Duration::from_millis(400)
+} else {
+    Duration::from_secs(15)
+};
+
 /// This computer, as an update sees it.
 pub(crate) trait Host: Send + Sync + 'static {
     /// What this copy is, or why it never replaces itself. Quick: asked once.
@@ -221,8 +229,11 @@ impl<H: Host> Flow<H> {
     }
 
     async fn look(self: &Arc<Self>, kind: Kind) -> Result<Offer, Reason> {
-        self.host.pass_gate(Purpose::Look)?;
-        self.blocking(|host| host.check_copy()).await?;
+        self.blocking(|host| {
+            pass_gate_when_free(host, Purpose::Look)?;
+            host.check_copy()
+        })
+        .await?;
         let version = self
             .source
             .current_release()
@@ -266,7 +277,7 @@ impl<H: Host> Flow<H> {
         self.host.settle();
         self.host.check_copy()?;
         self.host.check_place(offer)?;
-        self.host.pass_gate(Purpose::Install(run))?;
+        pass_gate_when_free(&self.host, Purpose::Install(run))?;
         self.host.install(offer, file)
     }
 
@@ -354,6 +365,20 @@ impl<H: Host> Flow<H> {
     }
 }
 
+/// Blocks for up to [`BUSY_LIMIT`]. Only a moment of other work is waited for:
+/// an exam or its setup is an answer.
+fn pass_gate_when_free(host: &impl Host, purpose: Purpose) -> Result<(), Reason> {
+    let deadline = Instant::now() + BUSY_LIMIT;
+    loop {
+        match host.pass_gate(purpose) {
+            Err(Reason::BusyOther) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            answer => return answer,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testing::{Reply, Server, PACKAGE_NAME};
@@ -376,6 +401,8 @@ mod tests {
 
     enum Trouble {
         Fail(Reason),
+        /// Fails until this moment.
+        FailUntil(Instant, Reason),
         Panic,
         /// Runs at this step, on the thread of the work.
         Then(Box<dyn Fn() + Send + Sync>),
@@ -396,6 +423,8 @@ mod tests {
             match self.trouble.lock().unwrap().get(&step) {
                 None => Ok(()),
                 Some(Trouble::Fail(reason)) => Err(*reason),
+                Some(Trouble::FailUntil(end, reason)) if Instant::now() < *end => Err(*reason),
+                Some(Trouble::FailUntil(..)) => Ok(()),
                 Some(Trouble::Panic) => {
                     std::panic::resume_unwind(Box::new("a fault made by the test"))
                 }
@@ -651,6 +680,30 @@ mod tests {
         assert_eq!(setting.flow.download().state, State::Idle);
         setting.flow.host.trouble.lock().unwrap().clear();
         assert_eq!(setting.download().state, State::Ready);
+    }
+
+    /// Home checks the computer when it opens, and holds the desktop for it.
+    #[test]
+    fn a_short_check_of_the_computer_costs_neither_the_offer_nor_the_download() {
+        let setting = setting("6.1.0");
+        let soon = || Trouble::FailUntil(Instant::now() + BUSY_LIMIT / 4, Reason::BusyOther);
+        setting.trouble(Step::Look, soon());
+        assert_eq!(setting.check().state, State::Available);
+        assert_eq!(setting.download().state, State::Ready);
+        setting.trouble(Step::InstallGate, soon());
+        assert!(setting.install().is_none(), "the installation did not work");
+        assert!(setting.flow.host.restarted.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn an_exam_is_not_waited_for_and_other_work_not_for_ever() {
+        for (reason, waits) in [(Reason::BusyContest, false), (Reason::BusyOther, true)] {
+            let setting = setting("6.1.0");
+            setting.trouble(Step::Look, Trouble::Fail(reason));
+            let started = Instant::now();
+            assert_eq!(setting.check().reason, Some(reason));
+            assert_eq!(started.elapsed() >= BUSY_LIMIT, waits, "{reason:?}");
+        }
     }
 
     #[test]
