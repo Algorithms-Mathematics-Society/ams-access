@@ -2297,6 +2297,101 @@ fn is_secure_or_system_process(name: Option<&str>) -> bool {
     )
 }
 
+/// Whether the exam window really covers the display it is on. After a change of
+/// resolution or display the window can still count as full screen and leave
+/// part of the desktop open. True when Windows does not say.
+pub fn exam_covers_display(exam_hwnd: isize) -> bool {
+    match display_and_window(exam_hwnd) {
+        Some((display, window)) => {
+            window.left <= display.left
+                && window.top <= display.top
+                && window.right >= display.right
+                && window.bottom >= display.bottom
+        }
+        None => true,
+    }
+}
+
+/// Put the exam window over its whole display again.
+pub fn cover_display(exam_hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SetWindowPos, ShowWindowAsync, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+        SW_RESTORE,
+    };
+    let exam = HWND(exam_hwnd as *mut _);
+    if unsafe { IsIconic(exam) }.as_bool() {
+        // Its place is restored with it; the next look checks that.
+        let _ = unsafe { ShowWindowAsync(exam, SW_RESTORE) };
+        return;
+    }
+    if exam_covers_display(exam_hwnd) {
+        return;
+    }
+    let Some((display, _)) = display_and_window(exam_hwnd) else {
+        return;
+    };
+    let _ = unsafe {
+        SetWindowPos(
+            exam,
+            None,
+            display.left,
+            display.top,
+            display.right - display.left,
+            display.bottom - display.top,
+            // Asynchronous: the thread of the window may be waiting for ours.
+            SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+    };
+}
+
+/// The display a window is on, or the nearest one, and the window itself.
+fn display_and_window(
+    hwnd: isize,
+) -> Option<(
+    windows::Win32::Foundation::RECT,
+    windows::Win32::Foundation::RECT,
+)> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let hwnd = HWND(hwnd as *mut _);
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut window = RECT::default();
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        GetWindowRect(hwnd, &mut window).ok()?;
+    }
+    Some((info.rcMonitor, window))
+}
+
+/// What [`crate::surroundings`] compares from one look to the next.
+pub fn surroundings() -> crate::surroundings::Moment {
+    use windows::Win32::System::SystemInformation::GetTickCount64;
+    use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CMONITORS, SM_REMOTESESSION,
+    };
+    let up_ms = unsafe { GetTickCount64() };
+    let mut awake = 0;
+    // In units of 100 ns. Without an answer nothing counts as asleep.
+    let known = unsafe { QueryUnbiasedInterruptTime(&mut awake) }.as_bool();
+    crate::surroundings::Moment {
+        up_ms,
+        awake_ms: if known { awake / 10_000 } else { up_ms },
+        displays: unsafe { GetSystemMetrics(SM_CMONITORS) }.max(0) as u32,
+        remote: unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0,
+    }
+}
+
 /// One gentle attempt to pull the exam window to the foreground.
 pub fn set_exam_foreground(exam_hwnd: isize) {
     use windows::Win32::Foundation::HWND;
@@ -2315,6 +2410,93 @@ mod injected_input_tests {
         emit_injected_input_event("injected_input", "test");
         let last = INJECTED_LAST_MS.load(Ordering::SeqCst);
         assert!(last != 0 && last <= unsafe { GetTickCount64() });
+    }
+}
+
+#[cfg(test)]
+mod exam_window_tests {
+    use super::{cover_display, display_and_window, exam_covers_display, surroundings};
+    use std::time::{Duration, Instant};
+    use windows::core::w;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, SetWindowPos, ShowWindow,
+        MSG, PM_REMOVE, SWP_NOZORDER, SW_MINIMIZE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    };
+
+    fn until_it_covers(window: HWND) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let mut message = MSG::default();
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&message) };
+            }
+            if exam_covers_display(window.0 as isize) {
+                return true;
+            }
+            cover_display(window.0 as isize);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// As after a change of resolution: the window keeps its former size.
+    #[test]
+    fn a_window_that_lost_its_size_or_was_minimised_covers_the_display_again() {
+        let style = WS_POPUP | WS_VISIBLE;
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("AMS test"),
+                style,
+                0,
+                0,
+                64,
+                48,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let raw = window.0 as isize;
+        let small = exam_covers_display(raw);
+        let grew = until_it_covers(window);
+        let (display, _) = display_and_window(raw).unwrap();
+        let (wide, high) = (display.right - display.left, display.bottom - display.top);
+        // A pixel less is not enough.
+        unsafe { SetWindowPos(window, None, 0, 0, wide - 1, high, SWP_NOZORDER) }.unwrap();
+        let shrunk = exam_covers_display(raw);
+        let grew_again = until_it_covers(window);
+        let _ = unsafe { ShowWindow(window, SW_MINIMIZE) };
+        let minimised = exam_covers_display(raw);
+        let restored = until_it_covers(window);
+        unsafe { DestroyWindow(window) }.unwrap();
+        assert!(!small && grew, "a small window: {small}, {grew}");
+        assert!(!shrunk && grew_again, "a pixel: {shrunk}, {grew_again}");
+        assert!(!minimised && restored, "{minimised}, {restored}");
+        // No window any more: nothing to put right, and no panic.
+        assert!(exam_covers_display(raw));
+        cover_display(raw);
+    }
+
+    #[test]
+    fn windows_answers_every_question_about_the_surroundings() {
+        let first = surroundings();
+        std::thread::sleep(Duration::from_millis(300));
+        let second = surroundings();
+        assert!(first.displays >= 1, "{first:?}");
+        assert!(first.awake_ms > 0 && first.awake_ms <= first.up_ms + 100);
+        for (before, now) in [
+            (first.up_ms, second.up_ms),
+            (first.awake_ms, second.awake_ms),
+        ] {
+            assert!(now >= before + 200, "{first:?}, {second:?}");
+        }
+        let mut watch = crate::surroundings::Surroundings::new(first);
+        assert_eq!(watch.look(second, 300), []);
     }
 }
 

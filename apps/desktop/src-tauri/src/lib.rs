@@ -1262,6 +1262,9 @@ fn execute_kiosk_action(
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_fullscreen(true);
             }
+            // Without effect while the window counts as full screen, also when
+            // the display has another size by now.
+            platform_rs::windows::cover_display(exam_hwnd);
         }
         Action::ReassertAlwaysOnTop => {
             if let Some(w) = app.get_webview_window("main") {
@@ -1314,6 +1317,53 @@ fn execute_kiosk_action(
             );
         }
     }
+}
+
+/// Records a change around the exam. Nothing here stops the candidate.
+#[cfg(target_os = "windows")]
+fn record_surroundings_change(app: &tauri::AppHandle, change: platform_rs::surroundings::Change) {
+    use platform_rs::surroundings::Change;
+    use tauri::Emitter;
+    let (kind, detail, payload) = match change {
+        // The Mac app tells the page the same way: it shows a notice, reports
+        // the incident and asks the server for the time.
+        Change::Slept { secs } => {
+            let detail = format!("The computer was asleep for {secs}s during the exam");
+            let _ = app.emit(
+                "lockdown-event",
+                serde_json::json!({
+                    "kind": "system_woke",
+                    "detail": detail,
+                    "payload": { "slept_secs": secs, "computer": "The Windows computer" },
+                }),
+            );
+            (
+                "system_sleep",
+                detail,
+                serde_json::json!({ "slept_secs": secs, "source": "platform_power" }),
+            )
+        }
+        Change::Displays { before, now } => (
+            "display_configuration_changed",
+            format!("Displays connected: {before} before, {now} now"),
+            serde_json::json!({
+                "severity": if now > before { "high" } else { "info" },
+                "before": before,
+                "now": now,
+            }),
+        ),
+        Change::RemoteStarted => (
+            "remote_session_started",
+            "The exam is shown on another computer through Remote Desktop".to_owned(),
+            serde_json::json!({ "severity": "high" }),
+        ),
+        Change::RemoteEnded => (
+            "remote_session_ended",
+            "The exam is shown on this computer again".to_owned(),
+            serde_json::json!({ "severity": "info" }),
+        ),
+    };
+    record_watcher_event(Some(app), kind, &detail, payload);
 }
 
 /// Whether this build asks for elevation, decided at compile time by
@@ -3212,8 +3262,14 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                 let start = std::time::Instant::now();
                 let mut state = platform_rs::kiosk::KioskState::default();
                 let mut hook_health = platform_rs::windows::KeyboardHookHealth::Ready;
+                let mut around = platform_rs::surroundings::Surroundings::new(
+                    platform_rs::windows::surroundings(),
+                );
                 loop {
+                    let paused_at = platform_rs::windows::surroundings().up_ms;
                     std::thread::sleep(Duration::from_millis(750));
+                    let moment = platform_rs::windows::surroundings();
+                    let changes = around.look(moment, moment.up_ms.saturating_sub(paused_at));
                     let now_ms = start.elapsed().as_millis() as u64;
                     if !LOCKDOWN_ENGAGED.load(Ordering::SeqCst)
                         || LOCKDOWN_GENERATION.load(Ordering::SeqCst) != generation
@@ -3229,7 +3285,8 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         .get_webview_window("main")
                         .map(|w| {
                             (
-                                w.is_fullscreen().unwrap_or(true),
+                                w.is_fullscreen().unwrap_or(true)
+                                    && platform_rs::windows::exam_covers_display(hwnd_raw),
                                 w.is_always_on_top().unwrap_or(true),
                             )
                         })
@@ -3254,6 +3311,9 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                             execute_kiosk_action(&app_handle, hwnd_raw, action);
                         }
                         break;
+                    }
+                    for change in changes {
+                        record_surroundings_change(&app_handle, change);
                     }
                     let health = platform_rs::windows::keyboard_hook_health();
                     if health != hook_health {

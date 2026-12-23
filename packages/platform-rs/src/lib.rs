@@ -2,6 +2,7 @@
 mod helper_client;
 pub mod kiosk;
 pub mod process_runner;
+pub mod surroundings;
 pub mod system;
 
 #[derive(Clone, Debug, serde::Serialize)]

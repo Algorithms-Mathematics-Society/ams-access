@@ -116,7 +116,8 @@ function harness(options = {}) {
     warnings,
     timers,
     context,
-    wake: (seconds = 90) => callback?.({ kind: "system_woke", payload: { slept_secs: seconds } }),
+    wake: (seconds = 90, computer) =>
+      callback?.({ kind: "system_woke", payload: { slept_secs: seconds, computer } }),
     other: () => callback?.({ kind: "other" }),
     stop: () => cleanup?.(),
     auth: () => authStop?.(),
@@ -176,6 +177,16 @@ test("wake refreshes server time, preserves incident contract and stops after na
   assert.equal(h.beats(), 1);
   assert.equal(h.unlistened(), 1);
   assert.equal(h.timers.size, 0);
+});
+test("the Windows app names its computer in the incident", async () => {
+  const h = harness();
+  h.wake(120, "The Windows computer");
+  await h.advance(0);
+  assert.equal(
+    h.calls[0].body.message,
+    "The Windows computer went to sleep during the exam (lid closed or sleep) and was asleep for 120s"
+  );
+  h.stop();
 });
 test("cleanup aborts an active request and cancels every deadline and retry", async () => {
   const h = harness({ send: () => new Promise(() => {}) });

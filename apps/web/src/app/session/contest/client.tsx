@@ -4848,7 +4848,9 @@ export default function ContestPageClient() {
     );
     const unsubscribeAuth = subscribeAuthChanges(() => delivery.stop());
     let cancelled = false;
-    const unlisten = listen<{ kind: string; detail: string; payload?: { slept_secs?: number } }>(
+    // Only the Windows app names its computer.
+    type Payload = { slept_secs?: number; computer?: string };
+    const unlisten = listen<{ kind: string; detail: string; payload?: Payload }>(
       "lockdown-event",
       (event) => {
         // After the exit a sleep is not an incident. Delivery is not stopped:
@@ -4860,7 +4862,7 @@ export default function ContestPageClient() {
         const sleptSecs = event.payload?.slept_secs ?? 0;
         const body = {
           category: "system_sleep",
-          message: `Mac went to sleep during the exam (lid closed or sleep) and was asleep for ${sleptSecs}s`,
+          message: `${event.payload?.computer ?? "Mac"} went to sleep during the exam (lid closed or sleep) and was asleep for ${sleptSecs}s`,
           diagnostics: {
             timestamp: new Date().toISOString(),
             contest_id: contestId,
