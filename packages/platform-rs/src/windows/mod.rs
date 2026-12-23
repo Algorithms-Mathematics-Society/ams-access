@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering}
 use std::sync::OnceLock;
 
 mod clipboard_policy;
+mod edge_gestures;
 mod hook_delivery;
 mod hook_lifecycle;
 #[cfg(test)]
@@ -14,6 +15,7 @@ pub mod instance;
 mod keyboard_policy;
 mod power_request;
 mod registry_recovery;
+pub use edge_gestures::block_edge_swipes;
 pub use hook_delivery::{DeliverySnapshot, DeliveryStatus};
 pub use registry_recovery::RegistryLockdownStatus;
 
