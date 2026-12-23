@@ -23,8 +23,8 @@ export async function readState(script, ...args) {
 }
 
 export const desktopState = (pid = 0) => readState("desktop-state.ps1", "-AppPid", String(pid));
-/** Whether a pressed key gets through to Windows. */
-export const keyReachesWindows = async () => (await readState("press-key.ps1")).reached;
+/** What Windows makes of a key that is pressed three times. */
+export const pressKey = async () => (await readState("press-key.ps1")).presses;
 export const crashEvents = (since) => readState("crash-events.ps1", "-SinceUnixMs", String(since));
 export const installedState = () => readState("installed-state.ps1");
 

@@ -23,10 +23,10 @@ import {
   crashEvents,
   desktopState,
   INSTALLED_PROGRAM,
-  keyReachesWindows,
   killApp,
   launchScreen,
   photographScreen,
+  pressKey,
   startApp,
   startSecondCopy,
   stopAll,
@@ -166,7 +166,8 @@ await runSuite({
       expect(await channel.invoke("is_lockdown_engaged"), "the lockdown is not engaged");
     };
 
-    const reachedBefore = await keyReachesWindows();
+    const through = (presses) => presses.filter(({ shortcut }) => shortcut).length;
+    const unlocked = await pressKey();
     const locked = await checks.run("lock.enters", lock);
     if (!locked) return;
     await checks.run("lock.covers-screen", async () => {
@@ -180,11 +181,15 @@ await runSuite({
     });
     await checks.run("lock.settings", () => settingsAre(LOCKED_SETTINGS));
     await checks.run("lock.keyboard", async () => {
-      expect(reachedBefore, "the key did not reach Windows before the lockdown either");
       const calls = await hookCalls();
-      expect(!(await keyReachesWindows()), "the key got through");
-      expect((await hookCalls()) > calls, "the hook was not called");
-      return channel.invoke("get_windows_hook_diagnostics");
+      const presses = await pressKey();
+      const hook = await channel.invoke("get_windows_hook_diagnostics");
+      const seen = JSON.stringify({ unlocked, locked: presses, calls, hook });
+      expect(through(unlocked) === 3, `the key does not work without the lockdown either: ${seen}`);
+      expect(through(presses) === 0, `the key got through: ${seen}`);
+      // Down and up of every press.
+      expect(hook.callback_count >= calls + 6, `the hook was not called each time: ${seen}`);
+      return seen;
     });
 
     await checks.run("unlock.leaves", async () => {
@@ -202,7 +207,8 @@ await runSuite({
         const { status } = await channel.invoke("get_windows_hook_diagnostics");
         return status === "inactive";
       });
-      expect(await keyReachesWindows(), "the key still does not get through");
+      const presses = await pressKey();
+      expect(through(presses) === 3, `the key still does not work: ${JSON.stringify(presses)}`);
     });
     if (before.taskbar) {
       await checks.run("unlock.taskbar", async () => {
