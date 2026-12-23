@@ -40,7 +40,12 @@
       "nsis": {
         "installMode": "perMachine",
         "installerIcon": "icons/icon.ico",
-        "uninstallerIcon": "icons/icon.ico"
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "windows/uninstall.nsh"
+      },
+      "wix": {
+        "fragmentPaths": ["windows/uninstall.wxs"],
+        "componentGroupRefs": ["RestoreComputer"]
       }
     },
     "linux": {

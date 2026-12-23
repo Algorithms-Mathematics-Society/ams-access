@@ -4521,6 +4521,14 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     platform_rs::windows::harden_dll_search_path();
 
+    // Before anything asks for elevation or opens a window: an uninstaller
+    // waits for this.
+    #[cfg(target_os = "windows")]
+    if std::env::args().any(|arg| arg == platform_rs::windows::RESTORE_MARKER) {
+        platform_rs::windows::restore_before_removal();
+        return;
+    }
+
     // The GUI must run inside the user's desktop session for WebKit camera,
     // microphone, DBus, and portal permissions to work correctly. Network
     // lockdown still requires elevated privileges and will report failure from

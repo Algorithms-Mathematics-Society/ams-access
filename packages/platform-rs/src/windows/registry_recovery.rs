@@ -5,6 +5,16 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use windows::core::HSTRING;
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+};
+use windows::Win32::System::Registry::{
+    RegCreateKeyExW, RegDeleteValueW, RegEnumKeyW, RegGetValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS,
+    KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
+    REG_VALUE_TYPE, RRF_RT_REG_SZ,
+};
 
 const MAX_JOURNAL: u64 = 64 * 1024;
 const MAX_VALUE: usize = 4096;
@@ -227,11 +237,15 @@ impl FileStorage {
         let root = std::env::var_os("LOCALAPPDATA")
             .filter(|s| !s.is_empty())
             .ok_or("LOCALAPPDATA is unavailable; registry lockdown refused")?;
-        Ok(Self(
-            PathBuf::from(root)
+        Ok(Self::below(PathBuf::from(root)))
+    }
+
+    fn below(local_app_data: PathBuf) -> Self {
+        Self(
+            local_app_data
                 .join("AMSAccess")
                 .join("windows-lockdown.json"),
-        ))
+        )
     }
 }
 
@@ -311,22 +325,45 @@ impl Storage for FileStorage {
     }
 }
 
-struct WindowsRegistry;
+/// The settings of one account.
+struct WindowsRegistry {
+    root: HKEY,
+    /// Where they begin below `root`, with its last `\`.
+    start: String,
+}
+
+impl WindowsRegistry {
+    fn own() -> Self {
+        Self {
+            root: HKEY_CURRENT_USER,
+            start: String::new(),
+        }
+    }
+
+    /// `None` unless the settings are loaded, as while that person is signed
+    /// in. Without them every value would look as if somebody had deleted it.
+    fn of_account(sid: &str) -> Option<Self> {
+        let mut key = HKEY::default();
+        let name = HSTRING::from(sid);
+        let status = unsafe { RegOpenKeyExW(HKEY_USERS, &name, None, KEY_QUERY_VALUE, &mut key) };
+        (status == ERROR_SUCCESS).then(|| {
+            drop(Key(key));
+            Self {
+                root: HKEY_USERS,
+                start: format!("{sid}\\"),
+            }
+        })
+    }
+}
 
 impl Registry for WindowsRegistry {
     fn read(&mut self, key: &str, name: &str) -> Result<Option<RawValue>, String> {
-        use windows::Win32::Foundation::{
-            ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
-        };
-        use windows::Win32::System::Registry::{
-            RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
-            REG_VALUE_TYPE,
-        };
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let key = &format!("{}{key}", self.start);
         let mut handle = HKEY::default();
         let status = unsafe {
             RegOpenKeyExW(
-                HKEY_CURRENT_USER,
+                self.root,
                 windows::core::PCWSTR(wide(key).as_ptr()),
                 None,
                 KEY_QUERY_VALUE,
@@ -395,20 +432,14 @@ impl Registry for WindowsRegistry {
     }
 
     fn write(&mut self, key: &str, name: &str, value: Option<&RawValue>) -> Result<(), String> {
-        use windows::Win32::Foundation::{
-            ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
-        };
-        use windows::Win32::System::Registry::{
-            RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
-            HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_VALUE_TYPE,
-        };
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let key = &format!("{}{key}", self.start);
         let mut handle = HKEY::default();
         let path = wide(key);
         let status = if value.is_some() {
             unsafe {
                 RegCreateKeyExW(
-                    HKEY_CURRENT_USER,
+                    self.root,
                     windows::core::PCWSTR(path.as_ptr()),
                     None,
                     windows::core::PWSTR::null(),
@@ -422,7 +453,7 @@ impl Registry for WindowsRegistry {
         } else {
             unsafe {
                 RegOpenKeyExW(
-                    HKEY_CURRENT_USER,
+                    self.root,
                     windows::core::PCWSTR(path.as_ptr()),
                     None,
                     KEY_SET_VALUE,
@@ -471,14 +502,83 @@ pub(super) fn engage(elevated: bool) -> Result<RegistryLockdownStatus, String> {
     let _lock = LOCK
         .lock()
         .map_err(|_| "Registry transaction lock poisoned")?;
-    engage_for_privilege_with(&mut WindowsRegistry, &mut FileStorage::local()?, elevated)
+    engage_for_privilege_with(
+        &mut WindowsRegistry::own(),
+        &mut FileStorage::local()?,
+        elevated,
+    )
 }
 
 pub(super) fn restore() -> Result<(), String> {
     let _lock = LOCK
         .lock()
         .map_err(|_| "Registry transaction lock poisoned")?;
-    restore_with(&mut WindowsRegistry, &mut FileStorage::local()?)
+    restore_with(&mut WindowsRegistry::own(), &mut FileStorage::local()?)
+}
+
+/// The same for everybody who is signed in to this computer, as far as this
+/// process may: an uninstaller can run as somebody else than the candidate, or
+/// as the system. Errors are only printed.
+pub(super) fn restore_all_accounts() {
+    let say = |whose: &str, result: Result<(), String>| {
+        if let Err(error) = result {
+            eprintln!("AMS Access: settings of {whose} not restored: {error}");
+        }
+    };
+    say("this account", restore());
+    let Ok(_lock) = LOCK.lock() else { return };
+    for (sid, profile) in accounts() {
+        let Some(mut registry) = WindowsRegistry::of_account(&sid) else {
+            continue;
+        };
+        let mut storage = FileStorage::below(profile.join("AppData").join("Local"));
+        say(&sid, restore_with(&mut registry, &mut storage));
+    }
+}
+
+/// Everybody with a profile on this computer, by the name Windows gives the
+/// account in the registry.
+fn accounts() -> Vec<(String, PathBuf)> {
+    const LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
+    let mut found = Vec::new();
+    let mut list = HKEY::default();
+    let path = HSTRING::from(LIST);
+    let access = KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS;
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, &path, None, access, &mut list) } != ERROR_SUCCESS
+    {
+        return found;
+    }
+    let list = Key(list);
+    for index in 0.. {
+        let mut name = [0u16; 256];
+        if unsafe { RegEnumKeyW(list.0, index, Some(&mut name)) } != ERROR_SUCCESS {
+            break;
+        }
+        let sid = until_zero(&name);
+        // Windows fills in variables such as %SystemDrive%.
+        let mut folder = [0u16; 1024];
+        let mut bytes = std::mem::size_of_val(&folder) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                list.0,
+                &HSTRING::from(&sid),
+                windows::core::w!("ProfileImagePath"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(folder.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        if status == ERROR_SUCCESS {
+            found.push((sid, PathBuf::from(until_zero(&folder))));
+        }
+    }
+    found
+}
+
+fn until_zero(wide: &[u16]) -> String {
+    let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+    String::from_utf16_lossy(&wide[..end])
 }
 
 /// Fail closed on an inaccessible journal or an unavailable app-data directory.
@@ -811,6 +911,18 @@ mod tests {
         let chosen = HashMap::from([((key.into(), name.into()), applied(98))]);
         assert_eq!(reg.values, chosen);
         assert!(store.storage.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn everybody_with_a_profile_is_found_and_only_loaded_settings_are_opened() {
+        for (sid, profile) in accounts() {
+            assert!(sid.starts_with("S-1-"), "{sid}");
+            assert!(profile.is_absolute(), "{profile:?}");
+        }
+        assert!(WindowsRegistry::of_account("S-1-5-21-1-2-3-4").is_none());
+        // Exists on every Windows, for the system itself.
+        let mut system = WindowsRegistry::of_account(".DEFAULT").unwrap();
+        assert_eq!(system.read("Software\\AMS-no-such-key", "x"), Ok(None));
     }
 
     #[test]

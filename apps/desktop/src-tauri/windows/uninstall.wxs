@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The same for the MSI as uninstall.nsh for the other installer. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+    <Fragment>
+        <!-- Empty: naming it in tauri.conf.json is what brings this file in. -->
+        <ComponentGroup Id="RestoreComputer" />
+        <!-- As the system, because the rules of the firewall need that. The app
+             finds the settings of every account by itself. An error is ignored,
+             and the app ends after 15 seconds at the latest. -->
+        <CustomAction Id="RestoreComputer" FileKey="Path" ExeCommand="--restore-computer" Execute="deferred" Impersonate="no" Return="ignore" />
+        <InstallExecuteSequence>
+            <Custom Action="RestoreComputer" Before="RemoveFiles"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>
+        </InstallExecuteSequence>
+    </Fragment>
+</Wix>

@@ -552,6 +552,27 @@ pub fn take_kept_settings() -> Vec<String> {
     registry_recovery::take_kept()
 }
 
+/// With this argument the app only puts back what a crashed exam left on the
+/// computer, and ends. The uninstallers run it before they remove the files.
+pub const RESTORE_MARKER: &str = "--restore-computer";
+
+/// Never while the app runs, which may hold an exam: that copy puts everything
+/// back itself. Nobody can answer a question here, and nobody waits for long.
+pub fn restore_before_removal() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        std::process::exit(0);
+    });
+    let _owner = match instance::acquire(std::time::Duration::ZERO) {
+        Ok(owner) => owner,
+        Err(error) => return eprintln!("AMS Access: nothing restored: {error}"),
+    };
+    registry_recovery::restore_all_accounts();
+    if let Err(error) = disable_network_lockdown() {
+        eprintln!("AMS Access: firewall rules not removed: {error}");
+    }
+}
+
 pub fn desktop_recovery_pending() -> bool {
     !is_packaged() && registry_recovery::pending()
 }

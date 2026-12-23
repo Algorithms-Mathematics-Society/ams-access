@@ -97,6 +97,39 @@ test("WebView2 browser shortcuts are off in the exam window", async () => {
   assert.ok(!config.app.windows[0].zoomHotkeysEnabled);
 });
 
+test("both Windows uninstallers put the computer back before the app is gone", async () => {
+  const root = "apps/desktop/src-tauri";
+  const { windows } = JSON.parse(await read(`${root}/tauri.conf.json`)).bundle;
+  const nsis = await read(`${root}/${windows.nsis.installerHooks}`);
+  const msi = await read(`${root}/${windows.wix.fragmentPaths[0]}`);
+  const platform = await read("packages/platform-rs/src/windows/mod.rs");
+  const [, argument] = platform.match(/RESTORE_MARKER: &str = "([^"]+)"/);
+
+  // Closed first: a running copy holds the lock and nothing would be restored.
+  const steps = ["NSIS_HOOK_PREUNINSTALL", "$UpdateMode <> 1", "CheckIfAppIsRunning", argument];
+  const places = steps.map((step) => nsis.lastIndexOf(step));
+  assert.deepEqual(
+    places,
+    places.toSorted((a, b) => a - b)
+  );
+  assert.ok(places[0] > 0);
+  assert.match(nsis, /nsExec::Exec \/TIMEOUT=/);
+
+  assert.deepEqual(windows.wix.componentGroupRefs, ["RestoreComputer"]);
+  assert.match(msi, /<ComponentGroup Id="RestoreComputer" \/>/);
+  assert.ok(msi.includes(`ExeCommand="${argument}"`));
+  assert.match(msi, /Impersonate="no" Return="ignore"/);
+  assert.match(
+    msi,
+    /Before="RemoveFiles"><!\[CDATA\[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE\]\]>/
+  );
+
+  // Before the question for administrator rights and before any window.
+  const desktop = await read(`${root}/src/lib.rs`);
+  const restore = desktop.indexOf("restore_before_removal();");
+  assert.ok(restore > 0 && restore < desktop.indexOf("windows::relaunch_as_admin() {"));
+});
+
 test("WebView2 does not offer what somebody typed here before", async () => {
   const config = JSON.parse(await read("apps/desktop/src-tauri/tauri.conf.json"));
   assert.equal(config.app.windows[0].generalAutofillEnabled, false);

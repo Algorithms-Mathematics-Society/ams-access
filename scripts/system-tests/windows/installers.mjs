@@ -22,8 +22,10 @@ import { downloadInstaller, upgradeBases } from "./public-release.mjs";
 import {
   APP_DATA,
   closeApp,
+  desktopState,
   INSTALLED_PROGRAM,
   installedState,
+  killApp,
   launchScreen,
   photographScreen,
   startApp,
@@ -36,6 +38,8 @@ const BUNDLE_MARKER = {
   nsis: "__TAURI_BUNDLE_TYPE_VAR_NSS",
   msi: "__TAURI_BUNDLE_TYPE_VAR_MSI",
 };
+/** Where the app keeps the settings from before: registry_recovery.rs. */
+const JOURNAL = path.join(process.env.LOCALAPPDATA ?? "", "AMSAccess", "windows-lockdown.json");
 const KEPT = { key: "ams-system-test", value: "written before the upgrade" };
 
 const version = workspaceVersion();
@@ -48,8 +52,10 @@ for (const kind of ["nsis", "msi"]) {
   plan[`${kind}.first.installs`] = `${kind}: installs without a question, one entry, right version`;
   plan[`${kind}.first.starts`] =
     `${kind}: the installed app starts, loads its launch screen and closes`;
+  plan[`${kind}.first.crashes`] = `${kind}: an app killed in a lockdown leaves its settings behind`;
   plan[`${kind}.first.removes`] =
     `${kind}: removal leaves no program, entry, shortcut or autostart`;
+  plan[`${kind}.first.restores`] = `${kind}: that removal has put every setting back`;
   for (const base of bases) {
     const step = `${kind}.over-${base.version}`;
     plan[`${step}.base`] =
@@ -110,7 +116,27 @@ await runSuite({
         return expectInstalled(kind, version);
       });
       await checks.run(`${kind}.first.starts`, startAndClose);
+      const { settings: before } = await desktopState();
+      await checks.run(`${kind}.first.crashes`, async () => {
+        const pages = channel.pageCount();
+        const app = await startApp(path.resolve(testProgram));
+        try {
+          await channel.nextPage(pages);
+          expect(await channel.invoke("lock_desktop"), "the app reports no lockdown");
+        } finally {
+          await killApp(app);
+        }
+        const { settings } = await desktopState();
+        expect(settings.DisableTaskMgr === 1, JSON.stringify(settings));
+        expect(existsSync(JOURNAL), `there is no ${JOURNAL}`);
+      });
       await removes(`${kind}.first.removes`);
+      // By the program that was installed. The MSI runs it as the system.
+      await checks.run(`${kind}.first.restores`, async () => {
+        const { settings } = await desktopState();
+        expect(JSON.stringify(settings) === JSON.stringify(before), JSON.stringify(settings));
+        expect(!existsSync(JOURNAL), `${JOURNAL} is still there`);
+      });
 
       for (const base of bases) {
         const step = `${kind}.over-${base.version}`;
