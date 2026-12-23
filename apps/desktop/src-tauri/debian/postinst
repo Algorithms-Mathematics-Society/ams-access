@@ -35,7 +35,8 @@ update_helper() {
     [ -f "$HELPER_BIN" ] && [ -f "$HELPER_UNIT_PATH" ] || return 0
     new_bin="$PACKAGED/ams-access-networkhelper"
     new_unit="$PACKAGED/$HELPER_UNIT"
-    [ -f "$new_bin" ] && [ -f "$new_unit" ] || return 0
+    # A build without the real helper packs an empty file in its place.
+    [ -s "$new_bin" ] && [ -s "$new_unit" ] || return 0
     if cmp -s "$new_bin" "$HELPER_BIN" && cmp -s "$new_unit" "$HELPER_UNIT_PATH"; then
         return 0
     fi

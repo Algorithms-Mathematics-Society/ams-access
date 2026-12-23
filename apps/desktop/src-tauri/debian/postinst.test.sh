@@ -185,6 +185,21 @@ sys.exit(int(os.environ.get("UDEV_EXIT", "0")))
     assert result.returncode == 0, result.stderr
     assert helper_calls() == []
 
+    # A package built without the real files brings empty ones. They never
+    # replace what works.
+    for name in ("ams-access-networkhelper", "ams-proctor-helper.service"):
+        reset()
+        helper.write_text("old helper")
+        unit.write_text("old unit")
+        content = (packaged / name).read_text()
+        (packaged / name).write_text("")
+        result = run("configure")
+        (packaged / name).write_text(content)
+        assert result.returncode == 0, (name, result.stderr)
+        assert helper.read_text() == "old helper", name
+        assert unit.read_text() == "old unit", name
+        assert helper_calls() == [], name
+
     # A system service that does not answer does not fail the installation.
     reset()
     helper.write_text("old helper")
@@ -193,5 +208,5 @@ sys.exit(int(os.environ.get("UDEV_EXIT", "0")))
     assert "could not be updated" in result.stderr
     assert rule.read_text() == expected
 
-    print("postinst: 14 mocked scenarios passed; no host udev or filesystem paths used")
+    print("postinst: 16 mocked scenarios passed; no host udev or filesystem paths used")
 PY
