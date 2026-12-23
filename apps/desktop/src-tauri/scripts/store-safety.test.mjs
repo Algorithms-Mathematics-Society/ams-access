@@ -419,12 +419,15 @@ test("macOS helper uninstall keeps the recovery helper until firewall cleanup su
 
 // A helper that rejects the app's number is reinstalled at once: with the app
 // ahead of the helper it ships, setup would ask for the password every time.
-test("macOS app and the helper it ships agree on the protocol number", async () => {
-  const app = await read("packages/platform-rs/src/macos/mod.rs");
+test("the app and the helper it ships agree on the protocol number", async () => {
   const helper = await read("packages/network-helper/src/helper.rs");
-  const needed = app.match(/const HELPER_PROTOCOL: u32 = (\d+);/)?.[1];
-  assert.ok(needed);
-  assert.equal(helper.match(/const MACOS_PROTOCOL: u32 = (\d+);/)?.[1], needed);
+  for (const os of ["macos", "linux"]) {
+    const app = await read(`packages/platform-rs/src/${os}/mod.rs`);
+    const needed = app.match(/const HELPER_PROTOCOL: u32 = (\d+);/)?.[1];
+    assert.ok(needed);
+    const own = new RegExp(`target_os = "${os}"\\)\\]\nconst PROTOCOL: u32 = (\\d+);`);
+    assert.equal(helper.match(own)?.[1], needed, os);
+  }
 });
 
 // wry turns page fullscreen on for every web view, after it has read our
