@@ -3,7 +3,9 @@ mod settings;
 
 use crate::process_runner::{Budget, CommandDeadlineExt};
 use core_rs::exam::{CloseAppsResult, KeyboardInterceptResult, ProcessScanResult};
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 mod kde;
 mod kde_live;
@@ -916,7 +918,6 @@ fn kde_control_family(component: &str, action: &str) -> KdeControlFamily {
 /// What `gsettings` would print for a read, without starting it. A lockdown
 /// reads about four values for each setting it changes, and starting a program
 /// for each took most of its time budget: slow computers could not enter.
-/// Writes still go through `gsettings`, which returns only once they are done.
 fn read_setting(question: &str, schema_id: &str, key: &str) -> Option<String> {
     use gio::prelude::SettingsExt;
     let schema = gio::SettingsSchemaSource::default()?.lookup(schema_id, true)?;
@@ -940,9 +941,86 @@ fn read_setting(question: &str, schema_id: &str, key: &str) -> Option<String> {
     }
 }
 
+/// `gsettings set`, or `reset` without a value, without starting it: about
+/// ninety starts in each direction were more than a busy computer does in the
+/// time a lockdown or a restore has. The write is only on its way afterwards;
+/// `settings_written` waits for all of them together.
+///
+/// `None` leaves the write to the program, among others where this process has
+/// no lasting store of settings: there it would only reach our own memory.
+fn write_setting(schema_id: &str, key: &str, value: Option<&str>) -> Option<bool> {
+    use gio::prelude::SettingsExt;
+    use glib::prelude::ObjectExt;
+    let store = gio::SettingsBackend::default();
+    if !matches!(
+        store.type_().name(),
+        "DConfSettingsBackend" | "GKeyfileSettingsBackend"
+    ) {
+        return None;
+    }
+    let schema = gio::SettingsSchemaSource::default()?.lookup(schema_id, true)?;
+    if !schema.has_key(key) || schema.path().is_none() {
+        return None;
+    }
+    let settings = gio::Settings::new_full(&schema, Some(&store), None);
+    if !settings.is_writable(key) {
+        return Some(false);
+    }
+    let Some(value) = value else {
+        settings.reset(key);
+        return Some(true);
+    };
+    let form = schema.key(key);
+    let value = glib::Variant::parse(Some(&form.value_type()), value).ok()?;
+    Some(form.range_check(&value) && settings.set_value(key, &value).is_ok())
+}
+
+/// Wait until the settings written by this process are stored. Until then our
+/// own reads already show the new values, so they prove nothing. The wait has
+/// no limit of its own when the settings service hangs, hence the thread.
+fn settings_written(limit: Duration) -> bool {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("ams-settings".into())
+        .spawn(move || {
+            gio::Settings::sync();
+            let _ = done.send(());
+        })
+        .is_ok()
+        && finished.recv_timeout(limit).is_ok()
+}
+
 fn settings_command(program: &str, args: &[&str]) -> Option<String> {
-    // Local backend reads are not subprocesses and cannot be hard-cancelled.
+    // Calls of the settings library are not subprocesses and cannot be
+    // hard-cancelled. What it cannot answer is left to the program.
+    let lines = |names: Vec<glib::GString>| {
+        let mut text = names.join("\n");
+        text.push('\n');
+        text
+    };
     match (program, args) {
+        ("gsettings", ["list-schemas"]) => {
+            if let Some(source) = gio::SettingsSchemaSource::default() {
+                return Some(lines(source.list_schemas(true).0));
+            }
+        }
+        ("gsettings", ["list-keys", schema]) => {
+            if let Some(schema) =
+                gio::SettingsSchemaSource::default().and_then(|source| source.lookup(schema, true))
+            {
+                return Some(lines(schema.list_keys()));
+            }
+        }
+        ("gsettings", ["set", schema, key, value]) => {
+            if let Some(sent) = write_setting(schema, key, Some(value)) {
+                return sent.then(String::new);
+            }
+        }
+        ("gsettings", ["reset", schema, key]) => {
+            if let Some(sent) = write_setting(schema, key, None) {
+                return sent.then(String::new);
+            }
+        }
         ("ams-gsettings-user-value", [schema, key]) => return read_setting("user", schema, key),
         ("gsettings", [question @ ("writable" | "get"), schema, key]) => {
             if let Some(answer) = read_setting(question, schema, key) {
@@ -1066,17 +1144,60 @@ fn gnome_intercept_outcome(
     total: usize,
     method: &str,
     shortcuts_applied: usize,
-    budget: &Budget,
+    incomplete: bool,
 ) -> KeyboardInterceptResult {
-    let incomplete = budget.expired() || budget.failure().is_some();
     let mut result = intercept_outcome(applied, total, method);
     result.active = shortcuts_applied > 0 && !incomplete;
     result
 }
 
+/// The time for work in many small steps. How long a slow computer needs for
+/// all of them cannot be said beforehand, so it may go on while steps succeed,
+/// up to `limit`, and is given up once none did for `PATIENCE`.
+struct Steps {
+    budget: Budget,
+    end: Instant,
+    moved: Cell<Instant>,
+}
+
+impl Steps {
+    const PATIENCE: Duration = Duration::from_secs(8);
+
+    fn new(limit: Duration) -> Self {
+        Self {
+            budget: Budget::new(limit),
+            end: Instant::now() + limit,
+            moved: Cell::new(Instant::now()),
+        }
+    }
+
+    /// Passes the outcome of a step on.
+    fn step(&self, succeeded: bool) -> bool {
+        if succeeded {
+            self.moved.set(Instant::now());
+        }
+        succeeded
+    }
+
+    fn left(&self) -> Duration {
+        let patience = Self::PATIENCE.saturating_sub(self.moved.get().elapsed());
+        patience.min(self.end.saturating_duration_since(Instant::now()))
+    }
+
+    fn over(&self) -> bool {
+        self.budget.expired() || self.left().is_zero()
+    }
+}
+
+/// Setting the desktop up for the contest and putting it back have to fit, one
+/// after the other, into the 40 s the setup page waits for a check, and each
+/// into the 20 s its command has.
+const LOCK_LIMIT: Duration = Duration::from_secs(16);
+const RESTORE_LIMIT: Duration = Duration::from_secs(18);
+
 /// Disable supported compositor shortcuts and report observed coverage.
 fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
-    let budget = Budget::new(std::time::Duration::from_secs(8));
+    let steps = Steps::new(LOCK_LIMIT);
     let is_wayland = std::env::var("WAYLAND_DISPLAY").is_ok();
     let desktop = std::env::var("XDG_CURRENT_DESKTOP")
         .or_else(|_| std::env::var("XDG_SESSION_DESKTOP"))
@@ -1111,18 +1232,26 @@ fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
             |&(schema, key, value)| settings.snapshot(schema, key, value),
             write_backup,
         );
+        let mut written = Vec::new();
         for &(schema, key, _) in controls() {
-            if !recoverable || budget.expired() {
+            if !recoverable || steps.over() {
                 break;
             }
-            let entry = format!("gnome/{schema}/{key}");
-            if saved
-                .get(&entry)
-                .is_some_and(|original| settings.apply(schema, key, original))
-            {
-                applied += 1;
-                if is_gnome_keyboard_control(schema, key) {
-                    shortcuts_applied += 1;
+            let original = saved.get(&format!("gnome/{schema}/{key}"));
+            if let Some(original) = original {
+                if steps.step(settings.apply(schema, key, original)) {
+                    written.push((schema, key, original));
+                }
+            }
+        }
+        // Nothing counts before it is stored.
+        if settings_written(steps.left()) {
+            for (schema, key, original) in written {
+                if settings.is_applied(schema, key, original) {
+                    applied += 1;
+                    if is_gnome_keyboard_control(schema, key) {
+                        shortcuts_applied += 1;
+                    }
                 }
             }
         }
@@ -1135,7 +1264,7 @@ fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
                 "gsettings/x11"
             },
             shortcuts_applied,
-            &budget,
+            steps.over(),
         );
     }
     if desktop.contains("kde") || desktop.contains("plasma") {
@@ -1146,7 +1275,7 @@ fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
         let mut family_available = [false; 4];
         let mut family_applied = [false; 4];
         for &(component, action, _) in KDE_SHORTCUTS {
-            if budget.expired() {
+            if steps.over() {
                 break;
             }
             let key = format!("kde_live/{component}/{action}");
@@ -1164,7 +1293,7 @@ fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
             let original = (!saved.contains_key(&key))
                 .then(|| serde_json::to_string(&plan).ok())
                 .flatten();
-            if backup_before_apply(
+            if steps.step(backup_before_apply(
                 &mut saved,
                 &key,
                 || original,
@@ -1174,7 +1303,7 @@ fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
                         .is_some_and(|plan| adapter.apply(&plan))
                 },
                 write_backup,
-            ) {
+            )) {
                 applied += 1;
                 family_applied[family] = true;
             }
@@ -1539,10 +1668,41 @@ pub fn unlock_desktop() {
     disable_keyboard_intercept();
 }
 
-/// Preserve every failed key until a later recovery attempt succeeds.
+/// How often the settings that did not come back are tried again when a whole
+/// round brought none back, and the pause before that.
+const IDLE_ROUNDS: usize = 3;
+const IDLE_PAUSE: Duration = Duration::from_millis(500);
+
+/// Repeat `round` until every setting is back. A slow computer gets through a
+/// part of them each time; only rounds that change nothing are counted.
+fn restore_in_rounds(
+    saved: &mut HashMap<String, String>,
+    steps: &Steps,
+    pause: Duration,
+    mut round: impl FnMut(&mut HashMap<String, String>),
+) {
+    let mut idle = 0;
+    while !saved.is_empty() {
+        let before = saved.len();
+        round(saved);
+        if steps.step(saved.len() < before) {
+            idle = 0;
+            continue;
+        }
+        idle += 1;
+        if idle > IDLE_ROUNDS || steps.over() {
+            break;
+        }
+        std::thread::sleep(pause.min(steps.left()));
+    }
+}
+
+/// Preserve every failed key until a later recovery attempt succeeds. `stored`
+/// has the last word on a restored one, once all of them have been written.
 fn restore_saved_settings(
     saved: &mut HashMap<String, String>,
     mut restore: impl FnMut(&str, &str) -> bool,
+    mut stored: impl FnMut(&str, &str) -> bool,
     reconfigure: impl FnOnce() -> bool,
 ) {
     let mut restored = Vec::new();
@@ -1553,6 +1713,7 @@ fn restore_saved_settings(
         }
         has_kde |= key.starts_with("kde/") || key == "kde_meta";
     }
+    restored.retain(|key| stored(key, &saved[key]));
     let kde_ok = !has_kde || reconfigure();
     for key in restored {
         if kde_ok || !(key.starts_with("kde/") || key == "kde_meta") {
@@ -1627,7 +1788,13 @@ pub fn discard_keyboard_recovery() -> Result<(), String> {
 }
 
 pub fn disable_keyboard_intercept() {
-    let _budget = Budget::new(std::time::Duration::from_secs(8));
+    // What went wrong on the way does not matter once everything is back;
+    // otherwise `keyboard_recovery_pending` says so.
+    crate::process_runner::optional(disable_keyboard_intercept_inner);
+}
+
+fn disable_keyboard_intercept_inner() {
+    let steps = Steps::new(RESTORE_LIMIT);
     let mut saved = saved().lock().unwrap_or_else(|e| e.into_inner());
     match read_backup() {
         Ok(Some(backup)) => {
@@ -1645,48 +1812,9 @@ pub fn disable_keyboard_intercept() {
         delete_backup();
         return;
     }
-    let mut kde_live = saved
-        .keys()
-        .any(|key| key.starts_with("kde_live/"))
-        .then(kde_live::Adapter::discover)
-        .flatten();
-    let mut settings = settings::Settings::new(settings_command);
-    // Config readback proves persistence, not that KGlobalAccel accepted the
-    // restored shortcut live. Retain those recovery records until a supported
-    // live API can verify them. A kwinrc-only Meta restoration can be reloaded.
-    let has_kglobalaccel = saved.keys().any(|key| key.starts_with("kde/"));
-    restore_saved_settings(
-        &mut saved,
-        |key, value| {
-            if key.starts_with("kde_live/") {
-                return serde_json::from_str::<kde_live::Plan>(value)
-                    .ok()
-                    .is_some_and(|plan| {
-                        kde_live
-                            .as_mut()
-                            .is_some_and(|adapter| adapter.restore(&plan))
-                    });
-            }
-
-            if let Some(path) = key.strip_prefix("gnome/") {
-                return path
-                    .split_once('/')
-                    .is_some_and(|(schema, key)| settings.restore(schema, key, value));
-            }
-            if let Some(path) = key.strip_prefix("kde/") {
-                return path.split_once('/').is_some_and(|(group, key)| {
-                    kconfig_set("kglobalshortcutsrc", group, key, value)
-                });
-            }
-            key == "kde_meta"
-                && restore_kde_meta_with(
-                    value,
-                    || kde::config_get("kwinrc", "ModifierOnlyShortcuts", "Meta"),
-                    |desired| kconfig_set("kwinrc", "ModifierOnlyShortcuts", "Meta", desired),
-                )
-        },
-        || !has_kglobalaccel && kde::reconfigure_kwin(),
-    );
+    restore_in_rounds(&mut saved, &steps, IDLE_PAUSE, |saved| {
+        restore_round(saved, &steps)
+    });
     if saved.is_empty() {
         delete_backup();
     } else {
@@ -1696,6 +1824,61 @@ pub fn disable_keyboard_intercept() {
             saved.len()
         );
     }
+}
+
+fn restore_round(saved: &mut HashMap<String, String>, steps: &Steps) {
+    let mut kde_live = saved
+        .keys()
+        .any(|key| key.starts_with("kde_live/"))
+        .then(kde_live::Adapter::discover)
+        .flatten();
+    let settings = RefCell::new(settings::Settings::new(settings_command));
+    let mut written = None;
+    // Config readback proves persistence, not that KGlobalAccel accepted the
+    // restored shortcut live. Retain those recovery records until a supported
+    // live API can verify them. A kwinrc-only Meta restoration can be reloaded.
+    let has_kglobalaccel = saved.keys().any(|key| key.starts_with("kde/"));
+    restore_saved_settings(
+        saved,
+        |key, value| {
+            if steps.over() {
+                return false;
+            }
+            steps.step(if key.starts_with("kde_live/") {
+                serde_json::from_str::<kde_live::Plan>(value)
+                    .ok()
+                    .is_some_and(|plan| {
+                        kde_live
+                            .as_mut()
+                            .is_some_and(|adapter| adapter.restore(&plan))
+                    })
+            } else if let Some(path) = key.strip_prefix("gnome/") {
+                path.split_once('/')
+                    .is_some_and(|(schema, key)| settings.borrow_mut().restore(schema, key, value))
+            } else if let Some(path) = key.strip_prefix("kde/") {
+                path.split_once('/').is_some_and(|(group, key)| {
+                    kconfig_set("kglobalshortcutsrc", group, key, value)
+                })
+            } else {
+                key == "kde_meta"
+                    && restore_kde_meta_with(
+                        value,
+                        || kde::config_get("kwinrc", "ModifierOnlyShortcuts", "Meta"),
+                        |desired| kconfig_set("kwinrc", "ModifierOnlyShortcuts", "Meta", desired),
+                    )
+            })
+        },
+        |key, value| {
+            let Some(path) = key.strip_prefix("gnome/") else {
+                return true;
+            };
+            *written.get_or_insert_with(|| settings_written(steps.left()))
+                && path
+                    .split_once('/')
+                    .is_some_and(|(schema, key)| settings.borrow_mut().is_back(schema, key, value))
+        },
+        || !has_kglobalaccel && kde::reconfigure_kwin(),
+    );
 }
 
 /// Check for LD_PRELOAD injection (security risk indicator).
@@ -2291,7 +2474,7 @@ pub fn install_network_helper(
     }
 
     // One end-to-end deadline, not thirty potentially ten-second ping reads.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
         if crate::helper_client::ping_until(std::path::Path::new(HELPER_SOCKET), deadline).is_ok() {
             return Ok(());
@@ -2360,6 +2543,7 @@ fn linux_process_alive(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{lower_basename, match_restricted, mint_token};
+    use std::time::{Duration, Instant};
 
     fn recovery_dir(label: &str) -> std::path::PathBuf {
         use std::os::unix::fs::DirBuilderExt;
@@ -2432,7 +2616,63 @@ mod tests {
         assert!(result.active, "{}", result.method);
         assert_ne!(before, everything());
 
+        let started = std::time::Instant::now();
         super::disable_keyboard_intercept();
+        println!("back in {:?}", started.elapsed());
+        assert!(!super::keyboard_recovery_pending());
+        assert_eq!(before, everything());
+    }
+
+    /// As above, with a settings service that stops answering in between.
+    #[test]
+    #[ignore = "changes the desktop settings of the user who runs it"]
+    fn real_settings_stay_recorded_while_their_service_hangs() {
+        let schema = "org.gnome.desktop.wm.keybindings";
+        let everything = || -> Vec<_> {
+            super::GNOME_SHORTCUTS
+                .iter()
+                .chain(super::GNOME_DOCK_SETTINGS)
+                .map(|&(schema, key, _)| super::read_setting("user", schema, key))
+                .collect()
+        };
+        super::write_setting(schema, "close", Some("['<Super>q']"));
+        assert!(super::settings_written(Duration::from_secs(10)));
+        let before = everything();
+        let reply = std::process::Command::new("gdbus")
+            .args(["call", "--session", "--dest", "org.freedesktop.DBus"])
+            .args(["--object-path", "/org/freedesktop/DBus", "--method"])
+            .args(["org.freedesktop.DBus.GetConnectionUnixProcessID"])
+            .arg("ca.desrt.dconf")
+            .output()
+            .unwrap();
+        let reply = String::from_utf8(reply.stdout).unwrap();
+        let service = reply.split(['(', ' ', ',']).nth(2).unwrap().to_owned();
+        let signal = |name: &str| {
+            let mut kill = std::process::Command::new("kill");
+            assert!(kill.args([name, &service]).status().unwrap().success());
+        };
+
+        signal("-STOP");
+        let started = Instant::now();
+        assert!(!super::enable_keyboard_intercept().active);
+        println!("refused after {:?}", started.elapsed());
+        let started = Instant::now();
+        super::disable_keyboard_intercept();
+        println!("given up after {:?}", started.elapsed());
+        assert!(super::keyboard_recovery_pending());
+        signal("-CONT");
+        super::disable_keyboard_intercept();
+        assert!(!super::keyboard_recovery_pending());
+        assert_eq!(before, everything());
+
+        assert!(super::enable_keyboard_intercept().active);
+        signal("-STOP");
+        super::disable_keyboard_intercept();
+        assert!(super::keyboard_recovery_pending());
+        assert!(super::backup_file().exists());
+        signal("-CONT");
+        super::disable_keyboard_intercept();
+        assert!(!super::keyboard_recovery_pending());
         assert_eq!(before, everything());
     }
 
@@ -2719,15 +2959,76 @@ mod tests {
             ("kde/group/key".into(), "kde-original".into()),
             ("kde_meta".into(), super::kde::UNSET.into()),
         ]);
-        super::restore_saved_settings(&mut saved, |key, _| key != "gnome/schema/second", || false);
+        super::restore_saved_settings(
+            &mut saved,
+            |key, _| key != "gnome/schema/second",
+            |_, _| true,
+            || false,
+        );
         assert!(!saved.contains_key("gnome/schema/first"));
         assert_eq!(
             saved.len(),
             3,
             "failed write and failed KDE reload both retain originals"
         );
-        super::restore_saved_settings(&mut saved, |_, _| true, || true);
+        super::restore_saved_settings(&mut saved, |_, _| true, |_, _| false, || true);
+        assert_eq!(saved.len(), 3, "a write that was not stored is no restore");
+        super::restore_saved_settings(&mut saved, |_, _| true, |_, _| true, || true);
         assert!(saved.is_empty());
+    }
+
+    fn settings_of(count: usize) -> std::collections::HashMap<String, String> {
+        (0..count)
+            .map(|n| (format!("gnome/schema/{n}"), "original".into()))
+            .collect()
+    }
+
+    #[test]
+    fn a_slow_computer_gets_all_settings_back_in_rounds() {
+        let steps = super::Steps::new(Duration::from_secs(60));
+        let mut saved = settings_of(23);
+        let mut left = [9, 9, 9, 0].into_iter();
+        super::restore_in_rounds(&mut saved, &steps, Duration::ZERO, |saved| {
+            *saved = settings_of(left.next().unwrap());
+        });
+        assert!(saved.is_empty());
+        assert_eq!(left.next(), None);
+    }
+
+    #[test]
+    fn a_setting_that_never_comes_back_ends_the_rounds_and_stays_recorded() {
+        let steps = super::Steps::new(Duration::from_secs(60));
+        let mut saved = settings_of(3);
+        let mut rounds = 0;
+        super::restore_in_rounds(&mut saved, &steps, Duration::ZERO, |saved| {
+            rounds += 1;
+            saved.retain(|key, _| key.ends_with("/2"));
+        });
+        assert_eq!(
+            saved,
+            settings_of(3)
+                .into_iter()
+                .filter(|(key, _)| key.ends_with("/2"))
+                .collect()
+        );
+        assert_eq!(rounds, 2 + super::IDLE_ROUNDS);
+    }
+
+    #[test]
+    fn steps_go_on_while_they_succeed_and_end_at_the_limit() {
+        let ago = |time: Duration| Instant::now().checked_sub(time).unwrap();
+        let steps = super::Steps::new(Duration::from_secs(60));
+        steps.moved.set(ago(super::Steps::PATIENCE));
+        assert!(steps.over(), "nothing moved for the whole patience");
+        assert!(!steps.step(false));
+        assert!(steps.over());
+        assert!(steps.step(true));
+        assert!(!steps.over());
+        assert!(super::Steps::new(Duration::ZERO).over());
+        // The commands around both have 20 s, the setup page waits 40 s.
+        assert!(super::LOCK_LIMIT < Duration::from_secs(20));
+        assert!(super::RESTORE_LIMIT < Duration::from_secs(20));
+        assert!(super::LOCK_LIMIT + super::RESTORE_LIMIT < Duration::from_secs(40));
     }
 
     #[test]
@@ -2762,12 +3063,12 @@ mod tests {
     #[test]
     fn gnome_coverage_outcome_observes_the_real_budget_state() {
         let healthy = super::Budget::new(std::time::Duration::from_secs(1));
-        let complete = super::gnome_intercept_outcome(2, 3, "gsettings", 1, &healthy);
+        let complete = super::gnome_intercept_outcome(2, 3, "gsettings", 1, healthy.expired());
         assert!(complete.active);
         drop(healthy);
 
         let expired = super::Budget::new(std::time::Duration::ZERO);
-        let partial = super::gnome_intercept_outcome(2, 3, "gsettings", 1, &expired);
+        let partial = super::gnome_intercept_outcome(2, 3, "gsettings", 1, expired.expired());
         assert!(!partial.active);
         assert_eq!(
             expired.failure().as_deref(),
@@ -3112,7 +3413,7 @@ mod review_regression_tests {
         assert!(mutated.get());
         assert_eq!(saved["kde_meta"], kde::UNSET);
         let mut conflict = saved.clone();
-        restore_saved_settings(&mut conflict, |_, _| false, || true);
+        restore_saved_settings(&mut conflict, |_, _| false, |_, _| true, || true);
         assert!(conflict.contains_key("kde_meta"));
     }
     #[test]

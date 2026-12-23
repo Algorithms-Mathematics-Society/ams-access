@@ -1523,14 +1523,7 @@ async fn collect_device_state_inner(
                 keyboard_probe::probe_with_cleanup(
                     || KEYBOARD_PROBE_EPOCH.load(Ordering::SeqCst) == probe_epoch,
                     native_enable_keyboard_intercept,
-                    || {
-                        platform_rs::linux::disable_keyboard_intercept();
-                        if platform_rs::linux::keyboard_recovery_pending() {
-                            Err("Restore system controls before retrying.".into())
-                        } else {
-                            Ok(())
-                        }
-                    },
+                    end_keyboard_probe,
                 )?
             };
             #[cfg(not(target_os = "linux"))]
@@ -1962,14 +1955,7 @@ async fn enable_keyboard_intercept() -> Result<KeyboardInterceptResult, String> 
             keyboard_probe::probe_with_cleanup(
                 || KEYBOARD_PROBE_EPOCH.load(Ordering::SeqCst) == epoch,
                 native_enable_keyboard_intercept,
-                || {
-                    platform_rs::linux::disable_keyboard_intercept();
-                    if platform_rs::linux::keyboard_recovery_pending() {
-                        Err("Restore system controls before retrying.".into())
-                    } else {
-                        Ok(())
-                    }
-                },
+                end_keyboard_probe,
             )
         }
         #[cfg(not(target_os = "linux"))]
@@ -1979,6 +1965,20 @@ async fn enable_keyboard_intercept() -> Result<KeyboardInterceptResult, String> 
         }
     })
     .await?
+}
+
+/// Put the shortcuts back after a keyboard check. The restore repeats what did
+/// not work by itself, so what is left here needs the candidate.
+#[cfg(target_os = "linux")]
+fn end_keyboard_probe() -> Result<(), String> {
+    platform_rs::linux::disable_keyboard_intercept();
+    if platform_rs::linux::keyboard_recovery_pending() {
+        return Err(
+            "Some of your keyboard shortcuts could not be put back after the check. AMS Access keeps a record of them. Close other programs and try again. If this message stays, open Settings on the home screen and select Restore system settings; if that does not help, select Discard saved keyboard recovery there."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn native_enable_keyboard_intercept() -> KeyboardInterceptResult {
