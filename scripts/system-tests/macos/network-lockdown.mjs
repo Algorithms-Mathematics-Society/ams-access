@@ -22,6 +22,7 @@ import {
   INSTALLED_APP,
   installApp,
   prepareScreenState,
+  runningApp,
   startApp,
 } from "./mac-app.mjs";
 import { dnsAnswers, openConnection, openLoopback, tcpAnswers } from "./network-probe.mjs";
@@ -115,6 +116,7 @@ await runSuite({
     checks.onFailure = async (id) => {
       const folder = path.join(artefacts, `failed-${id}`);
       await keepMoment(folder);
+      if (idsOf("app").includes(id)) await sampleApp(folder).catch(() => {});
       writeFileSync(path.join(folder, "pf.json"), JSON.stringify(await pfSnapshot(), null, 2));
     };
 
@@ -442,6 +444,19 @@ function armSafetyTimer(defer) {
     confirm: () => until("the safety timer runs", () => has("pid"), { timeoutMs: 10_000 }),
     fired: () => has("fired"),
   };
+}
+
+/** Where every thread of the app is for one second: tells a command that hangs from a lost answer. */
+async function sampleApp(folder) {
+  const { main } = await runningApp();
+  for (const { pid } of main) {
+    const file = path.join(folder, `app-${pid}-sample.txt`);
+    // As root: a signed app may refuse this to other programs of the same user.
+    await run("sudo", ["-n", "/usr/bin/sample", String(pid), "1", "-file", file], {
+      timeoutMs: 20_000,
+      allowFailure: true,
+    });
+  }
 }
 
 async function keepHelperLog(artefacts) {
