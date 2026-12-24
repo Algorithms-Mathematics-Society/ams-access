@@ -288,6 +288,14 @@ jobs:
           export TEAM_UI_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui"
           node scripts/team-round-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT" --all
 
+      # The same export, with a server that stops answering at a bad moment.
+      - name: Run the exam room with a failing server
+        run: |
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs"
+          export CHROMIUM_PATH="$(cd "$RUNNER_TEMP/pw" && node -e 'console.log(require("playwright").chromium.executablePath())')"
+          export EXAM_ROOM_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/exam-room"
+          node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+
       - name: Stop the static server
         if: always()
         run: |
