@@ -928,6 +928,9 @@ unsafe fn veil_pointer(window: *mut AnyObject) {
         let _: () = msg_send![veil, setOpaque: Bool::NO];
         let _: () = msg_send![veil, setHasShadow: Bool::NO];
         let _: () = msg_send![veil, setReleasedWhenClosed: Bool::NO];
+        // Otherwise a panel shows only while the app is in front, and a permission
+        // question can be there at this moment.
+        let _: () = msg_send![veil, setHidesOnDeactivate: Bool::NO];
         let _: () = msg_send![veil, setExcludedFromWindowsMenu: Bool::YES];
         let everywhere = CAN_JOIN_ALL_SPACES | STATIONARY | IGNORES_CYCLE | FULL_SCREEN_AUXILIARY;
         let _: () = msg_send![veil, setCollectionBehavior: everywhere];
