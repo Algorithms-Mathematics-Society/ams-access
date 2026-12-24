@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -12,6 +13,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { alive, expect, run, until } from "../lib/process.mjs";
+import { readChanges } from "./front.mjs";
 
 export const INSTALLED_APP = "/Applications/AMS Access.app";
 const EXECUTABLE = "Contents/MacOS/ams-access";
@@ -80,6 +82,7 @@ export async function runningApp(app = INSTALLED_APP) {
 let windowReader;
 let pointerProgram;
 let overlayProgram;
+let rivalProgram;
 
 /** Compile a program beside this file, once: run as a script it takes seconds each time. */
 async function compile(name) {
@@ -154,13 +157,7 @@ export function bundleFiles(folder, name, bundleId) {
  */
 export async function startOverlay(name, bundleId, folder) {
   expect(overlayProgram, "the program that shows a window was not compiled");
-  const home = folder ?? mkdtempSync(path.join(tmpdir(), "ams-overlay-"));
-  const { app, program, info, plist } = bundleFiles(home, name, bundleId);
-  mkdirSync(path.dirname(program), { recursive: true });
-  copyFileSync(overlayProgram, program);
-  writeFileSync(info, plist);
-  // Signed on this Mac without an account, as a program somebody built at home.
-  await run("codesign", ["--force", "--sign", "-", app]);
+  const { app, program } = await makeApp(overlayProgram, name, bundleId, folder);
   const child = spawn(program, [], { stdio: "ignore" });
   child.on("error", () => {});
   const end = () => {
@@ -168,6 +165,48 @@ export async function startOverlay(name, bundleId, folder) {
     rmSync(app, { recursive: true, force: true });
   };
   return { pid: child.pid, name, end };
+}
+
+/** An app folder on this disk with a compiled program in it. */
+async function makeApp(compiled, name, bundleId, folder) {
+  const home = folder ?? mkdtempSync(path.join(tmpdir(), "ams-overlay-"));
+  const files = bundleFiles(home, name, bundleId);
+  mkdirSync(path.dirname(files.program), { recursive: true });
+  copyFileSync(compiled, files.program);
+  writeFileSync(files.info, files.plist);
+  // Signed on this Mac without an account, as a program somebody built at home.
+  await run("codesign", ["--force", "--sign", "-", files.app]);
+  return files;
+}
+
+/** Compile the ordinary app that takes the front. */
+export async function prepareRival() {
+  rivalProgram = await compile("rival");
+}
+
+/**
+ * Start that app as a person does, through Launch Services, which also gives it the
+ * front. `show` does the same again, like a click on its icon in the Dock.
+ */
+export async function startRival({ fullScreen = false } = {}) {
+  expect(rivalProgram, "the app that takes the front was not compiled");
+  const { app } = await makeApp(rivalProgram, "AMS Test Rival", "org.ams.system-test.rival");
+  const file = path.join(path.dirname(app), "changes.jsonl");
+  const changes = () => (existsSync(file) ? readChanges(readFileSync(file, "utf8")) : []);
+  const show = () => run("open", [app]);
+  const end = () => {
+    const pid = changes()[0]?.pid;
+    if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+    rmSync(path.dirname(app), { recursive: true, force: true });
+  };
+  await run("open", ["-n", app, "--args", file, ...(fullScreen ? ["full-screen"] : [])]);
+  try {
+    const { pid } = await until("the other app is up", () => changes()[0]);
+    return { pid, changes, show, end };
+  } catch (error) {
+    end();
+    throw error;
+  }
 }
 
 /** Windows on screen [{pid, layer, x, y, width, height, id}], the display, the app in front. */
