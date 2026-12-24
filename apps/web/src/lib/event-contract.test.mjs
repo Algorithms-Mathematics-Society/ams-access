@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { finishEvent, hexId, isoSeconds } from "./event-contract.ts";
 
 /** As the staff site reads it: only a tail at the very end. */
@@ -83,11 +83,11 @@ test("ids and times have the agreed form", () => {
   assert.equal(isoSeconds(Date.UTC(2026, 11, 24, 9, 41, 7, 890)), "2026-12-24T09:41:07Z");
 });
 
-// The examples of the desktop side. They come with its branch.
-const shared =
-  process.env.AMS_EVENT_EXAMPLES ??
-  new URL("../../../../packages/platform-rs/testdata/event-contract.json", import.meta.url);
-test("the examples shared with the desktop side", { skip: !existsSync(shared) }, () => {
+const shared = new URL(
+  "../../../../packages/platform-rs/testdata/event-contract.json",
+  import.meta.url
+);
+test("the examples shared with the desktop side", () => {
   const examples = JSON.parse(readFileSync(shared, "utf8"));
   assert.ok(examples.write.length > 5 && examples.read.length > 3);
   for (const { name, kind, sentence, evidence, detail, cleaned } of examples.write) {
