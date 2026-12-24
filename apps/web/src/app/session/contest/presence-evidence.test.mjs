@@ -15,6 +15,7 @@ import {
   personWithin,
   QUICK_LOOK_MS,
 } from "../../../lib/camera-rules.ts";
+import { createPictureWatch } from "../../../lib/camera-frame-progress.ts";
 import ts from "typescript";
 
 const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -95,6 +96,7 @@ function mountPresenceEffect(
     cameraStream: { getVideoTracks: () => [{ muted: world.trackMuted }] },
     isTrackDelivering: (track) => track.muted !== true,
     isVideoRendering: () => true,
+    createPictureWatch: () => createPictureWatch(() => world.now),
     eventClock: () => ({ ms: world.now, clock: "server" }),
     contestId: "synthetic",
     cameraEnabledRef: (world.cameraEnabledRef = { current: true }),
@@ -113,7 +115,9 @@ function mountPresenceEffect(
     objectMonitorFailure,
     takeCameraVideo() {
       calls.videos++;
-      return (taken = { ...video, readyState: 4 });
+      const pictures = () => (world.hangs ? 1 : (world.pictures = (world.pictures ?? 1) + 1));
+      const getVideoPlaybackQuality = () => ({ totalVideoFrames: pictures() });
+      return (taken = { ...video, readyState: 4, getVideoPlaybackQuality });
     },
     returnCameraVideo(video) {
       assert.equal(video, taken);
@@ -485,6 +489,11 @@ test("a frozen camera and a face check without answers are told as checks, not a
   assert.equal(h.calls.events[0].payload.check, "camera");
   assert.equal(h.calls.events[0].payload.reason, "stopped_answering");
   h.cleanup();
+  const hangs = mountPresenceEffect(null, undefined, { hangs: true });
+  await hangs.run(20);
+  assert.deepEqual(hangs.told(), [["check_unavailable", "start", "info"]]);
+  assert.equal(hangs.calls.events[0].payload.check, "camera");
+  hangs.cleanup();
   const slow = mountPresenceEffect(null, undefined, { failFace: true });
   await slow.run(20);
   assert.deepEqual(slow.told(), [["check_unavailable", "start", "info"]]);

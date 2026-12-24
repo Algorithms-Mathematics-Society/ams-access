@@ -88,6 +88,7 @@ import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
 import { returnCameraVideo, showCamera, switchCamera, takeCameraVideo } from "@/lib/camera-preview";
 import { startCameraPreview } from "@/lib/camera-readiness";
+import { createPictureWatch } from "@/lib/camera-frame-progress";
 import {
   INTERVAL_MS,
   captureFrame,
@@ -5050,6 +5051,8 @@ export default function ContestPageClient() {
       }
     };
 
+    const picturesCome = createPictureWatch();
+
     /** One look at a time: the next sample shares the one that still runs. */
     function lookForObjects(): Promise<boolean | null> {
       return (objectLook ??= findObjects().finally(() => (objectLook = null)));
@@ -5192,7 +5195,8 @@ export default function ContestPageClient() {
         } else {
           if (!sittingOverRef.current) {
             const live = isTrackDelivering(cameraStream?.getVideoTracks()[0]);
-            if (live && isVideoRendering(video)) staffEvents.good("camera");
+            const answers = live && isVideoRendering(video) && picturesCome(video);
+            if (answers) staffEvents.good("camera");
             else staffEvents.bad("camera", "stopped_answering");
           }
           // Side by side: the face check keeps its rhythm on a slow computer,
@@ -5371,6 +5375,7 @@ export default function ContestPageClient() {
 
   useEffect(() => {
     if (!cameraStream) return;
+    const picturesCome = createPictureWatch();
 
     const updateCameraStatus = () => {
       const video = cameraVideoRef.current;
@@ -5384,7 +5389,10 @@ export default function ContestPageClient() {
       // been frozen for ten minutes. Both together said "fine" about a
       // candidate nobody could see.
       const track = cameraStream.getVideoTracks()[0];
-      const cameraOk = isTrackDelivering(track) && Boolean(video && isVideoRendering(video));
+      // A camera that hangs keeps even its track live: only new pictures tell.
+      const cameraOk =
+        isTrackDelivering(track) &&
+        Boolean(video && isVideoRendering(video) && picturesCome(video));
       const next = { cameraOk, blockedCount: blockedApps.length };
       const prev = prevCameraStatusRef.current;
       if (prev?.cameraOk === next.cameraOk && prev.blockedCount === next.blockedCount) return;
