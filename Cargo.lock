@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "ams-access"
-version = "6.0.1"
+version = "6.1.0"
 dependencies = [
  "base64 0.22.1",
  "brotli 8.0.2",
@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "core-rs"
-version = "6.0.1"
+version = "6.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2158,7 +2158,7 @@ dependencies = [
 
 [[package]]
 name = "network-helper"
-version = "6.0.1"
+version = "6.1.0"
 dependencies = [
  "libc",
  "serde",
@@ -2574,7 +2574,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platform-rs"
-version = "6.0.1"
+version = "6.1.0"
 dependencies = [
  "block2",
  "cfg-if",

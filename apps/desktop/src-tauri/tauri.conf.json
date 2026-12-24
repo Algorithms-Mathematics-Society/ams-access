@@ -129,7 +129,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": ""
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE0MTE1MDJERjQ0MDlCREUKUldUZW0wRDBMVkFSRkJSWlVLM0hpa09aR3hORXNYaTJBaGtISHNSQm02NVBUbVlTaW13RmtSa3kK"
     }
   }
 }
