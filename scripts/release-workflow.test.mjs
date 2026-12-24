@@ -20,7 +20,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { draftRelease, throwawayKey } from "./updater-fixtures.mjs";
 import { UPDATES } from "./updater-manifest.mjs";
-import { jobsOf, stepsOf } from "./workflow-files.mjs";
+import { jobsOf, scriptOf, stepsOf } from "./workflow-files.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (file) => readFileSync(path.join(root, file), "utf8");
@@ -29,16 +29,6 @@ after(() => rmSync(work, { recursive: true, force: true }));
 
 const LAST = "updater-manifest";
 const SWITCH = "vars.UPDATER_SIGNING_ENABLED == 'true'";
-
-/** The shell script of a step, with the given `${{ }}` values filled in. */
-function scriptOf(step, values = {}) {
-  const block = step.match(/^ {8}run: \|\n((?: {10}.*\n|\n)+)/m)?.[1].replace(/^ {10}/gm, "");
-  const script = block ?? step.match(/^ {8}run: (.+)/m)?.[1];
-  assert.ok(script, "the step has a script");
-  const filled = script.replace(/\$\{\{ (.+?) \}\}/g, (whole, name) => values[name] ?? whole);
-  assert.doesNotMatch(filled, /\$\{\{/);
-  return filled;
-}
 
 const release = jobsOf(read(".github/workflows/release.yml"));
 const last = release.get(LAST);

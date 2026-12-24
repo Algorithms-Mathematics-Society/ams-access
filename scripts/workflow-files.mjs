@@ -20,6 +20,16 @@ export function stepsOf(job) {
   );
 }
 
+/** The shell script of a step, with the given `${{ }}` values filled in. */
+export function scriptOf(step, values = {}) {
+  const block = step.match(/^ {8}run: \|\n((?: {10}.*\n|\n)+)/m)?.[1].replace(/^ {10}/gm, "");
+  const script = block ?? step.match(/^ {8}run: (.+)/m)?.[1];
+  if (!script) throw new Error("the step has no script");
+  const filled = script.replace(/\$\{\{ (.+?) \}\}/g, (whole, name) => values[name] ?? whole);
+  if (filled.includes("${{")) throw new Error(`a value is missing in:\n${filled}`);
+  return filled;
+}
+
 /** The names under which GitHub shows the jobs of a workflow, one for each computer of a matrix. */
 export function checkNamesOf(workflow) {
   return [...jobsOf(workflow)].flatMap(([id, job]) => {

@@ -214,7 +214,9 @@ jobs:
           python3 scripts/pack-macos-update.test.py
 
       - name: Rules for the workflows and the release gate
-        run: node --test scripts/workflow-rules.test.mjs scripts/release-gate.test.mjs
+        run: >-
+          node --test scripts/workflow-rules.test.mjs scripts/release-gate.test.mjs
+          scripts/ci-workflow.test.mjs
 
       - name: TURN DNS gate regression tests
         run: node --test scripts/check-turn-dns.test.mjs
@@ -743,11 +745,36 @@ jobs:
     # Container package lifecycle only: no camera, compositor, polkit agent,
     # SELinux desktop session or privileged helper enforcement is certified.
 
+  macos-app-built:
+    # Often GitHub has no free Mac. Then "Bundle smoke (macos-latest)" is cancelled
+    # after a quarter of an hour, and there is no app to test. The two tests below
+    # must not start then: they would take the next rare Mac and end with "Artifact
+    # not found", which looks like a broken test. This job says what really happened.
+    # It asks for the app itself, because the result of bundle-smoke is one for all
+    # systems, and a failed Windows bundle is no reason to leave the Mac untested.
+    needs: bundle-smoke
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-22.04
+    name: macOS app was built
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Look for the app of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=macos-apps" \
+            --jq '[.artifacts[] | select(.expired | not)] | length')
+          if [ "$apps" -eq 0 ]; then
+            echo "::error::There is no macOS app to test. Look at the job 'Bundle smoke (macos-latest)': when it was cancelled, GitHub had no free Mac. Nothing is broken then. Choose 'Re-run failed jobs'. After more than a day choose 'Re-run all jobs'."
+            exit 1
+          fi
+
   system-macos-app:
     # Starts the real app on a real Mac. Until this job existed the macOS code
     # was compiled and unit tested, and first ran on a candidate's computer.
-    needs: bundle-smoke
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    needs: macos-app-built
     runs-on: macos-latest
     name: System test (macOS app)
     timeout-minutes: 24
@@ -807,8 +834,7 @@ jobs:
     # The network lockdown with the real root helper and the real packet filter.
     # Its own job, because it takes the network away: an independent root process
     # gives it back after eight minutes, and the step below does so in any case.
-    needs: bundle-smoke
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    needs: macos-app-built
     runs-on: macos-latest
     name: System test (macOS network lockdown)
     timeout-minutes: 20
