@@ -5,6 +5,18 @@ import { until } from "./process.mjs";
 export const PROBE_PORT = 47615;
 const POLL_MS = 10_000;
 
+/** What the page sent, or null when the app ended in the middle of it. */
+async function wholeBody(request) {
+  const chunks = [];
+  try {
+    for await (const chunk of request) chunks.push(chunk);
+  } catch (error) {
+    if (error.code === "ECONNRESET") return null;
+    throw error;
+  }
+  return Buffer.concat(chunks).toString();
+}
+
 /**
  * The test's end of the probe page. The page polls for commands, so a command
  * waits here until the page fetches it, and its result comes back the same way.
@@ -54,9 +66,9 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
     response.setHeader("connection", "close");
     const route = routes[request.url];
     if (request.method !== "POST" || !route) return response.writeHead(404).end();
-    const chunks = [];
-    for await (const chunk of request) chunks.push(chunk);
-    const answer = await route(JSON.parse(Buffer.concat(chunks).toString()), request);
+    const body = await wholeBody(request);
+    if (body === null) return;
+    const answer = await route(JSON.parse(body), request);
     response.end(JSON.stringify(answer ?? null));
   });
   await new Promise((resolve, reject) => {

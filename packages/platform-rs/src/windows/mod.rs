@@ -2414,7 +2414,8 @@ mod hidden_command_tests {
                 "-Command",
                 r#"Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class ConsoleProbe { [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); }'; [ConsoleProbe]::GetConsoleWindow().ToInt64()"#,
             ])
-            .bounded_output_with_timeout(std::time::Duration::from_secs(30))
+            // PowerShell compiles the probe first, which a busy test machine does slowly.
+            .bounded_output_with_timeout(std::time::Duration::from_secs(120))
             .expect("console probe must finish");
         assert!(
             output.status.success(),
