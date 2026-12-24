@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
 import {
   DETECT_THRESHOLD,
   DETECT_WIDTH,
@@ -181,4 +184,49 @@ test("an empty candidate list is distinguishable from a quiet one", async () => 
   const frame = await sampleObjects({}, detector);
   assert.equal(frame.found, null);
   assert.deepEqual(frame.candidates, []);
+});
+
+const canvasWith = (context) =>
+  class {
+    getContext() {
+      return context;
+    }
+  };
+
+/** As MediaPipe does it: without a canvas of ours it takes an OffscreenCanvas,
+ * loads without WebGL too, and only the look throws. */
+function loadIn(engine) {
+  const vision = {
+    FilesetResolver: { isSimdSupported: async () => true, forVisionTasks: async () => ({}) },
+    ObjectDetector: {
+      createFromOptions: async (_files, { canvas = new engine.OffscreenCanvas(1, 1) }) => ({
+        detect() {
+          if (!canvas.getContext("webgl2")) throw new TypeError("GLctx is undefined");
+          return { detections: [] };
+        },
+        close() {},
+      }),
+    },
+  };
+  const source = readFileSync(new URL("./object-watch.ts", import.meta.url), "utf8");
+  const code = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, { exports, require: () => vision, ...engine });
+  return exports.loadObjectDetector();
+}
+
+test("on the page the detector draws where the Linux engine has WebGL", async () => {
+  const PageCanvas = canvasWith({});
+  const detector = await loadIn({
+    OffscreenCanvas: canvasWith(null),
+    document: { createElement: () => new PageCanvas() },
+  });
+  assert.equal((await detector.detect({ data: [] })).detections.length, 0);
+});
+
+test("in a worker the detector takes the canvas of the worker", async () => {
+  const detector = await loadIn({ OffscreenCanvas: canvasWith({}) });
+  assert.equal((await detector.detect({ data: [] })).detections.length, 0);
 });

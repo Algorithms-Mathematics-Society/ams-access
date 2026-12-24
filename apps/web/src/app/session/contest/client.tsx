@@ -5111,7 +5111,7 @@ export default function ContestPageClient() {
         // problem either, but staff see when it is gone for good.
         if (cancelled || sittingOverRef.current) return null;
         if (error instanceof ObjectMonitorLost) unavailable(error, "stopped_answering");
-        else staffEvents.bad("phone", "timed_out");
+        else staffEvents.bad("phone", "unknown", { error: objectMonitorFailure(error) });
         return null;
       }
     }
