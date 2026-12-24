@@ -177,7 +177,8 @@ function mountPresenceEffect(
       calls.objectSample++;
       if (world.failObject) throw world.failObject;
       world.now += world.lookMs;
-      return { candidates: [], found: world.object, person: world.person };
+      const answer = { candidates: [], found: world.object, person: world.person };
+      return world.answerLater?.(answer) ?? answer;
     },
   });
   return {
@@ -264,6 +265,34 @@ test("a camera switched off during a look: the look says nothing", async () => {
   await h.run(1);
   assert.equal(h.calls.sample, 1);
   assert.equal(h.calls.shown, undefined);
+  h.cleanup();
+});
+
+test("a camera switched off while the phone detector loads is not looked at", async () => {
+  const h = mountPresenceEffect("object");
+  h.tick();
+  await flushPresence();
+  h.world.cameraEnabledRef.current = false;
+  h.resolve();
+  await flushPresence();
+  assert.equal(h.calls.objectSample, 0);
+  h.cleanup();
+});
+
+test("a camera switched off while the phone detector answers: no new picture is taken", async () => {
+  const h = mountPresenceEffect(null, undefined, { face: "face_missing", picture: "real" });
+  await h.run(2);
+  h.world.answerLater = (answer) =>
+    new Promise((resolve) =>
+      setImmediate(() => {
+        h.world.cameraEnabledRef.current = false;
+        resolve(answer);
+      })
+    );
+  await h.run(1);
+  await flushPresence();
+  assert.equal(h.calls.sample, 3, "the third look would have been told, with a picture");
+  assert.deepEqual(h.told("face_missing"), []);
   h.cleanup();
 });
 

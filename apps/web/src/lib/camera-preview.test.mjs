@@ -179,8 +179,11 @@ test("on Linux each step needs a new frame, not only a picture and a running clo
   // The next step, and a camera that came back: the old picture is on screen.
   for (const next of [stream, new MediaStream([camera])]) {
     const clock = setInterval(() => (video.currentTime += 0.005), 5);
-    await assert.rejects(startCameraPreview(video, next, 80), CameraTimeoutError);
-    clearInterval(clock);
+    try {
+      await assert.rejects(startCameraPreview(video, next, 80), CameraTimeoutError);
+    } finally {
+      clearInterval(clock);
+    }
     const moving = startCameraPreview(video, next, 500);
     video.frames++;
     await moving;
@@ -218,6 +221,25 @@ test("on Linux a camera that is switched off is hidden and never disabled", () =
   assert.equal(video.style.visibility, "hidden", "switched off before it was shown");
   switchCamera(next, true);
   assert.equal(video.style.visibility, "");
+});
+
+test("on Linux the video shows and hides with the camera it gets", () => {
+  const video = take();
+  const off = openCamera();
+  const first = new MediaStream([off]);
+  showCamera(video, first);
+  switchCamera(first, false);
+  // The exam ends with the camera off. Settings open one that is on.
+  off.stop();
+  const on = openCamera();
+  showCamera(video, new MediaStream([on]));
+  assert.equal(video.style.visibility, "");
+  // And the other way round: another camera is chosen while it is off.
+  const chosen = new MediaStream([openCamera()]);
+  switchCamera(chosen, false);
+  on.stop();
+  showCamera(video, chosen);
+  assert.equal(video.style.visibility, "hidden");
 });
 
 test("macOS and Windows disable the track and leave the microphone alone", () => {

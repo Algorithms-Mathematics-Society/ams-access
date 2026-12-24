@@ -189,3 +189,24 @@ test("a detector that hangs or fails answers nothing, in time", async () => {
   assert.equal(await personWithin(Promise.resolve(true), 5), true);
   assert.equal(await personWithin(Promise.resolve(null), 5), null);
 });
+
+test("the time with the camera off is nobody's absence", () => {
+  const r = room();
+  r.face(2, 0, false);
+  r.now += 10 * 60_000;
+  r.face(1, 0, false);
+  r.face(1, 1, false);
+  assert.deepEqual(r.list(), []);
+
+  // The same for a person whose face is hidden.
+  r.face(2, 0, true);
+  r.now += 10 * 60_000;
+  r.face(1, 0, true);
+  assert.deepEqual(r.list(), []);
+
+  // It is told as before once three looks in a row see nobody.
+  r.now += 10 * 60_000;
+  r.face(3, 0, false);
+  assert.deepEqual(r.list(), WARNED("face_missing"));
+  assert.equal(r.told[0].evidence.samples, 3);
+});

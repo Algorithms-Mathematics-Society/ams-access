@@ -104,8 +104,9 @@ for (const stale of [false, true]) {
       },
       withTimeout: (promise) => promise,
       cameraStreamRef,
-      cameraEnabledRef: { current: true },
-      switchCamera: (value, on) => assert.deepEqual([value, on], [stream, true]),
+      // Off stays off for a camera that is opened again.
+      cameraEnabledRef: { current: !stale },
+      switchCamera: (value, on) => assert.deepEqual([value, on, bound], [stream, !stale, false]),
       micEnabledRef: { current: false },
       syncMicTrackRef: { current: (value) => synced.push(value) },
       setCameraStream: noop,
