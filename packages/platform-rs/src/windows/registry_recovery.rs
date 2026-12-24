@@ -5,6 +5,16 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use windows::core::HSTRING;
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+};
+use windows::Win32::System::Registry::{
+    RegCreateKeyExW, RegDeleteValueW, RegEnumKeyW, RegGetValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS,
+    KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
+    REG_VALUE_TYPE, RRF_RT_REG_SZ,
+};
 
 const MAX_JOURNAL: u64 = 64 * 1024;
 const MAX_VALUE: usize = 4096;
@@ -37,6 +47,13 @@ const SETTINGS: [(&str, &str, u32); 6] = [
     ),
 ];
 static LOCK: Mutex<()> = Mutex::new(());
+/// Settings that were left as somebody chose them, for the record of the next
+/// exam. The recovery at the start runs before anything can be recorded.
+static KEPT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(super) fn take_kept() -> Vec<String> {
+    std::mem::take(&mut KEPT.lock().unwrap_or_else(|e| e.into_inner()))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -168,20 +185,37 @@ fn engage_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Resu
     Ok(())
 }
 
-fn restore_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Result<(), String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Restored {
+    NothingToDo,
+    All,
+    /// Somebody had changed a setting since, and it stays like that.
+    SomeKept,
+}
+
+/// Puts the values from before back. A value that is neither ours nor the one
+/// from before was chosen by a person since then: it stays, and is settled.
+/// Fails, and keeps the journal, only while one of ours cannot be put back.
+fn restore_with(
+    registry: &mut impl Registry,
+    storage: &mut impl Storage,
+) -> Result<Restored, String> {
     let Some(journal) = storage.load()? else {
-        return Ok(());
+        return Ok(Restored::NothingToDo);
     };
     validate(&journal)?;
     let mut errors = Vec::new();
+    let mut kept = Vec::new();
     for entry in &journal.entries {
+        let place = format!("{}\\{}", entry.key, entry.name);
         let attempt = (|| {
             let current = registry.read(&entry.key, &entry.name)?;
             if current == entry.original {
                 return Ok(());
             }
             if current != Some(applied(entry.applied)) {
-                return Err("external edit conflicts with applied value".to_string());
+                kept.push(place.clone());
+                return Ok(());
             }
             registry.write(&entry.key, &entry.name, entry.original.as_ref())?;
             if registry.read(&entry.key, &entry.name)? != entry.original {
@@ -190,7 +224,7 @@ fn restore_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Res
             Ok(())
         })();
         if let Err(error) = attempt {
-            errors.push(format!("{}\\{}: {error}", entry.key, entry.name));
+            errors.push(format!("{place}: {error}"));
         }
     }
     if !errors.is_empty() {
@@ -199,7 +233,13 @@ fn restore_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Res
             errors.join("; ")
         ));
     }
-    storage.remove()
+    storage.remove()?;
+    if kept.is_empty() {
+        return Ok(Restored::All);
+    }
+    eprintln!("AMS Access: settings changed by somebody stay: {kept:?}");
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).extend(kept);
+    Ok(Restored::SomeKept)
 }
 
 struct FileStorage(PathBuf);
@@ -209,11 +249,15 @@ impl FileStorage {
         let root = std::env::var_os("LOCALAPPDATA")
             .filter(|s| !s.is_empty())
             .ok_or("LOCALAPPDATA is unavailable; registry lockdown refused")?;
-        Ok(Self(
-            PathBuf::from(root)
+        Ok(Self::below(PathBuf::from(root)))
+    }
+
+    fn below(local_app_data: PathBuf) -> Self {
+        Self(
+            local_app_data
                 .join("AMSAccess")
                 .join("windows-lockdown.json"),
-        ))
+        )
     }
 }
 
@@ -293,22 +337,45 @@ impl Storage for FileStorage {
     }
 }
 
-struct WindowsRegistry;
+/// The settings of one account.
+struct WindowsRegistry {
+    root: HKEY,
+    /// Where they begin below `root`, with its last `\`.
+    start: String,
+}
+
+impl WindowsRegistry {
+    fn own() -> Self {
+        Self {
+            root: HKEY_CURRENT_USER,
+            start: String::new(),
+        }
+    }
+
+    /// `None` unless the settings are loaded, as while that person is signed
+    /// in. Without them every value would look as if somebody had deleted it.
+    fn of_account(sid: &str) -> Option<Self> {
+        let mut key = HKEY::default();
+        let name = HSTRING::from(sid);
+        let status = unsafe { RegOpenKeyExW(HKEY_USERS, &name, None, KEY_QUERY_VALUE, &mut key) };
+        (status == ERROR_SUCCESS).then(|| {
+            drop(Key(key));
+            Self {
+                root: HKEY_USERS,
+                start: format!("{sid}\\"),
+            }
+        })
+    }
+}
 
 impl Registry for WindowsRegistry {
     fn read(&mut self, key: &str, name: &str) -> Result<Option<RawValue>, String> {
-        use windows::Win32::Foundation::{
-            ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
-        };
-        use windows::Win32::System::Registry::{
-            RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
-            REG_VALUE_TYPE,
-        };
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let key = &format!("{}{key}", self.start);
         let mut handle = HKEY::default();
         let status = unsafe {
             RegOpenKeyExW(
-                HKEY_CURRENT_USER,
+                self.root,
                 windows::core::PCWSTR(wide(key).as_ptr()),
                 None,
                 KEY_QUERY_VALUE,
@@ -377,20 +444,14 @@ impl Registry for WindowsRegistry {
     }
 
     fn write(&mut self, key: &str, name: &str, value: Option<&RawValue>) -> Result<(), String> {
-        use windows::Win32::Foundation::{
-            ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
-        };
-        use windows::Win32::System::Registry::{
-            RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
-            HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_VALUE_TYPE,
-        };
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let key = &format!("{}{key}", self.start);
         let mut handle = HKEY::default();
         let path = wide(key);
         let status = if value.is_some() {
             unsafe {
                 RegCreateKeyExW(
-                    HKEY_CURRENT_USER,
+                    self.root,
                     windows::core::PCWSTR(path.as_ptr()),
                     None,
                     windows::core::PWSTR::null(),
@@ -404,7 +465,7 @@ impl Registry for WindowsRegistry {
         } else {
             unsafe {
                 RegOpenKeyExW(
-                    HKEY_CURRENT_USER,
+                    self.root,
                     windows::core::PCWSTR(path.as_ptr()),
                     None,
                     KEY_SET_VALUE,
@@ -453,14 +514,181 @@ pub(super) fn engage(elevated: bool) -> Result<RegistryLockdownStatus, String> {
     let _lock = LOCK
         .lock()
         .map_err(|_| "Registry transaction lock poisoned")?;
-    engage_for_privilege_with(&mut WindowsRegistry, &mut FileStorage::local()?, elevated)
+    engage_for_privilege_with(
+        &mut WindowsRegistry::own(),
+        &mut FileStorage::local()?,
+        elevated,
+    )
 }
 
 pub(super) fn restore() -> Result<(), String> {
     let _lock = LOCK
         .lock()
         .map_err(|_| "Registry transaction lock poisoned")?;
-    restore_with(&mut WindowsRegistry, &mut FileStorage::local()?)
+    restore_with(&mut WindowsRegistry::own(), &mut FileStorage::local()?).map(drop)
+}
+
+/// What came of putting back the settings of every account. The numbers are the
+/// exit code of the program, which an installer writes to its log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Restored = 0,
+    /// No account that is signed in had anything to put back.
+    NothingToDo = 3,
+    SomeKept = 4,
+    NoAccounts = 11,
+    Failed = 12,
+}
+
+/// The settings of everybody who is signed in to this computer, as far as this
+/// process may: an uninstaller can run as somebody else than the candidate, or
+/// as the system. The second value says whether the folder in LOCALAPPDATA is
+/// that of another account.
+pub(super) fn restore_all_accounts() -> (Outcome, bool) {
+    let Ok(_lock) = LOCK.lock() else {
+        return (Outcome::Failed, false);
+    };
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let own = own_account().unwrap_or_default();
+    restore_accounts(&own, &accounts(), local, |sid| {
+        if sid == own {
+            Some(WindowsRegistry::own())
+        } else {
+            WindowsRegistry::of_account(sid)
+        }
+    })
+}
+
+const THE_SYSTEM: &str = "S-1-5-18";
+
+/// Each account by its own folder. Windows Installer starts a program as the
+/// system with the environment of whoever removes the app: the journal found
+/// through LOCALAPPDATA is then that of the candidate, but the settings of this
+/// process are those of the system. Put together, every setting of the candidate
+/// looked as if somebody had changed it, and the journal was gone.
+fn restore_accounts<R: Registry>(
+    own: &str,
+    accounts: &[(String, PathBuf)],
+    local_app_data: Option<PathBuf>,
+    mut open: impl FnMut(&str) -> Option<R>,
+) -> (Outcome, bool) {
+    let mut places: Vec<(&str, PathBuf)> = accounts
+        .iter()
+        .map(|(sid, profile)| (sid.as_str(), profile.join("AppData").join("Local")))
+        .collect();
+    // Short names such as RUNNER~1 and a backslash at the end are the same folder.
+    let full = |path: &PathBuf| {
+        let path = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        path.components().collect::<PathBuf>().into_os_string()
+    };
+    let same = |a: &PathBuf, b: &PathBuf| full(a).eq_ignore_ascii_case(full(b));
+    let mut foreign = false;
+    if let Some(local) = local_app_data.filter(|path| path.is_absolute()) {
+        match places.iter().find(|(_, folder)| same(folder, &local)) {
+            Some((sid, _)) => foreign = *sid != own,
+            // The system has no folder but its own: this is somebody's.
+            None if own == THE_SYSTEM => foreign = true,
+            // The own folder can be somewhere else.
+            None => places.push((own, local)),
+        }
+    }
+    let mut outcome = if accounts.is_empty() {
+        Outcome::NoAccounts
+    } else {
+        Outcome::NothingToDo
+    };
+    for (sid, folder) in places {
+        let Some(mut registry) = open(sid) else {
+            continue;
+        };
+        let result = restore_with(&mut registry, &mut FileStorage::below(folder));
+        outcome = match result {
+            Err(error) => {
+                eprintln!("AMS Access: settings of {sid} not restored: {error}");
+                Outcome::Failed
+            }
+            Ok(_) if outcome == Outcome::Failed => outcome,
+            Ok(Restored::SomeKept) => Outcome::SomeKept,
+            Ok(Restored::All) if outcome != Outcome::SomeKept => Outcome::Restored,
+            Ok(_) => outcome,
+        };
+    }
+    (outcome, foreign)
+}
+
+/// The account of this process, by the name of its settings in the registry.
+fn own_account() -> Option<String> {
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = HANDLE::default();
+    // Aligned for the pointer at its start, and larger than any answer.
+    let mut user = [0u64; 32];
+    let mut length = 0;
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let answer = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(user.as_mut_ptr().cast()),
+            std::mem::size_of_val(&user) as u32,
+            &mut length,
+        );
+        let _ = CloseHandle(token);
+        answer.ok()?;
+        let mut text = windows::core::PWSTR::null();
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        ConvertSidToStringSidW(sid, &mut text).ok()?;
+        let own = text.to_string().ok();
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        own
+    }
+}
+
+/// Everybody with a profile on this computer, by the name Windows gives the
+/// account in the registry.
+fn accounts() -> Vec<(String, PathBuf)> {
+    const LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
+    let mut found = Vec::new();
+    let mut list = HKEY::default();
+    let path = HSTRING::from(LIST);
+    let access = KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS;
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, &path, None, access, &mut list) } != ERROR_SUCCESS
+    {
+        return found;
+    }
+    let list = Key(list);
+    for index in 0.. {
+        let mut name = [0u16; 256];
+        if unsafe { RegEnumKeyW(list.0, index, Some(&mut name)) } != ERROR_SUCCESS {
+            break;
+        }
+        let sid = until_zero(&name);
+        // Windows fills in variables such as %SystemDrive%.
+        let mut folder = [0u16; 1024];
+        let mut bytes = std::mem::size_of_val(&folder) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                list.0,
+                &HSTRING::from(&sid),
+                windows::core::w!("ProfileImagePath"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(folder.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        if status == ERROR_SUCCESS {
+            found.push((sid, PathBuf::from(until_zero(&folder))));
+        }
+    }
+    found
+}
+
+pub(super) fn until_zero(wide: &[u16]) -> String {
+    let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+    String::from_utf16_lossy(&wide[..end])
 }
 
 /// Fail closed on an inaccessible journal or an unavailable app-data directory.
@@ -477,7 +705,9 @@ pub(super) fn pending() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
@@ -608,19 +838,32 @@ mod tests {
         assert_eq!(fs::read(&store.storage.0).unwrap(), b"broken");
     }
 
+    /// What somebody chose after a crash keeps nobody out of the next exam.
     #[test]
-    fn unelevated_entry_preserves_external_edits_and_their_recovery_journal() {
+    fn entry_keeps_external_edits_and_goes_on() {
         let mut store = TestStore::new();
         let mut reg = Fake::default();
         engage_with(&mut reg, &mut store.storage).unwrap();
         let (key, name, _) = SETTINGS[0];
         reg.values.insert((key.into(), name.into()), applied(42));
-        assert!(engage_for_privilege_with(&mut reg, &mut store.storage, false).is_err());
+        assert_eq!(
+            engage_for_privilege_with(&mut reg, &mut store.storage, false).unwrap(),
+            RegistryLockdownStatus::SkippedUnelevated
+        );
+        let chosen = HashMap::from([((key.into(), name.into()), applied(42))]);
+        assert_eq!(reg.values, chosen);
+        assert!(store.storage.load().unwrap().is_none());
+        let place = format!("{key}\\{name}");
+        assert!(KEPT.lock().unwrap().contains(&place));
+
+        // From now on it is the value from before, also for an elevated exam.
+        engage_with(&mut reg, &mut store.storage).unwrap();
         assert_eq!(
             reg.values.get(&(key.into(), name.into())),
-            Some(&applied(42))
+            Some(&applied(1))
         );
-        assert!(store.storage.load().unwrap().is_some());
+        restore_with(&mut reg, &mut store.storage).unwrap();
+        assert_eq!(reg.values, chosen);
     }
 
     #[test]
@@ -744,29 +987,17 @@ mod tests {
     }
 
     #[test]
-    fn conflict_and_corruption_preserve_journal() {
+    fn corruption_preserves_the_journal() {
         let mut store = TestStore::new();
         let mut reg = Fake::default();
         engage_with(&mut reg, &mut store.storage).unwrap();
-        let (key, name, _) = SETTINGS[0];
-        reg.values.insert((key.into(), name.into()), applied(42));
-        assert!(restore_with(&mut reg, &mut store.storage)
-            .unwrap_err()
-            .contains("conflict"));
-        // The first value conflicts, but the remaining independent values
-        // must still be restored in this attempt.
-        assert_eq!(reg.values.len(), 1);
-        assert_eq!(
-            reg.values.get(&(key.into(), name.into())),
-            Some(&applied(42))
-        );
-        assert!(engage_with(&mut reg, &mut store.storage).is_err());
-        assert!(store.storage.load().unwrap().is_some());
         fs::write(&store.storage.0, b"broken").unwrap();
         assert!(restore_with(&mut reg, &mut store.storage).is_err());
         assert!(store.storage.0.exists());
     }
 
+    /// The refusal stays while a value is still ours, and somebody else's
+    /// choice beside it is not touched.
     #[test]
     fn external_edit_is_never_overwritten_and_restore_can_retry() {
         let mut store = TestStore::new();
@@ -774,19 +1005,138 @@ mod tests {
         engage_with(&mut reg, &mut store.storage).unwrap();
         let (key, name, _) = SETTINGS[3];
         reg.values.insert((key.into(), name.into()), applied(98));
-        assert!(restore_with(&mut reg, &mut store.storage).is_err());
-        assert_eq!(
-            reg.values.get(&(key.into(), name.into())),
-            Some(&applied(98))
-        );
-        assert!(store.storage.load().unwrap().is_some());
-        reg.values.insert((key.into(), name.into()), applied(0));
         reg.fail_at = Some(reg.writes + 1);
         assert!(restore_with(&mut reg, &mut store.storage).is_err());
         assert!(store.storage.load().unwrap().is_some());
+        assert!(engage_for_privilege_with(
+            &mut Fake {
+                fail_at: Some(1),
+                values: reg.values.clone(),
+                ..Default::default()
+            },
+            &mut store.storage,
+            true
+        )
+        .is_err());
         reg.fail_at = None;
         restore_with(&mut reg, &mut store.storage).unwrap();
-        assert!(reg.values.is_empty());
+        let chosen = HashMap::from([((key.into(), name.into()), applied(98))]);
+        assert_eq!(reg.values, chosen);
+        assert!(store.storage.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn everybody_with_a_profile_is_found_and_only_loaded_settings_are_opened() {
+        let accounts = accounts();
+        for (sid, profile) in &accounts {
+            assert!(sid.starts_with("S-1-"), "{sid}");
+            assert!(profile.is_absolute(), "{profile:?}");
+        }
+        // With the folder this account really has.
+        let own = own_account().unwrap();
+        let (_, profile) = accounts.iter().find(|(sid, _)| *sid == own).unwrap();
+        let real = std::env::var("USERPROFILE").unwrap();
+        assert!(
+            profile.as_os_str().eq_ignore_ascii_case(&real),
+            "{accounts:?}"
+        );
+        assert!(WindowsRegistry::of_account(&own).is_some());
+        assert!(WindowsRegistry::of_account("S-1-5-21-1-2-3-4").is_none());
+        // Exists on every Windows, for the system itself.
+        let mut system = WindowsRegistry::of_account(".DEFAULT").unwrap();
+        assert_eq!(system.read("Software\\AMS-no-such-key", "x"), Ok(None));
+    }
+
+    /// The settings of two accounts, and the profile folder of the candidate with
+    /// what an exam that crashed has left.
+    struct TwoAccounts {
+        system: Rc<RefCell<Fake>>,
+        candidate: Rc<RefCell<Fake>>,
+        store: TestStore,
+        accounts: Vec<(String, PathBuf)>,
+    }
+    impl Registry for Rc<RefCell<Fake>> {
+        fn read(&mut self, key: &str, name: &str) -> Result<Option<RawValue>, String> {
+            self.borrow_mut().read(key, name)
+        }
+        fn write(&mut self, key: &str, name: &str, value: Option<&RawValue>) -> Result<(), String> {
+            self.borrow_mut().write(key, name, value)
+        }
+    }
+    impl TwoAccounts {
+        fn after_a_crash() -> Self {
+            let store = TestStore::new();
+            let folder = |name: &str| store.dir.join(name);
+            let accounts = vec![
+                ("S-1-5-18".to_owned(), folder("system")),
+                ("S-1-5-21-1".to_owned(), folder("candidate")),
+            ];
+            let mut candidate = Rc::new(RefCell::new(Fake::default()));
+            let mut storage = FileStorage::below(accounts[1].1.join("AppData").join("Local"));
+            engage_with(&mut candidate, &mut storage).unwrap();
+            assert_eq!(candidate.borrow().values.len(), SETTINGS.len());
+            Self {
+                system: Rc::default(),
+                candidate,
+                store,
+                accounts,
+            }
+        }
+        fn restore(&self, own: &str, local: &str) -> (Outcome, bool) {
+            let local = self.store.dir.join(local).join("AppData").join("Local");
+            restore_accounts(own, &self.accounts, Some(local), |sid| match sid {
+                "S-1-5-18" => Some(self.system.clone()),
+                "S-1-5-21-1" => Some(self.candidate.clone()),
+                _ => None,
+            })
+        }
+        fn journal(&self) -> bool {
+            let mut storage = FileStorage::below(self.accounts[1].1.join("AppData").join("Local"));
+            storage.load().unwrap().is_some()
+        }
+    }
+
+    /// Whoever removes the app, and whichever folder the environment names.
+    #[test]
+    fn every_account_is_restored_with_its_own_journal() {
+        for (own, local, foreign) in [
+            ("S-1-5-18", "candidate", true),
+            ("S-1-5-18", "candidate\\.", true),
+            ("S-1-5-18", "CANDIDATE", true),
+            ("S-1-5-18", "system", false),
+            ("S-1-5-18", "moved elsewhere", true),
+            ("S-1-5-21-1", "candidate", false),
+            ("S-1-5-21-1", "moved elsewhere", false),
+        ] {
+            let test = TwoAccounts::after_a_crash();
+            let result = test.restore(own, local);
+            assert_eq!(result, (Outcome::Restored, foreign), "{own} {local}");
+            assert!(test.candidate.borrow().values.is_empty(), "{own} {local}");
+            assert_eq!(test.system.borrow().writes, 0, "{own} {local}");
+            assert!(!test.journal());
+            assert_eq!(test.restore(own, local).0, Outcome::NothingToDo);
+        }
+    }
+
+    #[test]
+    fn what_was_not_restored_has_a_number_of_its_own() {
+        let test = TwoAccounts::after_a_crash();
+        test.candidate.borrow_mut().silent_write = true;
+        assert_eq!(
+            test.restore("S-1-5-18", "candidate"),
+            (Outcome::Failed, true)
+        );
+        assert!(test.journal(), "the next start has to try again");
+        test.candidate.borrow_mut().silent_write = false;
+        let (key, name, _) = SETTINGS[0];
+        let chosen = (key.to_owned(), name.to_owned());
+        test.candidate
+            .borrow_mut()
+            .values
+            .insert(chosen, applied(9));
+        assert_eq!(test.restore("S-1-5-18", "candidate").0, Outcome::SomeKept);
+        let nobody = restore_accounts("S-1-5-18", &[], None, |_| None::<Fake>);
+        assert_eq!(nobody, (Outcome::NoAccounts, false));
     }
 
     #[test]

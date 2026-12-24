@@ -1,0 +1,301 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+import * as programCheck from "../../program-check.ts";
+import * as programScan from "../../../../../lib/program-scan.ts";
+
+const code = ts.transpileModule(
+  readFileSync(new URL("./Stage5_RestrictedApps.tsx", import.meta.url), "utf8"),
+  {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.React,
+      jsxFactory: "element",
+      jsxFragmentFactory: "Fragment",
+    },
+  }
+).outputText;
+
+const CHROME = {
+  key: "chrome",
+  program: "Google Chrome",
+  category: "browser",
+  place: "behind",
+  over_exam: "no",
+};
+
+/** The real step with hooks that keep their state, and the desktop side in `native`. */
+async function step({ native, platform = "Win32", ...props }) {
+  const hooks = [];
+  const sent = [];
+  const went = [];
+  const permitted = [];
+  let at = 0;
+  let dirty = false;
+  let tree;
+  let effects = [];
+  const same = (a, b) => a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+  const slot = (make) => (hooks[at++] ??= make());
+  const react = {
+    useState(initial) {
+      const cell = slot(() => ({ value: typeof initial === "function" ? initial() : initial }));
+      cell.set ??= (next) => {
+        const value = typeof next === "function" ? next(cell.value) : next;
+        if (!Object.is(value, cell.value)) dirty = true;
+        cell.value = value;
+      };
+      return [cell.value, cell.set];
+    },
+    useRef: (current) => slot(() => ({ current })),
+    useCallback(callback, deps) {
+      const cell = slot(() => ({}));
+      if (!same(cell.deps, deps)) Object.assign(cell, { callback, deps });
+      return cell.callback;
+    },
+    useEffect(effect, deps) {
+      const cell = slot(() => ({}));
+      if (same(cell.deps, deps)) return;
+      cell.deps = deps;
+      effects.push(() => {
+        cell.stop?.();
+        cell.stop = effect();
+      });
+    },
+    Fragment: "Fragment",
+  };
+  const output = {};
+  new Function(
+    "require",
+    "exports",
+    "element",
+    "Fragment",
+    "setTimeout",
+    "clearTimeout",
+    "setInterval",
+    "clearInterval",
+    "navigator",
+    "window",
+    code
+  )(
+    (name) => {
+      if (name === "react") return react;
+      if (name === "../../program-check") return programCheck;
+      if (name === "@/lib/program-scan") return programScan;
+      if (name === "@/lib/contest-allowances")
+        return { permitPrograms: (_store, ...args) => permitted.push(args) };
+      if (name === "../../support")
+        return {
+          invoke: async (command, args) => {
+            sent.push([command, args]);
+            if (!(command in native)) throw Error(`Command ${command} not found`);
+            return native[command](args);
+          },
+          withNullableTimeout: (promise) => promise.catch(() => null),
+        };
+      return new Proxy({}, { get: (_, key) => key });
+    },
+    output,
+    (type, attributes, ...children) => ({ type, props: attributes ?? {}, children }),
+    "Fragment",
+    (callback) => setImmediate(callback),
+    clearImmediate,
+    () => 1,
+    () => {},
+    { platform },
+    { location: { search: "?contestId=c1" }, localStorage: {} }
+  );
+  const all = { onPass: () => went.push("pass"), onWarn: () => went.push("warn"), ...props };
+  async function settle() {
+    for (let i = 0; i < 20; i++) {
+      do {
+        dirty = false;
+        at = 0;
+        effects = [];
+        tree = output.Stage5_RestrictedApps(all);
+        for (const run of effects) run();
+      } while (dirty);
+      await new Promise((done) => setImmediate(done));
+    }
+  }
+  const nodes = (node) =>
+    Array.isArray(node)
+      ? node.flatMap(nodes)
+      : node && typeof node === "object"
+        ? [node, ...node.children.flatMap(nodes)]
+        : [];
+  await settle();
+  return {
+    sent,
+    went,
+    permitted,
+    buttons: () =>
+      nodes(tree)
+        .filter((it) => it.type === "Button")
+        .map((it) => it.props.label),
+    lines: () =>
+      nodes(tree)
+        .filter((it) => it.type === "CheckLine")
+        .map((it) => it.props.label),
+    says: () =>
+      nodes(tree)
+        .filter((it) => it.type === "Banner")
+        .map((it) => it.props.description),
+    async click(label) {
+      const button = nodes(tree).find((it) => it.type === "Button" && it.props.label === label);
+      assert.ok(button, label);
+      button.props.onClick();
+      await settle();
+    },
+  };
+}
+const scan = (more) => () => ({ found: [], clean: true, ...more });
+const notesOf = (it) =>
+  it.sent
+    .filter(([command]) => command === "note_programs_still_open")
+    .map(([, { programs }]) => programs);
+
+test("a desktop side that does not fill the list goes on by itself, as before", async () => {
+  for (const more of [{}, { open: null }, { open: [] }]) {
+    const it = await step({ native: { scan_processes: scan(more) } });
+    assert.deepEqual(it.went, ["pass"]);
+    assert.deepEqual(
+      it.sent.map(([command]) => command),
+      ["scan_processes", "note_programs_still_open"]
+    );
+  }
+  const blocked = await step({
+    native: { scan_processes: scan({ clean: false, found: ["anydesk"], open: null }) },
+  });
+  await blocked.click("Check apps again");
+  await blocked.click("Check apps again");
+  assert.deepEqual(blocked.lines(), ["AnyDesk"]);
+  assert.deepEqual(blocked.buttons(), ["Check apps again"], "only staff can permit this one");
+  assert.deepEqual(blocked.went, []);
+});
+
+test("staff permit what is open when the person goes on, and the exam page knows it", async () => {
+  const native = { scan_processes: scan({ clean: false, found: ["anydesk", "Foo"] }) };
+  for (const practice of [false, true]) {
+    const it = await step({ allowed: true, practice, native });
+    assert.deepEqual(it.permitted, []);
+    await it.click("Continue with organizer approval");
+    assert.deepEqual(it.went, ["warn"]);
+    assert.deepEqual(it.permitted, practice ? [] : [["c1", ["anydesk", "Foo"]]]);
+  }
+});
+
+test("on Linux the person is told that a permitted program can still be closed", async () => {
+  const native = { scan_processes: scan({ clean: false, found: ["anydesk"] }) };
+  const linux = await step({ allowed: true, platform: "Linux x86_64", native });
+  assert.match(linux.says()[0], /Save your work in them first/);
+  for (const platform of ["Win32", "MacIntel"]) {
+    const it = await step({ allowed: true, platform, native });
+    assert.deepEqual(it.says(), ["You can continue with them open."]);
+  }
+});
+
+test("a scan that could not read the programs is told as that, not as a clean one", async () => {
+  const it = await step({ native: { scan_processes: scan({ clean: false }) } });
+  assert.deepEqual(it.lines(), ["Restricted applications: not checked"]);
+  assert.deepEqual(it.went, ["warn"], "and the person goes on");
+});
+
+test("an open program is named, asked for twice, and then noted once", async () => {
+  const notes = [];
+  const it = await step({
+    native: {
+      scan_processes: scan({ open: [CHROME] }),
+      note_programs_still_open: (note) => void notes.push(note),
+    },
+  });
+  assert.deepEqual(it.lines(), ["Google Chrome"]);
+  assert.deepEqual(it.buttons(), ["Check apps again"], "nobody passes without having been asked");
+  await it.click("Check apps again");
+  assert.deepEqual(it.buttons(), ["Check apps again"]);
+  await it.click("Check apps again");
+  await it.click("Continue");
+  assert.deepEqual(it.went, ["warn"]);
+  assert.deepEqual(notes, [
+    { programs: [{ key: "chrome", place: "behind", asked: "asked_to_close", tries: 2 }] },
+  ]);
+});
+
+test("closed after the first question: no note and the step passes", async () => {
+  let open = [CHROME];
+  const it = await step({ native: { scan_processes: () => scan({ open })() } });
+  open = [];
+  await it.click("Check apps again");
+  assert.deepEqual(it.went, ["pass"]);
+  assert.deepEqual(notesOf(it), [[]]);
+});
+
+test("however the step ends, an older note is replaced", async () => {
+  const ends = {
+    clean: scan(),
+    "could not run": () => {
+      throw Error("no answer");
+    },
+  };
+  for (const [name, scan_processes] of Object.entries(ends)) {
+    for (const practice of [false, true]) {
+      const it = await step({ practice, native: { scan_processes } });
+      assert.equal(it.went.length, 1, name);
+      assert.deepEqual(notesOf(it), [[]], name);
+    }
+  }
+  // Permitted by staff: nothing was asked, so there is nothing to note.
+  const found = scan({ clean: false, found: ["anydesk"] });
+  const it = await step({ allowed: true, native: { scan_processes: found } });
+  assert.deepEqual(notesOf(it), [], "the step goes on");
+  await it.click("Continue with organizer approval");
+  assert.deepEqual(notesOf(it), [[]]);
+});
+
+test("a desktop side without the note, and a practice run, let the person go on", async () => {
+  for (const practice of [false, true]) {
+    const it = await step({ practice, native: { scan_processes: scan({ open: [CHROME] }) } });
+    await it.click("Check apps again");
+    await it.click("Check apps again");
+    await it.click("Continue");
+    assert.deepEqual(it.went, ["warn"]);
+    assert.deepEqual(
+      notesOf(it).map((programs) => programs.length),
+      [practice ? 0 : 1]
+    );
+  }
+});
+
+test("on a Mac a click asks the program to close, and only a click", async () => {
+  const close = "I saved my work: close Google Chrome";
+  const notes = [];
+  let answer = false;
+  const native = {
+    scan_processes: scan({ open: [CHROME] }),
+    ask_program_to_close: () => answer,
+    note_programs_still_open: (note) => void notes.push(note),
+  };
+  const it = await step({ platform: "MacIntel", native });
+  assert.ok(it.buttons().includes(close));
+  assert.ok(it.sent.every(([command]) => command === "scan_processes"));
+  await it.click(close);
+  assert.deepEqual(it.lines(), ["Google Chrome: please close it yourself"]);
+  answer = true;
+  await it.click(close);
+  assert.deepEqual(
+    it.sent.filter(([command]) => command === "ask_program_to_close").map(([, args]) => args),
+    [{ key: "chrome" }, { key: "chrome" }]
+  );
+  await it.click("Check apps again");
+  await it.click("Check apps again");
+  await it.click("Continue");
+  assert.equal(notes[0].programs[0].asked, "close_requested");
+
+  // An app without that command: the button goes, nothing else happens.
+  delete native.ask_program_to_close;
+  const older = await step({ platform: "MacIntel", native });
+  await older.click(close);
+  assert.deepEqual(older.buttons(), ["Check apps again"]);
+  assert.deepEqual(older.went, []);
+});

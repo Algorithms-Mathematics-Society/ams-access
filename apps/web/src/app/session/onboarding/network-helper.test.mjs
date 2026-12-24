@@ -9,7 +9,7 @@ const settle = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve();
 };
 
-function harness(statuses, { os = "linux", installError, platformError } = {}) {
+function harness(statuses, { os = "linux", installError, platformError, outdated = [] } = {}) {
   const calls = [],
     progress = [],
     controller = new AbortController();
@@ -22,6 +22,11 @@ function harness(statuses, { os = "linux", installError, platformError } = {}) {
     if (command === "install_network_helper") {
       if (installError) throw installError;
       return null; // Tauri unit return is not the helper's status.
+    }
+    if (command === "network_helper_outdated") {
+      const answer = outdated.shift() ?? false;
+      if (answer instanceof Error) throw answer;
+      return answer;
     }
     assert.equal(command, "network_helper_running");
     assert.ok(statuses.length, "Unexpected additional helper status probe");
@@ -45,8 +50,70 @@ test("busy then ready retries without administrator installation", async (t) => 
   assert.equal(h.calls.length, 2);
   t.mock.timers.tick(250);
   assert.equal(await pending, true);
-  assert.deepEqual(h.calls, ["get_platform", "network_helper_running", "network_helper_running"]);
+  assert.deepEqual(h.calls, [
+    "get_platform",
+    "network_helper_running",
+    "network_helper_running",
+    "network_helper_outdated",
+  ]);
   assert.equal(h.progress.at(-1).phase, "pass");
+});
+
+const installCount = (h) => h.calls.filter((call) => call === "install_network_helper").length;
+
+test("an old helper on Linux is updated with one prompt that says why", async () => {
+  const h = harness([true, true], { outdated: [true] });
+  assert.equal(await h.run(), true);
+  assert.equal(installCount(h), 1);
+  const asked = h.progress.find((step) => step.phase === "installing").message;
+  assert.match(asked, /newer network helper/);
+  assert.match(asked, /cancel to keep the one you have/);
+  assert.equal(h.progress.at(-1).phase, "pass");
+});
+
+for (const token of [
+  "admin_auth_cancelled",
+  "admin_auth_failed",
+  "pkexec_not_available",
+  "helper install failed (exit 1): No space left on device",
+]) {
+  test(`an update that ends with ${token} goes on with the old helper and asks once`, async () => {
+    const h = harness([true, true, true], {
+      outdated: [true, true],
+      installError: new Error(token),
+    });
+    assert.equal(await h.run(), true);
+    assert.equal(h.progress.at(-1).phase, "pass");
+    assert.match(h.progress.at(-1).message, /not updated, and you can continue/);
+    // Retry of the connection check, or the stage opened again.
+    assert.equal(await h.run(), true);
+    assert.equal(h.progress.at(-1).phase, "pass");
+    assert.equal(installCount(h), 1);
+  });
+}
+
+test("an update that broke the helper is a warning, not a pass", async () => {
+  const h = harness([true, false], {
+    outdated: [true],
+    installError: new Error("helper_startup_timeout"),
+  });
+  assert.equal(await h.run(), false);
+  assert.match(h.progress.at(-1).message, /did not become ready/);
+});
+
+test("nobody is asked for a password when the age of the helper is unknown", async () => {
+  for (const answer of [new Error(BUSY), null, "yes"]) {
+    const h = harness([true], { outdated: [answer] });
+    assert.equal(await h.run(), true);
+    assert.equal(installCount(h), 0);
+    assert.equal(h.progress.at(-1).phase, "pass");
+  }
+});
+
+test("macOS asks for no update: an old helper counts as missing there", async () => {
+  const h = harness([true], { os: "macos", outdated: [true] });
+  assert.equal(await h.run(), true);
+  assert.deepEqual(h.calls, ["get_platform", "network_helper_running"]);
 });
 
 test("persistent busy stops after three probes with a warning and no install", async (t) => {
@@ -117,6 +184,7 @@ test("cancelled administrator approval keeps its explanatory warning", async () 
 for (const [token, expected] of [
   ["admin_auth_cancelled", /approval was cancelled/i],
   ["admin_auth_failed", /approval failed/i],
+  ["helper_account_refused", /account may not use/i],
   ["pkexec_not_available", /authorization is unavailable/i],
   ["systemd_not_available", /service manager is unavailable/i],
   ["helper_binary_missing", /missing network helper files/i],
@@ -205,20 +273,27 @@ const program = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
 ).outputText;
 
-function stageHarness(h, pathWarnings = []) {
+function stageHarness(h, pathWarnings = [], loginPage = false, firewall = null) {
   const phases = [],
     advances = [],
-    shownWarnings = [];
+    shownWarnings = [],
+    loginPages = [],
+    shownFirewall = [];
   const context = {
     window: { __TAURI__: {} },
     ensureNetworkHelper,
     invokeStrict: h.invoke,
     invoke: async (command) => {
       if (command === "get_network_path_warnings") return pathWarnings;
+      if (command === "network_login_page") return loginPage;
+      if (command === "get_firewall_warning") return firewall;
       assert.equal(command, "check_network_stability", "Helper checks must use the strict bridge");
       return { reachable: true, latency_ms: 10, quality: "excellent" };
     },
     setPathWarnings: (value) => shownWarnings.push(value),
+    setLoginPage: (value) => loginPages.push(value),
+    API_URL: "https://api.example.invalid",
+    setFirewall: (value) => shownFirewall.push(value),
     withNullableTimeout: (promise) => promise,
     getNetworkProbeHost: () => "example.invalid",
     isGatingRelaxed: () => false,
@@ -234,7 +309,7 @@ function stageHarness(h, pathWarnings = []) {
   const start = new Function(...Object.keys(context), `${program}; return effect;`)(
     ...Object.values(context)
   );
-  return { phases, advances, shownWarnings, start };
+  return { phases, advances, shownWarnings, loginPages, shownFirewall, start };
 }
 
 test("a proxy or VPN warning is shown and holds the stage instead of auto-advancing", async (t) => {
@@ -248,6 +323,38 @@ test("a proxy or VPN warning is shown and holds the stage instead of auto-advanc
   assert.deepEqual(stage.shownWarnings.at(-1), [proxy]);
   t.mock.timers.tick(1400);
   assert.deepEqual(stage.advances, [], "the candidate continues by hand once they have read it");
+  cleanup();
+});
+
+test("a Wi-Fi login page holds the stage, and an answer that never comes does not", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [answer, phase, advances] of [
+    [true, "warn", []],
+    [false, "pass", ["pass"]],
+    [null, "pass", ["pass"]],
+  ]) {
+    const stage = stageHarness(harness([true]), [], answer),
+      cleanup = stage.start();
+    await settle();
+    assert.deepEqual(stage.phases, ["checking", phase]);
+    assert.equal(stage.loginPages.at(-1), answer === true);
+    t.mock.timers.tick(1400);
+    assert.deepEqual(stage.advances, advances);
+    cleanup();
+  }
+});
+
+test("a firewall that would not protect the contest is shown and holds the stage", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const off = "Windows Firewall is switched off.";
+  const h = harness([true]),
+    stage = stageHarness(h, [], false, off),
+    cleanup = stage.start();
+  await settle();
+  assert.deepEqual(stage.phases, ["checking", "pass"], "it keeps nobody out");
+  assert.deepEqual(stage.shownFirewall, [null, off]);
+  t.mock.timers.tick(1400);
+  assert.deepEqual(stage.advances, []);
   cleanup();
 });
 
@@ -436,6 +543,7 @@ for (const answered of ["before Retry", "after Retry"]) {
     const invoke = (command) => {
       if (command === "get_platform") return Promise.resolve({ os: "linux" });
       if (command === "network_helper_running") return Promise.resolve(running);
+      if (command === "network_helper_outdated") return Promise.resolve(false);
       installs.push(command);
       return new Promise((resolve) => {
         approve = () => {

@@ -5,6 +5,7 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { ContestOverlay } from "./ContestOverlay";
 import { CountdownBadge } from "./CountdownBadge";
+import { copyFromProblem } from "../clipboard-provenance";
 import { contestTimestamp } from "../contest-information";
 import type { ReferenceSheet } from "../reference-sheet";
 import type { ClockSnapshot } from "../session-clock";
@@ -159,6 +160,7 @@ export const ReferenceSheetButton = memo(function ReferenceSheetButton({
             tabIndex={0}
             role="region"
             aria-label="Reference content"
+            onCopy={(event) => copyFromProblem(event, window.getSelection())}
             gap={3}
             style={{ minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}
           >

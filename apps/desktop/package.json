@@ -1,6 +1,6 @@
 {
   "name": "@ams/desktop",
-  "version": "6.0.1",
+  "version": "6.1.0",
   "private": true,
   "scripts": {
     "dev": "node src-tauri/scripts/check-linux-dev-rtc.mjs && tauri dev",
@@ -17,6 +17,6 @@
     "@ams/web": "workspace:*"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.0.0"
+    "@tauri-apps/cli": "^2.13.1"
   }
 }

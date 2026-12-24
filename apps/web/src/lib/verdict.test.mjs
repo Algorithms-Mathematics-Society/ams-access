@@ -11,6 +11,8 @@ test("verdictLabel returns standard CP names", () => {
   assert.equal(verdictLabel("CE"), "Compilation Error");
   assert.equal(verdictLabel("OLE"), "Output Limit Exceeded");
   assert.equal(verdictLabel("IE"), "Internal Error");
+  // cp-judge leaves an IOI test unrun once its subtask cannot score.
+  assert.equal(verdictLabel("SK"), "Skipped: not run");
 });
 test("verdictLabel handles pending + unknown + nullish", () => {
   assert.equal(verdictLabel("RUNNING"), "Running");

@@ -29,6 +29,8 @@ function fixture() {
     removeBackend(name) {
       calls.push(`remove:${name}`);
     },
+    env: () => ({ set: (flag, value) => (tf.flags[flag] = value) }),
+    flags: {},
   };
   const deps = {
     timeoutMs: 10,
@@ -192,6 +194,7 @@ test("installed TF engine cannot switch away from CPU when stalled WASM complete
   await import("@tensorflow/tfjs-backend-cpu");
   const wasm = deferred();
   tf.registerBackend("wasm", () => wasm.promise, 10);
+  tf.env().registerFlag("WASM_HAS_MULTITHREAD_SUPPORT", () => false);
   const detector = { estimateFaces: async () => [] };
   const load = createPresenceDetectorLoader({
     timeoutMs: 10,

@@ -17,7 +17,13 @@ const preparationSteps = [
   },
 ];
 
-export function BrandPane() {
+const emailStep = {
+  title: "Sign in with your email",
+  description: "Use the address you registered with. We’ll send you a one-time code.",
+};
+
+export function BrandPane({ emailFirst = false }: { emailFirst?: boolean }) {
+  const steps = emailFirst ? [emailStep, ...preparationSteps.slice(1)] : preparationSteps;
   return (
     <VStack
       as="aside"
@@ -44,7 +50,7 @@ export function BrandPane() {
           listStyle="decimal"
           aria-label="Getting ready for your contest"
         >
-          {preparationSteps.map((step) => (
+          {steps.map((step) => (
             <ListItem
               key={step.title}
               label={step.title}

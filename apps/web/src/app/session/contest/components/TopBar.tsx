@@ -20,6 +20,8 @@ export interface FinishQuestionReview {
   submissionCount: number;
   pendingCount: number;
   hasAccepted: boolean;
+  /** IOI: the best score so far, such as "163 of 250 points". */
+  bestScore?: string;
 }
 
 export interface TopBarProps {
@@ -44,6 +46,8 @@ export interface TopBarProps {
   workspaceControls?: ReactNode;
   /** Connectivity state used by the Finish review. */
   online?: boolean;
+  /** ICPC and IOI contests: the rules, shown under Contest info. */
+  rules?: readonly string[];
 }
 
 export function TopBar({
@@ -67,6 +71,7 @@ export function TopBar({
   markedQuestionIds,
   online = true,
   workspaceControls,
+  rules,
 }: TopBarProps) {
   const reviewRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -193,6 +198,7 @@ export function TopBar({
         <ThemeToggle />
         <ContestInformation
           contest={contest}
+          rules={rules}
           suspended={finishReviewSuspended || submitConfirm || timeUpState !== "idle"}
         />
 
@@ -296,6 +302,7 @@ export function TopBar({
                             ? "No submitted attempt"
                             : `${question.submissionCount} submitted ${question.submissionCount === 1 ? "attempt" : "attempts"}`}
                         {historyKnown && question.hasAccepted ? " · Accepted attempt recorded" : ""}
+                        {historyKnown && question.bestScore ? ` · Best: ${question.bestScore}` : ""}
                         {historyKnown && question.pendingCount > 0
                           ? ` · ${question.pendingCount} awaiting result`
                           : ""}

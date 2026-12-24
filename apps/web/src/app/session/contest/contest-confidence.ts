@@ -51,6 +51,8 @@ export type FinishReceipt = {
   closedByServer?: true;
   reopenable?: true;
   terminated?: true;
+  /** How often the session was continued, as the finish answered it. */
+  resumeCount?: number;
 };
 
 /** What the finish receipt shows. A settled sitting offers no retry and no resume. */
@@ -92,12 +94,15 @@ export async function requestFinish(deps: {
             ? (body as Record<string, unknown>)[key]
             : null;
         const status = read("status");
-        if (status === "submitted") return { confirmed: true, draftSaved };
-        if (status === "terminated") return { confirmed: false, terminated: true, draftSaved };
+        const resumeCount = read("resume_count");
+        const resumed = typeof resumeCount === "number" ? { resumeCount } : {};
+        if (status === "submitted") return { confirmed: true, draftSaved, ...resumed };
+        if (status === "terminated")
+          return { confirmed: false, terminated: true, draftSaved, ...resumed };
         if (status === "abandoned")
           return read("phase") === "running"
             ? { confirmed: false, reopenable: true, draftSaved }
-            : { confirmed: false, closedByServer: true, draftSaved };
+            : { confirmed: false, closedByServer: true, draftSaved, ...resumed };
         return { confirmed: false, draftSaved };
       }
       const code = body && typeof body === "object" && "code" in body ? body.code : undefined;

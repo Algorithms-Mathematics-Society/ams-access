@@ -1,3 +1,7 @@
+/** Home, when this device cannot store the session's details. */
+export const STORAGE_FULL_NOTE =
+  "This computer's storage is full. You can still resume, and your code is saved on the server while you work. Tell your invigilator.";
+
 /** Candidate wording follows an acknowledged server state, never elapsed time. */
 export function approvalMessage(
   status: string | undefined,

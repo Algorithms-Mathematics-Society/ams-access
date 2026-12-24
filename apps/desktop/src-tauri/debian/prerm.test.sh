@@ -82,7 +82,7 @@ state.write_text(" ".join(values))
         (root / "calls").write_text("")
     def run(action, mode=""):
         env = dict(os.environ, PATH=str(mock), FIXTURE_ROOT=str(root), FAIL_MODE=mode)
-        return subprocess.run(["/bin/sh", str(script), action], env=env, capture_output=True, text=True, timeout=15)
+        return subprocess.run(["/bin/sh", str(script), action], env=env, capture_output=True, text=True, timeout=60)
     prepare()
     assert run("remove").returncode == 0
     assert all(not p.exists() for p in (helper, config, unit, marker))

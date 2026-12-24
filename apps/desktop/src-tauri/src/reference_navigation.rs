@@ -8,15 +8,16 @@
 use tauri::Url;
 
 pub(crate) fn is_allowed_app_navigation(url: &Url, dev_url: Option<&Url>) -> bool {
-    // Tauri's production origin depends on the platform's custom protocol.
-    // `tauri://localhost` is used by macOS/Linux; Windows commonly uses the
-    // secure `https://tauri.localhost` origin.
+    // Tauri's production origin depends on the platform's custom protocol:
+    // `tauri://localhost` on macOS and Linux, `http://tauri.localhost` on
+    // Windows. Tauri does not serve `https://tauri.localhost` without
+    // `useHttpsScheme`: that address goes to whatever listens on this
+    // computer, so it is as foreign as any other site.
     let has_no_credentials = url.username().is_empty() && url.password().is_none();
     let bundled_origin = has_no_credentials
         && url.port().is_none()
         && ((url.scheme() == "tauri" && url.host_str() == Some("localhost"))
-            || (matches!(url.scheme(), "http" | "https")
-                && url.host_str() == Some("tauri.localhost")));
+            || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost")));
     if bundled_origin {
         return true;
     }
@@ -36,9 +37,10 @@ mod tests {
     #[test]
     fn allows_only_app_origins_and_configured_dev_server() {
         for allowed in [
+            "tauri://localhost",
+            "tauri://localhost/",
             "tauri://localhost/contest/123",
             "http://tauri.localhost/contest/123",
-            "https://tauri.localhost/contest/123",
         ] {
             assert!(is_allowed_app_navigation(
                 &Url::parse(allowed).unwrap(),
@@ -68,6 +70,7 @@ mod tests {
             "tauri://user@localhost/",
             "http://user@tauri.localhost/",
             "http://tauri.localhost:123/",
+            "https://tauri.localhost/contest/123",
             "https://example.com/",
             "https://amsaccess.com/",
             "http://localhost:3000/",

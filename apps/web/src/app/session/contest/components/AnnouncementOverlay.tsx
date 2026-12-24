@@ -7,6 +7,7 @@ import { AlertTriangle } from "lucide-react";
 
 import { ContestOverlay } from "./ContestOverlay";
 import type { Announcement } from "../announcements";
+import { copyFromProblem } from "../clipboard-provenance";
 
 /**
  * Something the organizers need this candidate to read before carrying on.
@@ -53,7 +54,11 @@ export function AnnouncementOverlay({
         {/* Plain text, never markup. Organizer copy is typed under pressure
             and must render as exactly what was typed. `pre-wrap` keeps their
             line breaks without interpreting anything. */}
-        <Text id="announcement-body" style={{ whiteSpace: "pre-wrap" }}>
+        <Text
+          id="announcement-body"
+          style={{ whiteSpace: "pre-wrap" }}
+          onCopy={(event) => copyFromProblem(event, window.getSelection())}
+        >
           {announcement.body}
         </Text>
 

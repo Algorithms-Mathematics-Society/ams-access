@@ -34,6 +34,11 @@ export const LEGACY_STORAGE_KEY = "ams.proctor.pending-events";
  * part of it. */
 export const MAX_PENDING = 1000;
 
+/** Sent once per session when the device takes no more events. */
+export const STORAGE_FULL_KIND = "device_storage_full";
+/** Marks that it was, for a page that reloads. `storageKey` starts alike. */
+export const storageFullKey = (sessionUid: string) => `ams_proctor_storage_full:${sessionUid}`;
+
 /** Per flush. Matches the server's own cap on a batch. */
 export const MAX_BATCH = 200;
 
@@ -47,10 +52,11 @@ export type QueuedEvent = {
 
 export type StoredEvent = QueuedEvent & { occurred_at: string };
 
-/** Just the two methods used, so a Map-backed fake is a complete stand-in. */
+/** Only the methods used, so a Map-backed fake is a complete stand-in. */
 export type KeyValueStore = {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
 };
 
 /** Rejects with `{ permanent: true }` when retrying can never succeed. */
@@ -71,6 +77,16 @@ export class ViolationQueue {
   private readonly send: SendBatch;
   private readonly key: string;
   private readonly now: () => Date;
+  private readonly fullKey: string;
+  private readonly inWindow: () => KeyValueStore | null;
+  /** The newest events when the disk is full: they follow those on the disk. */
+  private rest: StoredEvent[] | null = null;
+  /** Events at the head of the disk's list that are gone, when even a shorter
+   * list could not be written over it. */
+  private gone = 0;
+  private fullReported = false;
+  /** Events dropped from the head while a batch is being sent. */
+  private trimmed = 0;
 
   // Fields are declared and assigned rather than using parameter properties:
   // those emit code rather than only types, so Node's strip-only TypeScript
@@ -79,17 +95,44 @@ export class ViolationQueue {
     store: KeyValueStore,
     send: SendBatch,
     sessionUid: string,
-    now: () => Date = () => new Date()
+    now: () => Date = () => new Date(),
+    /** This window's own storage, for what the disk does not take. */
+    inWindow: () => KeyValueStore | null = () => null
   ) {
     this.store = store;
     this.send = send;
     this.key = storageKey(sessionUid);
+    this.fullKey = storageFullKey(sessionUid);
     this.now = now;
+    this.inWindow = inWindow;
   }
 
+  /** Every event still to be sent, oldest first. */
   read(): StoredEvent[] {
+    return [...this.onDisk(), ...this.offDisk()];
+  }
+
+  private onDisk(): StoredEvent[] {
+    return this.list(this.store).slice(this.gone);
+  }
+
+  private offDisk(): StoredEvent[] {
+    // After a reload: what this window still holds.
+    this.rest ??= this.list(this.window());
+    return this.rest;
+  }
+
+  private window(): KeyValueStore | null {
     try {
-      const raw = this.store.getItem(this.key);
+      return this.inWindow();
+    } catch {
+      return null;
+    }
+  }
+
+  private list(store: KeyValueStore | null): StoredEvent[] {
+    try {
+      const raw = store?.getItem(this.key);
       if (!raw) return [];
       const parsed: unknown = JSON.parse(raw);
       return Array.isArray(parsed) ? (parsed as StoredEvent[]) : [];
@@ -99,30 +142,95 @@ export class ViolationQueue {
     }
   }
 
-  private write(events: StoredEvent[]): void {
+  /**
+   * Replaces the queue with `events`: the present list without its first
+   * `removed`, plus any new ones. True when the disk took them all.
+   *
+   * Never throws: taking down the detector that fired is worse than keeping
+   * its event in this window only.
+   */
+  private write(events: StoredEvent[], removed: number): boolean {
+    const wasOnDisk = this.onDisk().length;
     try {
       this.store.setItem(this.key, JSON.stringify(events));
+      this.gone = 0;
+      this.keepOffDisk([]);
+      return true;
     } catch {
-      // Quota exceeded, or private browsing. Losing durability is bad;
-      // throwing inside a violation handler and taking down the detector
-      // that fired it is worse.
+      // Quota exceeded, or private browsing.
     }
+    // The disk keeps the events it has, less those removed. An event sent and
+    // left there would be sent again.
+    const stays = Math.max(0, wasOnDisk - removed);
+    if (stays < wasOnDisk) {
+      try {
+        this.store.setItem(this.key, JSON.stringify(events.slice(0, stays)));
+        this.gone = 0;
+      } catch {
+        this.gone += wasOnDisk - stays;
+      }
+    }
+    this.keepOffDisk(events.slice(stays));
+    return false;
+  }
+
+  private keepOffDisk(events: StoredEvent[]): void {
+    const had = this.offDisk().length > 0;
+    this.rest = events;
+    if (!had && events.length === 0) return;
+    const store = this.window();
+    try {
+      if (events.length) store?.setItem(this.key, JSON.stringify(events));
+      else store?.removeItem?.(this.key);
+    } catch {
+      // In memory only. An older copy must not come back after a reload.
+      try {
+        store?.removeItem?.(this.key);
+      } catch {
+        // Nor can it be read then.
+      }
+    }
+  }
+
+  private stamped(event: QueuedEvent): StoredEvent {
+    // Stamped at detection, not delivery. The server keeps this as the
+    // client's *claim* and timestamps the row itself, so a wrong local
+    // clock cannot rewrite when something happened.
+    return { ...event, occurred_at: event.occurred_at ?? this.now().toISOString() };
+  }
+
+  private append(event: QueuedEvent): boolean {
+    const pending = [...this.read(), this.stamped(event)];
+    // Drop oldest first: recent events describe the state the candidate is
+    // in now, which is what an invigilator acts on.
+    const over = Math.max(0, pending.length - MAX_PENDING);
+    this.trimmed += over;
+    return this.write(pending.slice(over), over);
+  }
+
+  /** Staff should know why events of this session may be missing after a
+   * restart. Once: the device usually stays full. */
+  private reportFull(): void {
+    if (this.fullReported) return;
+    this.fullReported = true;
+    const store = this.window();
+    try {
+      if (store?.getItem(this.fullKey)) return;
+      store?.setItem(this.fullKey, "1");
+    } catch {
+      // Said again after a reload, at worst.
+    }
+    this.append({
+      kind: STORAGE_FULL_KIND,
+      severity: "info",
+      detail:
+        "The storage of this device is full or cannot be written. Events are kept in the open app until they are sent, and are lost if it closes first. This is not an action of the candidate.",
+    });
   }
 
   /** Record an event. Safe to call from a detector's hot path. */
   enqueue(event: QueuedEvent): void {
-    const pending = this.read();
-    pending.push({
-      ...event,
-      // Stamped at detection, not delivery. The server keeps this as the
-      // client's *claim* and timestamps the row itself, so a wrong local
-      // clock cannot rewrite when something happened.
-      occurred_at: event.occurred_at ?? this.now().toISOString(),
-    });
-
-    // Drop oldest first: recent events describe the state the candidate is
-    // in now, which is what an invigilator acts on.
-    this.write(pending.length > MAX_PENDING ? pending.slice(-MAX_PENDING) : pending);
+    if (!this.append(event)) this.reportFull();
   }
 
   pendingCount(): number {
@@ -130,7 +238,7 @@ export class ViolationQueue {
   }
 
   clear(): void {
-    this.write([]);
+    this.write([], this.read().length);
   }
 
   /**
@@ -146,26 +254,32 @@ export class ViolationQueue {
     if (pending.length === 0) return 0;
 
     this.flushing = true;
+    this.trimmed = 0;
+    const batch = pending.slice(0, MAX_BATCH);
     try {
-      const batch = pending.slice(0, MAX_BATCH);
       await this.send(batch);
 
-      // Re-read rather than reusing `pending`: a detector may have enqueued
-      // more while the request was in flight, and those must survive.
-      this.write(this.read().slice(batch.length));
+      this.drop(batch.length);
       return batch.length;
     } catch (error) {
       if (isPermanentFailure(error)) {
         // The server refused this batch and always will, a malformed event,
         // or a session that no longer accepts them. Retrying forever would
         // block every later event behind it, so drop it and keep going.
-        const current = this.read();
-        this.write(current.slice(Math.min(MAX_BATCH, current.length)));
+        this.drop(batch.length);
       }
       // Anything else (offline, 5xx, timeout) stays queued for next time.
       return 0;
     } finally {
       this.flushing = false;
     }
+  }
+
+  /** Removes a settled batch. Re-reads the list: a detector may have added
+   * events while the request was in flight, and those must survive, also when
+   * the limit has already dropped some of the batch. */
+  private drop(settled: number): void {
+    const count = Math.max(0, settled - this.trimmed);
+    if (count > 0) this.write(this.read().slice(count), count);
   }
 }

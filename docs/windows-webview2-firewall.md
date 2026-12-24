@@ -61,16 +61,44 @@ size depends on the selected runtime and has not been measured here.
   remain covered by executable-path rules. This is an application-installation
   boundary, not a per-PID, per-user, or hostile-administrator boundary. Another
   process deliberately launching this private image shares its restrictions.
-- Both target policies share one cleanup and rollback boundary. Recovery deletes
-  and verifies exactly `AMS_PROCTOR_BLOCK_ALL`, `AMS_PROCTOR_ALLOW`,
-  `AMS_PROCTOR_BLOCK_ALL_WEBVIEW2`, and `AMS_PROCTOR_ALLOW_WEBVIEW2`. Similar names
+- Both target policies share one cleanup and rollback boundary. A set has six
+  rules, `AMS_PROCTOR_{BLOCK_V4,BLOCK_V6,ALLOW}{,_WEBVIEW2}_A` or the same with
+  `_B`. A change adds the other set, checks that Windows lists it, and only then
+  removes the old one. A failed change removes only its own rules. Recovery
+  deletes and verifies both sets and the four names of versions up to 6.0.1,
+  `AMS_PROCTOR_BLOCK_ALL`, `AMS_PROCTOR_ALLOW`, `AMS_PROCTOR_BLOCK_ALL_WEBVIEW2`,
+  and `AMS_PROCTOR_ALLOW_WEBVIEW2`. Those versions do not know the new names, so
+  open and close this version once before going back to one of them. Similar names
   and unrelated rules are ignored. Failure to verify cleanup remains an error;
   retained identity handles are released only after verified normal recovery.
-- Allowed domains resolve to IPs at engagement time. The rules constrain direct
+- Allowed domains resolve to IPs at engagement time and again every ten seconds.
+  New addresses are added; old ones stay for the exam. The rules constrain direct
   traffic for the two executable paths; they do not isolate a whole machine,
   constrain unrelated processes/system DNS, or promise DRM. No implicit DNS,
   loopback or proxy exception is added. The address-based policy allows every
-  service at an allowed IP, and endpoint/CDN changes require re-engagement.
+  service at an allowed IP.
+
+## When Windows does not act on the rules
+
+Windows keeps and lists rules that have no effect. So the app asks before it makes
+them, and every ten seconds during the exam, for every connected network:
+
+- Is the firewall switched on? A policy (`EnableFirewall` under
+  `HKLM\SOFTWARE\Policies\Microsoft\WindowsFirewall`) counts more than the setting
+  of the computer, which is all that `INetFwPolicy2` reports.
+- Do local rules count? `LocalPolicyModifyState`, and `AllowLocalPolicyMerge` in
+  the same place, because the first can speak for only some of the networks.
+- Does the interface answer? It does not while the firewall service is stopped.
+
+At the start a problem is a failed lockdown like any other: no rules, and
+`network_lockdown_failed` with the reason. During the exam the second bad answer in
+a row records `network_lockdown_degraded`, and a good one
+`network_lockdown_restored`. Neither ends the exam or closes the admission probe.
+The app never switches the firewall on.
+
+Not covered: a firewall of another maker that takes the place of the one in
+Windows, the old `StandardProfile` policy key, and policies of a device management
+service, which Windows keeps elsewhere.
 
 ## Automated proof and remaining qualification
 
@@ -92,6 +120,10 @@ rules, and disposable local fixture files. They verify second-target rollback,
 exact rule ownership, address complements, private/shared image rejection,
 replacement-denying handles, stale guard invalidation, health recovery, and
 safe package staging. No host firewall or registry mutation is required.
+With `AMS_TEST_REAL_FIREWALL` set, as on GitHub's Windows machines, one more test
+puts real rules on its own program and replaces them while it connects to an
+allowed and a forbidden address. Then it switches the firewall off for a moment and
+expects the app to notice. It needs administrator rights and a network.
 A tiny never-executed runtime fixture proves supervised compilation and Tauri's
 resource destination; a tiny never-run NSIS fixture compiles the generated hook.
 These checks are not a packaged traffic test.
@@ -99,7 +131,7 @@ These checks are not a packaged traffic test.
 Before shipping, install the real supervised package and test it interactively
 on Windows 10 and 11 with effective firewall profiles enabled:
 
-1. Verify both executable paths in the four exact-owned rules. Keep another
+1. Verify both executable paths in the six exact-owned rules. Keep another
    unrelated Evergreen WebView2 application running and confirm its network
    access is unchanged.
 2. Exercise allowed and denied IPv4 and IPv6 endpoints through both native HTTP

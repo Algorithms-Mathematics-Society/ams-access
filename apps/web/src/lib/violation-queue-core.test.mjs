@@ -5,6 +5,7 @@ import {
   ViolationQueue,
   isPermanentFailure,
   MAX_PENDING,
+  STORAGE_FULL_KIND,
   storageKey,
 } from "./violation-queue-core.ts";
 
@@ -251,6 +252,138 @@ test("flushing an empty queue touches no network", async () => {
 
   assert.equal(await queue.flush(), 0);
   assert.equal(called, false);
+});
+
+// ── a full device ─────────────────────────────────────────────────────────
+
+/** Takes at most `room` characters, as a full disk does: a shorter list fits. */
+class SmallStore extends FakeStore {
+  room = Infinity;
+  setItem(k, v) {
+    if (v.length > this.room) throw new Error("QuotaExceededError");
+    super.setItem(k, v);
+  }
+  removeItem(k) {
+    this.map.delete(k);
+  }
+  fill() {
+    this.room = Math.max(2, this.getItem(storageKey("s1"))?.length ?? 2);
+  }
+}
+function fullDevice(sent = [], window = new SmallStore()) {
+  const disk = new SmallStore();
+  const open = () =>
+    new ViolationQueue(
+      disk,
+      async (batch) => sent.push(...batch.map((e) => e.kind)),
+      "s1",
+      undefined,
+      () => window
+    );
+  return { disk, window, sent, open, queue: open() };
+}
+const kinds = (queue) => queue.read().map((event) => event.kind);
+
+test("events a full disk refuses are sent once and in order, with one note", async () => {
+  for (const window of [new SmallStore(), null]) {
+    const d = fullDevice([], window);
+    d.queue.enqueue({ kind: "a" });
+    d.disk.fill();
+    d.queue.enqueue({ kind: "b" });
+    d.queue.enqueue({ kind: "c" });
+    assert.deepEqual(kinds(d.queue), ["a", "b", STORAGE_FULL_KIND, "c"]);
+    await d.queue.flush();
+    assert.deepEqual(d.sent, ["a", "b", STORAGE_FULL_KIND, "c"]);
+    assert.deepEqual(stored(d.disk), []);
+    await d.queue.flush();
+    assert.equal(d.sent.length, 4);
+    d.queue.enqueue({ kind: "d" });
+    await d.queue.flush();
+    assert.deepEqual(d.sent.slice(4), ["d"], "the note is not repeated");
+  }
+});
+
+test("when the disk has room again it holds the whole list, and nothing is sent twice", async () => {
+  const d = fullDevice();
+  d.queue.enqueue({ kind: "a" });
+  d.disk.fill();
+  d.queue.enqueue({ kind: "b" });
+  d.disk.room = Infinity;
+  d.queue.enqueue({ kind: "c" });
+  assert.deepEqual(
+    stored(d.disk).map((event) => event.kind),
+    ["a", "b", STORAGE_FULL_KIND, "c"]
+  );
+  assert.equal(d.window.getItem(storageKey("s1")), null);
+  await d.open().flush();
+  await d.queue.flush();
+  assert.deepEqual(d.sent, ["a", "b", STORAGE_FULL_KIND, "c"]);
+});
+
+test("a reload on a full device keeps the events and does not repeat the note", async () => {
+  const d = fullDevice();
+  d.queue.enqueue({ kind: "a" });
+  d.disk.fill();
+  d.queue.enqueue({ kind: "b" });
+  const reloaded = d.open();
+  reloaded.enqueue({ kind: "c" });
+  assert.deepEqual(kinds(reloaded), ["a", "b", STORAGE_FULL_KIND, "c"]);
+  await reloaded.flush();
+  assert.deepEqual(d.sent, ["a", "b", STORAGE_FULL_KIND, "c"]);
+  assert.equal(d.open().pendingCount(), 0);
+});
+
+test("sent events leave the disk even while the rest does not fit on it", async () => {
+  const d = fullDevice();
+  d.queue.enqueue({ kind: "a" });
+  d.disk.fill();
+  for (let i = 0; i < 300; i += 1) d.queue.enqueue({ kind: `e${i}` });
+  await d.queue.flush();
+  assert.equal(d.sent.length, 200);
+  assert.deepEqual(stored(d.disk), [], "a restart must not send them again");
+  await d.queue.flush();
+  assert.equal(d.sent.length, 302);
+  assert.equal(new Set(d.sent).size, 302);
+});
+
+test("a disk that takes no write at all does not make the queue send twice", async () => {
+  const d = fullDevice();
+  d.queue.enqueue({ kind: "a" });
+  d.disk.room = -1;
+  await d.queue.flush();
+  await d.queue.flush();
+  assert.deepEqual(d.sent, ["a"]);
+  d.queue.enqueue({ kind: "b" });
+  await d.queue.flush();
+  assert.deepEqual(d.sent, ["a", "b", STORAGE_FULL_KIND]);
+});
+
+test("on a full device the limit holds and drops the oldest first", () => {
+  const d = fullDevice();
+  d.queue.enqueue({ kind: "first" });
+  d.disk.fill();
+  for (let i = 0; i < MAX_PENDING + 10; i += 1) d.queue.enqueue({ kind: `e${i}` });
+  assert.equal(d.queue.pendingCount(), MAX_PENDING);
+  assert.equal(kinds(d.queue).at(-1), `e${MAX_PENDING + 9}`);
+  assert.equal(kinds(d.queue)[0], "e10");
+  assert.deepEqual(stored(d.disk), [], "what was dropped leaves the disk too");
+});
+
+test("events dropped by the limit during a send do not take unsent ones with them", async () => {
+  const sent = [];
+  let release;
+  const { queue } = setup((batch) => {
+    sent.push(...batch.map((event) => event.kind));
+    return new Promise((done) => (release = done));
+  });
+  for (let i = 0; i < MAX_PENDING; i += 1) queue.enqueue({ kind: `e${i}` });
+  const sending = queue.flush();
+  for (let i = 0; i < 50; i += 1) queue.enqueue({ kind: `late${i}` });
+  release();
+  await sending;
+  assert.equal(sent.at(-1), "e199");
+  assert.equal(kinds(queue)[0], "e200");
+  assert.equal(queue.pendingCount(), MAX_PENDING - 150);
 });
 
 // ── failure classification ────────────────────────────────────────────────

@@ -1,3 +1,4 @@
+import { emptyStoppedPreviews } from "./camera-preview.ts";
 import { withCameraTimeout } from "./camera-readiness.ts";
 import { browserCameraPreferenceStore, type CameraPreferenceStore } from "./camera-selection.ts";
 
@@ -121,6 +122,11 @@ const AUDIO_REOPEN_COOLDOWN_MS = 2000;
 const AUDIO_REOPEN_BURST = 5;
 const AUDIO_REOPEN_QUIET_MS = AUDIO_REOPEN_COOLDOWN_MS * AUDIO_REOPEN_BURST;
 
+function stopVideo(track: MediaStreamTrack | null) {
+  track?.stop();
+  emptyStoppedPreviews();
+}
+
 export function createCameraSession(deps: CameraSessionDeps): CameraSession {
   let videoTrack: MediaStreamTrack | null = null;
   let audioTrack: MediaStreamTrack | null = null;
@@ -242,7 +248,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
     // before the first `ensure` would call getUserMedia and put a permission
     // dialog in front of a candidate who had not asked for one.
     if (everOpened && !isTrackUsable(videoTrack ?? undefined)) {
-      videoTrack?.stop();
+      stopVideo(videoTrack);
       videoTrack = null;
       void recover();
     }
@@ -404,7 +410,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
 
       if (!isTrackUsable(videoTrack ?? undefined)) {
         if (!pendingVideo) {
-          videoTrack?.stop();
+          stopVideo(videoTrack);
           videoTrack = null;
           const pending = openTrack("video", opened);
           pendingVideo = pending;
@@ -489,7 +495,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
           }
           preferredDeviceId = next;
           adopt(replacement, "video");
-          previous?.stop();
+          stopVideo(previous);
         } catch (error) {
           // A superseded selection must not overwrite the newer owner's status.
           if (opened === generation && openedVideo === videoGeneration) {
@@ -516,7 +522,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       videoGeneration += 1;
       pendingVideo = null;
       selectionPending = false;
-      videoTrack?.stop();
+      stopVideo(videoTrack);
       videoTrack = null;
       // Contest preview retries retain permission/replug ownership. Settings
       // and intentional release keep the default: never reopen automatically.
@@ -542,7 +548,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       pendingVideo = null;
       pendingAudio = null;
       selectionPending = false;
-      videoTrack?.stop();
+      stopVideo(videoTrack);
       audioTrack?.stop();
       videoTrack = null;
       audioTrack = null;

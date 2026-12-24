@@ -41,6 +41,7 @@ import {
 } from "../boostref";
 import { invoke } from "@ams/api-client";
 import { resolveApiBase } from "@/lib/api-base";
+import { copyFromReference } from "../clipboard-provenance";
 import { referenceContent } from "../reference-content";
 import { useTheme } from "@/lib/theme";
 import { acquireOrdinaryEscape } from "../escape-ownership";
@@ -949,7 +950,13 @@ export const ReferencePanel = memo(function ReferencePanel({
             />
           </VStack>
         ) : null}
-        <div ref={hostRef} style={{ display: showingLibraryIndex ? "none" : undefined }} />
+        <div
+          ref={hostRef}
+          onCopy={() =>
+            copyFromReference(shadowRef.current?.querySelector(".cppref-page")?.textContent)
+          }
+          style={{ display: showingLibraryIndex ? "none" : undefined }}
+        />
       </VStack>
     </VStack>
   );

@@ -15,6 +15,8 @@ pub enum DeliveryStatus {
     InstalledUnverified,
     CallbackObservedRecently,
     CallbackObservedStale,
+    /// Keys reached the exam window and the hook was not called for them.
+    KeysPassed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -153,6 +155,16 @@ mod runtime {
         }
     }
 
+    /// The calls of the hook so far in session `generation`.
+    pub(crate) fn calls(generation: u64) -> u64 {
+        let count = CALLBACK_COUNT.load(Ordering::Relaxed);
+        if count & !COUNTER_MASK == generation << 32 {
+            count & COUNTER_MASK
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn snapshot(
         active: bool,
         installed: bool,
@@ -188,6 +200,10 @@ mod runtime {
         )
     }
 
+    /// There is one session for the whole process, so its tests take turns.
+    #[cfg(test)]
+    pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[cfg(test)]
     pub(super) fn test_snapshot() -> DeliverySnapshot {
         snapshot(true, true, true, false, false)
@@ -197,8 +213,6 @@ mod runtime {
     mod tests {
         use super::*;
         use crate::windows::hook_delivery::OBSERVED_RECENTLY_MS;
-
-        static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
         #[test]
         fn production_counter_records_and_resets_without_a_hook() {
@@ -243,7 +257,10 @@ mod runtime {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) use runtime::{record_callback, reset_session, snapshot};
+#[cfg(test)]
+pub(crate) use runtime::TEST_LOCK;
+#[cfg(target_os = "windows")]
+pub(crate) use runtime::{calls, record_callback, reset_session, snapshot};
 
 #[cfg(test)]
 mod tests {
@@ -295,6 +312,8 @@ mod tests {
         let json = serde_json::to_value(snapshot).unwrap();
         assert_eq!(json["status"], "callback_observed_recently");
         assert_eq!(json["last_callback_age_ms"], 5);
+        let passed = serde_json::to_value(DeliveryStatus::KeysPassed).unwrap();
+        assert_eq!(passed, "keys_passed");
     }
 
     #[test]

@@ -169,6 +169,7 @@ function buildFlow(checkKey: string, telemetry?: TelemetryQueryState): ResolveFl
         steps: isMac
           ? [
               "Open System Settings → Privacy & Security → Accessibility.",
+              "On macOS 12: System Preferences → Security & Privacy → Privacy → Accessibility, then click the lock.",
               "Enable AMS Access in the Accessibility list.",
               "Run the device check again.",
             ]

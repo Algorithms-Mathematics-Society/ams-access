@@ -1,32 +1,45 @@
 pub mod instance;
 mod settings;
 
+use crate::network_record::Found;
 use crate::process_runner::{Budget, CommandDeadlineExt};
 use core_rs::exam::{CloseAppsResult, KeyboardInterceptResult, ProcessScanResult};
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 mod kde;
 mod kde_live;
+mod network_path;
+mod overlay_rules;
+mod overlay_scan;
+mod program_list;
+mod screens;
+pub mod touchpad;
+mod window_list;
+pub use network_path::network_path_warnings;
+pub use overlay_scan::{page_counted_displays, set_closed_program_callback, set_look_callback};
 
 static SHIELD_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SHIELD_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub fn battery_status() -> Option<crate::BatteryStatus> {
-    let supplies = std::fs::read_dir("/sys/class/power_supply").ok()?;
-    for entry in supplies.flatten() {
-        let path = entry.path();
-        if std::fs::read_to_string(path.join("type")).ok()?.trim() != "Battery" {
+    battery_in(std::path::Path::new("/sys/class/power_supply"))
+}
+
+fn battery_in(supplies: &std::path::Path) -> Option<crate::BatteryStatus> {
+    for entry in std::fs::read_dir(supplies).ok()?.flatten() {
+        let read = |name| std::fs::read_to_string(entry.path().join(name)).unwrap_or_default();
+        // The battery of a mouse, a headset or a pen is listed here as well.
+        if read("type").trim() != "Battery" || read("scope").trim() == "Device" {
             continue;
         }
-        let percentage = std::fs::read_to_string(path.join("capacity"))
-            .ok()?
-            .trim()
-            .parse::<u8>()
-            .ok()?
-            .min(100);
-        let state = std::fs::read_to_string(path.join("status")).unwrap_or_default();
+        let Ok(percentage) = read("capacity").trim().parse::<u8>() else {
+            continue;
+        };
+        let state = read("status");
         return Some(crate::BatteryStatus {
-            percentage,
+            percentage: percentage.min(100),
             charging: matches!(state.trim(), "Charging" | "Full"),
             plugged_in: match state.trim() {
                 "Charging" | "Full" | "Not charging" => Some(true),
@@ -199,6 +212,7 @@ pub fn scan_processes() -> ProcessScanResult {
                 found,
                 clean: false,
                 advisory: Vec::new(),
+                open: None,
             };
         }
     };
@@ -234,12 +248,19 @@ pub fn scan_processes() -> ProcessScanResult {
         }
     }
 
-    // `advisory` deliberately does not affect `clean`.
+    let (open, have_to_close) = overlay_scan::open_programs(SHIELD_ACTIVE.load(Ordering::SeqCst));
+    for listed in have_to_close {
+        if !found.iter().any(|name| name == listed.name) {
+            found.push(listed.name.to_string());
+        }
+    }
+    // Neither `advisory` nor `open` affects `clean`.
     let clean = found.is_empty() && _budget.failure().is_none();
     ProcessScanResult {
         found,
         clean,
         advisory,
+        open,
     }
 }
 
@@ -259,7 +280,7 @@ pub fn detect_display_server() -> String {
 
 // ── GSettings keybinding inhibit ─────────────────────────────────────────────
 
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::sync::{Mutex, OnceLock};
 
 static SAVED_BINDINGS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -910,26 +931,151 @@ fn kde_control_family(component: &str, action: &str) -> KdeControlFamily {
     }
 }
 
-fn settings_command(program: &str, args: &[&str]) -> Option<String> {
-    if program == "ams-gsettings-user-value" {
-        use gio::prelude::SettingsExt;
-        let [schema_id, key] = args else {
-            return None;
-        };
-        let source = gio::SettingsSchemaSource::default()?;
-        let schema = source.lookup(schema_id, true)?;
-        if !schema.has_key(key) || schema.path().is_none() {
-            return None;
-        }
-        let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+/// Where to look for the description of a setting, first match first.
+///
+/// An AppImage brings those of the computer it was built on and puts them
+/// before the computer's own. A shortcut that only the desktop here knows would
+/// be missing, and stay free without a word, so the computer's own come first.
+fn schema_sources(in_app_image: bool) -> Vec<gio::SettingsSchemaSource> {
+    let own = in_app_image
+        .then(|| gio::SettingsSchemaSource::from_directory(OWN_SCHEMAS, None, false).ok())
+        .flatten();
+    own.into_iter()
+        .chain(gio::SettingsSchemaSource::default())
+        .collect()
+}
+
+const OWN_SCHEMAS: &str = "/usr/share/glib-2.0/schemas";
+
+fn known_schemas(sources: &[gio::SettingsSchemaSource]) -> Vec<glib::GString> {
+    let of = |source: &gio::SettingsSchemaSource| source.list_schemas(true).0;
+    sources.iter().flat_map(of).collect()
+}
+
+fn schema_in(sources: &[gio::SettingsSchemaSource], id: &str) -> Option<gio::SettingsSchema> {
+    sources.iter().find_map(|source| source.lookup(id, true))
+}
+
+fn in_app_image() -> bool {
+    std::env::var_os("APPDIR").is_some()
+}
+
+fn schema(id: &str) -> Option<gio::SettingsSchema> {
+    schema_in(&schema_sources(in_app_image()), id)
+}
+
+/// What `gsettings` would print for a read, without starting it. A lockdown
+/// reads about four values for each setting it changes, and starting a program
+/// for each took most of its time budget: slow computers could not enter.
+fn read_setting(question: &str, schema_id: &str, key: &str) -> Option<String> {
+    use gio::prelude::SettingsExt;
+    let schema = schema(schema_id)?;
+    if !schema.has_key(key) || schema.path().is_none() {
+        return None;
+    }
+    // A new object each time: one that is kept would need a running main loop
+    // to hear about the writes of other programs.
+    let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+    match question {
+        "writable" => Some(settings.is_writable(key).to_string()),
+        "get" => Some(settings.value(key).print(true).to_string()),
         // Unlike `dconf read`, this excludes system/default database values.
-        // Local backend reads are not subprocesses and cannot be hard-cancelled.
-        return Some(
+        "user" => Some(
             settings
                 .user_value(key)
-                .map(|v| v.print(true).to_string())
+                .map(|value| value.print(true).to_string())
                 .unwrap_or_default(),
-        );
+        ),
+        _ => None,
+    }
+}
+
+/// `gsettings set`, or `reset` without a value, without starting it: about
+/// ninety starts in each direction were more than a busy computer does in the
+/// time a lockdown or a restore has. The write is only on its way afterwards;
+/// `settings_written` waits for all of them together.
+///
+/// `None` leaves the write to the program, among others where this process has
+/// no lasting store of settings: there it would only reach our own memory.
+fn write_setting(schema_id: &str, key: &str, value: Option<&str>) -> Option<bool> {
+    use gio::prelude::SettingsExt;
+    use glib::prelude::ObjectExt;
+    let store = gio::SettingsBackend::default();
+    if !matches!(
+        store.type_().name(),
+        "DConfSettingsBackend" | "GKeyfileSettingsBackend"
+    ) {
+        return None;
+    }
+    let schema = schema(schema_id)?;
+    if !schema.has_key(key) || schema.path().is_none() {
+        return None;
+    }
+    let settings = gio::Settings::new_full(&schema, Some(&store), None);
+    if !settings.is_writable(key) {
+        return Some(false);
+    }
+    let Some(value) = value else {
+        settings.reset(key);
+        return Some(true);
+    };
+    let form = schema.key(key);
+    let value = glib::Variant::parse(Some(&form.value_type()), value).ok()?;
+    Some(form.range_check(&value) && settings.set_value(key, &value).is_ok())
+}
+
+/// Wait until the settings written by this process are stored. Until then our
+/// own reads already show the new values, so they prove nothing. The wait has
+/// no limit of its own when the settings service hangs, hence the thread.
+fn settings_written(limit: Duration) -> bool {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("ams-settings".into())
+        .spawn(move || {
+            gio::Settings::sync();
+            let _ = done.send(());
+        })
+        .is_ok()
+        && finished.recv_timeout(limit).is_ok()
+}
+
+fn settings_command(program: &str, args: &[&str]) -> Option<String> {
+    // Calls of the settings library are not subprocesses and cannot be
+    // hard-cancelled. What it cannot answer is left to the program.
+    let lines = |names: Vec<glib::GString>| {
+        let mut text = names.join("\n");
+        text.push('\n');
+        text
+    };
+    match (program, args) {
+        ("gsettings", ["list-schemas"]) => {
+            let known = known_schemas(&schema_sources(in_app_image()));
+            if !known.is_empty() {
+                return Some(lines(known));
+            }
+        }
+        ("gsettings", ["list-keys", id]) => {
+            if let Some(schema) = schema(id) {
+                return Some(lines(schema.list_keys()));
+            }
+        }
+        ("gsettings", ["set", schema, key, value]) => {
+            if let Some(sent) = write_setting(schema, key, Some(value)) {
+                return sent.then(String::new);
+            }
+        }
+        ("gsettings", ["reset", schema, key]) => {
+            if let Some(sent) = write_setting(schema, key, None) {
+                return sent.then(String::new);
+            }
+        }
+        ("ams-gsettings-user-value", [schema, key]) => return read_setting("user", schema, key),
+        ("gsettings", [question @ ("writable" | "get"), schema, key]) => {
+            if let Some(answer) = read_setting(question, schema, key) {
+                return Some(answer);
+            }
+        }
+        _ => {}
     }
     crate::process_runner::optional(|| {
         let output = std::process::Command::new(program)
@@ -990,6 +1136,26 @@ fn backup_before_apply(
     persist(saved) && apply(&saved[key])
 }
 
+/// Like `backup_before_apply` for many settings: every original is captured,
+/// then all of them are persisted at once, before the first change. Persisting
+/// after each one waited for the disk about ninety times, which on a hard disk
+/// took most of the time a lockdown has.
+fn record_originals<T>(
+    saved: &mut HashMap<String, String>,
+    settings: impl Iterator<Item = (String, T)>,
+    mut read: impl FnMut(T) -> Option<String>,
+    persist: impl FnOnce(&HashMap<String, String>) -> bool,
+) -> bool {
+    for (key, setting) in settings {
+        if let Entry::Vacant(entry) = saved.entry(key) {
+            if let Some(original) = read(setting) {
+                entry.insert(original);
+            }
+        }
+    }
+    !saved.is_empty() && persist(saved)
+}
+
 /// Whether a successful setting change contributes to keyboard interception.
 fn is_gnome_keyboard_control(schema: &str, key: &str) -> bool {
     // Workspace count, dock layout and hot corners can change without any
@@ -1026,17 +1192,60 @@ fn gnome_intercept_outcome(
     total: usize,
     method: &str,
     shortcuts_applied: usize,
-    budget: &Budget,
+    incomplete: bool,
 ) -> KeyboardInterceptResult {
-    let incomplete = budget.expired() || budget.failure().is_some();
     let mut result = intercept_outcome(applied, total, method);
     result.active = shortcuts_applied > 0 && !incomplete;
     result
 }
 
+/// The time for work in many small steps. How long a slow computer needs for
+/// all of them cannot be said beforehand, so it may go on while steps succeed,
+/// up to `limit`, and is given up once none did for `PATIENCE`.
+struct Steps {
+    budget: Budget,
+    end: Instant,
+    moved: Cell<Instant>,
+}
+
+impl Steps {
+    const PATIENCE: Duration = Duration::from_secs(8);
+
+    fn new(limit: Duration) -> Self {
+        Self {
+            budget: Budget::new(limit),
+            end: Instant::now() + limit,
+            moved: Cell::new(Instant::now()),
+        }
+    }
+
+    /// Passes the outcome of a step on.
+    fn step(&self, succeeded: bool) -> bool {
+        if succeeded {
+            self.moved.set(Instant::now());
+        }
+        succeeded
+    }
+
+    fn left(&self) -> Duration {
+        let patience = Self::PATIENCE.saturating_sub(self.moved.get().elapsed());
+        patience.min(self.end.saturating_duration_since(Instant::now()))
+    }
+
+    fn over(&self) -> bool {
+        self.budget.expired() || self.left().is_zero()
+    }
+}
+
+/// Setting the desktop up for the contest and putting it back have to fit, one
+/// after the other, into the 40 s the setup page waits for a check, and each
+/// into the 20 s its command has.
+const LOCK_LIMIT: Duration = Duration::from_secs(16);
+const RESTORE_LIMIT: Duration = Duration::from_secs(18);
+
 /// Disable supported compositor shortcuts and report observed coverage.
 fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
-    let budget = Budget::new(std::time::Duration::from_secs(8));
+    let steps = Steps::new(LOCK_LIMIT);
     let is_wayland = std::env::var("WAYLAND_DISPLAY").is_ok();
     let desktop = std::env::var("XDG_CURRENT_DESKTOP")
         .or_else(|_| std::env::var("XDG_SESSION_DESKTOP"))
@@ -1064,26 +1273,33 @@ fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
     if desktop.contains("gnome") || desktop.contains("ubuntu") {
         let mut shortcuts_applied = 0;
         let mut settings = settings::Settings::new(settings_command);
-        for &(schema, key, value) in GNOME_SHORTCUTS.iter().chain(GNOME_DOCK_SETTINGS.iter()) {
-            if budget.expired() {
+        let controls = || GNOME_SHORTCUTS.iter().chain(GNOME_DOCK_SETTINGS);
+        let recoverable = record_originals(
+            &mut saved,
+            controls().map(|control| (format!("gnome/{}/{}", control.0, control.1), control)),
+            |&(schema, key, value)| settings.snapshot(schema, key, value),
+            write_backup,
+        );
+        let mut written = Vec::new();
+        for &(schema, key, _) in controls() {
+            if !recoverable || steps.over() {
                 break;
             }
-            let entry = format!("gnome/{schema}/{key}");
-            let original = if saved.contains_key(&entry) {
-                None
-            } else {
-                settings.snapshot(schema, key, value)
-            };
-            if backup_before_apply(
-                &mut saved,
-                &entry,
-                || original,
-                |snapshot| settings.apply(schema, key, snapshot),
-                write_backup,
-            ) {
-                applied += 1;
-                if is_gnome_keyboard_control(schema, key) {
-                    shortcuts_applied += 1;
+            let original = saved.get(&format!("gnome/{schema}/{key}"));
+            if let Some(original) = original {
+                if steps.step(settings.apply(schema, key, original)) {
+                    written.push((schema, key, original));
+                }
+            }
+        }
+        // Nothing counts before it is stored.
+        if settings_written(steps.left()) {
+            for (schema, key, original) in written {
+                if settings.is_applied(schema, key, original) {
+                    applied += 1;
+                    if is_gnome_keyboard_control(schema, key) {
+                        shortcuts_applied += 1;
+                    }
                 }
             }
         }
@@ -1096,7 +1312,7 @@ fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
                 "gsettings/x11"
             },
             shortcuts_applied,
-            &budget,
+            steps.over(),
         );
     }
     if desktop.contains("kde") || desktop.contains("plasma") {
@@ -1107,7 +1323,7 @@ fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
         let mut family_available = [false; 4];
         let mut family_applied = [false; 4];
         for &(component, action, _) in KDE_SHORTCUTS {
-            if budget.expired() {
+            if steps.over() {
                 break;
             }
             let key = format!("kde_live/{component}/{action}");
@@ -1125,7 +1341,7 @@ fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
             let original = (!saved.contains_key(&key))
                 .then(|| serde_json::to_string(&plan).ok())
                 .flatten();
-            if backup_before_apply(
+            if steps.step(backup_before_apply(
                 &mut saved,
                 &key,
                 || original,
@@ -1135,7 +1351,7 @@ fn enable_keyboard_intercept_inner() -> KeyboardInterceptResult {
                         .is_some_and(|plan| adapter.apply(&plan))
                 },
                 write_backup,
-            ) {
+            )) {
                 applied += 1;
                 family_applied[family] = true;
             }
@@ -1221,18 +1437,26 @@ fn spawn_kill_shield(generation: u64) {
     let our_pid = std::process::id();
     std::thread::Builder::new()
         .name("ams-kill-shield".into())
-        .spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            if !shield_generation_active(generation) {
-                break;
-            }
-            for (_, pid) in scan_restricted_pids() {
-                if pid == our_pid || !shield_generation_active(generation) {
-                    continue;
+        .spawn(move || {
+            let mut closed = overlay_scan::Closed::default();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if !shield_generation_active(generation) {
+                    break;
                 }
-                let _ = std::process::Command::new("kill")
-                    .args(["-9", &pid.to_string()])
-                    .bounded_output();
+                let mut ending = HashMap::new();
+                for (name, pid) in scan_restricted_pids() {
+                    if pid == our_pid || !shield_generation_active(generation) {
+                        continue;
+                    }
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", &pid.to_string()])
+                        .bounded_output();
+                    ending.insert(pid, name);
+                }
+                for name in closed.round(ending) {
+                    overlay_scan::tell_closed(&name);
+                }
             }
         })
         .ok();
@@ -1387,6 +1611,27 @@ fn emit_lockdown_event(kind: &str, detail: &str) {
     }
 }
 
+type RecordCallback = Box<dyn Fn(&str, &str, serde_json::Value) + Send + Sync>;
+static RECORD_CALLBACK: OnceLock<RecordCallback> = OnceLock::new();
+
+/// Sink for what only staff read: written down with its evidence, never sent to
+/// the page. Same rules as the event callback.
+pub fn set_lockdown_record_callback<F>(callback: F)
+where
+    F: Fn(&str, &str, serde_json::Value) + Send + Sync + 'static,
+{
+    let _ = RECORD_CALLBACK.set(Box::new(callback));
+}
+
+fn emit_lockdown_record(kind: &str, detail: &str, evidence: serde_json::Value) {
+    eprintln!("AMS Access: {kind}: {detail}");
+    if let Some(callback) = RECORD_CALLBACK.get() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            callback(kind, detail, evidence)
+        }));
+    }
+}
+
 /// All visible X11 window IDs owned by `pid` (empty if xdotool fails). Checking
 /// the active window against the whole SET, not just one id, means a focus
 /// change to one of the app's OWN windows (a GTK file dialog, a WebKitGTK
@@ -1407,10 +1652,11 @@ fn our_window_ids(pid: &str) -> std::collections::HashSet<u64> {
 
 /// Spawn a native focus-loss watchdog (X11 only; no-op on Wayland or if xdotool
 /// is absent). Emits a `focus_loss` violation once per episode when the active
-/// window is none of the app's own windows. Detection only, the workspace
+/// window is none of the app's own windows, unless the overlay watch tells staff
+/// which program it was. Detection only, the workspace
 /// watchdog handles desktop-switch correction; this never steals focus back, so
 /// it can't fight a legitimate system modal.
-fn spawn_focus_watchdog(generation: u64) {
+fn spawn_focus_watchdog(generation: u64, asks: overlay_scan::Asks) {
     let session = detect_display_server();
     if !watchdogs_supported(&session) {
         // On Wayland this leaves the webview's own blur/visibilitychange
@@ -1441,8 +1687,10 @@ fn spawn_focus_watchdog(generation: u64) {
             // Debounce: emit only on the transition into "not focused", so a
             // sustained focus loss is one violation, not one per poll.
             let mut lost = false;
+            let mut had_it = std::time::Instant::now();
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
+                let asked_at = std::time::Instant::now();
                 if !shield_generation_active(generation) {
                     break;
                 }
@@ -1463,10 +1711,17 @@ fn spawn_focus_watchdog(generation: u64) {
                 if !ours.contains(&active) {
                     if !lost {
                         lost = true;
-                        emit_lockdown_event("focus_loss", "native_focus_lost");
+                        // One leaving is one entry: the one with the program, if staff
+                        // are told which it was.
+                        if !asks.left(had_it) {
+                            emit_lockdown_event("focus_loss", "native_focus_lost");
+                        }
                     }
                 } else {
-                    lost = false;
+                    if std::mem::take(&mut lost) {
+                        asks.back();
+                    }
+                    had_it = asked_at;
                 }
             }
         })
@@ -1486,7 +1741,7 @@ pub fn lock_desktop() -> bool {
         let generation = SHIELD_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         spawn_kill_shield(generation);
         spawn_workspace_watchdog(generation);
-        spawn_focus_watchdog(generation);
+        spawn_focus_watchdog(generation, overlay_scan::spawn_overlay_watch(generation));
     }
     active
 }
@@ -1500,10 +1755,41 @@ pub fn unlock_desktop() {
     disable_keyboard_intercept();
 }
 
-/// Preserve every failed key until a later recovery attempt succeeds.
+/// How often the settings that did not come back are tried again when a whole
+/// round brought none back, and the pause before that.
+const IDLE_ROUNDS: usize = 3;
+const IDLE_PAUSE: Duration = Duration::from_millis(500);
+
+/// Repeat `round` until every setting is back. A slow computer gets through a
+/// part of them each time; only rounds that change nothing are counted.
+fn restore_in_rounds(
+    saved: &mut HashMap<String, String>,
+    steps: &Steps,
+    pause: Duration,
+    mut round: impl FnMut(&mut HashMap<String, String>),
+) {
+    let mut idle = 0;
+    while !saved.is_empty() {
+        let before = saved.len();
+        round(saved);
+        if steps.step(saved.len() < before) {
+            idle = 0;
+            continue;
+        }
+        idle += 1;
+        if idle > IDLE_ROUNDS || steps.over() {
+            break;
+        }
+        std::thread::sleep(pause.min(steps.left()));
+    }
+}
+
+/// Preserve every failed key until a later recovery attempt succeeds. `stored`
+/// has the last word on a restored one, once all of them have been written.
 fn restore_saved_settings(
     saved: &mut HashMap<String, String>,
     mut restore: impl FnMut(&str, &str) -> bool,
+    mut stored: impl FnMut(&str, &str) -> bool,
     reconfigure: impl FnOnce() -> bool,
 ) {
     let mut restored = Vec::new();
@@ -1514,12 +1800,24 @@ fn restore_saved_settings(
         }
         has_kde |= key.starts_with("kde/") || key == "kde_meta";
     }
+    restored.retain(|key| stored(key, &saved[key]));
     let kde_ok = !has_kde || reconfigure();
     for key in restored {
         if kde_ok || !(key.starts_with("kde/") || key == "kde_meta") {
             saved.remove(&key);
         }
     }
+}
+
+/// Whether this process still holds any exam protection: the window and process
+/// guard, taken-over shortcuts, or a network lockdown. Reads memory only.
+pub fn protections_active() -> bool {
+    SHIELD_ACTIVE.load(Ordering::SeqCst)
+        || !saved().lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        || SESSION_TOKEN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
 }
 
 /// Allows the app to report an incomplete restoration without changing the
@@ -1577,7 +1875,13 @@ pub fn discard_keyboard_recovery() -> Result<(), String> {
 }
 
 pub fn disable_keyboard_intercept() {
-    let _budget = Budget::new(std::time::Duration::from_secs(8));
+    // What went wrong on the way does not matter once everything is back;
+    // otherwise `keyboard_recovery_pending` says so.
+    crate::process_runner::optional(disable_keyboard_intercept_inner);
+}
+
+fn disable_keyboard_intercept_inner() {
+    let steps = Steps::new(RESTORE_LIMIT);
     let mut saved = saved().lock().unwrap_or_else(|e| e.into_inner());
     match read_backup() {
         Ok(Some(backup)) => {
@@ -1595,48 +1899,9 @@ pub fn disable_keyboard_intercept() {
         delete_backup();
         return;
     }
-    let mut kde_live = saved
-        .keys()
-        .any(|key| key.starts_with("kde_live/"))
-        .then(kde_live::Adapter::discover)
-        .flatten();
-    let mut settings = settings::Settings::new(settings_command);
-    // Config readback proves persistence, not that KGlobalAccel accepted the
-    // restored shortcut live. Retain those recovery records until a supported
-    // live API can verify them. A kwinrc-only Meta restoration can be reloaded.
-    let has_kglobalaccel = saved.keys().any(|key| key.starts_with("kde/"));
-    restore_saved_settings(
-        &mut saved,
-        |key, value| {
-            if key.starts_with("kde_live/") {
-                return serde_json::from_str::<kde_live::Plan>(value)
-                    .ok()
-                    .is_some_and(|plan| {
-                        kde_live
-                            .as_mut()
-                            .is_some_and(|adapter| adapter.restore(&plan))
-                    });
-            }
-
-            if let Some(path) = key.strip_prefix("gnome/") {
-                return path
-                    .split_once('/')
-                    .is_some_and(|(schema, key)| settings.restore(schema, key, value));
-            }
-            if let Some(path) = key.strip_prefix("kde/") {
-                return path.split_once('/').is_some_and(|(group, key)| {
-                    kconfig_set("kglobalshortcutsrc", group, key, value)
-                });
-            }
-            key == "kde_meta"
-                && restore_kde_meta_with(
-                    value,
-                    || kde::config_get("kwinrc", "ModifierOnlyShortcuts", "Meta"),
-                    |desired| kconfig_set("kwinrc", "ModifierOnlyShortcuts", "Meta", desired),
-                )
-        },
-        || !has_kglobalaccel && kde::reconfigure_kwin(),
-    );
+    restore_in_rounds(&mut saved, &steps, IDLE_PAUSE, |saved| {
+        restore_round(saved, &steps)
+    });
     if saved.is_empty() {
         delete_backup();
     } else {
@@ -1646,6 +1911,61 @@ pub fn disable_keyboard_intercept() {
             saved.len()
         );
     }
+}
+
+fn restore_round(saved: &mut HashMap<String, String>, steps: &Steps) {
+    let mut kde_live = saved
+        .keys()
+        .any(|key| key.starts_with("kde_live/"))
+        .then(kde_live::Adapter::discover)
+        .flatten();
+    let settings = RefCell::new(settings::Settings::new(settings_command));
+    let mut written = None;
+    // Config readback proves persistence, not that KGlobalAccel accepted the
+    // restored shortcut live. Retain those recovery records until a supported
+    // live API can verify them. A kwinrc-only Meta restoration can be reloaded.
+    let has_kglobalaccel = saved.keys().any(|key| key.starts_with("kde/"));
+    restore_saved_settings(
+        saved,
+        |key, value| {
+            if steps.over() {
+                return false;
+            }
+            steps.step(if key.starts_with("kde_live/") {
+                serde_json::from_str::<kde_live::Plan>(value)
+                    .ok()
+                    .is_some_and(|plan| {
+                        kde_live
+                            .as_mut()
+                            .is_some_and(|adapter| adapter.restore(&plan))
+                    })
+            } else if let Some(path) = key.strip_prefix("gnome/") {
+                path.split_once('/')
+                    .is_some_and(|(schema, key)| settings.borrow_mut().restore(schema, key, value))
+            } else if let Some(path) = key.strip_prefix("kde/") {
+                path.split_once('/').is_some_and(|(group, key)| {
+                    kconfig_set("kglobalshortcutsrc", group, key, value)
+                })
+            } else {
+                key == "kde_meta"
+                    && restore_kde_meta_with(
+                        value,
+                        || kde::config_get("kwinrc", "ModifierOnlyShortcuts", "Meta"),
+                        |desired| kconfig_set("kwinrc", "ModifierOnlyShortcuts", "Meta", desired),
+                    )
+            })
+        },
+        |key, value| {
+            let Some(path) = key.strip_prefix("gnome/") else {
+                return true;
+            };
+            *written.get_or_insert_with(|| settings_written(steps.left()))
+                && path
+                    .split_once('/')
+                    .is_some_and(|(schema, key)| settings.borrow_mut().is_back(schema, key, value))
+        },
+        || !has_kglobalaccel && kde::reconfigure_kwin(),
+    );
 }
 
 /// Check for LD_PRELOAD injection (security risk indicator).
@@ -1873,6 +2193,24 @@ pub fn network_helper_running() -> bool {
     network_helper_status().is_ok()
 }
 
+/// What this app needs the helper to be; matches the Linux `PROTOCOL` in
+/// network-helper.
+const HELPER_PROTOCOL: u32 = 1;
+
+/// Whether the installed helper works but is older than the one this app
+/// brings. The packages replace it themselves; an AppImage has to ask. Only a
+/// clear answer counts: a busy or silent helper is not called old.
+pub fn network_helper_outdated() -> bool {
+    let probe = serde_json::json!({ "cmd": "ping_protocol", "protocol": HELPER_PROTOCOL });
+    says_outdated(&helper_send(&probe.to_string()))
+}
+
+fn says_outdated(answer: &Result<(), String>) -> bool {
+    // A helper from before the question does not know it.
+    matches!(answer, Err(error)
+        if error == "unsupported protocol" || error.starts_with("invalid request"))
+}
+
 /// Apply the outbound firewall via the privileged helper.
 ///
 /// `allowed_ips` may contain BOTH IPv4 and IPv6 literals; the helper splits them
@@ -1896,8 +2234,11 @@ pub fn parse_resolv_nameservers(contents: &str) -> Vec<String> {
         if fields.next() != Some("nameserver") {
             continue;
         }
+        // A router that offers DNS on its link-local address is written with the
+        // interface to it, `fe80::1%wlan0`. Firewall rules take the address.
         let Some(address) = fields
             .next()
+            .and_then(|s| s.split('%').next())
             .and_then(|s| s.parse::<std::net::IpAddr>().ok())
         else {
             continue;
@@ -1913,9 +2254,25 @@ pub fn parse_resolv_nameservers(contents: &str) -> Vec<String> {
     result
 }
 
-fn configured_nameservers() -> Vec<String> {
+/// Where the DNS servers of this computer are written. The first file may name
+/// only a program on this computer that passes questions on. The servers that
+/// one asks are in the other files: of systemd-resolved, and of NetworkManager
+/// when it runs dnsmasq.
+const RESOLV_CONFS: [&str; 3] = [
+    "/etc/resolv.conf",
+    "/run/systemd/resolve/resolv.conf",
+    "/run/NetworkManager/no-stub-resolv.conf",
+];
+
+/// Every DNS server that has to stay reachable for names to be found under
+/// lockdown. Missing files are skipped.
+pub fn configured_nameservers() -> Vec<String> {
+    nameservers_in(&RESOLV_CONFS)
+}
+
+fn nameservers_in(paths: &[impl AsRef<std::path::Path>]) -> Vec<String> {
     let mut result = Vec::new();
-    for path in ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"] {
+    for path in paths {
         if let Ok(contents) = std::fs::read_to_string(path) {
             for address in parse_resolv_nameservers(&contents) {
                 if !result.contains(&address) {
@@ -1928,6 +2285,23 @@ fn configured_nameservers() -> Vec<String> {
 }
 
 pub fn enable_network_lockdown(allowed_ips: &[String]) -> Result<(), String> {
+    let nameservers = configured_nameservers();
+    let resolvers: Vec<String> = allowed_ips
+        .iter()
+        .filter_map(|ip| ip.parse::<std::net::IpAddr>().ok())
+        .map(|address| address.to_string())
+        .filter(|address| nameservers.contains(address))
+        .collect();
+    enable_scoped_network_lockdown(allowed_ips, &resolvers)
+}
+
+/// Like `enable_network_lockdown`, for a caller that knows which addresses are
+/// DNS servers. The helper opens only the DNS ports of `resolvers`, also when
+/// they are in `allowed_ips`.
+pub fn enable_scoped_network_lockdown(
+    allowed_ips: &[String],
+    resolvers: &[String],
+) -> Result<(), String> {
     // Old helpers cannot promise resolver scoping/recovery validation. Updating
     // is required for new enforcement; legacy disable remains usable.
     network_helper_status().map_err(|error| format!("network_helper_update_required: {error}"))?;
@@ -1944,27 +2318,32 @@ pub fn enable_network_lockdown(allowed_ips: &[String]) -> Result<(), String> {
         .map_err(|e| format!("cannot store network recovery token: {e}"))?;
     *slot = Some(token.clone());
 
-    // Split out the resolvers so the helper can restrict them to DNS ports.
-    // They stay in `ips` as well: an older helper ignores `resolvers`, and
-    // dropping them from `ips` would leave that helper with no DNS at all,
-    // failing the exam shut rather than merely leaving it as wide as before.
-    let nameservers = configured_nameservers();
-    let resolvers: Vec<&String> = allowed_ips
-        .iter()
-        .filter(|ip| {
-            ip.parse::<std::net::IpAddr>()
-                .is_ok_and(|address| nameservers.contains(&address.to_string()))
-        })
-        .collect();
+    // The resolvers go into `ips` as well: an older helper ignores `resolvers`,
+    // and without them it would be left with no DNS at all, failing the exam
+    // shut rather than merely leaving it as wide as before.
+    let mut ips = allowed_ips.to_vec();
+    ips.extend(
+        resolvers
+            .iter()
+            .filter(|ip| !allowed_ips.contains(ip))
+            .cloned(),
+    );
 
     let request = serde_json::json!({
         "cmd": "enable",
-        "ips": allowed_ips,
+        "ips": ips,
         "resolvers": resolvers,
         "token": token,
     })
     .to_string();
-    helper_send(&request).map_err(|e| {
+    let result = helper_send(&request);
+    if result.as_ref().is_err_and(|error| held_by_another(error)) {
+        // Nothing of ours came into force, so there is nothing to undo later.
+        *slot = None;
+        let _ = clear_session_token_at(&path);
+        return Err(HELD_BY_ANOTHER_REASON.to_string());
+    }
+    result.map_err(|e| {
         if e.starts_with(HELPER_CONNECT_ERR_PREFIX) {
             "network helper not installed/running: cannot lock egress. \
              Install it via install_network_helper (pkexec/systemd)."
@@ -1973,6 +2352,25 @@ pub fn enable_network_lockdown(allowed_ips: &[String]) -> Result<(), String> {
             e
         }
     })
+}
+
+/// Whether the rules of this app are in the firewall as they were loaded. A
+/// helper from before the question cannot tell, and then nothing is wrong.
+pub fn look_at_network_lockdown() -> Found {
+    let slot = SESSION_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(token) = slot.as_deref() else {
+        return Found::Unknown;
+    };
+    let request = serde_json::json!({ "cmd": "check", "token": token }).to_string();
+    Found::from_answer(helper_send(&request))
+}
+
+/// The helper's answer while another running app has its lockdown in force.
+const HELD_BY_ANOTHER_APP: &str = "held_by_another_app";
+const HELD_BY_ANOTHER_REASON: &str = "Another AMS Access app on this computer has a contest open, for example of a second person who is logged in. Its network protection stays in force for the whole computer. The protection of this contest starts as soon as the other one ends.";
+
+fn held_by_another(error: &str) -> bool {
+    error.starts_with(HELD_BY_ANOTHER_APP)
 }
 
 const MARKER_PATH: &str = "/run/ams-proctor.lock";
@@ -1994,6 +2392,8 @@ fn disable_outcome(result: Result<(), String>, marker_present: bool) -> Result<(
                 Ok(())
             }
         }
+        // The rules belong to somebody else: nothing of ours is left to lift.
+        Err(e) if held_by_another(&e) => Ok(()),
         result => result,
     }
 }
@@ -2020,6 +2420,97 @@ pub fn disable_network_lockdown() -> Result<(), String> {
     Ok(())
 }
 
+/// One script for root, so that there is exactly one pkexec prompt. Its paths
+/// are arguments and quoted, to avoid injection.
+const INSTALL_SCRIPT: &str = r#"
+set -e
+HELPER_SRC="$1"
+UNIT_SRC="$2"
+HELPER_DEST="$3"
+UNIT_DEST="$4"
+CLIENT_PIN="$5"
+CONFIG_DEST="$6"
+if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+  echo systemd_not_available >&2
+  exit 69
+fi
+# A helper that works may be there already. Each file is replaced in one step,
+# so that a full disk leaves the old one.
+replace() {
+  install -o root -g root -m "$3" "$1" "$2.new" && mv -f "$2.new" "$2" && return 0
+  rm -f "$2.new"
+  return 1
+}
+install -d "$(dirname "$HELPER_DEST")"
+replace "$HELPER_SRC" "$HELPER_DEST" 755
+replace "$UNIT_SRC" "$UNIT_DEST" 644
+if [ -n "$CLIENT_PIN" ]; then
+  install -d "$(dirname "$CONFIG_DEST")"
+  printf '%s\n' "$CLIENT_PIN" > "$CONFIG_DEST"
+  chown root:root "$CONFIG_DEST"
+  chmod 644 "$CONFIG_DEST"
+else
+  rm -f "$CONFIG_DEST"
+fi
+systemctl daemon-reload
+systemctl enable ams-proctor-helper.service
+systemctl restart ams-proctor-helper.service
+"#;
+
+/// A file of the app in a place where root can read it.
+///
+/// An AppImage is a file system mounted by the person who opened it, and Linux
+/// shows it to nobody else, not even to root. So root gets a copy in memory,
+/// which nothing can change between here and the installation.
+struct ForRoot {
+    path: String,
+    _copy: Option<std::fs::File>,
+}
+
+impl ForRoot {
+    fn new(source: &str) -> Self {
+        use std::os::fd::AsRawFd;
+        match Self::sealed_copy(source) {
+            Ok(copy) => Self {
+                path: format!("/proc/{}/fd/{}", std::process::id(), copy.as_raw_fd()),
+                _copy: Some(copy),
+            },
+            // A system without such files. The original does for a package.
+            Err(error) => {
+                eprintln!("cannot copy {source} for its installation: {error}");
+                Self {
+                    path: source.to_string(),
+                    _copy: None,
+                }
+            }
+        }
+    }
+
+    fn sealed_copy(source: &str) -> std::io::Result<std::fs::File> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        // SAFETY: the name ends in a zero byte.
+        let fd = unsafe {
+            libc::memfd_create(
+                c"ams-access-install".as_ptr(),
+                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: just opened, and nobody else has it.
+        let mut copy = unsafe { std::fs::File::from_raw_fd(fd) };
+        std::io::copy(&mut std::fs::File::open(source)?, &mut copy)?;
+        let seals =
+            libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
+        // SAFETY: changes only this file, which stays open.
+        if unsafe { libc::fcntl(copy.as_raw_fd(), libc::F_ADD_SEALS, seals) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(copy)
+    }
+}
+
 /// Install the helper binary + systemd unit and start it as root.
 ///
 /// Best-effort: this shells `pkexec` (one polkit auth prompt) to run a small
@@ -2031,6 +2522,8 @@ pub fn disable_network_lockdown() -> Result<(), String> {
 ///   * systemd is the init system (true for ~all desktop distros AMS targets).
 ///   * `pkexec` (polkit) is present; if not, this returns an error and the
 ///     organizer must pre-install the unit out of band.
+///   * A helper that is there already is replaced, and keeps running when the
+///     prompt is dismissed.
 ///   * `helper_binary` is the path to the compiled `ams-access-networkhelper`
 ///     (resolved by the caller from the Tauri resource dir).
 ///   * `unit_source` is the bundled `ams-proctor-helper.service` file.
@@ -2051,44 +2544,16 @@ pub fn install_network_helper(
         client_binary
     };
 
-    // Build a single root shell script so there is exactly one pkexec prompt.
-    // Paths are passed as positional args and quoted to avoid injection.
-    let script = r#"
-set -e
-HELPER_SRC="$1"
-UNIT_SRC="$2"
-HELPER_DEST="$3"
-UNIT_DEST="$4"
-CLIENT_PIN="$5"
-CONFIG_DEST="$6"
-if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
-  echo systemd_not_available >&2
-  exit 69
-fi
-install -d "$(dirname "$HELPER_DEST")"
-install -o root -g root -m 755 "$HELPER_SRC" "$HELPER_DEST"
-install -o root -g root -m 644 "$UNIT_SRC" "$UNIT_DEST"
-if [ -n "$CLIENT_PIN" ]; then
-  install -d "$(dirname "$CONFIG_DEST")"
-  printf '%s\n' "$CLIENT_PIN" > "$CONFIG_DEST"
-  chown root:root "$CONFIG_DEST"
-  chmod 644 "$CONFIG_DEST"
-else
-  rm -f "$CONFIG_DEST"
-fi
-systemctl daemon-reload
-systemctl enable ams-proctor-helper.service
-systemctl restart ams-proctor-helper.service
-"#;
-
+    let helper = ForRoot::new(helper_binary);
+    let unit = ForRoot::new(unit_source);
     let out = std::process::Command::new("pkexec")
         .args([
             "/bin/sh",
             "-c",
-            script,
+            INSTALL_SCRIPT,
             "sh", // $0
-            helper_binary,
-            unit_source,
+            &helper.path,
+            &unit.path,
             HELPER_BINARY_DEST,
             SYSTEMD_UNIT_DEST,
             client_pin,
@@ -2124,7 +2589,7 @@ systemctl restart ams-proctor-helper.service
     }
 
     // One end-to-end deadline, not thirty potentially ten-second ping reads.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
         if crate::helper_client::ping_until(std::path::Path::new(HELPER_SOCKET), deadline).is_ok() {
             return Ok(());
@@ -2193,6 +2658,7 @@ fn linux_process_alive(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{lower_basename, match_restricted, mint_token};
+    use std::time::{Duration, Instant};
 
     fn recovery_dir(label: &str) -> std::path::PathBuf {
         use std::os::unix::fs::DirBuilderExt;
@@ -2206,6 +2672,133 @@ mod tests {
             .create(&path)
             .unwrap();
         path
+    }
+
+    /// With the real settings store. It changes desktop settings, so run it only
+    /// in a throwaway container, with XDG_CURRENT_DESKTOP=GNOME and its own HOME:
+    /// `dbus-run-session -- <test binary> --ignored real_settings --nocapture`
+    #[test]
+    #[ignore = "changes the desktop settings of the user who runs it"]
+    fn real_settings_are_locked_in_time_and_come_back() {
+        let keys = super::GNOME_SHORTCUTS
+            .iter()
+            .chain(super::GNOME_DOCK_SETTINGS);
+        let ask = |question: &str, schema: &str, key: &str| {
+            // The desktop's own view, also when this runs with the variables
+            // of an AppImage.
+            let out = std::process::Command::new("gsettings")
+                .args([question, schema, key])
+                .env_remove("GSETTINGS_SCHEMA_DIR")
+                .env_remove("GIO_MODULE_DIR")
+                .env_remove("LD_LIBRARY_PATH")
+                .env("XDG_DATA_DIRS", "/usr/share")
+                .output()
+                .unwrap();
+            out.status
+                .success()
+                .then(|| String::from_utf8(out.stdout).unwrap().trim().to_owned())
+        };
+        let everything = || -> Vec<_> {
+            keys.clone()
+                .map(|&(schema, key, _)| {
+                    for question in ["writable", "get"] {
+                        assert_eq!(
+                            super::read_setting(question, schema, key),
+                            ask(question, schema, key),
+                            "{question} {schema} {key}"
+                        );
+                    }
+                    (
+                        super::read_setting("get", schema, key),
+                        super::read_setting("user", schema, key),
+                    )
+                })
+                .collect()
+        };
+        // One setting of the person's own, to tell it from a default.
+        let set = |value: &str| {
+            let schema = "org.gnome.desktop.wm.keybindings";
+            let done = std::process::Command::new("gsettings")
+                .args(["set", schema, "close", value])
+                .status();
+            assert!(done.unwrap().success());
+        };
+        set("['<Super>q']");
+        let before = everything();
+        let present = before.iter().filter(|(value, _)| value.is_some()).count();
+
+        let started = std::time::Instant::now();
+        let result = super::enable_keyboard_intercept();
+        println!(
+            "{present} settings, locked in {:?}: {}",
+            started.elapsed(),
+            result.method
+        );
+        assert!(result.active, "{}", result.method);
+        let locked = everything();
+        assert_ne!(before, locked);
+        for (&(schema, key, _), (_, value)) in keys.clone().zip(&locked) {
+            println!("{} {schema} {key}", value.as_deref().unwrap_or("open"));
+        }
+
+        let started = std::time::Instant::now();
+        super::disable_keyboard_intercept();
+        println!("back in {:?}", started.elapsed());
+        assert!(!super::keyboard_recovery_pending());
+        assert_eq!(before, everything());
+    }
+
+    /// As above, with a settings service that stops answering in between.
+    #[test]
+    #[ignore = "changes the desktop settings of the user who runs it"]
+    fn real_settings_stay_recorded_while_their_service_hangs() {
+        let schema = "org.gnome.desktop.wm.keybindings";
+        let everything = || -> Vec<_> {
+            super::GNOME_SHORTCUTS
+                .iter()
+                .chain(super::GNOME_DOCK_SETTINGS)
+                .map(|&(schema, key, _)| super::read_setting("user", schema, key))
+                .collect()
+        };
+        super::write_setting(schema, "close", Some("['<Super>q']"));
+        assert!(super::settings_written(Duration::from_secs(10)));
+        let before = everything();
+        let reply = std::process::Command::new("gdbus")
+            .args(["call", "--session", "--dest", "org.freedesktop.DBus"])
+            .args(["--object-path", "/org/freedesktop/DBus", "--method"])
+            .args(["org.freedesktop.DBus.GetConnectionUnixProcessID"])
+            .arg("ca.desrt.dconf")
+            .output()
+            .unwrap();
+        let reply = String::from_utf8(reply.stdout).unwrap();
+        let service = reply.split(['(', ' ', ',']).nth(2).unwrap().to_owned();
+        let signal = |name: &str| {
+            let mut kill = std::process::Command::new("kill");
+            assert!(kill.args([name, &service]).status().unwrap().success());
+        };
+
+        signal("-STOP");
+        let started = Instant::now();
+        assert!(!super::enable_keyboard_intercept().active);
+        println!("refused after {:?}", started.elapsed());
+        let started = Instant::now();
+        super::disable_keyboard_intercept();
+        println!("given up after {:?}", started.elapsed());
+        assert!(super::keyboard_recovery_pending());
+        signal("-CONT");
+        super::disable_keyboard_intercept();
+        assert!(!super::keyboard_recovery_pending());
+        assert_eq!(before, everything());
+
+        assert!(super::enable_keyboard_intercept().active);
+        signal("-STOP");
+        super::disable_keyboard_intercept();
+        assert!(super::keyboard_recovery_pending());
+        assert!(super::backup_file().exists());
+        signal("-CONT");
+        super::disable_keyboard_intercept();
+        assert!(!super::keyboard_recovery_pending());
+        assert_eq!(before, everything());
     }
 
     #[test]
@@ -2303,6 +2896,118 @@ mod tests {
     }
 
     #[test]
+    fn only_a_helper_that_says_so_is_an_old_one() {
+        let says = |error: &str| super::says_outdated(&Err(error.into()));
+        // The answer of the helper in 6.0.1, and of a later one that is too old.
+        assert!(says(
+            "invalid request: unknown variant `ping_protocol`, expected one of `ping`, `ping_v2`, `enable`, `disable`"
+        ));
+        assert!(says("unsupported protocol"));
+        assert!(!super::says_outdated(&Ok(())));
+        for unclear in [
+            "helper_busy",
+            "connect to helper (/run/ams-proctor.sock: timed out)",
+            "read response: helper closed before a complete response",
+            "read response: timed out",
+        ] {
+            assert!(!says(unclear), "{unclear}");
+        }
+    }
+
+    #[test]
+    fn the_app_asks_for_the_helper_it_is_built_with() {
+        let helper = include_str!("../../../network-helper/src/helper.rs").replace("\r\n", "\n");
+        let needed = format!(
+            "#[cfg(target_os = \"linux\")]\nconst PROTOCOL: u32 = {};",
+            super::HELPER_PROTOCOL
+        );
+        assert!(
+            helper.contains(&needed),
+            "HELPER_PROTOCOL and PROTOCOL differ"
+        );
+    }
+
+    #[test]
+    fn root_gets_a_copy_that_nobody_can_change() {
+        use std::io::Write;
+        let dir = recovery_dir("for-root");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("helper");
+        std::fs::write(&source, "the helper").unwrap();
+        let copy = super::ForRoot::new(&source.to_string_lossy());
+        std::fs::remove_dir_all(&dir).unwrap();
+        // As the script reads it: by its path, from another program.
+        let seen = std::process::Command::new("cat").arg(&copy.path).output();
+        assert_eq!(seen.unwrap().stdout, b"the helper");
+        let change = std::fs::OpenOptions::new().write(true).open(&copy.path);
+        assert!(change.and_then(|mut file| file.write_all(b"x")).is_err());
+
+        let missing = super::ForRoot::new("/nowhere/helper");
+        assert_eq!(missing.path, "/nowhere/helper");
+    }
+
+    /// Runs the script for root as this person, with stand-ins for what only
+    /// root may do.
+    #[test]
+    fn a_failed_installation_leaves_the_helper_that_works() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = recovery_dir("install");
+        let tools = dir.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        // Copies like `install`, and stops halfway through a file named `full`.
+        write(
+            "tools/install",
+            "#!/bin/sh\n[ \"$1\" = -d ] && exec mkdir -p \"$2\"\nfor to; do from=$last; last=$to; done\n\
+             cat \"$from\" > \"$to\"\ncase \"$from\" in *full) exit 1 ;; esac\n",
+        );
+        write("tools/systemctl", "#!/bin/sh\necho \"$*\" >> \"$0.log\"\n");
+        for tool in ["install", "systemctl"] {
+            let mode = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(tools.join(tool), mode).unwrap();
+        }
+        let script = super::INSTALL_SCRIPT.replace("[ ! -d /run/systemd/system ]", "false");
+        assert_ne!(script, super::INSTALL_SCRIPT, "the script changed");
+        let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+        let unit = write("new-unit", "new unit");
+        let (helper, installed_unit) = (write("helper", "old"), write("unit", "old unit"));
+        let install = |source: &str| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script, "sh", source, &unit, &helper, &installed_unit])
+                .args(["", &dir.join("config").to_string_lossy()])
+                .env("PATH", &path)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let read = |path: &str| std::fs::read_to_string(path).unwrap();
+
+        assert!(!install(&write("full", "ne")));
+        assert_eq!(
+            (read(&helper), read(&installed_unit)),
+            ("old".into(), "old unit".into())
+        );
+        assert!(!dir.join("helper.new").exists());
+        assert!(
+            !tools.join("systemctl.log").exists(),
+            "nothing was restarted"
+        );
+
+        assert!(install(&write("whole", "new")));
+        assert_eq!(
+            (read(&helper), read(&installed_unit)),
+            ("new".into(), "new unit".into())
+        );
+        assert!(read(&tools.join("systemctl.log").to_string_lossy()).contains("restart"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn teardown_never_hides_helper_refusal_or_a_possibly_live_firewall() {
         for marker in [false, true] {
             assert!(super::disable_outcome(Ok(()), marker).is_ok());
@@ -2310,6 +3015,9 @@ mod tests {
                 super::disable_outcome(Err("token mismatch".into()), marker),
                 Err("token mismatch".into())
             );
+            // The network of another person's exam is not ours to give back.
+            let held = format!("{}: in force", super::HELD_BY_ANOTHER_APP);
+            assert!(super::disable_outcome(Err(held), marker).is_ok());
             let result = super::disable_outcome(
                 Err(format!("{}: refused", super::HELPER_CONNECT_ERR_PREFIX)),
                 marker,
@@ -2379,15 +3087,121 @@ mod tests {
             ("kde/group/key".into(), "kde-original".into()),
             ("kde_meta".into(), super::kde::UNSET.into()),
         ]);
-        super::restore_saved_settings(&mut saved, |key, _| key != "gnome/schema/second", || false);
+        super::restore_saved_settings(
+            &mut saved,
+            |key, _| key != "gnome/schema/second",
+            |_, _| true,
+            || false,
+        );
         assert!(!saved.contains_key("gnome/schema/first"));
         assert_eq!(
             saved.len(),
             3,
             "failed write and failed KDE reload both retain originals"
         );
-        super::restore_saved_settings(&mut saved, |_, _| true, || true);
+        super::restore_saved_settings(&mut saved, |_, _| true, |_, _| false, || true);
+        assert_eq!(saved.len(), 3, "a write that was not stored is no restore");
+        super::restore_saved_settings(&mut saved, |_, _| true, |_, _| true, || true);
         assert!(saved.is_empty());
+    }
+
+    fn settings_of(count: usize) -> std::collections::HashMap<String, String> {
+        (0..count)
+            .map(|n| (format!("gnome/schema/{n}"), "original".into()))
+            .collect()
+    }
+
+    #[test]
+    fn the_first_description_of_a_setting_counts_and_the_others_fill_the_gaps() {
+        let root = recovery_dir("schemas");
+        let source = |name: &str, schemas: &[(&str, &str)]| {
+            let dir = root.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let schemas: String = schemas
+                .iter()
+                .map(|(id, key)| {
+                    format!(
+                        "<schema id='{id}' path='/{id}/'><key name='{key}' type='s'><default>''</default></key></schema>"
+                    )
+                })
+                .collect();
+            std::fs::write(
+                dir.join("test.gschema.xml"),
+                format!("<schemalist>{schemas}</schemalist>"),
+            )
+            .unwrap();
+            assert!(std::process::Command::new("glib-compile-schemas")
+                .arg(&dir)
+                .status()
+                .unwrap()
+                .success());
+            gio::SettingsSchemaSource::from_directory(&dir, None, false).unwrap()
+        };
+        let sources = [
+            source("computer", &[("shell", "new-shortcut")]),
+            source("app-image", &[("shell", "old-shortcut"), ("extra", "key")]),
+        ];
+        let has = |id, key| super::schema_in(&sources, id).is_some_and(|s| s.has_key(key));
+        assert!(has("shell", "new-shortcut"));
+        assert!(!has("shell", "old-shortcut"));
+        assert!(has("extra", "key"));
+        let known = super::known_schemas(&sources);
+        assert!(["shell", "extra"]
+            .iter()
+            .all(|id| known.iter().any(|k| k == id)));
+        std::fs::remove_dir_all(root).unwrap();
+
+        // Outside an AppImage nothing changes: the usual order alone counts.
+        let usual = usize::from(gio::SettingsSchemaSource::default().is_some());
+        assert_eq!(super::schema_sources(false).len(), usual);
+    }
+
+    #[test]
+    fn a_slow_computer_gets_all_settings_back_in_rounds() {
+        let steps = super::Steps::new(Duration::from_secs(60));
+        let mut saved = settings_of(23);
+        let mut left = [9, 9, 9, 0].into_iter();
+        super::restore_in_rounds(&mut saved, &steps, Duration::ZERO, |saved| {
+            *saved = settings_of(left.next().unwrap());
+        });
+        assert!(saved.is_empty());
+        assert_eq!(left.next(), None);
+    }
+
+    #[test]
+    fn a_setting_that_never_comes_back_ends_the_rounds_and_stays_recorded() {
+        let steps = super::Steps::new(Duration::from_secs(60));
+        let mut saved = settings_of(3);
+        let mut rounds = 0;
+        super::restore_in_rounds(&mut saved, &steps, Duration::ZERO, |saved| {
+            rounds += 1;
+            saved.retain(|key, _| key.ends_with("/2"));
+        });
+        assert_eq!(
+            saved,
+            settings_of(3)
+                .into_iter()
+                .filter(|(key, _)| key.ends_with("/2"))
+                .collect()
+        );
+        assert_eq!(rounds, 2 + super::IDLE_ROUNDS);
+    }
+
+    #[test]
+    fn steps_go_on_while_they_succeed_and_end_at_the_limit() {
+        let ago = |time: Duration| Instant::now().checked_sub(time).unwrap();
+        let steps = super::Steps::new(Duration::from_secs(60));
+        steps.moved.set(ago(super::Steps::PATIENCE));
+        assert!(steps.over(), "nothing moved for the whole patience");
+        assert!(!steps.step(false));
+        assert!(steps.over());
+        assert!(steps.step(true));
+        assert!(!steps.over());
+        assert!(super::Steps::new(Duration::ZERO).over());
+        // The commands around both have 20 s, the setup page waits 40 s.
+        assert!(super::LOCK_LIMIT < Duration::from_secs(20));
+        assert!(super::RESTORE_LIMIT < Duration::from_secs(20));
+        assert!(super::LOCK_LIMIT + super::RESTORE_LIMIT < Duration::from_secs(40));
     }
 
     #[test]
@@ -2422,12 +3236,12 @@ mod tests {
     #[test]
     fn gnome_coverage_outcome_observes_the_real_budget_state() {
         let healthy = super::Budget::new(std::time::Duration::from_secs(1));
-        let complete = super::gnome_intercept_outcome(2, 3, "gsettings", 1, &healthy);
+        let complete = super::gnome_intercept_outcome(2, 3, "gsettings", 1, healthy.expired());
         assert!(complete.active);
         drop(healthy);
 
         let expired = super::Budget::new(std::time::Duration::ZERO);
-        let partial = super::gnome_intercept_outcome(2, 3, "gsettings", 1, &expired);
+        let partial = super::gnome_intercept_outcome(2, 3, "gsettings", 1, expired.expired());
         assert!(!partial.active);
         assert_eq!(
             expired.failure().as_deref(),
@@ -2608,6 +3422,42 @@ mod phase_e_journal_tests {
 }
 
 #[cfg(test)]
+mod battery_tests {
+    #[test]
+    fn the_battery_of_a_mouse_is_not_the_one_of_the_computer() {
+        let supplies = std::env::temp_dir().join(format!("ams-battery-{}", std::process::id()));
+        let add = |name: &str, facts: &[(&str, &str)]| {
+            let supply = supplies.join(name);
+            std::fs::create_dir_all(&supply).unwrap();
+            for (fact, value) in facts {
+                std::fs::write(supply.join(fact), format!("{value}\n")).unwrap();
+            }
+        };
+        let mouse = [("type", "Battery"), ("scope", "Device"), ("capacity", "7")];
+        // Some report only "Normal" or "Low", and no number.
+        let pen = [("type", "Battery"), ("capacity_level", "Normal")];
+        for number in 0..8 {
+            add(&format!("mouse{number}"), &mouse);
+            add(&format!("pen{number}"), &pen);
+        }
+        add("AC", &[("type", "Mains")]);
+        add("unreadable", &[]);
+        let without = super::battery_in(&supplies);
+        let battery = [
+            ("type", "Battery"),
+            ("capacity", "64"),
+            ("status", "Charging"),
+        ];
+        add("BAT0", &battery);
+        let with = super::battery_in(&supplies);
+        std::fs::remove_dir_all(&supplies).unwrap();
+        assert!(without.is_none(), "a desktop computer");
+        let with = with.unwrap();
+        assert_eq!((with.percentage, with.charging), (64, true));
+    }
+}
+
+#[cfg(test)]
 mod phase_f_resolver_tests {
     #[test]
     fn directives_comments_and_ipv6_aliases_are_normalized() {
@@ -2615,11 +3465,79 @@ mod phase_f_resolver_tests {
             "nameserver 2001:0db8:0:0:0:0:0:1 # primary\nnameserver 2001:db8::1; duplicate\nnameserver 1.1.1.1 # dns\nnameserver1.2.3.4\nnameserver 2.2.2.2 extra\nnameserver invalid\n");
         assert_eq!(result, vec!["2001:db8::1", "1.1.1.1"]);
     }
+
+    #[test]
+    fn a_link_local_dns_server_is_one_without_its_interface() {
+        let result = super::parse_resolv_nameservers(
+            "nameserver fe80::1%wlan0\nnameserver fe80::1%3\nnameserver %wlan0\nnameserver 192.168.1.1\n",
+        );
+        assert_eq!(result, ["fe80::1", "192.168.1.1"]);
+    }
+
+    #[test]
+    fn the_servers_behind_a_program_on_this_computer_are_found_too() {
+        let folder = std::env::temp_dir().join(format!("ams-resolv-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let paths = ["etc", "missing", "manager"].map(|name| folder.join(name));
+        std::fs::write(&paths[0], "nameserver 127.0.0.1\n").unwrap();
+        std::fs::write(&paths[2], "nameserver 192.168.1.1\nnameserver 127.0.0.1\n").unwrap();
+        let found = super::nameservers_in(&paths);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(found, ["127.0.0.1", "192.168.1.1"]);
+    }
 }
 
 #[cfg(test)]
 mod review_regression_tests {
     use super::*;
+    #[test]
+    fn all_originals_are_written_down_together_before_the_first_change() {
+        let mut saved = HashMap::from([("a".to_string(), "from a crash".to_string())]);
+        let settings = ["a", "b", "locked", "c"].map(|key| (key.to_string(), key));
+        let mut persisted = HashMap::new();
+        // `persist` can be called once only: it is an `FnOnce`.
+        let recoverable = record_originals(
+            &mut saved,
+            settings.into_iter(),
+            |key| (key != "locked").then(|| format!("original {key}")),
+            |all| {
+                persisted = all.clone();
+                true
+            },
+        );
+        assert!(recoverable);
+        assert_eq!(saved, persisted);
+        assert_eq!(saved.len(), 3);
+        assert_eq!(saved["a"], "from a crash", "never the changed value");
+        assert_eq!(saved["c"], "original c");
+        assert!(!record_originals(
+            &mut saved,
+            std::iter::empty::<(String, ())>(),
+            |()| None,
+            |_| false
+        ));
+        // Nothing to change leaves no journal behind.
+        let mut nothing = HashMap::new();
+        assert!(!record_originals(
+            &mut nothing,
+            [("x".to_string(), ())].into_iter(),
+            |()| None,
+            |_| panic!()
+        ));
+    }
+
+    #[test]
+    fn protections_count_as_active_until_each_one_is_given_back() {
+        assert!(!protections_active());
+        *SESSION_TOKEN.lock().unwrap() = Some("token".into());
+        assert!(protections_active());
+        *SESSION_TOKEN.lock().unwrap() = None;
+        saved().lock().unwrap().insert("key".into(), "value".into());
+        assert!(protections_active());
+        saved().lock().unwrap().clear();
+        assert!(!protections_active());
+    }
+
     #[test]
     fn advisory_desktop_budget_failure_does_not_escape_to_outer_required_scan() {
         let outer = Budget::new(std::time::Duration::from_secs(1));
@@ -2668,7 +3586,7 @@ mod review_regression_tests {
         assert!(mutated.get());
         assert_eq!(saved["kde_meta"], kde::UNSET);
         let mut conflict = saved.clone();
-        restore_saved_settings(&mut conflict, |_, _| false, || true);
+        restore_saved_settings(&mut conflict, |_, _| false, |_, _| true, || true);
         assert!(conflict.contains_key("kde_meta"));
     }
     #[test]

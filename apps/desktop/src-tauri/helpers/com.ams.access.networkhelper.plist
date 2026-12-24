@@ -14,8 +14,8 @@
 
     <!--
         Started on demand: launchd owns the socket and launches the helper on
-        the first connection; the helper exits once idle. pf keeps its rules
-        without it, so nothing runs between exams.
+        the first connection; the helper exits once it is idle and no app
+        holds a lockdown, so nothing runs between exams.
         SockPathMode 438 = 0666: the helper tightens it to root:staff 0660
         once running, and every peer is checked against the pinned app path.
     -->

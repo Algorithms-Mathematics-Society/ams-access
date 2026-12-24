@@ -1,24 +1,41 @@
 use crate::process_runner::{Budget, CommandDeadlineExt};
-use core_rs::exam::{CloseAppsResult, DisplayScan, KeyboardInterceptResult, ProcessScanResult};
+use core_rs::exam::{CloseAppsResult, KeyboardInterceptResult, ProcessScanResult};
 use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
+mod clipboard_policy;
+mod edge_gestures;
 mod hook_delivery;
 mod hook_lifecycle;
+#[cfg(test)]
+mod hook_real_tests;
+mod hook_witness;
 pub mod instance;
 mod keyboard_policy;
+mod overlay_rules;
 mod power_request;
+mod program_identity;
+mod program_scan;
 mod registry_recovery;
+mod webview_policy;
+mod window_list;
+#[cfg(test)]
+mod window_real_tests;
+mod window_watch;
+pub use edge_gestures::block_edge_swipes;
 pub use hook_delivery::{DeliverySnapshot, DeliveryStatus};
+pub use program_scan::ask_program_to_close;
 pub use registry_recovery::RegistryLockdownStatus;
+pub use webview_policy::{debugging_policy, other_policies};
+pub use window_watch::{is_on_top, put_on_top, Seen, WindowWatch};
 
 thread_local! {
     static HOOK_CALLBACK_SESSION: std::cell::RefCell<Option<std::sync::Arc<hook_lifecycle::Session>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// CreateProcess flag that suppresses the console window of a child process.
-/// Without it, every console helper we shell out to (tasklist, reg, netsh,
+/// Without it, every console helper we shell out to (reg, sc, netstat,
 /// taskkill, systeminfo) flashes a black cmd window, and because the live scan
 /// and the kill-shield run on tight loops, those windows flicker continuously.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -135,54 +152,6 @@ const RESTRICTED: &[&str] = &[
 /// on that strands a candidate who has done everything asked of them. They
 /// are recorded against the session so an invigilator can see them.
 const ADVISORY: &[&str] = &["discord.exe", "slack.exe", "whatsapp.exe", "telegram.exe"];
-
-/// Processes whose mere presence is sufficient to declare active screen capture.
-/// Game Bar and nvcontainer are intentionally absent: they are gated in
-/// detect_screen_capture() Layers 2 and 3 with additional registry checks to
-/// avoid false positives on gaming PCs.
-const CAPTURE_PROCESSES: &[&str] = &[
-    "obs64.exe",
-    "obs32.exe",
-    "obs.exe",
-    "bandicam.exe",
-    "fraps.exe",
-    "dxtory.exe",
-    "xsplit.broadcaster.exe",
-    "xsplit.gamecaster.exe",
-    "action.exe",
-    "medal.exe",
-    "loom.exe",
-    "flashback.exe",
-    "screenpresso.exe",
-    "sharex.exe",
-    "lightshot.exe",
-    "greenshot.exe",
-    "snagit32.exe",
-    "snagit64.exe",
-    "snagiteditor.exe",
-    "camtasia.exe",
-    "nvcapture.exe", // nvcapture = dedicated ShadowPlay capture service; no false positives
-    "discord.exe",
-    "zoom.exe",
-    "teams.exe",
-    "ms-teams.exe",
-    "skype.exe",
-    "parsec.exe",
-    "nomachine.exe",
-    // Remote-access / screen-share tools: presence here means a remote party can
-    // see the candidate's screen (a possible proctoring bypass). These are also in
-    // RESTRICTED (killed at lockdown) but were never *flagged* at readiness.
-    "teamviewer.exe",
-    "teamviewerhost.exe",
-    "anydesk.exe",
-    "vncviewer.exe",
-    "tvnviewer.exe",
-    "rustdesk.exe",
-    "mstsc.exe",
-    "webex.exe",
-    "remotedesktopmanager.exe",
-    "nxplayer.exe",
-];
 
 // ── Elevation check ───────────────────────────────────────────────────────────
 
@@ -304,6 +273,8 @@ pub fn open_privacy_settings(section: &str) -> Result<(), String> {
     let uri = match section {
         "camera" => "ms-settings:privacy-webcam",
         "microphone" => "ms-settings:privacy-microphone",
+        // The page of Windows Security where the firewall is switched on.
+        "firewall" => "windowsdefender://network",
         _ => return Err(format!("unknown_settings_section:{section}")),
     };
     // explorer.exe resolves ms-settings: URIs without flashing a console window.
@@ -327,172 +298,114 @@ pub struct FoundProcess {
     pub pid: u32,
 }
 
+/// File name in lower case and id of every running program, in all sessions.
+/// This asks Windows directly. `tasklist` starts a program that asks the WMI
+/// service for the same list, and on a slow computer that can take longer than
+/// the three seconds a program may take here, which refused device setup.
+fn running_programs() -> Result<Vec<(String, u32)>, String> {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut programs = Vec::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let result = unsafe {
+        CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).and_then(|snapshot| {
+            let mut next = Process32FirstW(snapshot, &mut entry);
+            while next.is_ok() {
+                let name = &entry.szExeFile;
+                let length = name
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(name.len());
+                let name = String::from_utf16_lossy(&name[..length]).to_lowercase();
+                programs.push((name, entry.th32ProcessID));
+                next = Process32NextW(snapshot, &mut entry);
+            }
+            let _ = CloseHandle(snapshot);
+            next
+        })
+    };
+    match result {
+        Err(error) if error.code() == ERROR_NO_MORE_FILES.to_hresult() => Ok(programs),
+        Err(error) => {
+            let error = format!("Cannot list the running programs: {error}");
+            crate::process_runner::record_failure(error.clone());
+            Err(error)
+        }
+        Ok(()) => Ok(programs),
+    }
+}
+
 /// Returns restricted processes with their PIDs for precise kill-by-PID.
 pub fn scan_processes_with_pids() -> Vec<FoundProcess> {
-    let _budget = Budget::new(std::time::Duration::from_secs(5));
-    let mut found = Vec::new();
-    let Ok(out) = hidden_command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .bounded_checked_output()
-    else {
-        return found;
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        // CSV format: "image.exe","PID","Session Name","Session#","Mem Usage"
-        let mut cols = line.splitn(5, ',');
-        let image = cols.next().unwrap_or("").trim_matches('"').to_lowercase();
-        let pid_str = cols.next().unwrap_or("").trim_matches('"');
-        let pid: u32 = pid_str.parse().unwrap_or(0);
-        if pid == 0 {
-            continue;
-        }
-        for &r in RESTRICTED {
-            if image == r {
-                found.push(FoundProcess {
-                    name: r.to_string(),
-                    pid,
-                });
-                break;
-            }
-        }
-    }
-    found
+    restricted_in(&running_programs().unwrap_or_default())
+}
+
+fn restricted_in(programs: &[(String, u32)]) -> Vec<FoundProcess> {
+    programs
+        .iter()
+        .filter(|(name, pid)| *pid != 0 && RESTRICTED.contains(&name.as_str()))
+        .map(|(name, pid)| FoundProcess {
+            name: name.clone(),
+            pid: *pid,
+        })
+        .collect()
 }
 
 pub fn scan_processes() -> ProcessScanResult {
-    let _budget = Budget::new(std::time::Duration::from_secs(5));
-    let procs = scan_processes_with_pids();
-    let clean = procs.is_empty() && _budget.failure().is_none();
-    let found = procs
+    let programs = running_programs();
+    let clean = programs.is_ok();
+    let programs = programs.unwrap_or_default();
+    let mut found: Vec<String> = restricted_in(&programs)
         .into_iter()
         .map(|p| p.name.trim_end_matches(".exe").to_string())
         .collect();
-    // Chat apps are scanned separately and never affect `clean`: a tray
-    // process nobody can see must not be what stops a candidate entering.
-    // Deduplicated, because Discord alone is six processes and listing it
-    // six times told a candidate nothing except that something was wrong.
-    let advisory = scan_advisory();
+    let others = clean.then(|| {
+        let during_the_exam = SHIELD_ACTIVE.load(Ordering::SeqCst);
+        program_scan::before_the_exam(
+            &programs,
+            |file| RESTRICTED.contains(&file),
+            during_the_exam,
+        )
+    });
+    let (tools, open) = others.map_or((Vec::new(), None), |it| (it.has_to_be_closed, it.open));
+    found.extend(tools);
     ProcessScanResult {
+        clean: clean && found.is_empty(),
         found,
-        clean,
-        advisory,
+        // Chat apps are reported separately and never affect `clean`: a tray
+        // process nobody can see must not be what stops a candidate entering.
+        // Deduplicated, because Discord alone is six processes and listing it
+        // six times told a candidate nothing except that something was wrong.
+        advisory: advisory_in(&programs),
+        open,
     }
 }
 
-/// Chat apps currently running, deduplicated and without the `.exe`.
-fn scan_advisory() -> Vec<String> {
-    let Ok(out) = hidden_command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .bounded_checked_output()
-    else {
-        return Vec::new();
-    };
-    advisory_in(&String::from_utf8_lossy(&out.stdout))
-}
-
-/// The advisory apps named in `tasklist /FO CSV /NH` output.
-///
-/// Split out from the command so it can be tested without a Windows host --
-/// the rest of this module cannot even be compiled on the build machine.
-fn advisory_in(tasklist_csv: &str) -> Vec<String> {
+/// Chat apps among `programs`, deduplicated and without the `.exe`.
+fn advisory_in(programs: &[(String, u32)]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for line in tasklist_csv.lines() {
-        // CSV: "image.exe","PID",... -- only the image name is needed.
-        let image = line
-            .split(',')
-            .next()
-            .unwrap_or("")
-            .trim_matches('"')
-            .to_lowercase();
-        for &a in ADVISORY {
-            if image == a {
-                let name = a.trim_end_matches(".exe").to_string();
-                if !names.contains(&name) {
-                    names.push(name);
-                }
+    for (image, _) in programs {
+        if ADVISORY.contains(&image.as_str()) {
+            let name = image.trim_end_matches(".exe").to_string();
+            if !names.contains(&name) {
+                names.push(name);
             }
         }
     }
     names
 }
 
-// ── Screen capture detection ──────────────────────────────────────────────────
-
-/// Multi-layer detection of active screen capture.
-///
-/// `apply_capture_protection()` requests display affinity for the exam window.
-/// This function is the detection layer for logging and UI warnings.
-pub fn detect_screen_capture() -> bool {
-    let _budget = Budget::new(std::time::Duration::from_secs(5));
-    let ps = hidden_command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .bounded_checked_output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
-        .unwrap_or_default();
-
-    // Layer 1: known capture process is running
-    for name in CAPTURE_PROCESSES {
-        if ps.contains(*name) {
-            return true;
-        }
-    }
-
-    // Layer 2: Game Bar, only flag if it survived kill-shield AND DVR is still enabled.
-    // Game Bar processes are NOT in CAPTURE_PROCESSES (Layer 1) so this check is reachable.
-    // Rationale: gamebar.exe runs for GPU overlay on many gaming PCs; its presence alone
-    // is not a capture signal. DVR-enabled + running = active capture threat.
-    let gamebar_running = ps.contains("gamebarpresencewriter")
-        || ps.contains("gamebar")
-        || ps.contains("xboxgameoverlay");
-    if gamebar_running
-        && (reg_dword_nonzero(r"HKCU\System\GameConfigStore", "GameDVR_Enabled")
-            || reg_dword_nonzero(
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR",
-                "AppCaptureEnabled",
-            ))
-    {
-        return true;
-    }
-
-    // Layer 3: nvcontainer.exe, hosts many NVIDIA services (telemetry, driver IPC, etc.)
-    // Only flag when the dedicated ShadowPlay capture registry key is enabled.
-    if ps.contains("nvcontainer")
-        && reg_dword_nonzero(
-            r"HKCU\SOFTWARE\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS",
-            "Enabled",
-        )
-    {
-        return true;
-    }
-
-    false
-}
-
 mod capture_protection;
 pub use capture_protection::{
     apply_capture_protection, capture_protection_status, CaptureProtectionStatus,
 };
-
-// ── Registry helpers ──────────────────────────────────────────────────────────
-
-fn reg_dword_nonzero(key: &str, value: &str) -> bool {
-    let Ok(out) = hidden_command("reg")
-        .args(["query", key, "/v", value])
-        .bounded_output()
-    else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    if let Some(hex) = text.split("0x").nth(1) {
-        let part = hex.split_whitespace().next().unwrap_or("0");
-        return u64::from_str_radix(part, 16).unwrap_or(0) != 0;
-    }
-    false
-}
 
 // ── Sleep prevention ──────────────────────────────────────────────────────────
 
@@ -533,6 +446,46 @@ pub fn recover_registry_if_crashed() -> Result<(), String> {
         return Ok(());
     }
     registry_recovery::restore()
+}
+
+/// Settings a recovery found changed by somebody and left alone, once.
+pub fn take_kept_settings() -> Vec<String> {
+    registry_recovery::take_kept()
+}
+
+/// With this argument the app only puts back what a crashed exam left on the
+/// computer, and ends. The uninstallers run it before they remove the files.
+pub const RESTORE_MARKER: &str = "--restore-computer";
+
+/// Never while the app runs, which may hold an exam: that copy puts everything
+/// back itself. Nobody can answer a question here, and nobody waits for long.
+///
+/// Returns the exit code. No installer stops for it, but Windows Installer
+/// writes it to its log: the number of `registry_recovery::Outcome`, 10 when the
+/// app was running, 14 when time ran out; 100 more when the firewall rules are
+/// still there, 200 more when the environment is that of another account.
+pub fn restore_before_removal() -> i32 {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        std::process::exit(14);
+    });
+    let _owner = match instance::acquire(std::time::Duration::ZERO) {
+        Ok(owner) => owner,
+        Err(error) => {
+            eprintln!("AMS Access: nothing restored: {error}");
+            return 10;
+        }
+    };
+    let (outcome, foreign) = registry_recovery::restore_all_accounts();
+    let mut code = outcome as i32;
+    if foreign {
+        code += 200;
+    }
+    if let Err(error) = disable_network_lockdown() {
+        eprintln!("AMS Access: firewall rules not removed: {error}");
+        code += 100;
+    }
+    code
 }
 
 pub fn desktop_recovery_pending() -> bool {
@@ -733,6 +686,13 @@ fn unlock_desktop_unlocked() {
     }
 }
 
+/// Whether Windows is signing out, shutting down or restarting. False when
+/// Restart Manager closes the app for an installer: the session goes on.
+pub fn session_is_ending() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
 // ── Remote desktop detection ──────────────────────────────────────────────────
 
 pub fn detect_remote_desktop() -> bool {
@@ -755,13 +715,8 @@ pub fn detect_remote_desktop() -> bool {
 
     // Method 3: Known third-party remote agents not already in RESTRICTED
     // (belt-and-suspenders, RESTRICTED kill-shield covers these too)
-    let ps = hidden_command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .bounded_checked_output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
-        .unwrap_or_default();
-
-    for agent in &[
+    let programs = running_programs().unwrap_or_default();
+    const AGENTS: &[&str] = &[
         "teamviewer.exe",
         "teamviewerhost.exe",
         "anydesk.exe",
@@ -769,124 +724,18 @@ pub fn detect_remote_desktop() -> bool {
         "rustdesk.exe",
         "parsec.exe",
         "nomachine.exe",
-    ] {
-        if ps.contains(*agent) {
-            return true;
-        }
-    }
-
-    false
+    ];
+    // Whole names: a part of one also belongs to other programs.
+    let known = |(name, _): &(String, u32)| AGENTS.contains(&name.as_str());
+    programs.iter().any(known)
 }
 
 // ── External-display detection (F10) ──────────────────────────────────────────
 
-/// Resolve the attached monitor count, absorbing a transient failure.
-///
-/// `read` returns the raw `SM_CMONITORS` value (`<= 0` on failure). Returns the
-/// first positive count, or `0`, the "could not verify" sentinel, if every
-/// attempt fails. `backoff(attempt)` is invoked between attempts (real sleep in
-/// production, a no-op in tests). Pure: no Win32, so it is unit-testable.
-fn resolve_monitor_count(
-    attempts: u32,
-    mut read: impl FnMut() -> i32,
-    mut backoff: impl FnMut(u32),
-) -> u32 {
-    for attempt in 0..attempts {
-        let raw = read();
-        if raw > 0 {
-            return raw as u32;
-        }
-        if attempt + 1 < attempts {
-            backoff(attempt);
-        }
-    }
-    0
-}
-
-/// Probe the attached display topology.
-///
-/// `count` is the number of display monitors currently attached (a candidate
-/// running a second screen the proctor cannot see is a high-value cheating
-/// vector). `has_extra` is the must-have signal (`count > 1`). `has_wireless`
-/// is a best-effort bonus: it scans the active QueryDisplayConfig paths for a
-/// wireless/virtual output technology (Miracast, indirect-virtual, indirect-
-/// wired e.g. Spacedesk/iDisplay), which a plain monitor count can miss when a
-/// wireless sink mirrors rather than extends. Never panics; on any Win32 error
-/// the corresponding signal degrades to a conservative default.
-pub fn detect_external_displays() -> core_rs::exam::DisplayScan {
-    use std::time::Duration;
-    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
-
-    // 3 reads at ~0/200/400 ms, early-exit on the first positive count. A
-    // transient SM_CMONITORS == 0 (GPU TDR / hotplug debounce / RDP transition)
-    // settles in ~100-300 ms; the 200 ms spacing samples ACROSS that window
-    // rather than re-reading the same instant. All-fail leaves count == 0,
-    // the indeterminate sentinel (core-rs blocks it on strict Windows).
-    let count = resolve_monitor_count(
-        3,
-        || unsafe { GetSystemMetrics(SM_CMONITORS) },
-        |_| std::thread::sleep(Duration::from_millis(200)),
-    );
-
-    DisplayScan {
-        count,
-        has_extra: count > 1,
-        has_wireless: detect_wireless_display(),
-    }
-}
-
-/// Best-effort: true when an *active* display path uses a wireless or virtual
-/// output technology. Conservative, any QueryDisplayConfig failure returns
-/// false (we never manufacture a wireless signal we can't prove).
-fn detect_wireless_display() -> bool {
-    use windows::Win32::Devices::Display::{
-        GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_MODE_INFO,
-        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL,
-        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST,
-        DISPLAYCONFIG_PATH_INFO, QDC_ONLY_ACTIVE_PATHS,
-    };
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-
-    unsafe {
-        let mut path_count: u32 = 0;
-        let mut mode_count: u32 = 0;
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
-            != ERROR_SUCCESS
-        {
-            return false;
-        }
-        if path_count == 0 {
-            return false;
-        }
-
-        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> =
-            vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
-        let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> =
-            vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
-
-        if QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut path_count,
-            paths.as_mut_ptr(),
-            &mut mode_count,
-            modes.as_mut_ptr(),
-            None,
-        ) != ERROR_SUCCESS
-        {
-            return false;
-        }
-
-        // QueryDisplayConfig may report fewer paths than the buffer it sized;
-        // honour the returned count so we don't read stale/zeroed entries.
-        paths.truncate(path_count as usize);
-        paths.iter().any(|p| {
-            let tech = p.targetInfo.outputTechnology;
-            tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST
-                || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL
-                || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED
-        })
-    }
-}
+mod displays;
+mod screen_rules;
+pub use displays::{detect_external_displays, page_counted_displays, screen_hint};
+pub use screen_rules::ScreenHint;
 
 // ── RDP server detection (F9) ─────────────────────────────────────────────────
 
@@ -930,6 +779,43 @@ pub fn detect_rdp_server() -> bool {
 
 struct WindowsHookApi {
     started: std::time::Instant,
+    generation: u64,
+}
+
+/// Whether the window in front belongs to this program. The web view is a child
+/// of our window, so it does not matter which of the two has the caret.
+fn exam_has_focus() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut owner = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner)) };
+    owner == std::process::id()
+}
+
+/// Letters, digits, space, Enter, Tab and Backspace, one bit for each that
+/// Windows holds as down. Only whether a bit changes is used, never which.
+/// Shift and the like are left out: Windows can press those by itself.
+fn keys_held_down() -> u64 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    let keys = (0x30..=0x39)
+        .chain(0x41..=0x5A)
+        .chain([0x08, 0x09, 0x0D, 0x20]);
+    keys.enumerate().fold(0, |held, (bit, key)| {
+        let down = unsafe { GetAsyncKeyState(key) } < 0;
+        held | u64::from(down) << bit
+    })
+}
+
+/// Windows gives a hook a limited time to answer and then goes on without it.
+/// The thread does very little, so it may go before the busy ones of the page.
+fn put_hook_thread_first() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    };
+    if let Err(error) =
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) }
+    {
+        eprintln!("AMS Access: keyboard hook priority unchanged: {error}");
+    }
 }
 
 impl hook_lifecycle::HookApi for WindowsHookApi {
@@ -981,6 +867,13 @@ impl hook_lifecycle::HookApi for WindowsHookApi {
         self.started.elapsed().as_millis().min(u64::MAX as u128) as u64
     }
 
+    fn look(&mut self) -> hook_witness::Look {
+        hook_witness::Look {
+            calls: hook_delivery::calls(self.generation),
+            keys: exam_has_focus().then(keys_held_down),
+        }
+    }
+
     fn report_failure(&mut self, error: &str) {
         eprintln!("AMS Access: keyboard hook installation/renewal failed: {error}");
     }
@@ -993,11 +886,13 @@ fn spawn_hook_thread(session: std::sync::Arc<hook_lifecycle::Session>) {
         .name("ams-keyboard-hook".into())
         .spawn(move || {
             HOOK_CALLBACK_SESSION.with(|slot| *slot.borrow_mut() = Some(owner.clone()));
+            put_hook_thread_first();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 hook_lifecycle::run(
                     &owner,
                     &mut WindowsHookApi {
                         started: std::time::Instant::now(),
+                        generation: owner.generation,
                     },
                 );
             }));
@@ -1095,6 +990,50 @@ pub fn keyboard_hook_ready() -> bool {
         .is_some_and(|session| session.ready())
 }
 
+/// What is known about the keyboard hook, from the worst case to the best.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardHookHealth {
+    Unavailable,
+    /// Installed, but keys in the exam window pass it. For the record only: this
+    /// alone keeps nobody out of an exam, and [`keyboard_hook_ready`] ignores it.
+    KeysPassed,
+    /// Installed, and nothing speaks against it.
+    Ready,
+}
+
+pub fn keyboard_hook_health() -> KeyboardHookHealth {
+    let session = HOOK_SESSION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    match session.as_ref() {
+        Some(session) if session.ready() => {
+            if session.passed.load(Ordering::SeqCst) {
+                KeyboardHookHealth::KeysPassed
+            } else {
+                KeyboardHookHealth::Ready
+            }
+        }
+        _ => KeyboardHookHealth::Unavailable,
+    }
+}
+
+/// Whether this process still holds any exam protection: the keyboard hook (the
+/// one setup leaves on included), the window and process guard, or the
+/// clipboard monitor. Reads memory only.
+pub fn protections_active() -> bool {
+    SHIELD_ACTIVE.load(Ordering::SeqCst)
+        || CLIPBOARD_ACTIVE.load(Ordering::SeqCst)
+        || HOOK_SESSION
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .is_some_and(|session| {
+                session.active.load(Ordering::SeqCst)
+                    || session.installed.load(Ordering::SeqCst)
+                    || session.alive.load(Ordering::SeqCst)
+            })
+}
+
 /// Passive callback evidence; renewal failure is visible as install_failed even
 /// when a previous handle remains installed as best-effort protection.
 pub fn keyboard_hook_delivery_diagnostics() -> DeliverySnapshot {
@@ -1103,13 +1042,17 @@ pub fn keyboard_hook_delivery_diagnostics() -> DeliverySnapshot {
         .unwrap_or_else(|error| error.into_inner())
         .clone();
     if let Some(session) = session {
-        hook_delivery::snapshot(
+        let mut snapshot = hook_delivery::snapshot(
             session.active.load(Ordering::SeqCst),
             session.installed.load(Ordering::SeqCst),
             session.alive.load(Ordering::SeqCst),
             session.starting.load(Ordering::SeqCst),
             session.failed.load(Ordering::SeqCst),
-        )
+        );
+        if session.ready() && session.passed.load(Ordering::SeqCst) {
+            snapshot.status = DeliveryStatus::KeysPassed;
+        }
+        snapshot
     } else {
         hook_delivery::snapshot(false, false, false, false, false)
     }
@@ -1147,8 +1090,8 @@ pub fn disable_keyboard_intercept() {
 type InjectedInputCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 static INJECTED_EVENT_CALLBACK: OnceLock<InjectedInputCallback> = OnceLock::new();
 
-/// Epoch-millis of the last injected-input event we emitted (0 = none yet). Used
-/// to throttle emission to one event per second.
+/// When the last injected-input event was emitted, in milliseconds since the
+/// computer started (0 = none yet). Throttles emission to one event per second.
 static INJECTED_LAST_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Register the host callback invoked when an injected keystroke is blocked.
@@ -1169,14 +1112,13 @@ where
 /// an FFI callback escalates to a process abort, so it is contained with
 /// catch_unwind and never allowed to take down the exam app.
 fn emit_injected_input_event(kind: &str, detail: &str) {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use windows::Win32::System::SystemInformation::GetTickCount64;
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+    // Not the clock of the computer: set back, it would hold every report until
+    // it has caught up again.
+    let now = unsafe { GetTickCount64() }.max(1);
     let last = INJECTED_LAST_MS.load(Ordering::SeqCst);
-    if now.saturating_sub(last) < 1000 {
+    if last != 0 && now.saturating_sub(last) < 1000 {
         return; // throttle: at most one emit per second
     }
     INJECTED_LAST_MS.store(now, Ordering::SeqCst);
@@ -1681,97 +1623,99 @@ static NETWORK_GATE: TerminalGate = TerminalGate::new();
 /// Restrict this executable's outbound destinations without overlapping blocks
 /// and allows: explicit Windows firewall blocks always take precedence.
 /// The verified private WebView2 image is covered by the same policy.
-/// The global outbound policy remains unchanged.
+/// The global outbound policy remains unchanged. Rules already in force are
+/// replaced without a moment in which the network is open.
 pub fn enable_network_lockdown(
     allowed_ips: &[String],
     runtime: &VerifiedRuntime,
-) -> Result<(), String> {
+) -> Result<(), NotInstalled> {
     if !instance::owns_instance() {
-        return Err("Windows firewall changes require instance ownership".into());
+        return Err(NotInstalled::as_before(
+            "Windows firewall changes require instance ownership",
+        ));
     }
-    // Validate before removing any existing policy.
-    let plan = firewall_policy::plan(allowed_ips)?;
-    let _policy_owner = NETWORK_GATE
-        .enter()
-        .ok_or("Windows firewall lockdown cannot start during shutdown")?;
-    runtime.revalidate_layout()?;
+    let plan = firewall_policy::plan(allowed_ips).map_err(NotInstalled::as_before)?;
+    let _policy_owner = NETWORK_GATE.enter().ok_or_else(|| {
+        NotInstalled::as_before("Windows firewall lockdown cannot start during shutdown")
+    })?;
+    runtime
+        .revalidate_layout()
+        .map_err(NotInstalled::as_before)?;
     // Firewall program identities use DOS paths; canonicalize returns the
     // extended-length prefix, which is not part of the executable identity.
     let native_path = runtime.app_image.to_string_lossy();
     let browser_path = runtime.browser_image.to_string_lossy();
     let native = native_path.strip_prefix(r"\\?\").unwrap_or(&native_path);
     let browser = browser_path.strip_prefix(r"\\?\").unwrap_or(&browser_path);
-    firewall_policy::install_programs_with(
-        &plan,
-        &[(native, ""), (browser, "_WEBVIEW2")],
-        disable_network_lockdown_unlocked,
-        |program, action, name, addresses| {
-            let program_arg = format!("program=\"{program}\"");
-            let output = hidden_command("netsh")
-                .args([
-                    "advfirewall",
-                    "firewall",
-                    "add",
-                    "rule",
-                    &format!("name={name}"),
-                    "dir=out",
-                    &format!("action={action}"),
-                    "enable=yes",
-                    "profile=any",
-                    &format!("remoteip={addresses}"),
-                    &program_arg,
-                ])
-                .bounded_output()
-                .map_err(|error| error.to_string())?;
-            if output.status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "netsh {action} failed: {} {}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                ))
-            }
-        },
-        || {
-            // A timed-out creation may have exhausted this thread's budget.
-            // Give verified rollback its own bounded cleanup worker.
-            std::thread::spawn(disable_network_lockdown_unlocked)
-                .join()
-                .unwrap_or_else(|_| Err("Windows firewall rollback worker failed".into()))
-        },
-    )
+    let (native, browser) = (native.to_owned(), browser.to_owned());
+    // Entry waits eight seconds for all of this.
+    let limit = std::time::Duration::from_secs(5);
+    firewall_com::bounded(&FIREWALL_TURN, limit, move |work| {
+        let programs = [(native.as_str(), ""), (browser.as_str(), "_WEBVIEW2")];
+        let mut firewall = firewall_com::WindowsFirewall::open()?;
+        // Rules that change nothing are the same as rules that cannot be made.
+        let problem = firewall.problem();
+        if let Some(problem) = problem.map_or_else(Some, |found| found.map(|p| p.to_string())) {
+            return Ok(Err(NotInstalled::as_before(problem)));
+        }
+        Ok(firewall_policy::replace(
+            &plan,
+            &programs,
+            &mut firewall,
+            || work.commit(),
+        ))
+    })
+    // Given up on, so nobody knows yet how it ends.
+    .unwrap_or_else(|reason| Err(NotInstalled::halfway(reason)))
 }
 
+/// Whether the exam rules have an effect right now: the firewall can be switched
+/// off or not answer, a policy can ignore them, and another firewall can have
+/// taken over. `allowed` is what the rules let through. Changes nothing.
+pub fn network_lockdown_state(allowed: &[String]) -> FirewallAnswer {
+    let (reported, other) =
+        match ask_firewall(|firewall| Ok((firewall.problem()?, firewall_com::replacement()))) {
+            Ok((problem, other)) => (Ok(problem), other),
+            Err(error) => (Err(error), None),
+        };
+    // Outside the time limit of the question: a slow network is not a firewall
+    // that does not answer.
+    let reach = firewall_probe::check(allowed);
+    firewall_state::answer(reported, other, reach)
+}
+
+/// What stands in the way of the exam rules before the exam, in words for the
+/// candidate, or `None`. Changes nothing.
+pub fn firewall_advice() -> Option<&'static str> {
+    match ask_firewall(|firewall| firewall.problem()) {
+        Ok(None) => None,
+        Ok(problem) => Some(firewall_state::advice(problem)),
+        Err(_) => Some(firewall_state::advice(None)),
+    }
+}
+
+fn ask_firewall<T: Send + 'static>(
+    question: impl FnOnce(&firewall_com::WindowsFirewall) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    // A turn of its own, so a question never keeps a change waiting.
+    static QUESTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    firewall_com::bounded(&QUESTION, std::time::Duration::from_secs(5), |_| {
+        question(&firewall_com::WindowsFirewall::open()?)
+    })
+}
+
+/// One change of the firewall at a time, also after its caller has given up.
+static FIREWALL_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+mod firewall_com;
+pub use firewall_policy::NotInstalled;
 mod firewall_policy;
+mod firewall_probe;
 mod firewall_recovery;
+mod firewall_state;
+pub use firewall_state::{FirewallAnswer, FirewallChange, FirewallWatch};
 mod private_webview;
 pub use private_webview::{prepare_private_runtime, VerifiedRuntime};
-
-// Read actual INetFwRule.Name values, not localized netsh display text. Keep COM
-// enumeration in a bounded child so a stalled firewall service cannot strand
-// the app's worker. Filter complete names before serialization to bound output;
-// -InputObject preserves an array for zero, one, or multiple matching rules.
-const FIREWALL_INVENTORY_SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-try {
-    $policy = New-Object -ComObject HNetCfg.FwPolicy2
-    $names = @(foreach ($rule in $policy.Rules) {
-        $name = [string]$rule.Name
-        if ([string]::Equals($name, 'AMS_PROCTOR_BLOCK_ALL', [StringComparison]::OrdinalIgnoreCase) -or
-            [string]::Equals($name, 'AMS_PROCTOR_ALLOW', [StringComparison]::OrdinalIgnoreCase) -or
-            [string]::Equals($name, 'AMS_PROCTOR_BLOCK_ALL_WEBVIEW2', [StringComparison]::OrdinalIgnoreCase) -or
-            [string]::Equals($name, 'AMS_PROCTOR_ALLOW_WEBVIEW2', [StringComparison]::OrdinalIgnoreCase)) {
-            $name
-        }
-    })
-    [Console]::WriteLine((ConvertTo-Json -InputObject $names -Compress))
-    exit 0
-} catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
-    exit 1
-}
-"#;
 
 /// Remove AMS firewall rules and verify their absence before reporting recovery.
 pub fn disable_network_lockdown() -> Result<(), String> {
@@ -1790,39 +1734,10 @@ pub fn close_network_lockdown_on_exit() -> Result<(), String> {
     disable_network_lockdown_unlocked()
 }
 
-// The public operation retains NETWORK_GATE through installation and
-// rollback, including when the bounded rollback runs on a separate worker.
 fn disable_network_lockdown_unlocked() -> Result<(), String> {
-    let _budget = Budget::new(std::time::Duration::from_secs(8));
-    firewall_recovery::cleanup(
-        |name| {
-            hidden_command("netsh")
-                .args([
-                    "advfirewall",
-                    "firewall",
-                    "delete",
-                    "rule",
-                    &format!("name={name}"),
-                ])
-                .bounded_output()
-                .map(|_| ())
-                .map_err(|error| format!("Cannot delete firewall rule: {error}"))
-        },
-        || {
-            let output = hidden_command("powershell.exe")
-                .args([
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    FIREWALL_INVENTORY_SCRIPT,
-                ])
-                .bounded_checked_output()
-                .map_err(|error| format!("Cannot verify firewall recovery: {error}"))?;
-            String::from_utf8(output.stdout)
-                .map_err(|error| format!("Invalid firewall inventory encoding: {error}"))
-        },
-    )
+    firewall_com::bounded(&FIREWALL_TURN, std::time::Duration::from_secs(8), |_| {
+        firewall_recovery::cleanup(&mut firewall_com::WindowsFirewall::open()?)
+    })
 }
 
 /// Returns true if `name` (without .exe) is in the Windows RESTRICTED list.
@@ -1834,30 +1749,44 @@ pub fn is_restricted_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod advisory_tests {
-    use super::{advisory_in, ADVISORY, RESTRICTED};
+    use super::{advisory_in, restricted_in, running_programs, ADVISORY, RESTRICTED};
 
-    /// Real `tasklist /FO CSV /NH` output: Discord runs six processes.
-    const SIX_DISCORDS: &str = concat!(
-        "\"Discord.exe\",\"1234\",\"Console\",\"1\",\"180,000 K\"\n",
-        "\"Discord.exe\",\"1235\",\"Console\",\"1\",\"90,000 K\"\n",
-        "\"Discord.exe\",\"1236\",\"Console\",\"1\",\"60,000 K\"\n",
-        "\"Discord.exe\",\"1237\",\"Console\",\"1\",\"50,000 K\"\n",
-        "\"Discord.exe\",\"1238\",\"Console\",\"1\",\"40,000 K\"\n",
-        "\"Discord.exe\",\"1239\",\"Console\",\"1\",\"30,000 K\"\n",
-        "\"explorer.exe\",\"900\",\"Console\",\"1\",\"20,000 K\"\n",
-    );
+    fn programs(names: &[&str]) -> Vec<(String, u32)> {
+        (names.iter().map(|name| name.to_string()).zip(1..)).collect()
+    }
 
     #[test]
     fn one_entry_per_app_however_many_processes_it_runs() {
         // The dialog used to read "discord, discord, discord, discord,
         // discord, discord" from exactly this.
-        assert_eq!(advisory_in(SIX_DISCORDS), vec!["discord".to_string()]);
+        let mut running = vec!["discord.exe"; 6];
+        running.push("explorer.exe");
+        assert_eq!(
+            advisory_in(&programs(&running)),
+            vec!["discord".to_string()]
+        );
     }
 
     #[test]
     fn an_unlisted_process_is_not_reported() {
-        assert!(advisory_in("\"explorer.exe\",\"900\",\"Console\",\"1\",\"20,000 K\"").is_empty());
-        assert!(advisory_in("").is_empty());
+        assert!(advisory_in(&programs(&["explorer.exe"])).is_empty());
+        assert!(advisory_in(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_restricted_program_is_found_with_its_id() {
+        let running = programs(&["explorer.exe", RESTRICTED[0], "not-obs64.exe"]);
+        let found = restricted_in(&running);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name.as_str(), found[0].pid), (RESTRICTED[0], 2));
+    }
+
+    #[test]
+    fn windows_lists_this_very_program_without_starting_another() {
+        let this = std::env::current_exe().unwrap();
+        let name = this.file_name().unwrap().to_string_lossy().to_lowercase();
+        let running = running_programs().unwrap();
+        assert!(running.contains(&(name, std::process::id())), "{running:?}");
     }
 
     #[test]
@@ -1875,7 +1804,7 @@ mod advisory_tests {
 
 #[cfg(test)]
 mod restricted_process_tests {
-    use super::{is_restricted_name, CAPTURE_PROCESSES, RESTRICTED};
+    use super::{is_restricted_name, RESTRICTED};
 
     #[test]
     fn generic_nvidia_container_is_not_restricted_regardless_of_case() {
@@ -1883,7 +1812,6 @@ mod restricted_process_tests {
             assert!(!is_restricted_name(name), "{name} should not be restricted");
         }
         assert!(!RESTRICTED.contains(&"nvcontainer.exe"));
-        assert!(!CAPTURE_PROCESSES.contains(&"nvcontainer.exe"));
     }
 
     #[test]
@@ -1891,7 +1819,33 @@ mod restricted_process_tests {
         for name in ["nvcapture", "NvCapture", "nvsphelper64", "NVSPHELPER64"] {
             assert!(is_restricted_name(name), "{name} should be restricted");
         }
-        assert!(CAPTURE_PROCESSES.contains(&"nvcapture.exe"));
+    }
+
+    /// What blocks before the exam is told by name when it starts later.
+    #[test]
+    fn what_blocks_before_the_exam_is_on_the_shared_list() {
+        use crate::program_watch::list::{find, Named, System};
+        // These also run by themselves, as parts of Windows or of a graphics driver,
+        // or help somebody to type.
+        let left_out = [
+            "rdpclip.exe",
+            "nvcapture.exe",
+            "nvsphelper64.exe",
+            "gamebarpresencewriter.exe",
+            "gamebar.exe",
+            "xboxgameoverlay.exe",
+            "autohotkey.exe",
+            "autohotkey64.exe",
+        ];
+        for name in RESTRICTED {
+            let named = Named {
+                names: vec![name],
+                second_sign: true,
+                ..Named::default()
+            };
+            let listed = find(System::Windows, &named).filter(|listed| listed.confirmed);
+            assert_eq!(listed.is_none(), left_out.contains(name), "{name}");
+        }
     }
 
     #[test]
@@ -1947,6 +1901,23 @@ static CLIPBOARD_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// startup (before it has entered GetMessageW) still tears down cleanly instead
 /// of leaking the thread with a lost WM_QUIT.
 static CLIPBOARD_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// The process of WebView2 that copies for the exam page, or 0.
+static EXAM_BROWSER: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_exam_browser(pid: u32) {
+    EXAM_BROWSER.store(pid, Ordering::SeqCst);
+}
+
+/// The process a window belongs to, or 0.
+fn process_of(window: windows::Win32::Foundation::HWND) -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0;
+    if !window.0.is_null() {
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    }
+    pid
+}
 
 /// Register the host callback invoked on every classified clipboard event.
 ///
@@ -2099,6 +2070,7 @@ unsafe extern "system" fn clipboard_wndproc(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
+    use clipboard_policy::Format;
     use windows::Win32::Foundation::{HWND, LRESULT};
     use windows::Win32::System::DataExchange::{
         GetClipboardOwner, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
@@ -2116,7 +2088,11 @@ unsafe extern "system" fn clipboard_wndproc(
         }
 
         let exam = HWND(CLIPBOARD_EXAM_HWND.load(Ordering::SeqCst) as *mut _);
-        let owner_is_exam = GetClipboardOwner().unwrap_or_default() == exam;
+        let owner_is_exam = clipboard_policy::from_exam(
+            process_of(GetClipboardOwner().unwrap_or_default()),
+            std::process::id(),
+            EXAM_BROWSER.load(Ordering::SeqCst),
+        );
         let fg = GetForegroundWindow();
         let foreground_is_exam = !fg.0.is_null() && fg == exam;
         // A genuinely-different app is focused (non-null AND not the exam). NULL
@@ -2125,23 +2101,16 @@ unsafe extern "system" fn clipboard_wndproc(
         let foreground_other_app = !fg.0.is_null() && fg != exam;
 
         // Metadata only, never OpenClipboard to read contents.
-        let fmt = if IsClipboardFormatAvailable(CF_BITMAP.0 as u32).is_ok()
+        let (fmt, format) = if IsClipboardFormatAvailable(CF_BITMAP.0 as u32).is_ok()
             || IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok()
         {
-            "image"
+            ("image", Format::Image)
         } else if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok() {
-            "text"
+            ("text", Format::Text)
         } else {
-            "other"
+            ("other", Format::Other)
         };
-
-        let (kind, sev) = match fmt {
-            "image" => ("clipboard_capture_image", "high"),
-            "text" if foreground_other_app => ("clipboard_external_write", "high"),
-            "text" if !owner_is_exam => ("clipboard_write", "medium"),
-            "text" => ("clipboard_write", "info"),
-            _ => ("clipboard_write", "info"),
-        };
+        let (kind, sev) = clipboard_policy::meaning(format, owner_is_exam, foreground_other_app);
 
         let payload = serde_json::json!({
             "format": fmt,
@@ -2177,49 +2146,28 @@ pub fn observe_foreground(exam_hwnd: isize) -> (bool, bool, isize, bool, Option<
     if fg == exam {
         return (true, false, exam_hwnd, false, None);
     }
-    let name = foreground_process_name(fg);
+    let path = program_identity::path_of(process_of(fg));
+    let name = path.as_deref().and_then(file_name);
     let secure = is_secure_or_system_process(name.as_deref());
-    (false, false, fg.0 as isize, secure, name)
+    // The name goes into a record, and that of a screen reader could tell about a
+    // disability.
+    let helper = path.is_some_and(|path| program_identity::may_be_a_helper(&path));
+    (
+        false,
+        false,
+        fg.0 as isize,
+        secure,
+        name.filter(|_| !helper),
+    )
 }
 
 /// Lowercased image file name (e.g. "chrome.exe") of the process owning `fg`.
 fn foreground_process_name(fg: windows::Win32::Foundation::HWND) -> Option<String> {
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    file_name(&program_identity::path_of(process_of(fg))?)
+}
 
-    let mut pid = 0u32;
-    unsafe {
-        GetWindowThreadProcessId(fg, Some(&mut pid));
-    }
-    if pid == 0 {
-        return None;
-    }
-
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
-    let mut buf = [0u16; 260];
-    let mut len = buf.len() as u32;
-    let res = unsafe {
-        QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-    };
-    let _ = unsafe { CloseHandle(handle) };
-    if res.is_err() {
-        return None;
-    }
-
-    let full = String::from_utf16_lossy(&buf[..len as usize]);
-    full.rsplit(['\\', '/'])
-        .next()
-        .map(|s| s.to_ascii_lowercase())
+fn file_name(path: &std::path::Path) -> Option<String> {
+    Some(path.file_name()?.to_string_lossy().to_lowercase())
 }
 
 /// Secure-desktop / login-UI / UAC processes we must NEVER fight for focus
@@ -2231,11 +2179,216 @@ fn is_secure_or_system_process(name: Option<&str>) -> bool {
     )
 }
 
+/// Whether the exam window really covers the display it is on. After a change of
+/// resolution or display the window can still count as full screen and leave
+/// part of the desktop open. True when Windows does not say.
+pub fn exam_covers_display(exam_hwnd: isize) -> bool {
+    match display_and_window(exam_hwnd) {
+        Some((display, window)) => {
+            window.left <= display.left
+                && window.top <= display.top
+                && window.right >= display.right
+                && window.bottom >= display.bottom
+        }
+        None => true,
+    }
+}
+
+/// Put the exam window over its whole display again.
+pub fn cover_display(exam_hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SetWindowPos, ShowWindowAsync, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+        SW_RESTORE,
+    };
+    let exam = HWND(exam_hwnd as *mut _);
+    if unsafe { IsIconic(exam) }.as_bool() {
+        // Its place is restored with it; the next look checks that.
+        let _ = unsafe { ShowWindowAsync(exam, SW_RESTORE) };
+        return;
+    }
+    if exam_covers_display(exam_hwnd) {
+        return;
+    }
+    let Some((display, _)) = display_and_window(exam_hwnd) else {
+        return;
+    };
+    let _ = unsafe {
+        SetWindowPos(
+            exam,
+            None,
+            display.left,
+            display.top,
+            display.right - display.left,
+            display.bottom - display.top,
+            // Asynchronous: the thread of the window may be waiting for ours.
+            SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+    };
+}
+
+/// The display a window is on, or the nearest one, and the window itself.
+fn display_and_window(
+    hwnd: isize,
+) -> Option<(
+    windows::Win32::Foundation::RECT,
+    windows::Win32::Foundation::RECT,
+)> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let hwnd = HWND(hwnd as *mut _);
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut window = RECT::default();
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        GetWindowRect(hwnd, &mut window).ok()?;
+    }
+    Some((info.rcMonitor, window))
+}
+
+/// What [`crate::surroundings`] compares from one look to the next.
+pub fn surroundings() -> crate::surroundings::Moment {
+    use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CMONITORS, SM_REMOTESESSION,
+    };
+    let up_ms = up_ms();
+    let mut awake = 0;
+    // In units of 100 ns. Without an answer nothing counts as asleep.
+    let known = unsafe { QueryUnbiasedInterruptTime(&mut awake) }.as_bool();
+    // Not between the two clocks: this can take a moment.
+    let (mirrored, mirrored_for_certain) = displays::copies();
+    crate::surroundings::Moment {
+        up_ms,
+        awake_ms: if known { awake / 10_000 } else { up_ms },
+        displays: unsafe { GetSystemMetrics(SM_CMONITORS) }.max(0) as u32,
+        mirrored,
+        mirrored_for_certain,
+        page_saw_extra_ms: displays::page_saw_extra_ms(),
+        remote: unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0,
+    }
+}
+
+/// Milliseconds since the computer started, the time asleep included.
+fn up_ms() -> u64 {
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
+}
+
 /// One gentle attempt to pull the exam window to the foreground.
 pub fn set_exam_foreground(exam_hwnd: isize) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
     let _ = unsafe { SetForegroundWindow(HWND(exam_hwnd as *mut _)) };
+}
+
+#[cfg(test)]
+mod injected_input_tests {
+    use super::*;
+
+    /// Setting the clock of the computer back must not hold the next report.
+    #[test]
+    fn reports_are_spaced_by_the_time_since_the_start_of_the_computer() {
+        use windows::Win32::System::SystemInformation::GetTickCount64;
+        emit_injected_input_event("injected_input", "test");
+        let last = INJECTED_LAST_MS.load(Ordering::SeqCst);
+        assert!(last != 0 && last <= unsafe { GetTickCount64() });
+    }
+}
+
+#[cfg(test)]
+mod exam_window_tests {
+    use super::{cover_display, display_and_window, exam_covers_display, surroundings};
+    use std::time::{Duration, Instant};
+    use windows::core::w;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, SetWindowPos, ShowWindow,
+        MSG, PM_REMOVE, SWP_NOZORDER, SW_MINIMIZE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    };
+
+    fn until_it_covers(window: HWND) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let mut message = MSG::default();
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&message) };
+            }
+            if exam_covers_display(window.0 as isize) {
+                return true;
+            }
+            cover_display(window.0 as isize);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// As after a change of resolution: the window keeps its former size.
+    #[test]
+    fn a_window_that_lost_its_size_or_was_minimised_covers_the_display_again() {
+        let style = WS_POPUP | WS_VISIBLE;
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("AMS test"),
+                style,
+                0,
+                0,
+                64,
+                48,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let raw = window.0 as isize;
+        let small = exam_covers_display(raw);
+        let grew = until_it_covers(window);
+        let (display, _) = display_and_window(raw).unwrap();
+        let (wide, high) = (display.right - display.left, display.bottom - display.top);
+        // A pixel less is not enough.
+        unsafe { SetWindowPos(window, None, 0, 0, wide - 1, high, SWP_NOZORDER) }.unwrap();
+        let shrunk = exam_covers_display(raw);
+        let grew_again = until_it_covers(window);
+        let _ = unsafe { ShowWindow(window, SW_MINIMIZE) };
+        let minimised = exam_covers_display(raw);
+        let restored = until_it_covers(window);
+        unsafe { DestroyWindow(window) }.unwrap();
+        assert!(!small && grew, "a small window: {small}, {grew}");
+        assert!(!shrunk && grew_again, "a pixel: {shrunk}, {grew_again}");
+        assert!(!minimised && restored, "{minimised}, {restored}");
+        // No window any more: nothing to put right, and no panic.
+        assert!(exam_covers_display(raw));
+        cover_display(raw);
+    }
+
+    #[test]
+    fn windows_answers_every_question_about_the_surroundings() {
+        let first = surroundings();
+        std::thread::sleep(Duration::from_millis(300));
+        let second = surroundings();
+        assert!(first.displays >= 1, "{first:?}");
+        assert!(first.awake_ms > 0 && first.awake_ms <= first.up_ms + 100);
+        for (before, now) in [
+            (first.up_ms, second.up_ms),
+            (first.awake_ms, second.awake_ms),
+        ] {
+            assert!(now >= before + 200, "{first:?}, {second:?}");
+        }
+        let mut watch = crate::surroundings::Surroundings::new(first);
+        assert_eq!(watch.look(second, 300), []);
+    }
 }
 
 #[cfg(test)]
@@ -2260,91 +2413,5 @@ mod hidden_command_tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
-    }
-}
-
-#[cfg(test)]
-mod display_tests {
-    use super::resolve_monitor_count;
-
-    #[test]
-    fn first_positive_read_short_circuits() {
-        let mut calls = 0;
-        let count = resolve_monitor_count(
-            3,
-            || {
-                calls += 1;
-                2
-            },
-            |_| {},
-        );
-        assert_eq!(count, 2);
-        assert_eq!(calls, 1); // no further reads after a good one
-    }
-
-    #[test]
-    fn retries_absorb_a_transient_zero() {
-        let mut reads = [0, 0, 3].into_iter();
-        let count = resolve_monitor_count(3, || reads.next().unwrap(), |_| {});
-        assert_eq!(count, 3);
-    }
-
-    #[test]
-    fn persistent_failure_yields_zero_sentinel() {
-        let count = resolve_monitor_count(3, || 0, |_| {});
-        assert_eq!(count, 0);
-    }
-
-    #[test]
-    fn negative_reads_are_treated_as_failure() {
-        let count = resolve_monitor_count(2, || -1, |_| {});
-        assert_eq!(count, 0);
-    }
-}
-
-#[cfg(test)]
-mod firewall_inventory_query_tests {
-    use super::{hidden_command, CommandDeadlineExt, FIREWALL_INVENTORY_SCRIPT};
-
-    // Execute the production serialization/filtering in Windows PowerShell,
-    // replacing only its COM data source. Never inspect or mutate host rules.
-    fn mock_inventory(source: &str) -> std::process::Output {
-        let factory = "$policy = New-Object -ComObject HNetCfg.FwPolicy2";
-        assert!(FIREWALL_INVENTORY_SCRIPT.contains(factory));
-        let script = FIREWALL_INVENTORY_SCRIPT.replace(factory, source);
-        // Allow for cold PowerShell startup on shared CI runners.
-        hidden_command("powershell.exe")
-            .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &script,
-            ])
-            .bounded_output_with_timeout(std::time::Duration::from_secs(30))
-            .expect("mock inventory script must finish")
-    }
-
-    #[test]
-    fn powershell_inventory_preserves_zero_one_and_multiple_name_arrays() {
-        for (rules, expected) in [
-            ("@()", vec![]),
-            ("@([pscustomobject]@{Name='ams_proctor_allow'})", vec!["ams_proctor_allow"]),
-            ("@([pscustomobject]@{Name='AMS_PROCTOR_ALLOW'}, [pscustomobject]@{Name='AMS_PROCTOR_BLOCK_ALL'})", vec!["AMS_PROCTOR_ALLOW", "AMS_PROCTOR_BLOCK_ALL"]),
-            ("@([pscustomobject]@{Name='AMS_PROCTOR_ALLOW_WEBVIEW2'}, [pscustomobject]@{Name='AMS_PROCTOR_BLOCK_ALL_WEBVIEW2'})", vec!["AMS_PROCTOR_ALLOW_WEBVIEW2", "AMS_PROCTOR_BLOCK_ALL_WEBVIEW2"]),
-            ("@([pscustomobject]@{Name='AMS_PROCTOR_ALLOW (backup)'}, [pscustomobject]@{Name='Other'; Description='AMS_PROCTOR_ALLOW'})", vec![]),
-        ] {
-            let output = mock_inventory(&format!("$policy = [pscustomobject]@{{Rules={rules}}}"));
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            let names: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(names, expected);
-        }
-    }
-
-    #[test]
-    fn powershell_inventory_failure_does_not_serialize_an_empty_success() {
-        let output = mock_inventory("throw 'mock inventory unavailable'");
-        assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
     }
 }

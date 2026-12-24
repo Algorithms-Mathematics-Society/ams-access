@@ -11,6 +11,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     environment: microsoft-store
+    env:
+      # build.rs then refuses the end-to-end test feature.
+      AMS_RELEASE_BUILD: "1"
 
     steps:
       - name: Checkout
@@ -50,8 +53,10 @@ jobs:
 
       - name: Build Windows application
         working-directory: apps/desktop
-        # A Store package must be asInvoker. Never set AMS_FIREWALL here.
-        run: pnpm tauri build --target x86_64-pc-windows-msvc
+        # A Store package must be asInvoker. Never set AMS_FIREWALL here. Without
+        # the default features there is no in-app updater: the Store updates its
+        # own packages.
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --config src-tauri/tauri.store.conf.json -- --no-default-features
 
       - name: Validate Partner Center identity
         shell: pwsh

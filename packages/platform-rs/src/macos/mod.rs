@@ -7,39 +7,62 @@
 //! VM detection: `kern.hv_vmm_present` + `system_profiler SPHardwareDataType` + `ioreg`.
 
 use crate::process_runner::{Budget, CommandDeadlineExt};
+use crate::program_watch::Look;
 use block2::RcBlock;
 use core_rs::exam::{CloseAppsResult, KeyboardInterceptResult, LockdownConfig, ProcessScanResult};
 use std::ffi::c_void;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 mod allowlist;
+use crate::network_record;
+mod app_setup;
+mod boot_session;
 mod deferred_job;
 mod displays;
+mod dns_servers;
 pub mod instance;
 mod keyboard_policy;
+mod kiosk_rules;
 mod kiosk_window;
+mod leaving;
+mod nat64;
 mod network_path;
+mod overlay_rules;
+mod overlay_scan;
 mod power;
 mod power_registration;
+mod relaunch;
 mod remote_access;
+mod state_lock;
 mod system_settings;
+mod tap_witness;
 mod watchdog;
 
-pub use allowlist::{enable_and_follow, resolve_allowlist};
-pub use displays::{scan_displays, DisplayReport};
+pub use allowlist::{enable_and_follow, keep_trying, resolve_allowlist};
+pub use app_setup::prepare_app;
+use boot_session::{boot_session, same_boot};
+pub use displays::{page_counted_displays, scan_displays, DisplayReport};
 pub use kiosk_window::{
-    apply_kiosk, engage_simple_fullscreen, reapply_kiosk_later, restore_kiosk_window,
-    simple_fullscreen_engaged, top_safe_inset, wait_native_fullscreen_exit,
+    apply_kiosk, engage_simple_fullscreen, follow_display_changes, main_window_moved,
+    reapply_kiosk_later, restore_kiosk_window, simple_fullscreen_engaged, top_safe_inset,
+    wait_native_fullscreen_exit,
 };
 pub use network_path::network_path_warnings;
 pub use power::{install_power_observers, set_power_event_callback};
+pub use relaunch::reopen_after_exit;
 pub use system_settings::{restore_status, RestoreStatus, UnrestoredSetting};
 pub use watchdog::helper_mode_from_args;
 
 pub fn battery_status() -> Option<crate::BatteryStatus> {
-    let output = Command::new("pmset").args(["-g", "batt"]).output().ok()?;
+    // Only for display: a failure here is no failure of a check.
+    let output = crate::process_runner::optional(|| {
+        Command::new("/usr/bin/pmset")
+            .args(["-g", "batt"])
+            .bounded_output()
+    })
+    .ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let percentage = text
         .split_whitespace()
@@ -215,6 +238,9 @@ static LIVE_TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 // Set by the callback after such a re-enable; the watchdog reports it, since
 // the callback must not do anything slow.
 static TAP_REENABLED_IN_CALLBACK: AtomicBool = AtomicBool::new(false);
+/// Keys the tap was called for, whatever became of them. See `tap_witness`.
+static TAP_KEYS: AtomicU32 = AtomicU32::new(0);
+static OWED_SPACE: keyboard_policy::OwedSpace = keyboard_policy::OwedSpace::new();
 static LOCKDOWN_CONFIG: Mutex<Option<LockdownConfig>> = Mutex::new(None);
 // Ensures the Accessibility consent dialog / System Settings deep-link fires at
 // most once per app run, readiness rescans must not spam Settings windows.
@@ -293,6 +319,62 @@ fn emit_lockdown_notice(kind: &str, detail: &str) {
     }
 }
 
+type RecordCallback = Box<dyn Fn(&str, &str, serde_json::Value) + Send + Sync>;
+static RECORD_CALLBACK: OnceLock<RecordCallback> = OnceLock::new();
+
+/// Sink for what only staff read: written down with its evidence, never sent to
+/// the page. Same rules as the violation callback.
+pub fn set_lockdown_record_callback<F>(callback: F)
+where
+    F: Fn(&str, &str, serde_json::Value) + Send + Sync + 'static,
+{
+    let _ = RECORD_CALLBACK.set(Box::new(callback));
+}
+
+fn emit_lockdown_record(kind: &str, detail: &str, evidence: serde_json::Value) {
+    eprintln!("AMS Access: {kind}: {detail}");
+    if let Some(callback) = RECORD_CALLBACK.get() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            callback(kind, detail, evidence)
+        }));
+    }
+}
+
+type LookCallback = Box<dyn Fn(Look, bool) -> bool + Send + Sync>;
+static LOOK_CALLBACK: OnceLock<LookCallback> = OnceLock::new();
+
+/// Takes what each look at the programs and windows found during the lockdown, and
+/// whether a second account is signed in, which is said once. The app decides what is
+/// worth telling staff, and says whether they are told what the exam was just left for.
+pub fn set_look_callback<F>(callback: F)
+where
+    F: Fn(Look, bool) -> bool + Send + Sync + 'static,
+{
+    let _ = LOOK_CALLBACK.set(Box::new(callback));
+}
+
+fn emit_look(look: Look, other_account: bool) -> bool {
+    let Some(callback) = LOOK_CALLBACK.get() else {
+        return false;
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        callback(look, other_account)
+    }))
+    .unwrap_or(false)
+}
+
+/// Whether somebody else is signed in at the screen of this Mac as well.
+fn second_account_signed_in() -> bool {
+    Command::new("/usr/bin/who")
+        .bounded_output()
+        .is_ok_and(|output| overlay_rules::other_account(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Ask a listed program to quit. It may ask about unsaved work or refuse.
+pub fn ask_program_to_quit(key: &str) -> bool {
+    overlay_scan::ask_to_quit(key)
+}
+
 fn lockdown_active() -> bool {
     LOCKDOWN_ACTIVE.load(Ordering::SeqCst)
 }
@@ -336,6 +418,8 @@ fn caffeinate_pid() -> &'static Mutex<Option<u32>> {
 
 // CGEventField numeric constants
 const CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+// kCGKeyboardEventAutorepeat, 1 for the repeats of a key held down
+const CG_KEYBOARD_EVENT_AUTOREPEAT: u32 = 8;
 
 // CGEventType numeric values
 const CG_EVENT_KEY_DOWN: u32 = 10;
@@ -357,17 +441,14 @@ const K_CG_SESSION_EVENT_TAP: u32 = 1;
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
 // CGEventTapOptions, 0 = active intercepting tap (not passive observer)
 const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
-// CGEventType values for trackpad gesture events (matches NSEventType* values)
-const CG_EVENT_GESTURE: u32 = 29; // NSEventTypeGesture , begin/end of any gesture
-const CG_EVENT_SWIPE: u32 = 31; // NSEventTypeSwipe   , 3/4-finger space-switch swipe
 
-// CGEventMask bits, keyboard + gesture/swipe (so the tap sees swipes too)
+// What the tap receives. Keys only: moving, clicking, scrolling and the trackpad
+// gestures (event types 29 to 34) never pass through this process, so no fault or
+// delay here can take the pointer from the candidate. Swipes between Spaces and
+// Mission Control are held back by the presentation options, see kiosk_window.rs.
 const KB_EVENT_MASK: u64 =
     (1u64 << CG_EVENT_KEY_DOWN) | (1u64 << CG_EVENT_KEY_UP) | (1u64 << CG_EVENT_FLAGS_CHANGED);
-const FULL_LOCK_MASK: u64 = KB_EVENT_MASK
-    | (1u64 << CG_EVENT_GESTURE)
-    | (1u64 << CG_EVENT_SWIPE)
-    | (1u64 << CG_EVENT_SYSTEM_DEFINED);
+const FULL_LOCK_MASK: u64 = KB_EVENT_MASK | (1u64 << CG_EVENT_SYSTEM_DEFINED);
 
 use keyboard_policy::{FLAG_CMD, FLAG_CTRL, FLAG_OPT, FLAG_SHIFT, VK_FN};
 
@@ -399,6 +480,9 @@ extern "C" {
         user_info: *mut c_void,
     ) -> *mut c_void;
     fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+    fn CGEventTapPostEvent(proxy: *mut c_void, event: *mut c_void);
+    fn CGEventSetFlags(event: *mut c_void, flags: u64);
+    fn CGEventSourceCounterForEventType(state: i32, event_type: u32) -> u32;
     fn CGEventGetIntegerValueField(event: *mut c_void, field: u32) -> i64;
     fn CGEventGetFlags(event: *mut c_void) -> u64;
     fn CGEventCreateKeyboardEvent(source: *mut c_void, keycode: u16, key_down: bool)
@@ -444,6 +528,11 @@ extern "C" {
     fn CFNumberGetValue(number: *const c_void, number_type: i64, value: *mut c_void) -> bool;
 }
 
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -486,7 +575,7 @@ extern "C" {
 /// fails OPEN, passing the event through rather than killing the exam app or
 /// leaving the candidate with a frozen keyboard.
 unsafe extern "C" fn kb_tap_callback(
-    _proxy: *mut c_void,
+    proxy: *mut c_void,
     event_type: u32,
     event: *mut c_void,
     _user_info: *mut c_void,
@@ -504,12 +593,48 @@ unsafe extern "C" fn kb_tap_callback(
         }
         return event;
     }
+    if event_type == CG_EVENT_KEY_DOWN {
+        TAP_KEYS.fetch_add(1, Ordering::Relaxed);
+    }
     let decision = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        type_owed_space(proxy, event_type, event);
         kb_tap_should_block(event_type, event)
     }));
     match decision {
         Ok(true) => std::ptr::null_mut(),
         Ok(false) | Err(_) => event,
+    }
+}
+
+/// Type the space that a dropped Option+Space stood for, before `event`. It is a
+/// whole press without modifiers, so it is no shortcut and nothing is held. Events
+/// posted here do not come back to this tap.
+unsafe fn type_owed_space(proxy: *mut c_void, event_type: u32, event: *mut c_void) {
+    if !matches!(
+        event_type,
+        CG_EVENT_KEY_DOWN | CG_EVENT_KEY_UP | CG_EVENT_FLAGS_CHANGED
+    ) || !INTERCEPT_ACTIVE.load(Ordering::Relaxed)
+        || !LOCKDOWN_ACTIVE.load(Ordering::Relaxed)
+    {
+        return;
+    }
+    let key = (event_type == CG_EVENT_KEY_DOWN).then(|| {
+        (
+            CGEventGetIntegerValueField(event, CG_KEYBOARD_EVENT_KEYCODE),
+            CGEventGetIntegerValueField(event, CG_KEYBOARD_EVENT_AUTOREPEAT) != 0,
+        )
+    });
+    if !OWED_SPACE.due(key, CGEventGetFlags(event)) {
+        return;
+    }
+    for down in [true, false] {
+        let space =
+            CGEventCreateKeyboardEvent(std::ptr::null_mut(), keyboard_policy::SPACE_BAR, down);
+        if !space.is_null() {
+            CGEventSetFlags(space, 0);
+            CGEventTapPostEvent(proxy, space);
+            CFRelease(space);
+        }
     }
 }
 
@@ -523,11 +648,6 @@ unsafe fn kb_tap_should_block(event_type: u32, event: *mut c_void) -> bool {
     // onboarding kept a tap that swallowed Cmd+Q and the rest with no test
     // running. Outside a lockdown the tap passes everything through.
     if !INTERCEPT_ACTIVE.load(Ordering::Relaxed) || !LOCKDOWN_ACTIVE.load(Ordering::Relaxed) {
-        return false;
-    }
-    // Layer 2: swallow 3/4-finger swipe and gesture events so WindowServer
-    // never sees them and cannot switch spaces or open Mission Control.
-    if event_type == CG_EVENT_SWIPE || event_type == CG_EVENT_GESTURE {
         return false;
     }
     // Media, brightness, volume and power keys. All of them, rather than
@@ -583,6 +703,8 @@ unsafe fn kb_tap_should_block(event_type: u32, event: *mut c_void) -> bool {
             if let Ok(code) = u16::try_from(kc) {
                 let bare = CGEventCreateKeyboardEvent(std::ptr::null_mut(), code, true);
                 if !bare.is_null() {
+                    // It starts with the modifiers held right now.
+                    CGEventSetFlags(bare, 0);
                     letter = typed_letter(bare);
                     CFRelease(bare);
                 }
@@ -628,10 +750,15 @@ unsafe fn typed_letter(event: *mut c_void) -> Option<u8> {
 
 /// macOS silently disables a CGEventTap when its callback is slow enough that
 /// the HID event queue overflows. This watchdog polls every 2 s and re-enables
-/// the tap if that happens. It also distinguishes that benign timeout from the
-/// hostile case, the user revoking Accessibility mid-exam, after which
-/// re-enabling fails and keys would silently flow again, and reports both
-/// through `emit_lockdown_event` so the violation/proctoring logs capture them.
+/// the tap if that happens, and reports it through `emit_lockdown_event` so the
+/// violation/proctoring logs capture it.
+///
+/// Losing the Accessibility permission is different. An active tap whose app
+/// is no longer trusted stops keyboard input for the whole Mac on macOS 15 and
+/// later, often until a forced restart (Apple developer forums, thread
+/// 844416), and setup sends candidates to that very switch. So trust is
+/// checked twice a second, and a tap without it is removed, never re-enabled.
+/// During a lockdown a new one is installed as soon as trust is back.
 ///
 /// The tap pointer is shared with the run-loop thread through a mutex-guarded
 /// cell: the cleanup path takes the pointer out under the lock before releasing
@@ -641,24 +768,29 @@ unsafe fn typed_letter(event: *mut c_void) -> Option<u8> {
 fn start_tap_watchdog(tap_cell: Arc<Mutex<Option<SendPtr>>>, generation: u64) {
     std::thread::spawn(move || {
         // Edge-triggered reporting: one event per state change, not per tick.
-        let mut revocation_reported = false;
         let mut reenable_failure_reported = false;
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            if TAP_GENERATION.load(Ordering::SeqCst) != generation
-                || !INTERCEPT_ACTIVE.load(Ordering::SeqCst)
-            {
-                break;
-            }
-
-            let trusted = unsafe { AXIsProcessTrusted() };
-            if !trusted && !revocation_reported {
-                revocation_reported = true;
-                emit_lockdown_event(
-                    "keyboard_lockdown_lost",
-                    "Accessibility permission was revoked mid-session; \
-                     keyboard intercept cannot be re-enabled until it is restored",
-                );
+            for _ in 0..4 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                if TAP_GENERATION.load(Ordering::SeqCst) != generation
+                    || !INTERCEPT_ACTIVE.load(Ordering::SeqCst)
+                {
+                    return;
+                }
+                if !unsafe { AXIsProcessTrusted() } {
+                    let desktop = lockdown_active().then(desktop_generation);
+                    if release_tap(Some(generation)) {
+                        emit_lockdown_event(
+                            "keyboard_lockdown_lost",
+                            "Accessibility permission was revoked mid-session; \
+                             keyboard intercept is off until it is restored",
+                        );
+                        if let Some(desktop) = desktop {
+                            reinstall_tap_when_trusted(desktop);
+                        }
+                    }
+                    return;
+                }
             }
 
             let Ok(cell) = tap_cell.lock() else {
@@ -669,29 +801,21 @@ fn start_tap_watchdog(tap_cell: Arc<Mutex<Option<SendPtr>>>, generation: u64) {
             };
             let mut event = None;
             unsafe {
-                if !CGEventTapIsEnabled(tap.0) {
+                if CGEventTapIsEnabled(tap.0) {
+                    reenable_failure_reported = false;
+                } else {
                     CGEventTapEnable(tap.0, true);
                     if CGEventTapIsEnabled(tap.0) {
                         event = Some((
                             "keyboard_tap_reenabled",
                             "CGEventTap was disabled by the OS and has been re-enabled",
                         ));
-                        revocation_reported = false;
                         reenable_failure_reported = false;
-                    } else if trusted && !reenable_failure_reported {
+                    } else if !reenable_failure_reported {
                         reenable_failure_reported = true;
                         event = Some((
                             "keyboard_lockdown_lost",
                             "CGEventTap was disabled and could not be re-enabled",
-                        ));
-                    }
-                } else {
-                    reenable_failure_reported = false;
-                    if trusted && revocation_reported {
-                        revocation_reported = false;
-                        event = Some((
-                            "keyboard_lockdown_restored",
-                            "Accessibility permission restored; keyboard intercept active",
                         ));
                     }
                 }
@@ -710,6 +834,66 @@ fn start_tap_watchdog(tap_cell: Arc<Mutex<Option<SendPtr>>>, generation: u64) {
             }
         }
     });
+}
+
+/// Record it when keys go past the tap although macOS calls it on. Nothing is
+/// refused or changed for it.
+fn watch_tap_keys(generation: u64) {
+    // kCGEventSourceStateHIDSystemState: the keyboards, not events of programs.
+    const HID_SYSTEM_STATE: i32 = 1;
+    let look = || tap_witness::Look {
+        // Before the count: a key between the two is then only a late one.
+        called: TAP_KEYS.load(Ordering::Relaxed),
+        counted: unsafe { CGEventSourceCounterForEventType(HID_SYSTEM_STATE, CG_EVENT_KEY_DOWN) },
+        secure: unsafe { IsSecureEventInputEnabled() } != 0,
+    };
+    std::thread::spawn(move || {
+        let mut witness = tap_witness::Witness::new(look());
+        while TAP_GENERATION.load(Ordering::SeqCst) == generation
+            && INTERCEPT_ACTIVE.load(Ordering::SeqCst)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let news = witness.look(look());
+            if !lockdown_active() {
+                continue;
+            }
+            match news {
+                tap_witness::News::Nothing => {}
+                tap_witness::News::Passing => emit_lockdown_notice(
+                    "keyboard_tap_passed",
+                    "Keys go past the keyboard protection although macOS reports it as on",
+                ),
+                tap_witness::News::Arriving => emit_lockdown_notice(
+                    "keyboard_tap_restored",
+                    "Keys reach the keyboard protection again",
+                ),
+            }
+        }
+    });
+}
+
+/// Install a fresh tap once Accessibility is granted again, for as long as the
+/// lockdown that lost it (`desktop`) is still the live one.
+fn reinstall_tap_when_trusted(desktop: u64) {
+    while owns_desktop(desktop) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if !unsafe { AXIsProcessTrusted() } || !owns_desktop(desktop) {
+            continue;
+        }
+        if !enable_keyboard_intercept().active {
+            continue;
+        }
+        if !lockdown_active() {
+            // The exam ended while the tap was being installed.
+            disable_keyboard_intercept();
+            return;
+        }
+        emit_lockdown_event(
+            "keyboard_lockdown_restored",
+            "Accessibility permission restored; keyboard intercept active",
+        );
+        return;
+    }
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -852,7 +1036,7 @@ pub fn enable_keyboard_intercept() -> KeyboardInterceptResult {
                 K_CG_HID_EVENT_TAP,
                 K_CG_HEAD_INSERT_EVENT_TAP,
                 K_CG_EVENT_TAP_OPTION_DEFAULT,
-                FULL_LOCK_MASK, // includes gesture/swipe bits for space-switch prevention
+                FULL_LOCK_MASK,
                 kb_tap_callback,
                 std::ptr::null_mut(),
             );
@@ -921,6 +1105,7 @@ pub fn enable_keyboard_intercept() -> KeyboardInterceptResult {
             let tap_cell = Arc::new(Mutex::new(Some(SendPtr(tap))));
             if !superseded {
                 start_tap_watchdog(tap_cell.clone(), generation);
+                watch_tap_keys(generation);
             }
             // Run in short slices rather than one CFRunLoopRun. The readiness
             // probe enables and immediately disables the tap, and a
@@ -1000,6 +1185,34 @@ fn check_input_monitoring_permission() -> bool {
     unsafe { CGPreflightListenEventAccess() }
 }
 
+/// The major version of macOS, asked of the kernel.
+fn major_version() -> Option<u32> {
+    let mut version = [0u8; 32];
+    let mut size = version.len();
+    // SAFETY: the kernel writes at most `size` bytes into `version`.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            version.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let version = std::str::from_utf8(version.get(..size)?).ok()?;
+    (status == 0).then(|| version.split('.').next()?.parse().ok())?
+}
+
+/// macOS 13 gave the Sharing pane a new name. The old names of the privacy panes
+/// still work there.
+fn sharing_pane(major: Option<u32>) -> &'static str {
+    if major.is_some_and(|major| major < 13) {
+        "x-apple.systempreferences:com.apple.preferences.sharing"
+    } else {
+        "x-apple.systempreferences:com.apple.Sharing-Settings.extension"
+    }
+}
+
 /// Open the System Settings pane the candidate needs for `section`.
 pub fn open_privacy_pane(section: &str) -> Result<(), String> {
     let url = match section {
@@ -1016,7 +1229,7 @@ pub fn open_privacy_pane(section: &str) -> Result<(), String> {
         "microphone" => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
         }
-        "sharing" => "x-apple.systempreferences:com.apple.Sharing-Settings.extension",
+        "sharing" => sharing_pane(major_version()),
         other => return Err(format!("unknown settings section: {other}")),
     };
     Command::new("/usr/bin/open")
@@ -1029,9 +1242,18 @@ pub fn open_privacy_pane(section: &str) -> Result<(), String> {
 /// Stop the CGEventTap run loop and deactivate keyboard intercept.
 pub fn disable_keyboard_intercept() {
     let _budget = Budget::new(std::time::Duration::from_secs(8));
+    release_tap(None);
+}
+
+/// Take the live tap down. With `only` set, just the tap of that generation:
+/// false means a newer one, or a disable, has already replaced it.
+fn release_tap(only: Option<u64>) -> bool {
     let _lifecycle = tap_lifecycle()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if only.is_some_and(|generation| TAP_GENERATION.load(Ordering::SeqCst) != generation) {
+        return false;
+    }
     // Stop the run loop BEFORE superseding the generation. The tap thread
     // cannot exit while its generation is current, so its CFRunLoop is still
     // alive here; bumping first let the thread finish its slice, exit and
@@ -1045,6 +1267,7 @@ pub fn disable_keyboard_intercept() {
     // Superseding the generation is what actually ends the tap thread.
     TAP_GENERATION.fetch_add(1, Ordering::SeqCst);
     INTERCEPT_ACTIVE.store(false, Ordering::SeqCst);
+    true
 }
 
 // ── Crash-safe lockdown state ─────────────────────────────────────────────────
@@ -1066,22 +1289,28 @@ fn lockdown_state_path() -> Option<std::path::PathBuf> {
     home_dir().map(|h| h.join("Library/Application Support/AMS Access/lockdown-state.json"))
 }
 
+/// The program `pid` runs, asked of the kernel itself: starting `ps` on a slow
+/// Mac could run out of time and make a finished restore count as failed.
+fn program_of(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the kernel writes at most the given length into `path`.
+    let length = unsafe {
+        libc::proc_pidpath(
+            pid.try_into().ok()?,
+            path.as_mut_ptr().cast(),
+            path.len() as u32,
+        )
+    };
+    let path = path.get(..usize::try_from(length).ok()?)?;
+    (!path.is_empty()).then(|| std::ffi::OsStr::from_bytes(path).into())
+}
+
 /// Kill `pid` only if it is still a caffeinate process, guards against pid
 /// reuse when restoring from a stale state file.
 fn kill_if_caffeinate(pid: u32) {
-    let is_caffeinate = Command::new("/bin/ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
-        .bounded_output()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .ends_with("caffeinate")
-        })
-        .unwrap_or(false);
-    if is_caffeinate {
-        let _ = Command::new("/bin/kill")
-            .arg(pid.to_string())
-            .bounded_output();
+    if program_of(pid).is_some_and(|program| program.ends_with("caffeinate")) {
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
     }
 }
 
@@ -1154,6 +1383,19 @@ pub fn recover_lockdown_if_crashed() {
             system_settings::ensure_retry();
         }
     }
+    tell_what_to_check();
+}
+
+/// A damaged record cannot be put back, so say which settings it was about.
+fn tell_what_to_check() {
+    if system_settings::take_lost_settings() {
+        std::thread::spawn(|| {
+            show_startup_message(
+                "Please check your Mac settings",
+                "An earlier exam changed some Mac settings, and the note of what they were is damaged, so AMS Access could not put them back.\n\nIf trackpad or mouse gestures, hot corners, Siri or the Globe key work differently than before, choose them again in the settings of your Mac. You can take your exam.",
+            );
+        });
+    }
 }
 
 /// Run the restore now, the Restore system settings action, and report
@@ -1166,6 +1408,7 @@ pub fn retry_restore() -> RestoreStatus {
             system_settings::ensure_retry();
         }
     }
+    tell_what_to_check();
     restore_status()
 }
 
@@ -1339,7 +1582,7 @@ fn remove_space_observer() {
 fn spawn_space_watchdog() {
     let generation = desktop_generation();
     std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::thread::sleep(WATCH_PAUSE);
         if !owns_desktop(generation) {
             break;
         }
@@ -1348,6 +1591,35 @@ fn spawn_space_watchdog() {
         }
         // Re-check ownership when the main queue actually executes this work.
         refocus_for_generation(generation);
+    });
+}
+
+const WATCH_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Looks at the programs and windows, on a thread of its own: it asks other programs and
+/// reads their signatures, and one that hangs must hold up nothing but this look.
+fn spawn_program_watch() {
+    let generation = desktop_generation();
+    let (asks, mut asked) = leaving::questions();
+    kiosk_window::ask_when_left(asks);
+    std::thread::spawn(move || {
+        let mut scanner = overlay_scan::Scanner::default();
+        let mut other_account = second_account_signed_in();
+        let mut until = std::time::Instant::now() + WATCH_PAUSE;
+        loop {
+            let regular = !asked.wait(until);
+            if !owns_desktop(generation) {
+                break;
+            }
+            let began = std::time::Instant::now();
+            let look = scanner.look();
+            let told =
+                owns_desktop(generation) && emit_look(look, std::mem::take(&mut other_account));
+            asked.answer(began, told);
+            if regular {
+                until = std::time::Instant::now() + WATCH_PAUSE;
+            }
+        }
     });
 }
 
@@ -1469,7 +1741,8 @@ pub fn lock_desktop() -> bool {
     }
     watchdog::spawn();
     if config.disable_siri {
-        quit_siri();
+        // The poll repeats it, so a slow `ps` here must not refuse the exam.
+        crate::process_runner::optional(quit_siri);
     }
 
     let result = enable_keyboard_intercept();
@@ -1479,6 +1752,7 @@ pub fn lock_desktop() -> bool {
     install_space_observer();
     kiosk_window::install_focus_observers();
     spawn_space_watchdog();
+    spawn_program_watch();
     displays::start_monitoring(config.display_policy);
     result.active
 }
@@ -1537,7 +1811,18 @@ pub fn unlock_desktop() {
 pub fn scan_processes() -> ProcessScanResult {
     let _budget = Budget::new(std::time::Duration::from_secs(5));
     let running = ps_basenames_checked();
-    restricted_in(&running, _budget.failure().is_none())
+    let mut result = restricted_in(&running, _budget.failure().is_none());
+    result.open = overlay_scan::open_before_the_exam(asked_for_already);
+    result
+}
+
+/// Whether the lists above ask for this program already.
+fn asked_for_already(file: &str) -> bool {
+    RESTRICTED
+        .iter()
+        .chain(CAPTURE_TOOLS.iter())
+        .chain(remote_access::REMOTE_APPS.iter())
+        .any(|name| name.eq_ignore_ascii_case(file))
 }
 
 /// The in-exam scan: restricted apps plus remote viewing started after entry
@@ -1655,6 +1940,13 @@ fn restricted_in(running: &[String], scan_complete: bool) -> ProcessScanResult {
         }
     }
 
+    // Tools made for hidden help, by bundle id and by file name.
+    for name in overlay_scan::tools_to_close() {
+        if !found.contains(&name) {
+            found.push(name);
+        }
+    }
+
     // Chat apps are listed separately and never affect `clean`.
     let mut advisory: Vec<String> = Vec::new();
     for &name in ADVISORY.iter() {
@@ -1669,6 +1961,7 @@ fn restricted_in(running: &[String], scan_complete: bool) -> ProcessScanResult {
         clean: found.is_empty() && scan_complete,
         found,
         advisory,
+        open: None,
     }
 }
 
@@ -1712,7 +2005,7 @@ pub fn network_helper_running() -> bool {
 }
 
 /// Helper protocol this app needs; matches MACOS_PROTOCOL in network-helper.
-const HELPER_PROTOCOL: u32 = 3;
+const HELPER_PROTOCOL: u32 = 5;
 
 /// An installed helper older than this app needs, so setup reinstalls it: one
 /// from before on-demand start (launchd keeps it running all the time), or one
@@ -1734,6 +2027,13 @@ pub fn network_helper_outdated() -> bool {
 /// `helper_binary`, path to the compiled `com.ams.access.networkhelper` binary
 ///   (typically inside the .app bundle at Contents/MacOS/).
 /// `plist_source` , path to the bundled `.plist` file.
+///
+/// `/Library/PrivilegedHelperTools` is made first: a Mac may lack it until some
+/// app has installed a helper, and `install` does not create it.
+///
+/// `bootout` can return while launchd is still taking the old helper down, and
+/// `bootstrap` then fails: the candidate would have to enter the password again.
+/// So the script waits for the old one to be gone, 10 s at most.
 ///
 /// Both copy operations and `launchctl bootstrap` require root, so this function
 /// uses `osascript` to request administrator credentials via the standard macOS
@@ -1757,7 +2057,7 @@ set plistDest to "{HELPER_PLIST_DEST}"
 set configDir to "{HELPER_CONFIG_DIR}"
 set clientConfig to "{HELPER_CLIENT_CONFIG_DEST}"
 set helperSocket to "{HELPER_SOCKET}"
-do shell script "/bin/mkdir -p " & quoted form of configDir & " && (/bin/launchctl bootout system " & quoted form of plistDest & " 2>/dev/null || true) && /bin/rm -f " & quoted form of helperSocket & " && /usr/bin/install -o root -g wheel -m 755 " & quoted form of helperBinary & " " & quoted form of helperDest & " && /usr/bin/install -o root -g wheel -m 644 " & quoted form of plistSource & " " & quoted form of plistDest & " && /usr/bin/printf '%s\n' " & quoted form of clientBinary & " > " & quoted form of clientConfig & " && /usr/sbin/chown root:wheel " & quoted form of clientConfig & " && /bin/chmod 644 " & quoted form of clientConfig & " && /bin/launchctl bootstrap system " & quoted form of plistDest with administrator privileges with prompt "AMS Access needs to install a network component to restrict internet access during the exam. Enter your Mac password to continue.""#
+do shell script "/bin/mkdir -p " & quoted form of configDir & " /Library/PrivilegedHelperTools /Library/LaunchDaemons && (/bin/launchctl bootout system " & quoted form of plistDest & " 2>/dev/null || true) && (n=0; while [ $n -lt 50 ] && /bin/launchctl print system/com.ams.access.networkhelper >/dev/null 2>&1; do n=$((n+1)); /bin/sleep 0.2; done; true) && /bin/rm -f " & quoted form of helperSocket & " && /usr/bin/install -o root -g wheel -m 755 " & quoted form of helperBinary & " " & quoted form of helperDest & " && /usr/bin/install -o root -g wheel -m 644 " & quoted form of plistSource & " " & quoted form of plistDest & " && /usr/bin/printf '%s\n' " & quoted form of clientBinary & " > " & quoted form of clientConfig & " && /usr/sbin/chown root:wheel " & quoted form of clientConfig & " && /bin/chmod 644 " & quoted form of clientConfig & " && /bin/launchctl bootstrap system " & quoted form of plistDest with administrator privileges with prompt "AMS Access needs to install a network component to restrict internet access during the exam. Enter your Mac password to continue.""#
     );
 
     let out = Command::new("osascript")
@@ -1766,12 +2066,7 @@ do shell script "/bin/mkdir -p " & quoted form of configDir & " && (/bin/launchc
         .map_err(|e| format!("osascript: {e}"))?;
 
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        // Exit code 1 from osascript when the user cancels the auth dialog.
-        if stderr.contains("cancelled") || stderr.contains("(-128)") {
-            return Err("admin_auth_cancelled".to_string());
-        }
-        return Err(stderr.trim().to_string());
+        return Err(install_error(&String::from_utf8_lossy(&out.stderr)));
     }
 
     // Give the daemon up to 3 s to create its socket before we return. A
@@ -1780,12 +2075,44 @@ do shell script "/bin/mkdir -p " & quoted form of configDir & " && (/bin/launchc
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while std::time::Instant::now() < deadline {
         if network_helper_running() {
-            return Ok(());
+            break;
+        }
+        if account_refused() {
+            return Err("helper_account_refused".to_string());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    // The helper closes its socket to accounts outside the group staff once it
+    // runs, which can be after the first answer.
+    if account_refused() {
+        return Err("helper_account_refused".to_string());
+    }
+    if network_helper_running() {
+        return Ok(());
+    }
 
     Err("helper installed but socket not ready within 3 s".to_string())
+}
+
+/// Whether this account may not open the helper's socket at all, as accounts of a
+/// company or school directory outside the group staff.
+fn account_refused() -> bool {
+    crate::helper_client::connect(std::path::Path::new(HELPER_SOCKET))
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// What osascript's failure means. The message text is in the Mac's language;
+/// the number at its end is not.
+fn install_error(stderr: &str) -> String {
+    let any = |marks: &[&str]| marks.iter().any(|mark| stderr.contains(mark));
+    if any(&["cancelled", "(-128)", "(-60006)"]) {
+        "admin_auth_cancelled".to_string()
+    } else if any(&["(-60005)", "(-60007)"]) {
+        // Wrong password, or an account that is not an administrator.
+        "admin_auth_failed".to_string()
+    } else {
+        stderr.trim().to_string()
+    }
 }
 
 /// A native alert before any window exists, for problems that stop startup.
@@ -1857,7 +2184,7 @@ pub fn enable_network_lockdown(
 
     // Marker-first: if the app or helper dies after the rules land, the
     // marker is what lets a later restore know the firewall may be active.
-    // Reused while this boot's lockdown is recorded: the 60 s refresh and a
+    // Reused while this boot's lockdown is recorded: the allowlist refresh and a
     // re-arm must present the token the helper already holds. This process
     // keeps its own copy, so a deleted marker cannot change it.
     let mut armed = armed_token();
@@ -1887,9 +2214,18 @@ pub fn enable_network_lockdown(
     helper_send(&request)
 }
 
+/// Whether pf acts on the live rules, as far as the helper can tell.
+fn look_at_network_lockdown() -> network_record::Found {
+    network_record::Found::from_answer(helper_send(r#"{"cmd":"check"}"#))
+}
+
 /// Lift the network lockdown via the privileged helper.
 pub fn disable_network_lockdown() -> Result<(), String> {
     allowlist::forget();
+    lift_network_lockdown()
+}
+
+fn lift_network_lockdown() -> Result<(), String> {
     if !network_helper_running() {
         // pf rules outlive the helper, so an unreachable helper only means
         // "nothing to flush" when no lockdown was recorded this boot.
@@ -1911,6 +2247,17 @@ pub fn disable_network_lockdown() -> Result<(), String> {
     clear_lockdown_marker().map_err(|e| format!("network restored but marker cleanup failed: {e}"))
 }
 
+/// Whether this process still holds any exam protection: the keyboard tap (the
+/// one setup leaves on included), the desktop lockdown, or a network lockdown.
+/// Reads memory only.
+pub fn protections_active() -> bool {
+    INTERCEPT_ACTIVE.load(Ordering::SeqCst)
+        || LOCKDOWN_ACTIVE.load(Ordering::SeqCst)
+        || TAP_THREAD_PRESENT.load(Ordering::SeqCst)
+        || armed_token().is_some()
+        || allowlist::live()
+}
+
 /// The token this process armed the helper with, if its lockdown is live.
 static ARMED_TOKEN: Mutex<Option<String>> = Mutex::new(None);
 
@@ -1924,40 +2271,13 @@ fn armed_token() -> std::sync::MutexGuard<'static, Option<String>> {
 const HELPER_RULES_MAY_PERSIST: &str = "helper_unreachable_rules_may_persist";
 
 /// Written by the app (not the root helper) so it can be read without
-/// privileges. Holds the boot time: pf rules do not survive a reboot, so a
+/// privileges. Holds the start of the Mac: pf rules do not survive a reboot, so a
 /// marker from an earlier boot is stale.
 fn lockdown_marker_path() -> Option<std::path::PathBuf> {
     home_dir().map(|h| h.join("Library/Application Support/AMS Access/network-lockdown.marker"))
 }
 
-fn boot_time() -> Option<String> {
-    Command::new("sysctl")
-        .args(["-n", "kern.boottime"])
-        .bounded_output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-/// `kern.boottime` is derived from the wall clock, so a clock adjustment
-/// moves it slightly ("{ sec = 1793933311, usec = 358001 } ..."). Within a
-/// minute counts as the same boot; a reboot moves it by its whole uptime.
-fn same_boot(recorded: &str, now: &str) -> bool {
-    fn secs(boot: &str) -> Option<i64> {
-        boot.split("sec = ")
-            .nth(1)?
-            .split(',')
-            .next()?
-            .trim()
-            .parse()
-            .ok()
-    }
-    recorded == now
-        || matches!((secs(recorded), secs(now)), (Some(a), Some(b)) if (a - b).abs() <= 60)
-}
-
-/// Line 1: the boot time. Line 2: the per-lockdown token the helper requires
+/// Line 1: this start of the Mac. Line 2: the per-lockdown token the helper requires
 /// to lift the rules. Readable by this user only.
 fn write_lockdown_marker(token: &str) -> std::io::Result<()> {
     use std::io::Write;
@@ -1974,7 +2294,14 @@ fn write_lockdown_marker(token: &str) -> std::io::Result<()> {
         .open(&path)?;
     // An older marker was created 0644; `mode` only applies to new files.
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(format!("{}\n{token}", boot_time().unwrap_or_default()).as_bytes())
+    file.write_all(format!("{}\n{token}", boot_session()).as_bytes())
+}
+
+/// Whether a marker is from this start of the Mac. Yes, unless both say which
+/// start they mean: a lockdown must not be forgotten on a guess.
+fn from_this_boot(recorded: &str) -> bool {
+    let now = boot_session();
+    recorded.is_empty() || now.is_empty() || same_boot(recorded, &now)
 }
 
 /// The token of the lockdown recorded this boot, if there is one.
@@ -1982,10 +2309,7 @@ fn lockdown_token() -> Option<String> {
     let recorded = std::fs::read_to_string(lockdown_marker_path()?).ok()?;
     let (boot, token) = recorded.split_once('\n')?;
     let token = token.trim();
-    let this_boot = match boot_time() {
-        Some(now) => boot.is_empty() || same_boot(boot, &now),
-        None => true,
-    };
+    let this_boot = from_this_boot(boot);
     (this_boot && !token.is_empty()).then(|| token.to_string())
 }
 
@@ -2024,12 +2348,11 @@ fn lockdown_marker_may_exist() -> bool {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => true,
         Ok(recorded) => {
-            let recorded = recorded.lines().next().unwrap_or_default();
-            let stale = matches!(boot_time(), Some(now) if !recorded.is_empty() && !same_boot(recorded, &now));
-            if stale {
+            let live = from_this_boot(recorded.lines().next().unwrap_or_default());
+            if !live {
                 let _ = clear_lockdown_marker();
             }
-            !stale
+            live
         }
     }
 }
@@ -2040,14 +2363,13 @@ fn home_dir() -> Option<std::path::PathBuf> {
     std::env::var("HOME").ok().map(std::path::PathBuf::from)
 }
 
-/// Query the TCC database for apps that have been granted `kTCCServiceScreenCapture`.
+/// The apps in the user's own privacy database that may capture the screen.
 ///
-/// Returns bundle IDs / process names of every app the user previously allowed to
-/// capture the screen. The caller cross-references this against RESTRICTED and the
-/// live process list to decide whether to block entry.
-///
-/// Returns an empty vec if the database cannot be opened (sandboxed builds without
-/// FDA will silently fail here, treat as unknown, not clean).
+/// Do not build a check on this: it is empty on a candidate's Mac. macOS keeps the
+/// grants for Screen Recording in the database of the whole system
+/// (`/Library/Application Support/com.apple.TCC`), not in this one, and an app can
+/// read neither without Full Disk Access, which is never asked for. An empty list
+/// says nothing about the Mac.
 pub fn apps_with_screen_capture_permission() -> Vec<String> {
     let Some(path) = home_dir().map(|h| h.join("Library/Application Support/com.apple.TCC/TCC.db"))
     else {
@@ -2420,6 +2742,46 @@ fn request_media_permission(audio: bool, completion: impl Fn(bool) + Send + 'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_program_of_a_process_is_known_without_starting_another() {
+        let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+        assert_eq!(program_of(std::process::id()), Some(own));
+        assert_eq!(program_of(u32::MAX), None);
+        // Not caffeinate, so this very process must survive it.
+        kill_if_caffeinate(std::process::id());
+    }
+
+    #[test]
+    fn each_macos_gets_the_name_of_its_own_sharing_pane() {
+        let output = Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .unwrap();
+        let version = String::from_utf8(output.stdout).unwrap();
+        let major = version.split('.').next().unwrap().parse().ok();
+        assert_eq!(major_version(), major);
+        assert!(sharing_pane(Some(12)).ends_with("com.apple.preferences.sharing"));
+        for newer in [Some(13), Some(26), None] {
+            assert!(sharing_pane(newer).ends_with("Sharing-Settings.extension"));
+        }
+    }
+
+    #[test]
+    fn install_failures_are_told_apart_by_number_in_any_language() {
+        assert_eq!(
+            install_error("0:512: execution error: User canceled. (-128)\n"),
+            "admin_auth_cancelled"
+        );
+        assert_eq!(
+            install_error("0:512: execution error: Der Name oder das Passwort des Administrators war nicht korrekt. (-60007)\n"),
+            "admin_auth_failed"
+        );
+        assert_eq!(
+            install_error("0:512: execution error: install: No space left on device (71)\n"),
+            "0:512: execution error: install: No space left on device (71)"
+        );
+    }
 
     #[test]
     fn disk_image_and_translocated_copies_are_unstable() {

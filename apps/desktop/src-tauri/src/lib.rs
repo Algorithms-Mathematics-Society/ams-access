@@ -3,14 +3,31 @@ mod boost_reference;
 mod cppref;
 mod event_recorder;
 mod event_store;
+mod exam_watch;
+mod held_events;
 #[cfg(any(target_os = "linux", test))]
 mod keyboard_probe;
 #[cfg(any(target_os = "linux", test))]
 mod keyboard_recovery;
+#[cfg(target_os = "linux")]
+mod linux_allowlist;
+#[cfg(target_os = "linux")]
+mod linux_appimage_restart;
+#[cfg(target_os = "linux")]
+mod linux_display_backend;
+#[cfg(target_os = "linux")]
+#[cfg_attr(feature = "webdriver", allow(dead_code))]
+mod linux_library_loading;
 #[cfg(any(target_os = "linux", test))]
 mod linux_media_permission;
 #[cfg(target_os = "linux")]
+mod linux_media_scan;
+#[cfg(target_os = "linux")]
 mod linux_network;
+#[cfg(target_os = "linux")]
+mod linux_screen_edges;
+#[cfg(target_os = "linux")]
+mod linux_touchpad;
 mod linux_voice;
 mod lockdown_lifecycle;
 #[cfg(target_os = "linux")]
@@ -19,10 +36,15 @@ mod network_allowlist;
 mod network_probe;
 mod reference_navigation;
 mod shutdown;
+mod updates;
+#[cfg(not(feature = "webdriver"))]
+mod webview_automation;
 #[cfg(target_os = "windows")]
 mod windows_firewall;
 #[cfg(any(target_os = "windows", test))]
 mod windows_media_origin;
+#[cfg(any(target_os = "windows", test))]
+mod windows_webview;
 
 use base64::Engine as _;
 use core_rs::exam::{
@@ -33,7 +55,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future as _;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -349,15 +371,49 @@ fn persist_jsonl<T: Serialize>(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    local_event_store(app)
-        .append(binding.as_ref(), stream, entry)
-        .map_err(|error| {
-            event_status()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .failed_writes += 1;
-            format!("append audit event: {error}")
-        })
+    let refused = |error: std::io::Error| {
+        event_status()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failed_writes += 1;
+        format!("append audit event: {error}")
+    };
+    match local_event_store(app).append(binding.as_ref(), stream, entry) {
+        Ok(event_store::Appended::Stored(size)) => Ok(size),
+        // Kept in memory and sent from there, so the page need not send its copy.
+        Ok(event_store::Appended::Held(size, error)) => {
+            note_event_error("kept in memory", refused(error));
+            if let Some(binding) = binding {
+                report_full_storage(app, binding);
+            }
+            Ok(size)
+        }
+        Err(error) => Err(refused(error)),
+    }
+}
+
+/// Tell staff once per session that events may be missing after a restart. The page
+/// reports the same of its own storage, but the browser answers from memory and
+/// learns of a full disk late or never; this is the first to know. The caller holds
+/// `EVENT_RECORD_LOCK`.
+fn report_full_storage(app: Option<&tauri::AppHandle>, binding: event_store::SessionBinding) {
+    static REPORTED: Mutex<Vec<event_store::SessionBinding>> = Mutex::new(Vec::new());
+    {
+        let mut reported = REPORTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if reported.contains(&binding) {
+            return;
+        }
+        reported.push(binding);
+    }
+    let _ = write_proctoring_event(
+        app,
+        "device_storage_full",
+        "The storage of this device is full or cannot be written. Events are kept in the open app until they are sent, and are lost if it closes first. This is not an action of the candidate.",
+        serde_json::json!({ "severity": "info" }),
+        unix_ts_ms(),
+    );
 }
 
 const RECENT_EVENT_BYTES: usize = 4 * 1024 * 1024;
@@ -552,6 +608,8 @@ async fn configure_event_stream(
     device_id: Option<String>,
     preserve_binding: Option<bool>,
 ) -> Result<(), String> {
+    // Disarming must always work.
+    let _step = session_id.is_some().then(updates::exam_step).transpose()?;
     event_recorder()?
         .submit(move || {
             configure_event_stream_now(
@@ -572,6 +630,10 @@ fn configure_event_stream_now(
     device_id: Option<String>,
     preserve_binding: bool,
 ) {
+    // Before the locks below: the watch asks for the binding while it is held.
+    if session_id.is_none() && !preserve_binding {
+        exam_watch::signed_out();
+    }
     let _scope = EVENT_RECORD_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -669,7 +731,14 @@ fn configure_event_stream_now(
 /// session before the window and lockdown are released (see
 /// `PROCTORING_WATCHERS_SILENCED`). Arming a session turns them back on.
 #[tauri::command]
-fn end_proctoring_watchers() {
+fn end_proctoring_watchers(app: tauri::AppHandle) {
+    end_proctoring_watchers_now(Some(&app));
+}
+fn end_proctoring_watchers_now(app: Option<&tauri::AppHandle>) {
+    // What is still open ends with the exam, so it is said before the silence.
+    if !watchers_silenced() {
+        exam_watch::finish(app);
+    }
     PROCTORING_WATCHERS_SILENCED.store(true, Ordering::SeqCst);
 }
 
@@ -957,7 +1026,11 @@ async fn upload_next_batch(
             let config = config.clone();
             match tauri::async_runtime::spawn_blocking(move || {
                 if let Some(reason) = &refused {
-                    store.quarantine_refused(&config.binding, &batch, reason)?;
+                    // Without room for the note the events still move on: the ones
+                    // behind them would wait for ever.
+                    if let Err(error) = store.quarantine_refused(&config.binding, &batch, reason) {
+                        note_event_error("note refused events", error);
+                    }
                     event_status()
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1042,6 +1115,7 @@ fn end_drain(config: &EventSyncConfig) {
 /// One attempt on each disarmed session's backlog. True when any batch went
 /// out (the loop then uses its normal interval rather than a backoff).
 async fn drain_backlog(client: &reqwest::Client, store: &'static event_store::EventStore) -> bool {
+    write_down_held_events(store).await;
     let mut sent = false;
     for config in live_drains() {
         let outcome = upload_next_batch(client, store, &config).await;
@@ -1054,13 +1128,23 @@ async fn drain_backlog(client: &reqwest::Client, store: &'static event_store::Ev
     sent
 }
 
+/// Put on the disk what it refused before, if it has room again. Also for sessions
+/// nobody uploads any more. Not while a batch is on its way.
+async fn write_down_held_events(store: &'static event_store::EventStore) {
+    if !store.waits_for_room() {
+        return;
+    }
+    let _gate = EVENT_UPLOAD_GATE.lock().await;
+    let written = tauri::async_runtime::spawn_blocking(|| store.write_down_held()).await;
+    if !matches!(written, Ok(Ok(()))) {
+        note_event_error("write down held events", format!("{written:?}"));
+    }
+}
+
 /// How long a flush's upload may keep running in the background after the
 /// caller stopped waiting: a request already sent gets this long to be
 /// answered and acknowledged before it counts as unsent.
-#[cfg(not(test))]
 const FLUSH_IN_FLIGHT_WINDOW: Duration = Duration::from_secs(15);
-#[cfg(test)]
-const FLUSH_IN_FLIGHT_WINDOW: Duration = Duration::from_secs(1);
 
 /// Upload everything spooled for `config` now. The caller waits until the
 /// spool is empty or `limit` passes, and gets true when nothing is left. The
@@ -1161,6 +1245,8 @@ fn flush_spool_on_exit(store: Option<&'static event_store::EventStore>, limit: D
     };
     run_bounded_on_own_thread(limit, move || {
         tauri::async_runtime::block_on(async {
+            // First: what is only in memory ends with the app.
+            write_down_held_events(store).await;
             if let Ok(client) = event_upload_client() {
                 flush_all_backlogs(&client, store, limit).await;
             }
@@ -1212,11 +1298,22 @@ fn record_proctoring_event_now(
     let _scope = EVENT_RECORD_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write_proctoring_event(app, kind, detail, payload, ts)
+}
+/// The caller holds `EVENT_RECORD_LOCK`.
+fn write_proctoring_event(
+    app: Option<&tauri::AppHandle>,
+    kind: &str,
+    detail: &str,
+    payload: serde_json::Value,
+    ts: u64,
+) -> Result<(), String> {
+    let (detail, payload) = exam_watch::with_tail(kind, detail, payload, ts);
     let digest = payload_digest(&payload);
-    let (seq, prev_hash, hash) = next_chain_link(ts, kind, detail, &digest);
+    let (seq, prev_hash, hash) = next_chain_link(ts, kind, &detail, &digest);
     let entry = ProctoringEventEntry {
         kind: kind.to_owned(),
-        detail: detail.to_owned(),
+        detail,
         ts,
         payload,
         seq,
@@ -1251,11 +1348,14 @@ fn execute_kiosk_action(
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_fullscreen(true);
             }
+            // Without effect while the window counts as full screen, also when
+            // the display has another size by now.
+            platform_rs::windows::cover_display(exam_hwnd);
         }
         Action::ReassertAlwaysOnTop => {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_always_on_top(true);
-            }
+            // The window library does nothing when it believes the window is on
+            // top already.
+            platform_rs::windows::put_on_top(exam_hwnd);
         }
         Action::NudgeForeground => platform_rs::windows::set_exam_foreground(exam_hwnd),
         Action::Report {
@@ -1271,10 +1371,7 @@ fn execute_kiosk_action(
                 &detail,
                 serde_json::json!({ "severity": severity_str(severity), "source": "kiosk" }),
             );
-            let _ = app.emit(
-                "lockdown-event",
-                serde_json::json!({ "kind": event, "detail": detail }),
-            );
+            tell_page_about_lockdown(app, event, &detail);
         }
         Action::ResumeBannerAndReport {
             ever_locked,
@@ -1303,6 +1400,103 @@ fn execute_kiosk_action(
             );
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn tell_page_about_lockdown(app: &tauri::AppHandle, event: &str, detail: &str) {
+    use tauri::Emitter;
+    let _ = app.emit(
+        "lockdown-event",
+        serde_json::json!({ "kind": event, "detail": detail }),
+    );
+}
+
+/// Does what the focus watch decided. What staff already read in another entry is only
+/// told to the page.
+#[cfg(target_os = "windows")]
+fn run_kiosk_action(
+    app: &tauri::AppHandle,
+    exam_hwnd: isize,
+    action: platform_rs::kiosk::Action,
+    leaving: &mut platform_rs::leaving::Leaving,
+) {
+    match &action {
+        platform_rs::kiosk::Action::Report { event, detail, .. }
+            if !leaving.has_to_be_recorded(event) =>
+        {
+            tell_page_about_lockdown(app, event, detail);
+        }
+        _ => execute_kiosk_action(app, exam_hwnd, action),
+    }
+}
+
+/// Records a change around the exam. Nothing here stops the candidate.
+#[cfg(target_os = "windows")]
+fn record_surroundings_change(app: &tauri::AppHandle, change: platform_rs::surroundings::Change) {
+    use platform_rs::surroundings::Change;
+    use tauri::Emitter;
+    let (kind, detail, payload) = match change {
+        // The Mac app tells the page the same way: it shows a notice, reports
+        // the incident and asks the server for the time.
+        Change::Slept { secs } => {
+            let detail = format!("The computer was asleep for {secs}s during the exam");
+            let _ = app.emit(
+                "lockdown-event",
+                serde_json::json!({
+                    "kind": "system_woke",
+                    "detail": detail,
+                    "payload": { "slept_secs": secs, "computer": "The Windows computer" },
+                }),
+            );
+            (
+                "system_sleep",
+                detail,
+                serde_json::json!({ "slept_secs": secs, "source": "platform_power" }),
+            )
+        }
+        Change::Displays { before, now } => (
+            "display_configuration_changed",
+            format!("Displays connected: {before} before, {now} now"),
+            serde_json::json!({
+                "severity": if now > before { "warning" } else { "info" },
+                "before": before,
+                "now": now,
+            }),
+        ),
+        Change::Mirrored {
+            before,
+            now,
+            certain,
+        } => {
+            let doubt = match certain {
+                true => "",
+                false => ". Windows is not sure that they are there",
+            };
+            let detail = format!(
+                "Screens that repeat the picture of another one: {before} before, {now} now{doubt}"
+            );
+            (
+                "display_configuration_changed",
+                detail,
+                serde_json::json!({
+                    "severity": if now > before && certain { "warning" } else { "info" },
+                    "mirrored_before": before,
+                    "mirrored": now,
+                }),
+            )
+        }
+        Change::RemoteStarted => (
+            "remote_session_started",
+            "The exam is shown on another computer through Remote Desktop".to_owned(),
+            serde_json::json!({ "severity": "high" }),
+        ),
+        Change::RemoteEnded => (
+            "remote_session_ended",
+            "The exam is shown on this computer again".to_owned(),
+            serde_json::json!({ "severity": "info" }),
+        ),
+    };
+    record_watcher_event(Some(app), kind, &detail, payload);
 }
 
 /// Whether this build asks for elevation, decided at compile time by
@@ -1400,9 +1594,20 @@ macro_rules! platform_dispatch {
     }};
 }
 
+/// Whether this process still holds a protection of an exam or its setup.
+#[cfg(feature = "updater")]
+fn protections_active() -> bool {
+    platform_dispatch!(protections_active(), else false)
+}
+
+/// Off the main thread: macOS starts a program for it, and a slow one would
+/// freeze the window.
 #[tauri::command]
-fn get_battery_status() -> Option<platform_rs::BatteryStatus> {
-    platform_dispatch!(battery_status(), else None)
+async fn get_battery_status() -> Option<platform_rs::BatteryStatus> {
+    tauri::async_runtime::spawn_blocking(|| platform_dispatch!(battery_status(), else None))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// What the last macOS scan found, kept so the readiness report can name the
@@ -1501,14 +1706,7 @@ async fn collect_device_state_inner(
                 keyboard_probe::probe_with_cleanup(
                     || KEYBOARD_PROBE_EPOCH.load(Ordering::SeqCst) == probe_epoch,
                     native_enable_keyboard_intercept,
-                    || {
-                        platform_rs::linux::disable_keyboard_intercept();
-                        if platform_rs::linux::keyboard_recovery_pending() {
-                            Err("Restore system controls before retrying.".into())
-                        } else {
-                            Ok(())
-                        }
-                    },
+                    end_keyboard_probe,
                 )?
             };
             #[cfg(not(target_os = "linux"))]
@@ -1664,6 +1862,7 @@ async fn start_secure_session(
     token: Option<String>,
     lockdown_config: Option<LockdownConfig>,
 ) -> Result<ReadinessReport, String> {
+    let _step = updates::exam_step()?;
     let entry_generation = lockdown_lifecycle()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1822,14 +2021,18 @@ async fn checked_informational_probe<T: Send + 'static>(
 
 /// Scan running processes for known restricted applications.
 #[tauri::command]
-async fn scan_processes() -> Result<ProcessScanResult, String> {
+async fn scan_processes() -> Result<exam_watch::Scan, String> {
     // macOS, in the exam: a Screen Sharing or SSH session started after entry
     // counts too. Setup's Restricted apps step is unchanged.
     #[cfg(target_os = "macos")]
     if LOCKDOWN_ENGAGED.load(Ordering::SeqCst) {
-        return checked_informational_probe(platform_rs::macos::scan_processes_in_exam).await;
+        return checked_informational_probe(platform_rs::macos::scan_processes_in_exam)
+            .await
+            .map(exam_watch::Scan::new);
     }
-    checked_informational_probe(native_scan_processes).await
+    checked_informational_probe(native_scan_processes)
+        .await
+        .map(exam_watch::Scan::new)
 }
 
 fn native_scan_processes() -> ProcessScanResult {
@@ -1837,6 +2040,7 @@ fn native_scan_processes() -> ProcessScanResult {
         found: vec![],
         clean: true,
         advisory: vec![],
+        open: None,
     })
 }
 
@@ -1917,6 +2121,7 @@ mod external_url_tests {
 /// Install platform-level keyboard intercept.
 #[tauri::command]
 async fn enable_keyboard_intercept() -> Result<KeyboardInterceptResult, String> {
+    let _step = updates::exam_step()?;
     let epoch = KEYBOARD_PROBE_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     let queued_at = std::time::Instant::now();
     blocking_probe::run(blocking_probe::Priority::Readiness, move || {
@@ -1938,14 +2143,7 @@ async fn enable_keyboard_intercept() -> Result<KeyboardInterceptResult, String> 
             keyboard_probe::probe_with_cleanup(
                 || KEYBOARD_PROBE_EPOCH.load(Ordering::SeqCst) == epoch,
                 native_enable_keyboard_intercept,
-                || {
-                    platform_rs::linux::disable_keyboard_intercept();
-                    if platform_rs::linux::keyboard_recovery_pending() {
-                        Err("Restore system controls before retrying.".into())
-                    } else {
-                        Ok(())
-                    }
-                },
+                end_keyboard_probe,
             )
         }
         #[cfg(not(target_os = "linux"))]
@@ -1955,6 +2153,20 @@ async fn enable_keyboard_intercept() -> Result<KeyboardInterceptResult, String> 
         }
     })
     .await?
+}
+
+/// Put the shortcuts back after a keyboard check. The restore repeats what did
+/// not work by itself, so what is left here needs the candidate.
+#[cfg(target_os = "linux")]
+fn end_keyboard_probe() -> Result<(), String> {
+    platform_rs::linux::disable_keyboard_intercept();
+    if platform_rs::linux::keyboard_recovery_pending() {
+        return Err(
+            "Some of your keyboard shortcuts could not be put back after the check. AMS Access keeps a record of them. Close other programs and try again. If this message stays, select Restore system settings. You find it where contest entry is blocked, and in Settings on the home screen. If that does not help, select Discard saved keyboard recovery there."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn native_enable_keyboard_intercept() -> KeyboardInterceptResult {
@@ -2016,15 +2228,6 @@ fn check_screen_sharing() -> bool {
     false
 }
 
-/// Detect whether any active screen capture process or mechanism is present (Windows only).
-#[tauri::command]
-fn detect_screen_capture_active() -> bool {
-    #[cfg(target_os = "windows")]
-    return platform_rs::windows::detect_screen_capture();
-    #[cfg(not(target_os = "windows"))]
-    false
-}
-
 /// Read passive Windows hook-delivery evidence without installing a hook.
 #[tauri::command]
 fn get_windows_hook_diagnostics() -> Option<serde_json::Value> {
@@ -2039,14 +2242,16 @@ fn get_windows_hook_diagnostics() -> Option<serde_json::Value> {
 }
 
 /// Request best-effort Windows window display affinity; retain the legacy bool IPC.
+/// False where nothing was done, so also on every other system.
 #[tauri::command]
 fn apply_capture_protection(app: tauri::AppHandle) -> bool {
     #[cfg(target_os = "windows")]
     return request_windows_capture_protection(&app, "ipc_legacy").applied();
+    // Nothing here keeps a window out of a recording on the other systems.
     #[cfg(not(target_os = "windows"))]
     {
         let _ = app;
-        true
+        false
     }
 }
 
@@ -2148,11 +2353,26 @@ fn native_network_helper_running() -> bool {
     true
 }
 
+/// Whether the network helper answers but this app brings a newer one, so that
+/// setup can offer it. macOS counts an old one as not running instead.
+#[tauri::command]
+async fn network_helper_outdated() -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    return blocking_probe::run(
+        blocking_probe::Priority::Informational,
+        platform_rs::linux::network_helper_outdated,
+    )
+    .await;
+    #[cfg(not(target_os = "linux"))]
+    Ok(false)
+}
+
 /// Install the network helper daemon and request admin credentials via the
 /// standard macOS auth dialog. Resource paths are resolved inside Rust so the
 /// renderer cannot choose an arbitrary root-installed binary.
 #[tauri::command]
 async fn install_network_helper(app: tauri::AppHandle) -> Result<(), String> {
+    let _step = updates::exam_step()?;
     // Installation owns its own single slot: a password prompt must not occupy
     // the readiness worker or allow multiple competing privileged installers.
     static INSTALLING: AtomicBool = AtomicBool::new(false);
@@ -2192,7 +2412,9 @@ fn native_install_network_helper(app: tauri::AppHandle) -> Result<(), String> {
         // client config so the daemon can full-path-authorize the peer.
         let client_binary = std::env::current_exe().map_err(|e| e.to_string())?;
 
-        if !helper_binary.exists() {
+        // A build without the real helper packs an empty file in its place. It
+        // must not replace one that works.
+        if !std::fs::metadata(&helper_binary).is_ok_and(|file| file.len() > 0) {
             return Err(format!(
                 "helper_binary_missing:{}",
                 helper_binary.to_string_lossy()
@@ -2246,10 +2468,8 @@ fn native_install_network_helper(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Return the list of apps that TCC has granted `kTCCServiceScreenCapture` on macOS.
-///
-/// The frontend cross-references this with RESTRICTED + the live process scan.
-/// An empty vec on non-macOS is not a signal, only macOS uses TCC.
+/// Not used, and no evidence: an empty list is the usual answer on a Mac too, see
+/// `apps_with_screen_capture_permission`.
 #[tauri::command]
 fn get_screen_capture_permitted_apps() -> Vec<String> {
     #[cfg(target_os = "macos")]
@@ -2312,34 +2532,76 @@ fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
     }
 }
 
-/// Warnings for a system proxy or a full-tunnel VPN, which lockdown would cut
-/// off. Empty when the path is direct, and on other platforms.
+/// Warnings for a system proxy, a full-tunnel VPN or a DNS program on this
+/// computer, which lockdown would cut off. Empty when the path is direct, and on
+/// Windows.
 #[tauri::command]
 async fn get_network_path_warnings() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    use platform_rs::linux::network_path_warnings;
     #[cfg(target_os = "macos")]
-    return tauri::async_runtime::spawn_blocking(platform_rs::macos::network_path_warnings)
+    use platform_rs::macos::network_path_warnings;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return tauri::async_runtime::spawn_blocking(network_path_warnings)
         .await
         .unwrap_or_default();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Vec::new()
 }
 
-/// Set on a relaunched process. Tauri starts it just before this one exits,
-/// so on macOS it waits for the instance lock instead of taking the old
-/// process for a second instance and quitting.
+/// Why Windows Firewall would not act on the exam rules, in words for the
+/// candidate, or `None`. Only builds that make such rules ask.
+#[tauri::command]
+async fn get_firewall_warning() -> Option<&'static str> {
+    #[cfg(target_os = "windows")]
+    if WANTS_FIREWALL && process_elevated() {
+        return tauri::async_runtime::spawn_blocking(platform_rs::windows::firewall_advice)
+            .await
+            .ok()
+            .flatten();
+    }
+    None
+}
+
+/// Set on a relaunched process. Tauri starts it just before this one exits, so
+/// it waits for the instance lock instead of taking the old process for a
+/// second instance and quitting. macOS starts it after this one has ended.
+#[cfg(not(target_os = "macos"))]
 const RELAUNCH_ENV: &str = "AMS_ACCESS_RELAUNCHED";
+
+/// How long this start waits for another instance to go away.
+#[cfg(not(target_os = "macos"))]
+fn relaunch_wait() -> Duration {
+    if std::env::var_os(RELAUNCH_ENV).is_some() {
+        Duration::from_secs(10)
+    } else {
+        Duration::ZERO
+    }
+}
 
 /// Quit and start AMS Access again, e.g. so a permission macOS grants only to
 /// new processes takes effect. The web side releases lockdown first; the
 /// normal exit path (window teardown, finish_shutdown) still runs.
 #[tauri::command]
-fn relaunch_app(app: tauri::AppHandle) {
-    std::env::set_var(RELAUNCH_ENV, "1");
-    app.request_restart();
+fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        platform_rs::macos::reopen_after_exit()
+            .map_err(|error| format!("AMS Access could not arrange to reopen: {error}"))?;
+        app.exit(0);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::set_var(RELAUNCH_ENV, "1");
+        #[cfg(target_os = "linux")]
+        linux_appimage_restart::request();
+        app.request_restart();
+    }
+    Ok(())
 }
 
 /// Deep-link into the OS privacy settings page for `section`. Windows opens
-/// the matching ms-settings page ("camera" / "microphone"). macOS opens the
+/// the matching settings page ("camera" / "microphone" / "firewall"). macOS opens the
 /// System Settings pane: "accessibility", "input_monitoring",
 /// "screen_recording", "camera", "microphone" or "sharing". Linux is a no-op.
 #[tauri::command]
@@ -2505,6 +2767,12 @@ async fn check_network_stability(host: String, api_url: Option<String>) -> Netwo
     result
 }
 
+/// Whether the Wi-Fi answers with its own login page instead of the exam server.
+#[tauri::command]
+async fn network_login_page(api_url: String) -> bool {
+    network_probe::login_page(&api_url).await
+}
+
 /// Measure device-clock skew (server − local, ms) from the HTTP `Date` header
 /// of any response from the contest API, every response carries one per
 /// RFC 9110, regardless of status code. Granularity is one second plus up to
@@ -2630,7 +2898,8 @@ fn get_security_environment() -> SecurityEnvironment {
     return SecurityEnvironment {
         os: "linux".to_string(),
         display_server: platform_rs::linux::detect_display_server(),
-        ld_preload_injection: platform_rs::linux::check_ld_preload().is_some(),
+        ld_preload_injection: platform_rs::linux::check_ld_preload().is_some()
+            || linux_library_loading::preload_stayed(),
         ptrace_scope: platform_rs::linux::check_ptrace_scope(),
     };
 
@@ -2909,6 +3178,9 @@ impl lockdown_lifecycle::Operations for DesktopOperations {
 /// evaluated policy (including unsupported-platform and organizer exceptions).
 #[tauri::command]
 async fn lock_desktop(app: tauri::AppHandle) -> bool {
+    let Ok(_step) = updates::exam_step() else {
+        return false;
+    };
     let entry_generation = lockdown_lifecycle()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3048,14 +3320,60 @@ fn set_contest_menu(app: &tauri::AppHandle, locked: bool) {
     }
 }
 
+/// The record for a change of the keyboard hook during an exam.
+#[cfg(target_os = "windows")]
+fn keyboard_hook_event(
+    before: platform_rs::windows::KeyboardHookHealth,
+    now: platform_rs::windows::KeyboardHookHealth,
+) -> (&'static str, &'static str) {
+    use platform_rs::windows::KeyboardHookHealth::{KeysPassed, Ready, Unavailable};
+    match (before, now) {
+        (_, Unavailable) => (
+            "keyboard_hook_degraded",
+            "Keyboard hook unavailable or renewal failed; protection is degraded",
+        ),
+        (_, KeysPassed) => (
+            "keyboard_hook_degraded",
+            "Windows does not call the keyboard hook: keys pressed in the exam window passed it, also after it was installed again",
+        ),
+        (KeysPassed, Ready) => (
+            "keyboard_hook_recovered",
+            "Windows calls the keyboard hook again",
+        ),
+        (_, Ready) => (
+            "keyboard_hook_recovered",
+            "Keyboard hook installed again; callback delivery remains unverified",
+        ),
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
     // Capture affinity is advisory; log and publish its result even without an HWND.
     request_windows_capture_protection(app, "monitor_start");
+    let policies = platform_rs::windows::other_policies();
+    if !policies.is_empty() {
+        record_watcher_event(
+            Some(app),
+            "webview_policy_present",
+            "Policies on this computer change the webview of the exam",
+            serde_json::json!({ "severity": "low", "policies": policies }),
+        );
+    }
+    let kept = platform_rs::windows::take_kept_settings();
+    if !kept.is_empty() {
+        record_watcher_event(
+            Some(app),
+            "desktop_setting_kept",
+            "Settings an earlier exam had changed were changed again by somebody, and stay so",
+            serde_json::json!({ "severity": "info", "settings": kept }),
+        );
+    }
     // Start the virtual desktop guard for the exam window when an HWND exists.
     if let Some(win) = app.get_webview_window("main") {
         if let Ok(hwnd) = win.hwnd() {
             platform_rs::windows::spawn_virtual_desktop_guard(hwnd.0 as isize);
+            platform_rs::windows::block_edge_swipes(hwnd.0 as isize);
 
             // F6: native clipboard monitor. Subscribes to WM_CLIPBOARDUPDATE and
             // emits classified clipboard events (image capture / external write /
@@ -3076,7 +3394,20 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
             // violation. Emission is throttled (once/sec) inside platform-rs.
             let inj_app = app.clone();
             platform_rs::windows::set_injected_input_callback(move |kind, detail| {
-                when_watching(|| record_violation(Some(&inj_app), kind, detail));
+                when_watching(|| {
+                    record_violation(Some(&inj_app), kind, detail);
+                    // An on-screen keyboard counts too. Without a word, whoever
+                    // uses one only sees that nothing is typed. Not on this
+                    // thread: Windows waits for it at every key.
+                    let app = inj_app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        use tauri::Emitter;
+                        let _ = app.emit(
+                            "lockdown-event",
+                            serde_json::json!({ "kind": "injected_input", "detail": "" }),
+                        );
+                    });
+                });
             });
 
             // F1 + kiosk: native focus watchdog. Re-asserts fullscreen/foreground
@@ -3093,9 +3424,19 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                 use tauri::Manager;
                 let start = std::time::Instant::now();
                 let mut state = platform_rs::kiosk::KioskState::default();
-                let mut keyboard_ready = true;
+                let mut hook_health = platform_rs::windows::KeyboardHookHealth::Ready;
+                let mut windows = platform_rs::windows::WindowWatch::new(hwnd_raw);
+                let mut leaving = platform_rs::leaving::Leaving::default();
+                let mut looks = 0u32;
+                let mut away = false;
+                let mut around = platform_rs::surroundings::Surroundings::new(
+                    platform_rs::windows::surroundings(),
+                );
                 loop {
+                    let paused_at = platform_rs::windows::surroundings().up_ms;
                     std::thread::sleep(Duration::from_millis(750));
+                    let moment = platform_rs::windows::surroundings();
+                    let changes = around.look(moment, moment.up_ms.saturating_sub(paused_at));
                     let now_ms = start.elapsed().as_millis() as u64;
                     if !LOCKDOWN_ENGAGED.load(Ordering::SeqCst)
                         || LOCKDOWN_GENERATION.load(Ordering::SeqCst) != generation
@@ -3107,15 +3448,11 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                     }
                     let (exam_fg, fg_null, fg_hwnd, fg_secure, fg_proc) =
                         platform_rs::windows::observe_foreground(hwnd_raw);
-                    let (is_fs, is_aot) = app_handle
+                    let is_fs = app_handle
                         .get_webview_window("main")
-                        .map(|w| {
-                            (
-                                w.is_fullscreen().unwrap_or(true),
-                                w.is_always_on_top().unwrap_or(true),
-                            )
-                        })
-                        .unwrap_or((true, true));
+                        .map(|w| w.is_fullscreen().unwrap_or(true))
+                        .unwrap_or(true)
+                        && platform_rs::windows::exam_covers_display(hwnd_raw);
                     let input = platform_rs::kiosk::TickInput {
                         now_ms,
                         exam_is_foreground: exam_fg,
@@ -3124,8 +3461,13 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         foreground_is_secure_system: fg_secure,
                         foreground_process: fg_proc,
                         is_fullscreen: is_fs,
-                        is_always_on_top: is_aot,
+                        is_always_on_top: platform_rs::windows::is_on_top(hwnd_raw),
                     };
+                    leaving.observed(&input);
+                    looks += 1;
+                    let was_away = std::mem::replace(&mut away, !exam_fg && !fg_null && !fg_secure);
+                    let seen = (looks.is_multiple_of(2) || (away && !was_away))
+                        .then(|| windows.look(now_ms, leaving.is_open()));
                     // Serialize the final ownership check and mutations with
                     // teardown. An earlier observation may outlive its session.
                     let owner = lockdown_lifecycle()
@@ -3137,30 +3479,59 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         }
                         break;
                     }
-                    let ready = platform_rs::windows::keyboard_hook_ready();
-                    if ready != keyboard_ready {
+                    for change in changes {
+                        record_surroundings_change(&app_handle, change);
+                    }
+                    if let Some(seen) = seen {
+                        windows.put(seen.order);
+                        leaving.looked(exam_watch::look(
+                            Some(&app_handle),
+                            seen.programs,
+                            seen.other_account,
+                        ));
+                    }
+                    let health = platform_rs::windows::keyboard_hook_health();
+                    if health != hook_health {
+                        let (kind, detail) = keyboard_hook_event(hook_health, health);
                         record_watcher_event(
                             Some(&app_handle),
-                            if ready {
-                                "keyboard_hook_recovered"
-                            } else {
-                                "keyboard_hook_degraded"
-                            },
-                            if ready {
-                                "Keyboard hook installed again; callback delivery remains unverified"
-                            } else {
-                                "Keyboard hook unavailable or renewal failed; protection is degraded"
-                            },
+                            kind,
+                            detail,
                             serde_json::json!({
                                 "required": LOCKDOWN_REQUIRES_KEYBOARD.load(Ordering::SeqCst),
                                 "diagnostics": platform_rs::windows::keyboard_hook_delivery_diagnostics(),
                             }),
                         );
-                        keyboard_ready = ready;
+                        hook_health = health;
                     }
+                    let mut left = None;
                     for action in platform_rs::kiosk::decide(&mut state, input) {
-                        execute_kiosk_action(&app_handle, hwnd_raw, action);
+                        match &action {
+                            platform_rs::kiosk::Action::Report { event, .. }
+                                if leaving.has_to_wait(event) =>
+                            {
+                                left = Some(action);
+                            }
+                            _ => run_kiosk_action(&app_handle, hwnd_raw, action, &mut leaving),
+                        }
                     }
+                    drop(owner);
+                    // The exam was asked to come back; what is still in front of it now?
+                    let Some(left) = left else { continue };
+                    leaving.look_again(|open| {
+                        std::thread::sleep(platform_rs::leaving::BETWEEN);
+                        if platform_rs::windows::observe_foreground(hwnd_raw).0 {
+                            return None;
+                        }
+                        let seen = windows.look(start.elapsed().as_millis() as u64, open);
+                        let owner = lockdown_lifecycle()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        (owner.active && owner.generation == generation).then(|| {
+                            exam_watch::look(Some(&app_handle), seen.programs, seen.other_account)
+                        })
+                    });
+                    run_kiosk_action(&app_handle, hwnd_raw, left, &mut leaving);
                 }
             });
         }
@@ -3417,7 +3788,26 @@ fn webview_record_outcome(bound: bool) -> Result<(), String> {
 /// rather than needing a native probe per OS.
 #[tauri::command]
 fn count_monitors(window: tauri::Window) -> usize {
-    window.available_monitors().map(|m| m.len()).unwrap_or(1)
+    let count = window.available_monitors().map(|m| m.len()).unwrap_or(1);
+    // The page records a second one, so the native watch need not do it as well.
+    #[cfg(target_os = "macos")]
+    platform_rs::macos::page_counted_displays(count);
+    #[cfg(target_os = "linux")]
+    platform_rs::linux::page_counted_displays(count);
+    #[cfg(target_os = "windows")]
+    platform_rs::windows::page_counted_displays(count);
+    count
+}
+
+/// A second screen that the count of displays does not show: a copy of the only one,
+/// or one that is wireless or made by a program. For the display step of the setup,
+/// which says how to end it. None where there is none or nobody can say for sure.
+#[tauri::command]
+fn get_screen_hint() -> Option<serde_json::Value> {
+    #[cfg(target_os = "windows")]
+    return platform_rs::windows::screen_hint().and_then(|hint| serde_json::to_value(hint).ok());
+    #[cfg(not(target_os = "windows"))]
+    None
 }
 
 /// Return bounded persisted structured events for the current session.
@@ -3448,39 +3838,24 @@ async fn enable_network_lockdown(
     app: tauri::AppHandle,
     allowed_domains: Vec<String>,
 ) -> Result<bool, String> {
+    let _step = updates::exam_step()?;
     #[cfg(target_os = "linux")]
     {
-        let _ = app;
-        let ticket = LINUX_NETWORK.ticket()?;
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let tell = move |entry: &platform_rs::network_record::Entry| {
+            use tauri::Emitter;
+            record_watcher_event(
+                Some(&app),
+                entry.kind,
+                &entry.detail,
+                serde_json::json!({ "source": "platform_lockdown" }),
+            );
+            let _ = app.emit(
+                "lockdown-event",
+                serde_json::json!({ "kind": entry.kind, "detail": entry.detail }),
+            );
+        };
         tauri::async_runtime::spawn_blocking(move || {
-            let mut ips = Vec::new();
-            for domain in allowed_domains {
-                if let Ok(ip) = domain.parse::<std::net::IpAddr>() {
-                    let ip = ip.to_string();
-                    if !ips.contains(&ip) {
-                        ips.push(ip);
-                    }
-                } else if let Ok(addresses) = (domain.as_str(), 443).to_socket_addrs() {
-                    for address in addresses {
-                        let ip = address.ip().to_string();
-                        if !ips.contains(&ip) {
-                            ips.push(ip);
-                        }
-                    }
-                }
-            }
-            // DNS-only destinations must never turn an unresolved API allowlist
-            // into a successful lockdown that prevents reaching the contest.
-            let mut ips = network_allowlist::with_reviewed_voice_relay(ips)?;
-            for ns in resolv_conf_nameservers() {
-                if !ips.contains(&ns) {
-                    ips.push(ns);
-                }
-            }
-            LINUX_NETWORK.apply(ticket, deadline, || {
-                platform_rs::linux::enable_network_lockdown(&ips).map(|_| true)
-            })
+            linux_allowlist::start(allowed_domains, tell).map(|()| true)
         })
         .await
         .map_err(|error| error.to_string())?
@@ -3491,34 +3866,40 @@ async fn enable_network_lockdown(
         // Resolvers are included and the API host is re-resolved while the
         // lockdown is live; see platform_rs::macos::allowlist.
         tauri::async_runtime::spawn_blocking(move || {
-            // resolve_allowlist is empty (so the relay is refused) unless the
-            // API resolves to IPv4, which pf needs; it then adds DNS. The live
-            // follower retains these initial IPs when it refreshes API DNS.
-            let ips = network_allowlist::with_reviewed_voice_relay(
-                platform_rs::macos::resolve_allowlist(&allowed_domains),
-            )?;
+            // Empty (so the relay is refused) unless the API resolves.
+            let addresses = |domains: &[String]| {
+                network_allowlist::with_reviewed_voice_relay(platform_rs::macos::resolve_allowlist(
+                    domains,
+                ))
+            };
             // The helper holds the relay to its TURN ports.
             let relays = [network_allowlist::REVIEWED_VOICE_RELAY_IP.to_string()];
-            platform_rs::macos::enable_and_follow(&allowed_domains, &ips, &relays).map(|_| true)
+            platform_rs::macos::enable_and_follow(&allowed_domains, &relays, addresses)
+                .map(|()| true)
         })
         .await
         .map_err(|error| error.to_string())?
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
     {
         // A build that never asked for elevation cannot raise a firewall, so say
-        // so instead of resolving every allowlist host and then handing netsh a
-        // command it will refuse. `false` is the existing "not applied" answer,
-        // the caller already treats it as advisory, because this has always been
-        // best-effort on machines where it could not engage.
-        #[cfg(target_os = "windows")]
+        // so instead of resolving every allowlist host and then asking Windows
+        // for a change it will refuse. `false` is the existing "not applied"
+        // answer, the caller already treats it as advisory, because this has
+        // always been best-effort on machines where it could not engage.
         if !WANTS_FIREWALL {
             return Ok(false);
         }
-        #[cfg(target_os = "windows")]
-        let enable_ticket = windows_firewall::enable_ticket();
-
-        #[cfg(not(target_os = "windows"))]
+        let ticket = windows_firewall::enable_ticket();
+        let domains = allowed_domains.clone();
+        let ips = tauri::async_runtime::spawn_blocking(move || windows_firewall::resolve(&domains))
+            .await
+            .map_err(|error| error.to_string())?;
+        let ips = network_allowlist::with_reviewed_voice_relay(ips)?;
+        windows_firewall::enable(app, allowed_domains, ips, ticket).await
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
         let _ = app;
         let mut ips: Vec<String> = Vec::new();
 
@@ -3562,9 +3943,6 @@ async fn enable_network_lockdown(
         // installed/running. Propagate that failure to ContestLaunch's final network
         // gate; the earlier readiness policy treats CheckKind::Network as advisory.
         // The frontend's decideNetworkLockdown applies the final platform policy.
-        #[cfg(target_os = "windows")]
-        return windows_firewall::enable(app, ips, enable_ticket).await;
-        #[cfg(not(target_os = "windows"))]
         platform_dispatch!(
             enable_network_lockdown(&ips),
             else Err("Network lockdown not supported on this platform".to_string())
@@ -3575,29 +3953,16 @@ async fn enable_network_lockdown(
 
 /// Parse `nameserver <ip>` lines out of a resolv.conf-format string.
 /// Returns valid IP literals only, in order, deduped.
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 fn parse_resolv_nameservers(contents: &str) -> Vec<String> {
     platform_rs::linux::parse_resolv_nameservers(contents)
 }
 
 /// Nameservers the default-DROP firewall must keep reachable so name
-/// resolution survives the lockdown. Unions /etc/resolv.conf with
-/// /run/systemd/resolve/resolv.conf: on systemd-resolved hosts /etc only holds
-/// the 127.0.0.53 stub, while the REAL upstream servers (which the stub must
-/// reach) live in the /run file. Missing files are skipped.
+/// resolution survives the lockdown.
 #[cfg(target_os = "linux")]
 fn resolv_conf_nameservers() -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for path in ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"] {
-        if let Ok(contents) = std::fs::read_to_string(path) {
-            for ns in parse_resolv_nameservers(&contents) {
-                if !out.contains(&ns) {
-                    out.push(ns);
-                }
-            }
-        }
-    }
-    out
+    platform_rs::linux::configured_nameservers()
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -3629,11 +3994,24 @@ mod resolv_tests {
     }
 }
 
-/// Remove all AMS firewall rules and restore normal internet access.
+/// Remove all AMS firewall rules and restore normal internet access. With
+/// `keep_trying` the exam goes on after a lockdown that failed or took too long:
+/// macOS and Linux then keep rules that are in force by now, and otherwise try in
+/// the background until they are. Windows has no such retry.
 #[tauri::command]
-async fn disable_network_lockdown() -> Result<bool, String> {
+async fn disable_network_lockdown(keep_trying: Option<bool>) -> Result<bool, String> {
+    let keep_trying = keep_trying.unwrap_or(false);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = keep_trying;
     #[cfg(target_os = "linux")]
     {
+        if keep_trying {
+            return tauri::async_runtime::spawn_blocking(|| {
+                linux_allowlist::keep_trying().map(|()| true)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        }
         LINUX_NETWORK.invalidate();
         tauri::async_runtime::spawn_blocking(|| {
             LINUX_NETWORK
@@ -3655,11 +4033,20 @@ async fn disable_network_lockdown() -> Result<bool, String> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
-        platform_dispatch!(
-            disable_network_lockdown(),
-            else Err("Network lockdown not supported on this platform".to_string())
-        )
-        .map(|_| true)
+        // Waits for the helper, which on a slow Mac takes seconds.
+        tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(target_os = "macos")]
+            if keep_trying {
+                return platform_rs::macos::keep_trying().map(|()| true);
+            }
+            platform_dispatch!(
+                disable_network_lockdown(),
+                else Err("Network lockdown not supported on this platform".to_string())
+            )
+            .map(|_| true)
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 }
 
@@ -4129,9 +4516,21 @@ static SHUTDOWN: shutdown::Coordinator = shutdown::Coordinator::new();
 // Prevent setup from creating a recorder after shutdown observed it absent.
 static EVENT_LIFECYCLE: Mutex<bool> = Mutex::new(false);
 
+/// Only Windows tells a program that the session is ending while its cleanup
+/// runs; elsewhere the signal worker has the time it needs.
+fn exit_reason() -> shutdown::Reason {
+    #[cfg(target_os = "windows")]
+    if platform_rs::windows::session_is_ending() {
+        return shutdown::Reason::SessionEnding;
+    }
+    shutdown::Reason::AppExit
+}
+
 fn finish_shutdown() {
     linux_voice::shutdown();
     SHUTDOWN.run(|| {
+        let reason = exit_reason();
+        let plan = shutdown::Plan::for_reason(reason);
         let mut shutting_down = EVENT_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
         *shutting_down = true;
         // Restore input and stop native producers before waiting on the disk.
@@ -4141,20 +4540,51 @@ fn finish_shutdown() {
         #[cfg(not(target_os = "windows"))]
         platform_dispatch!(unlock_desktop(), else ());
         if let Some(Ok(recorder)) = EVENT_RECORDER.get() {
-            if let Err(error) = recorder.drain_on_exit(Duration::from_secs(5)) {
+            if let Err(error) = recorder.drain_on_exit(plan.event_drain) {
                 note_event_error("drain event recorder at exit", error);
             }
         }
         // Even a failed/timed-out drain must restore network access.
         #[cfg(target_os = "linux")]
         let _ = LINUX_NETWORK.close(platform_rs::linux::disable_network_lockdown);
+        // Removing and checking the rules runs several programs. A session that
+        // is ending has no time for them unless rules may really exist, and
+        // the next start removes any rule that outlives this one.
         #[cfg(target_os = "windows")]
-        let _ = platform_rs::windows::close_network_lockdown_on_exit();
+        if reason == shutdown::Reason::AppExit || windows_firewall::recovery_needed(WANTS_FIREWALL)
+        {
+            let _ = platform_rs::windows::close_network_lockdown_on_exit();
+        }
         #[cfg(target_os = "macos")]
         let _ = platform_dispatch!(disable_network_lockdown(), else Ok(()));
         // Network restored: send what is spooled (bounded), drains included.
-        flush_spool_on_exit(EVENT_STORE.get(), Duration::from_secs(3));
+        flush_spool_on_exit(EVENT_STORE.get(), plan.spool_upload);
+        updates::finish();
     });
+}
+
+/// Why the exam window must not be created on this computer, for the candidate
+/// to read. Ask after `build`, which points a supervised package at its own
+/// WebView2, and before `run`, which creates the window.
+#[cfg(target_os = "windows")]
+fn webview_refusal() -> Option<String> {
+    // `run` would panic out of sight if the runtime could not start.
+    if let Err(error) = tauri::webview_version() {
+        return Some(format!(
+            "AMS Access could not start because Microsoft Edge WebView2 Runtime is missing or damaged ({error}).\n\nInstall AMS Access again, or install the WebView2 Runtime from Microsoft, then open AMS Access."
+        ));
+    }
+    // Checked here and not in the page's environment check: a debugger
+    // controls the page, so the page cannot be the one to report it. Debug
+    // builds have developer tools anyway.
+    if cfg!(debug_assertions) {
+        return None;
+    }
+    platform_rs::windows::debugging_policy().map(|place| {
+        format!(
+            "AMS Access did not start because a Windows setting lets other programs control the exam page.\n\nRemove this registry value, or ask the person who manages this computer to do it, then open AMS Access:\n{place}"
+        )
+    })
 }
 
 /// WebKit's own right-click menu offers Writing Tools (Proofread, Rewrite),
@@ -4187,6 +4617,25 @@ fn macos_webview_configuration(
     Ok(config)
 }
 
+/// Keep page content from opening a fullscreen Space of its own, which would
+/// sit outside the exam window and its lockdown. wry enables page fullscreen
+/// on every web view after reading our configuration, so this has to run once
+/// the web view exists; the preferences object is the one the view uses.
+#[cfg(target_os = "macos")]
+fn disable_page_fullscreen(preferences: &objc2_web_kit::WKPreferences) {
+    use objc2::{msg_send, sel};
+    // Public since macOS 12.3.
+    let public: bool =
+        unsafe { msg_send![preferences, respondsToSelector: sel!(setElementFullscreenEnabled:)] };
+    if public {
+        unsafe { preferences.setElementFullscreenEnabled(false) };
+    } else {
+        // macOS 12.0 to 12.2: the accessor behind the `fullScreenEnabled` key
+        // that wry sets there.
+        let _: () = unsafe { msg_send![preferences, _setFullScreenEnabled: false] };
+    }
+}
+
 /// The helper processes that share this binary: the macOS lockdown watchdog
 /// (restores the desktop if the app dies) and login-time restore.
 /// Returns the exit code when this process is one of them; `None` means start
@@ -4200,13 +4649,21 @@ pub fn run_helper_mode() -> Option<i32> {
 
 #[cfg(target_os = "linux")]
 fn show_linux_startup_error(error: &str) {
+    show_linux_message(&format!(
+        "{error}\n\nIf AMS Access is already open, use that window or close it before retrying. Otherwise, check that your local state folder is writable and supports file locking."
+    ));
+}
+
+/// Returns once the person has closed it. False when nothing can be shown.
+#[cfg(target_os = "linux")]
+fn show_linux_message(text: &str) -> bool {
     use gtk::prelude::*;
     // GTK is already a runtime requirement of the Linux webview. A native
     // dialog works before Tauri startup without acquiring desktop ownership or
     // running restoration that could affect the first instance.
     if let Err(init_error) = gtk::init() {
         eprintln!("Cannot display startup error: {init_error}");
-        return;
+        return false;
     }
     let dialog = gtk::MessageDialog::new(
         None::<&gtk::Window>,
@@ -4216,18 +4673,30 @@ fn show_linux_startup_error(error: &str) {
         "AMS Access could not start",
     );
     dialog.set_title("AMS Access");
-    dialog.set_secondary_text(Some(&format!(
-        "{error}\n\nIf AMS Access is already open, use that window or close it before retrying. Otherwise, check that your local state folder is writable and supports file locking."
-    )));
+    dialog.set_secondary_text(Some(text));
     dialog.run();
     dialog.close();
+    true
 }
 
 pub fn run() {
+    #[cfg(not(feature = "webdriver"))]
+    webview_automation::refuse();
+    // May start the app again, so before anything is opened or changed.
+    #[cfg(all(target_os = "linux", not(feature = "webdriver")))]
+    linux_library_loading::refuse();
+    // Even the startup error below starts GTK.
+    #[cfg(target_os = "linux")]
+    {
+        linux_display_backend::select();
+        linux_display_backend::allow_x11_threads();
+        linux_display_backend::require_x11();
+        linux_media_scan::share_one_helper();
+    }
     // Hold ownership before any startup or shutdown recovery. A second GUI
     // must never undo a first instance's live desktop/firewall protections.
     #[cfg(target_os = "linux")]
-    let _linux_instance = match platform_rs::linux::instance::acquire() {
+    let _linux_instance = match platform_rs::linux::instance::acquire(relaunch_wait()) {
         Ok(owner) => owner,
         Err(error) => {
             eprintln!("AMS Access cannot acquire desktop ownership: {error}");
@@ -4238,13 +4707,7 @@ pub fn run() {
     // On macOS a second launch brings the first forward and exits without
     // touching its lockdown.
     #[cfg(target_os = "macos")]
-    let _macos_instance = match platform_rs::macos::instance::acquire(
-        if std::env::var_os(RELAUNCH_ENV).is_some() {
-            Duration::from_secs(10)
-        } else {
-            Duration::ZERO
-        },
-    ) {
+    let _macos_instance = match platform_rs::macos::instance::acquire() {
         Ok(owner) => owner,
         Err(platform_rs::macos::instance::Refused::Running(pid)) => {
             eprintln!("AMS Access is already running; leaving it in charge");
@@ -4279,6 +4742,13 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     platform_rs::windows::harden_dll_search_path();
 
+    // Before anything asks for elevation or opens a window: an uninstaller
+    // waits for this.
+    #[cfg(target_os = "windows")]
+    if std::env::args().any(|arg| arg == platform_rs::windows::RESTORE_MARKER) {
+        std::process::exit(platform_rs::windows::restore_before_removal());
+    }
+
     // The GUI must run inside the user's desktop session for WebKit camera,
     // microphone, DBus, and portal permissions to work correctly. Network
     // lockdown still requires elevated privileges and will report failure from
@@ -4308,6 +4778,8 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     {
         platform_rs::linux::recover_keyboard_if_crashed();
+        // After the recovery, which may have switched it on already.
+        linux_touchpad::offer_to_switch_on();
         // Startup precedes the webview/login and owns the sole GUI instance.
         // Reuse the durable session token; never blindly flush a shared chain.
         // Keep failed recovery visible and retain its capability for retry.
@@ -4362,7 +4834,7 @@ pub fn run() {
         let wait = if std::env::args().any(|arg| arg == platform_rs::windows::RELAUNCH_MARKER) {
             Duration::from_secs(30)
         } else {
-            Duration::ZERO
+            relaunch_wait()
         };
         match platform_rs::windows::instance::acquire(wait) {
             Ok(owner) => owner,
@@ -4389,6 +4861,7 @@ pub fn run() {
 
     #[cfg(target_os = "macos")]
     {
+        platform_rs::macos::prepare_app();
         platform_rs::macos::recover_lockdown_if_crashed();
         // pfctl rules survive crashes BY DESIGN (a crash must not restore
         // internet mid-exam), but at process start no exam can be active, so
@@ -4400,7 +4873,12 @@ pub fn run() {
         });
     }
 
-    tauri::Builder::default()
+    let mut context = tauri::generate_context!();
+    updates::configure(context.config_mut());
+    let app = updates::register(tauri::Builder::default(), context.config())
+        // Nothing here reads raw keyboard and mouse events, and the keyboard hook on
+        // Windows needs them off: `lock.keyboard` in the system tests checks it.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         // Plugin navigation hooks apply to config-created windows as well as
         // windows built in setup. Keep every top-level navigation on the app
         // origin so content references cannot replace the exam shell.
@@ -4417,6 +4895,7 @@ pub fn run() {
                         && payload.event() == tauri::webview::PageLoadEvent::Started
                     {
                         linux_voice::suspend();
+                        updates::page_load_started();
                     }
                 })
                 .build(),
@@ -4437,6 +4916,10 @@ pub fn run() {
             evaluate_session_readiness,
             start_secure_session,
             scan_processes,
+            get_screen_hint,
+            exam_watch::note_programs_still_open,
+            exam_watch::get_check_coverage,
+            exam_watch::ask_program_to_close,
             open_external_url,
             enable_keyboard_intercept,
             disable_keyboard_intercept,
@@ -4465,13 +4948,15 @@ pub fn run() {
             relaunch_as_admin,
             relaunch_app,
             get_network_path_warnings,
+            get_firewall_warning,
             open_privacy_settings,
             check_screen_sharing,
             get_screen_capture_permitted_apps,
             detect_active_screen_share,
             network_helper_running,
+            network_helper_outdated,
+            network_login_page,
             install_network_helper,
-            detect_screen_capture_active,
             apply_capture_protection,
             get_windows_capture_protection_status,
             get_windows_hook_diagnostics,
@@ -4486,6 +4971,12 @@ pub fn run() {
             get_lockdown_restore_status,
             retry_lockdown_restore,
             discard_keyboard_recovery,
+            updates::update_status,
+            updates::update_check,
+            updates::update_download,
+            updates::update_cancel,
+            updates::update_install,
+            updates::set_setup_open,
         ])
         .setup(|app| {
             let shutting_down = EVENT_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
@@ -4505,6 +4996,7 @@ pub fn run() {
             // Organizer event stream: tail the violation/proctoring spool and
             // upload once the frontend arms it with a session id.
             spawn_event_sync_task(app.handle().clone());
+            updates::start(app.handle());
 
             // tauri.macos.conf.json declares the window with `create: false`:
             // Writing Tools can only be switched off in the WebKit
@@ -4519,11 +5011,15 @@ pub fn run() {
                     .find(|window| window.label == "main")
                     .cloned()
                     .ok_or_else(|| std::io::Error::other("Main window configuration missing"))?;
-                tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
-                    .with_webview_configuration(macos_webview_configuration()?)
+                let web_configuration = macos_webview_configuration()?;
+                let web_preferences = unsafe { web_configuration.preferences() };
+                let window = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                    .with_webview_configuration(web_configuration)
                     .initialization_script(BLOCK_NATIVE_CONTEXT_MENU)
                     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                     .build()?;
+                disable_page_fullscreen(&web_preferences);
+                platform_rs::macos::follow_display_changes(window.ns_window()? as usize);
             }
 
             #[cfg(target_os = "linux")]
@@ -4549,6 +5045,10 @@ pub fn run() {
                                 settings.set_property("enable-webrtc", true);
                             }
                         }
+                        linux_screen_edges::keep_usable(&wv.inner());
+                        linux_touchpad::keep_page_size(&wv.inner());
+                        #[cfg(not(feature = "webdriver"))]
+                        linux_library_loading::switch_off_inspector_keys();
                         // This webview hosts only the app. Navigation and CSP provide
                         // the frame boundary: WebKitGTK 2.22 does not expose a
                         // permission request's originating frame/security origin.
@@ -4640,6 +5140,17 @@ pub fn run() {
                             .map_err(|error| {
                                 format!("Cannot register WebView2 media permission policy: {error}")
                             })?;
+                        let mut browser = 0;
+                        if core.BrowserProcessId(&mut browser).is_ok() {
+                            platform_rs::windows::set_exam_browser(browser);
+                        }
+                        // Nobody is kept out if this part fails.
+                        let running = || LOCKDOWN_ENGAGED.load(Ordering::SeqCst);
+                        if let Err(error) = windows_webview::limit(&core, running) {
+                            eprintln!(
+                                "AMS Access: WebView2 menu and downloads not limited: {error}"
+                            );
+                        }
                         Ok(())
                     })();
                     let _ = registration_tx.send(result);
@@ -4704,6 +5215,17 @@ pub fn run() {
                     }
                 });
 
+                // For staff only: the page is not told and shows nothing.
+                let handle = app.handle().clone();
+                platform_rs::macos::set_lockdown_record_callback(move |kind, detail, evidence| {
+                    record_watcher_event(Some(&handle), kind, detail, evidence);
+                });
+
+                let handle = app.handle().clone();
+                platform_rs::macos::set_look_callback(move |look, other_account| {
+                    exam_watch::look(Some(&handle), look, other_account)
+                });
+
                 // Sleep during an exam (lid closed, power key, Apple menu) is a
                 // violation; the wake after it is a notice with the time
                 // asleep, which the contest shows. Called on the main thread
@@ -4750,14 +5272,34 @@ pub fn run() {
                         serde_json::json!({ "kind": kind, "detail": detail }),
                     );
                 });
+
+                // For staff only: the page is not told and shows nothing.
+                let handle = app.handle().clone();
+                platform_rs::linux::set_lockdown_record_callback(move |kind, detail, evidence| {
+                    record_watcher_event(Some(&handle), kind, detail, evidence);
+                });
+                let handle = app.handle().clone();
+                platform_rs::linux::set_look_callback(move |look, other_account| {
+                    exam_watch::look(Some(&handle), look, other_account)
+                });
+                platform_rs::linux::set_closed_program_callback(exam_watch::closed_by_app);
             }
             let _ = app;
             Ok(())
         })
         .on_window_event(|win, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(
+                event,
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
+            ) {
+                platform_rs::macos::main_window_moved();
+            }
             if let tauri::WindowEvent::Destroyed = event {
                 if win.label() == "main" {
                     linux_voice::shutdown();
+                    #[cfg(target_os = "macos")]
+                    platform_rs::macos::follow_display_changes(0);
                 }
                 // Preserve destruction-time recovery even if Exit is delayed,
                 // but never overlap platform teardown with the signal worker.
@@ -4791,13 +5333,22 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
-        .expect("error building AMS Access")
-        .run(|_, event| {
-            if let tauri::RunEvent::Exit = event {
-                finish_shutdown();
-            }
-        });
+        .build(context)
+        .expect("error building AMS Access");
+
+    #[cfg(target_os = "windows")]
+    if let Some(refusal) = webview_refusal() {
+        platform_rs::windows::instance::show_startup_message(&refusal);
+        return;
+    }
+
+    app.run(|_app, event| {
+        if let tauri::RunEvent::Exit = event {
+            finish_shutdown();
+            #[cfg(target_os = "linux")]
+            linux_appimage_restart::run_if_requested(_app);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -4833,23 +5384,54 @@ mod event_integration_tests {
     }
     // Tests that arm or disarm the process-wide uploader take turns.
     static UPLOADER_GLOBALS: Mutex<()> = Mutex::new(());
-    fn uploader_globals() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn uploader_globals() -> std::sync::MutexGuard<'static, ()> {
         UPLOADER_GLOBALS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// A loopback `/events` endpoint. `respond: false` accepts the request
-    /// and never answers, like a black-holed network.
-    async fn events_endpoint(respond: bool) -> (String, Arc<AtomicU64>) {
-        events_endpoint_after(if respond { Some(Duration::ZERO) } else { None }).await
+    /// Ends a test that would hang. No test measures the computer against it.
+    const PLENTY: Duration = Duration::from_secs(60);
+
+    /// Holds the answers of an endpoint back until the test opens it, so that no
+    /// test depends on how fast the computer is.
+    #[derive(Clone)]
+    struct Gate(Arc<tokio::sync::Semaphore>);
+    impl Gate {
+        fn closed() -> Self {
+            Self(Arc::new(tokio::sync::Semaphore::new(0)))
+        }
+        fn open(&self) {
+            self.0.close();
+        }
+        async fn opened(&self) {
+            let _ = self.0.acquire().await;
+        }
     }
-    /// Answers 202 after `delay`, or never (`None`).
-    async fn events_endpoint_after(delay: Option<Duration>) -> (String, Arc<AtomicU64>) {
-        events_endpoint_answering(delay, 202).await
+
+    /// Waits until the endpoint has seen its first request.
+    async fn first_request(requests: &AtomicU64) {
+        tokio::time::timeout(PLENTY, async {
+            while requests.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a request arrives");
+    }
+
+    /// A loopback `/events` endpoint that answers 202 at once.
+    async fn events_endpoint() -> (String, Arc<AtomicU64>) {
+        events_endpoint_answering(None, 202).await
+    }
+    /// One that answers only when the gate opens, like a network that hangs.
+    async fn gated_events_endpoint() -> (String, Arc<AtomicU64>, Gate) {
+        let gate = Gate::closed();
+        let (url, requests) = events_endpoint_answering(Some(gate.clone()), 202).await;
+        (url, requests, gate)
     }
     async fn events_endpoint_answering(
-        delay: Option<Duration>,
+        gate: Option<Gate>,
         status: u16,
     ) -> (String, Arc<AtomicU64>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -4862,7 +5444,7 @@ mod event_integration_tests {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     return;
                 };
-                let seen = seen.clone();
+                let (seen, gate) = (seen.clone(), gate.clone());
                 tokio::spawn(async move {
                     let mut buffer = Vec::new();
                     let mut chunk = [0u8; 8192];
@@ -4890,11 +5472,9 @@ mod event_integration_tests {
                             continue;
                         }
                         seen.fetch_add(1, Ordering::SeqCst);
-                        let Some(delay) = delay else {
-                            tokio::time::sleep(Duration::from_secs(60)).await;
-                            return;
-                        };
-                        tokio::time::sleep(delay).await;
+                        if let Some(gate) = gate {
+                            gate.opened().await;
+                        }
                         let answer = format!(
                             "HTTP/1.1 {status} Fixture\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
                         );
@@ -4942,13 +5522,13 @@ mod event_integration_tests {
     fn flush_sends_the_whole_backlog_before_a_disarm() {
         let _globals = uploader_globals();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint(true).await;
+            let (url, requests) = events_endpoint().await;
             let store = spooled_store("sends");
             let config = arm(&url, "flush-sends");
             // More than one batch: the flush keeps going until nothing is left.
             spool(store, &config, EVENT_SYNC_MAX_BATCH as u64 + 5);
             let client = reqwest::Client::new();
-            assert!(flush_event_backlog(&client, store, &config, Duration::from_secs(5)).await);
+            assert!(flush_event_backlog(&client, store, &config, PLENTY).await);
             assert_eq!(requests.load(Ordering::SeqCst), 2);
             assert!(store
                 .next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES)
@@ -4962,7 +5542,7 @@ mod event_integration_tests {
     fn a_flush_that_times_out_keeps_the_spool_and_the_disarm_keeps_delivering_it() {
         let _globals = uploader_globals();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint(false).await;
+            let (url, requests, gate) = gated_events_endpoint().await;
             let store = spooled_store("timeout");
             let config = arm(&url, "flush-timeout");
             spool(store, &config, 3);
@@ -4972,10 +5552,10 @@ mod event_integration_tests {
                 !flush_event_backlog(&client, store, &config, Duration::from_millis(300)).await
             );
             assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "the flush is bounded"
+                started.elapsed() < FLUSH_IN_FLIGHT_WINDOW,
+                "the flush does not wait for its upload"
             );
-            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            first_request(&requests).await;
             // Nothing acknowledged: all three are still spooled.
             let left = store
                 .next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES)
@@ -4995,6 +5575,8 @@ mod event_integration_tests {
             let again = arm(&url, "flush-timeout");
             assert!(drained(&config.binding).is_none());
             assert_eq!(again.binding, config.binding);
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            gate.open();
         });
         configure_event_stream_now(String::new(), None, None, None, false);
         EVENT_DRAINS.lock().unwrap().clear();
@@ -5048,7 +5630,7 @@ mod event_integration_tests {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint_after(Some(Duration::from_millis(600))).await;
+            let (url, requests, gate) = gated_events_endpoint().await;
             let store = spooled_store("cut-off");
             let config = arm(&url, "cut-off");
             spool(store, &config, 3);
@@ -5059,16 +5641,21 @@ mod event_integration_tests {
                 !flush_event_backlog(&client, store, &config, Duration::from_millis(200)).await
             );
             assert!(
-                started.elapsed() < Duration::from_millis(500),
+                started.elapsed() < FLUSH_IN_FLIGHT_WINDOW,
                 "the exit is not held"
             );
+            first_request(&requests).await;
             // Leave: the backlog goes to the drain while the request is out.
             configure_event_stream_now(String::new(), None, None, None, false);
             // The drain waits for the in-flight batch, finds it acknowledged.
-            let _ = tokio::time::timeout(Duration::from_secs(3), async {
-                while drain_backlog(&client, store).await {}
-            })
-            .await;
+            let drain = async { while drain_backlog(&client, store).await {} };
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                gate.open();
+            });
+            tokio::time::timeout(PLENTY, drain)
+                .await
+                .expect("the drain ends");
             assert_eq!(
                 requests.load(Ordering::SeqCst),
                 1,
@@ -5093,8 +5680,7 @@ mod event_integration_tests {
     fn the_flush_and_the_exit_also_send_what_the_drains_hold() {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
-        let (url, requests) =
-            tauri::async_runtime::block_on(events_endpoint_after(Some(Duration::ZERO)));
+        let (url, requests) = tauri::async_runtime::block_on(events_endpoint());
         let store = spooled_store("drain-flush");
         let first = arm(&url, "drain-flush-a");
         spool(store, &first, 2);
@@ -5106,9 +5692,7 @@ mod event_integration_tests {
         // The Quit button's flush: nothing armed, two drains.
         let client = reqwest::Client::new();
         assert!(tauri::async_runtime::block_on(flush_all_backlogs(
-            &client,
-            store,
-            Duration::from_secs(3)
+            &client, store, PLENTY
         )));
         assert_eq!(requests.load(Ordering::SeqCst), 2);
         assert!(
@@ -5120,8 +5704,8 @@ mod event_integration_tests {
         spool(store, &third, 1);
         configure_event_stream_now(String::new(), None, None, None, false);
         let started = Instant::now();
-        flush_spool_on_exit(Some(store), Duration::from_secs(3));
-        assert!(started.elapsed() < Duration::from_secs(3));
+        flush_spool_on_exit(Some(store), PLENTY);
+        assert!(started.elapsed() < PLENTY, "it ends when all is sent");
         assert_eq!(requests.load(Ordering::SeqCst), 3);
         assert!(store
             .next_batch(&third.binding, 200, event_store::MAX_BATCH_BYTES)
@@ -5134,16 +5718,18 @@ mod event_integration_tests {
     fn the_exit_flush_never_holds_the_exit_past_its_bound() {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
-        let (url, _requests) = tauri::async_runtime::block_on(events_endpoint(false));
+        let (url, _requests, gate) = tauri::async_runtime::block_on(gated_events_endpoint());
         let store = spooled_store("exit-bound");
         let config = arm(&url, "exit-bound");
         spool(store, &config, 1);
         configure_event_stream_now(String::new(), None, None, None, false);
         let started = Instant::now();
         flush_spool_on_exit(Some(store), Duration::from_millis(300));
-        assert!(started.elapsed() < Duration::from_millis(900));
-        flush_spool_on_exit(None, Duration::from_secs(3)); // No store: returns.
-                                                           // Wired into the exit, after the network is restored.
+        assert!(started.elapsed() < FLUSH_IN_FLIGHT_WINDOW);
+        gate.open();
+        flush_spool_on_exit(None, PLENTY); // No store: returns.
+
+        // Wired into the exit, after the network is restored.
         let source = include_str!("lib.rs").replace("\r\n", "\n");
         let shutdown = &source[source.find("fn finish_shutdown() {").unwrap()..];
         let shutdown = &shutdown[..shutdown.find("\n}\n").unwrap()];
@@ -5151,8 +5737,43 @@ mod event_integration_tests {
             .find("flush_spool_on_exit(EVENT_STORE.get()")
             .unwrap();
         assert!(shutdown.find("disable_network_lockdown").unwrap() < flush);
-        // The in-flight window (1 s in tests) passes before the next test.
-        std::thread::sleep(FLUSH_IN_FLIGHT_WINDOW);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    // Native watchers have no second way out, and the page is told that its event
+    // is taken, so it sends no copy of its own.
+    #[test]
+    fn a_full_disk_is_recorded_once_and_its_events_go_out_at_the_end_too() {
+        let _globals = uploader_globals();
+        EVENT_DRAINS.lock().unwrap().clear();
+        let store = local_event_store(None);
+        store.full.store(true, Ordering::SeqCst);
+        let (config, requests) = tauri::async_runtime::block_on(async {
+            let (url, requests) = events_endpoint().await;
+            (arm(&url, "full-disk"), requests)
+        });
+        let record = |kind: &str| {
+            record_proctoring_event_now(None, kind, "example", serde_json::json!({}), 1)
+        };
+        assert_eq!(record("first"), Ok(()));
+        assert_eq!(record_violation_now(None, "second", "example", 2), Ok(()));
+        let kinds = |store: &event_store::EventStore| {
+            let batch = store.next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES);
+            let events = batch.unwrap().map_or(Vec::new(), |batch| batch.events);
+            Vec::from_iter(
+                events
+                    .iter()
+                    .map(|event| event["kind"].as_str().unwrap().to_owned()),
+            )
+        };
+        assert_eq!(kinds(store), ["first", "device_storage_full", "second"]);
+        // Finish: recording stops, and the app exits.
+        stop_event_recording_now();
+        flush_spool_on_exit(Some(store), PLENTY);
+        store.full.store(false, Ordering::SeqCst);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(kinds(store), [""; 0]);
+        configure_event_stream_now(String::new(), None, None, None, false);
         EVENT_DRAINS.lock().unwrap().clear();
     }
 
@@ -5160,20 +5781,13 @@ mod event_integration_tests {
     fn a_flush_with_nothing_to_send_returns_at_once() {
         let _globals = uploader_globals();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint(true).await;
+            let (url, requests) = events_endpoint().await;
             let store = spooled_store("empty");
             let config = arm(&url, "flush-empty");
-            let started = Instant::now();
-            assert!(
-                flush_event_backlog(
-                    &reqwest::Client::new(),
-                    store,
-                    &config,
-                    Duration::from_secs(5)
-                )
-                .await
-            );
-            assert!(started.elapsed() < Duration::from_millis(500));
+            // One that waited for its limit would not be back in time.
+            let client = reqwest::Client::new();
+            let flush = flush_event_backlog(&client, store, &config, PLENTY * 60);
+            assert_eq!(tokio::time::timeout(PLENTY, flush).await, Ok(true));
             assert_eq!(requests.load(Ordering::SeqCst), 0);
         });
         configure_event_stream_now(String::new(), None, None, None, false);
@@ -5223,7 +5837,7 @@ mod event_integration_tests {
         let recorded = std::cell::Cell::new(0);
         PROCTORING_WATCHERS_SILENCED.store(false, Ordering::SeqCst);
         when_watching(|| recorded.set(recorded.get() + 1));
-        end_proctoring_watchers();
+        end_proctoring_watchers_now(None);
         when_watching(|| recorded.set(recorded.get() + 1));
         assert_eq!(
             recorded.get(),
@@ -5249,7 +5863,7 @@ mod event_integration_tests {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint_after(Some(Duration::from_millis(200))).await;
+            let (url, requests, gate) = gated_events_endpoint().await;
             let store = spooled_store("gate");
             let config = arm(&url, "gate");
             spool(store, &config, 2);
@@ -5261,6 +5875,10 @@ mod event_integration_tests {
             };
             let first = spawn(client.clone(), config.clone());
             let second = spawn(client.clone(), config.clone());
+            // Time for the second to send as well, if nothing held it back.
+            first_request(&requests).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            gate.open();
             let (one, two) = (first.await.unwrap(), second.await.unwrap());
             assert_eq!(requests.load(Ordering::SeqCst), 1, "one POST for one batch");
             assert!(matches!(
@@ -5287,7 +5905,7 @@ mod event_integration_tests {
             move || {
                 tauri::async_runtime::block_on(async {
                     tokio::time::timeout(
-                        Duration::from_secs(2),
+                        PLENTY,
                         park_after_unauthorized(
                             &reqwest::Client::new(),
                             spooled_store("park-a"),
@@ -5319,7 +5937,7 @@ mod event_integration_tests {
             move || {
                 tauri::async_runtime::block_on(async {
                     tokio::time::timeout(
-                        Duration::from_secs(2),
+                        PLENTY,
                         park_after_unauthorized(
                             &reqwest::Client::new(),
                             spooled_store("park-r"),
@@ -5354,8 +5972,7 @@ mod event_integration_tests {
     fn drains_keep_moving_while_the_loop_is_parked() {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
-        let (url, requests) =
-            tauri::async_runtime::block_on(events_endpoint_after(Some(Duration::ZERO)));
+        let (url, requests) = tauri::async_runtime::block_on(events_endpoint());
         let store = spooled_store("park-drain");
         let left = arm(&url, "park-drain-left");
         spool(store, &left, 2);
@@ -5363,12 +5980,13 @@ mod event_integration_tests {
         let parked_on = arm("https://exam.invalid", "park-drain-armed");
         let seen = config_generation_now();
         let woke = tauri::async_runtime::block_on(async {
-            tokio::time::timeout(
-                Duration::from_millis(1500),
-                park_after_unauthorized(&reqwest::Client::new(), store, &parked_on, seen),
-            )
-            .await
-            .is_ok()
+            let parked = tokio::spawn(async move {
+                park_after_unauthorized(&reqwest::Client::new(), store, &parked_on, seen).await;
+            });
+            first_request(&requests).await;
+            let woke = parked.is_finished();
+            parked.abort();
+            woke
         });
         assert!(!woke, "nothing changed: still parked");
         assert_eq!(
@@ -5430,7 +6048,7 @@ mod event_integration_tests {
         let _globals = uploader_globals();
         EVENT_DRAINS.lock().unwrap().clear();
         tauri::async_runtime::block_on(async {
-            let (url, requests) = events_endpoint_answering(Some(Duration::ZERO), 401).await;
+            let (url, requests) = events_endpoint_answering(None, 401).await;
             let store = spooled_store("drain-401");
             let config = arm(&url, "drain-401");
             spool(store, &config, 1);
@@ -5450,15 +6068,20 @@ mod event_integration_tests {
     // work itself never ends.
     #[test]
     fn the_exit_wait_is_bounded_even_if_the_work_never_ends() {
-        let started = Instant::now();
-        run_bounded_on_own_thread(Duration::from_millis(100), || {
-            std::thread::sleep(Duration::from_secs(5));
+        // The work goes on until this test is over.
+        let (over, wait_for_the_end) = std::sync::mpsc::channel::<()>();
+        run_bounded_on_own_thread(Duration::from_millis(100), move || {
+            let _ = wait_for_the_end.recv();
         });
-        assert!(started.elapsed() < Duration::from_millis(900));
-        let started = Instant::now();
-        run_bounded_on_own_thread(Duration::from_secs(3), || panic!("contained"));
+        assert!(over.send(()).is_ok(), "the work was still going on");
+        // Hours to wait, unless the panic ends it.
+        let (back, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            run_bounded_on_own_thread(PLENTY * 60, || panic!("contained"));
+            let _ = back.send(());
+        });
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            returned.recv_timeout(PLENTY).is_ok(),
             "a panic ends the wait at once"
         );
     }
@@ -5475,7 +6098,7 @@ mod event_integration_tests {
         let _globals = uploader_globals();
         PROCTORING_WATCHERS_SILENCED.store(false, Ordering::SeqCst);
         assert!(!watchers_silenced());
-        end_proctoring_watchers();
+        end_proctoring_watchers_now(None);
         assert!(watchers_silenced());
         // Disarming (Leave, sign-out) does not wake them.
         configure_event_stream_now(String::new(), None, None, None, false);
@@ -5483,6 +6106,25 @@ mod event_integration_tests {
         arm("https://exam.invalid", "next-sitting");
         assert!(!watchers_silenced());
         configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    #[test]
+    fn signing_out_drops_what_a_setup_noted() {
+        let _globals = uploader_globals();
+        let note = || {
+            let programs = serde_json::json!([
+                { "key": "chrome", "place": "behind", "asked": "asked_to_close", "tries": 2 }
+            ]);
+            exam_watch::note_programs_still_open(serde_json::from_value(programs).unwrap());
+        };
+        note();
+        configure_event_stream_now(String::new(), None, None, None, true);
+        assert_eq!(exam_watch::noted(), 1, "the same person goes on");
+        arm("https://exam.invalid", "this-sitting");
+        assert_eq!(exam_watch::noted(), 1, "it waits for the first look");
+        configure_event_stream_now(String::new(), None, None, None, false);
+        assert_eq!(exam_watch::noted(), 0);
         EVENT_DRAINS.lock().unwrap().clear();
     }
 
@@ -5606,7 +6248,7 @@ mod event_integration_tests {
             );
             configure_event_stream_now(String::new(), None, None, None, true);
             // Bounded, so a lease that is never revoked fails here at once.
-            let cancelled = tokio::time::timeout(Duration::from_secs(1), upload).await;
+            let cancelled = tokio::time::timeout(Duration::from_secs(60), upload).await;
             assert!(
                 matches!(cancelled, Ok(None)),
                 "re-arming revokes the drain's request"

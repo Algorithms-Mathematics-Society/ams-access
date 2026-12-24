@@ -27,7 +27,9 @@ function harness() {
   const context = {
     exports: {},
     navigator: {
-      userAgent: "Windows user-agent with private device metadata",
+      // What the app's window reports: its own name instead of the browser's.
+      userAgent: "AMS Access/6.0.1",
+      platform: "Win32",
       clipboard: {
         writeText: (text) =>
           new Promise((resolve, reject) => copies.push({ text, resolve, reject })),
@@ -184,10 +186,23 @@ test("clipboard failure leaves manual text; late result cannot overwrite newer a
   await new Promise(setImmediate);
   assert.deepEqual(h.states, before);
 });
+test("the platform in the summary is the one the app runs on", () => {
+  for (const [platform, name] of [
+    ["Win32", "Windows"],
+    ["MacIntel", "macOS"],
+    ["Linux x86_64", "Linux"],
+    ["", "Unavailable"],
+  ])
+    assert.equal(help.coarseLoginPlatform(platform), name);
+  assert.match(
+    readFileSync(new URL("./LoginHelpDialog.tsx", import.meta.url), "utf8"),
+    /platform: typeof navigator === "undefined" \? "" : navigator\.platform/
+  );
+});
 test("diagnostic summary excludes arbitrary server secrets, raw user agent and unsupported metadata", () => {
   const summary = help.buildLoginHelpSummary({
     version: "secret-token",
-    userAgent: "Linux private-machine-name",
+    platform: "Linux private-machine-name",
     diagnostic: "https://user:password@host/?token=secret · UNKNOWN_SECRET",
     hasError: true,
     topic: "other",

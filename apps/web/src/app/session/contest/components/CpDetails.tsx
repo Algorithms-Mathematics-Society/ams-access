@@ -1,7 +1,8 @@
 /**
  * The judging facts of a competitive-programming problem, shown under the
  * statement: how input reaches the program, per-language time limits, the
- * interactive protocol reminder and, for IOI problems, the subtask table.
+ * interactive protocol reminder, how the contest scores it and, in an IOI
+ * contest, the subtask table.
  *
  * Everything here comes from the verified Polygon package, so what the
  * candidate reads is exactly what the judge enforces.
@@ -9,6 +10,7 @@
 
 import type { Question } from "./questions";
 import { cpLanguageLimitRows } from "../cp-question";
+import { problemRule, subtaskRows, type ClassicMode } from "../classic-scoring";
 import { VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 
@@ -23,23 +25,30 @@ const cellStyle = {
   textAlign: "left" as const,
 };
 
-function testRange(tests: number[] | number): string {
-  if (typeof tests === "number") return `${tests} tests`;
-  if (tests.length === 0) return "none";
-  const sorted = [...tests].sort((a, b) => a - b);
-  const contiguous = sorted.every((t, i) => i === 0 || t === sorted[i - 1] + 1);
-  if (contiguous && sorted.length > 1) return `${sorted[0]} to ${sorted[sorted.length - 1]}`;
-  return sorted.length === 1 ? `${sorted[0]}` : `${sorted.length} tests`;
-}
+// The long Scoring column must not squeeze the short ones into split words.
+const headStyle = { ...cellStyle, whiteSpace: "nowrap" as const };
 
-export function CpDetails({ question }: { question: Question }) {
+export function CpDetails({
+  question,
+  mode = null,
+  confirmed = false,
+  penaltyMinutes = null,
+}: {
+  question: Question;
+  /** ICPC or IOI; null in a contest scored any other way. */
+  mode?: ClassicMode | null;
+  confirmed?: boolean;
+  penaltyMinutes?: number | null;
+}) {
   const cp = question.cp;
   if (!cp) return null;
 
   const stdin = !cp.input_file || cp.input_file === "stdin";
   const stdout = !cp.output_file || cp.output_file === "stdout";
   const limitRows = cpLanguageLimitRows(cp);
-  const subtasks = cp.subtasks ?? [];
+  // Subtasks earn points in an IOI contest only. An ICPC contest can use a
+  // package that has groups, and there every test must pass.
+  const subtasks = mode === "ioi" ? subtaskRows(cp, question.points) : [];
 
   return (
     <VStack as="section" gap={4} aria-label="Judging" style={sectionStyle}>
@@ -81,32 +90,32 @@ export function CpDetails({ question }: { question: Question }) {
       {subtasks.length > 0 && (
         <VStack gap={2}>
           <Text weight="medium">
-            Subtasks{cp.max_score ? ` (${cp.max_score} points in total)` : ""}
+            Subtasks{question.points ? ` (${question.points} points in total)` : ""}
           </Text>
           <table style={{ borderCollapse: "collapse", fontVariantNumeric: "tabular-nums" }}>
             <thead>
               <tr>
-                <th style={cellStyle}>Subtask</th>
-                <th style={cellStyle}>Points</th>
-                <th style={cellStyle}>Tests</th>
+                <th style={headStyle}>Subtask</th>
+                <th style={headStyle}>Points</th>
+                <th style={headStyle}>Tests</th>
+                <th style={cellStyle}>Scoring</th>
               </tr>
             </thead>
             <tbody>
-              {subtasks.map((s, i) => (
-                <tr key={s.name || i}>
-                  <td style={cellStyle}>{s.name || i + 1}</td>
-                  <td style={cellStyle}>{s.points ?? "-"}</td>
-                  <td style={cellStyle}>{testRange(s.tests)}</td>
+              {subtasks.map((s) => (
+                <tr key={s.name}>
+                  <td style={cellStyle}>{s.name}</td>
+                  <td style={cellStyle}>{s.points}</td>
+                  <td style={cellStyle}>{s.tests}</td>
+                  <td style={cellStyle}>{s.rule}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <Text type="supporting">
-            A subtask scores only when every one of its tests passes. Your best submission counts
-            for each problem.
-          </Text>
         </VStack>
       )}
+
+      {mode && <Text>{problemRule(mode, confirmed, penaltyMinutes)}</Text>}
     </VStack>
   );
 }

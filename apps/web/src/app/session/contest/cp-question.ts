@@ -64,6 +64,7 @@ export function parseCpQuestionInfo(
             .filter((t): t is number => typeof t === "number" && Number.isSafeInteger(t) && t >= 0)
             .slice(0, 10_000)
         : count(s.tests) || [],
+      ...(s.policy === "each-test" || s.policy === "complete-group" ? { policy: s.policy } : {}),
       ...(dependencies ? { dependencies } : {}),
     });
   }
@@ -74,6 +75,9 @@ export function parseCpQuestionInfo(
     output_file: text(raw.output_file, 200),
     test_count: count(raw.test_count),
     sample_count: count(raw.sample_count),
+    ...(Array.isArray(raw.sample_tests)
+      ? { sample_tests: raw.sample_tests.filter((t) => count(t) > 0).slice(0, 10_000) }
+      : {}),
     subtasks,
     max_score:
       typeof raw.max_score === "number" && Number.isFinite(raw.max_score) && raw.max_score > 0

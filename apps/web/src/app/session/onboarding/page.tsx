@@ -5,7 +5,16 @@ import { supportsNativeTeamPlatform } from "@/lib/team-platform";
 import { entryProgressLabel } from "./entry-progress";
 import { CloseAppButton } from "@/components/CloseAppButton";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { BatteryStatus } from "../contest/components/BatteryStatus";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@astryxdesign/core/AppShell";
@@ -66,6 +75,7 @@ import { Stage1_Fullscreen } from "./components/stages/Stage1_Fullscreen";
 import { Stage2_MonitorDetection } from "./components/stages/Stage2_MonitorDetection";
 import { Stage3_KeyboardLockdown } from "./components/stages/Stage3_KeyboardLockdown";
 import { Stage4_EnvironmentValidation } from "./components/stages/Stage4_EnvironmentValidation";
+import { DISPLAY_NOTE_ONLY, rememberAllowances } from "@/lib/contest-allowances";
 import { Stage5_RestrictedApps } from "./components/stages/Stage5_RestrictedApps";
 import { Stage7_CameraInit } from "./components/stages/Stage7_CameraInit";
 import { Stage8_FaceCalibration } from "./components/stages/Stage8_FaceCalibration";
@@ -95,6 +105,7 @@ import {
   type SetupAccess,
 } from "./setup-authorization";
 import { markSetupHandoff, clearSetupHandoff } from "./setup-handoff";
+import { noteStart } from "../contest/start-slot";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 import {
   setupGateFooter,
@@ -111,7 +122,6 @@ import {
   type FaceReviewContext,
 } from "./face-review";
 import { ProgressBar } from "./components/ProgressBar";
-import { DryRunSummary } from "./components/DryRunSummary";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { AccessLogo } from "@/components/AccessLogo";
 
@@ -125,6 +135,7 @@ import {
   getNetworkLockdownAllowlistHost,
   getNetworkProbeHost,
   getOrCreateDeviceId,
+  rememberActiveSession,
   getVerificationOpenMs,
   invoke,
   invokeStrict,
@@ -199,8 +210,28 @@ declare const window: Window & {
 
 // ─── Main orchestrator ────────────────────────────────────────────────────────
 
+// Only the end of a practice run shows it.
+const DryRunSummary = lazy(() =>
+  import("./components/DryRunSummary").then((module) => ({ default: module.DryRunSummary }))
+);
+// Only a blocked entry shows it.
+const EntryRestore = lazy(() =>
+  import("./components/EntryRestore").then((module) => ({ default: module.EntryRestore }))
+);
+
 export default function OnboardingPage() {
   const router = useRouter();
+  // No update may start while setup is open. Setup never waits for this.
+  useEffect(() => {
+    let left = false;
+    const entered = import("@/lib/setup-open")
+      .then((m) => (left ? null : m.enterSetup(window.__TAURI__)))
+      .catch(() => null);
+    return () => {
+      left = true;
+      void entered.then((leave) => leave?.());
+    };
+  }, []);
   const contestId =
     typeof window !== "undefined"
       ? (new URLSearchParams(window.location.search).get("contestId") ?? "")
@@ -326,15 +357,12 @@ export default function OnboardingPage() {
         )
           return;
         if (access.kind === "ready") {
-          localStorage.setItem(
-            "ams_active_session",
-            JSON.stringify({
-              id: access.session.uid,
-              contest_id: contestId,
-              status: access.session.status,
-              updated_at: new Date().toISOString(),
-            })
-          );
+          rememberActiveSession({
+            id: access.session.uid,
+            contest_id: contestId,
+            status: access.session.status,
+            updated_at: new Date().toISOString(),
+          });
           const participant = currentParticipantUid();
           if (participant) {
             try {
@@ -352,17 +380,21 @@ export default function OnboardingPage() {
             // Retired in memory even when the stored copy cannot be removed.
           }
           // Recovery metadata is presentation only. The next POST still authorizes setup.
-          localStorage.setItem(
-            "ams_active_session",
-            JSON.stringify({
-              id: access.sessionId,
-              contest_id: contestId,
-              resume_request_id: access.request?.uid,
-              resume_request_status: access.request?.status,
-              resume_request_requested_at: access.request?.created_at,
-              resume_request_review_note: access.request?.review_note,
-            })
-          );
+          try {
+            localStorage.setItem(
+              "ams_active_session",
+              JSON.stringify({
+                id: access.sessionId,
+                contest_id: contestId,
+                resume_request_id: access.request?.uid,
+                resume_request_status: access.request?.status,
+                resume_request_requested_at: access.request?.created_at,
+                resume_request_review_note: access.request?.review_note,
+              })
+            );
+          } catch {
+            // A full device: the request for approval must still be possible.
+          }
         }
         authorizedContextRef.current = { contestId, auth };
         setSetupGate(access);
@@ -599,6 +631,11 @@ export default function OnboardingPage() {
   );
   const cameraOverride = overrides.some(
     (o) => o.check_kind === "camera" && o.expires_at_ms > serverNow()
+  );
+  const programsOverride = overrides.some(
+    (o) =>
+      (o.check_kind === "restricted_apps" || o.check_kind === "remote_server") &&
+      o.expires_at_ms > serverNow()
   );
   const effectivePolicy = useMemo(
     () =>
@@ -931,7 +968,8 @@ export default function OnboardingPage() {
                 ...mediaFacts,
                 activateKeyboard: true,
               }),
-            45000,
+            // 20 s scan, 34 s keyboard check and 9 s network check at most.
+            65000,
             async () => {
               await invokeStrict("disable_keyboard_intercept");
             }
@@ -980,14 +1018,11 @@ export default function OnboardingPage() {
           setupGateRef.current.kind === "ready" ? setupGateRef.current.session.uid : undefined
         );
         if (body?.uid) {
-          localStorage.setItem(
-            "ams_active_session",
-            JSON.stringify({
-              id: body.uid,
-              contest_id: contestId,
-              updated_at: new Date().toISOString(),
-            })
-          );
+          rememberActiveSession({
+            id: body.uid,
+            contest_id: contestId,
+            updated_at: new Date().toISOString(),
+          });
           // SEC-3/SEC-4: arm the proctoring event uploader as soon as the
           // session exists, so onboarding-phase events, including a failed
           // network lockdown below, stream to the server promptly instead of
@@ -1128,7 +1163,10 @@ export default function OnboardingPage() {
             8000,
             "network lockdown timed out after 8s (helper unresponsive?)",
             async () => {
-              await tauriBridge.core.invoke("disable_network_lockdown");
+              // Failed, and the candidate still goes in: macOS and Linux go on trying.
+              await tauriBridge.core.invoke("disable_network_lockdown", {
+                keepTrying: attempts.current(attempt),
+              });
             },
             (devicePlatform ?? "").toLowerCase() !== "linux"
           );
@@ -1136,6 +1174,16 @@ export default function OnboardingPage() {
           else
             lockdownError =
               lockdown.error instanceof Error ? lockdown.error.message : String(lockdown.error);
+          // No answer in time, so the record will say that the network is open.
+          // These two go on by themselves and record when the protection holds;
+          // Windows would remove it.
+          if (
+            lockdown.status === "timed_out" &&
+            ["macos", "linux"].includes((devicePlatform ?? "").toLowerCase())
+          )
+            void tauriBridge.core
+              .invoke("disable_network_lockdown", { keepTrying: true })
+              .catch(() => {});
         } catch (err) {
           if (err instanceof EntryCancelledError) throw err;
           lockdownError = err instanceof Error ? err.message : String(err);
@@ -1201,6 +1249,16 @@ export default function OnboardingPage() {
       setEntryProgress("Applying contest protection requirements");
       const lockdownConfig = freshIndex?.lockdown ?? null;
       const policy = contestPolicy(devicePlatform, lockdownConfig, liveOverrides, serverNow());
+      // The exam page must not hold against anybody what staff permitted here.
+      const liveGrants = liveOverrides.filter((grant) => grant.expires_at_ms > serverNow());
+      rememberAllowances(
+        localStorage,
+        contestId,
+        liveGrants
+          .map((grant): string => grant.check_kind)
+          .concat(lockdownConfig?.display_policy === "log_only" ? [DISPLAY_NOTE_ONLY] : []),
+        liveGrants
+      );
 
       // Locks the desktop, arms the keyboard intercept and applies egress
       // rules, all native, none of which exist in a browser. Skipped there
@@ -1281,6 +1339,7 @@ export default function OnboardingPage() {
       // Only a fully secured Windows/macOS/Linux desktop team entry may reach the precontest room.
       // A failed team lookup retains the existing setup wait, never grants entry.
       let teamRoom = false;
+      let solo = false;
       // Not AbortSignal.timeout: macOS 12 WebKit can predate it. A late abort is harmless.
       if (supportsNativeTeamPlatform(nativeAvailable, devicePlatform) && !dryRun) {
         const membership = await attempts.runAdvisory(
@@ -1305,7 +1364,9 @@ export default function OnboardingPage() {
           (membership.value.kind === "team" ||
             membership.value.kind === "unpublished" ||
             membership.value.kind === "unchanged");
+        solo = membership.status === "completed" && membership.value.kind === "solo";
       }
+      noteStart(contestId, windowMeta?.startAt, solo);
       if (
         windowMeta &&
         !isTestAccount &&
@@ -1972,12 +2033,14 @@ export default function OnboardingPage() {
                   marginInline: "auto",
                 }}
               >
-                <DryRunSummary
-                  results={results}
-                  warningDetails={warningDetails}
-                  networkOutcome={dryRunNetwork}
-                  onDone={() => router.push("/home")}
-                />
+                <Suspense fallback={<Spinner />}>
+                  <DryRunSummary
+                    results={results}
+                    warningDetails={warningDetails}
+                    networkOutcome={dryRunNetwork}
+                    onDone={() => router.push("/home")}
+                  />
+                </Suspense>
               </VStack>
             )}
 
@@ -2207,7 +2270,13 @@ export default function OnboardingPage() {
                             <Stage4_EnvironmentValidation onPass={advancePass} />
                           )}
                           {currentStage === 5 && (
-                            <Stage5_RestrictedApps onPass={advancePass} onWarn={advanceWarn} />
+                            <Stage5_RestrictedApps
+                              onPass={advancePass}
+                              onWarn={advanceWarn}
+                              allowed={programsOverride}
+                              practice={dryRun}
+                              onOverridesChanged={setOverrides}
+                            />
                           )}
                           {currentStage === 6 && (
                             <Stage7_CameraInit
@@ -2270,6 +2339,18 @@ export default function OnboardingPage() {
                               blockReason={policyBlock || entryBlockedMessage}
                               platform={platform}
                               action={retryEntry}
+                              recovery={
+                                policyBlock && hasNativeBridge() ? (
+                                  <Suspense fallback={null}>
+                                    <EntryRestore
+                                      key={policyBlock}
+                                      reason={policyBlock}
+                                      platform={platform}
+                                      isDisabled={transitioning}
+                                    />
+                                  </Suspense>
+                                ) : undefined
+                              }
                               blockedKinds={blockReport?.[0] === policyBlock ? blockReport[1] : []}
                             />
                           )}

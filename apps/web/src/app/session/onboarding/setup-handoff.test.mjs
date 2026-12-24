@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { workspaceAlreadyLoaded } from "../contest/team-workspace-entry.ts";
 import { TEAM_WRONG_CONTEST_MESSAGE } from "../../../lib/team-lobby.ts";
+import { startWaitMs } from "../contest/start-slot.ts";
+import { jitteredDelayMs } from "../../../lib/retry-jitter.ts";
 import { SETUP_ATTEMPT_KEY } from "./setup-authorization.ts";
 import {
   SETUP_HANDOFF_KEY,
@@ -171,6 +173,8 @@ test("account or attempt changes fence authorization results before and after PO
 
 // Execute the actual effect bodies so a JSX-only guard cannot pass these tests.
 const ts = createRequire(import.meta.url)("typescript");
+const middleDelayMs = (attempt, options) =>
+  jitteredDelayMs(attempt, { ...options, random: () => 0.5 });
 const source = readFileSync(new URL("../contest/client.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
   "client.tsx",
@@ -195,11 +199,35 @@ function effectContaining(fragment, bindings) {
   const js = ts.transpileModule(`const effect = ${effect};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  return new Function(...Object.keys(bindings), `${js}; return effect;`)(
-    ...Object.values(bindings)
-  );
+  const names = { mathBeforePaper: async () => {}, ...bindings };
+  return new Function(...Object.keys(names), `${js}; return effect;`)(...Object.values(names));
 }
-function gateFixture({ marked = true, dry = false, start, native = true } = {}) {
+// The loader imports through "@/", so its two pure helpers are lifted out.
+const { isFirstEntry, patiently } = (() => {
+  const loader = readFileSync(
+    new URL("../contest/load-contest-problems.ts", import.meta.url),
+    "utf8"
+  );
+  const module = { exports: {} };
+  const js = ts.transpileModule(loader, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
+  new Function("require", "module", "exports", js.outputText)(
+    // The middle of each wait: 1.0 s, then 1.5 s. Real draws can put two
+    // retries inside the time a test allows for one.
+    (name) => (name === "@/lib/retry-jitter" ? { jitteredDelayMs: middleDelayMs } : {}),
+    module,
+    module.exports
+  );
+  return module.exports;
+})();
+/** What the paper load reads for a session with no first-entry reply. */
+const solo = () => ({
+  entryReply: null,
+  loadAttempt: 0,
+  questions: [],
+  wholePaperGoneRef: { current: false },
+});
+
+function gateFixture({ marked = true, dry = false, start, native = true, overrides = {} } = {}) {
   const saved = storage();
   if (marked) markSetupHandoff(saved, handoff);
   let generation = 1;
@@ -223,6 +251,8 @@ function gateFixture({ marked = true, dry = false, start, native = true } = {}) 
     readStoredSession: () => ({ id: "session", contest_id: "contest" }),
     leavingWorkspaceRef: { current: false },
     setLockGate: (value) => calls.push(value),
+    setEntryReply() {},
+    readStart: () => null,
     setSessionId() {},
     setQuestions() {},
     redirectAfterRelease: async (route) => calls.push(route),
@@ -237,11 +267,13 @@ function gateFixture({ marked = true, dry = false, start, native = true } = {}) 
       return true;
     },
     window: native ? { __TAURI__: {} } : {},
+    ...overrides,
   };
   return {
     saved,
     calls,
     context,
+    leaving: bindings.leavingWorkspaceRef,
     effect: effectContaining("const handoff =", bindings),
     switchAccount: () => {
       generation++;
@@ -318,11 +350,11 @@ test("pending POST cannot apply after account switch, unmount or handoff clear",
 
 test("paper loading and proctor acquisition effects return before any work when entry is denied", () => {
   for (const fragment of [
-    "const paper = await loadContestPaper(",
+    "(await loadContestPaper(",
     "cameraSession.ensure()",
     '"count_monitors"',
     '"scan_processes"',
-    "const reportFocusLoss",
+    "const leave = createFocusLeave",
   ]) {
     const effect = effectContaining(fragment, { entryReady: false });
     assert.equal(effect(), undefined, fragment);
@@ -339,7 +371,8 @@ test("same team assignment recovery preserves live unsaved edits and assets with
   const context = { isCurrent: () => true };
   const retries = { current: 2 };
   const identity = { contestId: "contest", sessionId: "session", generation: 1, label: "A" };
-  const effect = effectContaining("const paper = await loadContestPaper(", {
+  const effect = effectContaining("(await loadContestPaper(", {
+    ...solo(),
     entryReady: true,
     showTeamLobby: false,
     contestId: "contest",
@@ -351,6 +384,7 @@ test("same team assignment recovery preserves live unsaved edits and assets with
     readStoredSession: () => ({ id: "session", contest_id: "contest" }),
     getSession: async () => ({ uid: "session", status: "active", phase: "running" }),
     unauthorizedAtRef: { current: null },
+    resumeCountRef: {},
     desktopTeamRoom: true,
     nativeTeamUnsupported: false,
     teamProbeResult: null,
@@ -399,7 +433,8 @@ test("unsupported native client loads no paper until the probe proves a solo con
     let error = null,
       retryable = null,
       loading = true;
-    const effect = effectContaining("const paper = await loadContestPaper(", {
+    const effect = effectContaining("(await loadContestPaper(", {
+      ...solo(),
       entryReady: true,
       showTeamLobby: false,
       contestId: "contest",
@@ -417,6 +452,7 @@ test("unsupported native client loads no paper until the probe proves a solo con
         return { uid: "session", status: "pending", phase: "running" };
       },
       unauthorizedAtRef: { current: null },
+      resumeCountRef: {},
       desktopTeamRoom: false,
       nativeTeamUnsupported: true,
       teamProbeResult: result,
@@ -473,7 +509,8 @@ function nativeLoadFixture({
 }) {
   const reads = [];
   const unauthorizedAtRef = { current: null };
-  const effect = effectContaining("const paper = await loadContestPaper(", {
+  const effect = effectContaining("(await loadContestPaper(", {
+    ...solo(),
     entryReady: true,
     showTeamLobby: false,
     contestId: "contest",
@@ -490,6 +527,7 @@ function nativeLoadFixture({
     teamDeferPassesRef: deferPasses,
     TEAM_WRONG_CONTEST_MESSAGE,
     unauthorizedAtRef,
+    resumeCountRef: {},
     onUnauthorized: (firstAt, now) => ({ firstAt: firstAt ?? now, signedOut: false }),
     AUTH_RECHECK_MS: 0,
     redirectAfterRelease: async (route) => reads.push(route),
@@ -622,7 +660,8 @@ test("a team lobby wrong-contest status shows the sign-in screen and reads nothi
   for (const status of ["wrong-contest", "solo"]) {
     const reads = [];
     const ui = { error: null, retryable: null, loading: true };
-    const effect = effectContaining("const paper = await loadContestPaper(", {
+    const effect = effectContaining("(await loadContestPaper(", {
+      ...solo(),
       entryReady: true,
       showTeamLobby: false,
       contestId: "contest",
@@ -640,6 +679,7 @@ test("a team lobby wrong-contest status shows the sign-in screen and reads nothi
         return { uid: "session", status: "pending", phase: "running" };
       },
       unauthorizedAtRef: { current: null },
+      resumeCountRef: {},
       desktopTeamRoom: true,
       nativeTeamUnsupported: false,
       teamProbeResult: null,
@@ -826,4 +866,274 @@ test("only the wrong-contest load error exits to sign-in; other exits are unchan
     /onRetry=\{\(\) => void redirectAfterRelease\(pendingRedirect\)\} exitTo=\{pendingRedirect\.startsWith\("\/session\/"\) \? "\/home" : pendingRedirect\} \/>/
   );
   assert.equal(flat.split("exitTo=").length - 1, 2, "no other screen gained an exit target");
+});
+
+// ── the first seconds of a solo contest ───────────────────────────────────
+
+const LOBBY_UNKNOWN = { board: null, status: "loading" };
+const firstReply = {
+  ...echo,
+  phase: "running",
+  resume_count: 0,
+  started_at: "2026-12-23T10:00:07.000Z",
+  server_time: "2026-12-23T10:00:07.050Z",
+};
+/** The gate at the start of a contest. Times are ms after the start. */
+function startFixture({ turnAt = 7_000, solo: known = true, answers = [firstReply] } = {}) {
+  const clock = { now: 0 };
+  const ui = { reply: null, lobby: null, wait: null, waits: [] };
+  const lastReplyRef = { current: null };
+  let resume = null;
+  const fixture = gateFixture({
+    start: async () => {
+      const answer = answers.length > 1 ? answers.shift() : answers[0];
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+    overrides: {
+      LOBBY_UNKNOWN,
+      lastReplyRef,
+      readStart: () => ({ contestId: "contest", turnAt, solo: known }),
+      startWaitMs,
+      serverNow: () => clock.now,
+      isFirstEntry,
+      patiently,
+      setEntryReply: (value) => (ui.reply = value),
+      setLobbyState: (value) => (ui.lobby = value),
+      setPaperWait: (value) => (ui.wait = value),
+      setTimeout: (run, ms) => {
+        ui.waits.push(ms);
+        resume = () => {
+          clock.now += ms;
+          run();
+        };
+      },
+    },
+  });
+  const posts = () => fixture.calls.filter((call) => typeof call === "object").length;
+  return { ...fixture, ui, lastReplyRef, posts, wake: () => resume() };
+}
+
+test("a solo candidate sends nothing before their own moment, and the screen says why", async () => {
+  const f = startFixture();
+  f.effect();
+  await tick();
+  assert.deepEqual(f.ui.waits, [7_000]);
+  assert.deepEqual(f.ui.wait, { progress: null }, "the waiting copy is on screen");
+  assert.equal(f.posts(), 0);
+  assert.ok(!f.calls.includes("is_lockdown_engaged"));
+  f.wake();
+  await tick();
+  assert.equal(f.posts(), 1);
+  assert.equal(f.calls.at(-1), "ok");
+  assert.ok(f.calls.indexOf("is_lockdown_engaged") > 1, "protection is checked after the wait");
+  // The reply stands in for the session read and the team check.
+  assert.equal(f.ui.reply, firstReply);
+  assert.equal(f.ui.lobby.status, "solo");
+  assert.equal(f.lastReplyRef.current.live, firstReply);
+});
+
+test("the network drops during the wait: the entry is repeated in place, never back to setup", async () => {
+  const lost = Object.assign(new Error("unreachable"), { status: 0 });
+  const f = startFixture({ answers: [lost, lost, firstReply] });
+  f.effect();
+  await tick();
+  f.wake();
+  await tick();
+  assert.equal(f.posts(), 1);
+  assert.equal(f.ui.wait.progress.trouble, "offline");
+  for (const sent of [2, 3]) {
+    await new Promise((resolve) => setTimeout(resolve, sent === 2 ? 1600 : 2600));
+    assert.equal(f.posts(), sent);
+  }
+  await tick();
+  assert.equal(f.calls.at(-1), "ok");
+  assert.ok(!f.calls.some((call) => String(call).includes("onboarding")));
+});
+
+test("leaving, signing out or closing during the wait sends nothing afterwards", async () => {
+  for (const change of ["leave", "account", "unmount"]) {
+    const f = startFixture();
+    const cleanup = f.effect();
+    await tick();
+    if (change === "leave") f.leaving.current = true;
+    if (change === "account") f.switchAccount();
+    if (change === "unmount") cleanup();
+    f.wake();
+    await tick();
+    assert.equal(f.posts(), 0, change);
+    assert.ok(!f.calls.includes("ok"), change);
+  }
+});
+
+test("a restart in the middle of a contest enters at once and keeps every check", async () => {
+  const returning = { ...firstReply, server_time: "2026-12-23T11:10:00.000Z" };
+  const f = startFixture({ turnAt: -4_000_000, answers: [returning] });
+  f.effect();
+  await tick();
+  assert.deepEqual(f.ui.waits, []);
+  assert.equal(f.calls.at(-1), "ok");
+  assert.equal(f.ui.reply, null, "the session read and the team check stay");
+  assert.equal(f.ui.lobby, null);
+});
+
+test("a round not known to be solo enters at once, and its refusal goes back to setup as before", async () => {
+  const f = startFixture({ solo: false });
+  f.effect();
+  await tick();
+  assert.deepEqual(f.ui.waits, []);
+  assert.equal(f.posts(), 1);
+  assert.equal(f.ui.reply, null);
+  const busy = startFixture({
+    solo: false,
+    answers: [Object.assign(new Error("busy"), { status: 503 })],
+  });
+  busy.effect();
+  await tick();
+  assert.equal(busy.posts(), 1);
+  assert.equal(busy.calls.at(-1), "/session/onboarding?contestId=contest");
+});
+
+test("the team check is skipped only while a first solo entry stands", () => {
+  for (const entryReply of [firstReply, null]) {
+    let checks = 0;
+    let session = null;
+    effectContaining("createTeamLobbyController({", {
+      setEnteredTeamPart() {},
+      desktopTeamRoom: true,
+      entryReply,
+      contestId: "contest",
+      readStoredSession: () => ({ id: "session", contest_id: "contest" }),
+      setSessionId: (id) => (session = id),
+      authGeneration: () => 1,
+      participantToken: () => "token",
+      createTeamLobbyController: () => {
+        checks++;
+        return { stop() {}, refresh() {} };
+      },
+      API_URL: "",
+      authHeaders: () => ({}),
+      lobbyController: { current: null },
+      subscribeAuthChanges: () => () => {},
+      document: { addEventListener() {}, removeEventListener() {} },
+    })();
+    assert.equal(checks, entryReply ? 0 : 1);
+    assert.equal(session, "session", "the session is known to the room either way");
+  }
+});
+
+/** The paper load up to its first paper request, whose answer is `whole`. */
+function paperFixture(overrides) {
+  const reads = [];
+  const ui = { reply: "kept", lobby: null, error: null };
+  const wholePaperGoneRef = { current: false };
+  const context = { isCurrent: () => true };
+  const run = effectContaining("(await loadContestPaper(", {
+    ...solo(),
+    entryReady: true,
+    showTeamLobby: false,
+    contestId: "contest",
+    isDryRun: false,
+    participantToken: () => "token",
+    setupContextRef: { current: context },
+    leavingWorkspaceRef: { current: false },
+    autoLoadRetriesRef: { current: 0 },
+    MAX_AUTO_LOAD_RETRIES: 0,
+    readStoredSession: () => ({ id: "session", contest_id: "contest" }),
+    getSession: async () => {
+      reads.push("session");
+      return firstReply;
+    },
+    unauthorizedAtRef: { current: null },
+    resumeCountRef: {},
+    desktopTeamRoom: true,
+    nativeTeamUnsupported: false,
+    teamProbeResult: null,
+    lobbyState: { status: "solo" },
+    teamOwnLabel: null,
+    authGeneration: () => 1,
+    readStart: () => null,
+    startWaitMs,
+    serverNow: () => 0,
+    setPaperWait() {},
+    wholePaperGoneRef,
+    LOBBY_UNKNOWN,
+    setEntryReply: (value) => (ui.reply = value),
+    setLobbyState: (value) => (ui.lobby = value),
+    setLoadError: (value) => (ui.error = value),
+    setLoadRetryable() {},
+    setLoading() {},
+    ProctorApiError,
+    loadWholePaper: async () => {
+      reads.push("paper");
+      return null;
+    },
+    loadContestPaper: async () => {
+      reads.push("index and problems");
+      throw new Error("far enough");
+    },
+    ...overrides,
+  });
+  return { run, reads, ui, wholePaperGoneRef };
+}
+
+test("a first solo entry asks for the paper and nothing before it", async () => {
+  const f = paperFixture({ entryReply: firstReply });
+  f.run();
+  await tick();
+  assert.deepEqual(f.reads, ["paper"]);
+  // The route was missing, so nothing has proved a solo round: check it now.
+  assert.equal(f.ui.reply, null);
+  assert.equal(f.ui.lobby, LOBBY_UNKNOWN);
+  assert.equal(f.wholePaperGoneRef.current, true);
+  assert.equal(f.ui.error, null, "the entry screen stays up");
+});
+
+test("once checked, an older server is read the old way and not asked again", async () => {
+  const f = paperFixture({ wholePaperGoneRef: { current: true } });
+  f.run();
+  await tick();
+  assert.deepEqual(f.reads, ["session", "index and problems"]);
+  const resumed = paperFixture({});
+  resumed.run();
+  await tick();
+  assert.deepEqual(resumed.reads, ["session", "paper", "index and problems"]);
+});
+
+test("corrections, closed contests and team rounds never ask for the whole paper", async () => {
+  for (const [name, over, reads] of [
+    [
+      "correction",
+      {
+        entryReply: firstReply,
+        loadAttempt: 1,
+        questions: [{ id: "A" }],
+        contest: { id: "contest" },
+      },
+      ["session", "index and problems"],
+    ],
+    [
+      "not running",
+      {
+        getSession: async () => ({ ...firstReply, phase: "verification" }),
+      },
+      ["index and problems"],
+    ],
+    [
+      "team",
+      {
+        lobbyState: { status: "team" },
+        teamOwnLabel: "A",
+        loadedTeamWorkspace: { current: null },
+        workspaceAlreadyLoaded,
+        teamWorkspaceLabels: () => ["A"],
+      },
+      ["session", "index and problems"],
+    ],
+  ]) {
+    const f = paperFixture(over);
+    f.run();
+    await tick();
+    assert.deepEqual(f.reads, reads, name);
+  }
 });

@@ -71,7 +71,7 @@ class ArtifactGate(unittest.TestCase):
             verify.check(self.app, '4.7.0', wrong, 'EXPECTED', native)
 
     def test_every_native_failure_stops_release(self):
-        for tool, flag in [('lipo','-verify_arch'), ('codesign','--verify'), ('codesign','--display'), ('spctl','--assess')]:
+        for tool, flag in [('lipo','-verify_arch'), ('codesign','--verify'), ('codesign','--display'), ('spctl','--assess'), ('stapler','validate')]:
             with self.subTest(tool=tool, flag=flag):
                 def fail(command, **kwargs):
                     if flag in command:
@@ -79,6 +79,27 @@ class ArtifactGate(unittest.TestCase):
                     return self.native(command, **kwargs)
                 with self.assertRaisesRegex(ValueError, tool):
                     verify.check(self.app, '4.7.0', 'arm64', 'EXPECTED', fail)
+
+    def test_the_notarization_ticket_must_be_inside_the_app(self):
+        calls = []
+        def native(command, **kwargs):
+            calls.append(command)
+            return self.native(command, **kwargs)
+        verify.check(self.app, '4.7.0', 'arm64', 'EXPECTED', native)
+        self.assertIn(['/usr/bin/xcrun', 'stapler', 'validate', str(self.app)], calls)
+
+    def test_minimum_system_must_be_the_announced_one(self):
+        with self.assertRaisesRegex(ValueError, 'needs macOS None'):
+            verify.check(self.app, '4.7.0', 'arm64', 'EXPECTED', self.native, '12.0')
+        self.identity['LSMinimumSystemVersion'] = '12.0'
+        self.save()
+        verify.check(self.app, '4.7.0', 'arm64', 'EXPECTED', self.native, '12.0')
+        with self.assertRaisesRegex(ValueError, 'needs macOS 12.0'):
+            verify.check(self.app, '4.7.0', 'arm64', 'EXPECTED', self.native, '11.0')
+        native, calls = self.dmg_runner()
+        with self.assertRaisesRegex(ValueError, 'needs macOS 12.0'):
+            verify.check_dmg(Path('app.dmg'), '4.7.0', 'arm64', 'EXPECTED', native, '11.0')
+        self.assertEqual(calls[-1][1], 'detach')
 
     def test_refuses_executable_path_traversal(self):
         self.identity['CFBundleExecutable'] = '../../../other'

@@ -1,0 +1,188 @@
+//! Pure decisions behind the exam window, free of AppKit so they are tested
+//! on every host.
+
+// NSApplicationPresentationOptions: any of these means something still hides
+// the Dock or the menu bar.
+const HIDES_DOCK_OR_MENU_BAR: usize = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3);
+
+/// The presentation options to leave behind when the lockdown ends.
+///
+/// `saved` was read inside simple fullscreen, where tao itself hides the Dock
+/// and menu bar. If simple fullscreen has ended before the lockdown did, tao
+/// has already put the ordinary options back; writing `saved` over them hid
+/// the Dock and menu bar again with nothing left to bring them back.
+pub(super) fn options_after_kiosk(
+    saved: Option<usize>,
+    current: Option<usize>,
+    kiosk_only: usize,
+) -> Option<usize> {
+    let already_left = current.is_some_and(|options| options & HIDES_DOCK_OR_MENU_BAR == 0);
+    let options = if already_left {
+        current
+    } else {
+        saved.or(current)
+    };
+    options.map(|options| options & !kiosk_only)
+}
+
+/// A window or screen frame in AppKit's global coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Frame {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Frame {
+    fn matches(&self, other: &Self) -> bool {
+        let close = |a: f64, b: f64| (a - b).abs() <= 1.0;
+        close(self.x, other.x)
+            && close(self.y, other.y)
+            && close(self.width, other.width)
+            && close(self.height, other.height)
+    }
+}
+
+/// Where the window has to go after the displays changed, or `None` when it
+/// is fine where it is.
+///
+/// AppKit does not move or resize a window that is not movable when a display
+/// is unplugged, mirrored or changes resolution (NSWindow.h, `movable`), and
+/// tao makes the window non-movable in simple fullscreen. So a `covering`
+/// window has to be laid over a screen again here: the one it is still on, or
+/// the primary one. An ordinary window is only touched when it is on no
+/// screen at all, which is where leaving simple fullscreen puts it if the
+/// frame saved on the way in was on a display that is gone.
+pub(super) fn frame_after_display_change(
+    covering: bool,
+    window: Frame,
+    screen: Option<Frame>,
+    primary: Frame,
+    primary_visible: Frame,
+) -> Option<Frame> {
+    if covering {
+        let target = screen.unwrap_or(primary);
+        return (!window.matches(&target)).then_some(target);
+    }
+    if screen.is_some() {
+        return None;
+    }
+    let width = window.width.min(primary_visible.width);
+    let height = window.height.min(primary_visible.height);
+    Some(Frame {
+        x: primary_visible.x + (primary_visible.width - width) / 2.0,
+        y: primary_visible.y + (primary_visible.height - height) / 2.0,
+        width,
+        height,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KIOSK_ONLY: usize = (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8);
+    // What tao sets in simple fullscreen: auto-hide Dock and menu bar.
+    const SIMPLE_FULLSCREEN: usize = (1 << 0) | (1 << 2);
+    const KIOSK: usize = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8);
+
+    #[test]
+    fn dock_and_menu_bar_stay_visible_when_fullscreen_ended_first() {
+        // The contest page leaves simple fullscreen, then releases the
+        // lockdown: tao has already restored the ordinary options (0).
+        assert_eq!(
+            options_after_kiosk(Some(SIMPLE_FULLSCREEN), Some(0), KIOSK_ONLY),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_window_still_in_fullscreen_gets_its_fullscreen_options_back() {
+        // A refused entry returns to the covered setup screen it came from.
+        assert_eq!(
+            options_after_kiosk(Some(SIMPLE_FULLSCREEN), Some(KIOSK), KIOSK_ONLY),
+            Some(SIMPLE_FULLSCREEN)
+        );
+    }
+
+    #[test]
+    fn kiosk_only_options_never_survive() {
+        for saved in [None, Some(KIOSK), Some(KIOSK_ONLY)] {
+            for current in [None, Some(0), Some(KIOSK), Some(KIOSK_ONLY)] {
+                let left = options_after_kiosk(saved, current, KIOSK_ONLY).unwrap_or(0);
+                assert_eq!(left & KIOSK_ONLY, 0, "saved={saved:?} current={current:?}");
+            }
+        }
+        assert_eq!(options_after_kiosk(None, None, KIOSK_ONLY), None);
+    }
+
+    const BUILT_IN: Frame = Frame {
+        x: 0.0,
+        y: 0.0,
+        width: 1470.0,
+        height: 956.0,
+    };
+    const BUILT_IN_VISIBLE: Frame = Frame {
+        x: 0.0,
+        y: 70.0,
+        width: 1470.0,
+        height: 853.0,
+    };
+    const EXTERNAL: Frame = Frame {
+        x: 1470.0,
+        y: 0.0,
+        width: 2560.0,
+        height: 1440.0,
+    };
+
+    #[test]
+    fn exam_on_an_unplugged_display_moves_to_the_remaining_one() {
+        // Setup asks the candidate to disconnect the extra display while the
+        // window covers that very display.
+        assert_eq!(
+            frame_after_display_change(true, EXTERNAL, None, BUILT_IN, BUILT_IN_VISIBLE),
+            Some(BUILT_IN)
+        );
+    }
+
+    #[test]
+    fn exam_follows_a_new_resolution_and_is_otherwise_left_alone() {
+        let smaller = Frame {
+            width: 1280.0,
+            height: 832.0,
+            ..BUILT_IN
+        };
+        assert_eq!(
+            frame_after_display_change(true, BUILT_IN, Some(smaller), smaller, smaller),
+            Some(smaller)
+        );
+        // A second display plugged in: the exam stays where it is.
+        assert_eq!(
+            frame_after_display_change(true, BUILT_IN, Some(BUILT_IN), EXTERNAL, EXTERNAL),
+            None
+        );
+    }
+
+    #[test]
+    fn ordinary_window_moves_only_when_it_is_on_no_screen() {
+        let window = Frame {
+            x: 2000.0,
+            y: 300.0,
+            width: 1280.0,
+            height: 800.0,
+        };
+        assert_eq!(
+            frame_after_display_change(false, window, Some(EXTERNAL), BUILT_IN, BUILT_IN_VISIBLE),
+            None
+        );
+        let rescued =
+            frame_after_display_change(false, window, None, BUILT_IN, BUILT_IN_VISIBLE).unwrap();
+        assert_eq!((rescued.width, rescued.height), (1280.0, 800.0));
+        assert_eq!(rescued.x, 95.0);
+        // Too big for the remaining screen: it must still fit, title bar too.
+        let large =
+            frame_after_display_change(false, EXTERNAL, None, BUILT_IN, BUILT_IN_VISIBLE).unwrap();
+        assert_eq!(large, BUILT_IN_VISIBLE);
+    }
+}

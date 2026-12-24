@@ -1,6 +1,12 @@
 //! Supervised Windows builds only: verify the selected private runtime before
-//! policy mutation, retain its identity pins, and detect environment drift.
-use platform_rs::windows::{prepare_private_runtime, VerifiedRuntime};
+//! policy mutation, retain its identity pins, detect environment drift, notice
+//! when Windows stops acting on the rules, and let them follow the exam server
+//! to a new address.
+use platform_rs::windows::{
+    network_lockdown_state, prepare_private_runtime, FirewallAnswer, FirewallChange, FirewallWatch,
+    NotInstalled, VerifiedRuntime,
+};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -8,7 +14,14 @@ use tauri::Manager;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment8;
 use windows_core::Interface;
 
-static POLICY: tokio::sync::Mutex<Option<VerifiedRuntime>> = tokio::sync::Mutex::const_new(None);
+/// What the rules in force were made from.
+struct Policy {
+    runtime: VerifiedRuntime,
+    domains: Vec<String>,
+    ips: Vec<String>,
+}
+
+static POLICY: tokio::sync::Mutex<Option<Policy>> = tokio::sync::Mutex::const_new(None);
 static HEALTH: PolicyHealth = PolicyHealth::new();
 static ENABLE_EPOCH: OperationEpoch = OperationEpoch::new();
 
@@ -171,59 +184,152 @@ async fn verify(app: &tauri::AppHandle, runtime: &VerifiedRuntime) -> Result<(),
     runtime.verify_processes(browsers[0], &processes)
 }
 
-pub async fn enable(app: tauri::AppHandle, ips: Vec<String>, ticket: u64) -> Result<bool, String> {
+/// The addresses of `domains` right now. Blocks. Lookups are made by a service
+/// of Windows, which our rules for this program do not touch, so they also work
+/// during the exam and after a change of network.
+pub fn resolve(domains: &[String]) -> Vec<String> {
+    let mut ips = Vec::new();
+    for domain in domains {
+        let found: Vec<IpAddr> = match domain.parse() {
+            Ok(ip) => vec![ip],
+            // The port does not matter for the lookup.
+            Err(_) => (domain.as_str(), 443)
+                .to_socket_addrs()
+                .map(|found| found.map(|address| address.ip()).collect())
+                .unwrap_or_default(),
+        };
+        for ip in found {
+            let ip = ip.to_string();
+            if !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+    }
+    ips
+}
+
+/// `current` and what is new in `fresh`, or `None` when nothing is. Old
+/// addresses stay, so open connections to them are not cut.
+fn extended(current: &[String], fresh: &[String]) -> Option<Vec<String>> {
+    let mut all = current.to_vec();
+    for ip in fresh {
+        if !all.contains(ip) {
+            all.push(ip.clone());
+        }
+    }
+    (all.len() > current.len()).then_some(all)
+}
+
+async fn apply(ips: Vec<String>, runtime: VerifiedRuntime) -> Result<(), NotInstalled> {
+    tauri::async_runtime::spawn_blocking(move || {
+        platform_rs::windows::enable_network_lockdown(&ips, &runtime)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        Err(NotInstalled {
+            reason: error.to_string(),
+            unchanged: false,
+        })
+    })
+}
+
+pub async fn enable(
+    app: tauri::AppHandle,
+    domains: Vec<String>,
+    ips: Vec<String>,
+    ticket: u64,
+) -> Result<bool, String> {
     let mut policy = POLICY.lock().await;
     ENABLE_EPOCH.check(ticket)?;
     HEALTH.installing();
+    let result = install(&app, &mut policy, domains, ips, ticket).await;
+    match &*policy {
+        Some(_) if result.is_ok() => guard(app, HEALTH.installed()),
+        // The exam goes on under the rules from before, so they are watched on.
+        Some(before) if !recovery_pending() => {
+            let healthy = verify(&app, &before.runtime).await.is_ok();
+            let generation = HEALTH.installed();
+            HEALTH.observe(generation, healthy);
+            guard(app, generation);
+        }
+        _ => {}
+    }
+    result.map(|()| true)
+}
+
+/// Afterwards `policy` holds what the rules in force were made from, or `None`
+/// when there are none.
+async fn install(
+    app: &tauri::AppHandle,
+    policy: &mut Option<Policy>,
+    domains: Vec<String>,
+    ips: Vec<String>,
+    ticket: u64,
+) -> Result<(), String> {
     let folder = option_env!("AMS_PRIVATE_WEBVIEW2_FOLDER").unwrap_or("");
     let runtime = prepare_private_runtime(Path::new(folder))?;
-    verify(&app, &runtime).await?;
+    verify(app, &runtime).await?;
     ENABLE_EPOCH.check(ticket)?;
-    let installed_runtime = runtime.clone();
-    let install = tauri::async_runtime::spawn_blocking(move || {
-        platform_rs::windows::enable_network_lockdown(&ips, &installed_runtime)
-    })
-    .await
-    .map_err(|error| error.to_string())?;
-    if let Err(error) = install {
-        // A rollback failure may leave rules referring to this image.
-        if policy.is_none() {
-            *policy = Some(runtime);
-        }
-        // Install errors include failed rollback; require verified cleanup before clearing recovery.
-        HEALTH.cleanup_failed();
-        return Err(error);
-    }
-    // Process creation during installation must not produce a false success.
-    if let Err(error) = verify(&app, &runtime).await {
-        let cleanup =
-            tauri::async_runtime::spawn_blocking(platform_rs::windows::disable_network_lockdown)
-                .await
-                .map_err(|error| error.to_string())?;
-        if let Err(cleanup) = cleanup {
-            *policy = Some(runtime); // Keep identity pins until recovery succeeds.
+    let new = Policy {
+        runtime: runtime.clone(),
+        domains,
+        ips: ips.clone(),
+    };
+    if let Err(error) = apply(ips, runtime.clone()).await {
+        if !error.unchanged {
+            // Rules may refer to this image. Keep its pins until they are gone.
+            policy.get_or_insert(new);
             HEALTH.cleanup_failed();
-            return Err(format!("{error}; rollback failed: {cleanup}"));
         }
+        return Err(error.reason);
+    }
+    let before = policy.replace(new);
+    // Process creation during installation must not produce a false success.
+    let Err(error) = verify(app, &runtime).await else {
+        return Ok(());
+    };
+    if before.is_some() {
+        // Taking the rules away would open the network in the exam.
         return Err(error);
     }
-    *policy = Some(runtime);
-    let generation = HEALTH.installed();
+    let cleanup =
+        tauri::async_runtime::spawn_blocking(platform_rs::windows::disable_network_lockdown)
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result);
+    if let Err(cleanup) = cleanup {
+        // Keep identity pins until recovery succeeds.
+        HEALTH.cleanup_failed();
+        return Err(format!("{error}; rollback failed: {cleanup}"));
+    }
+    *policy = None;
+    Err(error)
+}
+
+const ROUND: Duration = Duration::from_secs(2);
+/// Rounds between two lookups of the exam server, as often as on the Mac.
+const ROUNDS_PER_LOOKUP: u32 = 5;
+
+/// Watches the rules of `generation` until they are replaced or removed.
+fn guard(app: tauri::AppHandle, generation: u64) {
     tauri::async_runtime::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            let policy = POLICY.lock().await;
+        let mut lookup: Option<tauri::async_runtime::JoinHandle<Vec<String>>> = None;
+        let mut question: Option<tauri::async_runtime::JoinHandle<FirewallAnswer>> = None;
+        let mut watch = FirewallWatch::default();
+        for round in 1u32.. {
+            tokio::time::sleep(ROUND).await;
+            let mut policy = POLICY.lock().await;
             if HEALTH.generation.load(Ordering::SeqCst) != generation {
                 return;
             }
-            let Some(runtime) = policy.as_ref() else {
+            let Some(policy) = policy.as_mut() else {
                 return;
             };
             // A child can exit between enumeration and image query. Retry a
             // fresh inventory before reporting loss of runtime coverage.
-            let verification = match verify(&app, runtime).await {
+            let verification = match verify(&app, &policy.runtime).await {
                 Ok(()) => Ok(()),
-                Err(_) => verify(&app, runtime).await,
+                Err(_) => verify(&app, &policy.runtime).await,
             };
             let healthy = verification.is_ok();
             let Some(was_healthy) = HEALTH.observe(generation, healthy) else {
@@ -245,9 +351,70 @@ pub async fn enable(app: tauri::AppHandle, ips: Vec<String>, ticket: u64) -> Res
                     serde_json::json!({"severity": "info"}),
                 );
             }
+
+            // Someone can switch the firewall off, or the computer joins a
+            // network without one. As when the rules cannot be made at the
+            // start, that is recorded and stops nobody.
+            match question.take() {
+                Some(running) if !running.inner().is_finished() => question = Some(running),
+                Some(finished) => {
+                    let change = finished.await.ok().and_then(|answer| watch.answer(answer));
+                    if let Some(change) = change {
+                        record_firewall_change(&app, change);
+                    }
+                }
+                None if watch.unsure() || round % ROUNDS_PER_LOOKUP == 0 => {
+                    let allowed = policy.ips.clone();
+                    question = Some(tauri::async_runtime::spawn_blocking(move || {
+                        network_lockdown_state(&allowed)
+                    }));
+                }
+                None => {}
+            }
+
+            // The server can move, and another network can have another address
+            // for it. A lookup without a network takes long: nothing waits.
+            match lookup.take() {
+                Some(running) if !running.inner().is_finished() => lookup = Some(running),
+                Some(finished) => {
+                    let fresh = finished.await.unwrap_or_default();
+                    if let Some(ips) = extended(&policy.ips, &fresh).filter(|_| healthy) {
+                        // After an error the next lookup tries again.
+                        match apply(ips.clone(), policy.runtime.clone()).await {
+                            Ok(()) => policy.ips = ips,
+                            Err(error) => eprintln!(
+                                "AMS Access: new exam server address not allowed: {}",
+                                error.reason
+                            ),
+                        }
+                    }
+                }
+                None if round % ROUNDS_PER_LOOKUP == 0 => {
+                    let domains = policy.domains.clone();
+                    lookup = Some(tauri::async_runtime::spawn_blocking(move || {
+                        resolve(&domains)
+                    }));
+                }
+                None => {}
+            }
         }
     });
-    Ok(true)
+}
+
+fn record_firewall_change(app: &tauri::AppHandle, change: FirewallChange) {
+    let (kind, detail, payload) = match change {
+        FirewallChange::Lost(problem) => (
+            "network_lockdown_degraded",
+            problem,
+            serde_json::json!({"severity": "high", "coverage": "none"}),
+        ),
+        FirewallChange::Restored => (
+            "network_lockdown_restored",
+            "Windows Firewall acts on the exam rules again".to_owned(),
+            serde_json::json!({"severity": "info"}),
+        ),
+    };
+    super::record_proctoring_event(Some(app), kind, &detail, payload);
 }
 
 pub fn disable_blocking() -> Result<bool, String> {
@@ -271,7 +438,28 @@ pub async fn disable() -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OperationEpoch, PolicyHealth};
+    use super::{extended, resolve, OperationEpoch, PolicyHealth};
+
+    #[test]
+    fn a_new_server_address_is_added_and_none_is_taken_away() {
+        let list = |ips: &[&str]| ips.iter().map(|ip| ip.to_string()).collect::<Vec<_>>();
+        let current = list(&["203.0.113.10", "43.204.79.244"]);
+        // No network, nothing new, or the same in another order: no change.
+        for fresh in [list(&[]), list(&["203.0.113.10"]), current.clone()] {
+            assert_eq!(extended(&current, &fresh), None);
+        }
+        assert_eq!(
+            extended(&current, &list(&["203.0.113.99", "203.0.113.10"])),
+            Some(list(&["203.0.113.10", "43.204.79.244", "203.0.113.99"]))
+        );
+    }
+
+    #[test]
+    fn addresses_are_taken_as_they_are_and_only_once() {
+        let domains = ["203.0.113.10", "2001:db8::10", "203.0.113.10"].map(String::from);
+        assert_eq!(resolve(&domains), ["203.0.113.10", "2001:db8::10"]);
+        assert!(resolve(&["name.invalid".into()]).is_empty());
+    }
 
     #[test]
     fn restore_during_resolution_cancels_late_install() {

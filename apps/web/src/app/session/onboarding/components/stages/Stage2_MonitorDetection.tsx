@@ -9,10 +9,16 @@ import {
   type OrganizerOverride,
   type SessionPolicy,
 } from "@ams/api-client";
-import { displayObservation } from "../../display-check";
+import { displayObservation, screenHint } from "../../display-check";
 import { readinessAction, type ReadinessObservation } from "../../readiness-action";
 import { CheckLine, StageHeader } from "../ui";
-import { API_URL, availableMonitors, getOrCreateDeviceId, type MonitorInfo } from "../../support";
+import {
+  API_URL,
+  availableMonitors,
+  getOrCreateDeviceId,
+  invoke,
+  type MonitorInfo,
+} from "../../support";
 import { participantToken } from "@/lib/candidate-auth";
 
 export function Stage2_MonitorDetection({
@@ -36,6 +42,8 @@ export function Stage2_MonitorDetection({
 
   const action = readinessAction(policy, "external_display", observation);
   const multiDisplay = (monitors?.length ?? 0) > 1;
+  const [hint, setHint] = useState<ReturnType<typeof screenHint>>(null);
+  const hintLooksRef = useRef(0);
   const generationRef = useRef(0);
   const advancedRef = useRef(false);
   const passTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -63,6 +71,16 @@ export function Stage2_MonitorDetection({
       .catch(() => null)
       .finally(() => clearTimeout(timeout));
     if (generationRef.current !== generation) return;
+    // Without an answer in time there is nothing to explain.
+    const nextHint = screenHint(
+      await Promise.race([
+        invoke("get_screen_hint"),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1000)),
+      ])
+    );
+    if (generationRef.current !== generation) return;
+    hintLooksRef.current += nextHint ? 1 : 0;
+    setHint(nextHint);
     // Preserve null as unavailable. An empty successful Tauri enumeration keeps
     // the established Windows primary-display contract; thrown/time-out probes
     // arrive as null and remain fail-closed under strict Windows policy.
@@ -73,6 +91,7 @@ export function Stage2_MonitorDetection({
     setScanning(false);
     setDone(true);
     if (
+      !nextHint &&
       readinessAction(policyRef.current, "external_display", nextObservation).decision === "pass"
     ) {
       passTimerRef.current = setTimeout(() => {
@@ -198,9 +217,31 @@ export function Stage2_MonitorDetection({
               />
             </>
           ) : (
-            !scanIndeterminate && (
-              <CheckLine label="Single screen environment confirmed" status="pass" />
-            )
+            !scanIndeterminate &&
+            !hint && <CheckLine label="Single screen environment confirmed" status="pass" />
+          )}
+          {hint && action.decision === "pass" && (
+            <>
+              <Banner status="warning" title={hint.title} description={hint.description} />
+              <Button
+                variant="secondary"
+                label={scanning ? "Checking displays..." : "Check displays again"}
+                onClick={() => void runDetection()}
+                isDisabled={scanning}
+              />
+              {hintLooksRef.current > 1 && (
+                <Button
+                  variant="secondary"
+                  label="Continue, staff see a note about it"
+                  onClick={() => {
+                    if (advancedRef.current || scanning) return;
+                    advancedRef.current = true;
+                    generationRef.current += 1;
+                    onPass();
+                  }}
+                />
+              )}
+            </>
           )}
           {scanIndeterminate && !multiDisplay && (
             <>

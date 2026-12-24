@@ -10,12 +10,15 @@
 //! guard: AppKit raises for option combinations it dislikes, and an exception
 //! unwinding into Rust aborts the process.
 
+use super::kiosk_rules;
+use super::leaving::{self, Asks};
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Bool};
+use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{class, msg_send, MainThreadMarker};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -93,6 +96,13 @@ static WINDOW_SHAPE: Mutex<Option<(usize, usize, Rect)>> = Mutex::new(None);
 // (notification center, +1 observer token) as raw addresses.
 static OBSERVERS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
+/// The exam window as the window server counts it; 0 while there is none.
+static WINDOW_NUMBER: AtomicU32 = AtomicU32::new(0);
+
+pub(super) fn exam_window_number() -> Option<u32> {
+    Some(WINDOW_NUMBER.load(Ordering::SeqCst)).filter(|number| *number != 0)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -153,6 +163,14 @@ pub(super) fn on_main<R: Send + 'static>(
         pending.cancel();
     }
     result
+}
+
+/// Run `f` on the main thread after what it is doing now, and do not wait for it.
+fn after_this_turn(f: impl FnOnce() + Send + 'static) {
+    let job: Job = Box::new(f);
+    let context = Box::into_raw(Box::new(job)) as *mut c_void;
+    // SAFETY: as in `on_main`.
+    unsafe { dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), context, run_job) };
 }
 
 /// Run an AppKit call behind a panic guard and an Objective-C exception
@@ -271,6 +289,9 @@ fn apply_on_main(ns_window: usize) -> Result<(), String> {
         let behavior: usize = msg_send![window, collectionBehavior];
         (level, behavior)
     });
+    let number: Option<isize> = guarded(|| unsafe { msg_send![window, windowNumber] });
+    let number = number.and_then(|number| u32::try_from(number).ok());
+    WINDOW_NUMBER.store(number.unwrap_or(0), Ordering::SeqCst);
     if let Some((level, behavior)) = original {
         {
             let mut saved = lock(&WINDOW);
@@ -327,6 +348,7 @@ fn apply_on_main(ns_window: usize) -> Result<(), String> {
     {
         problems.push("the exam could not be brought to the front");
     }
+    wake_page_if_restyled();
 
     if problems.is_empty() {
         Ok(())
@@ -394,6 +416,31 @@ unsafe impl objc2::Encode for Size {
 unsafe impl objc2::Encode for Rect {
     const ENCODING: objc2::Encoding =
         objc2::Encoding::Struct("CGRect", &[Point::ENCODING, Size::ENCODING]);
+}
+
+impl From<Rect> for kiosk_rules::Frame {
+    fn from(rect: Rect) -> Self {
+        Self {
+            x: rect.origin.x,
+            y: rect.origin.y,
+            width: rect.size.width,
+            height: rect.size.height,
+        }
+    }
+}
+impl From<kiosk_rules::Frame> for Rect {
+    fn from(frame: kiosk_rules::Frame) -> Self {
+        Self {
+            origin: Point {
+                x: frame.x,
+                y: frame.y,
+            },
+            size: Size {
+                width: frame.width,
+                height: frame.height,
+            },
+        }
+    }
 }
 
 /// Wait until native fullscreen has really ended.
@@ -470,6 +517,9 @@ pub fn engage_simple_fullscreen(
                 if !confirmed {
                     // tao caches simple-fullscreen state; reset it before retrying.
                     let _ = guarded(|| set_fullscreen(false));
+                    // There and back leaves the style as it was, but not the page.
+                    SEEN_STYLE.store(0, Ordering::SeqCst);
+                    wake_page_if_restyled();
                 }
                 confirmed
             })
@@ -666,13 +716,16 @@ fn restore_window_shape(ns_window: usize) {
 }
 
 pub fn restore_kiosk_window(ns_window: usize) {
-    let Some((window, level, behavior)) = lock(&WINDOW).take() else {
-        return;
-    };
-    if ns_window == 0 || window != ns_window {
-        return;
-    }
     let _ = on_main(Duration::from_secs(2), move || {
+        // Taken here, not before the dispatch: a main thread too busy to run
+        // this job cancels it, and the originals must still be there for the
+        // next release instead of the pinned state being saved as original.
+        let Some((window, level, behavior)) = lock(&WINDOW).take() else {
+            return;
+        };
+        if ns_window == 0 || window != ns_window {
+            return;
+        }
         let window = ns_window as *mut AnyObject;
         guarded(|| unsafe {
             let _: () = msg_send![window, setCollectionBehavior: behavior];
@@ -681,6 +734,7 @@ pub fn restore_kiosk_window(ns_window: usize) {
             let _: () = msg_send![window, setLevel: level];
         });
         restore_window_shape(ns_window);
+        wake_page_if_restyled();
     });
 }
 
@@ -693,16 +747,16 @@ pub fn restore_kiosk_window(ns_window: usize) {
 /// restores its own copy when simple fullscreen ends). Runs even when nothing
 /// was saved, for the same reason.
 pub(super) fn restore_kiosk_presentation() {
-    let saved = lock(&PRESENTATION).take();
     let _ = on_main(Duration::from_secs(2), move || {
+        // Taken here for the same reason as in `restore_kiosk_window`.
+        let saved = lock(&PRESENTATION).take();
         let Some(app) = shared_app() else {
             return;
         };
         let current: Option<usize> = guarded(|| unsafe { msg_send![app, presentationOptions] });
-        let Some(options) = saved.or(current) else {
+        let Some(options) = kiosk_rules::options_after_kiosk(saved, current, KIOSK_ONLY) else {
             return;
         };
-        let options = options & !KIOSK_ONLY;
         // The fullscreen state may have changed since the save, which makes
         // the original set invalid.
         let _ = set_presentation(app, options)
@@ -711,16 +765,325 @@ pub(super) fn restore_kiosk_presentation() {
     });
 }
 
+// ── Display changes ───────────────────────────────────────────────────────────
+
+/// The app's window while it exists; 0 before and after.
+static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// The window's style when the page last got its input back.
+static SEEN_STYLE: AtomicUsize = AtomicUsize::new(0);
+
+/// Keep `ns_window` on a screen when displays come, go or change size, during
+/// setup as well as the exam. Pass 0 once the window is being destroyed.
+pub fn follow_display_changes(ns_window: usize) {
+    MAIN_WINDOW.store(ns_window, Ordering::SeqCst);
+    if ns_window != 0 {
+        let _ = super::displays::register();
+        watch_window_updates();
+    }
+}
+
+/// AppKit updates its windows after every event. The page changes its window by
+/// itself too, and not each of those changes moves or resizes it.
+fn watch_window_updates() {
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    if WATCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let updated: Handler = RcBlock::new(|_notification: *mut AnyObject| {
+        let _ = catch_unwind(wake_page_if_restyled);
+    });
+    // The app hears that its window is gone only after AppKit may have freed it.
+    let closing: Handler = RcBlock::new(|notification: *mut AnyObject| {
+        let window: Option<usize> = guarded(|| unsafe {
+            let window: *mut AnyObject = msg_send![notification, object];
+            window as usize
+        });
+        if let Some(window) = window.filter(|window| *window != 0) {
+            let _ = MAIN_WINDOW.compare_exchange(window, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+    });
+    // For as long as the app runs: without a window there is nothing to do.
+    for (name, block) in [
+        (unsafe { NSWindowDidUpdateNotification }, updated),
+        (unsafe { NSWindowWillCloseNotification }, closing),
+    ] {
+        guarded(|| unsafe {
+            let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let _: *mut AnyObject = msg_send![
+                center,
+                addObserverForName: name,
+                object: std::ptr::null_mut::<AnyObject>(),
+                queue: std::ptr::null_mut::<AnyObject>(),
+                usingBlock: &*block
+            ];
+        });
+    }
+}
+
+/// Main thread only: the window was moved or resized. Leaving simple
+/// fullscreen restores the frame from before it, which may have been on a
+/// display that has since been unplugged.
+pub fn main_window_moved() {
+    let window = MAIN_WINDOW.load(Ordering::SeqCst) as *mut AnyObject;
+    if window.is_null() {
+        return;
+    }
+    wake_page_if_restyled();
+    let on_no_screen = guarded(|| unsafe {
+        let screen: *mut AnyObject = msg_send![window, screen];
+        screen.is_null()
+    });
+    if on_no_screen == Some(true) {
+        refit_soon();
+    }
+}
+
+/// Give the page its input back after the window's title bar went or came.
+///
+/// Two things are lost then. macOS sends the window no more pointer movement
+/// while the pointer stays over it, only clicks (seen on macOS 26.7 with a bare
+/// window and web view too). And the window library hands the keyboard to a view
+/// that is not in the window any more, so it ends up with nobody.
+///
+/// Main thread only, like everything that changes the window.
+fn wake_page_if_restyled() {
+    fn style_now() -> Option<(*mut AnyObject, usize)> {
+        let window = MAIN_WINDOW.load(Ordering::SeqCst) as *mut AnyObject;
+        if window.is_null() {
+            return None;
+        }
+        guarded(|| unsafe { msg_send![window, styleMask] }).map(|style| (window, style))
+    }
+    let restyled = |(_, style): &(_, usize)| *style != SEEN_STYLE.load(Ordering::SeqCst);
+    if style_now().filter(restyled).is_none() {
+        return;
+    }
+    // Not inside the change itself, which may have more steps to come.
+    after_this_turn(|| {
+        let Some((window, style)) = style_now() else {
+            return;
+        };
+        if SEEN_STYLE.swap(style, Ordering::SeqCst) == style {
+            return;
+        }
+        guarded(|| unsafe {
+            let holder: *mut AnyObject = msg_send![window, firstResponder];
+            if holder.is_null() || holder == window {
+                if let Some(page) = page_of(window) {
+                    let _: Bool = msg_send![window, makeFirstResponder: page];
+                }
+            }
+        });
+        guarded(|| unsafe { veil_pointer(window) });
+    });
+}
+
+/// Lay a small window under the pointer for a moment. When it goes, the pointer
+/// enters the exam window anew, and macOS sends the movement again. The exam
+/// window itself stays where it is and stays the key one. Nobody sees the veil:
+/// it darkens a small spot by 2 % for a tenth of a second.
+unsafe fn veil_pointer(window: *mut AnyObject) {
+    const SIDE: f64 = 40.0;
+    const NONACTIVATING_PANEL: usize = 1 << 7;
+    const BUFFERED: usize = 2;
+    const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+    /// One panel for as long as the app runs; main thread only.
+    static VEIL: AtomicUsize = AtomicUsize::new(0);
+
+    let pointer: Point = msg_send![class!(NSEvent), mouseLocation];
+    let frame: Rect = msg_send![window, frame];
+    let over = |at: f64, start: f64, length: f64| at >= start && at <= start + length;
+    if !over(pointer.x, frame.origin.x, frame.size.width)
+        || !over(pointer.y, frame.origin.y, frame.size.height)
+    {
+        return;
+    }
+    let spot = Rect {
+        origin: Point {
+            x: pointer.x - SIDE / 2.0,
+            y: pointer.y - SIDE / 2.0,
+        },
+        size: Size {
+            width: SIDE,
+            height: SIDE,
+        },
+    };
+    let mut veil = VEIL.load(Ordering::SeqCst) as *mut AnyObject;
+    if veil.is_null() {
+        let new: *mut AnyObject = msg_send![class!(NSPanel), alloc];
+        veil = msg_send![
+            new,
+            initWithContentRect: spot,
+            styleMask: NONACTIVATING_PANEL,
+            backing: BUFFERED,
+            defer: Bool::NO
+        ];
+        if veil.is_null() {
+            return;
+        }
+        VEIL.store(veil as usize, Ordering::SeqCst);
+        let shade: *mut AnyObject =
+            msg_send![class!(NSColor), colorWithWhite: 0.0_f64, alpha: 0.02_f64];
+        let _: () = msg_send![veil, setBackgroundColor: shade];
+        let _: () = msg_send![veil, setOpaque: Bool::NO];
+        let _: () = msg_send![veil, setHasShadow: Bool::NO];
+        let _: () = msg_send![veil, setReleasedWhenClosed: Bool::NO];
+        // Otherwise a panel shows only while the app is in front, and a permission
+        // question can be there at this moment.
+        let _: () = msg_send![veil, setHidesOnDeactivate: Bool::NO];
+        let _: () = msg_send![veil, setExcludedFromWindowsMenu: Bool::YES];
+        let everywhere = CAN_JOIN_ALL_SPACES | STATIONARY | IGNORES_CYCLE | FULL_SCREEN_AUXILIARY;
+        let _: () = msg_send![veil, setCollectionBehavior: everywhere];
+    }
+    let level: isize = msg_send![window, level];
+    let _: () = msg_send![veil, setLevel: level + 1];
+    let _: () = msg_send![veil, setFrame: spot, display: Bool::YES];
+    let _: () = msg_send![veil, orderFrontRegardless];
+
+    let veil = veil as usize;
+    let lift = move || {
+        guarded(|| unsafe {
+            let veil = veil as *mut AnyObject;
+            let _: () = msg_send![veil, orderOut: std::ptr::null::<AnyObject>()];
+        });
+    };
+    let later = std::thread::Builder::new()
+        .name("ams-pointer-veil".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            after_this_turn(lift);
+        });
+    if later.is_err() {
+        lift();
+    }
+}
+
+/// The web view in `window`: the library puts it into a view of its own.
+unsafe fn page_of(window: *mut AnyObject) -> Option<*mut AnyObject> {
+    let web_view = AnyClass::get(c"WKWebView")?;
+    let content: *mut AnyObject = msg_send![window, contentView];
+    if content.is_null() {
+        return None;
+    }
+    let views: *mut AnyObject = msg_send![content, subviews];
+    let count: usize = msg_send![views, count];
+    (0..count).find_map(|index| {
+        let view: *mut AnyObject = msg_send![views, objectAtIndex: index];
+        let found: Bool = msg_send![view, isKindOfClass: web_view];
+        found.as_bool().then_some(view)
+    })
+}
+
+/// Refit once the change has settled: one unplugged cable produces a callback
+/// per display, and AppKit updates its screen list after CoreGraphics.
+pub(super) fn refit_soon() {
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    if MAIN_WINDOW.load(Ordering::SeqCst) == 0 || PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("ams-display-refit".into())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_secs(1));
+            // Cleared first: a change during the refit schedules another one.
+            PENDING.store(false, Ordering::SeqCst);
+            let _ = on_main(Duration::from_secs(10), refit_on_main);
+        });
+    if spawned.is_err() {
+        PENDING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn refit_on_main() {
+    let ns_window = MAIN_WINDOW.load(Ordering::SeqCst);
+    let window = ns_window as *mut AnyObject;
+    if window.is_null() {
+        return;
+    }
+    let moved = guarded(|| unsafe {
+        let style: usize = msg_send![window, styleMask];
+        let movable: Bool = msg_send![window, isMovable];
+        let minimized: Bool = msg_send![window, isMiniaturized];
+        // Native fullscreen belongs to AppKit, which follows displays itself.
+        if style & STYLE_FULL_SCREEN != 0 || minimized.as_bool() {
+            return None;
+        }
+        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+        let primary: *mut AnyObject = msg_send![screens, firstObject];
+        if primary.is_null() {
+            return None;
+        }
+        let screen: *mut AnyObject = msg_send![window, screen];
+        let screen: Option<Rect> = if screen.is_null() {
+            None
+        } else {
+            Some(msg_send![screen, frame])
+        };
+        let current: Rect = msg_send![window, frame];
+        let primary_frame: Rect = msg_send![primary, frame];
+        let primary_visible: Rect = msg_send![primary, visibleFrame];
+        // What tao's simple fullscreen leaves: no title bar, not movable.
+        let covering = style & STYLE_TITLED == 0 && !movable.as_bool();
+        let target: Rect = kiosk_rules::frame_after_display_change(
+            covering,
+            current.into(),
+            screen.map(Into::into),
+            primary_frame.into(),
+            primary_visible.into(),
+        )?
+        .into();
+        let _: () = msg_send![window, setFrame: target, display: Bool::YES];
+        covering.then_some(target)
+    })
+    .flatten();
+    // The frame saved for the way out was the old screen's.
+    if let (Some(target), Some((saved, _, frame))) = (moved, lock(&WINDOW_SHAPE).as_mut()) {
+        if *saved == ns_window {
+            *frame = target;
+        }
+    }
+}
+
 // ── Focus observers ───────────────────────────────────────────────────────────
 
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {
+    static NSApplicationDidBecomeActiveNotification: *mut AnyObject;
     static NSApplicationDidResignActiveNotification: *mut AnyObject;
+    static NSWindowDidUpdateNotification: *mut AnyObject;
+    static NSWindowWillCloseNotification: *mut AnyObject;
     static NSWorkspaceActiveSpaceDidChangeNotification: *mut AnyObject;
     static NSWorkspaceSessionDidResignActiveNotification: *mut AnyObject;
 }
 
 type Handler = RcBlock<dyn Fn(*mut AnyObject)>;
+
+/// Who can say what the exam was left for, while an exam is locked down.
+static ASKS: Mutex<Option<Asks>> = Mutex::new(None);
+/// When this app became the active one.
+static ACTIVE_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub(super) fn ask_when_left(asks: Asks) {
+    *lock(&ASKS) = Some(asks);
+}
+
+/// Runs on the main queue, so it waits for nothing: the exam comes back first.
+fn app_left() {
+    let _ = catch_unwind(|| {
+        if !super::lockdown_active() {
+            return;
+        }
+        let asks = lock(&ASKS).clone();
+        let since = lock(&ACTIVE_SINCE).unwrap_or_else(Instant::now);
+        leaving::left(asks, since, || {
+            super::emit_lockdown_event(
+                "focus_loss",
+                "AMS Access lost focus to another app or system window during the exam",
+            );
+        });
+        super::refocus_our_app();
+    });
+}
 
 /// A notification handler that records `kind` during lockdown. Runs on the
 /// main queue as an Objective-C block, so a panic is contained here.
@@ -747,15 +1110,19 @@ pub(super) fn install_focus_observers() {
     if !observers.is_empty() {
         return;
     }
+    *lock(&ACTIVE_SINCE) = Some(Instant::now());
     let registrations = [
         (
             false,
+            unsafe { NSApplicationDidBecomeActiveNotification },
+            RcBlock::new(|_notification: *mut AnyObject| {
+                let _ = catch_unwind(|| *lock(&ACTIVE_SINCE) = Some(Instant::now()));
+            }) as Handler,
+        ),
+        (
+            false,
             unsafe { NSApplicationDidResignActiveNotification },
-            handler(
-                "focus_loss",
-                "AMS Access lost focus to another app or system window during the exam",
-                true,
-            ),
+            RcBlock::new(|_notification: *mut AnyObject| app_left()) as Handler,
         ),
         (
             true,

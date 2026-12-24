@@ -434,6 +434,8 @@ test("the history request asks for the API's largest page", async () => {
   const { readFileSync } = await import("node:fs");
   const api = readFileSync(new URL("../../../lib/proctor-api.ts", import.meta.url), "utf8");
   assert.match(api, /export const SUBMISSION_HISTORY_LIMIT = 200;/);
-  assert.match(api, /\/submissions\?limit=\$\{SUBMISSION_HISTORY_LIMIT\}\$\{label\}/);
+  // The verdict poll asks for fewer; every other caller gets the largest page.
+  assert.match(api, /limit: number = SUBMISSION_HISTORY_LIMIT/);
+  assert.match(api, /\/submissions\?limit=\$\{limit\}\$\{label\}/);
   assert.match(api, /`&problem_label=\$\{encodeURIComponent\(problemLabel\)\}`/);
 });

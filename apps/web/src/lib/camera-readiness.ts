@@ -1,3 +1,5 @@
+import { frameArrived, showCamera } from "./camera-preview.ts";
+
 /** Camera operations can remain pending in a WebView even after permission is granted. */
 export class CameraTimeoutError extends Error {}
 
@@ -27,12 +29,30 @@ export function withCameraTimeout<T>(
   });
 }
 
-/** Events are hints; only a decodable frame with dimensions is ready. */
-export function waitForVideoReady(video: HTMLVideoElement, ms = 2500): Promise<void> {
-  const ready = () => video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+/** Events are hints; only a decodable frame with dimensions is ready.
+ * `newFrame`: the one on screen may be old, so wait for another. */
+export function waitForVideoReady(
+  video: HTMLVideoElement,
+  ms = 2500,
+  newFrame = false
+): Promise<void> {
+  const shownAt = video.currentTime;
+  let isNew = !newFrame;
+  const ready = () =>
+    (isNew ||= video.currentTime !== shownAt) &&
+    video.readyState >= 2 &&
+    video.videoWidth > 0 &&
+    video.videoHeight > 0;
   if (ready()) return Promise.resolve();
   return new Promise((resolve, reject) => {
+    const frame = isNew
+      ? undefined
+      : video.requestVideoFrameCallback?.(() => {
+          isNew = true;
+          check();
+        });
     const cleanup = () => {
+      if (frame !== undefined) video.cancelVideoFrameCallback?.(frame);
       clearTimeout(timer);
       clearInterval(poll);
       for (const event of ["loadeddata", "canplay", "playing", "resize"]) {
@@ -58,20 +78,15 @@ export function waitForVideoReady(video: HTMLVideoElement, ms = 2500): Promise<v
   });
 }
 
-export function startCameraPreview(
+export async function startCameraPreview(
   video: HTMLVideoElement,
   stream: MediaStream,
   ms = 2500
 ): Promise<void> {
   video.muted = true;
   video.playsInline = true;
-  if (video.srcObject !== stream) video.srcObject = stream;
-  // Never await play(): WebKit can leave it pending while no frames arrive.
-  // Readiness has its own deadline and must still prove there is a frame.
-  try {
-    void video.play().catch(() => {});
-  } catch {
-    // A synchronous playback error also goes through the frame deadline.
-  }
-  return waitForVideoReady(video, ms);
+  const mayBeOld = showCamera(video, stream);
+  // Playing or not, readiness has its own deadline and must prove there is a frame.
+  await waitForVideoReady(video, ms, mayBeOld);
+  if (mayBeOld) frameArrived(video);
 }

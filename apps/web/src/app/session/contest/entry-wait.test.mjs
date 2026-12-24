@@ -9,7 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { ENTRY_WAIT_PHASES, entryWaitPhase } from "./entry-wait.ts";
+import { ENTRY_WAIT_PHASES, entryWaitPhase, paperWaitCopy } from "./entry-wait.ts";
 
 test("the first thing a candidate sees is that they are being let in", () => {
   assert.equal(entryWaitPhase(0).label, "Letting you in...");
@@ -53,4 +53,16 @@ test("no phase invents progress the client cannot know", () => {
       "no invented ETA"
     );
   }
+});
+
+test("the paper's own wait says what is happening and never sounds like a dead end", () => {
+  assert.match(paperWaitCopy(null).detail, /has started.*open in a few seconds.*first 15 seconds/);
+  const at = (trouble) => paperWaitCopy({ loaded: 3, total: 13, trouble });
+  assert.equal(at(null).detail.trim(), "3 of 13 problems loaded.");
+  assert.match(at("busy").detail, /3 of 13.*busy.*by itself/);
+  assert.match(at("offline").detail, /Check the connection.*keeps trying/);
+  for (const trouble of [null, "busy", "offline"])
+    assert.equal(at(trouble).label, "Loading the paper...");
+  // Before the list is in there is no count to show.
+  assert.doesNotMatch(paperWaitCopy({ loaded: 0, total: 0, trouble: null }).detail, /0 of 0/);
 });

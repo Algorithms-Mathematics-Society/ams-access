@@ -1,6 +1,42 @@
 //! Orderly shutdown coordination. Signal handlers only publish an atomic flag;
 //! all allocation, locking, platform recovery and disk work runs on a worker.
 use std::sync::OnceLock;
+use std::time::Duration;
+
+/// Why the process is leaving, which decides how long cleanup may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// The app closes and the computer keeps running.
+    AppExit,
+    /// Windows is signing out, shutting down or restarting. It ends a program
+    /// that has not finished within about five seconds.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    SessionEnding,
+}
+
+/// What an exit still has time for once the desktop is restored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// How long accepted events may take to reach the disk.
+    pub event_drain: Duration,
+    /// How long events on disk may take to upload. The rest stay on disk.
+    pub spool_upload: Duration,
+}
+
+impl Plan {
+    pub const fn for_reason(reason: Reason) -> Self {
+        match reason {
+            Reason::AppExit => Self {
+                event_drain: Duration::from_secs(5),
+                spool_upload: Duration::from_secs(3),
+            },
+            Reason::SessionEnding => Self {
+                event_drain: Duration::from_secs(2),
+                spool_upload: Duration::from_secs(1),
+            },
+        }
+    }
+}
 
 pub struct Coordinator(OnceLock<()>);
 
@@ -85,7 +121,23 @@ pub use signals::install as install_signal_handler;
 mod tests {
     use super::*;
     use std::sync::{mpsc, Arc};
-    use std::time::Duration;
+
+    #[test]
+    fn app_exit_keeps_the_full_drain_and_upload() {
+        let plan = Plan::for_reason(Reason::AppExit);
+        assert_eq!(plan.event_drain, Duration::from_secs(5));
+        assert_eq!(plan.spool_upload, Duration::from_secs(3));
+    }
+
+    #[test]
+    fn session_end_still_saves_and_sends_events_within_the_windows_limit() {
+        // Windows calls a program hung after five seconds (HungAppTimeout).
+        const WINDOWS_LIMIT: Duration = Duration::from_secs(5);
+        let plan = Plan::for_reason(Reason::SessionEnding);
+        assert!(plan.event_drain > Duration::ZERO);
+        assert!(plan.spool_upload > Duration::ZERO);
+        assert!(plan.event_drain + plan.spool_upload < WINDOWS_LIMIT);
+    }
 
     #[test]
     fn concurrent_exit_waits_for_cleanup_completion() {

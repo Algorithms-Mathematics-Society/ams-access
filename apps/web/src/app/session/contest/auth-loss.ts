@@ -9,7 +9,9 @@
 /** The pause before rechecking, and the minimum gap between the two 401s. */
 export const AUTH_RECHECK_MS = 5_000;
 
-/** `firstAt` is when the unconfirmed 401 arrived, or null if none is pending. */
+/** `firstAt` is when the unconfirmed 401 arrived, or null if none is pending.
+ * Both times come from `performance.now()`: a computer clock that jumps between
+ * two refusals of the same second must not count as the pause. */
 export function onUnauthorized(
   firstAt: number | null,
   now: number

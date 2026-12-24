@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdtempSync,
   lstatSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -33,6 +34,8 @@ export function privateRuntime(source) {
 export function installerHooks(folder) {
   if (!/^[A-Za-z0-9._ -]+$/.test(folder) || folder === "." || folder === "..")
     throw new Error("Invalid private runtime folder");
+  // This file takes the place of the one in tauri.conf.json.
+  const uninstall = readFileSync(new URL("../windows/uninstall.nsh", import.meta.url), "utf8");
   // Fixed Version >=120 requires these sandbox read/execute ACLs on Windows 10.
   return `!macro NSIS_HOOK_POSTINSTALL
   nsExec::ExecToStack '"$SYSDIR\\icacls.exe" "$INSTDIR\\${folder}" /grant "*S-1-15-2-1:(OI)(CI)(RX)" /grant "*S-1-15-2-2:(OI)(CI)(RX)" /T'
@@ -42,7 +45,7 @@ export function installerHooks(folder) {
   MessageBox MB_OK|MB_ICONSTOP "Failed to grant private WebView2 sandbox access: $1"
   Abort
 !macroend
-`;
+${uninstall}`;
 }
 
 export function buildConfig(hooks) {
@@ -101,7 +104,12 @@ export function main(args) {
       );
       const result = spawnSync(process.execPath, [cli, "build", "--config", config], {
         cwd: desktop,
-        env: { ...process.env, AMS_FIREWALL: "1", AMS_FIXED_WEBVIEW2_PATH: runtime },
+        env: {
+          ...process.env,
+          AMS_FIREWALL: "1",
+          AMS_FIXED_WEBVIEW2_PATH: runtime,
+          AMS_RELEASE_BUILD: "1",
+        },
         stdio: "inherit",
         shell: false,
       });

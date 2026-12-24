@@ -6,6 +6,8 @@ members = ["."]
 name = "ams-linux-voice-worker"
 version = "0.1.0"
 edition = "2021"
+# kstring asks for it. Older: `rustup update stable`, never `cargo update`.
+rust-version = "1.96"
 
 [dependencies]
 gstreamer = "0.25.3"

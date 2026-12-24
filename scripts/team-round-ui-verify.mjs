@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { runMacOnboardingRecoveryScenes } from "./mac-onboarding-recovery-ui.mjs";
 import { runCameraBindingScenes } from "./camera-binding-ui.mjs";
-import { runNeutralHelpScenes } from "./neutral-help-ui.mjs";
+import { PASS, runNeutralHelpScenes } from "./neutral-help-ui.mjs";
 import { runNeutralAnnouncementScenes } from "./neutral-announcement-ui.mjs";
 import { runEditorNoticeScenes } from "./editor-notice-ui.mjs";
 import { parseTeamLobby } from "../apps/web/src/lib/team-lobby.ts";
@@ -208,6 +208,8 @@ export async function openScene(
       const answers = {
         is_lockdown_engaged: true,
         set_escape_blocked: null,
+        // As the app answers without an exam session.
+        get_check_coverage: [],
         ...(voiceFault?.startsWith("gain")
           ? {
               linux_voice_probe: { available: true, backend: "gstreamer" },
@@ -284,7 +286,11 @@ export async function openScene(
       });
     const p = u.pathname;
     const handler = extra[p.replace(/^.*\/participant/, "")];
-    if (handler) return handler(route, json);
+    // A handler may return PASS to leave this request to the routes below.
+    if (handler) {
+      const answer = handler(route, json);
+      if (answer !== PASS) return answer;
+    }
     if (p.endsWith("/participant/sessions") && route.request().method() === "POST")
       return json({
         uid: SESSION,
@@ -299,6 +305,10 @@ export async function openScene(
       });
     if (p.endsWith(`/participant/contests/${CONTEST}/team`))
       return team ? json(team) : json({ detail: "not a team round" }, 404);
+    // The one-request paper is not offered here, as on an older server: the
+    // room then reads the index and each problem from the routes below.
+    if (p.endsWith(`/participant/contests/${CONTEST}/paper`))
+      return json({ detail: "Not Found" }, 404);
     const problem = p.match(/\/problems\/(P[1-4])$/);
     if (problem)
       return json({

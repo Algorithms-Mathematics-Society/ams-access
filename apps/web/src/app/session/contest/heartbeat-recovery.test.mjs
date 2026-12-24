@@ -5,6 +5,7 @@ import ts from "typescript";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss.ts";
 import {
   connectionLevel,
+  heartbeatRetryMs,
   initialHeartbeatState,
   onFailure,
   onSuccess,
@@ -71,11 +72,18 @@ function harness(random = 0.5) {
   // Announcements ride the same heartbeat and the same staggered-refresh
   // shape as the reference sheet, so the effect needs their bindings too.
   const seenRevisionRef = { current: 0 };
+  const lastReplyRef = { current: null };
+  const referenceDueRef = { current: false };
+  const statementRevisionRef = { current: 0 };
   const announcementFetchInFlightRef = { current: false };
   const announcementRequests = [];
   const activeContestIdRef = { current: "contest-A" };
   const unauthorizedAtRef = { current: null };
+  const resumeCountRef = { current: undefined };
+  const draftBackupOffRef = { current: true };
   const clock = { now: Date.now() };
+  const opened = clock.now;
+  const wall = { jump: 0 };
   class ProctorApiError extends Error {
     constructor(status, code = "") {
       super(`HTTP ${status}`);
@@ -120,6 +128,7 @@ function harness(random = 0.5) {
       consecutiveFailures: previous.consecutiveFailures + 1,
     }),
     setHeartbeatState: set("heartbeat"),
+    heartbeatRetryMs: (tries, missed) => heartbeatRetryMs(tries, missed, () => random),
     setBrowserOnline: set("browserOnline"),
     setContestPhase: set("phase"),
     setClockSynced: () => {},
@@ -133,11 +142,15 @@ function harness(random = 0.5) {
     redirectAfterRelease: (destination) => redirects.push(destination),
     leaveMovedSession: (id) => movedSessions.push(id),
     ProctorApiError,
-    setInterval: (callback, period) => {
+    repeatInSlot: (_session, period, callback) => {
       intervals.push({ callback, period });
-      return intervals.length;
+      return () => {};
     },
-    clearInterval: () => {},
+    lastReplyRef,
+    referenceDueRef,
+    statementRevisionRef,
+    lastStatementRevisionRef: { current: 0 },
+    setLoadAttempt: (update) => (state.reloads = update(state.reloads ?? 0)),
     setTimeout: (callback, delay) => {
       const timer = { callback, delay, cancelled: false };
       timers.push(timer);
@@ -147,8 +160,11 @@ function harness(random = 0.5) {
       timer.cancelled = true;
     },
     Math: { random: () => random, floor: Math.floor },
-    Date: { now: () => clock.now, parse: Date.parse },
+    Date: { now: () => clock.now + wall.jump, parse: Date.parse },
+    performance: { now: () => performance.now() + clock.now - opened },
     unauthorizedAtRef,
+    resumeCountRef,
+    draftBackupOffRef,
     onUnauthorized,
     AUTH_RECHECK_MS,
   };
@@ -162,6 +178,11 @@ function harness(random = 0.5) {
     referenceRevisionRef,
     referenceFetchInFlightRef,
     seenRevisionRef,
+    lastReplyRef,
+    resumeCountRef,
+    draftBackupOffRef,
+    referenceDueRef,
+    statementRevisionRef,
     announcementFetchInFlightRef,
     announcementRequests,
     activeContestIdRef,
@@ -169,6 +190,7 @@ function harness(random = 0.5) {
     retryBeatRef,
     authRefusedRef,
     clock,
+    wall,
     state,
     start(browserOnline) {
       const scope = { ...bindings, browserOnline, contest: state.contest };
@@ -219,6 +241,24 @@ const practiceLive = (revision) => ({
   ...live(),
   ends_at: null,
   ...(revision === undefined ? {} : { reference_revision: revision }),
+});
+
+// A backup refused at the bell switched backups off; the contest was extended
+// while the session was still active, and nothing switched them on again.
+test("a contest that goes on accepts backups again; a session that is over does not", async () => {
+  for (const [status, off] of [
+    ["active", false],
+    ["submitted", true],
+    ["terminated", true],
+  ]) {
+    const h = harness();
+    const stop = h.start(true);
+    h.requests[0].resolve({ ...live(status), resume_count: 2 });
+    await flush();
+    assert.equal(h.draftBackupOffRef.current, off, status);
+    assert.equal(h.resumeCountRef.current, 2);
+    stop();
+  }
 });
 
 test("unchanged practice revision sends no reference request", async () => {
@@ -745,4 +785,242 @@ test("a 401 from Submit after the sign-out or after the room is gone does nothin
   handler(new later.ProctorApiError(401));
   assert.equal(later.timers.length, timers, "a gone room scheduled a recheck");
   assert.deepEqual(later.redirects, []);
+});
+
+// ── requests the room does not need to repeat ─────────────────────────────
+
+const recent = (over = {}, ageMs = 1_000) => ({
+  live: { ...live(), uid: "session-A", ...over },
+  at: performance.now() - ageMs,
+});
+
+test("a room whose entry was just answered sends no heartbeat until its own moment", async () => {
+  const h = harness();
+  h.lastReplyRef.current = recent({ announcement_revision: 3, statement_revision: 5 });
+  const stop = h.start(true);
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.intervals[0].period, 60_000, "the minute heartbeat runs");
+  // What the entry said is used: the clock, the paper's revision, and an
+  // announcement made before the start.
+  assert.equal(h.state.phase, "coding");
+  assert.equal(h.statementRevisionRef.current, 5);
+  h.runTimers();
+  assert.equal(h.announcementRequests.length, 1);
+  stop();
+});
+
+test("an old answer, or one about another session, is asked again at once", () => {
+  for (const reply of [recent({}, 31_000), recent({ uid: "session-B" }), null]) {
+    const h = harness();
+    h.lastReplyRef.current = reply;
+    const stop = h.start(true);
+    assert.equal(h.requests.length, 1);
+    stop();
+  }
+});
+
+test("a returning connection still sends a heartbeat at once", () => {
+  const h = harness();
+  h.lastReplyRef.current = recent();
+  h.start(false)();
+  const stop = h.start(true);
+  assert.equal(h.requests.length, 1);
+  stop();
+});
+
+test("a correction made while the paper loaded survives the effect starting again", async () => {
+  const h = harness();
+  h.statementRevisionRef.current = 5;
+  const stop = h.start(true);
+  h.requests[0].resolve({ ...live(), uid: "session-A", statement_revision: 6 });
+  await flush();
+  stop(); // The paper arrived: the pending reload is cancelled with the effect.
+  h.runTimers();
+  assert.equal(h.state.reloads, undefined);
+  const again = h.start(true);
+  assert.equal(h.requests.length, 1, "no second heartbeat");
+  h.runTimers();
+  assert.equal(h.state.reloads, 1);
+  again();
+});
+
+test("the reference sheet a one-request paper left out is read once, afterwards", async () => {
+  const h = harness();
+  h.referenceDueRef.current = true;
+  h.lastReplyRef.current = recent({ reference_revision: 2 });
+  const stop = h.start(true);
+  assert.equal(h.contestRequests.length, 0, "not together with the paper");
+  h.runTimers();
+  assert.equal(h.contestRequests.length, 1);
+  h.contestRequests[0].resolve({ revision: 2, reference_sheet: { revision: 2 } });
+  await flush();
+  assert.equal(h.state.contest.reference_sheet.revision, 2);
+  h.retryBeatRef.current();
+  h.requests[0].resolve({ ...live(), uid: "session-A", reference_revision: 3 });
+  await flush();
+  h.runTimers();
+  assert.equal(h.contestRequests.length, 1, "a timed contest is not refreshed later");
+  stop();
+});
+
+test("a contest without a reference sheet causes no request for one", () => {
+  const h = harness();
+  h.referenceDueRef.current = true;
+  h.lastReplyRef.current = recent({ reference_revision: 0 });
+  const stop = h.start(true);
+  h.runTimers();
+  assert.equal(h.contestRequests.length, 0);
+  stop();
+});
+
+// ── after a missed beat ───────────────────────────────────────────────────
+// End to end run of 2026-12-23, bug 2: a server away for 9 seconds left the
+// room blocked until the next minute's beat.
+
+const waiting = (h) => h.timers.filter((timer) => !timer.cancelled);
+/** Runs the one retry that is waiting, and returns how long it waited. */
+const retryNow = (h) => {
+  const [timer, ...others] = waiting(h);
+  assert.equal(others.length, 0, "one retry at a time");
+  timer.cancelled = true;
+  timer.callback();
+  return timer.delay;
+};
+
+test("a missed beat is retried within seconds until one succeeds, then the minute returns", async () => {
+  const h = harness();
+  h.state.heartbeat = { consecutiveFailures: 0, lastOkAtMs: 1 };
+  const stop = h.start(true);
+  h.requests[0].reject(new h.ProctorApiError(0));
+  await flush();
+  assert.equal(h.state.heartbeat.consecutiveFailures, 1, "the room is told at the first miss");
+  for (let n = 1; n <= 5; n++) {
+    assert.equal(retryNow(h), 7_500);
+    assert.equal(h.requests.length, n + 1);
+    h.requests[n].reject(new h.ProctorApiError(0));
+    await flush();
+  }
+  retryNow(h);
+  h.requests.at(-1).resolve(live());
+  await flush();
+  assert.equal(h.state.heartbeat.consecutiveFailures, 0, "the overlay clears");
+  assert.deepEqual(waiting(h), [], "no retry after a success");
+  assert.equal(h.intervals.length, 1, "the minute's beat never stopped");
+  stop();
+});
+
+test("failed retries neither clear the overlay nor count towards a sustained outage", async () => {
+  const h = harness();
+  h.state.heartbeat = { consecutiveFailures: 0, lastOkAtMs: 1 };
+  const stop = h.start(true);
+  h.requests[0].reject(new Error("network lost"));
+  await flush();
+  const first = h.state.heartbeat;
+  for (let n = 1; n <= 7; n++) {
+    retryNow(h);
+    h.requests[n].reject(new Error("network lost"));
+    await flush();
+  }
+  // The same object: no render, so the 12 s before the dialog keeps running.
+  assert.equal(h.state.heartbeat, first);
+  // A minute of silence is still one miss, and the third minute is "offline".
+  for (const level of ["degraded", "offline"]) {
+    h.intervals[0].callback();
+    h.requests.at(-1).reject(new Error("network lost"));
+    await flush();
+    assert.equal(connectionLevel(h.state.heartbeat), level);
+  }
+  stop();
+});
+
+test("a beat of any other kind replaces the waiting retry", async () => {
+  const h = harness();
+  const stop = h.start(true);
+  h.requests[0].reject(new Error("network lost"));
+  await flush();
+  assert.equal(waiting(h).length, 1);
+  h.intervals[0].callback();
+  assert.deepEqual(waiting(h), [], "nothing is sent beside a beat in flight");
+  h.requests[1].reject(new Error("network lost"));
+  await flush();
+  assert.equal(waiting(h).length, 1);
+  h.retryBeatRef.current();
+  assert.deepEqual(waiting(h), []);
+  h.requests[2].resolve(live());
+  await flush();
+  assert.deepEqual(waiting(h), []);
+  stop();
+});
+
+test("a busy server's Retry-After is respected, and its refusals space the retries out", async () => {
+  const h = harness();
+  const stop = h.start(true);
+  const busy = Object.assign(new h.ProctorApiError(503), { retryAfterSeconds: 4 });
+  h.requests[0].reject(busy);
+  await flush();
+  const waits = [];
+  for (let n = 1; n <= 4; n++) {
+    waits.push(retryNow(h));
+    h.requests[n].reject(busy);
+    await flush();
+  }
+  assert.deepEqual(waits, [11_500, 14_000, 16_500, 16_500]);
+  // A success starts the next outage from the beginning.
+  retryNow(h);
+  h.requests[5].resolve(live());
+  await flush();
+  h.intervals[0].callback();
+  h.requests[6].reject(busy);
+  await flush();
+  assert.equal(retryNow(h), 11_500);
+  stop();
+});
+
+test("leaving the room, a sign-out and a moved session end the retries", async () => {
+  const h = harness();
+  const stop = h.start(true);
+  h.requests[0].reject(new Error("network lost"));
+  await flush();
+  stop();
+  assert.deepEqual(waiting(h), []);
+
+  for (const refusal of [[401], [409, "SESSION_DEVICE_MISMATCH"]]) {
+    const over = harness();
+    const stopOver = over.start(true);
+    over.requests[0].reject(new Error("network lost"));
+    await flush();
+    retryNow(over);
+    over.requests[1].reject(new over.ProctorApiError(...refusal));
+    await flush();
+    if (refusal[0] === 401) await over.confirmUnauthorized();
+    assert.deepEqual(waiting(over), []);
+    stopOver();
+  }
+});
+
+test("while the browser says offline the server is still asked every few seconds", async () => {
+  const h = harness();
+  const stop = h.start(true);
+  h.requests[0].reject(new Error("network lost"));
+  await flush();
+  stop(); // The browser noticed too, and the effect starts again.
+  const stopOffline = h.start(false);
+  assert.equal(h.requests.length, 1, "nothing at once");
+  assert.equal(retryNow(h), 7_500);
+  // The network came back without an "online" event.
+  h.requests[1].resolve(live());
+  await flush();
+  assert.equal(h.state.browserOnline, true);
+  assert.deepEqual(waiting(h), []);
+  stopOffline();
+});
+
+test("a computer clock that jumps between two refusals does not sign the candidate out", async () => {
+  const h = harness();
+  h.start(true);
+  h.requests[0].reject(new h.ProctorApiError(401));
+  await flush();
+  h.wall.jump = 60 * 60 * 1000;
+  h.authRefusedRef.current(new h.ProctorApiError(401));
+  assert.deepEqual(h.redirects, [], "the pause between the two has not passed");
 });

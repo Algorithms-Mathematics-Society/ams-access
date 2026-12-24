@@ -543,7 +543,8 @@ export function SessionReadinessModal({
                 <Text color="secondary">
                   AMS Access needs macOS {permissionPane} permission to lock the keyboard. Open
                   Settings, enable AMS Access under Privacy &amp; Security → {permissionPane}, then
-                  re-run the checks.
+                  re-run the checks. On macOS 12, look under Security &amp; Privacy and click the
+                  lock first.
                 </Text>
                 <Text color="secondary">
                   Still failing after you turn it on? Quit and reopen AMS Access, since macOS
@@ -572,7 +573,13 @@ export function SessionReadinessModal({
                   <Button
                     theme={theme}
                     variant="secondary"
-                    onClick={() => void invoke("relaunch_app").catch(() => {})}
+                    onClick={() =>
+                      void invoke("relaunch_app").catch(() =>
+                        setRescanError(
+                          "AMS Access could not reopen by itself. Close it, then open it again."
+                        )
+                      )
+                    }
                   >
                     Quit &amp; reopen AMS Access
                   </Button>

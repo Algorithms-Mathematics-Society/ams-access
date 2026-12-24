@@ -60,12 +60,14 @@ test("release verifies desktop and all independent commands", async () => {
   assert.equal(releaseRestoreStatus(result), null);
 });
 
-test("slow keyboard restore beyond the base step limit still confirms", async () => {
-  // Base limit 20 ms, keyboard takes 150 ms (scaled stand-in for 1.5 s vs 1 s).
-  const f = fixture({ slow: "disable_keyboard_intercept", stepMs: 20 });
-  assert.equal((await f.release()).outcome, "confirmed");
+test("slow keyboard and network restore beyond the base step limit still confirm", async () => {
+  // Base limit 20 ms, each takes 150 ms (scaled stand-in for 7.5 s vs 1 s).
+  for (const slow of ["disable_keyboard_intercept", "disable_network_lockdown"]) {
+    const f = fixture({ slow, stepMs: 20 });
+    assert.equal((await f.release()).outcome, "confirmed", slow);
+  }
   // Other steps keep the base limit and still report unknown.
-  const g = fixture({ slow: "disable_network_lockdown", stepMs: 20 });
+  const g = fixture({ slow: "setDecorations", stepMs: 20 });
   assert.equal((await g.release()).outcome, "unknown");
 });
 

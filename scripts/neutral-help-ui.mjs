@@ -28,9 +28,15 @@ async function advance(page, times) {
   }
 }
 
+/** A scene handler returns this to leave a request to the harness. */
+export const PASS = Symbol("pass");
+
 export async function runNeutralHelpScenes({ openScene, contest, session, capture }) {
   const team = `/contests/${contest}/team`;
   const heartbeat = `/sessions/${session}/heartbeat`;
+  // The room asks the server again within seconds of losing it, so a dropped
+  // connection has to stop the heartbeat too, not only the browser's own flag.
+  let dropped = false;
   const scenes = [
     [
       "heartbeat-failing",
@@ -55,10 +61,14 @@ export async function runNeutralHelpScenes({ openScene, contest, session, captur
     ],
     [
       "help-then-connection-drops",
-      { [team]: (route) => route.abort() },
+      {
+        [team]: (route) => route.abort(),
+        [heartbeat]: (route) => (dropped ? route.abort() : PASS),
+      },
       async (page, context) => {
         await page.getByRole("button", { name: "Help", exact: true }).click();
         await delay(600);
+        dropped = true;
         await context.setOffline(true);
         await page.evaluate(() => window.dispatchEvent(new Event("offline")));
         await advance(page, 6);

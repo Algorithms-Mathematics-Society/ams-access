@@ -41,6 +41,7 @@ function harness(result, platform = "Linux aarch64", native = true) {
     crypto: { randomUUID: () => "id" },
     clearSetupHandoff: () => calls.push("clear"),
     setupAttemptId: () => calls.push("attempt"),
+    cancelWaitingUpdate() {},
     router: { push: () => calls.push("navigate") },
   };
   const js = ts.transpileModule(`const run = ${callback};`, {

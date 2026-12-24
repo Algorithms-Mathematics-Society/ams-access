@@ -10,6 +10,15 @@ export type CpLanguageInfo = {
   tl_multiplier: number;
 };
 
+export type CpSubtask = {
+  name: string;
+  points: number | null;
+  tests: number[] | number;
+  /** How the group scores; absent when the server did not say. */
+  policy?: "complete-group" | "each-test";
+  dependencies?: string[];
+};
+
 /** What a competitive-programming problem adds beyond the statement. */
 export type CpQuestionInfo = {
   interactive: boolean;
@@ -17,12 +26,9 @@ export type CpQuestionInfo = {
   output_file: string;
   test_count: number;
   sample_count: number;
-  subtasks: {
-    name: string;
-    points: number | null;
-    tests: number[] | number;
-    dependencies?: string[];
-  }[];
+  /** The test numbers of the samples; absent from an older server. */
+  sample_tests?: number[];
+  subtasks: CpSubtask[];
   max_score: number;
   time_limit_ms: number;
   memory_limit_mb: number;
@@ -95,6 +101,8 @@ export type ContestMeta = {
   end_at: string | null;
   status: string;
   allowed_languages?: string[];
+  /** The contest's scoring mode and penalty, once a server has stated them. */
+  scoring?: import("../classic-scoring").ContestScoring | null;
   /** True in an individual benchmarking round, where submissions are timed
    *  and the Judge panel replaces the Team one. Absent from an older server,
    *  which has no such round. */

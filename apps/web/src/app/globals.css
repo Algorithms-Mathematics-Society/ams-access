@@ -1336,3 +1336,21 @@ html.light:not(.theme-dark-locked) .contest-question-button {
     }
   }
 }
+
+/* On WebKit lib/mac-layers.ts places the layers. The browser must not do it as
+   well: a layer with fallbacks can freeze the page there. */
+[data-layers] [popover] {
+  position-area: none !important;
+  position-try-fallbacks: none !important;
+}
+
+/* macOS 12 and 13 have no Popover API, so nothing hides a closed layer there or
+   takes an open one out of the page (lib/mac-layers.ts opens and places it). */
+[data-layers="own"] [popover] {
+  display: none;
+  position: fixed;
+  z-index: calc(var(--modal-z-critical) + 1);
+  width: fit-content;
+  height: fit-content;
+  animation: none;
+}

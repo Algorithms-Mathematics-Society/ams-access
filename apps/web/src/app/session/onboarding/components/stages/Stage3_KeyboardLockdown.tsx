@@ -47,6 +47,13 @@ function outcomeCopy(kind: KeyboardOutcome["kind"]) {
   };
 }
 
+/** The keys as this system names them (each `keyboard_policy.rs` blocks its own). */
+const controlledKeys = () => {
+  const platform = typeof navigator === "undefined" ? "" : navigator.platform;
+  if (/^Mac/.test(platform)) return ["Cmd+Tab", "Cmd+Space", "Cmd+Q", "Cmd+Shift+3 / 4 / 5"];
+  return ["Alt+Tab", /^Win/.test(platform) ? "Windows key" : "Super key", "Alt+F4", "PrintScreen"];
+};
+
 /**
  * The native command owns the probe and restoration. The 40-second frontend
  * envelope is a presentation safeguard around its 20-second admission guard;
@@ -196,16 +203,17 @@ export function Stage3_KeyboardLockdown({
         <VStack gap={2}>
           <Text color="secondary">1. Select Open System Settings below.</Text>
           <Text color="secondary">
-            2. In Privacy &amp; Security → {paneName}, turn on AMS Access. If it is not listed,
-            select +, choose AMS Access from Applications, and turn it on.
+            2. In Privacy &amp; Security → {paneName}, turn on AMS Access. If it is not listed, add
+            it with + from Applications. On macOS 12 this is Security &amp; Privacy: click the lock
+            first.
           </Text>
           <Text color="secondary">
-            3. Come back here. The check runs again automatically every few seconds. If it still
-            fails, quit and reopen AMS Access so macOS applies the permission.
+            3. Come back here. The check repeats every few seconds. If it still fails, quit and
+            reopen AMS Access so macOS applies the permission.
           </Text>
           <Text color="secondary">
-            If AMS Access is already switched on, select it, click –, add it again with +, then quit
-            and reopen.
+            If it is already on, remove it with the minus button, add it again with +, then quit and
+            reopen.
           </Text>
         </VStack>
         <HStack gap={3} wrap="wrap">
@@ -260,7 +268,7 @@ export function Stage3_KeyboardLockdown({
       </Text>
       {detail && <Banner status="warning" title={detail.title} description={detail.description} />}
       <MetadataList>
-        {["Alt+Tab", "Super / Win", "Alt+F4 / Cmd+Q", "PrintScreen"].map((label) => (
+        {controlledKeys().map((label) => (
           <MetadataListItem key={label} label={label}>
             {itemValue}
           </MetadataListItem>

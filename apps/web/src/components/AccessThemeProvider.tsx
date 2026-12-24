@@ -1,11 +1,15 @@
-'use client';
+"use client";
 
-import type { ReactNode } from 'react';
-import { Theme as AstryxTheme } from '@astryxdesign/core/theme';
-import { useTheme } from '@/lib/theme';
-import { useDarkLocked } from '@/lib/theme-dark-lock';
-import { effectiveTheme } from '@/lib/theme-bridge-core';
-import { accessTheme } from '@/theme/access';
+import type { ReactNode } from "react";
+import { Theme as AstryxTheme } from "@astryxdesign/core/theme";
+import { useTheme } from "@/lib/theme";
+import { useDarkLocked } from "@/lib/theme-dark-lock";
+import { effectiveTheme } from "@/lib/theme-bridge-core";
+import { accessTheme } from "@/theme/access";
+
+// Only WebKit (macOS and Linux) needs this: see lib/mac-layers.ts.
+if (typeof window !== "undefined" && navigator.vendor.startsWith("Apple"))
+  void import("@/lib/mac-layers");
 
 /** One visual theme, driven by the app's existing preference and route policy. */
 export function AccessThemeProvider({ children }: { children: ReactNode }) {

@@ -18,7 +18,7 @@ import {
   releaseDeviceControls,
   releaseRestoreStatus,
 } from "@/lib/release-device-controls";
-import { AccessDialog } from "@/components/AccessDialog";
+import { DiscardKeyboardRecoveryDialog } from "@/components/DiscardKeyboardRecoveryDialog";
 import type { ReadinessState, SecurityLogLevel, TelemetryQueryState } from "./types";
 
 const groupStyle = { border: 0, borderRadius: "var(--radius-container)", minWidth: 0 };
@@ -307,38 +307,12 @@ const RestoreLockdownCard = memo(function RestoreLockdownCard({
           />
         )}
       </VStack>
-      <AccessDialog
+      <DiscardKeyboardRecoveryDialog
         open={discardOpen}
-        onClose={() => {
-          if (!discarding) setDiscardOpen(false);
-        }}
-        labelId="discard-keyboard-recovery-title"
-        title="Discard saved keyboard recovery?"
-        width="calc(var(--spacing-10) * 12)"
-      >
-        <VStack gap={5}>
-          <Text color="secondary">
-            AMS Access will stop trying to restore the prior Linux keyboard settings. Your current
-            keyboard settings will stay as they are, and the recovery evidence will be archived.
-            This does not clear firewall recovery or change any contest session.
-          </Text>
-          <HStack gap={3} justify="end" wrap="wrap">
-            <Button
-              label="Keep recovery and try again"
-              variant="secondary"
-              onClick={() => setDiscardOpen(false)}
-              isDisabled={discarding}
-            />
-            <Button
-              label={discarding ? "Discarding..." : "Discard keyboard recovery"}
-              variant="destructive"
-              onClick={() => void discardKeyboardRecovery()}
-              isDisabled={discarding}
-              isLoading={discarding}
-            />
-          </HStack>
-        </VStack>
-      </AccessDialog>
+        discarding={discarding}
+        onKeep={() => setDiscardOpen(false)}
+        onDiscard={() => void discardKeyboardRecovery()}
+      />
     </Card>
   );
 });

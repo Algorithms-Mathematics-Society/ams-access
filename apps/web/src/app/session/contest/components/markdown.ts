@@ -1,5 +1,4 @@
 import { marked } from "marked";
-import katex from "katex";
 import DOMPurify from "dompurify";
 import { resolveCandidateAssetURL } from "../candidate-question-projection";
 
@@ -9,6 +8,42 @@ export type ProblemAssetContext = {
   assets: ReadonlyArray<{ path: string; object_url: string }>;
 };
 
+// The formula library is a third of a megabyte that the page does not need for
+// its first picture, so it is a file of its own. It comes from the app itself,
+// never over the network.
+type Katex = typeof import("katex").default;
+let katex: Katex | null = null;
+let loading: Promise<void> | null = null;
+
+export const isMathLoaded = () => katex !== null;
+
+/** Ends when formulas can be drawn, or could not be loaded. A call after a
+ * failure tries again. */
+export function loadMath(): Promise<void> {
+  loading ??= import("katex")
+    .then((module) => {
+      katex = module.default;
+    })
+    .catch(() => {
+      loading = null;
+    });
+  return loading;
+}
+
+/** The paper waits for its formulas, so that nobody sees it change, but not long:
+ * without them a formula is shown as it was written. */
+export async function mathBeforePaper(atMostMs = 2_000): Promise<void> {
+  if (katex) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    loadMath(),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, atMostMs);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
 // Configure marked once at module level, pays cost on first import, never again.
 marked.use({ breaks: true, gfm: true });
 
@@ -16,8 +51,17 @@ marked.use({ breaks: true, gfm: true });
 // runs, then re-inject them after sanitization. They contain no markdown-active
 // (_ * ` [ ] $) or HTML-active characters, so marked and DOMPurify pass them
 // through verbatim. (HTML comments would be stripped by DOMPurify, don't use them.)
-export const MATH_TOKEN = (n: number) => `@@AMSMATH${n}@@`;
-export const CODE_TOKEN = (n: number) => `@@AMSCODE${n}@@`;
+// Bracketed by private-use characters, which markdown reads as letters: with
+// punctuation there, `**exactly $n$**shares` never closed its bold.
+export const MATH_TOKEN = (n: number) => `\uE000M${n}\uE001`;
+export const CODE_TOKEN = (n: number) => `\uE000C${n}\uE001`;
+/** An escaped dollar: a price, never a math delimiter. */
+const DOLLAR_TOKEN = "\uE000D\uE001";
+
+// Read left to right, so what a dollar means is settled by what came before
+// it: a backslash pair (`\$` is a price), then display math, then inline math.
+const MATH_OR_ESCAPE =
+  /\\([\s\S])|\$\$((?:[^\\$]|\\[\s\S]|\$(?!\$))+?)\$\$|\$((?:[^$\\]|\\.)+?)\$/g;
 
 export function escapeHtml(value: string): string {
   return value
@@ -34,6 +78,8 @@ export function escapeHtml(value: string): string {
 // class/style, so a tampered LaTeX payload can never produce a script, an event
 // handler, or a javascript: URL that could reach window.__TAURI__.
 export function renderMath(tex: string, displayMode: boolean): string {
+  // Not an error of the statement, so without the mark of one.
+  if (!katex) return `<code>${escapeHtml(tex)}</code>`;
   let html: string;
   try {
     html = katex.renderToString(tex, {
@@ -84,7 +130,13 @@ function bindProjectionAssets(html: string, context: ProblemAssetContext): strin
   return template.innerHTML;
 }
 
-export function parseDescription(md: string, assetContext?: ProblemAssetContext): string {
+export function parseDescription(
+  md: string,
+  assetContext?: ProblemAssetContext,
+  /** `latexCode`: a statement converted from Polygon LaTeX, whose inline code
+   *  still carries LaTeX's `\$` and `\_`. Elsewhere code is shown as written. */
+  { latexCode = false }: { latexCode?: boolean } = {}
+): string {
   // SECURITY: problem statements are untrusted (backend / contest-authored, and
   // could be tampered with in transit) and are rendered into the privileged
   // Tauri webview via dangerouslySetInnerHTML. Sanitize the marked() output,
@@ -101,33 +153,32 @@ export function parseDescription(md: string, assetContext?: ProblemAssetContext)
   // 1. Lift code out first so a `$` inside code/`...` is never treated as math.
   //    Fenced blocks before inline spans. The original raw text is preserved and
   //    re-emitted (escaped) as standard <pre><code>/<code> after sanitization.
-  let working = md.replace(
-    /```[ \t]*([\w-]*)[ \t]*\r?\n([\s\S]*?)```/g,
-    (_m, _lang: string, body: string) => {
-      const i = codeFragments.length;
-      codeFragments.push(`<pre><code>${escapeHtml(String(body).replace(/\n$/, ""))}</code></pre>`);
-      return `\n\n${CODE_TOKEN(i)}\n\n`;
-    }
-  );
+  const liftBlock = (_m: string, _lang: string, body: string) => {
+    const i = codeFragments.length;
+    codeFragments.push(`<pre><code>${escapeHtml(String(body).replace(/\n$/, ""))}</code></pre>`);
+    return `\n\n${CODE_TOKEN(i)}\n\n`;
+  };
+  let working = md
+    .replace(/```[ \t]*([\w-]*)[ \t]*\r?\n([\s\S]*?)```/g, liftBlock)
+    .replace(/^~~~[ \t]*([\w-]*)[ \t]*\r?\n([\s\S]*?)^~~~[ \t]*$/gm, liftBlock);
   working = working.replace(/`([^`\n]+?)`/g, (_m, body: string) => {
     const i = codeFragments.length;
-    codeFragments.push(`<code>${escapeHtml(body)}</code>`);
+    const code = latexCode ? body.replace(/\\([$_])/g, "$1") : body;
+    codeFragments.push(`<code>${escapeHtml(code)}</code>`);
     return CODE_TOKEN(i);
   });
 
-  // 2. Extract math, display $$...$$ before inline $...$ so a $$ pair is not
-  //    misread as two empty inline delimiters. Each fragment is pre-rendered to
-  //    sanitized KaTeX HTML and replaced with an inert token.
-  working = working.replace(/\$\$([\s\S]+?)\$\$/g, (_m, tex: string) => {
-    const i = mathFragments.length;
-    mathFragments.push(renderMath(tex.trim(), true));
-    return MATH_TOKEN(i);
-  });
-  working = working.replace(/\$((?:[^$\\]|\\.)+?)\$/g, (_m, tex: string) => {
-    const i = mathFragments.length;
-    mathFragments.push(renderMath(tex.trim(), false));
-    return MATH_TOKEN(i);
-  });
+  // 2. Extract math. Each fragment is pre-rendered to sanitized KaTeX HTML and
+  //    replaced with an inert token.
+  working = working.replace(
+    MATH_OR_ESCAPE,
+    (match, escaped?: string, display?: string, inline?: string) => {
+      if (escaped !== undefined) return escaped === "$" ? DOLLAR_TOKEN : match;
+      const i = mathFragments.length;
+      mathFragments.push(renderMath((display ?? inline ?? "").trim(), display !== undefined));
+      return MATH_TOKEN(i);
+    }
+  );
 
   // 3. Markdown -> HTML on the now code-free, math-free text.
   const rawHtml = marked.parse(working) as string;
@@ -138,8 +189,9 @@ export function parseDescription(md: string, assetContext?: ProblemAssetContext)
 
   // 5. Re-inject the (independently sanitized / escaped) code and math fragments.
   safeHtml = safeHtml
-    .replace(/@@AMSCODE(\d+)@@/g, (_m, n: string) => codeFragments[Number(n)] ?? "")
-    .replace(/@@AMSMATH(\d+)@@/g, (_m, n: string) => mathFragments[Number(n)] ?? "");
+    .replace(/\uE000C(\d+)\uE001/g, (_m, n: string) => codeFragments[Number(n)] ?? "")
+    .replace(/\uE000M(\d+)\uE001/g, (_m, n: string) => mathFragments[Number(n)] ?? "")
+    .replaceAll(DOLLAR_TOKEN, () => "$");
 
   if (assetContext) {
     safeHtml = bindProjectionAssets(safeHtml, assetContext);

@@ -80,6 +80,8 @@ export function verdictLabel(v: VerdictCode): string {
       return "Running";
     case "QUEUED":
       return "Queued";
+    case "SK":
+      return "Skipped: not run";
     case "UNATTEMPTED":
       return "Not attempted";
     default:

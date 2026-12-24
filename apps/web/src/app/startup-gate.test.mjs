@@ -5,6 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as answerBuffer from "./session/contest/answer-buffer.ts";
 import { endParticipantSession } from "../lib/participant-exit.ts";
+import * as launchSession from "../lib/launch-session.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const code = ts.transpileModule(source, {
   compilerOptions: {
@@ -30,9 +31,11 @@ class ProctorApiError extends Error {
 const flush = async () => {
   for (let i = 0; i < 8; i++) await Promise.resolve();
 };
-function harness(token = true) {
+function harness(token = true, record = null) {
   const version = deferred(),
     contests = deferred(),
+    session = deferred(),
+    sessionAsks = [],
     states = [],
     routes = [],
     cleanup = [],
@@ -59,6 +62,7 @@ function harness(token = true) {
       removeItem: { value: (key) => delete store[key] },
     }
   );
+  if (record) store.ams_active_session = JSON.stringify(record);
   const jsx = (type, props) => ({ type, props });
   const context = {
     exports: {},
@@ -72,6 +76,8 @@ function harness(token = true) {
         return { flushNativeEvents: async () => void cleanup.push("flush") };
       if (name === "react")
         return {
+          Suspense: "Suspense",
+          lazy: () => "UpdateRequiredDialog",
           useState: (initial) => {
             const i = index++;
             if (!(i in states)) states[i] = initial;
@@ -115,6 +121,10 @@ function harness(token = true) {
             calls++;
             return contests.promise;
           },
+          getSession: (id) => {
+            sessionAsks.push(id);
+            return session.promise;
+          },
           // The real shared cleanup, against this harness's store.
           endParticipantSession: (kind, clearCache) => {
             cleanup.push("logout");
@@ -136,7 +146,14 @@ function harness(token = true) {
             DISPLAY_NAME: "ams_display_name",
             DEVICE_ID: "ams_device_id",
             THEME: "ams_theme",
+            ACTIVE_SESSION: "ams_active_session",
           },
+        };
+      if (name.endsWith("launch-session"))
+        return {
+          ...launchSession,
+          // The real reader, against this harness's store.
+          recordedSession: () => launchSession.recordedSession(store),
         };
       if (name.endsWith("draft-keys")) return answerBuffer;
       if (name.endsWith("api-base")) return { resolveApiBase: () => "fixture" };
@@ -147,6 +164,8 @@ function harness(token = true) {
   return {
     version,
     contests,
+    session,
+    sessionAsks,
     routes,
     calls: () => calls,
     store,
@@ -222,7 +241,8 @@ test("required update takes precedence over token and welcome", async () => {
   h.mount();
   h.version.resolve({ minimum: "4.2.0", latest: "4.2.0", download_url: "fixture" });
   await flush();
-  assert.equal(h.render().type, "UpdateRequiredDialog");
+  assert.equal(h.render().type, "Suspense");
+  assert.equal(h.render().props.children.type, "UpdateRequiredDialog");
   assert.equal(h.calls(), 0);
   assert.deepEqual(h.routes, []);
 });
@@ -235,7 +255,7 @@ test("a newer advisory release is a dismissible notice that never blocks", async
     h.contests.resolve([]);
     await flush();
     const tree = h.render();
-    assert.notEqual(tree.type, "UpdateRequiredDialog");
+    assert.notEqual(tree.type, "Suspense");
     assert.equal(h.calls(), token ? 1 : 0);
     if (!token) {
       assert.deepEqual(h.routes, ["/login"]);
@@ -290,4 +310,90 @@ test("no token routes to login only after version gate", async () => {
   await flush();
   assert.deepEqual(h.routes, ["/login"]);
   assert.equal(h.calls(), 0);
+});
+
+const record = (over) => ({
+  id: "session-A",
+  contest_id: "contest-A",
+  updated_at: new Date().toISOString(),
+  ...over,
+});
+const live = (over) => ({
+  uid: "session-A",
+  status: "active",
+  phase: "running",
+  ended_at: null,
+  ends_at: new Date(Date.now() + 3_600_000).toISOString(),
+  ...over,
+});
+async function relaunch({ stored = record(), answer, error }) {
+  const h = harness(true, stored);
+  h.render();
+  h.mount();
+  h.version.resolve(null);
+  if (error) {
+    h.session.promise.catch(() => {});
+    h.session.reject(error);
+  } else h.session.resolve(answer);
+  h.contests.resolve([]);
+  await flush();
+  return h;
+}
+const continues = (h) => {
+  status(h.render(), "Opening your workspace…");
+  assert.deepEqual(h.routes, ["/home"]);
+  // Nothing was signed out or dropped on the way.
+  assert.deepEqual(h.cleanup, []);
+  assert.equal(h.store["ams_contest_answer_buffer:session-A:p1"], "draft");
+  assert.ok(h.store.ams_active_session);
+};
+const asks = (h) => {
+  assert.match(JSON.stringify(h.render()), /Continue as Ada Lovelace\?/);
+  assert.deepEqual(h.routes, []);
+};
+
+for (const [name, over] of [
+  ["running", {}],
+  ["checking in", { status: "pending", phase: "verification" }],
+])
+  test(`a restart while ${name} goes straight on, with one request`, async () => {
+    const h = await relaunch({ answer: live(over) });
+    continues(h);
+    assert.deepEqual(h.sessionAsks, ["session-A"]);
+    assert.equal(h.calls(), 0);
+  });
+
+for (const [name, error] of [
+  ["503", new ProctorApiError(503)],
+  ["timeout", new ProctorApiError(0)],
+  ["429", new ProctorApiError(429)],
+])
+  test(`a ${name} mid-contest never puts "Not you?" in front of the candidate`, async () => {
+    continues(await relaunch({ error }));
+  });
+
+for (const [name, answer] of [
+  ["submitted", live({ status: "submitted" })],
+  ["terminated", live({ status: "terminated" })],
+  ["over", live({ phase: "ended" })],
+  ["practice, which never ends", live({ ends_at: null })],
+])
+  test(`a session that is ${name} asks who is there`, async () => {
+    asks(await relaunch({ answer }));
+  });
+
+test("a session of another computer or another person asks who is there", async () => {
+  for (const code of [403, 404, 409]) asks(await relaunch({ error: new ProctorApiError(code) }));
+});
+
+test("an old record asks who is there when the server cannot say", async () => {
+  const stored = record({ updated_at: new Date(Date.now() - 3 * 86_400_000).toISOString() });
+  asks(await relaunch({ stored, error: new ProctorApiError(0) }));
+});
+
+test("a refused token mid-contest signs in again and keeps the drafts and the session", async () => {
+  const h = await relaunch({ error: new ProctorApiError(401) });
+  assert.equal(h.render().props.children.type, "./WelcomeScreen");
+  assert.equal(h.store["ams_contest_answer_buffer:session-A:p1"], "draft");
+  assert.ok(h.store.ams_active_session);
 });

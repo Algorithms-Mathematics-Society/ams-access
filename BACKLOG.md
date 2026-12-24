@@ -30,8 +30,7 @@ biometric PII on our servers, which the current design deliberately avoids.
 
 ## Screen-capture detection
 
-`check_screen_sharing`, `detect_screen_capture_active`,
-`detect_active_screen_share` and `get_screen_capture_permitted_apps` are
+`check_screen_sharing`, `detect_active_screen_share` and `get_screen_capture_permitted_apps` are
 implemented in `platform-rs` and registered as Tauri commands, and **nothing
 calls them**. That is the decision, not an oversight.
 

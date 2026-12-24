@@ -2,7 +2,7 @@
 
 import { CloseAppButton } from "@/components/CloseAppButton";
 
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 
 import {
@@ -91,7 +91,7 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { SecurityOperationsLog } from "./components/SecurityOperationsLog";
 import { ResolveModal } from "./components/ResolveModal";
-import { approvalMessage } from "./components/approval-feedback";
+import { approvalMessage, STORAGE_FULL_NOTE } from "./components/approval-feedback";
 import { mergeResumeRequestIntoSession, startResumePolling } from "./components/resume-polling";
 import { dateTimeFormatter } from "@/lib/date-time-format";
 import { exitToHome } from "@/lib/exit-to-home";
@@ -103,6 +103,22 @@ import {
 import { deriveContestantReadiness } from "./components/readiness-context";
 import { flushNativeEvents } from "@/lib/native-events";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
+import type { HomeUpdateOffer as HomeOffer } from "@/components/AppUpdate";
+
+// Only the desktop app can update itself, and only that app loads this.
+const HomeUpdateOffer = lazy<typeof HomeOffer>(() =>
+  import("@/components/AppUpdate").then(
+    (module) => ({ default: module.HomeUpdateOffer }),
+    () => ({ default: () => null })
+  )
+);
+
+/** An update that is waiting must not hold up setup, and setup never waits for this. */
+function cancelWaitingUpdate() {
+  void import("@/lib/setup-open")
+    .then((setup) => setup.cancelWaitingUpdate(window.__TAURI__))
+    .catch(() => {});
+}
 
 /** The participant API's contest shape, in the one the home UI already reads.
  *
@@ -576,6 +592,7 @@ export default function HomePage() {
       try {
         if (!resuming) clearSetupHandoff(sessionStorage);
         setupAttemptId(sessionStorage, contestId, () => crypto.randomUUID(), !resuming);
+        cancelWaitingUpdate();
         router.push(`/session/onboarding?contestId=${encodeURIComponent(contestId)}`);
         return "navigating" as const;
       } catch {
@@ -691,8 +708,11 @@ export default function HomePage() {
           " for " +
           (strict ? "contest preflight" : "hub baseline")
       );
-    } catch {
+    } catch (error) {
       if (isCancelled()) return;
+      // An update or a recovery ended this scan early, which says nothing about
+      // the computer. Measure again.
+      if (/superseded/.test(String(error))) return runIntegrityScan(cancelledRef);
       setReadinessReport(null);
       // Camera and microphone come from the browser, so they are real results
       // either way. The rest are native probes: in a browser they do not exist
@@ -947,21 +967,28 @@ export default function HomePage() {
       };
       const withResume = mergeResumeRequestIntoSession(verifiedSession, data.resume_request);
       const resumeRequestStatus = String(data.resume_request_status ?? "").toUpperCase();
+      let statusText: string | null = null;
       if (resumeRequestStatus === "PENDING") {
-        setResumeStatus(approvalMessage("PENDING"));
+        statusText = approvalMessage("PENDING");
       } else if (resumeRequestStatus === "REJECTED") {
-        setResumeStatus(
+        statusText =
           data.resume_request?.review_note?.trim() ||
-            "Organizer rejected the previous resume request."
-        );
+          "Organizer rejected the previous resume request.";
       } else if (resumeRequestStatus === "EXPIRED") {
-        setResumeStatus("Previous resume request expired. Submit again to rejoin.");
+        statusText = "Previous resume request expired. Submit again to rejoin.";
       } else if (mode === "hydrate") {
-        setResumeStatus("Stored session verified.");
-      } else {
-        setResumeStatus(null);
+        statusText = "Stored session verified.";
       }
-      localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(withResume));
+      try {
+        localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(withResume));
+      } catch {
+        // The server has just confirmed this session for this sign-in, and the
+        // record on the device still names it (`isStale`). Only its details are
+        // older, so a full device must not keep the candidate out.
+        statusText = [statusText, STORAGE_FULL_NOTE].filter(Boolean).join(" ");
+        appendSecurityEvent("RECOVERY: this device has no room to update the session", "warn");
+      }
+      setResumeStatus(statusText);
       setActiveSession(withResume);
       setResumeVerification("verified");
       appendSecurityEvent("SESSION: Active session verified for contest " + contestId);
@@ -1164,6 +1191,14 @@ export default function HomePage() {
     (!hasToken() ||
       (invitedContestsQuery.error instanceof ProctorApiError &&
         invitedContestsQuery.error.status === 401));
+  // The update offer needs the server's own list and no exam session that may
+  // still be open. Anything less counts as no answer, and hides it.
+  const openSession =
+    activeSession && !contests.some((c) => c.id === activeSession.contest_id && c.is_practice);
+  const contestsForUpdate =
+    signInExpired || openSession || !invitedContestsQuery.data || invitedContestsQuery.error
+      ? null
+      : contests;
   const contestsPanel = signInExpired ? (
     <Banner
       key="contests"
@@ -1259,10 +1294,18 @@ export default function HomePage() {
                 theme={theme}
                 onResolve={(key) => setActiveResolveModal(key)}
                 context={contestantReadiness}
-                onPracticeRun={() => router.push("/session/onboarding?mode=dry-run")}
+                onPracticeRun={() => {
+                  cancelWaitingUpdate();
+                  router.push("/session/onboarding?mode=dry-run");
+                }}
               />
             }
           >
+            {identityHydrated && hasNativeBridge() && (
+              <Suspense fallback={null}>
+                <HomeUpdateOffer contests={contestsForUpdate} />
+              </Suspense>
+            )}
             {sessionMoved && (
               <Banner
                 status="warning"

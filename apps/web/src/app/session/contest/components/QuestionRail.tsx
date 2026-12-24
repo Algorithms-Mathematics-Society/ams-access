@@ -13,6 +13,8 @@ export interface QuestionStatus {
   color: string;
   bg: string;
   border: string;
+  /** IOI: the best score so far, such as "163 of 250 points". */
+  points?: string;
 }
 
 export interface QuestionRailProps {
@@ -24,6 +26,8 @@ export interface QuestionRailProps {
   setSidebarCollapsed: Dispatch<SetStateAction<boolean>>;
   questionStatusMap: Record<string, QuestionStatus>;
   acceptedQuestionCount: number;
+  /** IOI: the sum of the best scores, such as "413 of 1000 points". */
+  totalScore?: string | null;
   markedQuestionIds: string[];
   cameraPreviewAvailable: boolean;
   cameraPreviewVisible: boolean;
@@ -45,6 +49,7 @@ export const QuestionRail = memo(function QuestionRail({
   setSidebarCollapsed,
   questionStatusMap,
   acceptedQuestionCount,
+  totalScore = null,
   markedQuestionIds,
   cameraPreviewAvailable,
   cameraPreviewVisible,
@@ -87,6 +92,11 @@ export const QuestionRail = memo(function QuestionRail({
             <Text type="supporting" hasTabularNumbers>
               {acceptedQuestionCount} of {questions.length} accepted
             </Text>
+            {totalScore && (
+              <Text type="supporting" weight="medium" hasTabularNumbers>
+                Total: {totalScore}
+              </Text>
+            )}
             {markedCount > 0 && (
               <Text type="supporting" color="secondary" hasTabularNumbers aria-live="polite">
                 {markedCount} for later
@@ -271,6 +281,11 @@ export const QuestionRail = memo(function QuestionRail({
                     <Text type="label" maxLines={1} hasTruncateTooltip={false}>
                       {displayTitle}
                     </Text>
+                    {qStatus.points && (
+                      <Text type="supporting" color="secondary" hasTabularNumbers>
+                        {qStatus.points}
+                      </Text>
+                    )}
                     {teamPartLabels?.[q.id] && (
                       <Text type="supporting" style={{ overflowWrap: "anywhere" }}>
                         {teamPartLabels[q.id]}

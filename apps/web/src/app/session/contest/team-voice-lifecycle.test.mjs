@@ -165,7 +165,7 @@ test("team paper load never gates on a team status and fails closed without a la
   assert.match(flat, /if \(teamRoom && !teamOwnLabel\) return;/);
   assert.match(
     flat,
-    /loadContestPaper\( contestId, teamRoom \? teamWorkspaceLabels\(lobbyState\) : undefined \)/
+    /loadContestPaper\( contestId, teamRoom \? teamWorkspaceLabels\(lobbyState\) : undefined, options \)/
   );
   assert.match(
     flat,
@@ -221,7 +221,7 @@ test("unsupported native clients probe the round before any paper fetch and bloc
   const start = flat.indexOf("useEffect(() => { if (!entryReady || showTeamLobby) return;");
   assert.ok(start > 0);
   const end = flat.indexOf(
-    "}, [ contestId, loadAttempt, entryReady, showTeamLobby, teamOwnLabel, nativeTeamUnsupported, teamProbeResult, ]);",
+    "}, [ contestId, loadAttempt, entryReady, showTeamLobby, teamOwnLabel, nativeTeamUnsupported, teamProbeResult, entryReply, ]);",
     start
   );
   assert.ok(end > start, "load effect re-runs when the probe resolves");
@@ -239,10 +239,10 @@ test("unsupported native clients probe the round before any paper fetch and bloc
   const paperGate = load.indexOf(
     'if (nativeTeamUnsupported && teamProbeResult !== "solo") { // The session is good'
   );
-  assert.ok(paperGate > load.indexOf("const live = await getSession("));
-  assert.ok(paperGate < load.indexOf("const paper = await loadContestPaper("));
+  assert.ok(paperGate > load.indexOf("await getSession("));
+  assert.ok(paperGate < load.indexOf("await loadWholePaper("));
   assert.match(
-    load.slice(paperGate, load.indexOf("const paper = await loadContestPaper(")),
+    load.slice(paperGate, load.indexOf("await loadWholePaper(")),
     /setTeamProbe\(null\); setTeamProbeRound\(\(n\) => n \+ 1\);[\s\S]*?setLoading\(true\); return; \}/
   );
   assert.match(

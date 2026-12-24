@@ -1,3 +1,4 @@
+import { DISPLAY_NOTE_ONLY, rememberAllowances } from "../../../lib/contest-allowances.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -141,6 +142,10 @@ function fixture({ enumerateDevices, collectDeviceState, overrides = {} }) {
     setTimeout,
     ENTRY_TIMEOUT_MS: 75_000,
     serverNow: () => 0,
+    DISPLAY_NOTE_ONLY,
+    localStorage: { setItem: (key, value) => (state.allowances = [key, JSON.parse(value)]) },
+    rememberAllowances,
+    noteStart: (...note) => (state.start = note),
     startSession: async () => {
       state.sessions += 1;
       return {};
@@ -184,7 +189,7 @@ test("real final entry prevents overlapping native scans and allows a fresh scan
   });
   const first = f.finalize();
   await flushUntil(() => scans === 1);
-  f.time.fire(45_000);
+  f.time.fire(65_000);
   await first;
   assert.equal(scans, 1);
   assert.equal(f.state.sessions, 0);
@@ -345,6 +350,62 @@ test("real final entry awaits recorder binding before network lockdown can emit 
   assert.ok(lockdown > recorder, "network lockdown must start after the bounded recorder binding");
 });
 
+async function lockdownWithoutAnswer(devicePlatform) {
+  let step;
+  function find(node) {
+    if (
+      ts.isTryStatement(node) &&
+      node.tryBlock.getText(ast).includes('"enable_network_lockdown"') &&
+      node.tryBlock.getText(ast).includes("timed out after 8s")
+    )
+      step = node;
+    ts.forEachChild(node, find);
+  }
+  find(callbackNode);
+  assert.ok(step, "test must run the real network lockdown step");
+  const time = fakeClock();
+  const attempts = createEntryAttemptController(time.clock);
+  attempts.activate();
+  const calls = [];
+  const context = {
+    attempts,
+    attempt: attempts.begin(),
+    devicePlatform,
+    EntryCancelledError,
+    getNetworkLockdownAllowlistHost: () => "api.invalid",
+    tauriBridge: {
+      core: {
+        invoke(command, args) {
+          calls.push([command, args?.keepTrying]);
+          return command === "enable_network_lockdown" ? new Promise(() => {}) : Promise.resolve();
+        },
+      },
+    },
+  };
+  const code = ts.transpileModule(step.getText(ast), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const done = new Function(
+    ...Object.keys(context),
+    `return (async () => { let engaged = false, lockdownError = null; ${code} return { engaged, lockdownError }; })()`
+  )(...Object.values(context));
+  await flush();
+  time.fire(8000);
+  const result = await done;
+  assert.equal(result.engaged, false);
+  assert.match(result.lockdownError, /timed out/);
+  return calls.slice(1);
+}
+
+test("a network lockdown without an answer goes on by itself on macOS and Linux", async () => {
+  const goOn = [["disable_network_lockdown", true]];
+  assert.deepEqual(await lockdownWithoutAnswer("macos"), goOn);
+  assert.deepEqual(await lockdownWithoutAnswer("linux"), goOn);
+  // The command would remove the protection there.
+  assert.deepEqual(await lockdownWithoutAnswer("windows"), []);
+  assert.deepEqual(await lockdownWithoutAnswer(null), []);
+});
+
 test("entry retains normal recovery without unsupported device or idle lockouts", () => {
   assert.doesNotMatch(
     callbackCode,
@@ -475,6 +536,7 @@ test("prepare session and readiness before T=0, then enter once without repeatin
       FINAL_STAGE: 13,
       serverNow: () => now,
       localStorage: { setItem() {} },
+      rememberActiveSession() {},
       startSession: async () => {
         sessions++;
         return {
@@ -620,9 +682,9 @@ test("unmount releases prepared waiting controls but transfers controls to an en
 
 test("the room still waits for server activation before exposing the paper", () => {
   const room = readFileSync(new URL("../contest/client.tsx", import.meta.url), "utf8");
-  const read = room.indexOf("const live = await getSession(stored.id)");
+  const read = room.indexOf("await getSession(stored.id)");
   const pending = room.indexOf('if (live.status === "pending")', read);
-  const paper = room.indexOf("const paper = await loadContestPaper(", read);
+  const paper = room.indexOf("await loadWholePaper(", read);
   assert.ok(read > 0 && pending > read && paper > pending);
   assert.match(room.slice(pending, paper), /failRetryable/);
 });
@@ -654,6 +716,32 @@ test("failed completed-setup persistence stays retryable and never marks entry a
       starts,
       "retrying the handoff does not reacquire desktop controls"
     );
+  }
+});
+
+test("setup leaves the room the start and whether the server called the contest solo", async () => {
+  const startAt = new Date(1000).toISOString();
+  for (const [kind, solo] of [
+    ["solo", true],
+    ["team", false],
+    ["unpublished", false],
+    ["unchanged", false],
+    ["lost", false],
+  ]) {
+    const f = desktopFixture({
+      verify: async () => true,
+      overrides: {
+        contestWindow: { startAt, endAt: new Date(20000).toISOString() },
+        serverNow: () => 1000,
+        readVoiceTeam: async () => {
+          if (kind === "lost") throw new Error("offline");
+          return { kind };
+        },
+      },
+    });
+    await f.finalize();
+    assert.deepEqual(f.state.navigation, ["/session/contest?contestId=contest"], kind);
+    assert.deepEqual(f.state.start, ["contest", startAt, solo], kind);
   }
 });
 

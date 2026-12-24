@@ -605,6 +605,8 @@ function contestExitFixture(fail = "", browser = false, hang = "") {
     },
     setRestoreStatus() {},
     sittingOverRef: { current: false },
+    focusLeaveRef: { current: null },
+    staffEvents: { close() {}, seen() {}, clear() {}, good() {}, bad() {} },
     setViolationSession() {},
     setNativeStreamSession() {},
     endNativeWatchers,
@@ -883,8 +885,8 @@ test("heartbeat 401 uses the actual release handler before redirect", async () =
       released = fixture.redirectAfterRelease(destination);
       return released;
     },
-    setInterval: () => 1,
-    clearInterval() {},
+    repeatInSlot: () => () => {},
+    lastReplyRef: { current: null },
     // The effect publishes its beat function here so the offline dialog can
     // ask for one immediately. Bound as a plain box: this test is about the
     // 401 path, not about who else can trigger a heartbeat.
@@ -892,7 +894,7 @@ test("heartbeat 401 uses the actual release handler before redirect", async () =
     authRefusedRef: { current: () => {} },
     // A first 401 already seen long ago, so this one confirms the sign-out
     // (see auth-loss.ts); the provisional first one is covered there.
-    unauthorizedAtRef: { current: 0 },
+    unauthorizedAtRef: { current: -AUTH_RECHECK_MS },
     onUnauthorized,
     AUTH_RECHECK_MS,
     // Announcements share this heartbeat. Inert here: the heartbeat throws

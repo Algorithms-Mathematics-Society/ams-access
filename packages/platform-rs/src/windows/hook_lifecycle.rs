@@ -1,8 +1,11 @@
 //! Hook ownership and periodic renewal, independent of native input for tests.
+use super::hook_witness::{Finding, Look, Witness};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 // shortcut: renewal cannot prove delivery; qualify latency on supported Windows builds.
 pub(super) const RENEW_INTERVAL_MS: u64 = 5_000;
+/// Between two looks at the held keys. The wait in `pump` is the longest gap.
+const LOOK_INTERVAL_MS: u64 = 20;
 
 pub(super) struct Session {
     pub generation: u64,
@@ -11,6 +14,8 @@ pub(super) struct Session {
     pub starting: AtomicBool,
     pub failed: AtomicBool,
     pub alive: AtomicBool,
+    /// Keys reach the exam window without a call, also after a new installation.
+    pub passed: AtomicBool,
     has_installed: AtomicBool,
 }
 
@@ -23,6 +28,7 @@ impl Session {
             starting: AtomicBool::new(true),
             failed: AtomicBool::new(false),
             alive: AtomicBool::new(false),
+            passed: AtomicBool::new(false),
             has_installed: AtomicBool::new(false),
         }
     }
@@ -46,15 +52,20 @@ pub(super) trait HookApi {
     /// Pump a bounded batch and wait briefly. False means the owner must exit.
     fn pump(&mut self) -> bool;
     fn now_ms(&self) -> u64;
+    /// The calls so far and the keys held down now.
+    fn look(&mut self) -> Look;
     fn report_failure(&mut self, error: &str);
 }
 
-/// The same owner installs, renews and retires every handle. Renewal is a
-/// mitigation for silent Windows removal, not a test of delivery or idle input.
+/// The same owner installs, renews and retires every handle. Renewal limits how
+/// long a silent removal by Windows lasts. Whether the hook is called is judged
+/// apart from it, and only from keys that were really pressed.
 pub(super) fn run(session: &Session, api: &mut impl HookApi) {
     session.alive.store(true, Ordering::SeqCst);
     let mut hook = None;
     let mut renew_at = 0;
+    let mut look_at = 0;
+    let mut witness = Witness::new(api.now_ms());
     while session.active.load(Ordering::SeqCst) {
         if api.now_ms() >= renew_at {
             match api.install() {
@@ -88,6 +99,19 @@ pub(super) fn run(session: &Session, api: &mut impl HookApi) {
         if !session.active.load(Ordering::SeqCst) || !api.pump() {
             break;
         }
+        let now = api.now_ms();
+        if now >= look_at {
+            look_at = now.saturating_add(LOOK_INTERVAL_MS);
+            match witness.look(now, api.look()) {
+                Finding::Nothing => {}
+                Finding::Called => session.passed.store(false, Ordering::SeqCst),
+                Finding::Passed => renew_at = now,
+                Finding::PassedAgain => {
+                    renew_at = now;
+                    session.passed.store(true, Ordering::SeqCst);
+                }
+            }
+        }
     }
     session.installed.store(false, Ordering::SeqCst);
     if let Some(hook) = hook {
@@ -111,6 +135,7 @@ mod tests {
         failures: Vec<String>,
         fail_install: usize,
         cancel_install: usize,
+        look: Look,
         on_pump: fn(&mut Fake<'_>) -> bool,
     }
 
@@ -125,6 +150,7 @@ mod tests {
                 failures: vec![],
                 fail_install: 0,
                 cancel_install: 0,
+                look: Look::default(),
                 on_pump,
             }
         }
@@ -152,6 +178,9 @@ mod tests {
         }
         fn now_ms(&self) -> u64 {
             self.now
+        }
+        fn look(&mut self) -> Look {
+            self.look
         }
         fn report_failure(&mut self, error: &str) {
             self.failures.push(error.into());
@@ -313,5 +342,31 @@ mod tests {
         assert!(!old.active.load(Ordering::SeqCst));
         assert!(current.ready());
         assert_eq!(current.generation, 2);
+    }
+
+    /// Windows accepted the hook and never calls it, as it did while the window
+    /// library asked for raw keyboard events.
+    #[test]
+    fn a_hook_that_is_never_called_is_installed_again_and_then_reported() {
+        let session = Session::new(1);
+        let mut api = Fake::new(&session, |api| {
+            api.now += 50;
+            let held = api.look.keys == Some(1);
+            api.look.keys = Some(u64::from(!held));
+            if api.session.passed.load(Ordering::SeqCst) {
+                assert!(api.session.ready(), "a report alone refuses nobody");
+                api.look.calls += 1; // Windows calls it after all.
+            } else if api.look.calls > 0 {
+                api.session.cancel();
+            }
+            assert!(api.now < 60_000);
+            true
+        });
+        run(&session, &mut api);
+        // At the start, then early because of the keys, and early again.
+        assert_eq!(api.installs, 3);
+        assert!(api.now < RENEW_INTERVAL_MS, "{}", api.now);
+        assert!(!session.passed.load(Ordering::SeqCst));
+        assert!(api.failures.is_empty());
     }
 }

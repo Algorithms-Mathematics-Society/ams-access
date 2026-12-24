@@ -37,7 +37,7 @@ Same for every OS:
 
 - **Node ≥ 22.6** (CI uses 24)
 - **pnpm 10.30.3** — `corepack enable && corepack prepare pnpm@10.30.3 --activate`
-- **Rust stable** — https://rustup.rs
+- **Rust stable, 1.96 or newer** (`rustup update stable`): https://rustup.rs
 
 Then the platform bits.
 

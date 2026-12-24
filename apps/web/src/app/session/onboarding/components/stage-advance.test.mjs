@@ -210,6 +210,8 @@ test("default browser clock preserves the global receiver for schedule and cance
   }
 });
 
+import * as programCheck from "../program-check.ts";
+import * as programScan from "../../../../lib/program-scan.ts";
 // Exercise the real restricted-app component's retry ownership with controlled native replies.
 async function restrictedAppsHarness() {
   const { readFileSync } = await import("node:fs");
@@ -244,11 +246,13 @@ async function restrictedAppsHarness() {
             return callback;
           },
           useEffect: (effect) => {
-            cleanup = effect();
+            cleanup = effect() ?? cleanup;
           },
         };
       if (name === "../../support")
         return {
+          API_URL: "https://fixture.invalid",
+          getOrCreateDeviceId: () => "device",
           invoke: (command) => {
             calls.push(command);
             return new Promise((resolve) => nativeReplies.push(resolve));
@@ -258,6 +262,8 @@ async function restrictedAppsHarness() {
             return promise;
           },
         };
+      if (name === "../../program-check") return programCheck;
+      if (name === "@/lib/program-scan") return programScan;
       return new Proxy({}, { get: (_, key) => key });
     },
     output,
@@ -306,7 +312,13 @@ test("restricted-app retry cancels an obsolete warning and advances only after i
   h.nativeReplies.shift()({ found: [], clean: true });
   await retry;
   await h.fire(800);
-  assert.deepEqual(h.calls, ["scan_processes", "scan_processes", "pass"]);
+  // The note replaces an older one before the step passes, and only once.
+  assert.deepEqual(h.calls, [
+    "scan_processes",
+    "scan_processes",
+    "note_programs_still_open",
+    "pass",
+  ]);
 });
 
 test("restricted-app scan prevents duplicate starts and ignores a result after unmount", async () => {

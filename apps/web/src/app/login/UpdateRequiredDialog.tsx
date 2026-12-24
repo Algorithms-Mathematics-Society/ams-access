@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, lazy, useState } from "react";
 import { CloseAppButton } from "@/components/CloseAppButton";
+import type { RequiredUpdate as RequiredSteps } from "@/components/AppUpdate";
 
 /**
  * "This AMS Access is too old for the exam server."
@@ -27,6 +28,14 @@ import { Card } from "@astryxdesign/core/Card";
 import { VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 
+// Only the desktop app can update itself; without it the download page leads.
+const RequiredUpdate = lazy<typeof RequiredSteps>(() =>
+  import("@/components/AppUpdate").then(
+    (module) => ({ default: module.RequiredUpdate }),
+    () => ({ default: () => null })
+  )
+);
+
 export function UpdateRequiredDialog({
   currentVersion,
   latestVersion,
@@ -39,6 +48,7 @@ export function UpdateRequiredDialog({
   onInstall: (url: string) => void;
 }) {
   const [opened, setOpened] = useState(false);
+  const [offered, setOffered] = useState(false);
   return (
     <VStack
       align="center"
@@ -76,6 +86,11 @@ export function UpdateRequiredDialog({
           <Text type="supporting" color="secondary">
             Installed: {currentVersion} · Available: {latestVersion}
           </Text>
+          {window.__TAURI__ && (
+            <Suspense fallback={null}>
+              <RequiredUpdate onOffered={setOffered} />
+            </Suspense>
+          )}
           <Text type="supporting">
             Opening the page does not install the update. Use the official download page, not an
             installer shared in a group chat.
@@ -92,7 +107,7 @@ export function UpdateRequiredDialog({
           <CloseAppButton />
           <Button
             label="Open official download"
-            variant="primary"
+            variant={offered ? "secondary" : "primary"}
             onClick={() => {
               setOpened(true);
               onInstall(downloadUrl);

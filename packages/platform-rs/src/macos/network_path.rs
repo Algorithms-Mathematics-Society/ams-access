@@ -1,7 +1,7 @@
 //! Routes that would take the exam around the pf allowlist. With a system
-//! proxy or a full-tunnel VPN the API is reached through an address that is
-//! not in the allowlist, so lockdown would cut the candidate off. The network
-//! stage warns before lockdown instead.
+//! proxy, a full-tunnel VPN or a DNS program on the Mac itself, the API is
+//! reached through an address that is not in the allowlist, so lockdown would
+//! cut the candidate off. The network stage warns before lockdown instead.
 
 use crate::process_runner::CommandDeadlineExt;
 use std::process::Command;
@@ -22,17 +22,22 @@ pub fn network_path_warnings() -> Vec<String> {
     if let Some(interface) = full_tunnel_vpn(&read("/usr/sbin/netstat", &["-rn", "-f", "inet"])) {
         warnings.push(format!("A VPN ({interface}) is carrying all of this Mac's internet traffic. Exam protection blocks it, so AMS Access would lose its connection. Disconnect the VPN before you continue."));
     }
+    if let Some(server) = super::dns_servers::blocked_by_lockdown(&super::allowlist::scutil_dns())
+        .and_then(|servers| servers.into_iter().next())
+    {
+        warnings.push(format!("This Mac looks up internet addresses through a program of its own ({server}), such as Cloudflare WARP or a DNS filter. Exam protection cannot run together with it. Turn that program off before you continue, or ask your invigilator."));
+    }
     warnings
 }
 
-/// `scutil --proxy`: an HTTP, HTTPS or automatic (PAC) proxy is on.
+/// `scutil --proxy`: an HTTP, HTTPS, SOCKS or automatic (PAC) proxy is on.
 fn proxy_enabled(scutil: &str) -> bool {
     scutil.lines().any(|line| {
         let mut parts = line.split(':').map(str::trim);
         matches!(
             (parts.next(), parts.next()),
             (
-                Some("HTTPEnable" | "HTTPSEnable" | "ProxyAutoConfigEnable"),
+                Some("HTTPEnable" | "HTTPSEnable" | "SOCKSEnable" | "ProxyAutoConfigEnable"),
                 Some("1")
             )
         )
@@ -100,6 +105,8 @@ default            link#30            UCSIg               utun4
             "<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 8888\n  HTTPProxy : 127.0.0.1\n}\n";
         assert!(proxy_enabled(http));
         assert!(proxy_enabled("  HTTPSEnable : 1\n"));
+        assert!(proxy_enabled("  SOCKSEnable : 1\n  SOCKSPort : 1080\n"));
+        assert!(!proxy_enabled("  SOCKSEnable : 0\n"));
         let pac = "  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : http://wpad/x.pac\n";
         assert!(proxy_enabled(pac));
     }

@@ -3,7 +3,11 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 
 import { supportsTeamDesktopWebView } from "@/lib/team-platform";
 
-import { registerAllowedClipboard, resetAllowedClipboard } from "./clipboard-provenance";
+import {
+  openAllowedClipboard,
+  registerAllowedClipboard,
+  resetAllowedClipboard,
+} from "./clipboard-provenance";
 
 import { formatSource } from "./format-code";
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from "framer-motion";
@@ -29,6 +33,16 @@ import {
 } from "./compiler-diagnostics";
 import { ContestOverlay } from "./components/ContestOverlay";
 import { KeptDraftNotice } from "./components/KeptDraftNotice";
+import { SubmitReminder } from "./components/SubmitReminder";
+import { problemLetter } from "./components/problem-letter";
+import {
+  NOT_AUTO_SUBMITTED,
+  bestScore,
+  classicMode,
+  contestRules,
+  outOf,
+  readContestScoring,
+} from "./classic-scoring";
 import { WorkspaceControls } from "./components/WorkspaceControls";
 import { WorkspaceResizeHandle } from "./components/WorkspaceResizeHandle";
 import { boundedPercent, parseQuestionMarks } from "./workspace-preferences";
@@ -45,7 +59,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { invoke, listen, type RestoreStatus } from "@ams/api-client";
+import { fetchOrganizerOverrides, invoke, listen, type RestoreStatus } from "@ams/api-client";
 import { useRouter, useSearchParams } from "next/navigation";
 import { resolveApiBase } from "@/lib/api-base";
 import {
@@ -70,17 +84,29 @@ import {
   type WorkspaceIdentity,
 } from "./team-workspace-entry";
 import { clearQueryCache, fetchJson, postJsonKeepalive } from "@/lib/api-client";
-import { createWakeIncidentDelivery } from "./wake-incident-delivery";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
+import { retirePreview, reusablePreview, showCamera } from "@/lib/camera-preview";
 import { startCameraPreview } from "@/lib/camera-readiness";
 import { INTERVAL_MS, captureFrame, jitterOffset } from "@/lib/identity-photo";
-import { drawForObjects, loadObjectDetector, sampleObjects } from "@/lib/object-watch";
+import {
+  drawForObjects,
+  objectMonitorFailure,
+  sampleObjects,
+  type ObjectDetector,
+} from "@/lib/object-watch";
+import { loadBackgroundObjectDetector, ObjectMonitorLost } from "@/lib/object-watch-client";
+import {
+  createCameraRules,
+  faceHidden,
+  LOOK_AGAIN_MS,
+  personWithin,
+  QUICK_LOOK_MS,
+} from "@/lib/camera-rules";
 import { isGatingRelaxed } from "@/lib/gating";
 import {
   loadPresenceDetector,
   samplePresence,
-  ANOMALY_STREAK,
   PRESENCE_SAMPLE_MS,
   type Framing,
   type PresenceStatus,
@@ -96,11 +122,14 @@ import {
   attemptsForProblem,
   isPendingSubmissionStatus,
   isUiBlockingPending,
-  shouldPollVerdicts,
-  VERDICT_POLL_MS,
+  failedPollDelayMs,
+  jittered,
+  rateLimitWait,
+  verdictPollDelayMs,
   submitRefusal,
   submitRetryDelayMs,
   isSubmitReceipt,
+  earlierRowsNotice,
   keptKeyIsOld,
   SUBMIT_UNKNOWN_MESSAGE,
   SUBMIT_STALE_CONFIRM_MESSAGE,
@@ -126,6 +155,9 @@ import {
 import { memoryLabel } from "./memory-label";
 import { classifyRunPollError, RUN_GONE_LABEL, RUN_GONE_MESSAGE } from "./run-poll-refusal";
 import {
+  isMathLoaded,
+  loadMath,
+  mathBeforePaper,
   parseDescription,
   splitProblemDescription,
   getAvailableProblemTabs,
@@ -147,6 +179,7 @@ import {
 } from "./components/language";
 import { type Question, type ContestMeta } from "./components/questions";
 import { useFocusTrap } from "./components/hooks";
+import { paperWaitCopy } from "./entry-wait";
 import { BootScreen, ContestLoadErrorScreen, entryWaitPhase } from "./components/GateScreens";
 import { teamRoundUnresolved, teamRoundWaitCopy } from "./team-entry-view";
 import { finishLockNotice } from "./finish-lock";
@@ -155,22 +188,29 @@ import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay"
 import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip } from "./components/FooterTrustStrip";
 import { footerCameraStatus } from "./camera-status";
-import { nextPresenceEvidenceDelay, presenceUnavailableEvent } from "./presence-evidence";
+import { createFocusLeave } from "./focus-leave";
 import {
+  closeSignals,
+  currentRun,
   endNativeWatchers,
+  eventClock,
   flushNativeEvents,
+  nativeStreamArmed,
   recordProctorSignal,
   setNativeStreamSession,
+  setRun,
   stopNativeRecording,
+  type NativeBridge,
 } from "./proctor-signal";
+import { createStaffEvents, type CheckRan } from "@/lib/staff-events";
+import { couldNotLook } from "@/lib/program-scan";
+import { createAllowances, DISPLAY_NOTE_ONLY, type Allowances } from "@/lib/contest-allowances";
 import { createSessionReopener, reopenNotice, type ReopenState } from "./session-reopen";
 import { scheduleAutoFinish } from "./auto-finish";
-import { createBlockedAppIncidents } from "./blocked-app-incidents";
+import { createBlockedAppIncidents, type ProgramScan } from "./blocked-app-incidents";
 import { TopBar } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
 import { QuestionRail } from "./components/QuestionRail";
-import { ReferencePanel } from "./components/ReferencePanel";
-import { AssistantPanel } from "./components/AssistantPanel";
 import { ProblemPane } from "./components/ProblemPane";
 import { EditorPanel, type EditorFile } from "./components/EditorPanel";
 import { TerminalPanel } from "./components/TerminalPanel";
@@ -187,6 +227,14 @@ const TeamLobbyMembers = dynamic(
   () => import("./components/TeamLobby").then((module) => module.TeamLobbyMembers),
   { ssr: false }
 );
+// Mounted on the first "Ask docs" only, so it is not part of the entry load.
+const AssistantPanel = lazyPanel("documentation assistant", () =>
+  import("./components/AssistantPanel").then((module) => module.AssistantPanel)
+);
+// Mounted when it is first opened, so not part of the entry load either.
+const ReferencePanel = lazyPanel("documentation", () =>
+  import("./components/ReferencePanel").then((module) => module.ReferencePanel)
+);
 const TeamWorkspacePanel = dynamic(() => import("./components/TeamWorkspacePanel"), { ssr: false });
 const JudgeWorkspacePanel = dynamic(() => import("./components/JudgeWorkspacePanel"), {
   ssr: false,
@@ -199,6 +247,7 @@ const TeamVoiceControls = dynamic(
   () => import("./components/TeamVoiceControls").then((module) => module.TeamVoiceControls),
   { ssr: false }
 );
+import { lazyPanel } from "./components/lazy-panel";
 import { deriveSaveIndicator } from "./save-indicator";
 import { getSnapshot as getAppThemeSnapshot, useTheme } from "@/lib/theme";
 import {
@@ -211,15 +260,24 @@ import {
 import { deriveSubmitButton } from "./submit-button";
 import {
   DRAFT_BACKUP_MS,
+  createLastSave,
   createDraftSaveQueue,
   draftBackup,
-  clearSettledDrafts,
+  indexAfterReload,
   restorePaper,
+  type ScreenDraft,
   skipsDraftBackup,
   stopsDraftBackup,
 } from "./draft-workspace";
 import { readReferenceSheet } from "./reference-sheet";
-import { loadContestPaper } from "./load-contest-problems";
+import {
+  isFirstEntry,
+  loadContestPaper,
+  loadWholePaper,
+  patiently,
+  type PaperProgress,
+} from "./load-contest-problems";
+import { readStart, startWaitMs } from "./start-slot";
 import {
   clearSetupHandoff,
   createSetupHandoffValidator,
@@ -236,8 +294,10 @@ import {
 import { AnnouncementOverlay } from "./components/AnnouncementOverlay";
 import { releaseCandidateQuestionAssets } from "./candidate-question-projection";
 import {
+  expectRejudge,
   mergeAttemptTestResults,
   newSubmissionHistory,
+  refreshPendingSubmissions,
   refreshSubmissionHistory,
   toAttemptRecords,
   type SubmissionHistory,
@@ -245,8 +305,8 @@ import {
 import {
   flush as flushViolationQueue,
   flushBeforeExit as flushViolationsBeforeExit,
-  report as reportViolation,
   currentSession as currentViolationSession,
+  pendingCount as pendingViolationCount,
   enqueueFor as enqueueViolationFor,
   setActiveSession as setViolationSession,
 } from "@/lib/violation-queue";
@@ -267,7 +327,15 @@ import {
   type BufferedAnswer,
   type KeptAnswer,
 } from "./answer-buffer";
+import {
+  clearSettledDrafts,
+  finalDrafts,
+  finalDraftText,
+  isStarterCopy,
+  knownOnServer,
+} from "./settled-drafts";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss";
+import { createRetryStore } from "./retry-store";
 import { attemptLimitError, runCooldownMessage } from "./attempt-limits";
 import {
   MAX_SOURCE_FILES,
@@ -287,10 +355,12 @@ import {
 } from "./session-clock";
 import {
   connectionLevel,
+  heartbeatRetryMs,
   initialHeartbeatState,
   onFailure as onHeartbeatFailure,
   onSuccess as onHeartbeatSuccess,
 } from "@/lib/heartbeat-policy";
+import { repeatInSlot } from "@/lib/repeat-in-slot";
 import {
   ProctorApiError,
   authGeneration,
@@ -303,11 +373,13 @@ import {
   startSession,
   heartbeat,
   listAnnouncements,
+  listContests,
   listDrafts,
   listMySubmissions,
   SUBMISSION_HISTORY_LIMIT,
   saveDraft,
   type Draft,
+  type ProctorSession,
   run as runAgainstSamples,
   serverNow,
   newIdempotencyKey,
@@ -365,6 +437,76 @@ const signalDeps = () => ({
   session: currentViolationSession(),
   enqueue: enqueueViolationFor,
 });
+const PROGRAM_SCAN_MS = 5_000;
+// One incident is one start and one end for staff, however often we look.
+const staffEvents = createStaffEvents({
+  now: eventClock,
+  ready: () => currentViolationSession() !== null,
+  // How often this page looks.
+  checks: {
+    camera: PRESENCE_SAMPLE_MS,
+    face: PRESENCE_SAMPLE_MS,
+    phone: PRESENCE_SAMPLE_MS,
+    photos: INTERVAL_MS,
+    displays: 10_000,
+    programs: PROGRAM_SCAN_MS,
+  },
+  record: ({ sentence, ...event }) =>
+    recordProctorSignal({ ...event, detail: sentence }, signalDeps()),
+});
+
+/** What the desktop side says about its own checks. Versions without that answer
+ * leave all of it to the page. */
+async function askNativeCoverage(core: NativeBridge["core"]): Promise<CheckRan[]> {
+  const answer = await withTimeout(core.invoke("get_check_coverage"), 1000, "No answer").catch(
+    () => null
+  );
+  return Array.isArray(answer) ? (answer as CheckRan[]) : [];
+}
+
+/** Storage can be switched off; then only this page knows. */
+function ownStorage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+// A page that loads again goes on counting. This storage ends with the app, as
+// the run does.
+const COVERAGE_KEY = "ams_check_coverage";
+function openCoverage(store: Storage, session: string): void {
+  let before = {};
+  try {
+    const kept = JSON.parse(store.getItem(COVERAGE_KEY) ?? "null");
+    if (kept?.session === session) {
+      setRun(kept.run);
+      before = kept.totals;
+    }
+  } catch {
+    // It counts from here.
+  }
+  staffEvents.openExam(session, before);
+}
+function keepCoverage(store: Storage, session: string): void {
+  try {
+    store.setItem(
+      COVERAGE_KEY,
+      JSON.stringify({ session, run: currentRun(), totals: staffEvents.totals() })
+    );
+  } catch {
+    // Only a page that loads again would need it.
+  }
+}
+
+/** Why there is no camera, from what the candidate is told about it. */
+function cameraFailureReason(error: string | null): string {
+  if (!error) return "start_failed";
+  if (error.includes("denied")) return "permission_missing";
+  if (error.includes("in this environment")) return "not_supported";
+  return /No camera|disconnected|Reconnect/.test(error) ? "device_missing" : "start_failed";
+}
 
 function isContestEditorTheme(value: string | null): value is ContestEditorThemeId {
   return Boolean(value && CONTEST_EDITOR_THEMES.some((theme) => theme.id === value));
@@ -488,6 +630,13 @@ async function attachVideoStream(video: HTMLVideoElement, stream: MediaStream): 
 }
 
 const RecoveryBannerRegion = m.create(VStack);
+const LOBBY_UNKNOWN: LobbyState = {
+  board: null,
+  status: "loading",
+  pending: false,
+  error: null,
+  sampledAt: 0,
+};
 
 export default function ContestPageClient() {
   const reduceMotion = useReducedMotion();
@@ -518,13 +667,13 @@ export default function ContestPageClient() {
     !isDryRun &&
     typeof window !== "undefined" &&
     supportsTeamDesktopWebView(Boolean(window.__TAURI__), navigator.platform, navigator.userAgent);
-  const [lobbyState, setLobbyState] = useState<LobbyState>({
-    board: null,
-    status: "loading",
-    pending: false,
-    error: null,
-    sampledAt: 0,
-  });
+  const [lobbyState, setLobbyState] = useState<LobbyState>(LOBBY_UNKNOWN);
+  // The entry reply of a first entry that setup knows to be solo. It stands in
+  // for the session read, and for the team check until the one-request paper,
+  // which the server refuses for a team round, has confirmed it.
+  const [entryReply, setEntryReply] = useState<ProctorSession | null>(null);
+  // The last thing the server said about this session, on the monotonic clock.
+  const lastReplyRef = useRef<{ live: ProctorSession; at: number } | null>(null);
   const lobbyController = useRef<ReturnType<typeof createTeamLobbyController> | null>(null);
   const [cameraVoiceTarget, setCameraVoiceTarget] = useState<HTMLDivElement | null>(null);
   const [voiceFooterTarget, setVoiceFooterTarget] = useState<HTMLDivElement | null>(null);
@@ -545,6 +694,9 @@ export default function ContestPageClient() {
   useEffect(() => {
     setEnteredTeamPart(false);
     if (!desktopTeamRoom) return;
+    const stored = readStoredSession();
+    if (stored?.contest_id === contestId) setSessionId(stored.id);
+    if (entryReply) return;
     const generation = authGeneration();
     const token = participantToken();
     const controller = createTeamLobbyController({
@@ -562,15 +714,13 @@ export default function ContestPageClient() {
       if (!document.hidden) controller.refresh();
     };
     document.addEventListener("visibilitychange", visible);
-    const stored = readStoredSession();
-    if (stored?.contest_id === contestId) setSessionId(stored.id);
     return () => {
       stop();
       document.removeEventListener("visibilitychange", visible);
       controller.stop();
       lobbyController.current = null;
     };
-  }, [desktopTeamRoom, contestId]);
+  }, [desktopTeamRoom, contestId, entryReply]);
   // A native client that cannot run team rooms (e.g. Linux ARM) must learn
   // whether this is a team round before it loads any paper, so a team round
   // never opens as a solo workspace showing every part (#314).
@@ -755,14 +905,21 @@ export default function ContestPageClient() {
   const [bootWaitedMs, setBootWaitedMs] = useState(0);
 
   useEffect(() => {
+    setPaperWait(null);
     if (!loading) return;
     const startedAt = Date.now();
     const timer = setInterval(() => setBootWaitedMs(Date.now() - startedAt), 1_000);
     return () => clearInterval(timer);
   }, [loading]);
+  // Set from the wait before the first request until the paper is in.
+  const [paperWait, setPaperWait] = useState<{ progress: PaperProgress | null } | null>(null);
+  // The server does not offer the one-request paper: not asked twice.
+  const wholePaperGoneRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   // Bumped to re-run the load effect: by the backoff timer, or by Retry.
   const [loadAttempt, setLoadAttempt] = useState(0);
+  // How often a corrected paper has replaced one with judged attempts.
+  const [paperCorrections, setPaperCorrections] = useState(0);
   const [loadRetryable, setLoadRetryable] = useState(false);
   const autoLoadRetriesRef = useRef(0);
   // When an unconfirmed 401 arrived; see `auth-loss.ts`. Shared by the loader
@@ -778,6 +935,7 @@ export default function ContestPageClient() {
     files: EditorFile[];
     entrypoint?: string;
   } | null>(null);
+  const screenDraftRef = useRef<(id: string) => ScreenDraft | null>(() => null);
   // Bumped on a failed save so the debounced autosave effect re-arms and retries
   // even when the candidate has stopped typing (e.g. a transient network blip).
   const [saveRetryNonce, setSaveRetryNonce] = useState(0);
@@ -810,6 +968,10 @@ export default function ContestPageClient() {
   // which runs after awaits and would otherwise see a stale closure.
   const [unsavedOnDevice, setUnsavedOnDevice] = useState<string[]>([]);
   const unsavedOnDeviceRef = useRef<string[]>([]);
+  // Copies removed once the session was over (`session:problem`). The room can
+  // stay open behind the receipt for hours, and the bell or a connection that
+  // returns saves once more: that must not bring a removed copy back.
+  const settledDraftsRef = useRef(new Set<string>());
   // Per-problem autosave revision. A ref rather than state: it is read and
   // bumped inside the save path and must never trigger a render.
   const draftRevisionsRef = useRef<Record<string, number>>({});
@@ -818,6 +980,12 @@ export default function ContestPageClient() {
   const serverDraftRef = useRef<Record<string, string>>({});
   const draftBackupOffRef = useRef(false);
   const draftBackupFlightRef = useRef(false);
+  // The backup pass now running, and the last one before a finish (set by the
+  // backup effect; see `createLastSave`).
+  const draftBackupPassRef = useRef<Promise<void>>(Promise.resolve());
+  const lastDraftSaveRef = useRef<(isOver: () => boolean) => Promise<void>>(async () => {});
+  // `resume_count` when this device last heard of its session.
+  const resumeCountRef = useRef<number | undefined>(undefined);
   const submitInFlightRef = useRef(false);
   // Which press holds the in-flight flag: only that press releases it.
   const submitPressRef = useRef(0);
@@ -838,6 +1006,10 @@ export default function ContestPageClient() {
     before?: string[];
   } | null>(null);
   const acknowledgedSubmitKeysRef = useRef<Record<string, string>>({});
+  const [retryStore] = useState(() => createRetryStore());
+  // Problems whose earlier submissions on the server were pointed out, and
+  // when (monotonic clock), because this device could not keep track of them.
+  const earlierRowsShownRef = useRef<Record<string, number>>({});
   // The kept key whose earlier code the candidate was told would be re-sent,
   // and when (monotonic clock): presses within a second of that are ignored, so
   // a double click cannot skip the announcement. `armedReplay` is the problem
@@ -885,6 +1057,8 @@ export default function ContestPageClient() {
   // caught up to it yet. The load above adopts this as its baseline.
   const lastStatementRevisionRef = useRef(0);
   const referenceFetchInFlightRef = useRef(false);
+  // The one-request paper leaves the reference sheet out: read it afterwards.
+  const referenceDueRef = useRef(false);
   // Set when the *server* says this session is over, terminated by an
   // invigilator, or finished elsewhere. Distinct from the bell.
   const [sessionEnded, setSessionEnded] = useState<"terminated" | "submitted" | null>(null);
@@ -927,9 +1101,8 @@ export default function ContestPageClient() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraVideoReady, setCameraVideoReady] = useState(false);
   const processScanInFlightRef = useRef(false);
-  const activeViolationDetailRef = useRef("");
-  const lastFocusLossRef = useRef(0);
-  const lastStatementCopyRef = useRef(0);
+  const focusLeaveRef = useRef<ReturnType<typeof createFocusLeave> | null>(null);
+  const lastStatementCopyRef = useRef(-Infinity);
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [showSupportChat, setShowSupportChat] = useState(false);
   const [supportCategory, setSupportCategory] = useState("camera_not_detected");
@@ -958,6 +1131,24 @@ export default function ContestPageClient() {
   useEffect(() => {
     if (referenceOpen) setReferenceMounted(true);
   }, [referenceOpen]);
+  // Fetched in a quiet moment, so that the first opening shows it at once.
+  const paperOnScreen = questions.length > 0;
+  useEffect(() => {
+    if (!paperOnScreen) return;
+    let idle = 0;
+    const timer = setTimeout(() => {
+      const preload = () => {
+        ReferencePanel.preload();
+        AssistantPanel.preload();
+      };
+      if (typeof requestIdleCallback === "function") idle = requestIdleCallback(preload);
+      else preload();
+    }, 15_000);
+    return () => {
+      clearTimeout(timer);
+      if (idle) cancelIdleCallback(idle);
+    };
+  }, [paperOnScreen]);
   const [assistantOpen, setAssistantOpen] = useState(false);
   // Same for the assistant: its history reloads from the server, but the
   // half-written question did not survive a trip to the editor, and every
@@ -995,7 +1186,7 @@ export default function ContestPageClient() {
   // CodeMirror, the window focus listener -- report against this rather than
   // having a session id threaded down to them.
   useEffect(() => {
-    resetAllowedClipboard();
+    if (sessionId) openAllowedClipboard(sessionId, ownStorage());
     setViolationSession(sessionId);
     return () => {
       resetAllowedClipboard();
@@ -1039,7 +1230,6 @@ export default function ContestPageClient() {
   const micResumeRef = useRef(false);
   const micOpeningRef = useRef(false);
   const [micUnavailable, setMicUnavailable] = useState(false);
-  const mediaInitialStateLoggedRef = useRef(false);
   const hasToggledMediaRef = useRef(false);
   const [showMediaToggleWarning, setShowMediaToggleWarning] = useState(false);
   const pendingMediaToggleRef = useRef<{
@@ -1131,6 +1321,7 @@ export default function ContestPageClient() {
   >({});
   const [dismissedRecoveryQuestions, setDismissedRecoveryQuestions] = useState<string[]>([]);
   const [finalDraftSaved, setFinalDraftSaved] = useState(false);
+  const [finalDraftNote, setFinalDraftNote] = useState<string | null>(null);
   const [savedAnswers, setSavedAnswers] = useState<
     Record<string, { language: string; content: string }>
   >({});
@@ -1143,6 +1334,7 @@ export default function ContestPageClient() {
     const token = participantToken() ?? "";
     setupContextRef.current = null;
     setLockGate("checking");
+    setEntryReply(null);
     const unsubscribe = subscribeAuthChanges(() => {
       cancelled = true;
       setupContextRef.current = null;
@@ -1164,6 +1356,7 @@ export default function ContestPageClient() {
         (contestId === "mock-contest-dev" || contestId === "mock-contest-scheduled") &&
         isDryRun &&
         isGatingRelaxed();
+      let reply: ProctorSession | null = null;
       if (!mockFixture) {
         const stored = readStoredSession();
         const handoff =
@@ -1188,15 +1381,35 @@ export default function ContestPageClient() {
           }
         };
         currentSetup = current;
+        const enter = () =>
+          startSession({
+            contestUid: contestId,
+            entryAttemptId: handoff.entryAttemptId,
+            deviceFingerprint: getOrCreateDeviceId(),
+          });
+        const start = readStart(contestId);
+        const wait = start?.solo ? startWaitMs(start, serverNow()) : 0;
+        if (wait) {
+          setPaperWait({ progress: null });
+          await new Promise((resume) => setTimeout(resume, wait));
+          if (cancelled || leavingWorkspaceRef.current) return;
+        }
         await setupValidatorRef.current(
           handoff,
           generation,
-          () =>
-            startSession({
-              contestUid: contestId,
-              entryAttemptId: handoff.entryAttemptId,
-              deviceFingerprint: getOrCreateDeviceId(),
-            }),
+          async () => {
+            // The entry is idempotent. A solo candidate waits a busy or lost
+            // server out here: going back to setup only asks it for more.
+            const session = start?.solo
+              ? await patiently(
+                  enter,
+                  () => !cancelled && !leavingWorkspaceRef.current && current(),
+                  (trouble) => setPaperWait({ progress: { loaded: 0, total: 0, trouble } })
+                )
+              : await enter();
+            if (start?.solo && isFirstEntry(session)) reply = session;
+            return session;
+          },
           current
         );
         if (cancelled || leavingWorkspaceRef.current) return;
@@ -1228,6 +1441,11 @@ export default function ContestPageClient() {
         return;
       }
       setupContextRef.current = { contestId, generation, token, isCurrent: currentSetup };
+      if (reply) {
+        lastReplyRef.current = { live: reply, at: performance.now() };
+        setEntryReply(reply);
+        setLobbyState({ ...LOBBY_UNKNOWN, status: "solo" });
+      }
       setLockGate("ok");
     })().catch(redirect);
     return () => {
@@ -1243,6 +1461,13 @@ export default function ContestPageClient() {
     queued: Promise<void> | null;
     accepted: Map<string, SubmissionAttemptRecord>;
     history: SubmissionHistory;
+    /** The waiting refresh must read the whole history. */
+    queuedFull: boolean;
+    /** When the whole history was last read, on the monotonic clock. */
+    fullAt: number | null;
+    /** Failed reads in a row, and the last one's Retry-After. */
+    failures: number;
+    retryAfterSeconds: number;
   } | null>(null);
 
   useEffect(() => {
@@ -1253,6 +1478,10 @@ export default function ContestPageClient() {
       queued: null,
       accepted: new Map<string, SubmissionAttemptRecord>(),
       history: newSubmissionHistory(),
+      queuedFull: false,
+      fullAt: null,
+      failures: 0,
+      retryAfterSeconds: 0,
     };
     submissionRefreshRef.current = owner;
     return () => {
@@ -1260,62 +1489,86 @@ export default function ContestPageClient() {
     };
   }, [sessionId]);
 
-  const fetchSubmissions = useCallback((): Promise<void> => {
-    const owner = submissionRefreshRef.current;
-    if (!sessionId || !questions[activeQ] || !owner?.active || owner.sessionId !== sessionId) {
-      return Promise.resolve();
-    }
-    const isCurrent = () => owner.active && submissionRefreshRef.current === owner;
-    const refresh = (): Promise<void> => {
-      if (!isCurrent()) return Promise.resolve();
-      setLoadingSubmissions(true);
-      // Defer execution so ownership is installed even if the API call throws.
-      owner.pending = Promise.resolve().then(async () => {
-        try {
-          if (!isCurrent()) return;
-          // This session-wide list excludes Runs. Keep their separate polling
-          // and results intact; the active problem's history is derived below.
-          const attempts = toAttemptRecords(
-            await refreshSubmissionHistory(
-              owner.history,
-              questions.map((question) => question.id),
-              SUBMISSION_HISTORY_LIMIT,
-              (label) => listMySubmissions(sessionId, label)
-            )
-          );
-          if (!isCurrent()) return;
-          for (const attempt of attempts) owner.accepted.delete(attempt.id);
-          // A GET started before acceptance may not contain the new attempt.
-          // Retain the POST receipt until a fresh history response includes it.
-          setAllSubmissionsList([...attempts, ...owner.accepted.values()]);
-          setTestResults((previous) => mergeAttemptTestResults(previous, attempts));
-          setSubmissionHistoryStatus("available");
-        } catch (err) {
-          if (!isCurrent()) return;
-          setSubmissionHistoryStatus((prev) =>
-            prev === "available" || prev === "stale" ? "stale" : "unavailable"
-          );
-          console.error("Failed to fetch submissions:", err);
-        } finally {
-          owner.pending = null;
-          if (isCurrent() && !owner.queued) setLoadingSubmissions(false);
-        }
-      });
-      return owner.pending;
-    };
-    if (owner.queued) return owner.queued;
-    if (owner.pending) {
-      // A submission accepted during a GET needs a subsequent GET. Share that
-      // follow-up across question switches/poll ticks, and await only that GET
-      // so later poll ticks cannot keep the Submit action waiting indefinitely.
-      owner.queued ??= owner.pending.then(() => {
-        owner.queued = null;
-        return refresh();
-      });
-      return owner.queued;
-    }
-    return refresh();
-  }, [sessionId, activeQ, questions]);
+  // `pendingOnly` is the verdict poll: it reads just the rows still being
+  // judged, once the whole history has been read.
+  const fetchSubmissions = useCallback(
+    (pendingOnly = false): Promise<void> => {
+      const owner = submissionRefreshRef.current;
+      if (!sessionId || !questions[activeQ] || !owner?.active || owner.sessionId !== sessionId) {
+        return Promise.resolve();
+      }
+      const isCurrent = () => owner.active && submissionRefreshRef.current === owner;
+      const refresh = (full: boolean): Promise<void> => {
+        if (!isCurrent()) return Promise.resolve();
+        setLoadingSubmissions(true);
+        // Defer execution so ownership is installed even if the API call throws.
+        owner.pending = Promise.resolve().then(async () => {
+          try {
+            if (!isCurrent()) return;
+            // This session-wide list excludes Runs. Keep their separate polling
+            // and results intact; the active problem's history is derived below.
+            const narrowed =
+              !full &&
+              owner.fullAt !== null &&
+              (await refreshPendingSubmissions(
+                owner.history,
+                [...owner.accepted.values()],
+                SUBMISSION_HISTORY_LIMIT,
+                (label, limit) => listMySubmissions(sessionId, label, limit)
+              ));
+            if (!isCurrent()) return;
+            if (!narrowed) {
+              await refreshSubmissionHistory(
+                owner.history,
+                questions.map((question) => question.id),
+                SUBMISSION_HISTORY_LIMIT,
+                (label) => listMySubmissions(sessionId, label)
+              );
+              owner.fullAt = performance.now();
+            }
+            const attempts = toAttemptRecords([...owner.history.rows.values()]);
+            if (!isCurrent()) return;
+            owner.failures = 0;
+            owner.retryAfterSeconds = 0;
+            for (const attempt of attempts) owner.accepted.delete(attempt.id);
+            // A GET started before acceptance may not contain the new attempt.
+            // Retain the POST receipt until a fresh history response includes it.
+            setAllSubmissionsList([...attempts, ...owner.accepted.values()]);
+            setTestResults((previous) => mergeAttemptTestResults(previous, attempts));
+            setSubmissionHistoryStatus("available");
+          } catch (err) {
+            if (!isCurrent()) return;
+            owner.failures += 1;
+            owner.retryAfterSeconds = err instanceof ProctorApiError ? err.retryAfterSeconds : 0;
+            setSubmissionHistoryStatus((prev) =>
+              prev === "available" || prev === "stale" ? "stale" : "unavailable"
+            );
+            console.error("Failed to fetch submissions:", err);
+          } finally {
+            owner.pending = null;
+            if (isCurrent() && !owner.queued) setLoadingSubmissions(false);
+          }
+        });
+        return owner.pending;
+      };
+      if (owner.pending && !pendingOnly) owner.queuedFull = true;
+      if (owner.queued) return owner.queued;
+      if (owner.pending) {
+        // A submission accepted during a GET needs a subsequent GET. Share that
+        // follow-up across question switches/poll ticks, and await only that GET
+        // so later poll ticks cannot keep the Submit action waiting indefinitely.
+        owner.queued ??= owner.pending.then(() => {
+          owner.queued = null;
+          const full = owner.queuedFull;
+          owner.queuedFull = false;
+          return refresh(full);
+        });
+        return owner.queued;
+      }
+      return refresh(!pendingOnly);
+    },
+    [sessionId, activeQ, questions]
+  );
 
   /**
    * The active problem's attempts, newest first.
@@ -1333,38 +1586,66 @@ export default function ContestPageClient() {
     [allSubmissionsList, activeQLabel]
   );
 
+  // The room holds every problem's history, so moving between problems reads
+  // it again only if the last whole read is a minute old or something failed.
   useEffect(() => {
+    const owner = submissionRefreshRef.current;
+    if (
+      owner?.sessionId === sessionId &&
+      owner.fullAt !== null &&
+      owner.failures === 0 &&
+      performance.now() - owner.fullAt < 60_000
+    )
+      return;
     fetchSubmissions();
   }, [activeQ, sessionId, fetchSubmissions]);
 
   useEffect(() => {
-    const due = () =>
-      shouldPollVerdicts(
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    // One read at a time, each scheduled after the last has answered. A read
+    // that succeeds replaces the list and so restarts this effect; one that
+    // fails is followed by a longer wait here.
+    const arm = () => {
+      const owner = submissionRefreshRef.current;
+      const every = verdictPollDelayMs(
         allSubmissionsList,
         activeQLabel,
         serverNow(),
-        submissionRefreshRef.current?.history.unreachable
+        owner?.history.unreachable
       );
-    if (!due()) return;
-
-    // One interval at the fast step; a slower rate skips steps (B-09).
-    let waited = 0;
-    const interval = setInterval(() => {
-      const every = due();
-      waited += VERDICT_POLL_MS;
-      if (!every) clearInterval(interval);
-      else if (waited >= every) {
-        waited = 0;
-        fetchSubmissions();
-      }
-    }, VERDICT_POLL_MS);
-
-    return () => clearInterval(interval);
+      if (stopped || !every) return;
+      timer = setTimeout(
+        () => void fetchSubmissions(true).then(arm),
+        owner?.failures
+          ? Math.max(every, failedPollDelayMs(owner.failures, owner.retryAfterSeconds))
+          : every
+      );
+    };
+    arm();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, [allSubmissionsList, activeQLabel, fetchSubmissions]);
 
   const toggleExpandAttempt = useCallback((attemptId: string) => {
     setExpandedAttemptId((current) => (current === attemptId ? null : attemptId));
   }, []);
+
+  // Rejudging starts only after the corrected paper is out, and thousands of
+  // attempts take a while to queue: the read made with the new paper can still
+  // get the old verdict, with nothing pending to poll for. Read once more.
+  const fetchSubmissionsRef = useRef(fetchSubmissions);
+  fetchSubmissionsRef.current = fetchSubmissions;
+  useEffect(() => {
+    if (!paperCorrections) return;
+    const timer = setTimeout(
+      () => void fetchSubmissionsRef.current(),
+      60_000 + Math.random() * 60_000
+    );
+    return () => clearTimeout(timer);
+  }, [paperCorrections]);
 
   const prevSubmissionsRef = useRef<SubmissionAttemptRecord[]>([]);
   useEffect(() => {
@@ -1381,42 +1662,17 @@ export default function ContestPageClient() {
   function logMediaToggle(type: "camera" | "mic", enabled: boolean, cause = "by contestant") {
     // Releasing the camera at exit also drops the microphone track.
     if (sittingOverRef.current) return;
-    const timestamp = new Date().toISOString();
-    const detail = `${type === "camera" ? "Camera" : "Microphone"} turned ${enabled ? "on" : "off"} ${cause}`;
-    // Server-side incident record, organizers/admins see when and what changed.
-    // Use keepalive fetch (not beacon) so the Authorization + X-Device-Id headers
-    // are sent; media toggles are user-initiated so we're not on the unload path.
-    void postJsonKeepalive(
-      `${API_URL}/participant/sessions/${sessionId ?? "unregistered"}/incidents`,
-      {
-        category: enabled ? "media_toggle_on" : "media_toggle_off",
-        message: detail,
-        diagnostics: {
-          timestamp,
-          contest_id: contestId,
-          session_id: sessionId ?? "unregistered",
-          media: type,
-          enabled,
-        },
-        contact: "",
-        contest_uid: contestId,
-      },
-      { headers: authHeaders() }
-    ).catch(() => {});
-    // Local persistent audit trail (proctoring-events.jsonl), survives offline.
-    void window.__TAURI__?.core
-      .invoke("log_proctoring_event", {
-        kind: "media_toggle",
-        detail,
-        timestamp: Date.now(),
-        payload: {
-          media: type,
-          enabled,
-          contest_id: contestId,
-          session_id: sessionId ?? "unregistered",
-        },
-      })
-      .catch(() => {});
+    if (type === "camera") {
+      // Off: said now, not at the next look. On: the next picture ends it.
+      if (!enabled) staffEvents.bad("camera", "switched_off", {}, true);
+      return;
+    }
+    staffEvents.single(
+      "media_toggle",
+      "info",
+      `Microphone turned ${enabled ? "on" : "off"} ${cause}.`,
+      { media: type, enabled, contest_id: contestId }
+    );
   }
 
   function applyMediaToggle(type: "camera" | "mic", value: boolean) {
@@ -1846,6 +2102,32 @@ export default function ContestPageClient() {
     [contest?.end_at, contestPhase, clockSynced]
   );
 
+  // The contest route does not send the scoring rules yet; the candidate's
+  // contest list does. Read it only for a paper whose rules are unknown, and
+  // not with the whole room at once. Without it the wording stays general.
+  const rulesUnknown =
+    contest !== null && !contest.scoring && questions.some((q) => q.judge_engine === "cp");
+  useEffect(() => {
+    if (!rulesUnknown) return;
+    let timer: number;
+    const read = (tries: number, waitMs: number) => {
+      timer = window.setTimeout(async () => {
+        const own = (await listContests().catch(() => [])).find((c) => c.uid === contestId);
+        const scoring = own && readContestScoring(own);
+        if (scoring)
+          setContest((prev) =>
+            prev?.id === contestId && !prev.scoring ? { ...prev, scoring } : prev
+          );
+        else if (tries > 1 && timer) read(tries - 1, 45_000 + Math.random() * 30_000);
+      }, waitMs);
+    };
+    read(3, Math.random() * 20_000);
+    return () => {
+      window.clearTimeout(timer);
+      timer = 0;
+    };
+  }, [rulesUnknown, contestId]);
+
   useEffect(() => {
     if (!entryReady || showTeamLobby) return;
     // The team lobby proved the sign-in is for another contest: only signing
@@ -1962,11 +2244,14 @@ export default function ContestPageClient() {
       setLoadRetryable(true);
       setLoading(false);
       if (autoLoadRetriesRef.current >= MAX_AUTO_LOAD_RETRIES) return;
-      const delay = Math.min(2000 * 2 ** autoLoadRetriesRef.current, 15_000);
+      const delay = jittered(Math.min(2000 * 2 ** autoLoadRetriesRef.current, 15_000));
       autoLoadRetriesRef.current += 1;
       retryTimer = setTimeout(() => setLoadAttempt((n) => n + 1), delay);
     };
 
+    // Loading again behind a paper already on screen: staff corrected it.
+    const paperShown = questions.length > 0 && contest?.id === contestId;
+    const firstPaper = questions.length === 0 && !wholePaperGoneRef.current;
     // Adopt only the completed setup whose exact nonce POST passed the gate.
     let loadedObjectUrls: string[] = [];
 
@@ -1979,9 +2264,10 @@ export default function ContestPageClient() {
     (async () => {
       // `getSession` validates ownership server-side, someone else's session
       // is a 404, not a 403, and syncs the clock offset as a side effect.
-      const live = await getSession(stored.id);
+      const live = entryReply && loadAttempt === 0 ? entryReply : await getSession(stored.id);
       if (!isCurrentLoad()) return;
       unauthorizedAtRef.current = null;
+      resumeCountRef.current = live.resume_count;
       livePhase = live.phase;
 
       if (live.status === "submitted" || live.status === "terminated") {
@@ -2035,10 +2321,42 @@ export default function ContestPageClient() {
         setLoading(true);
         return;
       }
-      const paper = await loadContestPaper(
-        contestId,
-        teamRoom ? teamWorkspaceLabels(lobbyState) : undefined
-      );
+      // A round only now known to be solo waits here for its moment instead of
+      // before its entry. After that moment there is nothing left to wait.
+      const wait = teamRoom ? 0 : startWaitMs(readStart(contestId), serverNow());
+      if (wait) {
+        setPaperWait({ progress: null });
+        await new Promise((resume) => setTimeout(resume, wait));
+        if (!isCurrentLoad()) return;
+      }
+      const options = {
+        isCurrent: () => Boolean(isCurrentLoad()),
+        onProgress: (progress: PaperProgress) => {
+          if (isCurrentLoad()) setPaperWait({ progress });
+        },
+      };
+      // Never before the start, and never for a correction to a paper already
+      // on screen, which keeps the reads that can answer "unchanged".
+      const askWhole = firstPaper && !teamRoom && live.phase === "running";
+      const whole = askWhole ? await loadWholePaper(contestId, options) : null;
+      if (askWhole && !whole) {
+        if (!isCurrentLoad()) return;
+        wholePaperGoneRef.current = true;
+        if (entryReply) {
+          // Nothing has confirmed the solo round: ask, as any other entry does.
+          setLobbyState(LOBBY_UNKNOWN);
+          setEntryReply(null);
+          return;
+        }
+      }
+      const paper =
+        whole ??
+        (await loadContestPaper(
+          contestId,
+          teamRoom ? teamWorkspaceLabels(lobbyState) : undefined,
+          options
+        ));
+      await mathBeforePaper();
       const index = paper.index;
       const labels = teamRoom ? teamWorkspaceLabels(lobbyState) : null;
       const questions = labels
@@ -2064,11 +2382,15 @@ export default function ContestPageClient() {
 
       const initialReferenceSheet = readReferenceSheet(index.reference_sheet);
       referenceRevisionRef.current = initialReferenceSheet?.revision ?? 0;
+      referenceDueRef.current = whole !== null;
       // The paper on screen is now current as of whatever the last heartbeat
       // reported; a reload triggered by a correction must not retrigger.
       statementRevisionRef.current = lastStatementRevisionRef.current;
-      setContest({
+      const scoring = readContestScoring(index);
+      setContest((prev) => ({
         id: index.uid,
+        // A reloaded paper keeps what an earlier read said.
+        scoring: scoring ?? (prev?.id === index.uid ? prev.scoring : null),
         reference_sheet: initialReferenceSheet,
         title: index.title,
         start_at: index.starts_at,
@@ -2078,8 +2400,10 @@ export default function ContestPageClient() {
         // `allowed_languages` came from a contest endpoint v2 does not have.
         allowed_languages: ["C++23"],
         benchmarked: index.benchmarked === true,
-      });
-      setSelectedLanguage("C++23");
+      }));
+      // Not under an open editor: the room would store the candidate's code
+      // with this language before the drafts below are read.
+      if (!paperShown) setSelectedLanguage("C++23");
       setContestPhase(index.phase);
       // `Date.parse(null)` is NaN, which compares false against everything and
       // would have quietly meant "never rings", right answer, no reasoning.
@@ -2093,15 +2417,20 @@ export default function ContestPageClient() {
         )
       );
       setSessionId(live.uid);
-      localStorage.setItem(
-        ACTIVE_SESSION_KEY,
-        JSON.stringify({
-          id: live.uid,
-          contest_id: contestId,
-          contest_title: index.title,
-          updated_at: new Date().toISOString(),
-        })
-      );
+      try {
+        localStorage.setItem(
+          ACTIVE_SESSION_KEY,
+          JSON.stringify({
+            id: live.uid,
+            contest_id: contestId,
+            contest_title: index.title,
+            updated_at: new Date().toISOString(),
+          })
+        );
+      } catch {
+        // A full device: the record setup wrote still names this sitting, and
+        // the paper must open.
+      }
 
       const answersMap: Record<string, { language: string; content: string }> = {};
       const restored: string[] = [];
@@ -2147,11 +2476,17 @@ export default function ContestPageClient() {
         });
       }
       // Every problem, not only the one on screen: see `restorePaper`.
+      const onScreen: Record<string, ScreenDraft> = {};
+      for (const id of paperShown ? unsavedOnDeviceRef.current : []) {
+        const draft = screenDraftRef.current(id);
+        if (draft) onScreen[id] = draft;
+      }
       const restoredPaper = restorePaper(
         localStorage,
         live.uid,
         restoreItems,
-        heldDraftsRef.current
+        heldDraftsRef.current,
+        onScreen
       );
       for (const question of questions) {
         const { workspace, kept, held } = restoredPaper[question.id];
@@ -2192,11 +2527,16 @@ export default function ContestPageClient() {
       setKeptDrafts(keptOnDevice);
       if (restored.length) setHasUnsavedChanges(true);
 
-      setActiveQ(0);
+      const submissions = submissionRefreshRef.current;
+      if (paperShown && submissions && expectRejudge(submissions))
+        setPaperCorrections((n) => n + 1);
+      // The candidate may have changed problem while this was loading.
+      const at = paperShown ? indexAfterReload(questions, activeProblemRef.current) : 0;
+      setActiveQ(at);
       setQuestions(questions);
       if (questions.length > 0) {
         loadedTeamWorkspace.current = workspaceIdentity;
-        loadQuestionWithAnswers(questions[0], answersMap, "C++23");
+        loadQuestionWithAnswers(questions[at], answersMap, "C++23");
         setLoadError(null);
         autoLoadRetriesRef.current = 0;
       } else {
@@ -2211,7 +2551,7 @@ export default function ContestPageClient() {
         return;
       }
       if (error instanceof ProctorApiError && error.status === 401) {
-        const step = onUnauthorized(unauthorizedAtRef.current, Date.now());
+        const step = onUnauthorized(unauthorizedAtRef.current, performance.now());
         unauthorizedAtRef.current = step.firstAt;
         if (step.signedOut) {
           void redirectAfterRelease("/login");
@@ -2272,6 +2612,7 @@ export default function ContestPageClient() {
     teamOwnLabel,
     nativeTeamUnsupported,
     teamProbeResult,
+    entryReply,
   ]);
 
   function loadQuestionWithAnswers(
@@ -2695,10 +3036,10 @@ export default function ContestPageClient() {
       if (caught instanceof ProctorApiError && caught.status === 429) {
         // A live countdown: "Please wait ~300s" was a number to do sums with.
         // Stops when the candidate runs again or switches problem.
-        const until = Date.now() + (caught.retryAfterSeconds || 5) * 1000;
+        const until = performance.now() + (caught.retryAfterSeconds || 5) * 1000;
         const code = caught.code;
         const tick = () => {
-          const left = (until - Date.now()) / 1000;
+          const left = (until - performance.now()) / 1000;
           if (runVisit !== runVisitRef.current) return clearInterval(timer);
           if (left <= 0) {
             clearInterval(timer);
@@ -2767,7 +3108,7 @@ export default function ContestPageClient() {
     failureToClear: SubmissionFailure | null
   ) {
     for (const ms of delays) {
-      await new Promise<void>((r) => setTimeout(r, ms));
+      await new Promise<void>((r) => setTimeout(r, jittered(ms)));
       if (runVisit !== runVisitRef.current) return;
       try {
         // The run is polled by its own uid, not by scanning the submission
@@ -2862,6 +3203,9 @@ export default function ContestPageClient() {
     if (!sessionId) return false;
     const qId = questions[activeQ]?.id;
     if (!qId) return false;
+    // Over, and the editor is closed: there is nothing newer than what was
+    // settled (see `settledDraftsRef`).
+    if (settledDraftsRef.current.has(`${sessionId}:${qId}`)) return true;
     const draft = activeDraftSnapshot();
     // A held problem's buffer is left alone; the edit is not saved on this
     // device, and is counted so (Finish, banners, backup).
@@ -2883,8 +3227,8 @@ export default function ContestPageClient() {
   }
 
   // The problems whose latest code is not in their device buffer. The backup
-  // skips them: their buffer is not what the candidate has or chose. Only a
-  // successful buffer write takes a problem off this list.
+  // sends the editor's code for them: their buffer is not what the candidate
+  // has or chose. Only a successful buffer write takes a problem off this list.
   function markUnsavedOnDevice(questionId: string, unsaved: boolean) {
     const previous = unsavedOnDeviceRef.current;
     if (previous.includes(questionId) === unsaved) return;
@@ -3001,9 +3345,10 @@ export default function ContestPageClient() {
   async function doSave(): Promise<boolean> {
     if (!questions[activeQ] || !sessionId) return false;
     const qId = questions[activeQ].id;
-    // A failed write leaves the work dirty: nothing durable holds it.
-    if (!writeLocalAnswerBuffer()) return false;
+    const written = writeLocalAnswerBuffer();
     const draft = activeDraftSnapshot();
+    // Also after a failed write: coming back to this problem takes its language
+    // from here, and would otherwise take the other problem's.
     setSavedAnswers((prev) => ({
       ...prev,
       [qId]: {
@@ -3011,6 +3356,8 @@ export default function ContestPageClient() {
         content: draft.source,
       },
     }));
+    // A failed write leaves the work dirty: nothing durable holds it.
+    if (!written) return false;
     setHasUnsavedChanges(false);
     return true;
   }
@@ -3072,7 +3419,7 @@ export default function ContestPageClient() {
       let earlierUnknown = true;
       let storedRaw: string | null;
       try {
-        storedRaw = localStorage.getItem(retryKey);
+        storedRaw = retryStore.getItem(retryKey);
       } catch {
         setSubmissionError(
           "Could not read the submission retry record on this device. Ask an invigilator before submitting."
@@ -3130,7 +3477,7 @@ export default function ContestPageClient() {
             if (submitKeyRef.current?.idempotencyKey === kept.idempotencyKey)
               submitKeyRef.current = null;
             try {
-              localStorage.removeItem(retryKey);
+              retryStore.removeItem(retryKey);
             } catch {
               // Acknowledged in memory: the next press mints a new key.
             }
@@ -3144,15 +3491,34 @@ export default function ContestPageClient() {
           recoveredRetry = false;
         }
       }
-      // The key must survive a crash after server acceptance but before its
-      // response arrives. Refuse the POST if this device cannot retain it.
-      try {
-        localStorage.setItem(retryKey, JSON.stringify(previousRequest));
-      } catch {
-        setSubmissionError(
-          "Could not save the submission retry record on this device. Free storage or ask an invigilator before submitting."
-        );
-        return;
+      // The key should survive a crash after server acceptance but before its
+      // response arrives. A full device keeps it for as long as the app is open.
+      const onDisk = retryStore.setItem(retryKey, JSON.stringify(previousRequest));
+      // No record of an earlier press, on a device that could not have kept one:
+      // the app may have closed before the answer. What the server lists is
+      // pointed out once, since a second attempt can cost penalty time.
+      const shownAt = earlierRowsShownRef.current[retryKey];
+      if (
+        !onDisk &&
+        !earlierUnknown &&
+        (shownAt === undefined || shownAt > performance.now() - 1000)
+      ) {
+        const rows = await listMySubmissions(sessionId, qId).catch(() => null);
+        const notice = earlierRowsNotice(rows, qId, submittedSources);
+        if (notice || !owned() || activeProblemRef.current !== qId) {
+          // Nothing was sent under this key.
+          retryStore.removeItem(retryKey);
+          if (!owned()) return;
+          if (activeProblemRef.current !== qId) {
+            setSubmissionError(SUBMIT_SWITCHED_MESSAGE);
+            return;
+          }
+          earlierRowsShownRef.current[retryKey] = performance.now();
+          setSubmissionError(notice);
+          return;
+        }
+        // Looked at: later presses of this problem are this page's own.
+        earlierRowsShownRef.current[retryKey] = -Infinity;
       }
       submitKeyRef.current = previousRequest;
       // A lost response must not make changed code (or another problem) reuse
@@ -3183,11 +3549,7 @@ export default function ContestPageClient() {
       let thisSendAt: number | undefined;
       const recordSend = (at: number | undefined) => {
         request.lastSentAt = at;
-        try {
-          localStorage.setItem(retryKey, JSON.stringify(request));
-        } catch {
-          // The key itself is stored; only the window would start earlier.
-        }
+        retryStore.setItem(retryKey, JSON.stringify(request));
       };
       // Undo this send's record after the API refused it, only while the
       // stored record still describes this very send (same key, this send's
@@ -3196,7 +3558,7 @@ export default function ContestPageClient() {
       const putBack = () => {
         if (!submissionOwner?.active || submissionOwner !== submissionRefreshRef.current) return;
         try {
-          const stored = JSON.parse(localStorage.getItem(retryKey) ?? "null");
+          const stored = JSON.parse(retryStore.getItem(retryKey) ?? "null");
           if (stored?.idempotencyKey !== request.idempotencyKey || stored.lastSentAt !== thisSendAt)
             return;
         } catch {
@@ -3264,7 +3626,8 @@ export default function ContestPageClient() {
               ...refusal,
               message:
                 typeof last === "number"
-                  ? heldKeyMessage((last + SUBMIT_SETTLE_MS - serverNow()) / 60_000)
+                  ? (refused.status === 429 ? `${rateLimitWait(refused)} ` : "") +
+                    heldKeyMessage((last + SUBMIT_SETTLE_MS - serverNow()) / 60_000)
                   : refusal.message,
             };
           }
@@ -3285,9 +3648,9 @@ export default function ContestPageClient() {
             if (submitKeyRef.current === request) submitKeyRef.current = null;
             acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
             try {
-              localStorage.removeItem(retryKey);
+              retryStore.removeItem(retryKey);
             } catch {
-              localStorage.setItem(retryKey, JSON.stringify({ acknowledged: true }));
+              retryStore.setItem(retryKey, JSON.stringify({ acknowledged: true }));
             }
           }
           setSubmissionError(refusal.message + (stale ? editorNote(!refusal.retireKey) : ""));
@@ -3308,15 +3671,11 @@ export default function ContestPageClient() {
       acknowledgedSubmitKeysRef.current[retryKey] = request.idempotencyKey;
       let cleanupFailed = false;
       try {
-        localStorage.removeItem(retryKey);
+        retryStore.removeItem(retryKey);
       } catch {
-        try {
-          // A small tombstone lets a restarted app distinguish an acknowledged
-          // attempt from one whose response was lost.
-          localStorage.setItem(retryKey, JSON.stringify({ acknowledged: true }));
-        } catch {
-          cleanupFailed = true;
-        }
+        // A small tombstone lets a restarted app distinguish an acknowledged
+        // attempt from one whose response was lost.
+        cleanupFailed = !retryStore.setItem(retryKey, JSON.stringify({ acknowledged: true }));
       }
       if (cleanupFailed)
         setSubmissionError(
@@ -3368,7 +3727,7 @@ export default function ContestPageClient() {
     }
     // Acceptance is complete; history refresh must not block Finish or hold
     // the POST guard, and its completion must not clear a newer request.
-    await fetchSubmissions();
+    await fetchSubmissions(true);
   }
 
   // Exit teardown: release every OS-level lock and stop proctoring. This MUST run
@@ -3381,6 +3740,10 @@ export default function ContestPageClient() {
     // The sitting ends here, before anything is released: a detector that
     // fires during or after the release must not flag a finished candidate.
     // What the queue already holds still leaves with the exit photo below.
+    if (!sittingOverRef.current) {
+      focusLeaveRef.current?.close();
+      staffEvents.close();
+    }
     sittingOverRef.current = true;
     setViolationSession(null);
     setNativeStreamSession(null);
@@ -3558,9 +3921,14 @@ export default function ContestPageClient() {
     setSubmitError(null);
     setSubmitWarning(null);
     setTimeUpState("submitting");
+    const lastSave = createLastSave((isOver) => lastDraftSaveRef.current(isOver));
     const finish = () =>
       requestFinish({
-        save: handleSave,
+        save: async () => {
+          const saved = await handleSave();
+          await lastSave();
+          return saved;
+        },
         isCancelled: () => leavingWorkspaceRef.current,
         finish: async () => {
           if (leavingWorkspaceRef.current) throw new Error("Workspace left");
@@ -3602,25 +3970,56 @@ export default function ContestPageClient() {
     // Leaving retains recovery for normal server reconciliation. A late finish
     // reply must not clear another session or navigate back into this workspace.
     if (leavingWorkspaceRef.current) return;
-    const draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
+    // Closed at the end of the contest, or ended by an invigilator: as final
+    // as a confirmed finish, with nothing to retry and nothing to resume.
+    const { view, settled } = finishReceiptView(receipt);
+    let draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
+    // Over for certain: starter code nobody changed need not stay on this
+    // device, nor what the server already holds. Anything else stays (see
+    // `clearSettledDrafts`). A failure here must never stand between the
+    // candidate and the release below.
+    if (settled && sessionId) {
+      try {
+        const serverHolds = knownOnServer(
+          serverDraftRef.current,
+          draftRevisionsRef.current,
+          serverRevisionsRef.current,
+          resumeCountRef.current,
+          receipt.resumeCount
+        );
+        const { cleared, onServer } = clearSettledDrafts(
+          localStorage,
+          sessionId,
+          questions,
+          serverHolds,
+          new Set([...heldDraftsRef.current, ...unsavedOnDeviceRef.current]),
+          (question, buffered) =>
+            isStarterCopy(question, buffered, (source, language) =>
+              formatSource(source, resolveLanguageBundle(language))
+            )
+        );
+        for (const id of cleared) settledDraftsRef.current.add(`${sessionId}:${id}`);
+        const drafts = finalDrafts(
+          localStorage,
+          sessionId,
+          questions,
+          serverHolds,
+          onServer,
+          unsavedOnDeviceRef.current,
+          heldDraftsRef.current,
+          editorDraft
+        );
+        if (unsavedOnDeviceRef.current.length > 0) draftSaved = drafts.unsaved.length === 0;
+        setFinalDraftNote(finalDraftText(drafts));
+      } catch {
+        // The copies stay, and Home asks about them.
+      }
+    }
     setFinalDraftSaved(draftSaved);
-    // Finished for certain: what the server already holds need not stay on
-    // this device. Anything unconfirmed stays (see `clearSettledDrafts`).
-    if (receipt.confirmed && sessionId)
-      clearSettledDrafts(
-        localStorage,
-        sessionId,
-        questions,
-        serverDraftRef.current,
-        heldDraftsRef.current
-      );
     if (!draftSaved)
       setSubmitWarning(
         "The latest draft could not be saved on this device. Previously acknowledged submissions are separate from draft saves."
       );
-    // Closed at the end of the contest, or ended by an invigilator: as final
-    // as a confirmed finish, with nothing to retry and nothing to resume.
-    const { view, settled } = finishReceiptView(receipt);
     try {
       await runExitTeardown(!settled);
     } finally {
@@ -3831,21 +4230,6 @@ export default function ContestPageClient() {
         setCameraStream(stream);
         setCameraVideoReady(false);
         setCameraError(null);
-        if (!mediaInitialStateLoggedRef.current) {
-          mediaInitialStateLoggedRef.current = true;
-          void window.__TAURI__?.core
-            .invoke("log_proctoring_event", {
-              kind: "media_initial_state",
-              detail: `camera ${cameraEnabledRef.current ? "on" : "off"}, microphone ${micEnabledRef.current ? "on" : "off"}`,
-              timestamp: Date.now(),
-              payload: {
-                camera_enabled: cameraEnabledRef.current,
-                mic_enabled: micEnabledRef.current,
-                contest_id: contestId,
-              },
-            })
-            .catch(() => {});
-        }
         void bindStream(stream, attempt);
         // The microphone is advisory. A slow permission/device request must
         // not hold an already-open camera behind its eight-second deadline.
@@ -3946,6 +4330,8 @@ export default function ContestPageClient() {
 
     let cancelled = false;
     let recheckTimer: ReturnType<typeof setTimeout> | null = null;
+    let quickTimer: ReturnType<typeof setTimeout> | null = null;
+    let quickTries = 0;
     let latestRequest = 0;
     let acceptedSuccess = 0;
     let authExpired = false;
@@ -4014,6 +4400,7 @@ export default function ContestPageClient() {
         const sheet = readReferenceSheet(latest.reference_sheet);
         if ((sheet?.revision ?? 0) !== latest.revision) return;
         referenceRevisionRef.current = latest.revision;
+        referenceDueRef.current = false;
         setContest((prev) => (prev?.id === contestId ? { ...prev, reference_sheet: sheet } : prev));
       } catch (caught) {
         if (
@@ -4034,7 +4421,7 @@ export default function ContestPageClient() {
     // AUTH-1: one 401 is provisional; it signs out only if it repeats after a
     // recheck (see `auth-loss.ts`). Every 401 path here goes through this.
     const unauthorized = (caught: ProctorApiError) => {
-      const step = onUnauthorized(unauthorizedAtRef.current, Date.now());
+      const step = onUnauthorized(unauthorizedAtRef.current, performance.now());
       unauthorizedAtRef.current = step.firstAt;
       if (step.signedOut) {
         authExpired = true;
@@ -4054,6 +4441,114 @@ export default function ContestPageClient() {
       }
     };
 
+    /** What a session reply means for the room, whichever request brought it. */
+    const accept = (live: ProctorSession) => {
+      unauthorizedAtRef.current = null;
+      resumeCountRef.current = live.resume_count;
+      quickTries = 0;
+      // A server reply is stronger evidence than navigator.onLine's hint.
+      setBrowserOnline(true);
+      setHeartbeatState((prev) => onHeartbeatSuccess(prev, Date.now()));
+
+      // The server's word on where we are, once a minute. This corrects any
+      // drift and is authoritative over local deadline arithmetic.
+      setContestPhase(live.phase);
+      setClockSynced(true);
+
+      // An announcement is waiting. Staggered like the reference refresh
+      // below: a thousand clients learning of the same publish within the
+      // same minute must not all fetch on the same tick.
+      if (shouldFetch(seenRevisionRef.current, live.announcement_revision)) {
+        requestedAnnouncementRevision = live.announcement_revision!;
+        if (announcementTimer === null && !announcementFetchInFlightRef.current) {
+          announcementTimer = setTimeout(
+            () => void refreshAnnouncements(),
+            Math.floor(Math.random() * 10_001)
+          );
+        }
+      }
+      // A statement changed under us. Reuse the ordinary paper load rather
+      // than patching markdown in place, so assets and saved answers travel
+      // the same tested path; drafts are autosaved server-side, so the
+      // editor comes back with the candidate's own code. Staggered like the
+      // announcement fetch above: a correction must not have every client
+      // reload on the same tick.
+      if (typeof live.statement_revision === "number") {
+        lastStatementRevisionRef.current = live.statement_revision;
+        if (statementRevisionRef.current === 0) {
+          // First report of the round. The paper on screen was loaded from
+          // this same server moments ago, so adopt it rather than treating
+          // it as a change and reloading the instant anyone opens the room.
+          statementRevisionRef.current = live.statement_revision;
+        } else if (
+          live.statement_revision > statementRevisionRef.current &&
+          statementTimer === null
+        ) {
+          statementTimer = setTimeout(
+            () => {
+              statementTimer = null;
+              // Seen only now: a restart of this effect clears the timer, and
+              // the correction must still be waiting for the next reply.
+              statementRevisionRef.current = lastStatementRevisionRef.current;
+              setLoadAttempt((n) => n + 1);
+            },
+            Math.floor(Math.random() * 10_001)
+          );
+        }
+      }
+      if (live.ends_at) setContest((prev) => (prev ? { ...prev, end_at: live.ends_at! } : prev));
+      if (
+        isBell(
+          { endsAtMs: live.ends_at ? Date.parse(live.ends_at) : null, phase: live.phase },
+          serverNow()
+        )
+      ) {
+        // Through the ref, like the countdown: this effect outlives the
+        // render that created it, and that render's handler has a stale
+        // bell state and a stale draft.
+        expiryHandlerRef.current();
+      } else {
+        // A locally rung bell is provisional. The server, on a clock just
+        // re-synced from this response, says time remains, so it does.
+        setBellRung(false);
+        // Nor is a backup refused at the old end of a contest since extended.
+        if (live.status === "active") draftBackupOffRef.current = false;
+      }
+
+      reopenSessionRef.current(live);
+      if (live.status === "terminated") {
+        terminal = true;
+        setSessionEnded("terminated");
+      } else if (live.status === "submitted") {
+        terminal = true;
+        setSessionEnded("submitted");
+      }
+      if (
+        activeContestIdRef.current === contestId &&
+        (live.ends_at === null || referenceDueRef.current) &&
+        live.status === "active"
+      ) {
+        // Older API deployments omit the revision. Keep the entry preload until the API is upgraded.
+        if (Number.isSafeInteger(live.reference_revision) && live.reference_revision! >= 0) {
+          requestedReferenceRevision = live.reference_revision!;
+          if (requestedReferenceRevision !== referenceRevisionRef.current) {
+            if (referenceTimer === null && !referenceFetchInFlightRef.current) {
+              referenceTimer = setTimeout(
+                () => void refreshReference(),
+                Math.floor(Math.random() * 10_001)
+              );
+            }
+          } else if (referenceTimer !== null) {
+            clearTimeout(referenceTimer);
+            referenceTimer = null;
+          }
+        }
+      } else if (referenceTimer !== null) {
+        clearTimeout(referenceTimer);
+        referenceTimer = null;
+      }
+    };
+
     /**
      * Liveness, and the only way the app learns anything changed.
      *
@@ -4062,109 +4557,24 @@ export default function ContestPageClient() {
      * into a dead session and found out at submit time; the clock never
      * resynced; and a dropped network was invisible because nothing counted
      * the failures.
+     *
+     * After a miss it is sent again within seconds (`heartbeatRetryMs`) until
+     * one succeeds. Those `quick` beats can only clear the outage, not deepen
+     * it: "offline" still means the minute's beats went unanswered.
      */
-    const beat = async () => {
+    const beat = async (quick = false) => {
       if (cancelled || authExpired) return;
+      // One at a time: this beat's own outcome decides whether to retry.
+      if (quickTimer !== null) clearTimeout(quickTimer);
+      quickTimer = null;
       const request = ++latestRequest;
       try {
         const live = await heartbeat(sessionId);
         if (cancelled || authExpired || request !== latestRequest) return;
         acceptedSuccess = request;
 
-        unauthorizedAtRef.current = null;
-        // A server reply is stronger evidence than navigator.onLine's hint.
-        setBrowserOnline(true);
-        setHeartbeatState((prev) => onHeartbeatSuccess(prev, Date.now()));
-
-        // The server's word on where we are, once a minute. This corrects any
-        // drift and is authoritative over local deadline arithmetic.
-        setContestPhase(live.phase);
-        setClockSynced(true);
-
-        // An announcement is waiting. Staggered like the reference refresh
-        // below: a thousand clients learning of the same publish within the
-        // same minute must not all fetch on the same tick.
-        if (shouldFetch(seenRevisionRef.current, live.announcement_revision)) {
-          requestedAnnouncementRevision = live.announcement_revision!;
-          if (announcementTimer === null && !announcementFetchInFlightRef.current) {
-            announcementTimer = setTimeout(
-              () => void refreshAnnouncements(),
-              Math.floor(Math.random() * 10_001)
-            );
-          }
-        }
-        // A statement changed under us. Reuse the ordinary paper load rather
-        // than patching markdown in place, so assets and saved answers travel
-        // the same tested path; drafts are autosaved server-side, so the
-        // editor comes back with the candidate's own code. Staggered like the
-        // announcement fetch above: a correction must not have every client
-        // reload on the same tick.
-        if (typeof live.statement_revision === "number") {
-          lastStatementRevisionRef.current = live.statement_revision;
-          if (statementRevisionRef.current === 0) {
-            // First report of the round. The paper on screen was loaded from
-            // this same server moments ago, so adopt it rather than treating
-            // it as a change and reloading the instant anyone opens the room.
-            statementRevisionRef.current = live.statement_revision;
-          } else if (live.statement_revision > statementRevisionRef.current) {
-            statementRevisionRef.current = live.statement_revision;
-            if (statementTimer === null) {
-              statementTimer = setTimeout(
-                () => setLoadAttempt((n) => n + 1),
-                Math.floor(Math.random() * 10_001)
-              );
-            }
-          }
-        }
-        if (live.ends_at) setContest((prev) => (prev ? { ...prev, end_at: live.ends_at! } : prev));
-        if (
-          isBell(
-            { endsAtMs: live.ends_at ? Date.parse(live.ends_at) : null, phase: live.phase },
-            serverNow()
-          )
-        ) {
-          // Through the ref, like the countdown: this effect outlives the
-          // render that created it, and that render's handler has a stale
-          // bell state and a stale draft.
-          expiryHandlerRef.current();
-        } else {
-          // A locally rung bell is provisional. The server, on a clock just
-          // re-synced from this response, says time remains, so it does.
-          setBellRung(false);
-        }
-
-        reopenSessionRef.current(live);
-        if (live.status === "terminated") {
-          terminal = true;
-          setSessionEnded("terminated");
-        } else if (live.status === "submitted") {
-          terminal = true;
-          setSessionEnded("submitted");
-        }
-        if (
-          activeContestIdRef.current === contestId &&
-          live.ends_at === null &&
-          live.status === "active"
-        ) {
-          // Older API deployments omit the revision. Keep the entry preload until the API is upgraded.
-          if (Number.isSafeInteger(live.reference_revision) && live.reference_revision! >= 0) {
-            requestedReferenceRevision = live.reference_revision!;
-            if (requestedReferenceRevision !== referenceRevisionRef.current) {
-              if (referenceTimer === null && !referenceFetchInFlightRef.current) {
-                referenceTimer = setTimeout(
-                  () => void refreshReference(),
-                  Math.floor(Math.random() * 10_001)
-                );
-              }
-            } else if (referenceTimer !== null) {
-              clearTimeout(referenceTimer);
-              referenceTimer = null;
-            }
-          }
-        } else if (referenceTimer !== null) {
-          clearTimeout(referenceTimer);
-          referenceTimer = null;
-        }
+        lastReplyRef.current = { live, at: performance.now() };
+        accept(live);
       } catch (caught) {
         if (cancelled || authExpired) return;
         if (caught instanceof ProctorApiError && caught.code === "SESSION_DEVICE_MISMATCH") {
@@ -4181,8 +4591,12 @@ export default function ContestPageClient() {
           return;
         }
         if (request !== latestRequest) return;
-        setHeartbeatState(onHeartbeatFailure);
+        if (!quick) setHeartbeatState(onHeartbeatFailure);
+        retrySoon(caught instanceof ProctorApiError ? caught : null);
       }
+    };
+    const retrySoon = (missed: ProctorApiError | null) => {
+      quickTimer = setTimeout(() => void beat(true), heartbeatRetryMs(quickTries++, missed));
     };
 
     // `beat` is defined above; expose it now that it exists.
@@ -4202,9 +4616,17 @@ export default function ContestPageClient() {
       if (!cancelled && !authExpired) unauthorized(caught);
     };
     // A browser "offline" hint suppresses only the immediate request. The
-    // minute poll still checks for recovery if an online event never arrives.
-    if (browserOnline) void beat();
-    const id = setInterval(() => void beat(), 60_000);
+    // quick retries still find a recovery whose online event never arrives.
+    //
+    // This effect starts again when the paper arrives and when the connection
+    // returns. A reply only seconds old is applied again, which restores the
+    // timers cleared below, instead of asking the server the same question.
+    if (!browserOnline) lastReplyRef.current = null;
+    const last = lastReplyRef.current;
+    if (last?.live.uid === sessionId && performance.now() - last.at < 30_000) accept(last.live);
+    else if (browserOnline) void beat();
+    else retrySoon(null);
+    const stopBeats = repeatInSlot(sessionId, 60_000, () => void beat());
     return () => {
       cancelled = true;
       if (referenceTimer !== null) clearTimeout(referenceTimer);
@@ -4212,8 +4634,9 @@ export default function ContestPageClient() {
       if (statementTimer !== null) clearTimeout(statementTimer);
       if (retryBeatRef.current === retry) retryBeatRef.current = () => {};
       authRefusedRef.current = () => {};
-      clearInterval(id);
+      stopBeats();
       if (recheckTimer) clearTimeout(recheckTimer);
+      if (quickTimer) clearTimeout(quickTimer);
     };
     // Recheck immediately on reconnect; ignore the previous connection's replies.
   }, [sessionId, contestId, contest?.id, router, browserOnline]);
@@ -4233,22 +4656,21 @@ export default function ContestPageClient() {
     // Drafts the server refused (too large, malformed), by fingerprint: sent
     // again only once they change, not on every tick.
     const refused: Record<string, string> = {};
-    const backup = async () => {
+    const backup = async (isOver = () => false) => {
       if (cancelled || draftBackupFlightRef.current) return;
       draftBackupFlightRef.current = true;
       try {
         for (const question of questions) {
-          if (cancelled || draftBackupOffRef.current) return;
+          if (cancelled || isOver() || draftBackupOffRef.current) return;
           // Skipped: a problem held after a restore (see `restoreProblem`),
-          // untouched until the candidate chooses, and a problem whose buffer
-          // does not hold its latest code (a buffer write failed; see
-          // `markUnsavedOnDevice`).
-          if (
-            heldDraftsRef.current.has(question.id) ||
-            unsavedOnDeviceRef.current.includes(question.id)
-          )
-            continue;
-          const buffered = readAnswerBuffer(localStorage, sessionId, question.id);
+          // untouched until the candidate chooses.
+          if (heldDraftsRef.current.has(question.id)) continue;
+          // A buffer write failed (see `markUnsavedOnDevice`): only the editor
+          // has the latest code, so the server's copy matters most here.
+          const inEditorOnly = unsavedOnDeviceRef.current.includes(question.id);
+          const buffered = inEditorOnly
+            ? editorDraft(question.id)
+            : readAnswerBuffer(localStorage, sessionId, question.id);
           // Never a buffer older than a copy the server is known to hold: the
           // highest revision seen this session, or the confirmed record.
           const confirmed = readDraftRecords(localStorage, sessionId, question.id).confirmed;
@@ -4316,6 +4738,10 @@ export default function ContestPageClient() {
               revision: saved.client_revision,
               fingerprint: serverDraftRef.current[question.id],
             });
+            // Another device's copy won. The editor's code has no revision of
+            // its own, so only typing sends it again, as with a buffer.
+            if (inEditorOnly && serverDraftRef.current[question.id] !== next.fingerprint)
+              refused[question.id] = next.fingerprint;
           } catch (caught) {
             if (
               !cancelled &&
@@ -4335,10 +4761,23 @@ export default function ContestPageClient() {
         draftBackupFlightRef.current = false;
       }
     };
-    const id = setInterval(() => void backup(), DRAFT_BACKUP_MS);
+    const startPass = (isOver?: () => boolean) => {
+      if (!draftBackupFlightRef.current)
+        draftBackupPassRef.current = backup(isOver).catch(() => {});
+      return draftBackupPassRef.current;
+    };
+    // After the pass already running, so that two saves never cross.
+    lastDraftSaveRef.current = async (isOver) => {
+      await draftBackupPassRef.current;
+      if (!isOver()) await startPass(isOver);
+    };
+    const stopBackups = repeatInSlot(sessionId, DRAFT_BACKUP_MS, () => {
+      // Finishing sends its own last save.
+      if (!exitInFlightRef.current) void startPass();
+    });
     return () => {
       cancelled = true;
-      clearInterval(id);
+      stopBackups();
     };
   }, [sessionId, questions]);
 
@@ -4346,10 +4785,21 @@ export default function ContestPageClient() {
   // autosave backoff. A candidate who reconnects with thirty seconds left
   // should not lose them to a timer.
   const wasOnlineRef = useRef(true);
+  const offlineSinceRef = useRef<number | null>(null);
   useEffect(() => {
     const recovered = online && !wasOnlineRef.current;
     wasOnlineRef.current = online;
+    if (!online && offlineSinceRef.current === null) offlineSinceRef.current = serverNow();
     if (!recovered || !sessionId || bellRung) return;
+    const seconds = Math.round((serverNow() - (offlineSinceRef.current ?? serverNow())) / 1000);
+    offlineSinceRef.current = null;
+    if (seconds >= 180)
+      staffEvents.single(
+        "connection_gap",
+        "info",
+        "The exam had no connection for some time. Events of that time came later.",
+        { seconds, held: pendingViolationCount(sessionId) }
+      );
     void handleSave();
     void flushViolationQueue(sessionId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4360,33 +4810,61 @@ export default function ContestPageClient() {
   // The readiness probe counted them once, at the door. Plugging a monitor in
   // afterwards was invisible for the rest of the paper, and the exam being
   // pinned to one screen is no help at all when there is a second one next to
-  // it. Reported once per run of a change, so a candidate sitting with a
-  // second screen for two hours is one flag rather than seven hundred.
-  const extraScreensReportedRef = useRef(false);
+  // it. One incident with a start and an end, so a candidate sitting with a
+  // second screen for two hours is one flag rather than seven hundred. The
+  // desktop side leaves it to this look, which also knows what staff allowed.
+  const allowancesRef = useRef<Allowances | null>(null);
   useEffect(() => {
     if (!entryReady || !window.__TAURI__ || bellRung) return;
     let cancelled = false;
+    let askedAt = -Infinity;
+    const allowances = createAllowances({
+      store: localStorage,
+      contestId,
+      fetch: () =>
+        fetchOrganizerOverrides(
+          API_URL,
+          contestId,
+          storedDeviceId() ?? "",
+          participantToken() ?? ""
+        ),
+      serverNow,
+    });
+    allowancesRef.current = allowances;
     const look = async () => {
       if (sittingOverRef.current) return;
+      let count: unknown;
       try {
-        const count = (await window.__TAURI__?.core.invoke("count_monitors")) as number;
-        if (cancelled || typeof count !== "number") return;
-        setMonitorCount(count);
-        if (count > 1) {
-          if (!extraScreensReportedRef.current) {
-            extraScreensReportedRef.current = true;
-            reportViolation({
-              kind: "extra_display",
-              severity: "critical",
-              detail: `${count} screens connected during the exam`,
-              evidence: { monitors: count, contest_id: contestId },
-            });
-          }
-        } else {
-          extraScreensReportedRef.current = false;
-        }
+        count = await window.__TAURI__?.core.invoke("count_monitors");
       } catch {
         // A probe that fails is not the candidate's problem.
+      }
+      if (cancelled || sittingOverRef.current) return;
+      if (typeof count !== "number" || count < 1) return staffEvents.bad("displays", "unknown");
+      staffEvents.good("displays");
+      // Staff may have allowed it since setup: ask before it is held against
+      // anybody, and then once a minute.
+      const asked = performance.now();
+      if (count > 1 && !allowances.has("external_display") && asked - askedAt >= 60_000) {
+        askedAt = asked;
+        await allowances.refresh();
+        if (cancelled || sittingOverRef.current) return;
+      }
+      if (count > 1 && !allowances.has("external_display")) {
+        // A contest can want a note only: the candidate is told nothing then.
+        const noteOnly = allowances.has(DISPLAY_NOTE_ONLY);
+        setMonitorCount(noteOnly ? 1 : count);
+        staffEvents.seen({
+          kind: "extra_display",
+          severity: noteOnly ? "info" : "critical",
+          sentence: `${count} screens were connected during the exam.`,
+          ended: "Only one screen was connected again.",
+          evidence: { monitors: count, contest_id: contestId },
+          everyMs: 10_000,
+        });
+      } else {
+        setMonitorCount(1);
+        staffEvents.clear("extra_display");
       }
     };
     void look();
@@ -4396,6 +4874,39 @@ export default function ContestPageClient() {
       clearInterval(id);
     };
   }, [bellRung, contestId, entryReady]);
+
+  // How long each check really ran. The page sends the one event for the whole
+  // app, because it knows when the paper opens and when the sitting ends. The
+  // desktop side gives its own numbers; versions without that command leave the
+  // page to its own.
+  useEffect(() => {
+    if (!sessionId || !paperOnScreen || bellRung) return;
+    const bridge = window.__TAURI__;
+    if (!bridge) return;
+    openCoverage(sessionStorage, sessionId);
+    const tick = async () => {
+      const native = await askNativeCoverage(bridge.core);
+      if (sittingOverRef.current) return;
+      staffEvents.tick(native);
+      keepCoverage(sessionStorage, sessionId);
+    };
+    void tick();
+    const id = setInterval(() => void tick(), 30_000);
+    return () => clearInterval(id);
+  }, [bellRung, paperOnScreen, sessionId]);
+  // The paper is closed: what is open ends here, not when the page is left, and
+  // nothing begins any more. A bell that is taken back opens it again.
+  useEffect(() => {
+    if (sittingOverRef.current) return;
+    if (!bellRung) {
+      staffEvents.enter();
+      closeSignals(null);
+      return;
+    }
+    focusLeaveRef.current?.close();
+    staffEvents.close();
+    closeSignals(sessionId);
+  }, [bellRung, sessionId]);
 
   // A steady flush, because reconnecting was the only thing that sent one.
   //
@@ -4429,8 +4940,15 @@ export default function ContestPageClient() {
   // Arm the native event-stream uploader: the Rust side tails the local
   // violation/proctoring spool and ships batches to
   // POST /participant/sessions/:id/events with retry/backoff once it knows the session.
+  // At the bell its watchers close what is open and record nothing more; the
+  // upload goes on. Arming it again, when the bell is taken back, starts them.
   useEffect(() => {
     if (!sessionId || redirectInFlightRef.current || pendingRedirect) return;
+    if (sittingOverRef.current) return;
+    if (bellRung && nativeStreamArmed(sessionId)) {
+      void endNativeWatchers(window.__TAURI__);
+      return;
+    }
     void window.__TAURI__?.core
       .invoke("configure_event_stream", {
         apiUrl: API_URL,
@@ -4441,95 +4959,56 @@ export default function ContestPageClient() {
       // Until this succeeds a native record would never be uploaded, so
       // signals take the webview queue (see `recordProctorSignal`).
       .then(
-        () => setNativeStreamSession(sessionId),
+        () => {
+          setNativeStreamSession(sessionId);
+          if (staffEvents.isOver()) void endNativeWatchers(window.__TAURI__);
+        },
         (error) => {
           setNativeStreamSession(null);
           console.warn("[proctor] native event upload not armed; using the webview queue", error);
         }
       );
-  }, [sessionId]);
+  }, [bellRung, sessionId]);
 
-  // The Mac slept mid-exam (lid closed, power key, Apple menu). Raised as an
-  // incident, like a media toggle, so it reaches the organizer's incident
-  // list. Sent on wake: at sleep the network is already going. Wi-Fi takes a
-  // few seconds to rejoin after wake, so delivery has a bounded retry window.
+  // The computer slept mid-exam (lid closed, power key, menu). The desktop
+  // side records it for staff and sends it once the network is back; it is no
+  // request for help. The page only needs the right time again.
   useEffect(() => {
     if (!sessionId) return;
-    const delivery = createWakeIncidentDelivery((body, signal) =>
-      postJsonKeepalive(`${API_URL}/participant/sessions/${sessionId}/incidents`, body, {
-        headers: authHeaders(),
-        signal,
-      })
-    );
-    const unsubscribeAuth = subscribeAuthChanges(() => delivery.stop());
-    let cancelled = false;
-    const unlisten = listen<{ kind: string; detail: string; payload?: { slept_secs?: number } }>(
-      "lockdown-event",
-      (event) => {
-        // After the exit a sleep is not an incident. Delivery is not stopped:
-        // incidents queued before the exit keep their retry window.
-        if (cancelled || sittingOverRef.current || event?.kind !== "system_woke") return;
-        // performance.now() can pause during Mac sleep. Refresh the server
-        // anchor immediately through the existing single-flight heartbeat.
-        retryBeatRef.current?.();
-        const sleptSecs = event.payload?.slept_secs ?? 0;
-        const body = {
-          category: "system_sleep",
-          message: `Mac went to sleep during the exam (lid closed or sleep) and was asleep for ${sleptSecs}s`,
-          diagnostics: {
-            timestamp: new Date().toISOString(),
-            contest_id: contestId,
-            session_id: sessionId,
-            slept_secs: sleptSecs,
-          },
-          contact: "",
-          contest_uid: contestId,
-        };
-        delivery.enqueue(body);
-      }
-    ).catch(() => {
-      console.warn("Wake incident listener unavailable");
-      delivery.stop();
-      return () => {};
-    });
-    return () => {
-      cancelled = true;
-      delivery.stop();
-      unsubscribeAuth();
-      void unlisten.then((stop) => stop()).catch(() => {});
-    };
-  }, [sessionId, contestId]);
+    type Payload = { slept_secs?: number };
+    const unlisten = listen<{ kind: string; payload?: Payload }>("lockdown-event", (event) => {
+      if (sittingOverRef.current || event?.kind !== "system_woke") return;
+      // performance.now() can pause during Mac sleep. Refresh the server
+      // anchor immediately through the existing single-flight heartbeat.
+      retryBeatRef.current?.();
+      // What the desktop side recorded stays there: the page tells it instead.
+      if (!nativeStreamArmed(sessionId))
+        staffEvents.single(
+          "system_sleep",
+          "warning",
+          `The computer was asleep for ${event.payload?.slept_secs ?? 0}s during the exam.`,
+          { seconds: event.payload?.slept_secs }
+        );
+    }).catch(() => () => {});
+    return () => void unlisten.then((stop) => stop()).catch(() => {});
+  }, [sessionId]);
 
   // A camera-less advisory entry must leave evidence rather than creating a
-  // silent hole in the invigilation timeline. This loop only records that a
-  // sample was unavailable; camera acquisition remains owned by the bounded
-  // acquisition effect above, and detector loading remains in the stream path.
+  // silent hole in the invigilation timeline: staff read once that the camera
+  // gives no picture, and once that it does again. Camera acquisition remains
+  // owned by the bounded acquisition effect above.
   useEffect(() => {
     // The exit teardown releases the camera, which would otherwise start this
     // loop on the finish receipt and flag the candidate for as long as it shows.
     if (cameraStream || !sessionId || sittingOverRef.current) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    const id = setInterval(() => {
+      if (sittingOverRef.current) return;
+      staffEvents.bad("camera", cameraFailureReason(cameraError), { contest_id: contestId });
+    }, PRESENCE_SAMPLE_MS);
+    return () => clearInterval(id);
+  }, [cameraError, cameraStream, contestId, sessionId]);
 
-    const tick = () => {
-      if (cancelled || sittingOverRef.current) return;
-      const event = presenceUnavailableEvent(contestId);
-      void window.__TAURI__?.core
-        .invoke("log_proctoring_event", { ...event, timestamp: Date.now() })
-        .catch(() => {});
-      timer = setTimeout(tick, nextPresenceEvidenceDelay(Math.random()));
-    };
-
-    // Give the bounded acquisition owner a full sampling interval before
-    // recording absence; a transient null while it starts is not evidence.
-    timer = setTimeout(tick, nextPresenceEvidenceDelay(Math.random()));
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [cameraStream, contestId, sessionId]);
-
-  // ── Periodic presence verification (jittered 30–90 s) ──────────────────────
+  // ── Periodic presence verification (every 5 s) ──────────────────────
   // Samples the live camera with BlazeFace and logs presence_ok /
   // face_missing / multiple_faces proctoring events (thumbnails only on
   // anomalies, see lib/presence-monitor.ts for the retention notes). Uses a
@@ -4538,6 +5017,7 @@ export default function ContestPageClient() {
   // block/grace-period signal), and since the footer stopped reporting
   // presence it drives no candidate-facing UI at all: the sample is logged
   // for the invigilation timeline and nothing else.
+  const presenceVideoRef = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     if (!cameraStream) {
       return;
@@ -4546,35 +5026,41 @@ export default function ContestPageClient() {
     let timer: ReturnType<typeof setTimeout> | null = null;
     let detectorFailed = false;
     let detector: PresenceDetector | null = null;
-    let objectDetector: Awaited<ReturnType<typeof loadObjectDetector>> | null = null;
+    let objectDetector: ObjectDetector | null = null;
     let objectDetectorFailed = false;
-    // Consecutive bad samples, and whether this run of them has been sent.
-    // Reported once per run: a candidate who steps away for two minutes is
-    // one event, not twenty-four.
-    let anomalyStreak = 0;
-    let anomalyReported = false;
+    // The look that is running; it answers whether a person is in the picture.
+    let objectLook: Promise<boolean | null> | null = null;
+    let lookAgain: ReturnType<typeof setTimeout> | undefined;
+    const rules = createCameraRules({ staff: staffEvents, now: () => eventClock().ms, contestId });
     const canvas = document.createElement("canvas");
     // Separate from the presence canvas on purpose: that one is 128x128 for
     // BlazeFace, and the object detector needs a great deal more than that
     // to see a phone at all.
     const objectCanvas = document.createElement("canvas");
 
-    const video = document.createElement("video");
+    // The same camera comes back as a new stream after every mute. One video
+    // serves them all: on Linux each one has to play on until the camera stops.
+    const video =
+      reusablePreview(presenceVideoRef.current, cameraStream) ?? document.createElement("video");
+    presenceVideoRef.current = video;
     video.muted = true;
     video.playsInline = true;
     keepPlaying(video);
-    video.srcObject = cameraStream;
-    void video.play().catch(() => {});
+    showCamera(video, cameraStream);
 
     // A small JPEG for an invigilator to look at, matching the one a
     // presence anomaly attaches. Returns null rather than throwing on a
     // frame the browser will not encode.
-    const thumbnailOf = (source: HTMLVideoElement): string | null => {
+    const thumbnailOf = (
+      source: HTMLVideoElement | HTMLCanvasElement,
+      width: number,
+      height: number
+    ): string | null => {
       try {
-        if (!source.videoWidth || !source.videoHeight) return null;
+        if (!width || !height) return null;
         const thumb = document.createElement("canvas");
         thumb.width = 160;
-        thumb.height = Math.max(1, Math.round((160 * source.videoHeight) / source.videoWidth));
+        thumb.height = Math.max(1, Math.round((160 * height) / width));
         thumb.getContext("2d")?.drawImage(source, 0, 0, thumb.width, thumb.height);
         return thumb.toDataURL("image/jpeg", 0.5);
       } catch {
@@ -4582,218 +5068,156 @@ export default function ContestPageClient() {
       }
     };
 
-    // Whether a run of camera-off / phone-in-frame samples has already been
-    // reported. Same contract as `anomalyReported`: a candidate who leaves a
-    // phone on the desk for ten minutes is one flag, not a hundred and
-    // twenty.
-    let cameraOffReported = false;
-    let objectReported = false;
+    /** One look at a time: the next sample shares the one that still runs. */
+    function lookForObjects(): Promise<boolean | null> {
+      return (objectLook ??= findObjects().finally(() => (objectLook = null)));
+    }
 
-    /**
-     * Record one proctoring event.
-     *
-     * `severity` is what decides whether it also reaches the server. Local
-     * recording is free; a row in `proctor.violations` is a claim about
-     * somebody's exam, and the five-second presence sample is far too noisy
-     * to make one of every tick. Only confirmed anomalies are uploaded, and
-     * each is reported once per run rather than once per sample.
-     */
-    const logPresence = (
-      kind: string,
-      detail: string,
-      payload: Record<string, unknown>,
-      severity?: "info" | "warning" | "critical"
-    ) => {
-      // A sample still in flight when the exit teardown starts.
-      if (sittingOverRef.current) return;
-      // Browser-hosted dev has no Tauri bridge, so every one of these calls
-      // is a no-op there -- which is how phone detection could be debugged
-      // for an hour with the one event that explains it going nowhere.
-      // The console is the timeline when there isn't one.
-      if (!window.__TAURI__) {
-        console.info(`[proctor] ${kind}: ${detail}`, payload);
+    /** Phone detection for one frame. Null: it cannot say who is there. */
+    async function findObjects(): Promise<boolean | null> {
+      if (cancelled || objectDetectorFailed) return null;
+      const unavailable = (error: unknown, reason: string) => {
+        // One attempt. A machine that cannot load this must not
+        // retry every minute for two hours.
+        objectDetectorFailed = true;
+        setObjectHint(null);
+        // Said out loud: a bundle that shipped without the wasm runtime
+        // looked exactly like a room with no phones in it.
+        if (sittingOverRef.current) return;
+        staffEvents.bad("phone", reason, { error: objectMonitorFailure(error) }, true);
+      };
+      try {
+        if (!objectDetector) {
+          try {
+            const loaded = await loadBackgroundObjectDetector();
+            if (cancelled) {
+              loaded.close?.();
+              return null;
+            }
+            objectDetector = loaded;
+          } catch (error) {
+            if (!cancelled) unavailable(error, "start_failed");
+            return null;
+          }
+        }
+        // Switched off while the detector was loading.
+        if (!cameraEnabledRef.current) return null;
+        // Drawn fresh at the detector's own resolution rather than
+        // reusing the 128px presence canvas, which is what kept
+        // this from ever detecting anything.
+        const startedAt = eventClock().ms;
+        const drawn = drawForObjects(video, objectCanvas);
+        const frame = drawn ? await sampleObjects(objectCanvas, objectDetector) : null;
+        if (cancelled || sittingOverRef.current) return null;
+        if (!frame) return null;
+        staffEvents.good("phone");
+        // Every frame, in dev only: the whole candidate list with
+        // scores. This is the difference between "the detector is
+        // dead" and "the phone scored 0.31", which look identical
+        // from the outside and want opposite fixes.
+        if (process.env.NODE_ENV !== "production") {
+          console.debug(
+            "[proctor] objects:",
+            frame.candidates.length
+              ? frame.candidates.map((c) => `${c.label} ${c.score.toFixed(2)}`).join(", ")
+              : "(nothing above the detector threshold)"
+          );
+        }
+        // The picture is the very frame that was looked at.
+        const { flagged, again } = rules.phone(frame.found, () =>
+          thumbnailOf(objectCanvas, objectCanvas.width, objectCanvas.height)
+        );
+        // Told to the candidate as well as logged. Cleared as
+        // soon as a later sample is clean, the same way the
+        // presence border is: the banner tracks the frame, so
+        // moving the phone off the desk takes it away.
+        setObjectHint(flagged && cameraEnabledRef.current ? (frame.found?.label ?? null) : null);
+        clearTimeout(lookAgain);
+        if (again && eventClock().ms - startedAt <= QUICK_LOOK_MS)
+          lookAgain = setTimeout(() => void lookForObjects(), LOOK_AGAIN_MS);
+        return frame.person;
+      } catch (error) {
+        // A detector that throws mid-exam is not the candidate's
+        // problem either, but staff see when it is gone for good.
+        if (cancelled || sittingOverRef.current) return null;
+        if (error instanceof ObjectMonitorLost) unavailable(error, "stopped_answering");
+        else staffEvents.bad("phone", "timed_out");
+        return null;
+      }
+    }
+
+    async function lookForFaces(objects: Promise<boolean | null> | null) {
+      if (!detector && !detectorFailed) {
+        try {
+          const loaded = await loadPresenceDetector();
+          if (cancelled) {
+            loaded.dispose?.();
+            return;
+          }
+          detector = loaded;
+        } catch {
+          if (cancelled || sittingOverRef.current) return;
+          detectorFailed = true;
+          staffEvents.bad("face", "start_failed", {}, true);
+        }
+      }
+      if (!detector || cancelled) return;
+      let sample: Awaited<ReturnType<typeof samplePresence>>;
+      try {
+        sample = await samplePresence(video, detector, canvas);
+      } catch {
+        if (!cancelled && !sittingOverRef.current) staffEvents.bad("face", "timed_out");
         return;
       }
+      // Null: there was no picture. The camera check says so.
+      if (!sample || cancelled) return;
+      // Somebody bent over their paper has no face for the camera but is
+      // there. While the other detector loads there is no answer to wait for.
+      const person =
+        sample.status === "face_missing" && objects && objectDetector
+          ? await personWithin(objects)
+          : null;
+      if (cancelled) return;
+      const hidden = faceHidden(sample, person);
+      // Shown on the tile immediately, every sample. The border is
+      // feedback for the candidate -- "the camera cannot see you" is
+      // something they can act on in a second, and most of the time
+      // acting on it is all that was needed.
+      setPresenceStatus(hidden ? "presence_ok" : sample.status);
+      // Advice, not a flag. Most face_missing samples are someone who
+      // has drifted out of shot while thinking, so saying so removes
+      // the false reading at source. Cleared as soon as they are back.
+      setFramingHint(sample.status === "presence_ok" ? sample.framing : "ok");
+      if (sittingOverRef.current) return;
+      staffEvents.good("face");
 
-      // One record, one way out (see `recordProctorSignal`). This used to
-      // write to the native spool and, for anomalies, to the webview queue as
-      // well; both upload to the same route, so each anomaly arrived twice.
-      recordProctorSignal(
-        { kind, severity, detail, evidence: { ...payload, contest_id: contestId } },
-        signalDeps()
-      );
-    };
+      rules.face(sample, person, () => thumbnailOf(video, video.videoWidth, video.videoHeight));
+    }
 
     async function tick() {
       if (cancelled) return;
       try {
         if (!cameraEnabledRef.current) {
-          // Camera is policy-allowed off; attest that no sample was possible
-          // so the organizer timeline has no silent gaps.
-          logPresence(
-            "presence_skipped_camera_off",
-            "presence check skipped: camera disabled by contestant",
-            {},
-            // Once per run. The camera being off is worth a flag; it is not
-            // worth one every five seconds for as long as it stays off.
-            cameraOffReported ? undefined : "warning"
-          );
-          cameraOffReported = true;
+          // The candidate may switch the camera off. Staff read once that no
+          // look was possible, so that the timeline has no silent gap.
+          if (!sittingOverRef.current) staffEvents.bad("camera", "switched_off", {}, true);
           // No frame, so no claim either way. Leaving a stale phone banner
           // up behind a disabled camera would be unanswerable.
           setObjectHint(null);
         } else {
-          cameraOffReported = false;
-          if (!detector && !detectorFailed) {
-            try {
-              const loaded = await loadPresenceDetector();
-              if (cancelled) {
-                loaded.dispose?.();
-                return;
-              }
-              detector = loaded;
-            } catch {
-              if (cancelled) return;
-              detectorFailed = true;
-              logPresence(
-                "presence_monitor_unavailable",
-                "face detector failed to initialise; periodic presence checks disabled",
-                {},
-                "info"
-              );
-            }
+          if (!sittingOverRef.current) {
+            const live = isTrackDelivering(cameraStream?.getVideoTracks()[0]);
+            if (live && isVideoRendering(video)) staffEvents.good("camera");
+            else staffEvents.bad("camera", "stopped_answering");
           }
-          if (detector && !cancelled) {
-            const sample = await samplePresence(video, detector, canvas);
-            if (sample && !cancelled) {
-              // Shown on the tile immediately, every sample. The border is
-              // feedback for the candidate -- "the camera cannot see you" is
-              // something they can act on in a second, and most of the time
-              // acting on it is all that was needed.
-              setPresenceStatus(sample.status);
-
-              // Recorded only once it persists. At a five-second cadence a
-              // glance at the keyboard or a blink caught mid-frame makes one
-              // bad sample, which is noise; ANOMALY_STREAK of them in a row
-              // is fifteen seconds, which is not.
-              if (sample.status === "presence_ok") {
-                anomalyStreak = 0;
-                anomalyReported = false;
-              } else {
-                anomalyStreak += 1;
-                if (anomalyStreak >= ANOMALY_STREAK && !anomalyReported) {
-                  anomalyReported = true;
-                  logPresence(
-                    sample.status,
-                    `presence check: ${sample.faces} face(s) over ${anomalyStreak} samples`,
-                    {
-                      faces: sample.faces,
-                      samples: anomalyStreak,
-                      // A readable frame, not the 96px indicator thumbnail:
-                      // this is the one an invigilator opens.
-                      thumbnail: thumbnailOf(video) ?? sample.thumbnail,
-                      framing: sample.framing,
-                    },
-                    "warning"
-                  );
-                }
-              }
-
-              // Advice, not a flag. Most face_missing samples are someone who
-              // has drifted out of shot while thinking, so saying so removes
-              // the false reading at source. Cleared as soon as they are back.
-              setFramingHint(sample.status === "presence_ok" ? sample.framing : "ok");
-            }
-
-            // Phone detection shares this tick deliberately: the frame is
-            // already drawn and the models never run on the same pass, which
-            // is what keeps the cost off an old laptop's main thread.
-            if (!objectDetectorFailed && !cancelled) {
-              if (!objectDetector) {
-                try {
-                  const loaded = await loadObjectDetector();
-                  if (cancelled) {
-                    loaded.close?.();
-                    return;
-                  }
-                  objectDetector = loaded;
-                } catch {
-                  if (cancelled) return;
-                  // One attempt. A machine that cannot load this must not
-                  // retry every minute for two hours.
-                  objectDetectorFailed = true;
-                  // Said out loud, which it was not before. The presence
-                  // detector logs `presence_monitor_unavailable` when it
-                  // cannot start; this latch was silent, so a bundle that
-                  // shipped without the wasm runtime looked exactly like a
-                  // room with no phones in it.
-                  logPresence(
-                    "object_monitor_unavailable",
-                    "object detector failed to initialise; phone detection disabled",
-                    {},
-                    "info"
-                  );
-                }
-              }
-              if (objectDetector && !cancelled) {
-                try {
-                  // Drawn fresh at the detector's own resolution rather than
-                  // reusing the 128px presence canvas, which is what kept
-                  // this from ever detecting anything.
-                  const drawn = drawForObjects(video, objectCanvas);
-                  const frame = drawn ? sampleObjects(objectCanvas, objectDetector) : null;
-                  const seen = frame?.found ?? null;
-                  // Every frame, in dev only: the whole candidate list with
-                  // scores. This is the difference between "the detector is
-                  // dead" and "the phone scored 0.31", which look identical
-                  // from the outside and want opposite fixes.
-                  if (frame && process.env.NODE_ENV !== "production") {
-                    console.debug(
-                      "[proctor] objects:",
-                      frame.candidates.length
-                        ? frame.candidates.map((c) => `${c.label} ${c.score.toFixed(2)}`).join(", ")
-                        : "(nothing above the detector threshold)"
-                    );
-                  }
-                  if (!cancelled) {
-                    // Told to the candidate as well as logged. Cleared as
-                    // soon as a later sample is clean, the same way the
-                    // presence border is: the banner tracks the frame, so
-                    // moving the phone off the desk takes it away.
-                    setObjectHint(seen ? (seen.label ?? null) : null);
-                  }
-                  if (seen && !cancelled) {
-                    // Advisory, with a thumbnail, for a human to look at. At
-                    // webcam resolution a dark rectangle is a phone, a wallet
-                    // or a calculator case, so this decides nothing.
-                    logPresence(
-                      "object_suspected",
-                      `possible ${seen.label} in frame`,
-                      {
-                        label: seen.label,
-                        score: Number(seen.score.toFixed(3)),
-                        thumbnail: thumbnailOf(video),
-                      },
-                      objectReported ? undefined : "warning"
-                    );
-                    objectReported = true;
-                  } else if (!cancelled) {
-                    // Clean frame: re-arm, so a phone put away and brought
-                    // back out is two flags rather than one.
-                    objectReported = false;
-                  }
-                } catch {
-                  // A detector that throws mid-exam is not the candidate's
-                  // problem either.
-                }
-              }
-            }
-          }
+          // Side by side: the face check keeps its rhythm on a slow computer,
+          // and one of the two goes on where the other cannot run.
+          await lookForFaces(video.readyState >= 2 ? lookForObjects() : null);
         }
       } catch {
         // Sampling must never disturb the exam surface.
       } finally {
-        if (!cancelled && !detectorFailed) schedule();
+        if (!cancelled) schedule();
       }
     }
 
@@ -4817,7 +5241,8 @@ export default function ContestPageClient() {
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
-      video.srcObject = null;
+      clearTimeout(lookAgain);
+      retirePreview(video);
       detector?.dispose?.();
       detector = null;
       objectDetector?.close?.();
@@ -4858,8 +5283,10 @@ export default function ContestPageClient() {
     photoInFlightRef.current = true;
     try {
       const frame = captureFrame(cameraVideoRef.current, undefined, kind);
-      if (!frame) return;
-      await uploadIdentityPhoto(uid, kind, frame, sequence);
+      const sent = frame ? await uploadIdentityPhoto(uid, kind, frame, sequence) : false;
+      if (sittingOverRef.current) return;
+      if (sent) staffEvents.good("photos");
+      else staffEvents.bad("photos", frame ? "unknown" : "device_missing");
     } catch {
       // Deliberately silent. See above.
     } finally {
@@ -4985,7 +5412,7 @@ export default function ContestPageClient() {
 
   // Survives the scan effect re-running when the session id arrives.
   const blockedAppIncidentsRef = useRef<ReturnType<typeof createBlockedAppIncidents> | null>(null);
-  blockedAppIncidentsRef.current ??= createBlockedAppIncidents();
+  blockedAppIncidentsRef.current ??= createBlockedAppIncidents(staffEvents);
   // Periodic process scan, every 5s, log + alert on violation
   useEffect(() => {
     if (!entryReady) return;
@@ -5007,30 +5434,45 @@ export default function ContestPageClient() {
       mstsc: "Remote Desktop",
     };
 
+    /** A scan that failed is no clean look and no fault of the candidate. For a
+     * moment all stays as it was. When it does not come back, staff are told, and
+     * nobody is kept from the exam by a program that may be closed long ago. */
+    const noAnswer = async (reason: string) => {
+      // The desktop side may have met the same failure, and tells it then.
+      staffEvents.tick(await askNativeCoverage(tauriCore));
+      if (sittingOverRef.current) return;
+      staffEvents.bad("programs", reason);
+      if (!staffEvents.isFailing("programs")) return;
+      allowancesRef.current?.stopped([]);
+      setBlockedApps([]);
+      setProctoringOk(true);
+    };
+
     async function scan() {
       if (sittingOverRef.current || processScanInFlightRef.current) return;
       processScanInFlightRef.current = true;
       try {
         const result = await withTimeout(
-          invoke<{ found: string[]; clean: boolean }>("scan_processes"),
+          invoke<ProgramScan>("scan_processes"),
           2500,
           "Process scan timed out"
         );
         // Finish was pressed while the scan ran: the machine is theirs again.
         if (sittingOverRef.current) return;
-        // Server incidents: only under the real session, and marked reported
-        // only once the server took them (see `blocked-app-incidents.ts`).
-        const blocked = !result.clean && result.found.length > 0;
-        const detail = blocked
-          ? result.found
-              .map((f) => f.toLowerCase())
-              .sort()
-              .join(", ")
-          : "";
+        if (couldNotLook(result)) return await noAnswer("unknown");
+        staffEvents.good("programs");
+        const label = (name: string) => prettyName[name.toLowerCase()] ?? name;
+        // No overlay for the programs staff let this candidate in with. For any
+        // other the server is asked now and then whether staff permit it.
+        const found = result.clean ? [] : result.found;
+        const stopping = allowancesRef.current?.stopped(found) ?? found;
+        const permitted = (name: string) => allowancesRef.current?.permits(name) ?? false;
+        // For staff: see `blocked-app-incidents.ts`.
         void blockedAppIncidentsRef.current?.(
           sessionId,
-          detail,
-          result.found.join(", "),
+          result,
+          label,
+          permitted,
           async (session, category, message) =>
             // Keepalive fetch (not beacon) so the auth header is sent.
             (
@@ -5051,29 +5493,18 @@ export default function ContestPageClient() {
               )
             ).ok
         );
-        // The local trace and the overlay follow every change, session or not.
-        const previousDetail = activeViolationDetailRef.current;
-        if (detail !== previousDetail) {
-          activeViolationDetailRef.current = detail;
-          if (previousDetail)
-            await invoke("log_violation", { kind: "blocked_app_resolved", detail: previousDetail });
-          if (blocked)
-            await invoke("log_violation", {
-              kind: "blocked_app_started",
-              detail: result.found.join(", "),
-            });
-        }
-        setBlockedApps(blocked ? result.found.map((f) => prettyName[f.toLowerCase()] ?? f) : []);
-        setProctoringOk(!blocked);
-      } catch {
-        // Tauri not available or scan timed out; keep the last known state.
+        setBlockedApps(stopping.map(label));
+        setProctoringOk(stopping.length === 0);
+      } catch (error) {
+        if (!sittingOverRef.current)
+          await noAnswer(String(error).includes("timed out") ? "timed_out" : "start_failed");
       } finally {
         processScanInFlightRef.current = false;
       }
     }
 
     void scan();
-    const id = setInterval(() => void scan(), 5000);
+    const id = setInterval(() => void scan(), PROGRAM_SCAN_MS);
     return () => clearInterval(id);
   }, [contestId, sessionId, entryReady]);
 
@@ -5105,44 +5536,49 @@ export default function ContestPageClient() {
     };
   }, []);
 
-  // Focus-loss proctoring, when the locked window is hidden/blurred (alt-tab,
-  // minimize, another window, virtual-desktop switch), log a violation. This is
-  // the immediate signal; a native backstop exists elsewhere. Debounced so one
-  // switch (which can fire both blur and visibilitychange) logs at most once.
+  // The exam window was left (alt-tab, minimize, another window, another virtual
+  // desktop). One leaving is one event: the desktop side tells it where it can,
+  // and this page where nothing came from there.
   useEffect(() => {
     if (!entryReady) return;
-    const reportFocusLoss = (detail: "document_hidden" | "window_blur") => {
-      // The candidate's own machine again: the device has been released.
-      if (sittingOverRef.current) return;
-      const now = Date.now();
-      if (now - lastFocusLossRef.current < 1000) return;
-      lastFocusLossRef.current = now;
-      // Leaving the exam window is the least ambiguous signal this app
-      // produces. Recorded once: it used to go to the native spool and to
-      // the webview queue, and both upload, so one alt-tab was two flags.
-      recordProctorSignal(
-        {
-          kind: "focus_loss",
-          severity: "warning",
-          detail,
-          evidence: { source: detail, contest_id: contestId },
-        },
-        signalDeps()
-      );
-    };
-
+    const leave = createFocusLeave({
+      session: currentViolationSession,
+      now: eventClock,
+      record: ({ evidence, sentence, ...event }) =>
+        recordProctorSignal(
+          { ...event, detail: sentence, evidence: { ...evidence, contest_id: contestId } },
+          signalDeps()
+        ),
+      storage: window.localStorage,
+    });
+    focusLeaveRef.current = leave;
     const onVisibilityChange = () => {
-      if (document.hidden) reportFocusLoss("document_hidden");
+      // The candidate's own machine again: the device has been released.
+      if (sittingOverRef.current || staffEvents.isOver()) return;
+      if (document.hidden) leave.left("document_hidden");
+      else if (document.hasFocus()) leave.back();
     };
-    const onBlur = () => reportFocusLoss("window_blur");
+    const onBlur = () => {
+      if (!sittingOverRef.current && !staffEvents.isOver()) leave.left("window_blur");
+    };
+    const onFocus = () => leave.back();
+    const unlisten = window.__TAURI__
+      ? listen<{ kind?: string }>("lockdown-event", (event) => {
+          if (nativeStreamArmed(sessionId)) leave.native(event?.kind);
+        })
+      : null;
 
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      leave.close();
+      void unlisten?.then((stop) => stop()).catch(() => {});
     };
-  }, [entryReady]);
+  }, [contestId, entryReady, sessionId]);
 
   // Statement copy proctoring (F6), copying *out of the problem statement* is a
   // weak cheating signal (e.g. pasting it into an external tool), so log it as a
@@ -5158,7 +5594,7 @@ export default function ContestPageClient() {
       const anchorEl = anchor instanceof Element ? anchor : (anchor?.parentElement ?? null);
       if (!anchorEl?.closest(".pb-body")) return;
 
-      const now = Date.now();
+      const now = performance.now();
       if (now - lastStatementCopyRef.current < 1000) return;
       lastStatementCopyRef.current = now;
 
@@ -5166,7 +5602,7 @@ export default function ContestPageClient() {
         {
           kind: "clipboard_copy",
           severity: "warning",
-          detail: `Statement ${verb}`,
+          detail: `Statement text was ${verb === "copy" ? "copied" : "cut"}.`,
           evidence: {
             source: "statement",
             length: String(selection).length,
@@ -5274,6 +5710,40 @@ export default function ContestPageClient() {
     sessionId,
   ]);
 
+  // For a corrected paper: what the editor holds, not what was last stored.
+  screenDraftRef.current = (id) => {
+    const latest = latestActiveDraftRef.current;
+    const live = latest?.sessionId === sessionId && latest.questionId === id ? latest : null;
+    const files = live?.files ?? questionFiles[id];
+    if (!files) return null;
+    return {
+      workspace: {
+        files,
+        activeFileId: live?.fileId ?? questionActiveFile[id] ?? files[0]?.id ?? "",
+        entrypoint: live?.entrypoint ?? questionEntrypoints[id],
+        language: live?.language ?? savedAnswers[id]?.language ?? toLanguageId(selectedLanguage),
+        recovered: false,
+        superseded: false,
+      },
+      kept: keptDrafts[id] ?? null,
+    };
+  };
+
+  // What the editor holds for a problem, in the form of a device buffer.
+  function editorDraft(questionId: string): BufferedAnswer | null {
+    const draft = screenDraftRef.current(questionId)?.workspace;
+    if (!draft) return null;
+    const multiFile = questions.find((q) => q.id === questionId)?.multi_file_enabled === true;
+    return {
+      language: draft.language,
+      files: draft.files,
+      activeFileId: draft.activeFileId,
+      ...(multiFile && draft.entrypoint ? { entrypoint: draft.entrypoint } : {}),
+      savedAtMs: 0,
+      revision: draftRevisionsRef.current[questionId] ?? 0,
+    };
+  }
+
   // The local buffer is the only persistence. Written on every change rather
   // than debounced: a localStorage write costs nothing, and the debounce only
   // ever existed to rate-limit the network call that no longer happens.
@@ -5299,6 +5769,19 @@ export default function ContestPageClient() {
     [problemSections]
   );
   const activeProblemTab = availableProblemTabs.includes(problemTab) ? problemTab : "statement";
+  // Loaded as soon as the page is there, long before there is a paper. If that
+  // failed, the next problem tries again.
+  const [mathReady, setMathReady] = useState(isMathLoaded);
+  useEffect(() => {
+    if (mathReady) return;
+    let left = false;
+    void loadMath().then(() => {
+      if (!left) setMathReady(isMathLoaded());
+    });
+    return () => {
+      left = true;
+    };
+  }, [mathReady, activeQ]);
   const parsedProblemHtml = useMemo(
     () =>
       parseDescription(
@@ -5308,9 +5791,11 @@ export default function ContestPageClient() {
               statementPath: currentQuestion.cxxprobe.statement.path,
               assets: currentQuestion.cxxprobe.assets,
             }
-          : undefined
+          : undefined,
+        { latexCode: currentQuestion?.judge_engine === "cp" }
       ),
-    [activeProblemTab, currentDescriptionMd, currentQuestion, problemSections]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- drawn again with the formulas
+    [activeProblemTab, currentDescriptionMd, currentQuestion, problemSections, mathReady]
   );
   const problemBodyHtml = useMemo(
     () => enhanceSampleBlocks(parsedProblemHtml, copiedSampleKey),
@@ -5403,7 +5888,7 @@ export default function ContestPageClient() {
       replayArmed(
         staleReplayConfirmedRef.current?.key,
         keptRetryRecord(
-          localStorage,
+          retryStore,
           sessionId,
           currentQId,
           acknowledgedSubmitKeysRef.current,
@@ -5671,6 +6156,57 @@ export default function ContestPageClient() {
     submissionsByQuestion,
     unsavedOnDevice,
   ]);
+  // ICPC and IOI: the rules on screen, and an IOI candidate's best scores. The
+  // board counts the best single submission, not the latest one.
+  const classic = classicMode(contest?.scoring, questions);
+  const penaltyMinutes = contest?.scoring?.penaltyMinutes ?? null;
+  const rules = useMemo(
+    () =>
+      classic.mode
+        ? [...contestRules(classic.mode, classic.confirmed, penaltyMinutes), NOT_AUTO_SUBMITTED]
+        : undefined,
+    [classic.mode, classic.confirmed, penaltyMinutes]
+  );
+  const historyKnown =
+    submissionHistoryStatus === "available" || submissionHistoryStatus === "stale";
+  const showScores = classic.mode === "ioi" && historyKnown;
+  const bestScores = useMemo(
+    () =>
+      Object.fromEntries(
+        showScores ? questions.map((q) => [q.id, bestScore(submissionsByQuestion[q.id] ?? [])]) : []
+      ),
+    [showScores, questions, submissionsByQuestion]
+  );
+  const railStatus = useMemo(() => {
+    if (!showScores) return questionStatusMap;
+    return Object.fromEntries(
+      questions.map((q) => {
+        const status = questionStatusMap[q.id];
+        const best = bestScores[q.id];
+        if (!best) return [q.id, status];
+        const points = outOf(best.score, q.points);
+        // Partial points are a result, not a fault to review.
+        return [
+          q.id,
+          status.shortLabel === "Review" && best.score > 0
+            ? { ...status, label: `Best score ${points}`, shortLabel: "Partial", points }
+            : { ...status, label: `${status.label}, best score ${points}`, points },
+        ];
+      })
+    );
+  }, [showScores, questionStatusMap, bestScores, questions]);
+  const totalScore = showScores
+    ? outOf(
+        questions.reduce((sum, q) => sum + (bestScores[q.id]?.score ?? 0), 0),
+        questions.reduce((sum, q) => sum + (q.points ?? 0), 0)
+      )
+    : null;
+  const notSubmitted = historyKnown
+    ? questions
+        .map((q, i) => (submissionsByQuestion[q.id]?.length ? "" : problemLetter(q, i)))
+        .filter(Boolean)
+        .join(", ")
+    : null;
   const attemptedQuestionCount = questions.filter(
     (q) => (submissionsByQuestion[q.id] ?? []).length > 0
   ).length;
@@ -5902,8 +6438,13 @@ export default function ContestPageClient() {
   // unlocked direct-entry back to onboarding, render a neutral securing screen.
   // Never flash the contest UI before lockdown is confirmed engaged.
   if (!entryReady && timeUpState === "idle") {
+    const waiting = paperWait && paperWaitCopy(paperWait.progress);
     return (
-      <BootScreen label="Securing session…" onExit={() => void redirectAfterRelease("/home")} />
+      <BootScreen
+        label={waiting?.label ?? "Securing session…"}
+        detail={waiting?.detail}
+        onExit={() => void redirectAfterRelease("/home")}
+      />
     );
   }
 
@@ -6041,7 +6582,7 @@ export default function ContestPageClient() {
     );
 
   if (loading && !renderTeamLobby) {
-    const phase = entryWaitPhase(bootWaitedMs);
+    const phase = paperWait ? paperWaitCopy(paperWait.progress) : entryWaitPhase(bootWaitedMs);
     return withHelp(
       <BootScreen
         label={phase.label}
@@ -6171,6 +6712,7 @@ export default function ContestPageClient() {
               </>
             }
             contest={contest}
+            rules={rules}
             clock={clock}
             handleContestExpiry={onContestExpiry}
             setShowSupportModal={setShowSupportChat}
@@ -6195,6 +6737,9 @@ export default function ContestPageClient() {
               hasAccepted: (submissionsByQuestion[q.id] ?? []).some(
                 (sub) => (sub.final_verdict ?? sub.status) === "AC"
               ),
+              bestScore: bestScores[q.id]
+                ? outOf(bestScores[q.id]!.score, questions.find((x) => x.id === q.id)?.points)
+                : undefined,
             }))}
             finishDraftStatus={
               unsavedOnDevice.length
@@ -6330,7 +6875,8 @@ export default function ContestPageClient() {
                   switchQuestion={onSwitchQuestion}
                   sidebarCollapsed={sidebarCollapsed}
                   setSidebarCollapsed={setSidebarCollapsed}
-                  questionStatusMap={questionStatusMap}
+                  questionStatusMap={railStatus}
+                  totalScore={totalScore}
                   acceptedQuestionCount={acceptedQuestionCount}
                   cameraPreviewAvailable={Boolean(cameraStream ?? cameraError)}
                   cameraPreviewVisible={!cameraCollapsed && Boolean(cameraStream ?? cameraError)}
@@ -6380,6 +6926,9 @@ export default function ContestPageClient() {
                   activeQ={activeQ}
                   problemBodyHtml={problemBodyHtml}
                   handleProblemBodyClick={handleProblemBodyClick}
+                  classicMode={classic.mode}
+                  rulesConfirmed={classic.confirmed}
+                  penaltyMinutes={penaltyMinutes}
                 />
                 <WorkspaceResizeHandle
                   className="contest-splitter"
@@ -6466,6 +7015,13 @@ export default function ContestPageClient() {
                       container="section"
                       title="Your code is not saved"
                       description={`This device refused to store your draft (storage full or blocked). Your code is still in the editor: do not reload or close this window. Saving is retried on every change.${Object.keys(keptDrafts).length ? " Discarding kept copies of your code frees space on this device." : ""}`}
+                    />
+                  )}
+                  {classic.mode && !editorLocked && (
+                    <SubmitReminder
+                      clock={clock}
+                      announceAtStart={classic.confirmed}
+                      notSubmitted={notSubmitted}
                     />
                   )}
                   <EditorPanel
@@ -6557,6 +7113,9 @@ export default function ContestPageClient() {
                  need to -- the candidate is reading both a few inches up. */
                     sampleExamples={questions[activeQ]?.samples}
                     cpInteractive={Boolean(questions[activeQ]?.cp?.interactive)}
+                    sampleTests={questions[activeQ]?.cp?.sample_tests}
+                    bestScore={bestScores[activeQLabel]}
+                    worth={questions[activeQ]?.points}
                     sampleTestCount={questions[activeQ]?.cp?.sample_count ?? 0}
                     cpScoring={
                       questions[activeQ]?.judge_engine === "cp"
@@ -6810,12 +7369,7 @@ export default function ContestPageClient() {
                 The server acknowledged that this session is finished. Check results status for your
                 scored submissions.
               </Text>
-              {finalDraftSaved && (
-                <Text color="secondary">
-                  Your final draft is saved on this device. A local draft is not a scored
-                  submission.
-                </Text>
-              )}
+              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
               {submitWarning && (
                 <Banner
                   status="warning"
@@ -6836,12 +7390,7 @@ export default function ContestPageClient() {
                 finish. Everything you submitted before the end is recorded and safe. Check results
                 status for your scored submissions.
               </Text>
-              {finalDraftSaved && (
-                <Text color="secondary">
-                  Your final draft is saved on this device. A local draft is not a scored
-                  submission.
-                </Text>
-              )}
+              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
               {submitWarning && (
                 <Banner
                   status="warning"
@@ -6861,6 +7410,14 @@ export default function ContestPageClient() {
                 nothing. Work you submitted before then is recorded. Ask an invigilator if you have
                 questions.
               </Text>
+              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
+              {submitWarning && (
+                <Banner
+                  status="warning"
+                  title="Latest draft save not confirmed"
+                  description={submitWarning}
+                />
+              )}
             </VStack>
           )}
           {timeUpState === "running" && (

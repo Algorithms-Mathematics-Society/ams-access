@@ -12,8 +12,11 @@ import type { ContestMeta } from "./questions";
 export const ContestInformation = memo(function ContestInformation({
   contest,
   suspended,
+  rules = [],
 }: {
   contest: ContestMeta | null;
+  /** ICPC and IOI contests only: see `contestRules`. */
+  rules?: readonly string[];
   suspended: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -85,6 +88,14 @@ export const ContestInformation = memo(function ContestInformation({
               </Text>
               {clockMessage && <Text role="status">{clockMessage}</Text>}
             </VStack>
+            {rules.length > 0 && (
+              <VStack gap={2}>
+                <Heading level={3}>Scoring</Heading>
+                {rules.map((rule) => (
+                  <Text key={rule}>{rule}</Text>
+                ))}
+              </VStack>
+            )}
           </VStack>
         </AccessDialog>
       )}

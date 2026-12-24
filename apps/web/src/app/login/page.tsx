@@ -1,11 +1,12 @@
 "use client";
 
 /**
- * Sign-in, by handle.
+ * Sign-in, by email code or by handle.
  *
- * Candidates use organizer-issued credentials rather than an email OTP.
- * The app does not require a candidate mailbox: organizers can hand out
- * printed slips or distribute the same handle and password by email.
+ * When the server offers it, a registered candidate types their email and a
+ * one-time code (`EmailSignIn`). Organizer-issued credentials always work too,
+ * and are the only form against a server that does not offer codes: organizers
+ * can hand out printed slips or send the same handle and password by email.
  *
  * Credentials are contest-scoped, so a successful sign-in already says which
  * contest this is. Nothing here asks for a session code.
@@ -25,17 +26,29 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { AccessLogo } from "@/components/AccessLogo";
 import { invoke } from "@ams/api-client";
 import { describeUnreachable } from "@/lib/network-error";
-import { ProctorApiError, studentLogin } from "@/lib/proctor-api";
-import { DEFAULT_DOWNLOAD_URL } from "@/lib/client-update";
+import { ProctorApiError, studentLogin, type LoginResult } from "@/lib/proctor-api";
+import { DEFAULT_DOWNLOAD_URL, fetchClientVersion, knownEmailSignIn } from "@/lib/client-update";
+import { watchEmailSignIn } from "@/lib/email-sign-in-offer";
+import { resolveApiBase } from "@/lib/api-base";
 import { openExternal } from "@/lib/open-external";
 import { UpdateRequiredDialog } from "./UpdateRequiredDialog";
 import { BrandPane } from "./components/BrandPane";
+import { EmailSignIn } from "./components/EmailSignIn";
 import { SlipForm } from "./components/SlipForm";
 import styles from "./login.module.css";
 import { LOGIN_NOTICE_TEXT, takeLoginNotice } from "@/lib/login-notice";
 
+/** How long a slow server may hold back the form. */
+const OFFER_WAIT_MS = 3_000;
+
 export default function LoginPage() {
   const router = useRouter();
+
+  // Null until the server has said. The launch screen has usually asked already.
+  const [emailOffered, setEmailOffered] = useState(knownEmailSignIn);
+  const [method, setMethod] = useState<"email" | "password" | null>(() =>
+    emailOffered === null ? null : emailOffered ? "email" : "password"
+  );
 
   const [loginId, setLoginId] = useState("");
   const [password, setPassword] = useState("");
@@ -60,6 +73,24 @@ export default function LoginPage() {
     const notice = takeLoginNotice();
     if (notice) setError(LOGIN_NOTICE_TEXT[notice]);
   }, []);
+  useEffect(() => {
+    if (emailOffered !== null) return;
+    const settle = (next: "email" | "password") => setMethod((current) => current ?? next);
+    const slow = setTimeout(() => settle("password"), OFFER_WAIT_MS);
+    const stop = watchEmailSignIn(
+      (offered) => {
+        // Once a form is up it stays up: an answer that arrives later only
+        // adds the other way in, never swaps the fields under their hands.
+        settle(offered ? "email" : "password");
+        if (offered !== null) setEmailOffered(offered);
+      },
+      { ask: () => fetchClientVersion(resolveApiBase()) }
+    );
+    return () => {
+      clearTimeout(slow);
+      stop();
+    };
+  }, [emailOffered]);
   useEffect(() => {
     if (!coolingDown) return;
     const timer = setInterval(() => {
@@ -100,38 +131,7 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      const result = await studentLogin(loginId, password);
-
-      // Optional presentation metadata must not turn successful authentication
-      // into a sign-in error. Required session/draft persistence is checked at entry.
-      const metadata = [
-        [STORAGE_KEYS.DISPLAY_NAME, result.user.display_name],
-        ...(result.contest
-          ? [
-              [STORAGE_KEYS.ACTIVE_CONTEST, result.contest.uid],
-              [STORAGE_KEYS.ACTIVE_CONTEST_TITLE, result.contest.title],
-            ]
-          : []),
-      ];
-      for (const [key, value] of metadata) {
-        try {
-          localStorage.setItem(key, value);
-        } catch {
-          // Home can render without these labels; authentication already succeeded.
-        }
-      }
-      if (!result.contest) {
-        // No contest named: drop the last sign-in's, which may be someone else's.
-        for (const key of [STORAGE_KEYS.ACTIVE_CONTEST, STORAGE_KEYS.ACTIVE_CONTEST_TITLE]) {
-          try {
-            localStorage.removeItem(key);
-          } catch {
-            // As above: a label, not authentication.
-          }
-        }
-      }
-
-      router.push("/home");
+      finishSignIn(await studentLogin(loginId, password));
     } catch (caught) {
       loginInFlightRef.current = false;
       setLoading(false);
@@ -141,16 +141,8 @@ export default function LoginPage() {
       }
 
       if (caught.needsUpgrade) {
-        // The one error where telling them exactly what to do is the whole
-        // point: a version mismatch is unfixable from inside the app, so give
-        // them the server's download link rather than a sentence about it.
-        const { min_version, download_url } = caught.detail ?? {};
         setError(caught.message);
-        setUpgrade({
-          version: typeof min_version === "string" ? min_version : "",
-          url:
-            typeof download_url === "string" && download_url ? download_url : DEFAULT_DOWNLOAD_URL,
-        });
+        showUpgrade(caught);
         return;
       }
       const wait = caught.retryAfterSeconds;
@@ -168,16 +160,7 @@ export default function LoginPage() {
         });
         setError(message);
         setDiagnostic(diagnostic);
-        // Leave a trace. Login failures previously produced nothing: no
-        // console line, no violation, no proctoring event. This writes
-        // straight to the local JSONL spool, which needs no session, and is
-        // uploaded once one exists.
-        void invoke("log_proctoring_event", {
-          kind: "api_unreachable",
-          detail: diagnostic,
-          timestamp: Date.now(),
-          payload: { api_base: caught.detail?.api_base ?? null, code: caught.code, phase: "login" },
-        }).catch(() => {});
+        logUnreachable(caught);
         return;
       }
       if (caught.status === 429) {
@@ -195,6 +178,63 @@ export default function LoginPage() {
       // would lose the difference at exactly the moment it matters.
       setError(caught.message);
     }
+  }
+
+  function finishSignIn(result: LoginResult) {
+    // Optional presentation metadata must not turn successful authentication
+    // into a sign-in error. Required session/draft persistence is checked at entry.
+    const metadata = [
+      [STORAGE_KEYS.DISPLAY_NAME, result.user.display_name],
+      ...(result.contest
+        ? [
+            [STORAGE_KEYS.ACTIVE_CONTEST, result.contest.uid],
+            [STORAGE_KEYS.ACTIVE_CONTEST_TITLE, result.contest.title],
+          ]
+        : []),
+    ];
+    for (const [key, value] of metadata) {
+      try {
+        localStorage.setItem(key, value);
+      } catch {
+        // Home can render without these labels; authentication already succeeded.
+      }
+    }
+    if (!result.contest) {
+      // No contest named: drop the last sign-in's, which may be someone else's.
+      for (const key of [STORAGE_KEYS.ACTIVE_CONTEST, STORAGE_KEYS.ACTIVE_CONTEST_TITLE]) {
+        try {
+          localStorage.removeItem(key);
+        } catch {
+          // As above: a label, not authentication.
+        }
+      }
+    }
+
+    router.push("/home");
+  }
+
+  function showUpgrade(refused: ProctorApiError) {
+    // The one error where telling them exactly what to do is the whole
+    // point: a version mismatch is unfixable from inside the app, so give
+    // them the server's download link rather than a sentence about it.
+    const { min_version, download_url } = refused.detail ?? {};
+    setUpgrade({
+      version: typeof min_version === "string" ? min_version : "",
+      url: typeof download_url === "string" && download_url ? download_url : DEFAULT_DOWNLOAD_URL,
+    });
+  }
+
+  // Leave a trace. Login failures previously produced nothing: no console
+  // line, no violation, no proctoring event. This writes straight to the
+  // local JSONL spool, which needs no session, and is uploaded once one exists.
+  function logUnreachable(failure: ProctorApiError) {
+    const apiBase = failure.detail?.api_base;
+    void invoke("log_proctoring_event", {
+      kind: "api_unreachable",
+      detail: describeUnreachable({ code: failure.code, apiBase }).diagnostic,
+      timestamp: Date.now(),
+      payload: { api_base: apiBase ?? null, code: failure.code, phase: "login" },
+    }).catch(() => {});
   }
 
   // Frame budget: 400px form + 400px guidance + 80px gutter on desktop.
@@ -248,27 +288,73 @@ export default function LoginPage() {
                 marginInline: "auto",
               }}
             >
-              <VStack gap={2}>
-                <Heading level={1} id="login-heading">
-                  Sign in
-                </Heading>
-                <Text color="secondary">
-                  Use the details from your email or printed sign-in slip.
-                </Text>
-              </VStack>
+              {method === null ? (
+                <VStack gap={2}>
+                  <Heading level={1} id="login-heading">
+                    Sign in
+                  </Heading>
+                  <Text as="p" color="secondary" role="status">
+                    Getting sign-in ready…
+                  </Text>
+                </VStack>
+              ) : method === "email" ? (
+                <EmailSignIn
+                  notice={error}
+                  onSignedIn={finishSignIn}
+                  onUpgrade={showUpgrade}
+                  onUnreachable={logUnreachable}
+                  onUnavailable={() => {
+                    setEmailOffered(false);
+                    setMethod("password");
+                    setError(
+                      "Signing in by email isn’t available right now. Use your login ID and password, or ask staff for help."
+                    );
+                  }}
+                  onUsePassword={() => {
+                    setError(null);
+                    setMethod("password");
+                  }}
+                />
+              ) : (
+                <>
+                  <VStack gap={2}>
+                    <Heading level={1} id="login-heading">
+                      Sign in
+                    </Heading>
+                    <Text color="secondary">
+                      Use the details from your email or printed sign-in slip.
+                    </Text>
+                  </VStack>
 
-              <SlipForm
-                loginId={loginId}
-                setLoginId={setLoginId}
-                password={password}
-                setPassword={setPassword}
-                loading={loading}
-                cooldownSeconds={cooldownSeconds}
-                error={error}
-                invalidField={invalidField}
-                diagnostic={diagnostic}
-                onSubmit={handleSubmit}
-              />
+                  <SlipForm
+                    loginId={loginId}
+                    setLoginId={setLoginId}
+                    password={password}
+                    setPassword={setPassword}
+                    loading={loading}
+                    cooldownSeconds={cooldownSeconds}
+                    error={error}
+                    invalidField={invalidField}
+                    diagnostic={diagnostic}
+                    onSubmit={handleSubmit}
+                  />
+                  {emailOffered && (
+                    <Button
+                      type="button"
+                      label="Use your email instead"
+                      variant="ghost"
+                      width="100%"
+                      isDisabled={loading}
+                      onClick={() => {
+                        setError(null);
+                        setDiagnostic(null);
+                        setInvalidField(null);
+                        setMethod("email");
+                      }}
+                    />
+                  )}
+                </>
+              )}
 
               <Text type="supporting">
                 This exam is proctored. After signing in, you’ll set up your camera and check your
@@ -278,7 +364,11 @@ export default function LoginPage() {
               <Divider />
               <VStack gap={3} align="start">
                 {/* Credentials can be reissued by an invigilator, not recovered here. */}
-                <Text type="supporting">Lost your details? An invigilator can reissue them.</Text>
+                <Text type="supporting">
+                  {method === "email"
+                    ? "Not registered with this email? Try another, or get help."
+                    : "Lost your details? An invigilator can reissue them."}
+                </Text>
                 <Button
                   type="button"
                   label="Can't sign in? Get help"
@@ -288,7 +378,7 @@ export default function LoginPage() {
               </VStack>
             </VStack>
           </VStack>
-          <BrandPane />
+          <BrandPane emailFirst={method === "email"} />
         </HStack>
       </VStack>
 

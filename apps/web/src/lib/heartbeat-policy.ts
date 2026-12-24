@@ -13,6 +13,8 @@
  * matches the resilience bar: survive minutes offline, never lose typed code.
  */
 
+import { jitteredDelayMs } from "./retry-jitter.ts";
+
 export type HeartbeatState = {
   consecutiveFailures: number;
   lastOkAtMs: number | null;
@@ -45,6 +47,38 @@ export function connectionLevel(state: HeartbeatState): ConnectionLevel {
   if (state.consecutiveFailures >= LOCK_AFTER_FAILURES) return "offline";
   if (state.consecutiveFailures >= DEGRADED_AFTER_FAILURES) return "degraded";
   return "online";
+}
+
+/**
+ * How long after a missed beat to try again, in ms.
+ *
+ * The room is blocked from 12 seconds after the first miss until a beat
+ * succeeds, so it does not wait for the next minute's: it asks again after 5
+ * to 10 seconds, for as long as it takes. `tries` counts the quick retries
+ * already made since the last success.
+ *
+ * A server that answers but refuses (429, 503, any 4xx) is up, and a hall
+ * asking again would keep it busy or change nothing: the random part then
+ * doubles to at most 15 seconds. Its Retry-After is a floor, with the random
+ * part on top so that a hall told the same number does not return together.
+ * It counts up to a minute, because the minute's own beat goes out anyway.
+ */
+export function heartbeatRetryMs(
+  tries: number,
+  missed: { status: number; retryAfterSeconds?: number } | null,
+  random: () => number = Math.random
+): number {
+  const status = missed?.status ?? 0;
+  const refused = status === 503 || (status >= 400 && status < 500);
+  return (
+    Math.min(missed?.retryAfterSeconds ?? 0, 60) * 1000 +
+    jitteredDelayMs(refused ? tries : 0, {
+      baseMs: 5_000,
+      capMs: 15_000,
+      floorMs: 5_000,
+      random,
+    })
+  );
 }
 
 /** A known browser disconnection blocks immediately. Server silence blocks

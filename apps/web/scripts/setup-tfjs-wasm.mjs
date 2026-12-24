@@ -2,12 +2,13 @@
 /**
  * Copy TF.js WASM backend binaries to public/tfjs-wasm/.
  *
- * The three WASM variants (plain / simd / threaded-simd) must be served as
- * static files so TF.js can load them at runtime without a network request.
- * TF.js auto-selects the fastest variant supported by the environment:
- *   threaded-simd  → fastest, requires SharedArrayBuffer
- *   simd           → ~25–50 ms/frame for BlazeFace (vs 200–900 ms on CPU)
- *   plain          → safe fallback for older CPUs
+ * The WASM variants must be served as static files so TF.js can load them at
+ * runtime without a network request. TF.js takes the one the web view supports:
+ *   simd   → 20-40 ms for each look at a face
+ *   plain  → macOS 12 to 13.2, whose WebKit has no SIMD
+ * The third variant, threaded-simd, is left out: it needs SharedArrayBuffer,
+ * which a page has only with isolation headers, and we send none. The face
+ * detector also switches threads off itself (src/lib/presence-monitor.ts).
  *
  * The copy is idempotent, files are only written when the source differs
  * (size + SHA-256 check), so re-runs are fast.
@@ -16,7 +17,15 @@
  *   node scripts/setup-tfjs-wasm.mjs          # always run
  *   node scripts/setup-tfjs-wasm.mjs --check  # exit 1 if public/ is stale
  */
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "fs";
 import { createHash } from "crypto";
 import { dirname, join, relative } from "path";
 import { fileURLToPath } from "url";
@@ -70,7 +79,9 @@ if (!src) {
   process.exit(1);
 }
 
-const wasmFiles = readdirSync(src).filter((f) => f.endsWith(".wasm"));
+const wasmFiles = readdirSync(src).filter((f) => f.endsWith(".wasm") && !f.includes("threaded"));
+// From before it was left out; it would still go into the app.
+const unused = join(dest, "tfjs-backend-wasm-threaded-simd.wasm");
 if (wasmFiles.length === 0) {
   console.error(`ERROR: No .wasm files found in ${src}`);
   process.exit(1);
@@ -78,6 +89,7 @@ if (wasmFiles.length === 0) {
 
 if (checkOnly) {
   const stale = wasmFiles.filter((f) => !isIdentical(join(src, f), join(dest, f)));
+  if (existsSync(unused)) stale.push(unused);
   if (stale.length > 0) {
     console.error(
       `TF.js WASM check: ${stale.length} stale file(s). Run node scripts/setup-tfjs-wasm.mjs`
@@ -89,6 +101,7 @@ if (checkOnly) {
 }
 
 mkdirSync(dest, { recursive: true });
+rmSync(unused, { force: true });
 let copied = 0;
 let skipped = 0;
 

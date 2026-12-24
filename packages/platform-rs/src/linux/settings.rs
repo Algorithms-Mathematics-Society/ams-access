@@ -1,4 +1,4 @@
-//! Bounded CLI writes and explicit GSettings user-value snapshots. No desktop mutation in tests.
+//! Bounded writes and explicit GSettings user-value snapshots. No desktop mutation in tests.
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -136,14 +136,37 @@ impl<R: FnMut(&str, &[&str]) -> Option<String>> Settings<R> {
         {
             return false;
         }
-        if (self.run)("gsettings", &["set", schema, key, &snapshot.applied]).is_none() {
+        (self.run)("gsettings", &["set", schema, key, &snapshot.applied]).is_some()
+            && self.is_applied(schema, key, saved)
+    }
+    /// Whether the setting has the value of the lockdown right now.
+    pub(super) fn is_applied(&mut self, schema: &str, key: &str, saved: &str) -> bool {
+        let Some(snapshot) = saved
+            .strip_prefix(PREFIX)
+            .and_then(|s| serde_json::from_str::<Snapshot>(s).ok())
+        else {
             return false;
-        }
+        };
         self.effective(schema, key)
             .is_some_and(|s| equivalent(&s, &snapshot.applied))
             && self
                 .user(schema, key)
-                .is_some_and(|s| same_user(&s, &applied))
+                .is_some_and(|s| same_user(&s, &Some(snapshot.applied)))
+    }
+    /// Whether the lockdown has nothing left to put back here: the setting has
+    /// its value from before, or one that somebody else chose since.
+    pub(super) fn is_back(&mut self, schema: &str, key: &str, saved: &str) -> bool {
+        let Some(raw) = saved.strip_prefix(PREFIX) else {
+            return self
+                .effective(schema, key)
+                .is_some_and(|s| equivalent(&s, saved));
+        };
+        let Ok(snapshot) = serde_json::from_str::<Snapshot>(raw) else {
+            return false;
+        };
+        self.user(schema, key).is_some_and(|user| {
+            same_user(&user, &snapshot.user) || !same_user(&user, &Some(snapshot.applied))
+        })
     }
     pub(super) fn restore(&mut self, schema: &str, key: &str, saved: &str) -> bool {
         let Some(raw) = saved.strip_prefix(PREFIX) else {
@@ -176,14 +199,14 @@ impl<R: FnMut(&str, &[&str]) -> Option<String>> Settings<R> {
             eprintln!("[ams][kb] external edit resolves recovery entry {schema}/{key}");
             return true;
         }
-        let wrote = match &snapshot.user {
+        // The value decides, not the answer of the program: on a busy computer
+        // it can run out of time after the write has arrived.
+        let _ = match &snapshot.user {
             Some(value) => (self.run)("gsettings", &["set", schema, key, value]),
             None => (self.run)("gsettings", &["reset", schema, key]),
         };
-        wrote.is_some()
-            && self
-                .user(schema, key)
-                .is_some_and(|s| same_user(&s, &snapshot.user))
+        self.user(schema, key)
+            .is_some_and(|s| same_user(&s, &snapshot.user))
     }
 }
 
@@ -260,6 +283,12 @@ mod tests {
         })
     }
 
+    impl<R: FnMut(&str, &[&str]) -> Option<String>> Settings<R> {
+        fn run_once(&mut self, program: &str, args: &[&str]) -> Option<String> {
+            (self.run)(program, args)
+        }
+    }
+
     const SCHEMA: &str = "org.gnome.desktop.wm.keybindings";
     const KEY: &str = "close";
 
@@ -314,6 +343,23 @@ mod tests {
         assert!(!settings.restore(SCHEMA, KEY, &saved));
         assert_eq!(state.borrow().user.as_deref(), Some("@as []"));
         assert!(settings.restore(SCHEMA, KEY, &saved));
+        assert_eq!(state.borrow().user, None);
+    }
+
+    #[test]
+    fn a_restore_that_arrived_counts_although_the_program_ran_out_of_time() {
+        let state = Rc::new(RefCell::new(Fake::default()));
+        let mut settings = adapter(state.clone());
+        let saved = settings.snapshot(SCHEMA, KEY, "@as []").unwrap();
+        assert!(settings.apply(SCHEMA, KEY, &saved));
+        let inner = state.clone();
+        let mut settings = Settings::new(move |program, args| {
+            let answer = adapter(inner.clone()).run_once(program, args);
+            (args.first() != Some(&"reset")).then_some(answer).flatten()
+        });
+        assert!(!settings.is_back(SCHEMA, KEY, &saved));
+        assert!(settings.restore(SCHEMA, KEY, &saved));
+        assert!(settings.is_back(SCHEMA, KEY, &saved));
         assert_eq!(state.borrow().user, None);
     }
 

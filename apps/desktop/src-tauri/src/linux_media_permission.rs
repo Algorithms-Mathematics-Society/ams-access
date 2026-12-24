@@ -73,12 +73,14 @@ mod tests {
                 None
             ));
         }
-        assert!(should_allow(
-            "WebKitDeviceInfoPermissionRequest",
-            None,
-            Some("tauri://localhost"),
-            None
-        ));
+        for launch_address in ["tauri://localhost", "tauri://localhost/"] {
+            assert!(should_allow(
+                "WebKitDeviceInfoPermissionRequest",
+                None,
+                Some(launch_address),
+                None
+            ));
+        }
         for (kind, devices) in [
             ("WebKitUserMediaPermissionRequest", Some((false, false))),
             ("WebKitUserMediaPermissionRequest", None),

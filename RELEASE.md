@@ -36,6 +36,10 @@ the draft. Existing local 3.1.0 installers must be rebuilt to carry 3.1.1 metada
 | Linux    | `.deb`, `.rpm`, `.AppImage` | n/a                      |
 | macOS    | `.dmg` (arm64 + Intel)      | signed **and notarized** |
 
+Once in-app updates are switched on, a release also has one `.app.tar.gz` for
+each Mac processor and `latest.json`. They are for the app itself, not for
+people to download.
+
 ### Windows is unsigned
 
 There is no code-signing certificate, so:
@@ -117,18 +121,124 @@ account password fails with an unhelpful 401) and `APPLE_TEAM_ID`.
 `bundle.targets` lists `dmg`/`macOS` and Tauri filters by host, so
 `pnpm build:mac-dev` works locally regardless of any of this.
 
-## There is no auto-updater
+## In-app updates
 
-Deliberate. A proctored client that can silently change itself between the
-readiness check and the contest is a liability â€” the binary that passed the
-checks would not be the one sitting the exam.
+**The candidate starts every update, and none is possible between the start of
+setup and the end of the contest.** The app never changes itself on its own. So
+the program that passed the readiness checks is the one that sits the exam. The
+app enforces this in Rust, not in the web page.
 
-`TAURI_SIGNING_PRIVATE_KEY` used to be set in CI. It did nothing: there is no
-`plugins.updater` block in `tauri.conf.json`, so no signature was ever
-produced and the `*.sig` upload globs matched nothing while looking like they
-worked. All of it is gone.
+Only the Windows installers, the Mac app and the AppImage can update
+themselves. deb, rpm, Microsoft Store and supervised copies show the download
+page. Versions up to 6.0.1 have no updater, so everyone installs the first
+version that has one by hand.
 
-Version skew is handled server-side instead. The desktop sends
+### How a release gets its update files
+
+`release.yml` has a last job, **Sign updates and write latest.json**. It runs
+only when all four builds passed and the owner has switched it on (below). It
+compares the draft with the checksums that this run made, signs the five update
+files together with the version number, checks every signature against the public
+key inside the app, and uploads `latest.json` last. If anything is missing or
+different, there is no `latest.json`, and the app offers the download page
+instead.
+
+- Only this job can read the signing key. Builds never need it: not for forks,
+  pull requests, the Store or your own computer. Never put
+  `createUpdaterArtifacts` in `tauri.conf.json`; it makes every build without the
+  key fail.
+- Until the owner has done the setup, the job is skipped and a release has the
+  same files as before.
+- Approve the job **before** you publish the draft. A published release never
+  gets a `latest.json` afterwards, and a published release that has one is never
+  rebuilt.
+- If the job failed, the draft itself is fine. Fix the cause and use **Re-run
+  failed jobs** before publishing, or publish without in-app updates.
+- `scripts/package-requirements.json` holds what the packages ask of a computer:
+  Linux dependencies, the C library of the AppImage, the oldest Windows. A
+  build that asks for more fails until that file changes with it. Say it in the
+  release notes too: an installed copy may not be able to run the new build.
+
+Going live takes two steps by hand, days before a contest:
+
+1. Publish the draft. Nobody is offered anything yet.
+2. Set `AMS_LATEST_CLIENT_VERSION` on the API to the new version. This is the
+   switch. Try the update yourself on real computers first.
+
+Raise `AMS_MIN_CLIENT_VERSION` only after the new version has been seen working.
+
+### One-time setup by the owner
+
+In this order. The variable comes last, because it turns the job on.
+
+1. **Make the key** on your own computer, with a long password:
+
+   ```
+   npm ci --ignore-scripts --prefix scripts/updater-signer
+   scripts/updater-signer/node_modules/.bin/tauri signer generate -w ~/ams-updater.key
+   ```
+
+2. **Keep two offline copies** of `ams-updater.key`, for example on two USB
+   sticks in two places, with the password stored somewhere else. If the key or
+   its password is lost, installed copies can never be updated from inside the
+   app again.
+3. **Create the environment** `updater-signing` (Settings, Environments): a
+   required reviewer, administrators may not bypass the rules, and deployment
+   only from tags that match `v*`. For a rebuild started from `main`, allow
+   `main` for that one run.
+4. **Put the key into that environment**, never into the repository secrets:
+
+   ```
+   gh secret set UPDATER_SIGNING_KEY --env updater-signing < ~/ams-updater.key
+   gh secret set UPDATER_SIGNING_KEY_PASSWORD --env updater-signing
+   ```
+
+   Then delete `~/ams-updater.key` from the computer.
+
+5. **Delete older signing secrets** of the repository (Settings, Secrets and
+   variables, Actions). This setup does not use them, and the only key that
+   counts is the one in the environment.
+
+6. **Protect the tags** (Settings, Rules): only named people may create, move or
+   delete tags that match `v*`.
+7. **Turn on immutable releases** (Settings, General, Releases). After
+   publishing, neither the files nor the tag can change.
+8. **Add the public key**, the content of `ams-updater.key.pub`, to
+   `tauri.conf.json` as `plugins.updater.pubkey`, in a pull request.
+9. **Switch it on** after that pull request is merged:
+
+   ```
+   gh variable set UPDATER_SIGNING_ENABLED --body true
+   ```
+
+   With the switch on, a release whose app has no public key stops at once.
+
+### How to stop a bad release
+
+- **Not published yet:** do not publish it. Delete the draft.
+- **Published, not offered yet:** leave `AMS_LATEST_CLIENT_VERSION` as it is.
+- **Already offered:** set `AMS_LATEST_CLIENT_VERSION` back to the last good
+  version. New offers stop at once. Copies that have already updated stay on the
+  bad version, because the app never installs a lower number. Release the fix
+  under a **higher** number.
+- Never replace files of a published release and never use a number twice.
+- If the bad version must not sit an exam, raise `AMS_MIN_CLIENT_VERSION` to the
+  fixed version, and only after that one works. Everyone below it is refused.
+
+**If the key may have leaked:** remove the variable `UPDATER_SIGNING_ENABLED`,
+delete the two environment secrets, and make a new key as above. Copies that
+know only the old key have to be reinstalled by hand, so raise
+`AMS_MIN_CLIENT_VERSION` once the new version is out.
+
+**To change the key without a leak,** one release must carry the new key and be
+signed with the old one. Put the new public key into `tauri.conf.json` and the
+old one into `scripts/package-requirements.json` as `previous_updater_pubkey`.
+After that release, remove that line and exchange the environment secrets. Wait
+until most people have that release: older copies must be reinstalled by hand.
+
+### Builds that are too old
+
+Version skew is also handled server-side. The desktop sends
 `X-AMS-Client-Version`; the API refuses anything below its
 `AMS_MIN_CLIENT_VERSION` with `426 Upgrade Required` and a download URL, so a
 candidate on an old build gets a sentence telling them what to install rather

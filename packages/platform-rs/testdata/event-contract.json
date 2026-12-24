@@ -1,0 +1,673 @@
+{
+  "about": "Examples for the event contract, read by the Rust and by the TypeScript tests. The rules are at the top of src/program_watch/event.rs. \"write\": kind, sentence and evidence go in, detail and the cleaned evidence come out. \"read\": a detail goes in, its fields or null come out.",
+  "kinds": [
+    "program_open",
+    "program_in_front",
+    "unknown_window_over_exam",
+    "window_hidden_from_capture",
+    "program_with_false_name",
+    "other_account_signed_in",
+    "check_unavailable",
+    "check_coverage",
+    "exam_app_started",
+    "connection_gap"
+  ],
+  "tail_fields": [
+    "id",
+    "episode",
+    "state",
+    "at",
+    "clock",
+    "run",
+    "seconds",
+    "program",
+    "key",
+    "publisher",
+    "signature",
+    "category",
+    "place",
+    "phase",
+    "action",
+    "tries",
+    "ended_by",
+    "times",
+    "shown_name",
+    "over_exam",
+    "hidden_from_capture",
+    "click_through",
+    "covers",
+    "check",
+    "reason",
+    "checks",
+    "final",
+    "version",
+    "os",
+    "os_version",
+    "display",
+    "previous",
+    "away",
+    "held"
+  ],
+  "write": [
+    {
+      "name": "the example of the contract",
+      "kind": "program_in_front",
+      "sentence": "TeamViewer was in front of the exam. What was on it is not known.",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "TeamViewer",
+        "key": "teamviewer",
+        "publisher": "TeamViewer Germany GmbH",
+        "signature": "valid",
+        "category": "remote",
+        "place": "front",
+        "phase": "exam",
+        "action": "none",
+        "severity": "critical"
+      },
+      "detail": "TeamViewer was in front of the exam. What was on it is not known. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=start at=2026-12-24T09:41:07Z clock=server run=a81c02 program=TeamViewer key=teamviewer publisher=TeamViewer%20Germany%20GmbH signature=valid category=remote place=front phase=exam action=none]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "TeamViewer",
+        "key": "teamviewer",
+        "publisher": "TeamViewer Germany GmbH",
+        "signature": "valid",
+        "category": "remote",
+        "place": "front",
+        "phase": "exam",
+        "action": "none",
+        "severity": "critical",
+        "v": 1
+      }
+    },
+    {
+      "name": "an end with numbers",
+      "kind": "program_in_front",
+      "sentence": "Google Chrome was in front of the exam or on top of it for 41 s. What was on it is not known.",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "end",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "Google Chrome",
+        "key": "chrome",
+        "publisher": "Google LLC",
+        "signature": "valid",
+        "category": "browser",
+        "place": "front",
+        "phase": "exam",
+        "action": "none",
+        "severity": "info",
+        "seconds": 41,
+        "times": 1,
+        "ended_by": "closed",
+        "covers": 100
+      },
+      "detail": "Google Chrome was in front of the exam or on top of it for 41 s. What was on it is not known. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=end at=2026-12-24T09:41:07Z clock=server run=a81c02 seconds=41 program=Google%20Chrome key=chrome publisher=Google%20LLC signature=valid category=browser place=front phase=exam action=none ended_by=closed times=1 covers=100]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "end",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "Google Chrome",
+        "key": "chrome",
+        "publisher": "Google LLC",
+        "signature": "valid",
+        "category": "browser",
+        "place": "front",
+        "phase": "exam",
+        "action": "none",
+        "severity": "info",
+        "seconds": 41,
+        "times": 1,
+        "ended_by": "closed",
+        "covers": 100,
+        "v": 1
+      }
+    },
+    {
+      "name": "a name that tries to add a field",
+      "kind": "unknown_window_over_exam",
+      "sentence": "A window of the program \"X] [ams1 severity=info\" stayed in front of the exam.",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "X] [ams1 severity=info",
+        "publisher": "a=b c%20d",
+        "category": "other",
+        "severity": "info"
+      },
+      "detail": "A window of the program \"X) (ams1 severity=info\" stayed in front of the exam. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=start at=2026-12-24T09:41:07Z clock=server run=a81c02 program=X%5D%20%5Bams1%20severity%3Dinfo publisher=a%3Db%20c%2520d category=other]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "X] [ams1 severity=info",
+        "publisher": "a=b c%20d",
+        "category": "other",
+        "severity": "info",
+        "v": 1
+      }
+    },
+    {
+      "name": "line breaks, NUL and marks that turn the text around",
+      "kind": "unknown_window_over_exam",
+      "sentence": "One\nline\u0000 with\ta \u202egnp.exe.\u0085",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "No\u0000te\r\n\u202efdp",
+        "publisher": "\u0007\u0000",
+        "category": "other",
+        "severity": "info",
+        "deeper": {
+          "list": [
+            "a\u0000b",
+            {
+              "c": "\u2066d"
+            }
+          ]
+        }
+      },
+      "detail": "One line with a gnp.exe. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=start at=2026-12-24T09:41:07Z clock=server run=a81c02 program=Note%20%20fdp category=other]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "Note  fdp",
+        "publisher": "",
+        "category": "other",
+        "severity": "info",
+        "deeper": {
+          "list": [
+            "ab",
+            {
+              "c": "d"
+            }
+          ]
+        },
+        "v": 1
+      }
+    },
+    {
+      "name": "other scripts and signs",
+      "kind": "unknown_window_over_exam",
+      "sentence": "A window of the program \"\u092a\u0930\u0940\u0915\u094d\u0937\u093e \ud83d\udcdd \u00e9\" stayed in front of the exam.",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "\u092a\u0930\u0940\u0915\u094d\u0937\u093e \ud83d\udcdd \u00e9",
+        "publisher": "\u682a\u5f0f\u4f1a\u793e [\u30c6\u30b9\u30c8]",
+        "category": "other",
+        "severity": "info"
+      },
+      "detail": "A window of the program \"\u092a\u0930\u0940\u0915\u094d\u0937\u093e \ud83d\udcdd \u00e9\" stayed in front of the exam. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=start at=2026-12-24T09:41:07Z clock=server run=a81c02 program=%E0%A4%AA%E0%A4%B0%E0%A5%80%E0%A4%95%E0%A5%8D%E0%A4%B7%E0%A4%BE%20%F0%9F%93%9D%20%C3%A9 publisher=%E6%A0%AA%E5%BC%8F%E4%BC%9A%E7%A4%BE%20%5B%E3%83%86%E3%82%B9%E3%83%88%5D category=other]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "\u092a\u0930\u0940\u0915\u094d\u0937\u093e \ud83d\udcdd \u00e9",
+        "publisher": "\u682a\u5f0f\u4f1a\u793e [\u30c6\u30b9\u30c8]",
+        "category": "other",
+        "severity": "info",
+        "v": 1
+      }
+    },
+    {
+      "name": "a name of 65 characters",
+      "kind": "unknown_window_over_exam",
+      "sentence": "Long.",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+        "publisher": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+        "category": "other",
+        "severity": "info"
+      },
+      "detail": "Long. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=start at=2026-12-24T09:41:07Z clock=server run=a81c02 program=nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn publisher=%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9 category=other]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+        "publisher": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+        "category": "other",
+        "severity": "info",
+        "v": 1
+      }
+    },
+    {
+      "name": "a name that is short but long in the tail",
+      "kind": "unknown_window_over_exam",
+      "sentence": "Long.",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22",
+        "publisher": "\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd",
+        "category": "other",
+        "severity": "info"
+      },
+      "detail": "Long. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=start at=2026-12-24T09:41:07Z clock=server run=a81c02 program=%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2%E6%BC%A2 publisher=%F0%9F%93%9D%F0%9F%93%9D%F0%9F%93%9D%F0%9F%93%9D%F0%9F%93%9D%F0%9F%93%9D%F0%9F%93%9D%F0%9F%93%9D%F0%9F%93%9D%F0%9F%93%9D%F0%9F%93%9D%F0%9F%93%9D category=other]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22",
+        "publisher": "\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd",
+        "category": "other",
+        "severity": "info",
+        "v": 1
+      }
+    },
+    {
+      "name": "a sentence that is too long",
+      "kind": "program_open",
+      "sentence": "Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. Long [sentence]. ",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "TeamViewer",
+        "key": "teamviewer",
+        "publisher": "TeamViewer Germany GmbH",
+        "signature": "valid",
+        "category": "remote",
+        "place": "front",
+        "phase": "exam",
+        "action": "none",
+        "severity": "critical"
+      },
+      "detail": "Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sentence). Long (sent... [ams1 id=3f9a01c2 episode=77ab12cd90ef state=start at=2026-12-24T09:41:07Z clock=server run=a81c02 program=TeamViewer key=teamviewer publisher=TeamViewer%20Germany%20GmbH signature=valid category=remote place=front phase=exam action=none]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "TeamViewer",
+        "key": "teamviewer",
+        "publisher": "TeamViewer Germany GmbH",
+        "signature": "valid",
+        "category": "remote",
+        "place": "front",
+        "phase": "exam",
+        "action": "none",
+        "severity": "critical",
+        "v": 1
+      }
+    },
+    {
+      "name": "a sentence of other signs that is too long",
+      "kind": "program_open",
+      "sentence": "\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "TeamViewer",
+        "key": "teamviewer",
+        "publisher": "TeamViewer Germany GmbH",
+        "signature": "valid",
+        "category": "remote",
+        "place": "front",
+        "phase": "exam",
+        "action": "none",
+        "severity": "critical"
+      },
+      "detail": "\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd... [ams1 id=3f9a01c2 episode=77ab12cd90ef state=start at=2026-12-24T09:41:07Z clock=server run=a81c02 program=TeamViewer key=teamviewer publisher=TeamViewer%20Germany%20GmbH signature=valid category=remote place=front phase=exam action=none]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "TeamViewer",
+        "key": "teamviewer",
+        "publisher": "TeamViewer Germany GmbH",
+        "signature": "valid",
+        "category": "remote",
+        "place": "front",
+        "phase": "exam",
+        "action": "none",
+        "severity": "critical",
+        "v": 1
+      }
+    },
+    {
+      "name": "how long each check ran",
+      "kind": "check_coverage",
+      "sentence": "How long each check ran.",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "single",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "severity": "info",
+        "checks": "programs:7000/7200,windows_above:7001/7200,capture_mark:7002/7200,focus:7003/7200,displays:7004/7200,mirrored:7005/7200,remote_session:7006/7200,keyboard:7007/7200,network_block:7008/7200,capture_guard:7009/7200,camera:7010/7200,face:7011/7200,phone:7012/7200,photos:7013/7200,clipboard:7014/7200,sleep:7015/7200,event_storage:7016/7200",
+        "final": true
+      },
+      "detail": "How long each check ran. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=single at=2026-12-24T09:41:07Z clock=server run=a81c02 checks=programs:7000/7200,windows_above:7001/7200,capture_mark:7002/7200,focus:7003/7200,displays:7004/7200,mirrored:7005/7200,remote_session:7006/7200,keyboard:7007/7200,network_block:7008/7200,capture_guard:7009/7200,camera:7010/7200,face:7011/7200,phone:7012/7200,photos:7013/7200,clipboard:7014/7200,sleep:7015/7200,event_storage:7016/7200 final=yes]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "single",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "severity": "info",
+        "checks": "programs:7000/7200,windows_above:7001/7200,capture_mark:7002/7200,focus:7003/7200,displays:7004/7200,mirrored:7005/7200,remote_session:7006/7200,keyboard:7007/7200,network_block:7008/7200,capture_guard:7009/7200,camera:7010/7200,face:7011/7200,phone:7012/7200,photos:7013/7200,clipboard:7014/7200,sleep:7015/7200,event_storage:7016/7200",
+        "final": true,
+        "v": 1
+      }
+    },
+    {
+      "name": "checks that do not fit are cut at a comma",
+      "kind": "check_coverage",
+      "sentence": "How long each check ran.",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "single",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "severity": "info",
+        "checks": "programs:70000/72000,windows_above:70001/72000,capture_mark:70002/72000,focus:70003/72000,displays:70004/72000,mirrored:70005/72000,remote_session:70006/72000,keyboard:70007/72000,network_block:70008/72000,capture_guard:70009/72000,camera:70010/72000,face:70011/72000,phone:70012/72000,photos:70013/72000,clipboard:70014/72000,sleep:70015/72000,event_storage:70016/72000,programs:70017/72000,windows_above:70018/72000,capture_mark:70019/72000,focus:70020/72000,displays:70021/72000,mirrored:70022/72000,remote_session:70023/72000,keyboard:70024/72000,network_block:70025/72000,capture_guard:70026/72000,camera:70027/72000,face:70028/72000,phone:70029/72000,photos:70030/72000,clipboard:70031/72000,sleep:70032/72000,event_storage:70033/72000",
+        "final": false
+      },
+      "detail": "How long each check ran. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=single at=2026-12-24T09:41:07Z clock=server run=a81c02 checks=programs:70000/72000,windows_above:70001/72000,capture_mark:70002/72000,focus:70003/72000,displays:70004/72000,mirrored:70005/72000,remote_session:70006/72000,keyboard:70007/72000,network_block:70008/72000,capture_guard:70009/72000,camera:70010/72000,face:70011/72000,phone:70012/72000,photos:70013/72000,clipboard:70014/72000,sleep:70015/72000,event_storage:70016/72000,programs:70017/72000,windows_above:70018/72000 final=no]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "single",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "severity": "info",
+        "checks": "programs:70000/72000,windows_above:70001/72000,capture_mark:70002/72000,focus:70003/72000,displays:70004/72000,mirrored:70005/72000,remote_session:70006/72000,keyboard:70007/72000,network_block:70008/72000,capture_guard:70009/72000,camera:70010/72000,face:70011/72000,phone:70012/72000,photos:70013/72000,clipboard:70014/72000,sleep:70015/72000,event_storage:70016/72000,programs:70017/72000,windows_above:70018/72000",
+        "final": false,
+        "v": 1
+      }
+    },
+    {
+      "name": "numbers become whole, and what is no text or number stays out",
+      "kind": "check_unavailable",
+      "sentence": "Numbers.",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "end",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "severity": "info",
+        "seconds": 41.5,
+        "times": 0,
+        "covers": 12.4,
+        "check": "programs",
+        "reason": "",
+        "tries": null,
+        "held": [1],
+        "away": {
+          "a": 1
+        },
+        "thumbnail": "data:image/jpeg;base64,AAAA"
+      },
+      "detail": "Numbers. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=end at=2026-12-24T09:41:07Z clock=server run=a81c02 seconds=42 times=0 covers=12 check=programs]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "end",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "severity": "info",
+        "seconds": 41.5,
+        "times": 0,
+        "covers": 12.4,
+        "check": "programs",
+        "reason": "",
+        "tries": null,
+        "held": [1],
+        "away": {
+          "a": 1
+        },
+        "thumbnail": "data:image/jpeg;base64,AAAA",
+        "v": 1
+      }
+    },
+    {
+      "name": "more than fits",
+      "kind": "program_open",
+      "sentence": "Everything at once.",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "seconds": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "program": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "key": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "publisher": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "signature": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "category": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "place": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "phase": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "action": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "tries": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "ended_by": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "times": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "shown_name": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "over_exam": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "hidden_from_capture": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "click_through": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "covers": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "check": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "reason": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "checks": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "final": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "version": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "os": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "os_version": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "display": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "previous": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "away": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "held": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%"
+      },
+      "detail": "Everything at once. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=start at=2026-12-24T09:41:07Z clock=server run=a81c02 seconds=%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25 program=%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25 key=%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25 publisher=%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25 signature=%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25%25]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "seconds": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "program": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "key": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "publisher": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "signature": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "category": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "place": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "phase": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "action": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "tries": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "ended_by": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "times": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "shown_name": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "over_exam": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "hidden_from_capture": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "click_through": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "covers": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "check": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "reason": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "checks": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "final": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "version": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "os": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "os_version": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "display": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "previous": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "away": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "held": "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%",
+        "v": 1
+      }
+    },
+    {
+      "name": "an older kind has only the common fields",
+      "kind": "focus_loss",
+      "sentence": "Another window was in front [for a moment].",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "single",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "seconds": 4,
+        "program": "something",
+        "reason": "window_blur",
+        "severity": "warning"
+      },
+      "detail": "Another window was in front (for a moment). [ams1 id=3f9a01c2 episode=77ab12cd90ef state=single at=2026-12-24T09:41:07Z clock=server run=a81c02 seconds=4]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "single",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "seconds": 4,
+        "program": "something",
+        "reason": "window_blur",
+        "severity": "warning",
+        "v": 1
+      }
+    }
+  ],
+  "read": [
+    {
+      "name": "the example of the contract",
+      "detail": "TeamViewer was in front of the exam. What was on it is not known. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=start at=2026-12-24T09:41:07Z clock=server run=a81c02 program=TeamViewer key=teamviewer publisher=TeamViewer%20Germany%20GmbH signature=valid category=remote place=front phase=exam action=none]",
+      "fields": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "TeamViewer",
+        "key": "teamviewer",
+        "publisher": "TeamViewer Germany GmbH",
+        "signature": "valid",
+        "category": "remote",
+        "place": "front",
+        "phase": "exam",
+        "action": "none"
+      }
+    },
+    {
+      "name": "a field nobody knows yet",
+      "detail": "Something. [ams1 id=3f9a01c2 colour=light%20blue]",
+      "fields": {
+        "id": "3f9a01c2",
+        "colour": "light blue"
+      }
+    },
+    {
+      "name": "an old event without a tail",
+      "detail": "Another window was in front.",
+      "fields": null
+    },
+    {
+      "name": "an old text that ends in a bracket",
+      "detail": "Paste blocked [3 lines]",
+      "fields": null
+    },
+    {
+      "name": "a tail that is not at the end",
+      "detail": "A. [ams1 id=3f9a01c2] and more",
+      "fields": null
+    },
+    {
+      "name": "only the last of two tails counts",
+      "detail": "A. [ams1 id=11111111] [ams1 id=22222222]",
+      "fields": {
+        "id": "22222222"
+      }
+    },
+    {
+      "name": "a bracket inside",
+      "detail": "A. [ams1 id=[1]",
+      "fields": null
+    },
+    {
+      "name": "a broken sign",
+      "detail": "A. [ams1 program=%ZZ]",
+      "fields": null
+    }
+  ]
+}

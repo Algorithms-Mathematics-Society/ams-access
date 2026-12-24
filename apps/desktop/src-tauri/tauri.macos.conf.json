@@ -11,6 +11,7 @@
         "alwaysOnTop": false,
         "center": true,
         "userAgent": "AMS Access",
+        "backgroundThrottling": "disabled",
         "create": false
       }
     ]

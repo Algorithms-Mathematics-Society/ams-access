@@ -36,16 +36,17 @@ export function loginHelpError(diagnostic: unknown, hasError: boolean): string {
     : "No sign-in error recorded.";
 }
 
-export function coarseLoginPlatform(userAgent: string): string {
-  if (/Windows/i.test(userAgent)) return "Windows";
-  if (/Macintosh|Mac OS X/i.test(userAgent)) return "macOS";
-  if (/Linux/i.test(userAgent)) return "Linux";
+/** By `navigator.platform`: the app's window calls itself "AMS Access" in the user agent. */
+export function coarseLoginPlatform(platform: string): string {
+  if (/^Win/i.test(platform)) return "Windows";
+  if (/^Mac/i.test(platform)) return "macOS";
+  if (/^Linux/i.test(platform)) return "Linux";
   return "Unavailable";
 }
 
 export function buildLoginHelpSummary(input: {
   version: unknown;
-  userAgent: string;
+  platform: string;
   diagnostic: unknown;
   hasError: boolean;
   topic: LoginHelpTopic;
@@ -63,7 +64,7 @@ export function buildLoginHelpSummary(input: {
     "AMS Access sign-in help",
     `Topic: ${LOGIN_HELP_TOPICS[input.topic]?.label ?? LOGIN_HELP_TOPICS.other.label}`,
     `App version: ${version}`,
-    `Platform (browser-reported): ${coarseLoginPlatform(input.userAgent)}`,
+    `Platform (browser-reported): ${coarseLoginPlatform(input.platform)}`,
     `Help opened (device time, UTC): ${time}`,
     `Last sign-in result: ${loginHelpError(input.diagnostic, input.hasError)}`,
   ].join("\n");

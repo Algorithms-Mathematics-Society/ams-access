@@ -513,6 +513,7 @@ import {
   withCameraTimeout,
   CameraTimeoutError,
 } from "./camera-readiness.ts";
+import "./fake-media-stream.mjs";
 
 function fakeVideo() {
   const handlers = new Map();
@@ -534,7 +535,11 @@ function fakeVideo() {
       for (const callback of handlers.get(event) ?? []) callback();
     },
     listenerCount() {
-      return [...handlers.values()].reduce((count, listeners) => count + listeners.size, 0);
+      // Without the one that keeps a preview playing (see `camera-preview.ts`).
+      return [...handlers].reduce(
+        (count, [event, listeners]) => count + (event === "pause" ? 0 : listeners.size),
+        0
+      );
     },
   };
 }
@@ -543,7 +548,7 @@ test("preview deadline runs even when WebKit play never settles", async () => {
   const video = fakeVideo();
   const stream = granted(makeTrack("video"));
   await assert.rejects(startCameraPreview(video, stream, 10), /Camera preview timed out/);
-  assert.equal(video.srcObject, stream);
+  assert.deepEqual(video.srcObject.getTracks(), stream.getVideoTracks());
   assert.equal(video.muted, true);
   assert.equal(video.playsInline, true);
   assert.equal(video.listenerCount(), 0, "timeout removes all readiness listeners");

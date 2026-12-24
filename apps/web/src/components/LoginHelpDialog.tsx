@@ -42,7 +42,7 @@ function LoginHelpContent({ onClose, hasError, diagnostic }: Props) {
     diagnostic,
     hasError,
     openedAt,
-    userAgent: typeof navigator === "undefined" ? "" : navigator.userAgent,
+    platform: typeof navigator === "undefined" ? "" : navigator.platform,
   });
 
   async function copy(text: string, label: string) {

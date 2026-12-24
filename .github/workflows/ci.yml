@@ -148,6 +148,11 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace
+        env:
+          # On Windows also with real firewall rules, for the test program only.
+          AMS_TEST_REAL_FIREWALL: "1"
+          # And with a real keyboard hook, while a window of the test is in front.
+          AMS_TEST_REAL_KEYBOARD: "1"
 
   web-tests:
     runs-on: ubuntu-latest
@@ -187,11 +192,30 @@ jobs:
       - name: Mac artifact validation regression tests
         run: python3 scripts/verify-macos-release.test.py
 
+      # Signs with the same tool and version as release.yml, with a key that the
+      # test makes and throws away. No secret is needed or used.
+      - name: Install the update signing tool
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/updater-signer
+
+      - name: Update signing and latest.json tests
+        env:
+          # Without this the tests that need the tool would skip themselves.
+          REQUIRE_UPDATER_SIGNER: "1"
+        run: |
+          node --test scripts/updater-manifest.test.mjs scripts/updater-release-state.test.mjs \
+            scripts/check-windows-packages.test.mjs scripts/release-workflow.test.mjs
+          python3 scripts/pack-macos-update.test.py
+
       - name: TURN DNS gate regression tests
         run: node --test scripts/check-turn-dns.test.mjs
 
       - name: Version check regression tests
         run: node --test scripts/check-versions.test.mjs
+
+      - name: System test tooling regression tests
+        # The system tests themselves need a Mac or Windows machine (see the
+        # system-* jobs). Their parsers, reports and safety net do not.
+        run: node --test "scripts/system-tests/**/*.test.mjs"
 
       - name: Versions agree
         run: pnpm check:versions
@@ -433,9 +457,22 @@ jobs:
         if: runner.os == 'Linux'
         run: sh scripts/check-linux-packaging-tools.sh
 
+      # `app` as well on the Mac, as in release.yml: the update archive is made
+      # from it, and Tauri deletes it when only the .dmg is asked for.
       - name: Build Tauri bundle
         working-directory: apps/desktop
-        run: pnpm tauri build
+        run: pnpm tauri build ${{ runner.os == 'macOS' && '--bundles app,dmg' || '' }}
+
+      - name: Check the package marks of the Windows installers
+        if: runner.os == 'Windows'
+        run: node scripts/check-windows-packages.mjs target/release/bundle
+
+      # Unsigned here, so only the packing is tested: every file and mode must
+      # come back as it went in. release.yml also checks the signature.
+      - name: Pack and unpack the Mac update archive
+        if: runner.os == 'macOS'
+        run: |
+          python3 scripts/pack-macos-update.test.py --app "target/release/bundle/macos/AMS Access.app"
 
       # The Windows job already runs the real bundler and then threw the
       # installer away, so testing a branch on Windows meant tagging a
@@ -451,6 +488,44 @@ jobs:
             target/release/bundle/msi/*.msi
           if-no-files-found: error
           retention-days: 5
+
+      # The system tests need an app that carries out commands. This is the
+      # program that was just built, linked once more with a page that does. It
+      # comes after the uploads and checks above, because it replaces their
+      # files. The release workflows never build it, which
+      # scripts/system-tests/probe-app/probe-app.test.mjs guards.
+      - name: Build the test app for the system tests
+        if: runner.os != 'Linux'
+        working-directory: apps/desktop
+        run: >-
+          pnpm tauri build ${{ runner.os == 'macOS' && '--bundles app' || '--no-bundle' }}
+          --config ../../scripts/system-tests/probe-app/tauri.probe.conf.json
+
+      - name: Upload the Windows test program
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-program
+          path: target/release/ams-access.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Collect the macOS apps
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p system-test-apps
+          cp target/release/bundle/dmg/*.dmg system-test-apps/shipped.dmg
+          # tar, because an artifact loses the permission to execute.
+          tar -czf system-test-apps/test-app.tar.gz -C target/release/bundle/macos "AMS Access.app"
+
+      - name: Upload the macOS apps
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-apps
+          path: system-test-apps/*
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Validate Linux package payloads
         if: runner.os == 'Linux'
@@ -471,8 +546,10 @@ jobs:
               # than accepting a different executable by build-ID alone.
               rewriter_dir=$(mktemp -d)
               trap 'rm -rf "$rewriter_dir"' EXIT
-              linuxdeploy="${XDG_CACHE_HOME:-$HOME/.cache}/tauri/linuxdeploy-x86_64.AppImage"
-              (cd "$rewriter_dir" && "$linuxdeploy" --appimage-extract >/dev/null)
+              # The bundler keeps the linuxdeploy it ran beside the AppImage.
+              linuxdeploy=("$PWD/target/release/bundle/appimage/tools"/linuxdeploy-*-x86_64.AppImage)
+              [ "${#linuxdeploy[@]}" -eq 1 ] || { echo "Expected the linuxdeploy that built the AppImage"; exit 1; }
+              (cd "$rewriter_dir" && "${linuxdeploy[0]}" --appimage-extract >/dev/null)
               validation_args=(--appimage-patchelf "$rewriter_dir/squashfs-root/usr/bin/patchelf")
             fi
             if ! python3 scripts/validate-linux-artifact.py "${packages[0]}" "${validation_args[@]}" > "artifact-validation/$format.json"; then
@@ -546,8 +623,11 @@ jobs:
     # Run through `docker run` rather than a `container:` job: a bare
     # ubuntu:22.04 image lacks what the JS actions need, and an install smoke
     # that fails for runner-infrastructure reasons teaches nobody anything.
+    # Each of these jobs needs the installer of its own system only, so it also
+    # runs when another system's bundle failed or never got a runner. Without its
+    # own installer the download fails and says so.
     needs: bundle-smoke
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-22.04
     name: Deb install smoke
     timeout-minutes: 25
@@ -602,6 +682,7 @@ jobs:
 
   rpm-install-smoke:
     needs: bundle-smoke
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     name: RPM install smoke (Fedora 43)
@@ -641,6 +722,180 @@ jobs:
           '
     # Container package lifecycle only: no camera, compositor, polkit agent,
     # SELinux desktop session or privileged helper enforcement is certified.
+
+  system-macos-app:
+    # Starts the real app on a real Mac. Until this job existed the macOS code
+    # was compiled and unit tested, and first ran on a candidate's computer.
+    needs: bundle-smoke
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: macos-latest
+    name: System test (macOS app)
+    timeout-minutes: 24
+    env:
+      SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-apps
+          path: build
+
+      - name: Unpack the test app
+        run: tar -xzf build/test-app.tar.gz -C build
+
+      # The app asks for the camera when it starts. macOS puts that question to
+      # the program that started the app, here the runner's own service, and
+      # nobody can answer it. While it is open, no pointer reaches the exam.
+      # The runner image has already allowed that service other things: copy that.
+      # A copy that the app opened itself asks under its own name.
+      - name: Answer the camera question for the runner
+        run: |
+          user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          columns="client_type, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, flags"
+          sudo sqlite3 "$user" "
+            ATTACH '/Library/Application Support/com.apple.TCC/TCC.db' AS system;
+            INSERT OR REPLACE INTO main.access (service, client, auth_value, $columns)
+              SELECT 'kTCCServiceCamera', client, 2, $columns FROM (
+                SELECT * FROM system.access WHERE client LIKE '%hosted-compute-agent%'
+                UNION ALL SELECT * FROM main.access WHERE client LIKE '%hosted-compute-agent%')
+              GROUP BY client;
+            INSERT OR REPLACE INTO main.access
+              (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags)
+              VALUES ('kTCCServiceCamera', 'com.ams.access', 0, 2, 3, 1, 'UNUSED', 0);
+            SELECT service, client, auth_value FROM main.access WHERE service = 'kTCCServiceCamera';"
+          sudo killall tccd || true
+
+      - name: Start, lock, crash, relaunch and quit the app
+        timeout-minutes: 18
+        run: node scripts/system-tests/macos/app.mjs build/shipped.dmg "build/AMS Access.app"
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: system-macos-app-evidence
+          path: system-test-evidence
+          if-no-files-found: warn
+          retention-days: 7
+
+  system-macos-network:
+    # The network lockdown with the real root helper and the real packet filter.
+    # Its own job, because it takes the network away: an independent root process
+    # gives it back after eight minutes, and the step below does so in any case.
+    needs: bundle-smoke
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: macos-latest
+    name: System test (macOS network lockdown)
+    timeout-minutes: 20
+    env:
+      SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-apps
+          path: build
+
+      - name: Unpack the test app
+        run: tar -xzf build/test-app.tar.gz -C build
+
+      - name: Engage, enforce, release and abandon the lockdown
+        timeout-minutes: 15
+        run: node scripts/system-tests/macos/network-lockdown.mjs "build/AMS Access.app"
+
+      - name: Give the network back
+        if: always()
+        timeout-minutes: 2
+        run: sudo -n sh scripts/system-tests/macos/restore-network.sh now
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: system-macos-network-evidence
+          path: system-test-evidence
+          if-no-files-found: warn
+          retention-days: 7
+
+  system-windows-app:
+    # Starts the installed app on Windows, and takes it through a lockdown.
+    needs: bundle-smoke
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: windows-latest
+    name: System test (Windows app)
+    timeout-minutes: 20
+    env:
+      SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installers
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test-program
+          path: test-program
+
+      - name: Install, start, lock, crash, recover and close the app
+        timeout-minutes: 13
+        shell: bash
+        run: node scripts/system-tests/windows/app.mjs build/nsis/*.exe test-program/ams-access.exe
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: system-windows-app-evidence
+          path: system-test-evidence
+          if-no-files-found: warn
+          retention-days: 7
+
+  system-windows-installers:
+    # Installs, upgrades from the public releases and removes both installers.
+    needs: bundle-smoke
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: windows-latest
+    name: System test (Windows installers)
+    timeout-minutes: 30
+    env:
+      SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installers
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test-program
+          path: test-program
+
+      - name: Install, upgrade and remove
+        timeout-minutes: 23
+        shell: bash
+        run: node scripts/system-tests/windows/installers.mjs build/nsis/*.exe build/msi/*.msi test-program/ams-access.exe
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: system-windows-installers-evidence
+          path: system-test-evidence
+          if-no-files-found: warn
+          retention-days: 7
 
   msix:
     # The Store build, packaged for real.
@@ -714,10 +969,11 @@ jobs:
       # resources (the blazeface model, the helpers) into place, and the
       # packaging script stages from that output.
       # No AMS_FIREWALL: asInvoker is the default, and a firewall build could
-      # not be packaged at all.
+      # not be packaged at all. Without the default features there is no in-app
+      # updater: the Store updates its own packages.
       - name: Build app
         working-directory: apps/desktop
-        run: pnpm tauri build --target x86_64-pc-windows-msvc
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --config src-tauri/tauri.store.conf.json -- --no-default-features
 
       - name: The binary must not require elevation
         shell: pwsh

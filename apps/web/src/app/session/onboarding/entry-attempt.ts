@@ -100,9 +100,10 @@ export function createEntryAttemptController(
     },
     finish(attempt: number) {
       if (active !== attempt) return;
+      // First, so that a cleanup sees that this attempt is over.
+      active = null;
       for (const cancel of advisoryCancellations.get(attempt) ?? []) cancel();
       advisoryCancellations.delete(attempt);
-      active = null;
     },
     cancel() {
       available = false;

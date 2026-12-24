@@ -1,0 +1,8 @@
+{
+  "name": "ams-updater-signer",
+  "private": true,
+  "description": "The one tool that signs updates in release.yml. Kept apart from the app's own build tools, which stay on an older Tauri CLI that cannot sign a version number.",
+  "dependencies": {
+    "@tauri-apps/cli": "2.12.6"
+  }
+}

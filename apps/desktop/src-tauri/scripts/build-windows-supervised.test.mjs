@@ -45,6 +45,7 @@ test("supervised package selects only its supplied Fixed Version runtime and NSI
     assert.ok(hook.includes("*S-1-15-2-1:(OI)(CI)(RX)"));
     assert.ok(hook.includes("*S-1-15-2-2:(OI)(CI)(RX)"));
     assert.match(hook, /Abort/);
+    assert.match(hook, /!macro NSIS_HOOK_PREUNINSTALL[\s\S]*--restore-computer/);
     assert.ok(
       hook.includes(
         `nsExec::ExecToStack '"$SYSDIR\\icacls.exe" "$INSTDIR\\${PRIVATE_RUNTIME_FOLDER}"`

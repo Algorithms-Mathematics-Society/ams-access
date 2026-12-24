@@ -16,8 +16,8 @@ type ResumePayload = {
 /**
  * Non-blocking toast shown when the exam window regains foreground after a
  * focus-loss / lock episode. Informational only: no input capture, no action.
- * Reacts to the Windows-only `focus_resumed` event and to macOS
- * `system_woke`, after the Mac slept mid-exam (lid closed, power key).
+ * Reacts to the Windows-only `focus_resumed` and `injected_input` events and
+ * to `system_woke`, after the computer slept mid-exam (lid closed, power key).
  */
 /** How long the toast stays up once the window is back in front. */
 const VISIBLE_MS = 8000;
@@ -43,6 +43,13 @@ export function KioskBanner() {
         const span = mins < 1 ? "less than a minute" : `${mins} minute${mins === 1 ? "" : "s"}`;
         setToast({
           text: `Your computer was asleep for ${span}. This was logged`,
+          expiresAt: Date.now() + VISIBLE_MS,
+        });
+        return;
+      }
+      if (p?.kind === "injected_input") {
+        setToast({
+          text: "Typing with an on-screen keyboard or another program is blocked. Use your keyboard",
           expiresAt: Date.now() + VISIBLE_MS,
         });
         return;

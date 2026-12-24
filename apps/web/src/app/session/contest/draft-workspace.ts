@@ -1,7 +1,6 @@
 import {
   activeContent,
   chooseRestore,
-  clear,
   keep,
   noteConfirmed,
   read,
@@ -168,10 +167,28 @@ export function restoreProblem(
   return { workspace, kept, held };
 }
 
+/** Where the problem on screen is in a paper that replaces the one shown. Its
+ * label is its identity: the API sends no other, it outlives a new version of
+ * the package, and drafts and attempts are stored under it. */
+export function indexAfterReload(questions: readonly { id: string }[], onScreen: string): number {
+  return Math.max(
+    0,
+    questions.findIndex((question) => question.id === onScreen)
+  );
+}
+
+/** What the editor holds for a problem, and the other copy it offers. */
+export type ScreenDraft = Pick<ReturnType<typeof restoreProblem>, "workspace" | "kept">;
+
 /**
  * The room's restore for the whole paper: `restoreProblem` for every problem,
  * and the set of held problems rebuilt from the results (a problem is held
  * only for the restore that held it).
+ *
+ * `onScreen` are the problems whose latest code this device could not store,
+ * when the paper is loaded again behind an open editor. The editor holds the
+ * only copy, so they are not restored but handed back as they are, and one
+ * that was held stays held.
  */
 export function restorePaper(
   store: KeyValueStore,
@@ -183,20 +200,24 @@ export function restorePaper(
     server: ServerDraft | null;
     fingerprint: string | undefined;
   }[],
-  held: Set<string>
+  held: Set<string>,
+  onScreen: Readonly<Record<string, ScreenDraft>> = {}
 ) {
+  const wasHeld = new Set(held);
   held.clear();
   const results: Record<string, ReturnType<typeof restoreProblem>> = {};
   for (const item of items) {
-    const result = restoreProblem(
-      store,
-      sessionId,
-      item.id,
-      item.mainName,
-      item.buffered === undefined ? read(store, sessionId, item.id) : item.buffered,
-      item.server,
-      item.fingerprint
-    );
+    const result = onScreen[item.id]
+      ? { ...onScreen[item.id], held: wasHeld.has(item.id) }
+      : restoreProblem(
+          store,
+          sessionId,
+          item.id,
+          item.mainName,
+          item.buffered === undefined ? read(store, sessionId, item.id) : item.buffered,
+          item.server,
+          item.fingerprint
+        );
     if (result.held) held.add(item.id);
     results[item.id] = result;
   }
@@ -206,9 +227,43 @@ export function restorePaper(
 /** How often the device buffer is backed up to the server, when it changed. */
 export const DRAFT_BACKUP_MS = 45_000;
 
+/** How long the last save may hold up a finish, over all its attempts. */
+export const LAST_SAVE_MS = 4_000;
+
+/**
+ * One last backup before the finish is sent: the edits since the latest backup
+ * (up to `DRAFT_BACKUP_MS`) are only on this device, and a finished session
+ * takes no more drafts. It never fails and never takes more than `limitMs` for
+ * one press of Finish, however often the finish is tried. A save that runs out
+ * of time counts as unanswered, so the copy on this device stays.
+ */
+export function createLastSave(
+  save: (isOver: () => boolean) => Promise<void>,
+  limitMs = LAST_SAVE_MS,
+  now: () => number = () => performance.now()
+): () => Promise<void> {
+  let left = limitMs;
+  return async () => {
+    if (left <= 0) return;
+    const started = now();
+    let over = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const saving = (async () => save(() => over))().catch(() => {});
+    await Promise.race([
+      saving,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, left);
+      }),
+    ]);
+    over = true;
+    clearTimeout(timer);
+    left -= now() - started;
+  };
+}
+
 /** What the server would hold for this buffer; null when it is not a valid
  * workspace to send. */
-function bufferFingerprint(buffered: BufferedAnswer, multiFile: boolean): string | null {
+export function bufferFingerprint(buffered: BufferedAnswer, multiFile: boolean): string | null {
   return draftPayload(buffered, multiFile)?.fingerprint ?? null;
 }
 
@@ -272,35 +327,4 @@ export function stopsDraftBackup(status: number): boolean {
  * every pass: one refused draft left every later problem without a backup. */
 export function skipsDraftBackup(status: number): boolean {
   return [400, 404, 413, 422].includes(status);
-}
-
-/**
- * After the session is confirmed finished: removes the draft keys (buffer,
- * records, kept copy) of every problem whose buffer the server already holds.
- * Nothing unconfirmed is cleared: a buffer that differs from the server's copy
- * or is not a valid workspace, code kept aside, and a held problem all stay,
- * and Home asks before deleting them. Without this, buffers were never
- * cleared and Home asked on every sign-out once any contest had been taken.
- */
-export function clearSettledDrafts(
-  store: KeyValueStore,
-  sessionId: string,
-  questions: readonly { id: string; multi_file_enabled?: boolean }[],
-  serverHolds: Readonly<Record<string, string>>,
-  held: ReadonlySet<string>
-): string[] {
-  const cleared: string[] = [];
-  for (const question of questions) {
-    if (held.has(question.id) || readKept(store, sessionId, question.id)) continue;
-    // A backup still in flight may yet land: not settled.
-    if (readRecords(store, sessionId, question.id).sent?.length) continue;
-    const buffered = read(store, sessionId, question.id);
-    if (buffered) {
-      const fingerprint = bufferFingerprint(buffered, question.multi_file_enabled === true);
-      if (fingerprint === null || fingerprint !== serverHolds[question.id]) continue;
-    }
-    clear(store, sessionId, question.id);
-    cleared.push(question.id);
-  }
-  return cleared;
 }

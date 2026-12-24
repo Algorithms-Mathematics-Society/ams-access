@@ -34,6 +34,7 @@ export function Stage12_IntegrityConfirmation({
   warningDetails = {},
   platform,
   action,
+  recovery,
   blockedKinds = [],
 }: {
   results: Record<number, StageStatus>;
@@ -47,6 +48,8 @@ export function Stage12_IntegrityConfirmation({
   platform?: string | null;
   /** The retry for a blocked entry, shown beside the reason (D-06). */
   action?: ReactNode;
+  /** Buttons that put changed system settings back, shown below the reason. */
+  recovery?: ReactNode;
   /** Kinds of the checks the native readiness report blocked on (D-06). */
   blockedKinds?: string[];
 }) {
@@ -118,6 +121,7 @@ export function Stage12_IntegrityConfirmation({
           )
         }
       />
+      {blocked && recovery}
       {/* Eleven check rows plus a button is taller than a laptop viewport,
           and Continue was the part that fell off the bottom. The list scrolls
           on its own; the action below it does not move. */}

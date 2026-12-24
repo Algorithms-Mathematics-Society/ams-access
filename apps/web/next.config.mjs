@@ -1,5 +1,6 @@
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants.js";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 // The build's own version, baked in.
 //
@@ -29,6 +30,11 @@ const nextConfig = {
   images: {
     unoptimized: true,
   },
+  // Next ships packages as published. This one, on every screen through the
+  // Astryx theme, uses class static blocks, which the web view of macOS 12 and
+  // of macOS 13 before 13.3 cannot read. scripts/check-webkit-syntax.mjs
+  // stops a build that contains such syntax again.
+  transpilePackages: ["intl-messageformat"],
   // Disable server features, Tauri loads static files
   trailingSlash: true,
   // The packed cppreference book is stored brotli-compressed and is NOT
@@ -52,6 +58,10 @@ const nextConfig = {
   webpack: (config, { isServer, dev }) => {
     // Large cache-pack buffers exhaust memory on constrained development machines.
     if (dev) config.cache = false;
+    config.module?.rules.push({
+      test: /[\\/]@astryxdesign[\\/]core[\\/]dist[\\/]CodeBlock[\\/]tokenizer\.js$/,
+      loader: fileURLToPath(new URL("./scripts/codeblock-regex-loader.mjs", import.meta.url)),
+    });
     // Carve big third-party libs into their own chunks instead of letting them
     // merge into the large contest-route chunk. This keeps every single chunk
     // under the size budget and improves caching, while leaving the synchronous

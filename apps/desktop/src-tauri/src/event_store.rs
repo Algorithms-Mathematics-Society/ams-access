@@ -2,9 +2,11 @@
 //! never guessed to belong to the next session. Spooled lines and event
 //! hashes are unchanged; on upload the local envelope is removed and each
 //! event is given the field names the server reads (see `wire_event`).
+use crate::held_events::HeldEvents;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -165,6 +167,25 @@ pub struct UploadBatch {
     binding: SessionBinding,
     start_offset: u64,
     checkpoint: Checkpoint,
+    /// Set for events that are only in memory: the id of the last one.
+    held_through: Option<u64>,
+}
+
+#[derive(Debug)]
+pub enum Appended {
+    /// On the disk, with its size.
+    Stored(usize),
+    /// The disk refused it. It is kept in memory and sent from there.
+    Held(usize, io::Error),
+}
+
+#[derive(Default)]
+struct State {
+    publication: Option<AppendPublication>,
+    held: HeldEvents,
+    /// Acknowledged batches whose checkpoint the disk refused, so that they are not
+    /// sent again.
+    acknowledged: HashMap<PathBuf, Checkpoint>,
 }
 
 pub struct EventStore {
@@ -172,7 +193,10 @@ pub struct EventStore {
     run_key: String,
     // A partial append must be detected before a later append; in-process
     // writers also cannot interleave JSON lines.
-    io_lock: Mutex<Option<AppendPublication>>,
+    io_lock: Mutex<State>,
+    /// Stands for a full disk: half of what is written arrives.
+    #[cfg(test)]
+    pub(crate) full: std::sync::atomic::AtomicBool,
 }
 
 // Keep the published inode and directory alive while cached. Holding their
@@ -193,7 +217,9 @@ impl EventStore {
         Self {
             root: root.join("bound-events-v1"),
             run_key: hex::encode(Sha256::digest(run_id.as_bytes())),
-            io_lock: Mutex::new(None),
+            io_lock: Mutex::default(),
+            #[cfg(test)]
+            full: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -202,22 +228,14 @@ impl EventStore {
             .join(binding.map_or("unbound", |b| b.key.as_str()))
     }
 
+    /// Store an event, or keep it in memory when the disk refuses it. Without a
+    /// session it would never be sent, so then a refusal is an error.
     pub fn append<T: Serialize>(
         &self,
         binding: Option<&SessionBinding>,
         stream: EventStream,
         entry: &T,
-    ) -> io::Result<usize> {
-        let mut guard = self
-            .io_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Any error invalidates publication knowledge. We still open the path
-        // and inspect the actual tail every time, including after external
-        // edits, truncation, or a partial previous write.
-        let previous = guard.take();
-        #[cfg(not(unix))]
-        let _ = previous;
+    ) -> io::Result<Appended> {
         let event = serde_json::to_value(entry).map_err(invalid)?;
         if !valid_event(&event, stream) {
             return Err(invalid(
@@ -226,15 +244,112 @@ impl EventStore {
         }
         let mut line = serde_json::to_vec(&Envelope { stream, event }).map_err(invalid)?;
         line.push(b'\n');
-        if line.len() > MAX_EVENT_BYTES {
+        let size = line.len();
+        if size > MAX_EVENT_BYTES {
             return Err(invalid("event exceeds local spool size limit"));
         }
+        let mut state = self.lock();
+        let Some(session) = binding else {
+            self.write_lines(&mut state, None, &line)?;
+            return Ok(Appended::Stored(size));
+        };
+        // Never before the ones that already wait.
+        let refused = if state.held.holds(session) {
+            state.held.push(session, line);
+            self.write_down(&mut state, session)
+        } else {
+            self.write_lines(&mut state, binding, &line)
+                .inspect_err(|_| state.held.push(session, line))
+        };
+        Ok(match refused {
+            Ok(()) => Appended::Stored(size),
+            Err(error) => Appended::Held(size, error),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether anything waits in memory for the disk.
+    pub fn waits_for_room(&self) -> bool {
+        let state = self.lock();
+        !state.held.is_empty() || !state.acknowledged.is_empty()
+    }
+
+    /// Put on the disk what it refused before. Only while no batch is on its way:
+    /// what is written here would be sent a second time.
+    pub fn write_down_held(&self) -> io::Result<()> {
+        let mut state = self.lock();
+        for binding in state.held.bindings() {
+            state.held.not_sending(&binding);
+            self.write_down(&mut state, &binding)?;
+        }
+        for (path, checkpoint) in state.acknowledged.clone() {
+            self.save_checkpoint(&path, &checkpoint)?;
+            state.acknowledged.remove(&path);
+        }
+        Ok(())
+    }
+
+    /// Write all events held for a session, or none.
+    fn write_down(&self, state: &mut State, binding: &SessionBinding) -> io::Result<()> {
+        let Some((lines, closed)) = state.held.to_write(binding) else {
+            return if state.held.holds(binding) {
+                Err(io::Error::other("earlier events are being sent"))
+            } else {
+                Ok(())
+            };
+        };
+        self.write_lines(state, Some(binding), &lines)?;
+        state.held.written(binding);
+        if closed {
+            // The events are safe. Without the mark their file only stays longer.
+            if let Err(error) = self.mark_closed(state, binding) {
+                eprintln!("AMS local event storage: close event run: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if self.full.load(std::sync::atomic::Ordering::SeqCst) {
+            file.write_all(&bytes[..bytes.len() / 2])?;
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        file.write_all(bytes)
+    }
+
+    fn save_checkpoint(&self, path: &Path, checkpoint: &Checkpoint) -> io::Result<()> {
+        #[cfg(test)]
+        if self.full.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        write_checkpoint(path, checkpoint)
+    }
+
+    /// Append whole lines to this run's file. After an error none of them is in it.
+    fn write_lines(
+        &self,
+        state: &mut State,
+        binding: Option<&SessionBinding>,
+        lines: &[u8],
+    ) -> io::Result<()> {
+        // Any error invalidates publication knowledge. We still open the path
+        // and inspect the actual tail every time, including after external
+        // edits, truncation, or a partial previous write.
+        let previous = state.publication.take();
+        #[cfg(not(unix))]
+        let _ = previous;
         let directory = self.directory(binding);
         let directory_metadata = private_directory(&directory)?;
         #[cfg(not(unix))]
         let _ = directory_metadata;
         let path = directory.join(format!("{}.jsonl", self.run_key));
-        let reopened = match fs::remove_file(path.with_extension("closed")) {
+        let reopened = match while_held(|| fs::remove_file(path.with_extension("closed"))) {
             Ok(()) => true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(error),
@@ -243,7 +358,7 @@ impl EventStore {
         let _ = reopened;
         let mut options = private_options();
         options.create(true).read(true).append(true);
-        let mut file = options.open(&path)?;
+        let mut file = while_held(|| options.open(&path))?;
         let metadata = file.metadata()?;
         #[cfg(unix)]
         {
@@ -253,6 +368,7 @@ impl EventStore {
             }
         }
         let length = metadata.len();
+        let mut delimiter: &[u8] = b"";
         if length > 0 {
             file.seek(SeekFrom::End(-1))?;
             let mut last = [0];
@@ -261,14 +377,15 @@ impl EventStore {
                 // Preserve the incomplete bytes, but delimit them so a failed
                 // write cannot poison every later append in this process.
                 // The reader quarantines malformed content before advancing.
-                file.write_all(b"\n")?;
-                file.sync_data()?;
+                delimiter = b"\n";
             }
         }
-        file.write_all(&line)?;
-        file.sync_data()?;
+        let written = self
+            .write_all(&mut file, delimiter)
+            .and_then(|()| self.write_all(&mut file, lines))
+            .and_then(|()| file.sync_data());
         #[cfg(unix)]
-        {
+        let written = written.and_then(|()| {
             use std::os::unix::fs::MetadataExt;
             let identity = (
                 metadata.dev(),
@@ -278,21 +395,36 @@ impl EventStore {
             );
             let existing = previous
                 .filter(|entry| entry.path == path && entry.identity == identity && !reopened);
-            let directory_handle = if let Some(entry) = existing {
-                entry.directory
-            } else {
-                let directory_handle = File::open(&directory)?;
-                directory_handle.sync_all()?;
-                directory_handle
-            };
-            *guard = Some(AppendPublication {
-                path,
+            if let Some(entry) = existing {
+                return Ok((identity, entry.directory));
+            }
+            let directory = File::open(&directory)?;
+            directory.sync_all()?;
+            Ok((identity, directory))
+        });
+        #[cfg(unix)]
+        let written = written.map(|(identity, directory)| {
+            state.publication = Some(AppendPublication {
+                path: path.clone(),
                 identity,
                 _file: file,
-                directory: directory_handle,
+                directory,
             });
-        }
-        Ok(line.len())
+        });
+        written.or_else(|error| {
+            // The caller keeps these lines and sends them from memory, so none may
+            // stay here and be sent as well. Shortening a file needs no room. A
+            // second handle, because Windows does not shorten one opened to append.
+            let whole = length + (delimiter.len() + lines.len()) as u64;
+            let cut = OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_len(length));
+            match cut.and_then(|()| fs::metadata(&path)) {
+                Err(_) if fs::metadata(&path).is_ok_and(|now| now.len() >= whole) => Ok(()),
+                _ => Err(error),
+            }
+        })
     }
 
     /// Returns a bounded batch from one run of this session, including previous
@@ -308,14 +440,23 @@ impl EventStore {
             return Err(invalid("batch limits must be positive"));
         }
         let max_bytes = max_bytes.min(MAX_BATCH_BYTES);
-        let _guard = self
-            .io_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock();
+        // The caller sends one batch at a time, so an earlier one has ended. What
+        // the disk still refuses is sent from memory, after the stored events.
+        state.held.not_sending(binding);
+        let _ = self.write_down(&mut state, binding);
         let directory = self.directory(Some(binding));
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // Nothing is stored there, so what is in memory is all there is.
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return held_batch(&mut state.held, binding, max_events, max_bytes)
+            }
             Err(err) => return Err(err),
         };
         // Do not accumulate a list of every historical file in memory.
@@ -325,7 +466,10 @@ impl EventStore {
                 continue;
             }
             let mut notices = Vec::new();
-            let checkpoint = recover_checkpoint(&path, &mut notices)?;
+            let checkpoint = match state.acknowledged.get(&path) {
+                Some(checkpoint) => checkpoint.clone(),
+                None => recover_checkpoint(&path, &mut notices)?,
+            };
             let mut file = File::open(&path)?;
             file.seek(SeekFrom::Start(checkpoint.offset))?;
             let mut reader = BufReader::new(file);
@@ -356,13 +500,7 @@ impl EventStore {
                 };
                 let event = match decoded {
                     Some(envelope) if valid_event(&envelope.event, envelope.stream) => {
-                        let mut event = envelope.event;
-                        event.as_object_mut().expect("object checked").insert(
-                            "stream".into(),
-                            serde_json::to_value(envelope.stream).map_err(invalid)?,
-                        );
-                        wire_event(&mut event);
-                        event
+                        upload_event(envelope)?
                     }
                     _ => {
                         let reason = if oversized {
@@ -410,10 +548,11 @@ impl EventStore {
                     binding: binding.clone(),
                     start_offset: checkpoint.offset,
                     checkpoint: next,
+                    held_through: None,
                 }));
             }
         }
-        Ok(None)
+        held_batch(&mut state.held, binding, max_events, max_bytes)
     }
 
     /// Bounded diagnostic history only (never an upload cursor): inspect at
@@ -424,10 +563,7 @@ impl EventStore {
         binding: Option<&SessionBinding>,
         max: usize,
     ) -> io::Result<Vec<Value>> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self.lock();
         let limit = max.min(1000);
         if limit == 0 {
             return Ok(Vec::new());
@@ -504,11 +640,13 @@ impl EventStore {
 
     /// Explicitly close this run on session disarm; append reopens it.
     pub fn close_binding(&self, binding: &SessionBinding) -> io::Result<()> {
-        let mut guard = self
-            .io_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = None;
+        let mut state = self.lock();
+        state.held.close(binding);
+        self.mark_closed(&mut state, binding)
+    }
+
+    fn mark_closed(&self, state: &mut State, binding: &SessionBinding) -> io::Result<()> {
+        state.publication = None;
         let path = self
             .directory(Some(binding))
             .join(format!("{}.jsonl", self.run_key));
@@ -527,10 +665,7 @@ impl EventStore {
     /// from prior app processes qualify; any quarantine evidence protects the
     /// entire run. Active/unbound/legacy/unacknowledged data are never deleted.
     pub fn cleanup_acknowledged(&self, now: std::time::SystemTime) -> io::Result<usize> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self.lock();
         let roots = match fs::read_dir(&self.root) {
             Ok(roots) => roots,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -607,10 +742,7 @@ impl EventStore {
     /// data URL it replaces, still valid JSON, still the same offsets, and
     /// no longer an image.
     pub fn redact_stale_thumbnails(&self, now: std::time::SystemTime) -> io::Result<usize> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self.lock();
         let roots = match fs::read_dir(&self.root) {
             Ok(roots) => roots,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -657,16 +789,20 @@ impl EventStore {
     /// response. This is at-least-once delivery: a crash before acknowledgment
     /// can replay events; server-side identity handles any deduplication.
     pub fn acknowledge(&self, binding: &SessionBinding, batch: &UploadBatch) -> io::Result<()> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock();
+        if let Some(id) = batch.held_through.filter(|_| binding == &batch.binding) {
+            state.held.sent(binding, id);
+            return Ok(());
+        }
         if binding != &batch.binding
             || batch.path.parent() != Some(self.directory(Some(binding)).as_path())
         {
             return Err(invalid("batch belongs to another session or event store"));
         }
-        let current = read_checkpoint(&batch.path)?;
+        let current = match state.acknowledged.get(&batch.path) {
+            Some(checkpoint) => checkpoint.clone(),
+            None => read_checkpoint(&batch.path)?,
+        };
         if current.offset == batch.checkpoint.offset
             && current.last_line_hash == batch.checkpoint.last_line_hash
         {
@@ -676,7 +812,16 @@ impl EventStore {
             return Err(invalid("stale event batch acknowledgment"));
         }
         validate_checkpoint(&mut File::open(&batch.path)?, &batch.checkpoint)?;
-        write_checkpoint(&batch.path, &batch.checkpoint)
+        // Sent is sent, also when the disk has no room to say so.
+        match self.save_checkpoint(&batch.path, &batch.checkpoint) {
+            Ok(()) => drop(state.acknowledged.remove(&batch.path)),
+            Err(error) => {
+                eprintln!("AMS local event storage: save event checkpoint: {error}");
+                let checkpoint = batch.checkpoint.clone();
+                state.acknowledged.insert(batch.path.clone(), checkpoint);
+            }
+        }
+        Ok(())
     }
 
     /// Record that the server refused this batch for good, before it is
@@ -689,12 +834,12 @@ impl EventStore {
         batch: &UploadBatch,
         reason: &str,
     ) -> io::Result<()> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self.lock();
         if binding != &batch.binding {
             return Err(invalid("batch belongs to another session"));
+        }
+        if batch.held_through.is_some() {
+            return Ok(()); // Not in the spool, so there is nothing to mark.
         }
         let directory = batch.path.with_extension("quarantine");
         private_directory(&directory)?;
@@ -713,6 +858,53 @@ impl EventStore {
     }
 }
 
+/// A stored or held event as the server takes it.
+fn upload_event(envelope: Envelope) -> io::Result<Value> {
+    let mut event = envelope.event;
+    event.as_object_mut().expect("object checked").insert(
+        "stream".into(),
+        serde_json::to_value(envelope.stream).map_err(invalid)?,
+    );
+    wire_event(&mut event);
+    Ok(event)
+}
+
+/// The next events of a session that are only in memory.
+fn held_batch(
+    held: &mut HeldEvents,
+    binding: &SessionBinding,
+    max_events: usize,
+    max_bytes: usize,
+) -> io::Result<Option<UploadBatch>> {
+    let mut events = Vec::new();
+    let mut body = b"{\"events\":[".to_vec();
+    let mut held_through = None;
+    for (id, line) in held.send(binding).take(max_events.min(200)) {
+        let event = upload_event(serde_json::from_slice(line).map_err(invalid)?)?;
+        let bytes = serde_json::to_vec(&event).map_err(invalid)?;
+        if !events.is_empty() {
+            if body.len() + bytes.len() > max_bytes {
+                break;
+            }
+            body.push(b',');
+        }
+        body.extend_from_slice(&bytes);
+        events.push(event);
+        held_through = Some(id);
+    }
+    body.extend_from_slice(b"]}");
+    Ok(held_through.is_some().then(|| UploadBatch {
+        events,
+        body,
+        notices: Vec::new(),
+        path: PathBuf::new(),
+        binding: binding.clone(),
+        start_offset: 0,
+        checkpoint: Checkpoint::default(),
+        held_through,
+    }))
+}
+
 /// Prefer full event identity, including hash/sequence, over timestamp + kind:
 /// distinct same-millisecond incidents must not collapse in diagnostics.
 pub fn event_identity<T: Serialize>(entry: &T) -> io::Result<String> {
@@ -720,6 +912,36 @@ pub fn event_identity<T: Serialize>(entry: &T) -> io::Result<String> {
     Ok(hex::encode(Sha256::digest(
         serde_json::to_vec(&value).map_err(invalid)?,
     )))
+}
+
+/// Repeats file work while another program, such as a virus scanner or a
+/// backup, holds the file. Only Windows locks files that way, and otherwise the
+/// event would be missing from the record of the exam.
+fn while_held<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        // A file that stays closed to this app does not delay every event.
+        static GAVE_UP: AtomicBool = AtomicBool::new(false);
+        let began = Instant::now();
+        loop {
+            let result = work();
+            // Access denied, sharing violation, lock violation.
+            let held = matches!(&result, Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)));
+            if !held {
+                GAVE_UP.store(false, Ordering::Relaxed);
+                return result;
+            }
+            if began.elapsed() >= Duration::from_secs(3) || GAVE_UP.load(Ordering::Relaxed) {
+                GAVE_UP.store(true, Ordering::Relaxed);
+                return result;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    #[cfg(not(windows))]
+    work()
 }
 
 fn write_checkpoint(path: &Path, checkpoint: &Checkpoint) -> io::Result<()> {
@@ -732,7 +954,7 @@ fn write_checkpoint(path: &Path, checkpoint: &Checkpoint) -> io::Result<()> {
     serde_json::to_writer(&mut file, checkpoint).map_err(invalid)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&temporary, &checkpoint_path)?;
+    while_held(|| fs::rename(&temporary, &checkpoint_path))?;
     sync_directory(checkpoint_path.parent().expect("checkpoint parent"))
 }
 
@@ -1030,6 +1252,38 @@ mod tests {
         let decoded: Value = serde_json::from_slice(&batch.body).unwrap();
         assert_eq!(decoded["events"], Value::Array(batch.events));
     }
+    /// As a virus scanner that has just seen the file change.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_second_loses_no_event_and_no_progress() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::Duration;
+        let fixture = Fixture::new();
+        let store = fixture.store("run");
+        let binding = binding("session");
+        let add = |seq| store.append(Some(&binding), EventStream::Violation, &event(seq));
+        add(0).unwrap();
+        let path = pending(&store, &binding).path;
+        let hold = |path: &Path| {
+            let alone = OpenOptions::new().read(true).share_mode(0).open(path);
+            let alone = alone.unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(1));
+                drop(alone);
+            })
+        };
+        let scanner = hold(&path);
+        add(1).unwrap();
+        scanner.join().unwrap();
+        let batch = pending(&store, &binding);
+        assert_eq!(batch.events.len(), 2);
+
+        write_checkpoint(&path, &batch.checkpoint).unwrap();
+        let scanner = hold(&path.with_extension("checkpoint.json"));
+        write_checkpoint(&path, &batch.checkpoint).unwrap();
+        scanner.join().unwrap();
+    }
+
     // C-05: the server's event schema reads `evidence`, `occurred_at` and
     // `severity`. The spool's own names (`payload`, `ts`) were ignored, so
     // every native row arrived without its evidence or its time.
@@ -1434,8 +1688,14 @@ mod tests {
             .is_err());
         fs::write(&store.root, b"not a directory").unwrap();
         assert!(store
-            .append(Some(&a), EventStream::Violation, &event(0))
+            .append(None, EventStream::Violation, &event(0))
             .is_err());
+        // In a session the error is told and the event is still sent.
+        assert!(matches!(
+            store.append(Some(&a), EventStream::Violation, &event(0)),
+            Ok(Appended::Held(..))
+        ));
+        assert_eq!(pending(&store, &a).events.len(), 1);
     }
     #[test]
     fn legacy_files_are_preserved_and_never_uploaded() {
@@ -1878,5 +2138,186 @@ mod tests {
             std::time::SystemTime::now() + std::time::Duration::from_secs(31 * 24 * 60 * 60);
         assert_eq!(fixture.store("new").cleanup_acknowledged(later).unwrap(), 0);
         assert!(refused.path.exists());
+    }
+
+    // ── A full disk ──────────────────────────────────────────────────────────
+    fn disk_is_full(store: &EventStore, full: bool) {
+        store.full.store(full, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn put(store: &EventStore, binding: &SessionBinding, seqs: std::ops::Range<u64>) {
+        for seq in seqs {
+            store
+                .append(Some(binding), EventStream::Proctoring, &event(seq))
+                .unwrap();
+        }
+    }
+    fn seqs(batch: &UploadBatch) -> Vec<u64> {
+        let body: Value = serde_json::from_slice(&batch.body).unwrap();
+        assert_eq!(body["events"].as_array().unwrap(), &batch.events);
+        batch
+            .events
+            .iter()
+            .map(|event| event["evidence"]["client_seq"].as_u64().unwrap())
+            .collect()
+    }
+    /// Everything there is to send, in the order the server gets it.
+    fn send_all(store: &EventStore, binding: &SessionBinding, at_once: usize) -> Vec<u64> {
+        let mut sent = Vec::new();
+        while let Some(batch) = store.next_batch(binding, at_once, MAX_BATCH_BYTES).unwrap() {
+            sent.extend(seqs(&batch));
+            store.acknowledge(binding, &batch).unwrap();
+        }
+        sent
+    }
+
+    #[test]
+    fn a_full_disk_sends_every_event_once_and_in_order() {
+        let fixture = Fixture::new();
+        let (store, a, other) = (fixture.store("run"), binding("a"), binding("b"));
+        put(&store, &a, 0..3);
+        disk_is_full(&store, true);
+        put(&store, &a, 3..8);
+        put(&store, &other, 0..2);
+        // The stored ones first. That they were sent cannot be written down either.
+        assert_eq!(send_all(&store, &a, 2), Vec::from_iter(0..8));
+        assert_eq!(send_all(&store, &a, 2), [0u64; 0]);
+        assert_eq!(send_all(&store, &other, 200), [0, 1]);
+        // Room again: later events are stored, and nothing comes back.
+        disk_is_full(&store, false);
+        assert!(store.waits_for_room());
+        store.write_down_held().unwrap();
+        assert!(!store.waits_for_room());
+        put(&store, &a, 8..10);
+        assert_eq!(send_all(&fixture.store("next"), &a, 200), [8, 9]);
+    }
+
+    #[test]
+    fn events_are_written_down_when_there_is_room_again() {
+        let fixture = Fixture::new();
+        let (store, a, b) = (fixture.store("run"), binding("a"), binding("b"));
+        put(&store, &a, 0..2);
+        disk_is_full(&store, true);
+        put(&store, &a, 2..4);
+        put(&store, &b, 0..1);
+        // The sitting ends meanwhile.
+        store.close_binding(&b).unwrap();
+        assert!(store.write_down_held().is_err());
+        disk_is_full(&store, false);
+        // The next event takes the ones before it along.
+        let next = store.append(Some(&a), EventStream::Proctoring, &event(4));
+        assert!(matches!(next, Ok(Appended::Stored(_))));
+        store.write_down_held().unwrap();
+        // As after a restart: another process finds them all, and no fragment.
+        let restarted = fixture.store("next");
+        assert_eq!(send_all(&restarted, &a, 200), [0, 1, 2, 3, 4]);
+        assert_eq!(send_all(&restarted, &b, 200), [0]);
+        let closed = store
+            .directory(Some(&b))
+            .join(format!("{}.closed", store.run_key));
+        assert!(closed.is_file(), "the finished run is closed");
+    }
+
+    #[test]
+    fn a_batch_on_its_way_from_memory_is_not_written_down_as_well() {
+        let fixture = Fixture::new();
+        let (store, a) = (fixture.store("run"), binding("a"));
+        disk_is_full(&store, true);
+        put(&store, &a, 0..2);
+        let on_its_way = pending(&store, &a);
+        disk_is_full(&store, false);
+        put(&store, &a, 2..3);
+        store.acknowledge(&a, &on_its_way).unwrap();
+        store.acknowledge(&a, &on_its_way).unwrap();
+        put(&store, &a, 3..4);
+        assert_eq!(send_all(&fixture.store("next"), &a, 200), [2, 3]);
+
+        // One that failed goes out again, this time from the disk.
+        disk_is_full(&store, true);
+        let c = binding("c");
+        put(&store, &c, 0..2);
+        assert_eq!(seqs(&pending(&store, &c)), [0, 1]);
+        disk_is_full(&store, false);
+        assert_eq!(send_all(&store, &c, 1), [0, 1]);
+    }
+
+    #[test]
+    fn a_refused_event_is_an_error_only_where_nobody_would_send_it() {
+        let fixture = Fixture::new();
+        let store = fixture.store("run");
+        disk_is_full(&store, true);
+        assert!(store
+            .append(None, EventStream::Proctoring, &event(0))
+            .is_err());
+        assert!(!store.waits_for_room());
+        let bad = json!({"kind": 1});
+        assert!(store
+            .append(Some(&binding("a")), EventStream::Proctoring, &bad)
+            .is_err());
+        assert!(!store.waits_for_room());
+        let held = store.append(Some(&binding("a")), EventStream::Proctoring, &event(0));
+        assert!(matches!(held, Ok(Appended::Held(..))));
+    }
+
+    #[test]
+    fn two_writers_and_a_disk_that_fills_and_empties_lose_and_repeat_nothing() {
+        let fixture = Fixture::new();
+        let (store, a) = (fixture.store("run"), binding("a"));
+        let sent = std::thread::scope(|scope| {
+            for writer in 0..2u64 {
+                let (store, a) = (&store, &a);
+                scope.spawn(move || put(store, a, writer * 1000..writer * 1000 + 150));
+            }
+            scope.spawn(|| {
+                for turn in 0..40 {
+                    disk_is_full(&store, turn % 2 == 0);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                disk_is_full(&store, false);
+            });
+            let mut sent = Vec::new();
+            for turn in 0..60 {
+                if let Some(batch) = store.next_batch(&a, 7, MAX_BATCH_BYTES).unwrap() {
+                    // Now and then no answer comes.
+                    if turn % 5 != 0 {
+                        store.acknowledge(&a, &batch).unwrap();
+                        sent.extend(seqs(&batch));
+                    }
+                }
+                store.write_down_held().unwrap_or_default();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            sent
+        });
+        let sent = [sent, send_all(&store, &a, 200)].concat();
+        for writer in 0..2u64 {
+            let own: Vec<u64> = (sent.iter().copied())
+                .filter(|seq| seq / 1000 == writer)
+                .collect();
+            assert_eq!(own, Vec::from_iter(writer * 1000..writer * 1000 + 150));
+        }
+    }
+
+    /// On a small disk that is really full:
+    /// `docker run --rm --tmpfs /small:size=256k -e AMS_SMALL_DISK=/small ... <this test>`
+    #[test]
+    #[ignore = "needs a small disk of its own"]
+    fn a_disk_without_a_free_byte() {
+        let disk = PathBuf::from(std::env::var_os("AMS_SMALL_DISK").expect("AMS_SMALL_DISK"));
+        let (store, a) = (EventStore::new(disk.clone(), "run"), binding("a"));
+        put(&store, &a, 0..3);
+        let filler = disk.join("filler");
+        let mut file = File::create(&filler).unwrap();
+        while file.write_all(&[0; 512]).is_ok() {}
+        // What is left in the last block is used up first.
+        put(&store, &a, 3..100);
+        assert!(store.waits_for_room());
+        assert_eq!(send_all(&store, &a, 10), Vec::from_iter(0..100));
+        put(&store, &a, 100..110);
+        // An open file keeps its room.
+        drop(file);
+        fs::remove_file(filler).unwrap();
+        store.write_down_held().unwrap();
+        let restarted = EventStore::new(disk, "next");
+        assert_eq!(send_all(&restarted, &a, 200), Vec::from_iter(100..110));
     }
 }

@@ -345,7 +345,7 @@ test("submitRefusal retires a key only on an answer that is final for that key",
   assert.match(SUBMIT_UNKNOWN_MESSAGE, /exam server did not confirm this submission/);
   assert.match(SUBMIT_UNKNOWN_MESSAGE, /not be counted twice/);
   assert.doesNotMatch(SUBMIT_UNKNOWN_MESSAGE, /judge/i);
-  for (const status of [400, 403, 404, 409, 413, 422, 429])
+  for (const status of [400, 403, 404, 409, 413, 422])
     assert.deepEqual(submitRefusal({ status, message: "contest is not running" }), {
       retireKey: true,
       probe: false,
@@ -360,37 +360,45 @@ test("submitRefusal retires a key only on an answer that is final for that key",
   }
 });
 
-// B-09: how often the verdict poll fetches: 2 s, 15 s, or not at all (0).
-test("shouldPollVerdicts: 2 s on screen and for 3 minutes elsewhere, then 15 s until settled", async () => {
-  const { shouldPollVerdicts } = await import("./submission-state.ts");
+// B-09, and the cost at 10,000 candidates: quick while a verdict is likely,
+// then slower with the submission's age, never two clients in step.
+test("verdictPollDelayMs backs off with age and stops when nothing is pending", async () => {
+  const { verdictPollDelayMs } = await import("./submission-state.ts");
   const NOW = Date.parse("2026-12-15T10:00:00Z");
   const row = (problem, status, ageMs) =>
     makeAttempt({ problem_id: problem, status, created_at: new Date(NOW - ageMs).toISOString() });
-  assert.equal(shouldPollVerdicts([], "A", NOW), 0);
-  assert.equal(shouldPollVerdicts([row("A", "COMPLETED", 1_000)], "A", NOW), 0);
-  assert.equal(shouldPollVerdicts([row("A", "COMPLETED", 1_000)], "B", NOW), 0);
-  assert.equal(shouldPollVerdicts([row("A", "QUEUED", 1_000)], "B", NOW), 2000);
-  assert.equal(
-    shouldPollVerdicts([row("A", "RUNNING", JUDGING_LOCKOUT_MAX_MS - 1)], "B", NOW),
-    2000
-  );
-  assert.equal(shouldPollVerdicts([row("A", "RUNNING", JUDGING_LOCKOUT_MAX_MS)], "B", NOW), 15000);
-  assert.equal(shouldPollVerdicts([row("A", "RUNNING", 60 * 60_000)], "A", NOW), 2000);
+  // random 0.5 is the middle of the jitter: no change.
+  const delay = (rows, active = "A", random = () => 0.5) =>
+    verdictPollDelayMs(rows, active, NOW, new Set(), random);
+  assert.equal(delay([]), 0);
+  assert.equal(delay([row("A", "COMPLETED", 1_000)]), 0);
+  assert.equal(delay([row("A", "QUEUED", 1_000)]), 1500);
+  assert.equal(delay([row("A", "RUNNING", 15_000)]), 3000);
+  assert.equal(delay([row("A", "RUNNING", 60_000)]), 5000);
+  assert.equal(delay([row("A", "RUNNING", 5 * 60_000)]), 15_000);
+  assert.equal(delay([row("A", "RUNNING", 60 * 60_000)]), 15_000);
+  // Elsewhere: only the rail shows it, so never faster than 5 s, never off.
+  assert.equal(delay([row("A", "QUEUED", 1_000)], "B"), 5000);
+  assert.equal(delay([row("A", "RUNNING", 60 * 60_000)], "B"), 15_000);
   // The fastest reason wins when there are several.
+  assert.equal(delay([row("A", "RUNNING", 60 * 60_000), row("B", "QUEUED", 1_000)], "B"), 1500);
+  // A row with no readable time still settles, at the slow rate.
+  assert.equal(delay([makeAttempt({ problem_id: "A", status: "QUEUED", created_at: "" })]), 15_000);
+  // Jitter: 20 percent either way.
   assert.equal(
-    shouldPollVerdicts([row("A", "RUNNING", 60 * 60_000), row("B", "QUEUED", 1_000)], "C", NOW),
-    2000
+    delay([row("A", "QUEUED", 1_000)], "A", () => 0),
+    1200
   );
-  // A row with no readable time: 2 s on its own problem, 15 s elsewhere.
-  const undated = makeAttempt({ problem_id: "A", status: "QUEUED", created_at: "" });
-  assert.equal(shouldPollVerdicts([undated], "B", NOW), 15000);
-  assert.equal(shouldPollVerdicts([undated], "A", NOW), 2000);
+  assert.equal(
+    delay([row("A", "QUEUED", 1_000)], "A", () => 1),
+    1800
+  );
 });
 
 // Review F6: a pending row no read can reach (see refreshSubmissionHistory)
 // does not drive the poll for ever.
-test("shouldPollVerdicts skips rows marked unreachable", async () => {
-  const { shouldPollVerdicts } = await import("./submission-state.ts");
+test("verdictPollDelayMs skips rows marked unreachable", async () => {
+  const { verdictPollDelayMs } = await import("./submission-state.ts");
   const NOW = Date.parse("2026-12-15T10:00:00Z");
   const stuck = makeAttempt({
     id: "old",
@@ -398,10 +406,54 @@ test("shouldPollVerdicts skips rows marked unreachable", async () => {
     status: "QUEUED",
     created_at: new Date(NOW - 60 * 60_000).toISOString(),
   });
-  assert.equal(shouldPollVerdicts([stuck], "A", NOW, new Set(["old"])), 0);
-  assert.equal(shouldPollVerdicts([stuck], "B", NOW, new Set(["old"])), 0);
-  assert.equal(shouldPollVerdicts([stuck], "A", NOW, new Set()), 2000);
-  assert.equal(shouldPollVerdicts([stuck], "A", NOW), 2000);
+  assert.equal(verdictPollDelayMs([stuck], "A", NOW, new Set(["old"])), 0);
+  assert.notEqual(verdictPollDelayMs([stuck], "A", NOW, new Set()), 0);
+});
+
+// A failing API must get fewer requests, not the same number, and its own
+// Retry-After is a floor.
+test("failed verdict reads back off and honour the server's Retry-After", async () => {
+  const { failedPollDelayMs } = await import("./submission-state.ts");
+  const top = () => 1;
+  assert.equal(failedPollDelayMs(1, 0, top), 6000);
+  assert.equal(failedPollDelayMs(2, 0, top), 10_000);
+  assert.equal(failedPollDelayMs(9, 0, top), 32_000);
+  assert.equal(
+    failedPollDelayMs(1, 40, () => 0),
+    40_000
+  );
+  assert.ok(failedPollDelayMs(1, 0, () => 0) >= 2000);
+});
+
+// The submit rate limit: the candidate reads how long to wait and that the
+// code is safe. Nothing is retried for them.
+test("a 429 on Submit names the wait and says the code is kept", async () => {
+  const { submitRefusal } = await import("./submission-state.ts");
+  const limited = (message, retry_after) =>
+    submitRefusal({
+      status: 429,
+      message,
+      detail: retry_after === undefined ? null : { detail: message, retry_after },
+    });
+  const told = limited("You are submitting too fast. Wait 12 seconds and submit again.", 12);
+  assert.equal(
+    told.message,
+    "You are submitting too fast. Wait 12 seconds and submit again. Your code is still in the editor."
+  );
+  assert.equal(told.probe, false, "a rate limit is never retried by the room");
+  assert.equal(told.retireKey, true, "the next press sends the code then in the editor");
+  // The server's sentence without a number: the wait comes from Retry-After.
+  assert.match(limited("Too many submissions.", 1).message, /Try again in 1 second\./);
+  // No sentence at all, as from a proxy.
+  const bare = limited("Request failed (429).", 30).message;
+  assert.match(bare, /too quickly/);
+  assert.match(bare, /Try again in 30 seconds\./);
+  assert.doesNotMatch(bare, /Request failed/);
+  assert.match(limited("Request failed (429).").message, /Wait a moment/);
+  // An earlier send still unknown: the key is kept, as for any refusal.
+  const kept = submitRefusal({ status: 429, message: "Too many.", detail: null }, true);
+  assert.equal(kept.retireKey, false);
+  assert.equal(kept.resolve, true);
 });
 
 // Review round 5, F3 (and mutation N10): "Send earlier code again" is derived
@@ -449,7 +501,7 @@ test("the armed label shows only while an announced kept key differs from the ed
       editorFiles: [],
       questionEntrypoints: {},
       workspaceFromFiles,
-      localStorage: { getItem: (key) => stored.get(key) ?? null },
+      retryStore: { getItem: (key) => stored.get(key) ?? null },
       acknowledgedSubmitKeysRef: { current: {} },
       keptRetryRecord,
       replayArmed,

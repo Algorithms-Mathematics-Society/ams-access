@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { candidateCheckFailed, pointsLabel, resultSummary } from "../result-summary.ts";
+import * as scoring from "../classic-scoring.ts";
 import { mergeAttemptTestResults } from "../attempt-adapter.ts";
 
 const { outputText } = ts.transpileModule(
@@ -41,6 +42,7 @@ function harness() {
         };
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "../result-summary") return { candidateCheckFailed, pointsLabel, resultSummary };
+      if (name === "../classic-scoring") return scoring;
       if (name === "../sample-join")
         return { sampleOrdinals: () => [], exampleFor: () => undefined };
       if (name === "../memory-label")

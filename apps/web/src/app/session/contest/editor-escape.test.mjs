@@ -82,6 +82,24 @@ test("the editor tells keyboard users how to leave it", () => {
   assert.match(EDITOR_KEYS_HINT, /Escape, then Tab/);
 });
 
+// macOS WebKit gives a clicked button no focus: after a mouse click inside an
+// open dialog the key goes to the page itself.
+test("with nothing focused, Escape belongs to the dialog that is open", () => {
+  for (const node of ["body", "documentElement"]) {
+    let open = null;
+    const doc = {
+      querySelector: (selector) => (open && selector.split(", ").includes(open) ? {} : null),
+    };
+    const target = (doc[node] = { closest: () => null, ownerDocument: doc });
+    assert.equal(press("Escape", target).prevented, true, "no dialog");
+    for (open of ["dialog[open]", "[data-escape-dismiss]"])
+      assert.equal(press("Escape", target).prevented, false, open);
+    assert.equal(press("Escape", target, { metaKey: true }).prevented, true);
+    // Focus on something outside the dialog is still not in it.
+    assert.equal(press("Escape", { closest: () => null, ownerDocument: doc }).prevented, true);
+  }
+});
+
 test("Escape reaches a dismissible dialog, so Help, Leave and the camera warning close on it (V-10)", () => {
   // A contest overlay whose focus trap has a dismiss callback marks itself.
   for (const target of [within("[data-escape-dismiss]"), within("dialog[open]")]) {

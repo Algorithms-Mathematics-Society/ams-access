@@ -10,7 +10,6 @@ use std::io::{Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 const LOCK_EX: i32 = 2;
 const LOCK_NB: i32 = 4;
@@ -27,15 +26,15 @@ pub enum Refused {
     Failed(String),
 }
 
-/// Hold the instance lock for the app's lifetime. `wait` covers a relaunch,
-/// where the old process may still be exiting when the new one starts.
-pub fn acquire(wait: Duration) -> Result<File, Refused> {
+/// Hold the instance lock for the app's lifetime. A relaunch needs no grace
+/// here: the new process is only started once the old one has ended.
+pub fn acquire() -> Result<File, Refused> {
     let dir = super::system_settings::state_dir()
         .ok_or_else(|| Refused::Failed("HOME is not set".into()))?;
-    acquire_at(&dir.join("instance.lock"), wait)
+    acquire_at(&dir.join("instance.lock"))
 }
 
-fn acquire_at(path: &Path, wait: Duration) -> Result<File, Refused> {
+fn acquire_at(path: &Path) -> Result<File, Refused> {
     let failed = |error: std::io::Error| Refused::Failed(error.to_string());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(failed)?;
@@ -48,18 +47,14 @@ fn acquire_at(path: &Path, wait: Duration) -> Result<File, Refused> {
         .mode(0o600)
         .open(path)
         .map_err(failed)?;
-    let deadline = Instant::now() + wait;
-    while unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+    if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() != Some(EWOULDBLOCK) {
             return Err(failed(error));
         }
-        if Instant::now() >= deadline {
-            let mut text = String::new();
-            let _ = file.read_to_string(&mut text);
-            return Err(Refused::Running(text.trim().parse().ok()));
-        }
-        std::thread::sleep(Duration::from_millis(100));
+        let mut text = String::new();
+        let _ = file.read_to_string(&mut text);
+        return Err(Refused::Running(text.trim().parse().ok()));
     }
     // The pid lets a second launch bring this window forward.
     let _ = file
@@ -77,13 +72,13 @@ mod tests {
     fn second_owner_is_refused_with_the_first_pid_then_reacquires() {
         let dir = std::env::temp_dir().join(format!("ams-mac-instance-{}", std::process::id()));
         let path = dir.join("instance.lock");
-        let first = acquire_at(&path, Duration::ZERO).ok().unwrap();
-        match acquire_at(&path, Duration::from_millis(250)) {
+        let first = acquire_at(&path).ok().unwrap();
+        match acquire_at(&path) {
             Err(Refused::Running(pid)) => assert_eq!(pid, Some(std::process::id())),
             _ => panic!("a second owner must be refused"),
         }
         drop(first);
-        assert!(acquire_at(&path, Duration::ZERO).is_ok());
+        assert!(acquire_at(&path).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

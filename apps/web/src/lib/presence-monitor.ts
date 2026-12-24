@@ -45,6 +45,7 @@ type TensorFlowLike = {
   setBackend(name: string): Promise<boolean>;
   ready(): Promise<void>;
   removeBackend(name: string): void;
+  env(): { set(flag: string, value: boolean): void };
 };
 
 type DetectorOptions = {
@@ -73,6 +74,10 @@ export function createPresenceDetectorLoader(deps: DetectorLoaderDeps) {
     try {
       const wasm = await bounded(deps.importWasm(), "WASM import");
       wasm.setWasmPaths("/tfjs-wasm/");
+      // The file with threads is not in the app (scripts/setup-tfjs-wasm.mjs).
+      // They need a page isolated by headers we do not send, so no web view
+      // offers them; this makes sure that none is ever asked for the file.
+      tf.env().set("WASM_HAS_MULTITHREAD_SUPPORT", false);
       if (!(await bounded(tf.setBackend("wasm"), "WASM startup"))) {
         throw new Error("Face detector WASM backend unavailable");
       }

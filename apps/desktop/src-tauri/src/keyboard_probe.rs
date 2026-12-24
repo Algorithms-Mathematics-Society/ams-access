@@ -12,11 +12,7 @@ pub(crate) fn probe_with_cleanup<T>(
     let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(apply));
     let cleanup = restore();
 
-    if let Err(error) = cleanup {
-        return Err(format!(
-            "Keyboard probe cleanup failed; recovery journal retained: {error}"
-        ));
-    }
+    cleanup?;
 
     let value = applied.map_err(|_| "Keyboard probe panicked; cleanup completed.".to_string())?;
     if !valid() {
@@ -85,15 +81,13 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_failure_reports_retained_recovery_journal() {
+    fn cleanup_failure_is_reported_instead_of_the_result() {
         let result = probe_with_cleanup(
             || true,
             || "probe-result",
             || Err("one binding could not be restored".into()),
         );
-        let error = result.unwrap_err();
-        assert!(error.contains("recovery journal retained"));
-        assert!(error.contains("one binding could not be restored"));
+        assert_eq!(result.unwrap_err(), "one binding could not be restored");
     }
 
     #[test]

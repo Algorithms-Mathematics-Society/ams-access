@@ -1,3 +1,4 @@
+import { jitteredDelayMs } from "../../../lib/retry-jitter.ts";
 import { sourceWorkspaceError, type SourceWorkspace } from "./source-workspace.ts";
 
 export type RunVerdict =
@@ -36,6 +37,8 @@ export type SubmissionAttemptRecord = {
   status: string;
   final_verdict?: string | null;
   score: number;
+  /** The problem's test count; the rows can be fewer (judging stops early). */
+  total_count?: number;
   runtime_ms?: number | null;
   memory_kb?: number | null;
   error_message?: string | null;
@@ -74,42 +77,53 @@ export function isUiBlockingPending(
   return nowMs - created < maxAgeMs;
 }
 
-/** The verdict poll's step, and the slower rate for a long-pending row elsewhere. */
-export const VERDICT_POLL_MS = 2000;
-export const VERDICT_SLOW_POLL_MS = 15_000;
+/** 20 percent either way, so clients that started together drift apart. */
+export function jittered(ms: number, random: () => number = Math.random): number {
+  return Math.round(ms * (0.8 + 0.4 * random()));
+}
 
 /**
- * How often the verdict poll should fetch, in ms; 0 when it should not run.
+ * How long until the next verdict read, in ms; 0 when nothing is pending.
  *
- * It used to look only at the problem on screen. Submit on A, move to B, and
- * A's row stayed queued in the rail and the solved count until the next switch
- * or submit, however long ago the judge had answered.
- *
- * The problem on screen is polled every 2 s for as long as it has a pending
- * row, as before. A pending row elsewhere is polled every 2 s while it is
- * recent on the server's clock (3 minutes), then about every 15 s until it
- * settles: a slow judge's verdict still arrives, and one stuck row on a
- * problem the candidate has left is not a request every two seconds.
+ * Most verdicts arrive within seconds, so a fresh submission on screen is read
+ * about every 1.5 s. The longer one has waited, the less a second matters and
+ * the more of the room is waiting with it: 3 s after 10 s, 5 s after 30 s, 15 s
+ * after 3 minutes, when Submit unlocks. A pending row on another problem shows
+ * in the rail only: 5 s at the fastest, but it is read until it settles (B-09).
+ * `created_at` is the server's time, so `nowMs` must be `serverNow()`.
  */
-export function shouldPollVerdicts(
+export function verdictPollDelayMs(
   attempts: readonly SubmissionAttemptRecord[],
   activeProblemLabel: string,
   nowMs: number,
   /** Rows no history read can reach any more (`SubmissionHistory.unreachable`):
    * polling cannot change them, so they do not keep the poll running. */
-  unreachable: ReadonlySet<string> = new Set()
+  unreachable: ReadonlySet<string> = new Set(),
+  random: () => number = Math.random
 ): number {
   let every = 0;
   for (const attempt of attempts) {
     if (!isPendingSubmissionStatus(attempt.status) || unreachable.has(attempt.id)) continue;
-    if (
-      attempt.problem_id === activeProblemLabel ||
-      isUiBlockingPending(attempt.status, attempt.created_at, nowMs)
-    )
-      return VERDICT_POLL_MS;
-    every = VERDICT_SLOW_POLL_MS;
+    const age = nowMs - Date.parse(attempt.created_at);
+    const step =
+      age < 10_000 ? 1500 : age < 30_000 ? 3000 : age < JUDGING_LOCKOUT_MAX_MS ? 5000 : 15_000;
+    const wait = attempt.problem_id === activeProblemLabel ? step : Math.max(step, 5000);
+    every = every ? Math.min(every, wait) : wait;
   }
-  return every;
+  return every && jittered(every, random);
+}
+
+/** The wait after the nth failed verdict read in a row: 2 s plus a random part
+ * of a window that doubles up to 30 s, and never before the Retry-After. */
+export function failedPollDelayMs(
+  failures: number,
+  retryAfterSeconds: number,
+  random: () => number = Math.random
+): number {
+  return Math.max(
+    retryAfterSeconds * 1000,
+    jitteredDelayMs(failures, { baseMs: 2000, capMs: 30_000, floorMs: 2000, random })
+  );
 }
 
 /**
@@ -357,11 +371,31 @@ export function submitRetryDelayMs(error: { detail?: Record<string, unknown> | n
     : 1500;
 }
 
+/** The submit rate limit, in words: the server's sentence, and how long to
+ * wait if it did not say. */
+export function rateLimitWait(error: {
+  message?: string;
+  detail?: Record<string, unknown> | null;
+}): string {
+  // "Request failed (429)." is this client's filler for a reply with no text.
+  const said = error.message && !/^Request failed/.test(error.message) ? error.message : "";
+  const seconds = error.detail?.retry_after;
+  const wait = /\d/.test(said)
+    ? ""
+    : typeof seconds === "number" && seconds > 0
+      ? ` Try again in ${seconds} second${seconds === 1 ? "" : "s"}.`
+      : said
+        ? ""
+        : " Wait a moment before you try again.";
+  return `${said || "You are submitting too quickly."}${wait}`;
+}
+
 export function submitRefusal(
   error: {
     status?: number;
     code?: string;
     message?: string;
+    detail?: Record<string, unknown> | null;
   },
   earlierUnknown = false
 ): SubmitRefusal {
@@ -380,9 +414,12 @@ export function submitRefusal(
           // the key.
           retireKey: [400, 403, 404, 409, 413, 422, 429].includes(error.status ?? 0),
           probe: false,
-          // 409 is a closed session, 429 a rate limit; both already carry a
-          // sentence written for a candidate, so it is passed through.
-          message: error.message || "The submission was not accepted.",
+          // 409 is a closed session and carries a sentence written for a
+          // candidate, so it is passed through.
+          message:
+            error.status === 429
+              ? `${rateLimitWait(error)} Your code is still in the editor.`
+              : error.message || "The submission was not accepted.",
         };
   return refusal.retireKey && earlierUnknown
     ? { retireKey: false, probe: false, message: SUBMIT_UNKNOWN_MESSAGE, resolve: true }
@@ -465,6 +502,36 @@ export function uncertainRowPresent(
       created <= last + SUBMIT_SETTLE_MS
     );
   });
+}
+
+/**
+ * Shown before the first Submit of a problem on a device that is full and has
+ * no record of an earlier press: the submissions the server already holds that
+ * this page did not send. The list carries no code, so whether the latest one
+ * is this code is for the candidate to say. `rows` is null when the list could
+ * not be read. Null when there is nothing to say.
+ */
+export function earlierRowsNotice(
+  rows:
+    | readonly { uid: string; problem_label: string; status: string; created_at: string }[]
+    | null,
+  problemLabel: string,
+  sentHere: Readonly<Record<string, unknown>>
+): string | null {
+  if (!rows)
+    return "Nothing was sent. This computer's storage is full, and your earlier submissions could not be read from the exam server. If you have not submitted this code before, press Submit again.";
+  const latest = rows
+    .filter(
+      (row) =>
+        row.problem_label === problemLabel &&
+        // A failed one was not counted.
+        row.status.toLowerCase() !== "failed" &&
+        !(row.uid in sentHere)
+    )
+    .reduce((newest, row) => Math.max(newest, Date.parse(row.created_at) || 0), 0);
+  if (!latest) return null;
+  const at = new Date(latest).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return `Nothing was sent. The exam server already has a submission of this problem from ${at}. If that was this code, do not submit it again: see Attempts for its result. To submit the code in the editor as a new attempt, press Submit again.`;
 }
 
 export function normalizeSubmissionVerdict(attempt: SubmissionAttemptRecord): RunVerdict {

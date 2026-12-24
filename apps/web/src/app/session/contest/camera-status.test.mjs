@@ -306,15 +306,16 @@ test("a microphone that was off stays off, unaudited, through a disconnect and r
   assert.equal(h.context.micEnabledRef.current, false);
   assert.equal(h.logs.length, 0);
 });
-test("the contest room follows the session microphone and keeps both audit sinks", () => {
+test("the contest room follows the session microphone and records each switch", () => {
   assert.match(clientSource, /cameraSession\.subscribeAudio\(/);
   assert.doesNotMatch(clientSource, /hasLiveAudio && \/Mac\/i/, "the guard is not macOS only");
   const log = clientSource.slice(
     clientSource.indexOf("  function logMediaToggle("),
     clientSource.indexOf("  function applyMediaToggle(")
   );
-  assert.match(log, /"media_toggle_on" : "media_toggle_off"/);
-  assert.match(log, /log_proctoring_event/);
+  assert.match(log, /staffEvents\.bad\("camera", "switched_off"/);
+  assert.match(log, /staffEvents\.single\(\s*"media_toggle"/);
+  assert.doesNotMatch(log, /incidents/, "a switch is no request for help");
 });
 
 const tileCode = ts.transpileModule(

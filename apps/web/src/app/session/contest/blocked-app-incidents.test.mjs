@@ -1,124 +1,164 @@
-// V-16: a blocked-app incident seen before the room knows its session is
-// delivered once that session exists, under it, and never under another.
+// V-16: programs seen before the room knows its session are recorded once that
+// session exists, under it, and never under another. Staff are asked to look only
+// when a program is still there after the candidate was asked to close it.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createBlockedAppIncidents } from "./blocked-app-incidents.ts";
+import { ASK_STAFF_AFTER_MS, createBlockedAppIncidents } from "./blocked-app-incidents.ts";
+import { createStaffEvents } from "../../../lib/staff-events.ts";
 
-function server({ fail = 0 } = {}) {
-  const posts = [];
+function room({ fail = 0 } = {}) {
+  const h = { now: 1_000_000, posts: [], rows: [], session: "session-A", permitted: [] };
   let failures = fail;
-  return {
-    posts,
-    post: async (session, category, message) => {
-      if (failures > 0) {
-        failures--;
-        return false;
-      }
-      posts.push([session, category, message]);
-      return true;
-    },
-  };
-}
-
-test("a scan before the session exists posts nothing, then delivers once under the session", async () => {
-  const sync = createBlockedAppIncidents();
-  const s = server();
-  await sync(null, "discord", "Discord", s.post);
-  await sync(null, "discord", "Discord", s.post);
-  assert.deepEqual(s.posts, [], "never /sessions/unregistered/incidents");
-  await sync("session-A", "discord", "Discord", s.post);
-  await sync("session-A", "discord", "Discord", s.post); // repeated identical scans
-  assert.deepEqual(s.posts, [["session-A", "blocked_app_started", "Discord"]]);
-  await sync("session-A", "", "", s.post);
-  assert.deepEqual(s.posts.at(-1), ["session-A", "blocked_app_resolved", "discord"]);
-  assert.equal(s.posts.length, 2);
-});
-
-test("an application closed again before the session exists is still delivered, as started then resolved", async () => {
-  const sync = createBlockedAppIncidents();
-  const s = server();
-  await sync(null, "obs", "OBS", s.post);
-  await sync(null, "", "", s.post);
-  await sync("session-A", "", "", s.post);
-  assert.deepEqual(s.posts, [
-    ["session-A", "blocked_app_started", "OBS"],
-    ["session-A", "blocked_app_resolved", "obs"],
-  ]);
-});
-
-test("a failed delivery is not marked reported and goes again with the next scan", async () => {
-  const sync = createBlockedAppIncidents();
-  const s = server({ fail: 1 });
-  await sync("session-A", "discord", "Discord", s.post);
-  assert.deepEqual(s.posts, []);
-  await sync("session-A", "discord", "Discord", s.post);
-  assert.deepEqual(s.posts, [["session-A", "blocked_app_started", "Discord"]]);
-  // A rejected request (network error) counts as not delivered too.
-  const flaky = createBlockedAppIncidents();
-  const sent = [];
-  let first = true;
-  const post = async (...args) => {
-    if (first) {
-      first = false;
-      throw Error("offline");
-    }
-    sent.push(args);
+  const staff = createStaffEvents({
+    record: ({ kind, severity, sentence }) => h.rows.push([kind, severity, sentence]),
+    now: () => ({ ms: h.now, clock: "server" }),
+    ready: () => h.session !== null,
+    checks: {},
+  });
+  const sync = createBlockedAppIncidents(staff, () => h.now);
+  h.post = async (session, category, message) => {
+    if (failures-- > 0) throw Error("offline");
+    h.posts.push([session, category, message]);
     return true;
   };
-  await flaky("session-A", "zoom", "Zoom", post);
-  await flaky("session-A", "zoom", "Zoom", post);
-  assert.deepEqual(sent, [["session-A", "blocked_app_started", "Zoom"]]);
+  /** One scan every five seconds, as the room does. */
+  h.scan = async (found, times = 1) => {
+    for (let i = 0; i < times; i++) {
+      await sync(
+        h.session,
+        { found, clean: !h.blind && found.length === 0, recorded: h.recorded },
+        (name) => `The ${name}`,
+        (name) => h.permitted.includes(name),
+        (...args) => h.post(...args)
+      );
+      h.now += 5_000;
+    }
+  };
+  return h;
+}
+const START = ["blocked_app_started", "warning", "The obs"];
+const END = ["blocked_app_resolved", "info", "The obs"];
+
+test("the first scan that sees it records it; open for an hour is one start and one end", async () => {
+  const h = room();
+  await h.scan(["obs"]);
+  assert.deepEqual(h.rows, [START], "at once: the app can be killed at any time");
+  await h.scan(["obs"], 720);
+  await h.scan([], 14);
+  assert.deepEqual(h.rows, [START, END]);
 });
 
-test("a replaced session starts clean: nothing of the old session is sent under the new one", async () => {
-  const sync = createBlockedAppIncidents();
-  const s = server();
-  await sync("session-A", "discord", "Discord", s.post);
-  await sync("session-B", "", "", s.post);
-  assert.deepEqual(s.posts, [["session-A", "blocked_app_started", "Discord"]]);
-  // Seen held before A, never delivered to A, then the session is replaced:
-  // B's own deliveries work, and A's held incident is not one of them.
-  const held = createBlockedAppIncidents();
-  const posted = [];
-  const onlyB = async (session, ...rest) =>
-    session === "session-B" && (posted.push([session, ...rest]), true);
-  await held(null, "obs", "OBS", onlyB);
-  await held("session-A", "", "", onlyB); // delivery to A fails
-  await held("session-B", "", "", onlyB);
-  assert.deepEqual(posted, []);
+test("a helper that comes and goes is one program, not a row for each time", async () => {
+  const h = room();
+  for (let i = 0; i < 60; i++) {
+    await h.scan(["obs"], 2);
+    await h.scan([], 3);
+  }
+  assert.deepEqual(h.rows, [START]);
+  assert.deepEqual(h.posts, [], "never there for long, so nobody is called");
 });
 
-test("Finish before the session exists: what was held is never sent", async () => {
-  const sync = createBlockedAppIncidents();
-  const s = server();
-  await sync(null, "discord", "Discord", s.post);
-  // Finish: the scan stops (sitting-over guard), so sync is not called again.
-  assert.deepEqual(s.posts, []);
+test("staff are asked once, only when it is still there, and never when it is gone", async () => {
+  const h = room();
+  const looks = ASK_STAFF_AFTER_MS / 5_000;
+  await h.scan(["obs"], looks);
+  assert.deepEqual(h.posts, []);
+  await h.scan(["obs"], 100);
+  await h.scan([], 20);
+  // Only the name: the server leaves out some programs by it.
+  assert.deepEqual(h.posts, [["session-A", "blocked_app_started", "obs"]]);
+  const closed = room();
+  await closed.scan(["obs"], looks - 1);
+  await closed.scan([], 20);
+  assert.deepEqual(closed.posts, []);
+});
+
+test("a request that did not arrive goes again with the next scan", async () => {
+  const h = room({ fail: 2 });
+  await h.scan(["obs"], 8);
+  assert.deepEqual(h.posts, []);
+  await h.scan(["obs"], 3);
+  assert.equal(h.posts.length, 1);
+});
+
+test("seen before there was a session: recorded with the first one, also when gone by then", async () => {
+  const h = room();
+  h.session = null;
+  await h.scan(["obs"], 10);
+  await h.scan([]);
+  assert.deepEqual([h.rows, h.posts], [[], []]);
+  h.session = "session-A";
+  await h.scan([], 14);
+  assert.deepEqual(h.rows, [START, END]);
+  assert.deepEqual(h.posts, []);
+});
+
+test("another session starts from nothing", async () => {
+  const h = room();
+  await h.scan(["obs"], 6);
+  h.session = "session-B";
+  await h.scan(["obs"], 6);
+  assert.deepEqual(h.posts, [], "the time under the other session does not count");
+  await h.scan(["obs"]);
+  assert.deepEqual(h.posts, [["session-B", "blocked_app_started", "obs"]]);
+});
+
+test("what staff permitted is a note, and nobody is called", async () => {
+  const h = room();
+  h.permitted = ["obs"];
+  await h.scan(["obs"], 100);
+  assert.deepEqual(h.rows, [["blocked_app_started", "info", "The obs"]]);
+  assert.deepEqual(h.posts, []);
+  // One that is started later has no permission.
+  await h.scan(["obs", "teamviewer"], 100);
+  assert.deepEqual(h.rows.slice(1), [["blocked_app_started", "warning", "The teamviewer"]]);
+  assert.deepEqual(h.posts, [["session-A", "blocked_app_started", "teamviewer"]]);
+});
+
+test("only a program the desktop side told staff about is left to it, one by one", async () => {
+  const h = room();
+  h.recorded = ["obs"];
+  await h.scan(["obs", "zoom"], 100);
+  assert.deepEqual(h.rows, [["blocked_app_started", "warning", "The zoom"]]);
+  assert.equal(h.posts.length, 2, "the request to look is the page's for both");
+  // The desktop side cannot say it any more: the page does, at the next scan.
+  h.recorded = null;
+  await h.scan(["obs", "zoom"]);
+  assert.deepEqual(h.rows.at(-1), START);
+  // What the page began it also ends, whoever sees it now.
+  h.recorded = ["obs", "zoom"];
+  await h.scan(["obs", "zoom"], 20);
+  assert.equal(h.rows.length, 2);
+  await h.scan([], 20);
+  assert.deepEqual(h.rows.slice(2).sort(), [END, ["blocked_app_resolved", "info", "The zoom"]]);
+});
+
+test("a scan that failed ends nothing, and its time asks nobody", async () => {
+  const h = room();
+  await h.scan(["obs"], 2);
+  h.blind = true;
+  await h.scan([], 60);
+  assert.deepEqual([h.rows, h.posts], [[START], []], "nobody knows whether it is gone");
+  h.blind = false;
+  await h.scan([], 1);
+  assert.deepEqual(h.rows, [START, END]);
+});
+
+test("one request at a time", async () => {
+  const h = room();
+  await h.scan(["obs"], 6);
+  const releases = [];
+  h.post = (...args) => (h.posts.push(args), new Promise((done) => releases.push(done)));
+  const [first, second] = [h.scan(["obs"]), h.scan(["obs"])];
+  releases.forEach((release) => release(true));
+  await Promise.all([first, second]);
+  await h.scan(["obs"]);
+  assert.equal(h.posts.length, 1);
+});
+
+test("the room never posts to a session it does not have", () => {
   const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(
-    client,
-    /sessions\/\$\{sessionId \?\? "unregistered"\}\/incidents`,\s*\{\s*category: "blocked_app/
-  );
+  assert.doesNotMatch(client, /sessionId \?\? "unregistered"\}\/incidents/);
   assert.match(client, /void blockedAppIncidentsRef\.current\?\.\(\s*sessionId,/);
 });
-
-// Fails fast rather than hanging if single flight is lost (every pending
-// post is released, and the test has a short timeout).
-test(
-  "one delivery at a time: a scan during an in-flight post does not post again",
-  { timeout: 2000 },
-  async () => {
-    const sync = createBlockedAppIncidents();
-    const posts = [];
-    const releases = [];
-    const post = (...args) => (posts.push(args), new Promise((done) => releases.push(done)));
-    const first = sync("session-A", "discord", "Discord", post);
-    const second = sync("session-A", "discord", "Discord", post);
-    for (const release of releases.splice(0)) release(true);
-    await Promise.all([first, second]);
-    await sync("session-A", "discord", "Discord", post);
-    for (const release of releases.splice(0)) release(true);
-    assert.equal(posts.length, 1);
-  }
-);

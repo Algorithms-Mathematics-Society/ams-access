@@ -83,8 +83,13 @@ export function createDeviceRelease(getBridge: () => NativeBridge | undefined, s
         () => bridge.core.invoke("disable_keyboard_intercept"),
         stepMs * 22
       );
-      await attempt("network", "Network restrictions", () =>
-        bridge.core.invoke("disable_network_lockdown")
+      // The network helper has 8 s for its commands (several programs in a
+      // row), so one second reported a slow computer's clean exit as unverified.
+      await attempt(
+        "network",
+        "Network restrictions",
+        () => bridge.core.invoke("disable_network_lockdown"),
+        stepMs * 12
       );
       const status = await attempt("verification", "Restoration verification", () =>
         bridge.core.invoke<RestoreStatus>("get_lockdown_restore_status")

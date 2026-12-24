@@ -4,6 +4,7 @@ import {
   type SetStateAction,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import { copyFromProblem } from "../clipboard-provenance";
 import { HStack, VStack, StackItem } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TabList, Tab } from "@astryxdesign/core/TabList";
@@ -16,6 +17,7 @@ import { type Question } from "./questions";
 import { Restrictions } from "./Restrictions";
 import { CpDetails } from "./CpDetails";
 import { cpTimeLimitLabel } from "../cp-question";
+import type { ClassicMode } from "../classic-scoring";
 
 export interface ProblemPaneProps {
   problemPaneWidth: number;
@@ -28,6 +30,10 @@ export interface ProblemPaneProps {
   handleProblemBodyClick: (event: ReactMouseEvent<HTMLDivElement>) => void;
   markedQuestionIds: string[];
   toggleQuestionMark: (id: string) => void;
+  /** ICPC or IOI scoring, for the Judging section. */
+  classicMode?: ClassicMode | null;
+  rulesConfirmed?: boolean;
+  penaltyMinutes?: number | null;
 }
 
 export const ProblemPane = memo(function ProblemPane({
@@ -41,6 +47,9 @@ export const ProblemPane = memo(function ProblemPane({
   handleProblemBodyClick,
   markedQuestionIds,
   toggleQuestionMark,
+  classicMode,
+  rulesConfirmed,
+  penaltyMinutes,
 }: ProblemPaneProps) {
   const question = questions[activeQ];
   const marked = question ? markedQuestionIds.includes(question.id) : false;
@@ -62,6 +71,7 @@ export const ProblemPane = memo(function ProblemPane({
   return (
     <VStack
       className="contest-problem-pane"
+      onCopy={(event) => copyFromProblem(event, window.getSelection())}
       width={`${problemPaneWidth}%`}
       style={{
         minWidth: "calc(var(--spacing-10) * 6 + var(--spacing-5))",
@@ -193,7 +203,12 @@ export const ProblemPane = memo(function ProblemPane({
           {activeProblemTab === "statement" &&
             questions[activeQ] &&
             (questions[activeQ].judge_engine === "cp" ? (
-              <CpDetails question={questions[activeQ]} />
+              <CpDetails
+                question={questions[activeQ]}
+                mode={classicMode}
+                confirmed={rulesConfirmed}
+                penaltyMinutes={penaltyMinutes}
+              />
             ) : (
               <Restrictions question={questions[activeQ]} />
             ))}

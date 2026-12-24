@@ -49,6 +49,7 @@ function room() {
     sessionId: "s1",
     questions: [{ id: "A" }, { id: "B" }],
     localStorage: store,
+    settledDraftsRef: { current: new Set() },
     heldDraftsRef: { current: new Set() },
     unsavedOnDeviceRef: { current: [] },
     serverRevisionsRef: { current: {} },
@@ -59,6 +60,16 @@ function room() {
     ...shared,
     DRAFT_BACKUP_MS: 45000,
     draftBackupFlightRef: { current: false },
+    draftBackupPassRef: { current: Promise.resolve() },
+    lastDraftSaveRef: { current: null },
+    exitInFlightRef: { current: false },
+    editorDraft: (id) => ({
+      language: "cpp",
+      files: [{ id: `${id}:main`, name: `${id}.cpp`, content: state.screen }],
+      activeFileId: `${id}:main`,
+      savedAtMs: 0,
+      revision: shared.draftRevisionsRef.current[id] ?? 0,
+    }),
     draftBackupOffRef: { current: false },
     readAnswerBuffer: answerBuffer.read,
     draftBackup: draftWorkspace.draftBackup,
@@ -71,11 +82,10 @@ function room() {
     noteDraftConfirmed: answerBuffer.noteConfirmed,
     readDraftRecords: answerBuffer.readRecords,
     useEffect: (f) => void f(),
-    setInterval: (f) => {
+    repeatInSlot: (_session, _period, f) => {
       tick = f;
-      return 1;
+      return () => {};
     },
-    clearInterval: () => {},
   });
   const context = {
     ...shared,
@@ -257,6 +267,39 @@ test("a dismissed held problem at the server's revision is not backed up while u
   );
 });
 
+test("code this device cannot store is backed up from the editor", async () => {
+  const r = room();
+  r.type("stored earlier", 1);
+  r.storage.full = true;
+  r.state.screen = "only in the editor";
+  assert.equal(r.api().writeLocalAnswerBuffer(), false);
+  r.tick();
+  await flush();
+  assert.deepEqual(
+    r.puts.map((put) => [put.label, put.body.source, put.body.clientRevision]),
+    [["B", "only in the editor", 1]]
+  );
+  r.puts[0].resolve({ source: "only in the editor", language: "cpp", client_revision: 1 });
+  await flush();
+  r.tick();
+  await flush();
+  assert.equal(r.puts.length, 1, "the server holds it");
+});
+
+test("the editor's code does not go over another device's newer copy", async () => {
+  const r = room();
+  r.storage.full = true;
+  r.state.screen = "mine";
+  r.api().writeLocalAnswerBuffer();
+  r.tick();
+  await flush();
+  r.puts[0].resolve({ source: "another device's", language: "cpp", client_revision: 7 });
+  await flush();
+  r.tick();
+  await flush();
+  assert.equal(r.puts.length, 1);
+});
+
 // R2: when the records cannot be written, only the in-memory highest revision
 // seen (raised by each reply) keeps a stale buffer from being sent.
 test("a reply's revision guards the next tick even when records cannot be written", async () => {
@@ -312,4 +355,28 @@ test("the room's restore loop marks a held problem as not saved on this device",
     []
   );
   assert.deepEqual(marked, [["B", true]]);
+});
+
+test("a problem keeps its language when its code cannot be stored", async () => {
+  const from = client.indexOf("  async function doSave()");
+  const code = transpile(from, client.indexOf("  function handleSave()", from));
+  for (const written of [false, true]) {
+    let saved = {};
+    const dirty = [];
+    const scope = {
+      questions: [{ id: "A" }],
+      activeQ: 0,
+      sessionId: "s1",
+      writeLocalAnswerBuffer: () => written,
+      activeDraftSnapshot: () => ({ language: "python3", source: "print(1)" }),
+      setSavedAnswers: (update) => (saved = update(saved)),
+      setHasUnsavedChanges: (value) => dirty.push(value),
+    };
+    const save = new Function(...Object.keys(scope), `${code}; return doSave;`)(
+      ...Object.values(scope)
+    );
+    assert.equal(await save(), written);
+    assert.equal(saved.A.language, "python3");
+    assert.deepEqual(dirty, written ? [false] : [], "code that is stored nowhere stays unsaved");
+  }
 });

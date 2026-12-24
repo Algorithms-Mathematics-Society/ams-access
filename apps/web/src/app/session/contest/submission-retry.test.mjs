@@ -7,9 +7,11 @@ import { toAttemptRecords } from "./attempt-adapter.ts";
 import {
   submitRefusal,
   submitRetryDelayMs,
+  rateLimitWait,
   isSubmitReceipt,
   keptKeyIsOld,
   uncertainRowPresent,
+  earlierRowsNotice,
   SUBMIT_NOT_COUNTED_MESSAGE,
   SUBMIT_NOT_STORED_MESSAGE,
   SUBMIT_UNKNOWN_MESSAGE,
@@ -30,6 +32,7 @@ import { deriveSubmitButton } from "./submit-button.ts";
 import { classifyRunPollError, RUN_GONE_LABEL, RUN_GONE_MESSAGE } from "./run-poll-refusal.ts";
 import { workspaceFromFiles } from "./source-workspace.ts";
 import vm from "node:vm";
+import { createRetryStore, makeRoom } from "./retry-store.ts";
 import { write as writeAnswerBuffer } from "./answer-buffer.ts";
 
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -69,9 +72,13 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     toAttemptRecords,
     submitRefusal,
     submitRetryDelayMs,
+    rateLimitWait,
     isSubmitReceipt,
     keptKeyIsOld,
     uncertainRowPresent,
+    earlierRowsNotice,
+    earlierRowsShownRef: { current: {} },
+    submittedSources: {},
     SUBMIT_UNKNOWN_MESSAGE,
     // Timers are injected: the replay after a bare 503 waits, and a test that
     // does not hold the timer lets it fire at once.
@@ -139,6 +146,7 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     },
     setSubmittedSources: (update) => {
       state.sources = update(state.sources ?? {});
+      state.submittedSources = state.sources;
     },
     ProctorApiError: class extends Error {},
     fetchSubmissions: async () => {},
@@ -163,6 +171,16 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
       return created;
     },
   };
+  // What a reload keeps and a restarted app does not (`shared.window`).
+  shared.window ??= new Map();
+  state.retryStore = createRetryStore(
+    () => state.localStorage,
+    () => ({
+      getItem: (key) => shared.window.get(key) ?? null,
+      setItem: (key, value) => shared.window.set(key, String(value)),
+      removeItem: (key) => shared.window.delete(key),
+    })
+  );
   // Recreate the render's closure while keeping React-like refs across calls.
   const submit = () =>
     new Function(...Object.keys(state), `${handler}; return handleSubmitSolution();`)(
@@ -253,14 +271,206 @@ test("a remount into another session cannot reuse the previous session's retry k
   assert.equal(first.accepted.size, 2);
 });
 
-test("unavailable local storage blocks the POST before an unrepeatable attempt is accepted", async () => {
-  const f = fixture();
+/** The device's disk is full, and the server lists what it accepted. */
+function full(f) {
   f.state.localStorage.setItem = () => {
     throw new Error("quota");
   };
-  await f.submit();
+  f.lists = 0;
+  f.state.listMySubmissions = async (_session, label) => {
+    f.lists++;
+    return [...f.accepted.values()].filter((row) => row.problem_label === label);
+  };
+  return f;
+}
+const later = async (f, press = f.submit) => {
+  f.shared.perf = (f.shared.perf ?? 0) + 5000;
+  await press();
+};
+
+test("a full device submits, and the next press is a new attempt", async () => {
+  const f = full(fixture());
+  f.state.loseResponse = false;
+  await later(f);
+  assert.equal(f.state.error, null);
+  assert.equal(f.accepted.size, 1);
+  assert.equal(f.shared.window.size, 0, "answered: nothing is kept");
+  await later(f);
+  assert.equal(f.accepted.size, 2);
+  assert.notEqual(f.posts[0].idempotencyKey, f.posts[1].idempotencyKey);
+  assert.equal(f.lists, 1, "the earlier submissions are looked up once");
+});
+
+test("a full device repeats an unanswered submission with its own key", async () => {
+  const f = full(fixture());
+  await later(f);
+  assert.equal(f.state.error, "Response lost");
+  await later(f);
+  assert.equal(f.posts.length, 2);
+  assert.equal(f.posts[0].idempotencyKey, f.posts[1].idempotencyKey);
+  assert.equal(f.accepted.size, 1);
+  assert.match(f.state.error, /Confirmed an earlier submission request/);
+});
+
+test("on a full device two problems keep their own keys, in the window or in memory", async () => {
+  for (const window of [true, false]) {
+    const f = full(fixture());
+    if (!window)
+      f.shared.window.set = () => {
+        throw new Error("quota");
+      };
+    await later(f);
+    f.state.activeQ = 1;
+    f.state.activeProblemRef.current = "B";
+    f.state.loseResponse = true;
+    await later(f);
+    f.state.activeQ = 0;
+    f.state.activeProblemRef.current = "A";
+    await later(f);
+    f.state.activeQ = 1;
+    f.state.activeProblemRef.current = "B";
+    await later(f);
+    assert.deepEqual(
+      f.posts.map((post) => post.problemLabel),
+      ["A", "B", "A", "B"]
+    );
+    assert.equal(f.posts[0].idempotencyKey, f.posts[2].idempotencyKey);
+    assert.equal(f.posts[1].idempotencyKey, f.posts[3].idempotencyKey);
+    assert.equal(f.accepted.size, 2);
+  }
+});
+
+test("a full device keeps the key across a reload", async () => {
+  const f = full(fixture());
+  await later(f);
+  const reloaded = full(fixture(f.shared));
+  reloaded.state.loseResponse = false;
+  assert.equal(f.posts.length, 1, "a reload sends nothing by itself");
+  await later(reloaded);
+  assert.equal(f.posts[0].idempotencyKey, f.posts[1].idempotencyKey);
+  assert.equal(f.accepted.size, 1);
+});
+
+test("after a restart a full device points out the server's submission before a second one", async () => {
+  const f = full(fixture());
+  await later(f);
+  f.shared.window = undefined;
+  const restarted = full(fixture(f.shared));
+  restarted.state.loseResponse = false;
+  await later(restarted);
+  assert.equal(f.posts.length, 1, "nothing was sent");
+  assert.match(
+    restarted.state.error,
+    /already has a submission of this problem from .*press Submit again/
+  );
+  await restarted.submit();
+  assert.equal(f.posts.length, 1, "nor by a double click");
+  await later(restarted);
+  assert.equal(f.posts.length, 2, "a later press is the candidate's decision");
+  assert.equal(f.accepted.size, 2);
+});
+
+test("a full device says so when the earlier submissions cannot be read, and then submits", async () => {
+  const f = full(fixture());
+  f.state.loseResponse = false;
+  f.state.listMySubmissions = async () => {
+    throw new Error("offline");
+  };
+  await later(f);
   assert.equal(f.posts.length, 0);
-  assert.match(f.state.error, /Could not save the submission retry record/);
+  assert.match(f.state.error, /could not be read from the exam server/);
+  await later(f);
+  assert.equal(f.accepted.size, 1);
+});
+
+test("a problem left while a full device looks up its submissions sends nothing", async () => {
+  const f = full(fixture());
+  f.state.listMySubmissions = async () => {
+    f.state.activeProblemRef.current = "B";
+    return [];
+  };
+  await later(f);
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.state.error, SUBMIT_SWITCHED_MESSAGE);
+  assert.equal(f.shared.window.size, 0);
+});
+
+test("a device with room never looks up earlier submissions", async () => {
+  const f = fixture();
+  f.state.loseResponse = false;
+  f.state.listMySubmissions = async () => assert.fail("no lookup");
+  await f.submit();
+  assert.equal(f.accepted.size, 1);
+  assert.equal(earlierRowsNotice([], "A", {}), null);
+  const row = {
+    uid: "1",
+    problem_label: "A",
+    status: "failed",
+    created_at: "2026-12-23T10:00:00Z",
+  };
+  assert.equal(earlierRowsNotice([row], "A", {}), null, "a failed one was not counted");
+});
+
+test("making room removes only settled records, never code", () => {
+  const values = {
+    "ams_finished_contest:p:c": JSON.stringify({ id: "old" }),
+    "ams_pending_submission:live:A": JSON.stringify({ acknowledged: true }),
+    "ams_pending_submission:old:A": JSON.stringify({ idempotencyKey: "k", source: "code" }),
+    "ams_contest_marks:old": "[]",
+    "ams_contest_marks:live": "[]",
+    "ams_contest_ack:old:1": "1",
+    "ams_contest_answer_records:old:A": "{}",
+    "ams_contest_answer_records:live:A": "{}",
+    "ams_contest_answer_buffer:live:A": "code",
+  };
+  const store = Object.create({
+    getItem: (key) => values[key] ?? null,
+    removeItem(key) {
+      delete values[key];
+      delete store[key];
+    },
+  });
+  Object.assign(store, values);
+  makeRoom(store);
+  assert.deepEqual(Object.keys(values), [
+    "ams_finished_contest:p:c",
+    "ams_pending_submission:old:A",
+    "ams_contest_marks:live",
+    "ams_contest_answer_records:live:A",
+    "ams_contest_answer_buffer:live:A",
+  ]);
+  // The records of code still on the device stay with it.
+  Object.assign(store, {
+    "ams_contest_answer_buffer:old:A": "code",
+    "ams_contest_answer_records:old:A": "{}",
+  });
+  values["ams_contest_answer_records:old:A"] = "{}";
+  makeRoom(store);
+  assert.ok("ams_contest_answer_records:old:A" in values);
+});
+
+test("a record that fits once room is made is kept on the disk", () => {
+  const disk = new Map([
+    ["ams_pending_submission:s:A", JSON.stringify({ idempotencyKey: "settled" })],
+  ]);
+  const store = createRetryStore(
+    () => ({
+      getItem: (key) => disk.get(key) ?? null,
+      setItem: (key, value) => {
+        if (disk.size) throw new Error("quota");
+        disk.set(key, value);
+      },
+      removeItem: (key) => disk.delete(key),
+    }),
+    () => {
+      throw new Error("no window storage");
+    }
+  );
+  const record = JSON.stringify({ idempotencyKey: "new" });
+  assert.equal(store.setItem("ams_pending_submission:s:A", record), true);
+  assert.equal(disk.get("ams_pending_submission:s:A"), record);
+  assert.equal(store.setItem("ams_pending_submission:s:B", record), false);
+  assert.equal(store.getItem("ams_pending_submission:s:B"), record);
 });
 
 test("an unreadable pending retry record blocks POST even when writing is available", async () => {
@@ -316,6 +526,7 @@ test("if deletion and tombstone both fail, restart conservatively replays the ol
   await first.submit();
   assert.match(first.state.error, /Submission accepted, but this device could not clear/);
 
+  first.shared.window = undefined;
   const resumed = fixture(first.shared);
   resumed.state.loseResponse = false;
   await resumed.submit();
@@ -443,6 +654,7 @@ test("a failed final Run poll cannot time out a newer visit", async () => {
   const context = {
     runVisitRef: { current: 1 },
     classifyRunPollError,
+    jittered: (ms) => ms,
     RUN_GONE_LABEL,
     RUN_GONE_MESSAGE,
     authRefusedRef: { current: () => {} },
@@ -482,6 +694,7 @@ async function pollWith(error, delays = [0, 0, 0], unsaved = null) {
   const context = {
     runVisitRef: { current: 1 },
     classifyRunPollError,
+    jittered: (ms) => ms,
     RUN_GONE_LABEL,
     RUN_GONE_MESSAGE,
     authRefusedRef: { current: (caught) => auth.push(caught) },
@@ -1836,7 +2049,7 @@ function shownLabel(f) {
     questionEntrypoints: s.questionEntrypoints,
     selectedLanguage: s.selectedLanguage,
     toLanguageId: s.toLanguageId,
-    localStorage: s.localStorage,
+    retryStore: s.retryStore,
     acknowledgedSubmitKeysRef: s.acknowledgedSubmitKeysRef,
     submitKeyRef: s.submitKeyRef,
     staleReplayConfirmedRef: s.staleReplayConfirmedRef,
@@ -2080,6 +2293,7 @@ async function submitEditThen401(mode) {
       removeItem: (key) => store.delete(key),
     },
     // A held problem's buffer is not replaced (the held-memory variant).
+    settledDraftsRef: { current: new Set() },
     heldDraftsRef: { current: new Set(mode === "held" ? ["A"] : []) },
     writeAnswerBuffer,
     draftRevisionsRef: { current: { A: 2 } },
@@ -2165,4 +2379,51 @@ test("a 401 on a Run poll says which editor code is not saved on this device", a
   const [, [, slice]] = writes;
   assert.doesNotMatch(slice.error, /stays on this device/);
   assert.match(slice.error, /code in the editor for Paths is not saved on this device/);
+});
+
+// The submit rate limit (429 with Retry-After): one request, a message that
+// says how long, the code untouched, and a fresh key for the next press.
+test("a rate-limited Submit sends once, names the wait and frees the next press", async () => {
+  const f = fixture();
+  let limited = true;
+  const post = f.state.submitSolution;
+  f.state.loseResponse = false;
+  f.state.submitSolution = async (sessionId, payload) => {
+    if (!limited) return post(sessionId, payload);
+    f.posts.push({ ...payload });
+    const error = new f.state.ProctorApiError("Not submitted: wait. Try again in 12 seconds.");
+    error.status = 429;
+    error.code = "";
+    error.detail = { retry_after: 12 };
+    throw error;
+  };
+  await f.submit();
+  assert.equal(f.posts.length, 1, "a rate limit was retried");
+  assert.deepEqual(f.state.delays, []);
+  assert.match(f.state.error, /Try again in 12 seconds\. Your code is still in the editor\./);
+  limited = false;
+  await f.submit();
+  assert.equal(f.accepted.size, 1);
+  assert.notEqual(f.posts[1].idempotencyKey, f.posts[0].idempotencyKey);
+});
+
+test("a rate limit on an unconfirmed submission names the wait and keeps its key", async () => {
+  const f = fixture();
+  f.shared.now = Date.parse("2026-12-15T10:00:00Z");
+  f.state.submitSolution = async () => {
+    throw new Error("Request never arrived");
+  };
+  await f.submit();
+  const kept = JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey;
+  f.shared.now += 60_000;
+  f.state.submitSolution = async () => {
+    const error = new f.state.ProctorApiError("Request failed (429).");
+    error.status = 429;
+    error.code = "";
+    error.detail = { retry_after: 12 };
+    throw error;
+  };
+  await f.submit();
+  assert.match(f.state.error, /Try again in 12 seconds\..*may still be recorded/);
+  assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, kept);
 });

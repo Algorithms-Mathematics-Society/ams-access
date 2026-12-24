@@ -1,4 +1,5 @@
 import { dateTimeFormatter } from "@/lib/date-time-format";
+import { copyFromOutput, registerOutput } from "../clipboard-provenance";
 import type { CompilerDiagnostic } from "../compiler-diagnostics";
 import { attemptLanguageLabel } from "./language";
 import { memoryLabel } from "../memory-label";
@@ -27,6 +28,7 @@ import { VerdictBadge } from "@/lib/VerdictBadge";
 import { isPublicSample, outputText } from "../execution-output";
 import { failedTestNote, failedTestTitle } from "../result-summary";
 import { emptyRunHint } from "../run-hint";
+import { outOf, passedTests, type BestScore } from "../classic-scoring";
 import type { VerdictCode } from "@/lib/verdict";
 
 type RunStatusView = {
@@ -71,6 +73,11 @@ export interface TerminalPanelProps {
   sampleExamples?: { label?: string; input: string; output: string }[];
   /** A Polygon (cp-judge) problem: name the failing test, show IOI points. */
   cpScoring?: "icpc" | "ioi" | null;
+  /** IOI: the best submission of this problem, and what the problem is worth. */
+  bestScore?: BestScore | null;
+  worth?: number | null;
+  /** Which test numbers are the samples (`cp.sample_tests`). */
+  sampleTests?: readonly number[];
   cpInteractive?: boolean;
   /** How many tests the package marks as samples (`cp.sample_count`). */
   sampleTestCount?: number;
@@ -147,6 +154,9 @@ export function TerminalPanel({
   runSampleTests,
   sampleExamples,
   cpScoring = null,
+  bestScore = null,
+  worth = null,
+  sampleTests,
   cpInteractive = false,
   sampleTestCount = 0,
   runError,
@@ -217,6 +227,7 @@ export function TerminalPanel({
       gap={0}
       role="region"
       aria-label="Test results and custom cases"
+      onCopy={(event) => copyFromOutput(event.target, window.getSelection())}
       style={{
         height: terminalCollapsed ? "var(--spacing-10)" : `${outputHeightPercent}%`,
         minHeight: terminalCollapsed ? "var(--spacing-10)" : "calc(var(--spacing-10) * 3)",
@@ -249,6 +260,11 @@ export function TerminalPanel({
               label={`${submissionsList.length} ${submissionsList.length === 1 ? "attempt" : "attempts"}`}
               variant="neutral"
             />
+          )}
+          {bestScore && (
+            <Text type="supporting" weight="medium" hasTabularNumbers>
+              Best score: {outOf(bestScore.score, worth)} (attempt #{bestScore.attemptNo})
+            </Text>
           )}
           {(submissionPending || latestAttemptPending || isRunning) && (
             <Text type="supporting" color="secondary" role="status">
@@ -477,6 +493,8 @@ export function TerminalPanel({
                 examples={custom ? customExamples : sampleExamples}
                 cpScoring={cpScoring}
                 points={!showRun && cpScoring === "ioi" ? (latestAttempt?.score ?? null) : null}
+                totalTests={showRun ? null : latestAttempt?.total_count}
+                sampleTests={sampleTests}
                 failureNote={latestAttempt?.error_message}
                 stale={showRun && Boolean(view.sourceChanged)}
                 noSamples={noSamples}
@@ -485,6 +503,7 @@ export function TerminalPanel({
                   showRun,
                   noExamples: noSamples,
                   sampleTests: sampleTestCount,
+                  cp: cpScoring !== null,
                 })}
                 onRunAsCustom={custom ? undefined : onRunSampleAsCustom}
               />
@@ -526,7 +545,9 @@ export function TerminalPanel({
                 <HStack gap={3} wrap="wrap">
                   <Text type="supporting" color="secondary">
                     {latestAttemptTests
-                      ? `${latestAttemptPassed} / ${latestAttemptTests.length} passed`
+                      ? cpScoring && !latestAttemptPending && latestAttemptTests.length
+                        ? passedTests(cpScoring, latestAttemptTests, latestAttempt.total_count)
+                        : `${latestAttemptPassed} / ${latestAttemptTests.length} passed`
                       : latestAttemptPending
                         ? "Judging in progress"
                         : "Loading test results"}
@@ -609,6 +630,8 @@ export function TerminalPanel({
                     tests={testResults[sub.id]}
                     testResultFilter={testResultFilter}
                     toggleExpandAttempt={toggleExpandAttempt}
+                    cpScoring={cpScoring}
+                    isBest={bestScore?.attemptNo === sub.attempt_no}
                   />
                 ))}
               </VStack>
@@ -626,12 +649,17 @@ const AttemptRow = memo(function AttemptRow({
   tests,
   testResultFilter,
   toggleExpandAttempt,
+  cpScoring = null,
+  isBest = false,
 }: {
   sub: SubmissionAttemptRecord;
   isExpanded: boolean;
   tests: any[] | undefined;
   testResultFilter: TerminalPanelProps["testResultFilter"];
   toggleExpandAttempt: TerminalPanelProps["toggleExpandAttempt"];
+  cpScoring?: TerminalPanelProps["cpScoring"];
+  /** IOI: this is the attempt that counts. */
+  isBest?: boolean;
 }) {
   const isPending = sub.status === "QUEUED" || sub.status === "RUNNING";
   const createdAt = new Date(sub.created_at);
@@ -690,6 +718,12 @@ const AttemptRow = memo(function AttemptRow({
           <Text type="supporting" color="secondary" hasTabularNumbers>
             {createdAtLabel}
           </Text>
+          {cpScoring === "ioi" && !isPending && (
+            <Text type="supporting" weight={isBest ? "medium" : undefined} hasTabularNumbers>
+              {outOf(sub.score, null)}
+              {isBest ? " · Best, this one counts" : ""}
+            </Text>
+          )}
         </HStack>
       </Button>
       {isExpanded && (
@@ -722,7 +756,9 @@ const AttemptRow = memo(function AttemptRow({
               {tests ? (
                 <VStack gap={2}>
                   <Text type="supporting" color="secondary">
-                    {passedCount} / {tests.length} test cases passed
+                    {cpScoring && tests.length > 0
+                      ? passedTests(cpScoring, tests, sub.total_count)
+                      : `${passedCount} / ${tests.length} test cases passed`}
                   </Text>
                   {visibleTests.map(({ tr, originalIndex }: any, idx: number) => {
                     const testNumber = tr.testcase_no ?? tr.test_number ?? originalIndex + 1;
@@ -759,7 +795,12 @@ const AttemptRow = memo(function AttemptRow({
                         <Text type="supporting" weight="medium">
                           Compiler output
                         </Text>
-                        <CodeBlock code={sub.compile_output} language="text" />
+                        <CodeBlock
+                          code={sub.compile_output}
+                          language="text"
+                          // Its button writes to the clipboard without an event.
+                          onCopy={() => registerOutput(sub.compile_output ?? "")}
+                        />
                       </VStack>
                     )}
                   {visibleTests.length === 0 && (

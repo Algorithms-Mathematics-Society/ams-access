@@ -156,9 +156,7 @@ test("the server's default shape passes unchanged", () => {
     ],
     scoring: "icpc",
   };
-  // sample_tests is not part of the shape the room reads.
-  const { sample_tests: _unused, ...expected } = produced;
-  assert.deepEqual(parseCpQuestionInfo(produced, null), expected);
+  assert.deepEqual(parseCpQuestionInfo(produced, null), produced);
 });
 
 test("subtasks survive odd shapes", () => {
