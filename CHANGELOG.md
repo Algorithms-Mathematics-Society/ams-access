@@ -1,4 +1,4 @@
-# AMS Access 6.1.0
+# AMS Access 6.1.1
 
 Windows, Linux and macOS. Check the SHA-256 of your installer against the
 `SHA256SUMS-*.txt` file for your platform before running it.
@@ -6,8 +6,37 @@ Windows, Linux and macOS. Check the SHA-256 of your installer against the
 On Windows the installer is unsigned, so SmartScreen may show "Windows
 protected your PC". Choose **More info**, then **Run anyway**.
 
-Install this version by hand, as before. It is the first one that can update
-itself later on Windows, on a Mac and as an AppImage.
+6.1.1 repairs faults that practice exams on real laptops have shown. **On Linux,
+please install it:** with some cameras 6.1.0 could close during setup. Install it
+by hand, as before. The app does not announce it by itself.
+
+## New in 6.1.1
+
+- If another program gets in front of the exam, the exam comes back by itself, on
+  Windows, on a Mac, and on Linux with GNOME, the desktop of Ubuntu and Fedora.
+  The other program may be minimised or hidden. It keeps running, and nothing in
+  it is lost.
+- Linux: the app no longer closes when the camera starts, and the picture comes
+  back after you switch the camera off and on.
+- Linux: the check for phones works. It did not run there before.
+- Linux with GNOME: the overview of open windows closes when a swipe opens it
+  during the exam.
+- Windows: recording with the Game Bar is switched off during the exam without
+  administrator rights too, and switched back afterwards.
+- A camera that hangs is noticed, and you are told.
+- The photo at the start is sent again when it did not arrive, and a restart does
+  not replace earlier photos.
+- Time with your camera switched off no longer counts as time away.
+- The name in the header is smaller.
+
+## Corrected in the notes of 6.1.0
+
+- After a restart during a contest you come to the home page and choose **Resume**.
+  The notes said that you go straight back.
+- The notes said that gestures that leave the exam stay off. On Linux and in the
+  normal Windows app they did not.
+
+# Also in this release: 6.1.0
 
 ## Before the exam
 
@@ -19,14 +48,13 @@ itself later on Windows, on a Mac and as an AppImage.
 - You can sign in with the email address you registered with and a one-time
   code, where your organizer has switched this on. Sign-in name and password
   always keep working.
-- If a contest is already running and your app or computer restarts, you go
-  straight back to it.
+- If a contest is already running and your app or computer restarts, you come to
+  the home page, and **Resume** takes you back into it.
 
 ## During the exam
 
 - Touchpads work as usual for pointing, clicking, dragging and scrolling with
-  two fingers. Gestures that leave the exam stay off. On Linux the app offers to
-  switch on a touchpad that is off.
+  two fingers. On Linux the app offers to switch on a touchpad that is off.
 - On a Mac the page reacts to the pointer and to the keyboard again right after
   the window goes to full screen or comes back from it.
 - Your work is kept and sent also when the disk of your computer is full.
