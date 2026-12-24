@@ -1,4 +1,4 @@
-import { frameArrived, showCamera } from "./camera-preview.ts";
+import { showCamera } from "./camera-preview.ts";
 
 /** Camera operations can remain pending in a WebView even after permission is granted. */
 export class CameraTimeoutError extends Error {}
@@ -29,6 +29,11 @@ export function withCameraTimeout<T>(
   });
 }
 
+/** Moves with every picture. The clock of the video does too, but in WebKit it
+ * also runs on while a camera hangs, so it is only the second choice. */
+const progressOf = (video: HTMLVideoElement) =>
+  video.getVideoPlaybackQuality?.().totalVideoFrames ?? video.currentTime;
+
 /** Events are hints; only a decodable frame with dimensions is ready.
  * `newFrame`: the one on screen may be old, so wait for another. */
 export function waitForVideoReady(
@@ -36,23 +41,15 @@ export function waitForVideoReady(
   ms = 2500,
   newFrame = false
 ): Promise<void> {
-  const shownAt = video.currentTime;
-  let isNew = !newFrame;
+  const before = newFrame ? progressOf(video) : null;
   const ready = () =>
-    (isNew ||= video.currentTime !== shownAt) &&
     video.readyState >= 2 &&
     video.videoWidth > 0 &&
-    video.videoHeight > 0;
+    video.videoHeight > 0 &&
+    progressOf(video) !== before;
   if (ready()) return Promise.resolve();
   return new Promise((resolve, reject) => {
-    const frame = isNew
-      ? undefined
-      : video.requestVideoFrameCallback?.(() => {
-          isNew = true;
-          check();
-        });
     const cleanup = () => {
-      if (frame !== undefined) video.cancelVideoFrameCallback?.(frame);
       clearTimeout(timer);
       clearInterval(poll);
       for (const event of ["loadeddata", "canplay", "playing", "resize"]) {
@@ -88,5 +85,4 @@ export async function startCameraPreview(
   const mayBeOld = showCamera(video, stream);
   // Playing or not, readiness has its own deadline and must prove there is a frame.
   await waitForVideoReady(video, ms, mayBeOld);
-  if (mayBeOld) frameArrived(video);
 }

@@ -63,6 +63,7 @@ function mediaHarness(userAgent = "Mac") {
     },
     navigator: { userAgent },
     setCameraEnabled() {},
+    switchCamera: (stream, on) => stream.getVideoTracks().forEach((t) => (t.enabled = on)),
     setMicEnabled() {},
     setPresenceStatus() {},
     setShowMediaToggleWarning() {},

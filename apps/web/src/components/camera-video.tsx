@@ -15,8 +15,9 @@ const PICTURE: Partial<CSSStyleDeclaration> = {
  * The candidate's own picture. It fills its parent.
  *
  * React does not own the <video> in it: on Linux the whole page shares one (see
- * `camera-preview.ts`), which moves to the place that was mounted last. `ref`
- * is that <video>, for `startCameraPreview`.
+ * `camera-preview.ts`), which moves to the place that was mounted last. So a
+ * screen shows the camera in one place. `ref` is that <video>, for
+ * `startCameraPreview`.
  */
 export function CameraVideo({
   ref,
@@ -36,7 +37,7 @@ export function CameraVideo({
     const video = takeCameraVideo();
     videoRef.current = video;
     Object.assign(video.style, PICTURE);
-    placeRef.current?.append(video);
+    placeRef.current?.replaceChildren(video);
     return () => {
       videoRef.current = null;
       returnCameraVideo(video);

@@ -168,6 +168,7 @@ function mountPresenceEffect(
       pendingKind === "object" ? pending : Promise.resolve(object),
     samplePresence: async () => {
       calls.sample++;
+      world.duringLook?.();
       if (world.failFace) throw Error("timed out");
       return world.face && { faces: 1, thumbnail: null, framing: "ok", status: world.face };
     },
@@ -243,6 +244,26 @@ test("a slow look for phones does not hold up the face check", async () => {
   h.resolve();
   await flushPresence();
   assert.equal(h.calls.objectSample, 1, "one look at once, not one for each check that passed");
+  h.cleanup();
+});
+
+test("a camera switched off while the detector loads is not looked at", async () => {
+  const h = mountPresenceEffect("presence");
+  h.tick();
+  await flushPresence();
+  h.world.cameraEnabledRef.current = false;
+  h.resolve();
+  await flushPresence();
+  assert.equal(h.calls.sample, 0);
+  h.cleanup();
+});
+
+test("a camera switched off during a look: the look says nothing", async () => {
+  const h = mountPresenceEffect(null, undefined, { face: "face_missing" });
+  h.world.duringLook = () => (h.world.cameraEnabledRef.current = false);
+  await h.run(1);
+  assert.equal(h.calls.sample, 1);
+  assert.equal(h.calls.shown, undefined);
   h.cleanup();
 });
 

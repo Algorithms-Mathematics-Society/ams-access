@@ -86,7 +86,7 @@ import {
 import { clearQueryCache, fetchJson, postJsonKeepalive } from "@/lib/api-client";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
-import { returnCameraVideo, showCamera, takeCameraVideo } from "@/lib/camera-preview";
+import { returnCameraVideo, showCamera, switchCamera, takeCameraVideo } from "@/lib/camera-preview";
 import { startCameraPreview } from "@/lib/camera-readiness";
 import { INTERVAL_MS, captureFrame, jitterOffset } from "@/lib/identity-photo";
 import {
@@ -1671,9 +1671,7 @@ export default function ContestPageClient() {
       // The sampling loop stops while the camera is off, so the last status
       // would otherwise stay on screen for the rest of the paper.
       if (!value) setPresenceStatus("presence_ok");
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getVideoTracks().forEach((t) => (t.enabled = value));
-      }
+      if (cameraStreamRef.current) switchCamera(cameraStreamRef.current, value);
     } else {
       // Without a live audio track (denied, or no device) the microphone
       // cannot be on, never report or audit-log a state that isn't real.
@@ -4205,7 +4203,7 @@ export default function ContestPageClient() {
         cameraStreamRef.current = stream;
         // Honor the current toggles on every (re)acquisition: camera defaults
         // on, microphone defaults off until the contestant enables it.
-        stream.getVideoTracks().forEach((t) => (t.enabled = cameraEnabledRef.current));
+        switchCamera(stream, cameraEnabledRef.current);
         stream.getAudioTracks().forEach((t) => (t.enabled = micEnabledRef.current));
         setCameraStream(stream);
         setCameraVideoReady(false);
@@ -5118,6 +5116,9 @@ export default function ContestPageClient() {
       }
     }
 
+    /** Switched off meanwhile: nothing may look at the video any more. */
+    const mayNotLook = () => cancelled || !cameraEnabledRef.current;
+
     async function lookForFaces(objects: Promise<boolean | null> | null) {
       if (!detector && !detectorFailed) {
         try {
@@ -5133,7 +5134,7 @@ export default function ContestPageClient() {
           staffEvents.bad("face", "start_failed", {}, true);
         }
       }
-      if (!detector || cancelled) return;
+      if (!detector || mayNotLook()) return;
       let sample: Awaited<ReturnType<typeof samplePresence>>;
       try {
         sample = await samplePresence(video, detector, canvas);
@@ -5142,14 +5143,14 @@ export default function ContestPageClient() {
         return;
       }
       // Null: there was no picture. The camera check says so.
-      if (!sample || cancelled) return;
+      if (!sample || mayNotLook()) return;
       // Somebody bent over their paper has no face for the camera but is
       // there. While the other detector loads there is no answer to wait for.
       const person =
         sample.status === "face_missing" && objects && objectDetector
           ? await personWithin(objects)
           : null;
-      if (cancelled) return;
+      if (mayNotLook()) return;
       const hidden = faceHidden(sample, person);
       // Shown on the tile immediately, every sample. The border is
       // feedback for the candidate -- "the camera cannot see you" is
@@ -5242,8 +5243,8 @@ export default function ContestPageClient() {
     kind: "entry" | "interval" | "exit",
     sequence: number
   ): Promise<void> {
-    // A camera the candidate has switched off still delivers frames --
-    // applyMediaToggle only sets track.enabled = false -- and a black 640x480
+    // A camera the candidate has switched off still delivers frames (see
+    // switchCamera): real ones on Linux, black ones elsewhere. A black 640x480
     // JPEG clears MIN_PLAUSIBLE_BYTES comfortably. At half-hourly cadence
     // that put six black rectangles in the strip; at two minutes it would be
     // sixty. The presence loop already refuses to sample in this state.

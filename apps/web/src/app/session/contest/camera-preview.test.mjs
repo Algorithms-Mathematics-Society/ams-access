@@ -105,6 +105,7 @@ for (const stale of [false, true]) {
       withTimeout: (promise) => promise,
       cameraStreamRef,
       cameraEnabledRef: { current: true },
+      switchCamera: (value, on) => assert.deepEqual([value, on], [stream, true]),
       micEnabledRef: { current: false },
       syncMicTrackRef: { current: (value) => synced.push(value) },
       setCameraStream: noop,
