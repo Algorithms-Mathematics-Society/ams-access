@@ -174,10 +174,13 @@ mod tests {
             self.generation.load(Ordering::SeqCst) == generation
         }
         fn step(&self, _: u64, mut so_far: Return) -> Option<(Return, Next)> {
+            // Only the one thread that takes the steps counts down.
             let take = |left: &AtomicUsize| {
-                let less = |left: usize| left.checked_sub(1);
-                left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, less)
-                    .is_ok()
+                let some = left.load(Ordering::SeqCst) > 0;
+                if some {
+                    left.fetch_sub(1, Ordering::SeqCst);
+                }
+                some
             };
             if take(&self.busy) {
                 return None;
