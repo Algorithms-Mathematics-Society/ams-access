@@ -1,0 +1,76 @@
+name: Known advisories
+
+# Looks up the packages of the lock files in the lists of known advisories. On its
+# own, apart from CI and the release: a new advisory appears on any day and must
+# not stop either of them. It runs once a week, and on a pull request only when the
+# packages change. What fails it and what does not: scripts/check-advisories.mjs.
+
+on:
+  schedule:
+    - cron: "20 3 * * 1"
+  pull_request:
+    paths:
+      - "**/Cargo.lock"
+      - pnpm-lock.yaml
+      - scripts/updater-signer/package-lock.json
+      - scripts/check-advisories*.mjs
+      - scripts/accepted-advisories.json
+      - .github/workflows/advisories.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: advisories-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    name: Known advisories
+    timeout-minutes: 10
+    env:
+      CARGO_AUDIT_VERSION: 0.23.0
+      CARGO_AUDIT_SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Tests of the check itself
+        run: node --test scripts/check-advisories.test.mjs
+
+      - name: Install cargo-audit
+        run: |
+          name="cargo-audit-x86_64-unknown-linux-musl-v$CARGO_AUDIT_VERSION"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o cargo-audit.tgz \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$CARGO_AUDIT_VERSION/$name.tgz"
+          echo "$CARGO_AUDIT_SHA256  cargo-audit.tgz" | sha256sum --check
+          tar -xzf cargo-audit.tgz --strip-components=1 "$name/cargo-audit"
+
+      # Each tool ends with an error as soon as it finds anything. The next step
+      # decides, and says so when a report is missing.
+      - name: Ask the lists
+        run: |
+          out="$RUNNER_TEMP/advisories"
+          mkdir "$out"
+          pnpm audit --json > "$out/pnpm.json" || true
+          npm audit --package-lock-only --json --prefix scripts/updater-signer > "$out/npm.json" || true
+          "$RUNNER_TEMP/cargo-audit" audit --json --file Cargo.lock > "$out/cargo.json" || true
+          "$RUNNER_TEMP/cargo-audit" audit --json \
+            --file packages/linux-voice-worker/Cargo.lock > "$out/voice-worker.json" || true
+
+      - name: Judge
+        run: node scripts/check-advisories.mjs "$RUNNER_TEMP"/advisories/*.json

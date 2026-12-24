@@ -1,0 +1,87 @@
+[
+  {
+    "id": "GHSA-f88m-g3jw-g9cj",
+    "package": "sharp",
+    "reason": "Next brings it for its image service. The app is a static export, no image service runs or ships."
+  },
+  {
+    "id": "GHSA-rgj7-g3m4-5g8c",
+    "package": "sharp",
+    "reason": "Next brings it for its image service. The app is a static export, no image service runs or ships."
+  },
+  {
+    "id": "GHSA-wq5f-xc86-pv6w",
+    "package": "sharp",
+    "reason": "Next brings it for its image service. The app is a static export, no image service runs or ships."
+  },
+  {
+    "id": "GHSA-6g55-p6wh-862q",
+    "package": "postcss",
+    "reason": "Works on our own style sheets while building. Nothing of it ships."
+  },
+  {
+    "id": "GHSA-r28c-9q8g-f849",
+    "package": "postcss",
+    "reason": "Works on our own style sheets while building. Nothing of it ships."
+  },
+  {
+    "id": "GHSA-28wg-ghj8-5hjv",
+    "package": "nanoid",
+    "reason": "Used by postcss while building, with a fixed size. Nothing of it ships."
+  },
+  {
+    "id": "GHSA-2v37-7h3g-55p8",
+    "package": "nanoid",
+    "reason": "Used by postcss while building, with a fixed size. Nothing of it ships."
+  },
+  {
+    "id": "GHSA-68fv-2mgg-jv7q",
+    "package": "source-map-js",
+    "reason": "Reads the source maps of our own packages while building. Nothing of it ships."
+  },
+  {
+    "id": "GHSA-mrhx-c7xc-m3w5",
+    "package": "zod",
+    "reason": "Only in the command line tool of the design system, which reads our own files."
+  },
+  {
+    "id": "GHSA-hrxw-jjj6-2g2j",
+    "package": "dompurify",
+    "reason": "Only with SAFE_FOR_TEMPLATES, which we do not use. Fixed in 3.5.0, not in 3.4."
+  },
+  {
+    "id": "RUSTSEC-2026-0194",
+    "package": "quick-xml",
+    "reason": "Only through plist, which reads files of the computer: at worst a check there takes long."
+  },
+  {
+    "id": "RUSTSEC-2026-0195",
+    "package": "quick-xml",
+    "reason": "Only through plist, which reads files of the computer: at worst a check there takes long."
+  },
+  {
+    "id": "RUSTSEC-2026-0459",
+    "package": "libsqlite3-sys",
+    "reason": "Only on a Mac, to read the person's own privacy database of the system."
+  },
+  {
+    "id": "RUSTSEC-2026-0649",
+    "package": "serde_json",
+    "reason": "Voice worker of Linux, which does not use RawValue. Goes with the next change of its lock file."
+  },
+  {
+    "id": "RUSTSEC-2026-0650",
+    "package": "serde_json",
+    "reason": "Voice worker of Linux, which does not use RawValue. Goes with the next change of its lock file."
+  },
+  {
+    "id": "RUSTSEC-2026-0659",
+    "package": "serde_json",
+    "reason": "Voice worker of Linux. Only for maps with true and false as keys, which it does not have."
+  },
+  {
+    "id": "RUSTSEC-2026-0592",
+    "package": "url",
+    "reason": "Voice worker of Linux. Only through Url::origin, which it does not call."
+  }
+]
