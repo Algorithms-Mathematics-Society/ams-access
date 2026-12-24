@@ -133,7 +133,7 @@ impl Drop for Owned {
 }
 
 /// The text of an NSString or CFString, which are the same object.
-unsafe fn text(string: *const c_void) -> Option<String> {
+pub(super) unsafe fn text(string: *const c_void) -> Option<String> {
     if string.is_null() {
         return None;
     }
@@ -387,7 +387,7 @@ fn path_shown(app: *mut AnyObject) -> Option<String> {
     .flatten()
 }
 
-fn app_of(pid: i32) -> *mut AnyObject {
+pub(super) fn app_of(pid: i32) -> *mut AnyObject {
     guarded(|| unsafe {
         let app: *mut AnyObject = msg_send![
             class!(NSRunningApplication),
@@ -399,7 +399,7 @@ fn app_of(pid: i32) -> *mut AnyObject {
 }
 
 /// The app that gets the keys.
-fn active_app() -> Option<i32> {
+pub(super) fn active_app() -> Option<i32> {
     guarded(|| unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
         let app: *mut AnyObject = msg_send![workspace, frontmostApplication];
@@ -440,7 +440,7 @@ fn running_apps() -> Vec<RunningApp> {
     })
 }
 
-fn path_of(pid: i32) -> Option<String> {
+pub(super) fn path_of(pid: i32) -> Option<String> {
     let path = super::program_of(pid.try_into().ok()?)?;
     Some(path.to_string_lossy().into_owned())
 }
@@ -563,7 +563,10 @@ impl Scanner {
         apps: Vec<RunningApp>,
     ) -> (Vec<Sighting>, bool) {
         let own = std::process::id() as i32;
-        let active = active_app();
+        // The exam may have the keys back by now, but staff want to know who took them.
+        let active = active_app()
+            .filter(|pid| *pid != own)
+            .or_else(super::front::just_taken_by);
         let until = Instant::now() + ASKING_ENDS_AFTER;
         let (mut allowed, mut unclear) = (true, false);
         let silent = std::mem::take(&mut self.silent);

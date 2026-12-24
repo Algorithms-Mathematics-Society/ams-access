@@ -155,15 +155,73 @@ fn the_overlay_watch_needs_no_permission_and_holds_up_nothing_else() {
     // Another program can hang while it is asked. Bringing the exam back goes on.
     let native = include_str!("../src/macos/mod.rs");
     let watchdog = function(native, "spawn_space_watchdog");
-    position(&watchdog, "refocus_for_generation(");
+    position(&watchdog, "front::watch(");
     assert!(!watchdog.contains("overlay_scan") && !watchdog.contains("asked"));
     let watch = function(native, "spawn_program_watch");
     position(&watch, "scanner.look()");
-    assert!(!watch.contains("refocus_for_generation(") && !watch.contains("quit_siri("));
+    assert!(!watch.contains("front::") && !watch.contains("quit_siri("));
     // The limit holds for one object, so it is set where every question is asked.
     let question = function(scan, "attribute");
     assert!(
         position(&question, "AXUIElementSetMessagingTimeout(element.0")
             < position(&question, "AXUIElementCopyAttributeValue(element.0")
     );
+}
+
+/// Since macOS 14 the way the exam asked for the front has no effect: the option of
+/// NSRunningApplication to ignore other apps. Nobody looked whether it had helped, and
+/// the keys stayed with the program that somebody had clicked.
+#[test]
+fn the_exam_asks_for_the_front_in_a_way_that_has_an_effect_and_looks_again() {
+    let front = include_str!("../src/macos/front.rs");
+    let ask = function(front, "ask");
+    position(&ask, "activateIgnoringOtherApps: Bool::YES");
+    // The new way is missing before macOS 14.
+    assert!(
+        position(&ask, "respondsToSelector: sel!(activate)")
+            < position(&ask, "msg_send![app, activate]")
+    );
+    assert!(position(front, "so_far.next(in_front())") < position(front, "act(way)"));
+    // Both observers and the wake go this way.
+    let native = include_str!("../src/macos/mod.rs");
+    position(&function(native, "refocus_our_app"), "front::call_back(");
+    for (source, caller) in [
+        (native, "install_space_observer"),
+        (KIOSK_WINDOW, "app_left"),
+    ] {
+        let body = function(source, caller);
+        assert!(position(&body, "remember_who_took_it()") < position(&body, "refocus_our_app()"));
+    }
+}
+
+/// AppKit raises off the main thread, which ends the app, and it raises for much else.
+#[test]
+fn the_way_back_talks_to_appkit_on_the_main_thread_and_behind_a_guard() {
+    let front = include_str!("../src/macos/front.rs").replace("\r\n", "\n");
+    let calls = front
+        .lines()
+        .filter(|line| line.contains("msg_send!["))
+        .count();
+    assert!(calls > 10);
+    for name in ["call_back", "watch"] {
+        assert!(!function(&front, name).contains("msg_send!["), "{name}");
+    }
+    // Whatever acts gets there from these two, and both go to the main thread first.
+    let exam = &front[position(&front, "impl Exam for ThisExam")..];
+    let exam = &exam[..position(exam, "\n}\n")];
+    for name in ["act(way)", "put_in_order()"] {
+        let before = &exam[..position(exam, name)];
+        let start = before.rfind("    fn ").expect("a function");
+        position(&before[start..], "on_main(MAIN_THREAD");
+    }
+    for part in front
+        .split("\nfn ")
+        .chain(front.split("\npub(super) fn "))
+        .skip(1)
+    {
+        if let Some(at) = part.find("msg_send![") {
+            let guard = part.find("guarded(").expect("a guard");
+            assert!(guard < at, "{}", part.lines().next().unwrap_or_default());
+        }
+    }
 }

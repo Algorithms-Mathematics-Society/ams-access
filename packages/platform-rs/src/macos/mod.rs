@@ -22,6 +22,9 @@ mod boot_session;
 mod deferred_job;
 mod displays;
 mod dns_servers;
+mod front;
+mod front_calls;
+mod front_rules;
 pub mod instance;
 mod keyboard_policy;
 mod kiosk_rules;
@@ -1414,24 +1417,9 @@ pub fn retry_restore() -> RestoreStatus {
 
 // ── Layer 3: space watchdog ───────────────────────────────────────────────────
 
-/// Bring the exam back to the front.
-///
-/// Activation is AppKit, and AppKit is main-thread-only. The space poller
-/// used to call this from its own thread; on current macOS that raises an
-/// Objective-C exception, which `catch_unwind` cannot catch, and the app
-/// aborted two seconds into every contest. So the work always runs on the
-/// main thread, behind an exception guard. Observers already on the main
-/// thread run it inline.
+/// Bring the exam back to the front. Returns at once: see `front`.
 fn refocus_our_app() {
-    refocus_for_generation(desktop_generation());
-}
-
-fn refocus_for_generation(generation: u64) {
-    let _ = kiosk_window::on_main(std::time::Duration::from_millis(500), move || {
-        if owns_desktop(generation) {
-            kiosk_window::guarded(|| unsafe { refocus_on_main(std::process::id()) });
-        }
-    });
+    front::call_back(desktop_generation());
 }
 
 /// Bring another running app forward, best effort. A second launch calls this
@@ -1497,9 +1485,12 @@ fn install_space_observer() {
     let handler = RcBlock::new(|_notification: *mut c_void| {
         // Invoked as an Objective-C block on the main queue. A panic here would
         // unwind into AppKit/ObjC and abort the process, contain it.
-        if lockdown_active() {
-            refocus_our_app();
-        }
+        let _ = std::panic::catch_unwind(|| {
+            if lockdown_active() {
+                front::remember_who_took_it();
+                refocus_our_app();
+            }
+        });
     });
 
     unsafe {
@@ -1589,8 +1580,7 @@ fn spawn_space_watchdog() {
         if lockdown_config().disable_siri {
             quit_siri();
         }
-        // Re-check ownership when the main queue actually executes this work.
-        refocus_for_generation(generation);
+        front::watch(generation);
     });
 }
 

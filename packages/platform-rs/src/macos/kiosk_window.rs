@@ -184,7 +184,7 @@ pub(super) fn guarded<R>(f: impl FnOnce() -> R) -> Option<R> {
     }
 }
 
-fn shared_app() -> Option<*mut AnyObject> {
+pub(super) fn shared_app() -> Option<*mut AnyObject> {
     guarded(|| unsafe {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         app as usize
@@ -765,10 +765,41 @@ pub(super) fn restore_kiosk_presentation() {
     });
 }
 
+/// Main thread only, once the exam has the front again: whether the Dock, the menu bar
+/// and the ways to switch programs are really off, and if not, switch them off again.
+///
+/// macOS does that by itself for the app in front, but apps have been seen without it
+/// after they came back. AppKit may pass over a value it has already, so the options that
+/// can go without anything appearing on the screen are taken out and put back.
+pub(super) fn keep_presentation() {
+    if lock(&PRESENTATION).is_none() {
+        return;
+    }
+    let Some(app) = shared_app() else {
+        return;
+    };
+    let options = guarded(|| unsafe {
+        let wanted: usize = msg_send![app, presentationOptions];
+        let in_force: usize = msg_send![app, currentSystemPresentationOptions];
+        (wanted, in_force)
+    });
+    if let Some(wanted) = options.and_then(kiosk_rules::options_not_in_force) {
+        let _ = set_presentation(app, wanted & !KIOSK_ONLY);
+        let _ = set_presentation(app, wanted);
+    }
+}
+
 // ── Display changes ───────────────────────────────────────────────────────────
 
 /// The app's window while it exists; 0 before and after.
 static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// The app's window, while it exists.
+pub(super) fn main_window() -> Option<*mut AnyObject> {
+    Some(MAIN_WINDOW.load(Ordering::SeqCst))
+        .filter(|window| *window != 0)
+        .map(|window| window as *mut AnyObject)
+}
+
 /// The window's style when the page last got its input back.
 static SEEN_STYLE: AtomicUsize = AtomicUsize::new(0);
 
@@ -1073,6 +1104,7 @@ fn app_left() {
         if !super::lockdown_active() {
             return;
         }
+        super::front::remember_who_took_it();
         let asks = lock(&ASKS).clone();
         let since = lock(&ACTIVE_SINCE).unwrap_or_else(Instant::now);
         leaving::left(asks, since, || {
