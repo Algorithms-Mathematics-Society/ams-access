@@ -11,6 +11,7 @@
 
 use gio::DBusError;
 use glib::{prelude::ToVariant, Error, MainContext, Variant};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
 const NAME: &str = "org.gnome.Shell";
@@ -23,6 +24,13 @@ const RETRY: Duration = Duration::from_millis(100);
 const PULSE: Duration = Duration::from_millis(500);
 /// A shell that is busy with its animation answers late.
 const ANSWER_MS: i32 = 1_000;
+
+/// Whether the desktop is GNOME Shell. Known once an exam has begun.
+static ANSWERS: AtomicBool = AtomicBool::new(false);
+
+pub fn gnome_shell_answers() -> bool {
+    ANSWERS.load(Ordering::Relaxed)
+}
 
 fn ask(bus: &gio::DBusConnection, method: &str, arguments: &Variant) -> Result<Variant, Error> {
     bus.call_sync(
@@ -120,6 +128,7 @@ fn watch(bus: &gio::DBusConnection, active: impl Fn() -> bool) {
                 _ => {}
             }
             is_gnome |= matches!(answer, Some(Answer::Open | Answer::Closed));
+            ANSWERS.store(is_gnome, Ordering::Relaxed);
             let soon = answer == Some(Answer::Open);
             wait(&context, if soon { RETRY } else { PULSE });
         }

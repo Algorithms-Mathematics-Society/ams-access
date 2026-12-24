@@ -54,6 +54,7 @@ brotli = "8.0.2"
 tauri-plugin-updater = { version = "=2.14.1", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gdkx11 = "0.19"
 gtk = "0.19"
 libc = "0.2"
 webkit2gtk = { version = "3", features = ["v2_22"] }

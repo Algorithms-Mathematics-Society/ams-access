@@ -67,6 +67,7 @@ dependencies = [
  "brotli 8.0.2",
  "core-rs",
  "flate2",
+ "gdkx11",
  "gtk",
  "hex",
  "httpdate",

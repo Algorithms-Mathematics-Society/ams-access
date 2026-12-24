@@ -16,6 +16,8 @@ mod linux_appimage_restart;
 #[cfg(target_os = "linux")]
 mod linux_display_backend;
 #[cfg(target_os = "linux")]
+mod linux_front;
+#[cfg(target_os = "linux")]
 #[cfg_attr(feature = "webdriver", allow(dead_code))]
 mod linux_library_loading;
 #[cfg(any(target_os = "linux", test))]
@@ -3232,6 +3234,29 @@ fn release_native_desktop() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn keep_exam_in_front(app: &tauri::AppHandle, generation: u64) {
+    let locked = move || {
+        LOCKDOWN_ENGAGED.load(Ordering::SeqCst)
+            && LOCKDOWN_GENERATION.load(Ordering::SeqCst) == generation
+    };
+    let handle = app.clone();
+    let asked = app.run_on_main_thread(move || {
+        let window = handle.get_webview_window("main");
+        match window.map(|window| window.gtk_window()) {
+            Some(Ok(window)) => linux_front::keep(
+                window.into(),
+                locked,
+                platform_rs::linux::gnome_shell_answers,
+            ),
+            _ => eprintln!("[ams][front] no exam window to keep in front"),
+        }
+    });
+    if let Err(error) = asked {
+        eprintln!("[ams][front] {error}");
+    }
+}
+
 async fn engage_desktop(
     app: tauri::AppHandle,
     require_keyboard: bool,
@@ -3259,7 +3284,11 @@ async fn engage_desktop(
                 if started {
                     start_windows_monitors(&app, state.generation);
                 }
-                #[cfg(not(target_os = "windows"))]
+                #[cfg(target_os = "linux")]
+                if started {
+                    keep_exam_in_front(&app, state.generation);
+                }
+                #[cfg(target_os = "macos")]
                 let _ = started;
                 Ok(())
             }

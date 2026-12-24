@@ -18,6 +18,7 @@ mod program_list;
 mod screens;
 pub mod touchpad;
 mod window_list;
+pub use gnome_overview::gnome_shell_answers;
 pub use network_path::network_path_warnings;
 pub use overlay_scan::{page_counted_displays, set_closed_program_callback, set_look_callback};
 
