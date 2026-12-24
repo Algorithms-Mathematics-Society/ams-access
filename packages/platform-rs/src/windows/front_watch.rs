@@ -5,8 +5,8 @@
 //! costs next to nothing and cannot be missed. Nothing in the exam waits for this
 //! thread, and it waits for no other program. No setting of Windows is changed.
 //!
-//! The leaving is over before the watch over the focus looks again. So each one is kept
-//! here until that watch has taken it for the record.
+//! The leaving is over before the watch over the focus looks again. So each one is kept in
+//! `crate::leavings` until that watch has taken it for the record.
 
 use super::overlay_rules::{is_windows_helper, Standing};
 use super::program_identity::{self as identity, in_system_folder};
@@ -14,9 +14,8 @@ use super::window_watch::{put_on_top, standing_of};
 use super::{cover_display, observe_foreground, process_of, set_exam_foreground, window_list};
 use super::{EXAM_BROWSER, SHIELD_ACTIVE, VIRTUAL_DESKTOP_GUARD_EPOCH};
 use crate::front::{Front, Holder, Step, LOOK_MS};
-use std::collections::VecDeque;
+use crate::leavings::{Leavings, Left};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -25,38 +24,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, PeekMessageW, SetForegroundWindow, ShowWindowAsync, GA_ROOT, GA_ROOTOWNER, GWL_STYLE,
     MSG, PM_NOREMOVE, SW_MINIMIZE, WS_MINIMIZEBOX,
 };
-
-/// So many windows wait for the record. The watch takes one at each of its looks.
-const WAITING: usize = 4;
-
-/// What the exam was left for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Left {
-    /// As `observe_foreground` gave it, before anything was done.
-    pub observed: (bool, bool, isize, bool, Option<String>),
-    /// The window in the list of windows, and how much of the exam it covered.
-    pub(super) window: isize,
-    pub(super) covers: Option<u8>,
-}
-
-#[derive(Clone, Default)]
-pub struct Leavings(Arc<Mutex<VecDeque<Left>>>);
-
-impl Leavings {
-    /// The oldest one that is not recorded yet.
-    pub fn take(&self) -> Option<Left> {
-        let mut waiting = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        waiting.pop_front()
-    }
-
-    fn add(&self, left: Left) {
-        let mut waiting = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let known = waiting.iter().any(|one| one.window == left.window);
-        if !known && waiting.len() < WAITING {
-            waiting.push_back(left);
-        }
-    }
-}
 
 pub(super) struct FrontWatch {
     exam: isize,
@@ -112,6 +79,7 @@ impl FrontWatch {
         }
         let before = std::mem::replace(&mut self.before, window.0 as isize);
         if window_list::exam_has_keyboard(self.exam) {
+            self.leavings.back(Instant::now());
             return Holder::Exam;
         }
         let pid = process_of(window);
@@ -153,11 +121,12 @@ impl FrontWatch {
             return;
         }
         let root = root_of(window);
-        self.leavings.add(Left {
+        let left = Left {
             observed,
             window: root.0 as isize,
             covers: window_list::covers(self.exam, root),
-        });
+        };
+        self.leavings.left(Instant::now(), left);
     }
 }
 

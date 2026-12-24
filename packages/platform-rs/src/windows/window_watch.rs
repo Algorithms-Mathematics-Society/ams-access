@@ -1,10 +1,10 @@
 //! Looks at the windows around the exam about every 1.5 seconds, from the thread
 //! that watches the focus.
 
-use super::front_watch::Left;
 use super::overlay_rules::{Above, OnTop, Order, Place, Signature, Standing, Window};
 use super::program_identity::{self as identity, FileIdentity};
 use super::{program_scan, window_list};
+use crate::leavings::Left;
 use crate::program_watch::{Check, Look, Place as InExam, Reason};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

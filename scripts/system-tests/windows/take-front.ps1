@@ -156,6 +156,7 @@ public static class OtherWindow {
     }
 }
 '@
-$times = [OtherWindow]::Take($ExamPid, $Kind -eq 'on-top', $Times, $WaitMs, $RestMs)
-@{ times = @($times | Select-Object clicked, hadKeyboardAfterClickMs, examBackMs, examVisibleMs, minimised) } |
+# Not $times: that is the parameter, whatever the case of its letters.
+$taken = [OtherWindow]::Take($ExamPid, $Kind -eq 'on-top', $Times, $WaitMs, $RestMs)
+@{ times = @($taken | Select-Object clicked, hadKeyboardAfterClickMs, examBackMs, examVisibleMs, minimised) } |
   ConvertTo-Json -Compress -Depth 3

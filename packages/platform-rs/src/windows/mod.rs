@@ -31,7 +31,7 @@ mod window_list;
 mod window_real_tests;
 mod window_watch;
 pub use edge_gestures::block_edge_swipes;
-pub use front_watch::{spawn_front_watch, Leavings, Left};
+pub use front_watch::spawn_front_watch;
 pub use hook_delivery::{DeliverySnapshot, DeliveryStatus};
 pub use program_scan::ask_program_to_close;
 pub use registry_status::{RegistryLockdown, RegistryLockdownStatus};

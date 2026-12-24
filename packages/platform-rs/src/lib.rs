@@ -3,6 +3,8 @@ pub mod front;
 mod helper_client;
 pub mod kiosk;
 pub mod leaving;
+#[cfg(any(target_os = "windows", test))]
+pub mod leavings;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod network_record;
 pub mod process_runner;

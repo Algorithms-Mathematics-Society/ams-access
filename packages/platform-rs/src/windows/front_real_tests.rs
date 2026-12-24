@@ -5,10 +5,11 @@
 //! also leaves the keyboard with a window that was minimised. A real click on a real
 //! Windows is in `scripts/system-tests/windows`.
 
-use super::front_watch::{ask_as_other, FrontWatch, Leavings, Left};
+use super::front_watch::{ask_as_other, FrontWatch};
 use super::window_real_tests::{is_wine, pump, Copied, Exam, Other, HANGS_AFTER_MS};
 use super::{is_on_top, window_list, WindowWatch};
 use crate::front::{Step, LOOK_MS};
+use crate::leavings::{Leavings, Left};
 use crate::program_watch::{event::Now, Watch};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
@@ -109,10 +110,14 @@ fn the_exam_comes_back_also_when_windows_refuses_the_question() {
             assert!(is_on_top(raw));
 
             // It is over, and the record still has it as it was.
-            let left = leavings.take().expect("every leaving is kept");
+            let mut changes: Vec<_> = std::iter::from_fn(|| leavings.take()).collect();
+            let back = changes.pop().expect("the return is kept");
+            assert_eq!(back.left, None);
             // On a real desktop a window behind the first one may come next.
-            let more = std::iter::from_fn(|| leavings.take());
-            assert!(more.count() == 0 || !is_wine(), "once");
+            assert!(changes.len() == 1 || !is_wine(), "once");
+            let left = changes.swap_remove(0);
+            assert!(left.at <= back.at);
+            let left = left.left.expect("every leaving is kept");
             assert_eq!(left.observed.4.as_deref(), Some("chrome.exe"));
             assert!(!left.observed.0 && left.window == other.window);
             assert_eq!(told(raw, Some(&left)), Some("program_in_front"));

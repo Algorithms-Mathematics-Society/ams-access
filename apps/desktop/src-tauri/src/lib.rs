@@ -3462,6 +3462,8 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                 let mut leaving = platform_rs::leaving::Leaving::default();
                 let mut looks = 0u32;
                 let mut away = false;
+                // When what is looked at happened. It never goes back.
+                let mut happened_ms = 0u64;
                 let mut around = platform_rs::surroundings::Surroundings::new(
                     platform_rs::windows::surroundings(),
                 );
@@ -3481,18 +3483,26 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                     }
                     // A leaving since the last look comes first, also when the exam is
                     // back already.
-                    let left_for = leavings.take();
-                    let (exam_fg, fg_null, fg_hwnd, fg_secure, fg_proc) = match &left_for {
-                        Some(left) => left.observed.clone(),
-                        None => platform_rs::windows::observe_foreground(hwnd_raw),
+                    let change = leavings.take();
+                    let left_for = change.as_ref().and_then(|change| change.left.as_ref());
+                    let (exam_fg, fg_null, fg_hwnd, fg_secure, fg_proc) = match (&change, left_for)
+                    {
+                        (_, Some(left)) => left.observed.clone(),
+                        (Some(_back), None) => (true, false, hwnd_raw, false, None),
+                        (None, None) => platform_rs::windows::observe_foreground(hwnd_raw),
                     };
+                    let happened = change
+                        .as_ref()
+                        .map_or_else(std::time::Instant::now, |it| it.at);
+                    happened_ms =
+                        happened_ms.max(happened.duration_since(start).as_millis() as u64);
                     let is_fs = app_handle
                         .get_webview_window("main")
                         .map(|w| w.is_fullscreen().unwrap_or(true))
                         .unwrap_or(true)
                         && platform_rs::windows::exam_covers_display(hwnd_raw);
                     let input = platform_rs::kiosk::TickInput {
-                        now_ms,
+                        now_ms: happened_ms,
                         exam_is_foreground: exam_fg,
                         foreground_is_null: fg_null,
                         foreground_hwnd: fg_hwnd,
@@ -3506,7 +3516,7 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                     let was_away = std::mem::replace(&mut away, !exam_fg && !fg_null && !fg_secure);
                     let new = left_for.is_some() || (away && !was_away);
                     let seen = (looks.is_multiple_of(2) || new)
-                        .then(|| windows.look(now_ms, leaving.is_open(), left_for.as_ref()));
+                        .then(|| windows.look(now_ms, leaving.is_open(), left_for));
                     // Serialize the final ownership check and mutations with
                     // teardown. An earlier observation may outlive its session.
                     let owner = lockdown_lifecycle()
