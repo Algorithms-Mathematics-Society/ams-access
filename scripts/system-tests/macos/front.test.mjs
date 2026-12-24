@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { expectBack, readChanges, SWITCHED_OFF, takeTheFront, timesAway } from "./front.mjs";
+import {
+  expectBack,
+  leavingsIn,
+  readChanges,
+  SWITCHED_OFF,
+  takeTheFront,
+  timesAway,
+} from "./front.mjs";
 
 const [RIVAL, EXAM] = [700, 500];
 const exam = (at, more = {}) => ({
@@ -38,6 +45,7 @@ test("measures every time the exam was left", () => {
   ]);
   assert.deepEqual(expectBack(changes, EXAM, { atLeast: 2 }), {
     timesInMs: [80, 350],
+    leavings: 1,
     hidden: 1,
   });
 });
@@ -75,7 +83,7 @@ test("lets the other app take the front six times and wants the exam back each t
   const good = mac({ backAfterMs: 90 });
   await good.take();
   const result = await takeTheFront(good.rival, EXAM, good.take, quick);
-  assert.deepEqual(result, { timesInMs: Array(6).fill(90), hidden: 0 });
+  assert.deepEqual(result, { timesInMs: Array(6).fill(90), leavings: 6, hidden: 0 });
 
   // As before the way back was built: the other app keeps the front.
   const bad = mac({});
@@ -85,4 +93,11 @@ test("lets the other app take the front six times and wants the exam back each t
   const slow = mac({ backAfterMs: 2_000 });
   await slow.take();
   await assert.rejects(takeTheFront(slow.rival, EXAM, slow.take, quick), /not back/);
+});
+
+test("an app that gets the front twice in a blink was one leaving", () => {
+  const first = { from: 1_000, ms: 20 };
+  assert.equal(leavingsIn([]), 0);
+  assert.equal(leavingsIn([first, { from: 1_034, ms: 116 }, { from: 1_649, ms: 20 }]), 1);
+  assert.equal(leavingsIn([first, { from: 1_034, ms: 116 }, { from: 1_650, ms: 20 }]), 2);
 });

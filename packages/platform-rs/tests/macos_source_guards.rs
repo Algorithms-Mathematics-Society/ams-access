@@ -181,16 +181,16 @@ fn the_exam_asks_for_the_front_in_a_way_that_has_an_effect_and_looks_again() {
         position(&ask, "respondsToSelector: sel!(activate)")
             < position(&ask, "msg_send![app, activate]")
     );
-    assert!(position(front, "so_far.next(in_front())") < position(front, "act(way)"));
+    assert!(position(front, "so_far.next(front)") < position(front, "act(way)"));
     // Both observers and the wake go this way.
     let native = include_str!("../src/macos/mod.rs");
     position(&function(native, "refocus_our_app"), "front::call_back(");
-    for (source, caller) in [
-        (native, "install_space_observer"),
-        (KIOSK_WINDOW, "app_left"),
+    for (source, caller, record) in [
+        (native, "install_space_observer", "app_came("),
+        (KIOSK_WINDOW, "app_left", "remember_who_took_it("),
     ] {
         let body = function(source, caller);
-        assert!(position(&body, "remember_who_took_it()") < position(&body, "refocus_our_app()"));
+        assert!(position(&body, record) < position(&body, "refocus_our_app()"));
     }
 }
 

@@ -41,7 +41,11 @@ impl Exam for ThisExam {
             if !super::owns_desktop(generation) {
                 return (so_far, Next::GiveUp);
             }
-            let next = so_far.next(in_front());
+            let front = in_front();
+            if front == InFront::Exam {
+                kiosk_window::is_back();
+            }
+            let next = so_far.next(front);
             if let Next::Do(way, _) = next {
                 act(way);
             }
@@ -68,16 +72,18 @@ pub(super) fn call_back(generation: u64) {
 
 /// The slow watch, for whatever macOS did not tell. Costs one look while all is well.
 pub(super) fn watch(generation: u64) {
-    if on_main(MAIN_THREAD, in_front) != Some(InFront::Exam) {
-        call_back(generation);
+    match on_main(MAIN_THREAD, in_front) {
+        Some(InFront::Exam) => kiosk_window::is_back(),
+        _ => call_back(generation),
     }
 }
 
 /// Main thread only, when the front changed: remember who has it. The exam may have it
 /// back before the look that tells staff what it was left for.
-pub(super) fn remember_who_took_it() {
+pub(super) fn remember_who_took_it(taken_by: Option<i32>) {
     let own = std::process::id() as i32;
-    if let Some(pid) = overlay_scan::active_app().filter(|pid| *pid != own) {
+    let taken_by = taken_by.or_else(overlay_scan::active_app);
+    if let Some(pid) = taken_by.filter(|pid| *pid != own) {
         *TAKEN_BY.lock().unwrap_or_else(PoisonError::into_inner) = Some((pid, Instant::now()));
     }
 }

@@ -1482,12 +1482,12 @@ fn install_space_observer() {
     // The notification center copies the block on registration, so the
     // RcBlock may drop when this function returns. Built outside the unsafe
     // block below so its body carries its own explicit unsafe scope.
-    let handler = RcBlock::new(|_notification: *mut c_void| {
+    let handler = RcBlock::new(|notification: *mut c_void| {
         // Invoked as an Objective-C block on the main queue. A panic here would
         // unwind into AppKit/ObjC and abort the process, contain it.
         let _ = std::panic::catch_unwind(|| {
             if lockdown_active() {
-                front::remember_who_took_it();
+                kiosk_window::app_came(notification.cast());
                 refocus_our_app();
             }
         });

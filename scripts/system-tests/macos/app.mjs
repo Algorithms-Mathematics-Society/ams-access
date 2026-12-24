@@ -368,10 +368,9 @@ await runSuite({
         try {
           await checks.run("lock.back-in-front", async () => {
             const back = await comesBackFrom(rival);
-            const times = back.timesInMs.length;
             const recorded = await until("every leaving is recorded", async () => {
               const count = (await leavings()) - before;
-              expect(count >= times, `${count} of ${times}`);
+              expect(count >= back.leavings, `${count} of ${JSON.stringify(back)}`);
               return count;
             });
             expect(await channel.invoke("is_lockdown_engaged"), "the exam ended");

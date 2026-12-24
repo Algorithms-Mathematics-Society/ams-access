@@ -49,6 +49,16 @@ export function timesAway(changes, exam) {
   return times;
 }
 
+/** As `Away::SAME` in leaving.rs: an app that asks twice gets the front for another blink. */
+const SAME_LEAVING_MS = 500;
+
+/** How many leavings these times are for staff. */
+export function leavingsIn(times) {
+  const isNew = ({ from }, before) =>
+    !before || from - (before.from + before.ms) >= SAME_LEAVING_MS;
+  return times.filter((time, i) => isNew(time, times[i - 1])).length;
+}
+
 /** Fails unless the exam was back in time after each of these, and is in charge now. */
 export function expectBack(changes, exam, { atLeast, withinMs = BACK_WITHIN_MS }) {
   const times = timesAway(changes, exam);
@@ -59,7 +69,11 @@ export function expectBack(changes, exam, { atLeast, withinMs = BACK_WITHIN_MS }
   expect(times.length >= atLeast, `the other app got the front too seldom: ${seen}`);
   expect(has(now, exam), `the exam is not in front: ${seen}`);
   expect(!optionsMissing(now), `Dock, menu bar or switching are not off again: ${seen}`);
-  return { timesInMs: times.map(({ ms }) => ms), hidden: times.filter((one) => one.hidden).length };
+  return {
+    timesInMs: times.map(({ ms }) => ms),
+    leavings: leavingsIn(times),
+    hidden: times.filter((one) => one.hidden).length,
+  };
 }
 
 /**

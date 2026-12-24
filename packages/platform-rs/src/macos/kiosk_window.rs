@@ -11,7 +11,7 @@
 //! unwinding into Rust aborts the process.
 
 use super::kiosk_rules;
-use super::leaving::{self, Asks};
+use super::leaving::{self, Asks, Away};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
@@ -1080,6 +1080,7 @@ fn refit_on_main() {
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {
     static NSApplicationDidBecomeActiveNotification: *mut AnyObject;
+    static NSWorkspaceApplicationKey: *mut AnyObject;
     static NSApplicationDidResignActiveNotification: *mut AnyObject;
     static NSWindowDidUpdateNotification: *mut AnyObject;
     static NSWindowWillCloseNotification: *mut AnyObject;
@@ -1094,17 +1095,46 @@ static ASKS: Mutex<Option<Asks>> = Mutex::new(None);
 /// When this app became the active one.
 static ACTIVE_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// Whether the exam is away from the front, and staff have heard of it.
+static AWAY: Mutex<Away> = Mutex::new(Away::new());
+
+/// The exam is in front.
+pub(super) fn is_back() {
+    lock(&AWAY).back(Instant::now());
+}
+
 pub(super) fn ask_when_left(asks: Asks) {
     *lock(&ASKS) = Some(asks);
 }
 
-/// Runs on the main queue, so it waits for nothing: the exam comes back first.
-fn app_left() {
+/// macOS says that a program came to the front. Main queue.
+pub(super) fn app_came(notification: *mut AnyObject) {
+    // SAFETY: a notification of NSWorkspace names its program under this key.
+    let pid = guarded(|| unsafe {
+        let facts: *mut AnyObject = msg_send![notification, userInfo];
+        let app: *mut AnyObject = msg_send![facts, objectForKey: NSWorkspaceApplicationKey];
+        let pid: i32 = msg_send![app, processIdentifier];
+        pid
+    });
+    match pid {
+        // Asked of nobody: no program is known.
+        None | Some(0) => {}
+        Some(pid) if pid == std::process::id() as i32 => {}
+        Some(pid) => app_left(Some(pid)),
+    }
+}
+
+/// The exam was left, for `taken_by` if that is known. Runs on the main queue, so it
+/// waits for nothing: the exam comes back first.
+fn app_left(taken_by: Option<i32>) {
     let _ = catch_unwind(|| {
         if !super::lockdown_active() {
             return;
         }
-        super::front::remember_who_took_it();
+        super::front::remember_who_took_it(taken_by);
+        if !lock(&AWAY).left(Instant::now()) {
+            return super::refocus_our_app();
+        }
         let asks = lock(&ASKS).clone();
         let since = lock(&ACTIVE_SINCE).unwrap_or_else(Instant::now);
         leaving::left(asks, since, || {
@@ -1143,18 +1173,22 @@ pub(super) fn install_focus_observers() {
         return;
     }
     *lock(&ACTIVE_SINCE) = Some(Instant::now());
+    *lock(&AWAY) = Away::new();
     let registrations = [
         (
             false,
             unsafe { NSApplicationDidBecomeActiveNotification },
             RcBlock::new(|_notification: *mut AnyObject| {
-                let _ = catch_unwind(|| *lock(&ACTIVE_SINCE) = Some(Instant::now()));
+                let _ = catch_unwind(|| {
+                    *lock(&ACTIVE_SINCE) = Some(Instant::now());
+                    is_back();
+                });
             }) as Handler,
         ),
         (
             false,
             unsafe { NSApplicationDidResignActiveNotification },
-            RcBlock::new(|_notification: *mut AnyObject| app_left()) as Handler,
+            RcBlock::new(|_notification: *mut AnyObject| app_left(None)) as Handler,
         ),
         (
             true,
