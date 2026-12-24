@@ -3257,7 +3257,8 @@ export default function ContestPageClient() {
 
   // Persist the current editor content locally. Storage failures (quota,
   // private mode) must never throw into the save/submit/exit paths, but they
-  // are returned and recorded: this buffer is the only copy of the draft.
+  // are returned and recorded: until the next backup this buffer is the only
+  // copy of the newest code.
   //
   // Unlike before, this is *read back*, see `restoreAnswer` in the bootstrap.
   // It previously wrote a key nothing consulted, while the UI told candidates
@@ -3392,7 +3393,7 @@ export default function ContestPageClient() {
     clearAnswerBuffer(localStorage, sessionId, questionId);
   }
 
-  // Work lives on the device only.
+  // The copy on the device is the primary one.
   //
   // Drafts used to be PUT to the server on a debounce, with a revision
   // counter, an exponential-backoff retry, and a visible failure banner. All
@@ -5372,9 +5373,9 @@ export default function ContestPageClient() {
   ): Promise<boolean | null> {
     // A camera the candidate has switched off still delivers frames (see
     // switchCamera): real ones on Linux, black ones elsewhere. A black 640x480
-    // JPEG clears MIN_PLAUSIBLE_BYTES comfortably. At half-hourly cadence
-    // that put six black rectangles in the strip; at two minutes it would be
-    // sixty. The presence loop already refuses to sample in this state.
+    // JPEG clears MIN_PLAUSIBLE_BYTES comfortably, and one every two minutes
+    // would fill the strip. The presence loop already refuses to sample in
+    // this state.
     if (!cameraEnabledRef.current) return null;
     // setInterval has no idea whether the last upload finished. At two
     // minutes against a 20 s timeout they cannot overlap today, but the
@@ -5438,7 +5439,7 @@ export default function ContestPageClient() {
     );
   }, [cameraStream, cameraVideoReady, sessionId]);
 
-  // A frame every half hour for as long as the paper is open.
+  // A frame every two minutes (`INTERVAL_MS`) for as long as the paper is open.
   //
   // Entry and exit alone cannot show that the same person sat the whole
   // time -- a stand-in only has to be absent for the two moments that get
@@ -5933,13 +5934,11 @@ export default function ContestPageClient() {
   // "C++23 judging is not available in this release" for every cxxprobe
   // problem, the third copy of that block, and the one that actually kept
   // the buttons disabled after the two inline guards were removed.
-  // The editor goes read-only on a *sustained* outage, not the first dropped
-  // packet, see `heartbeat-policy`. Locking a whole exam hall on one lost
-  // packet would be a self-inflicted incident.
-  // Connectivity is reported, never enforced: see `shouldLockEditor`. The
-  // editor locks for reasons that are actually about the sitting -- the bell,
-  // a session an invigilator ended, a submission already made -- and not
-  // because a heartbeat was slow.
+  //
+  // The editor locks for reasons that are about the sitting -- the bell, a
+  // session an invigilator ended, a submission already made -- and not because
+  // a heartbeat was slow (`heartbeat-policy`). A long outage covers the room
+  // with a dialog instead, see `networkOverlayActive`.
   const networkDisconnected = connectionLevel(heartbeatState) === "offline" || !browserOnline;
   // macOS: a single missed beat, a Wi-Fi roam or a wake shows the banner only;
   // the modal (which makes the editor inert) waits for a sustained outage.
