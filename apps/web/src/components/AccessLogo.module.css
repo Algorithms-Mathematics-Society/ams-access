@@ -13,15 +13,16 @@
   --access-brand-ink: #000000;
 }
 
+/* The name in a header: the height of the text beside it, not of a title. */
 .logo {
-  width: calc(var(--spacing-10) * 4.5);
+  width: calc(var(--spacing-8) * 3);
   aspect-ratio: 351 / 82;
   mask: url(/brand/access-logo.svg) center / contain no-repeat;
   -webkit-mask: url(/brand/access-logo.svg) center / contain no-repeat;
 }
 
 .mark {
-  width: calc(var(--spacing-6) * 2);
+  width: var(--spacing-8);
   aspect-ratio: 152 / 136;
   mask: url(/brand/access-mark.svg) center / contain no-repeat;
   -webkit-mask: url(/brand/access-mark.svg) center / contain no-repeat;
