@@ -12,6 +12,7 @@ import {
   newSubmissionHistory,
   refreshSubmissionHistory,
 } from "./attempt-adapter.ts";
+import { DraftSync } from "./draft-sync.ts";
 
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const slice = (from, to) => {
@@ -24,7 +25,7 @@ const slice = (from, to) => {
 };
 // The room's own code from the paper's arrival to the paper on screen.
 const applyPaper = slice(
-  "      const scoring = readContestScoring(index);",
+  "      // A paper with nothing in it corrects nothing.",
   "    })().catch((error) => {"
 );
 
@@ -44,6 +45,11 @@ function room({ paperShown = true, onScreen = "A" } = {}) {
   };
   const r = {
     storageFull: false,
+    draftSync: new DraftSync(),
+    /** Corrections that were put off to the next heartbeat. */
+    later: 0,
+    /** Pictures of the paper on screen that were given up. */
+    released: [],
     serverDrafts: [],
     state: { questionFiles: {}, corrections: 0 },
     opened: [],
@@ -74,7 +80,15 @@ function room({ paperShown = true, onScreen = "A" } = {}) {
       localStorage,
       contestId: "c1",
       index: { uid: "c1", title: "Finals", phase: "running", ends_at: null },
-      initialReferenceSheet: null,
+      loadedObjectUrls: [],
+      paperAssets: { current: ["blob:shown"] },
+      releaseCandidateQuestionAssets: (urls) => r.released.push(...urls),
+      readReferenceSheet: () => null,
+      referenceRevisionRef: { current: 0 },
+      referenceDueRef: { current: false },
+      whole: null,
+      statementRevisionRef: { current: 0 },
+      lastStatementRevisionRef: { current: 0 },
       ACTIVE_SESSION_KEY: "ams_active_session",
       readContestScoring: () => null,
       isBell: () => false,
@@ -89,13 +103,7 @@ function room({ paperShown = true, onScreen = "A" } = {}) {
       indexAfterReload,
       live: { uid: "s1" },
       isCurrentLoad: () => true,
-      listDrafts: async () => {
-        r.whileReading?.();
-        return r.serverDrafts;
-      },
       readAnswerBuffer: answerBuffer.read,
-      readDraftRecords: answerBuffer.readRecords,
-      recordedRevision: answerBuffer.recordedRevision,
       ...sourceWorkspace,
       questionFileName: () => "main.cpp",
       restorePaper,
@@ -104,9 +112,15 @@ function room({ paperShown = true, onScreen = "A" } = {}) {
       activeProblemRef: r.onScreen,
       unsavedOnDeviceRef: r.unsaved,
       heldDraftsRef: r.held,
-      draftRevisionsRef: { current: {} },
-      serverRevisionsRef: { current: {} },
-      serverDraftRef: { current: {} },
+      draftSync: r.draftSync,
+      mainFileName: (question) => question.starter_filename ?? "main.cpp",
+      shownIds: r.shown ?? questions.map((question) => question.id),
+      roomStands: paperShown,
+      correctLater: () => r.later++,
+      readServerDrafts: async () => {
+        r.whileReading?.();
+        return r.serverDrafts;
+      },
       loadedTeamWorkspace: { current: null },
       autoLoadRetriesRef: { current: 2 },
       workspaceIdentity: null,
@@ -248,24 +262,67 @@ test("a first paper, or one without that problem, opens on the first problem", a
   assert.equal(answerBuffer.read(removed.localStorage, "s1", "B").files[0].content, "kept");
 });
 
-test("typing and changing problem while the corrected paper loads are both kept", async () => {
-  const r = room({ onScreen: "A" });
+/** What the room has in the editor for a problem. */
+const typed = (id, content) => ({
+  workspace: {
+    files: [{ id: `${id}:main`, name: "main.py", content }],
+    activeFileId: `${id}:main`,
+    entrypoint: undefined,
+    language: "python3",
+    recovered: false,
+    superseded: false,
+  },
+  kept: null,
+});
+
+test("a correction hands back what the editor holds, whatever was stored or backed up", async () => {
+  const r = room({ onScreen: "B" });
+  // A backup that was confirmed while the correction loaded is newer than what
+  // a list from before it says, and typing is newer than both.
   r.write("A", "old a");
-  r.write("B", "old b");
-  r.serverDrafts = [{ problem_label: "B", source: "old b", language: "cpp23", client_revision: 1 }];
-  // The backup that put it there, as the room records it.
-  answerBuffer.noteSend(r.localStorage, "s1", "B", { revision: 1, fingerprint: "cpp23\nold b" });
-  r.whileReading = () => {
-    // The editor's language is not touched: the room stores it with the code.
-    assert.equal(r.state.language, undefined);
-    r.write("A", "new a", { revision: 2 });
-    r.onScreen.current = "B";
-    r.write("B", "new b", { revision: 2 });
-  };
+  r.write("B", "old b", { revision: 7 });
+  r.serverDrafts = [
+    { problem_label: "B", source: "older b", language: "cpp23", client_revision: 9 },
+  ];
+  r.screen = { A: typed("A", "new a"), B: typed("B", "new b") };
+  r.whileReading = () => assert.fail("no problem here is new, so no list is needed");
   await r.load(paper("A", "B"));
-  assert.equal(r.state.activeQ, 1);
   assert.equal(text(r, "A"), "new a");
   assert.equal(text(r, "B"), "new b");
+  assert.deepEqual(r.opened, [["B", { language: "python3", content: "new b" }]]);
+  assert.deepEqual([...r.held.current], []);
+});
+
+test("a problem that a correction adds comes back with the code that was saved for it", async () => {
+  const r = room({ onScreen: "A" });
+  r.shown = ["A"];
+  r.write("A", "old a");
+  r.screen = { A: typed("A", "new a") };
+  r.serverDrafts = [
+    { problem_label: "A", source: "older a", language: "cpp23", client_revision: 9 },
+    { problem_label: "C", source: "my c", language: "cpp23", client_revision: 3 },
+  ];
+  await r.load(paper("A", "C"));
+  assert.equal(text(r, "A"), "new a");
+  assert.equal(text(r, "C"), "my c");
+  assert.equal(r.draftSync.revisions.C, 3);
+  assert.equal(r.draftSync.listRead, true);
+});
+
+test("a paper that opens without the server's list may not write to the server yet", async () => {
+  const r = room({ paperShown: false, onScreen: "" });
+  r.serverDrafts = null;
+  await r.load(paper("A"));
+  assert.equal(r.state.loading, false);
+  assert.equal(r.draftSync.listRead, false);
+});
+
+test("a corrected paper with nothing in it does not empty the room", async () => {
+  const r = room({ onScreen: "A" });
+  await r.load([]);
+  assert.equal(r.later, 1);
+  assert.deepEqual(r.released, [], "its pictures are still on screen");
+  assert.equal(r.state.questions, undefined);
 });
 
 test("code this device could not store survives a correction, on every problem", async () => {
@@ -278,17 +335,6 @@ test("code this device could not store survives a correction, on every problem",
   ];
   r.storageFull = true;
   r.unsaved.current = ["A", "B"];
-  const typed = (id, content) => ({
-    workspace: {
-      files: [{ id: `${id}:main`, name: "main.py", content }],
-      activeFileId: `${id}:main`,
-      entrypoint: undefined,
-      language: "python3",
-      recovered: false,
-      superseded: false,
-    },
-    kept: null,
-  });
   r.screen = { A: typed("A", "new a"), B: typed("B", "new b") };
   // B is also held: its buffer lost to another copy that could not be stored.
   const offered = { files: [], inMemory: true };

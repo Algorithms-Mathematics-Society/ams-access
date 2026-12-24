@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import * as draftWorkspace from "./draft-workspace.ts";
 import * as answerBuffer from "./answer-buffer.ts";
+import { DraftSync } from "./draft-sync.ts";
 
 // Review round 5, F1 (blocker), with the review's probe as a test: one rule
 // for "a buffer write failed". The room's real backup effect and its real
@@ -52,9 +53,7 @@ function room() {
     settledDraftsRef: { current: new Set() },
     heldDraftsRef: { current: new Set() },
     unsavedOnDeviceRef: { current: [] },
-    serverRevisionsRef: { current: {} },
-    serverDraftRef: { current: {} },
-    draftRevisionsRef: { current: {} },
+    draftSync: Object.assign(new DraftSync(), { listRead: true }),
   };
   vm.runInNewContext(backupCode, {
     ...shared,
@@ -63,24 +62,24 @@ function room() {
     draftBackupPassRef: { current: Promise.resolve() },
     lastDraftSaveRef: { current: null },
     exitInFlightRef: { current: false },
+    MISSED_LIST_MS: 10_000,
+    jittered: (ms) => ms,
+    clearTimeout: () => {},
+    mainFileName: (question) => `${question.id}.cpp`,
+    offerKeptDraft: () => {},
     editorDraft: (id) => ({
       language: "cpp",
       files: [{ id: `${id}:main`, name: `${id}.cpp`, content: state.screen }],
       activeFileId: `${id}:main`,
       savedAtMs: 0,
-      revision: shared.draftRevisionsRef.current[id] ?? 0,
+      revision: shared.draftSync.revisions[id] ?? 0,
     }),
-    draftBackupOffRef: { current: false },
     readAnswerBuffer: answerBuffer.read,
-    draftBackup: draftWorkspace.draftBackup,
     saveDraft: (_s, label, body) =>
       new Promise((resolve, reject) => puts.push({ label, body, resolve, reject })),
     ProctorApiError: ApiError,
     stopsDraftBackup: draftWorkspace.stopsDraftBackup,
     skipsDraftBackup: draftWorkspace.skipsDraftBackup,
-    noteDraftSend: answerBuffer.noteSend,
-    noteDraftConfirmed: answerBuffer.noteConfirmed,
-    readDraftRecords: answerBuffer.readRecords,
     useEffect: (f) => void f(),
     repeatInSlot: (_session, _period, f) => {
       tick = f;
@@ -125,10 +124,7 @@ function room() {
       `${handlers}; return { writeLocalAnswerBuffer, dismissKeptDraft, restoreKeptDraft };`
     )(...Object.values({ ...context, keptDrafts: state.keptDrafts }));
   const restore = (server) => {
-    const fingerprint = `${server.language}\n${server.source}`;
-    shared.serverDraftRef.current.B = fingerprint;
-    const buffered = answerBuffer.read(store, "s1", "B");
-    shared.draftRevisionsRef.current.B = Math.max(buffered?.revision ?? 0, server.client_revision);
+    const { fingerprint } = shared.draftSync.opening(store, "s1", { id: "B" }, server);
     const results = draftWorkspace.restorePaper(
       store,
       "s1",
@@ -136,7 +132,6 @@ function room() {
       shared.heldDraftsRef.current
     );
     // What the room does with the results (client.tsx restore).
-    shared.serverRevisionsRef.current.B = server.client_revision;
     if (results.B.held) {
       shared.unsavedOnDeviceRef.current = [...shared.unsavedOnDeviceRef.current, "B"];
       state.unsaved = shared.unsavedOnDeviceRef.current;
@@ -189,8 +184,8 @@ test("dismissing a held problem while storage stays full never backs up the disc
 test("a buffer below the highest server revision seen is never sent, with no record at all", async () => {
   const r = room();
   r.type("older text", 2);
-  r.shared.serverRevisionsRef.current.B = 5;
-  r.shared.serverDraftRef.current.B = "cpp\nnewer";
+  r.shared.draftSync.serverRevisions.B = 5;
+  r.shared.draftSync.server.B = "cpp\nnewer";
   r.tick();
   await flush();
   assert.equal(r.puts.length, 0);
@@ -304,14 +299,14 @@ test("the editor's code does not go over another device's newer copy", async () 
 // seen (raised by each reply) keeps a stale buffer from being sent.
 test("a reply's revision guards the next tick even when records cannot be written", async () => {
   const r = room();
-  r.shared.draftRevisionsRef.current.B = 4;
+  r.shared.draftSync.revisions.B = 4;
   r.type("mine", 4);
   r.tick();
   await flush();
   r.storage.full = true; // records and buffers can no longer be written
   r.puts[0].resolve({ source: "another device's copy", language: "cpp", client_revision: 9 });
   await flush();
-  r.shared.serverDraftRef.current.B = "cpp\nsomething else";
+  r.shared.draftSync.server.B = "cpp\nsomething else";
   r.tick();
   await flush();
   assert.equal(r.puts.length, 1, "a buffer below revision 9 was sent");

@@ -210,7 +210,6 @@ async function workSurvives(room) {
 const SCENES = [
   {
     name: "drafts cannot be read on a spare computer",
-    knownFault: { id: "W-1", shows: /never saw/ },
     async run(open) {
       const server = serverWithWork();
       server.fail("drafts", 503);
@@ -251,7 +250,6 @@ const SCENES = [
   })),
   ...[503, 401, 403, 404, "lost"].map((failure) => ({
     name: `the session cannot be read during a correction (${failure})`,
-    knownFault: { id: "W-4", shows: /the room is gone/ },
     async run(open) {
       const server = new ExamServer();
       const room = await open(server);
@@ -279,7 +277,6 @@ const SCENES = [
   })),
   {
     name: "a backup is confirmed while a correction loads",
-    knownFault: { id: "W-3", shows: /older code took the editor/ },
     async run(open) {
       const server = new ExamServer();
       const room = await open(server);

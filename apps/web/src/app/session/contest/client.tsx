@@ -268,9 +268,9 @@ import {
 import { deriveSubmitButton } from "./submit-button";
 import {
   DRAFT_BACKUP_MS,
+  bufferFingerprint,
   createLastSave,
   createDraftSaveQueue,
-  draftBackup,
   indexAfterReload,
   restorePaper,
   type ScreenDraft,
@@ -324,15 +324,12 @@ import {
   dropNewestKept as dropNewestKeptDraft,
   keep as keepDraft,
   keepWouldDrop,
-  noteConfirmed as noteDraftConfirmed,
-  noteSend as noteDraftSend,
   read as readAnswerBuffer,
   readKept as readKeptDraft,
-  readRecords as readDraftRecords,
-  recordedRevision,
   swapKept as swapKeptDraft,
   write as writeAnswerBuffer,
   type BufferedAnswer,
+  type ServerDraft,
   type KeptAnswer,
 } from "./answer-buffer";
 import {
@@ -342,6 +339,13 @@ import {
   isStarterCopy,
   knownOnServer,
 } from "./settled-drafts";
+import {
+  DRAFT_LIST_WAIT_MS,
+  DRAFT_LIST_WAIT_SPARE_MS,
+  DraftSync,
+  MISSED_LIST_MS,
+  answerWithin,
+} from "./draft-sync";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss";
 import { createRetryStore } from "./retry-store";
 import { attemptLimitError, runCooldownMessage } from "./attempt-limits";
@@ -436,6 +440,10 @@ const SAVE_TIMEOUT_MS = 10_000;
 // unreachable). Backoff doubles from 2 s to a 15 s cap; after this many the
 // gate keeps its Retry button and stops polling on its own.
 const MAX_AUTO_LOAD_RETRIES = 20;
+
+// Below every revision that a heartbeat reports: the paper on screen misses a
+// correction, so the next one loads it again.
+const PAPER_OUTDATED = -1;
 
 // Where a proctoring signal goes: see `recordProctorSignal`.
 // The session is read when the signal is raised: a late fallback still goes
@@ -948,9 +956,13 @@ export default function ContestPageClient() {
   // `keptDrafts`, so nothing writes or backs up the problem until the
   // candidate restores or dismisses it.
   const heldDraftsRef = useRef<Set<string>>(new Set());
-  // The highest draft revision the server has been seen to hold, per problem,
-  // this session (the restore's draft list and every backup reply).
-  const serverRevisionsRef = useRef<Record<string, number>>({});
+  // What this device knows of the server's drafts, and whether it may write
+  // there. Not state: it is read and changed inside the save paths and must
+  // never cause a render.
+  const [draftSync] = useState(() => new DraftSync());
+  // The server's drafts could not be read, and this device has no code of the
+  // session: the candidate has to know why the editor shows the starter.
+  const [earlierCodeUnread, setEarlierCodeUnread] = useState(false);
   // Problems whose latest local write failed (quota, blocked storage). Their
   // only copy is the in-memory editor. The ref is read by the finish path,
   // which runs after awaits and would otherwise see a stale closure.
@@ -960,13 +972,6 @@ export default function ContestPageClient() {
   // stay open behind the receipt for hours, and the bell or a connection that
   // returns saves once more: that must not bring a removed copy back.
   const settledDraftsRef = useRef(new Set<string>());
-  // Per-problem autosave revision. A ref rather than state: it is read and
-  // bumped inside the save path and must never trigger a render.
-  const draftRevisionsRef = useRef<Record<string, number>>({});
-  // What the server's backup copy holds per problem (see `draftBackup`), and
-  // whether backing up has been given up for this session.
-  const serverDraftRef = useRef<Record<string, string>>({});
-  const draftBackupOffRef = useRef(false);
   const draftBackupFlightRef = useRef(false);
   // The backup pass now running, and the last one before a finish (set by the
   // backup effect; see `createLastSave`).
@@ -2226,9 +2231,15 @@ export default function ContestPageClient() {
     // Server phase from the session read, so a 409 after the end is not
     // mistaken for "not started yet" and polled for nothing.
     let livePhase: string | null = null;
+    // Only a correction is missing. The paper, the editor and Submit stay as
+    // they are, and the next heartbeat asks for the new paper again.
+    const correctLater = () => {
+      statementRevisionRef.current = PAPER_OUTDATED;
+    };
     // A state the candidate can wait out: show it, offer Retry, and reload on
     // a bounded backoff so the page really does let them in.
     const failRetryable = (message: string) => {
+      if (roomStands) return correctLater();
       setLoadError(message);
       setLoadRetryable(true);
       setLoading(false);
@@ -2240,6 +2251,10 @@ export default function ContestPageClient() {
 
     // Loading again behind a paper already on screen: staff corrected it.
     const paperShown = questions.length > 0 && contest?.id === contestId;
+    const shownIds = questions.map((question) => question.id);
+    // The room works with that paper, whatever becomes of the new one. A team
+    // member who was given another part has no paper yet.
+    const roomStands = paperShown && (!teamRoom || shownIds.includes(teamOwnLabel ?? ""));
     const firstPaper = questions.length === 0 && !wholePaperGoneRef.current;
     // Adopt only the completed setup whose exact nonce POST passed the gate.
     let loadedObjectUrls: string[] = [];
@@ -2253,7 +2268,16 @@ export default function ContestPageClient() {
     (async () => {
       // `getSession` validates ownership server-side, someone else's session
       // is a 404, not a 403, and syncs the clock offset as a side effect.
-      const live = entryReply && loadAttempt === 0 ? entryReply : await getSession(stored.id);
+      const live =
+        entryReply && loadAttempt === 0
+          ? entryReply
+          : roomStands
+            ? await patiently(
+                () => getSession(stored.id),
+                () => Boolean(isCurrentLoad()),
+                () => {}
+              )
+            : await getSession(stored.id);
       if (!isCurrentLoad()) return;
       unauthorizedAtRef.current = null;
       resumeCountRef.current = live.resume_count;
@@ -2360,6 +2384,8 @@ export default function ContestPageClient() {
         );
         return;
       }
+      // A paper with nothing in it corrects nothing.
+      if (roomStands && questions.length === 0) return correctLater();
       // Held for the cleanup below. Blob URLs are document references the
       // browser keeps alive until revoked explicitly, not garbage-collected
       // values.
@@ -2426,51 +2452,44 @@ export default function ContestPageClient() {
       const restored: string[] = [];
       // The device buffer is primary. The server's backup copy only matters
       // when it is newer or the buffer is gone (a spare machine), which
-      // `chooseRestore` decides; failing to fetch it must not stop the room.
-      const serverDrafts = await listDrafts(live.uid).catch(() => [] as Draft[]);
+      // `chooseRestore` decides. Without an answer the room opens as well, and
+      // sends nothing until there is one (see `draftSync`). For a correction
+      // the editor has the newest code: only a problem that is new needs it.
+      const serverDrafts =
+        paperShown && questions.every((question) => shownIds.includes(question.id))
+          ? null
+          : await readServerDrafts(live, questions, () => Boolean(isCurrentLoad()));
       if (!isCurrentLoad()) return;
       const restoredFiles: Record<string, EditorFile[]> = {};
       const restoredActiveFiles: Record<string, string> = {};
       const restoredEntrypoints: Record<string, string> = {};
       const keptOnDevice: Record<string, KeptAnswer> = {};
       const restoreItems: Parameters<typeof restorePaper>[2][number][] = [];
+      // Every problem the editor holds is handed back as it is.
+      const onScreen: Record<string, ScreenDraft> = {};
       // A first offline draft may have no server row at all. Enumerate the paper.
       for (const question of questions) {
-        const buffered = readAnswerBuffer(localStorage, live.uid, question.id);
-        const server = serverDrafts.find((draft) => draft.problem_label === question.id) ?? null;
-        draftRevisionsRef.current[question.id] = Math.max(
-          buffered?.revision ?? 0,
-          server?.client_revision ?? 0,
-          recordedRevision(readDraftRecords(localStorage, live.uid, question.id))
-        );
-        if (server)
-          serverDraftRef.current[question.id] =
-            question.multi_file_enabled && server.source_files?.length && server.entrypoint
-              ? workspaceFingerprint(server.language, {
-                  source_files: server.source_files,
-                  entrypoint: server.entrypoint,
-                  compilation_units:
-                    server.compilation_units ??
-                    server.source_files
-                      .filter((file) => isCompilationUnit(file.path))
-                      .map((file) => file.path),
-                })
-              : `${server.language}\n${server.source}`;
-        if (server) serverRevisionsRef.current[question.id] = server.client_revision;
+        const mainName = mainFileName(question);
+        const screen = paperShown ? screenDraftRef.current(question.id) : null;
+        if (screen) {
+          onScreen[question.id] = screen;
+          restoreItems.push({
+            id: question.id,
+            mainName,
+            server: null,
+            fingerprint: undefined,
+          });
+          continue;
+        }
+        const server = serverDrafts?.find((draft) => draft.problem_label === question.id) ?? null;
         restoreItems.push({
           id: question.id,
-          mainName: question.starter_filename ?? questionFileName(question, "C++23"),
-          buffered,
-          server,
-          fingerprint: server ? serverDraftRef.current[question.id] : undefined,
+          mainName,
+          ...draftSync.opening(localStorage, live.uid, question, server),
         });
       }
+      if (serverDrafts) draftSync.listRead = true;
       // Every problem, not only the one on screen: see `restorePaper`.
-      const onScreen: Record<string, ScreenDraft> = {};
-      for (const id of paperShown ? unsavedOnDeviceRef.current : []) {
-        const draft = screenDraftRef.current(id);
-        if (draft) onScreen[id] = draft;
-      }
       const restoredPaper = restorePaper(
         localStorage,
         live.uid,
@@ -2547,12 +2566,15 @@ export default function ContestPageClient() {
           void redirectAfterRelease("/login");
           return;
         }
-        setLoadError("Checking your sign-in. This page will retry in a few seconds.");
-        setLoadRetryable(true);
-        setLoading(false);
+        if (!roomStands) {
+          setLoadError("Checking your sign-in. This page will retry in a few seconds.");
+          setLoadRetryable(true);
+          setLoading(false);
+        }
         retryTimer = setTimeout(() => setLoadAttempt((n) => n + 1), AUTH_RECHECK_MS);
         return;
       }
+      if (roomStands) return correctLater();
       if (error instanceof ProctorApiError && error.status === 404) {
         // The stored session is gone or was never ours. Go and get a real one.
         void redirectAfterRelease(`/session/onboarding?contestId=${encodeURIComponent(contestId)}`);
@@ -2604,6 +2626,43 @@ export default function ContestPageClient() {
     teamProbeResult,
     entryReply,
   ]);
+
+  /** The file that a problem of one file opens with. */
+  function mainFileName(question: Question) {
+    return question.starter_filename ?? questionFileName(question, "C++23");
+  }
+
+  /**
+   * The server's drafts for a room that opens, or null for no answer.
+   *
+   * A candidate who comes back with none of the session's code on this device
+   * is waiting for the only copy of it: worth some seconds more than usual, and
+   * a word if it does not come. The backup goes on asking for it.
+   */
+  async function readServerDrafts(
+    live: ProctorSession,
+    paper: Question[],
+    isCurrent: () => boolean
+  ): Promise<Draft[] | null> {
+    const spare =
+      !isFirstEntry(live) && paper.every(({ id }) => !readAnswerBuffer(localStorage, live.uid, id));
+    const drafts = await answerWithin(
+      (wanted) =>
+        patiently(
+          () => listDrafts(live.uid),
+          () => wanted() && isCurrent(),
+          (trouble) => {
+            if (spare && wanted() && isCurrent())
+              setPaperWait({
+                progress: { loaded: paper.length, total: paper.length, trouble },
+              });
+          }
+        ),
+      spare ? DRAFT_LIST_WAIT_SPARE_MS : DRAFT_LIST_WAIT_MS
+    );
+    if (isCurrent()) setEarlierCodeUnread(spare && drafts === null);
+    return drafts;
+  }
 
   function loadQuestionWithAnswers(
     q: Question,
@@ -3210,7 +3269,7 @@ export default function ContestPageClient() {
         activeFileId: draft.fileId,
         ...(questions[activeQ]?.multi_file_enabled ? { entrypoint: draft.entrypoint } : {}),
         savedAtMs: Date.now(),
-        revision: draftRevisionsRef.current[qId] ?? 0,
+        revision: draftSync.revisions[qId] ?? 0,
       });
     markUnsavedOnDevice(qId, !saved);
     return saved;
@@ -3256,7 +3315,7 @@ export default function ContestPageClient() {
     const kept = keptDrafts[questionId];
     // After the bell the editor is not changed; the code stays kept.
     if (!kept || !sessionId || editorLocked) return;
-    const revision = draftRevisionsRef.current[questionId] ?? 0;
+    const revision = draftSync.revisions[questionId] ?? 0;
     const draft = activeDraftSnapshot();
     const current: BufferedAnswer = {
       language: draft.language,
@@ -3971,9 +4030,9 @@ export default function ContestPageClient() {
     if (settled && sessionId) {
       try {
         const serverHolds = knownOnServer(
-          serverDraftRef.current,
-          draftRevisionsRef.current,
-          serverRevisionsRef.current,
+          draftSync.server,
+          draftSync.revisions,
+          draftSync.serverRevisions,
           resumeCountRef.current,
           receipt.resumeCount
         );
@@ -4077,7 +4136,7 @@ export default function ContestPageClient() {
       deviceFingerprint: getOrCreateDeviceId(),
     });
     // Draft backup turned itself off on the closed session's first 409.
-    if (reopened.status === "active") draftBackupOffRef.current = false;
+    if (reopened.status === "active") draftSync.closed = false;
     return reopened;
   }
 
@@ -4503,7 +4562,7 @@ export default function ContestPageClient() {
         // re-synced from this response, says time remains, so it does.
         setBellRung(false);
         // Nor is a backup refused at the old end of a contest since extended.
-        if (live.status === "active") draftBackupOffRef.current = false;
+        if (live.status === "active") draftSync.closed = false;
       }
 
       reopenSessionRef.current(live);
@@ -4640,60 +4699,77 @@ export default function ContestPageClient() {
 
   // Background backup of the device buffer to the server, only for problems
   // whose answer changed since the server last accepted one. It never blocks
-  // and never shows an error. Closed drafts stop backup for the session.
+  // and never shows an error. Closed drafts stop backup for the session. What
+  // may be sent is decided in `draft-sync.ts`.
   useEffect(() => {
     if (!sessionId || questions.length === 0) return;
     let cancelled = false;
     // Drafts the server refused (too large, malformed), by fingerprint: sent
     // again only once they change, not on every tick.
     const refused: Record<string, string> = {};
+    /** The server showed its copy. False: it is the only one, and stays there. */
+    const met = (question: Question, draft: ServerDraft, here?: string | null) => {
+      const copy = draftSync.met(
+        localStorage,
+        sessionId,
+        question,
+        mainFileName(question),
+        draft,
+        here
+      );
+      if (copy === "set_aside") offerKeptDraft(question.id);
+      return copy !== "only_there";
+    };
+    // The list that the room opened without. Whatever it holds that this device
+    // has never seen is offered beside the code in the editor.
+    const readMissedList = async () => {
+      const drafts = await listDrafts(sessionId).catch(() => null);
+      if (cancelled || drafts === null) return false;
+      for (const question of questions) {
+        const draft = drafts.find((row) => row.problem_label === question.id);
+        const buffered = readAnswerBuffer(localStorage, sessionId, question.id);
+        if (draft)
+          met(
+            question,
+            draft,
+            buffered && bufferFingerprint(buffered, question.multi_file_enabled === true)
+          );
+      }
+      draftSync.listRead = true;
+      setEarlierCodeUnread(false);
+      return true;
+    };
     const backup = async (isOver = () => false) => {
       if (cancelled || draftBackupFlightRef.current) return;
       draftBackupFlightRef.current = true;
       try {
+        if (!draftSync.listRead && !draftSync.closed && !(await readMissedList())) return;
         for (const question of questions) {
-          if (cancelled || isOver() || draftBackupOffRef.current) return;
+          if (cancelled || isOver() || draftSync.closed) return;
           // Skipped: a problem held after a restore (see `restoreProblem`),
           // untouched until the candidate chooses.
           if (heldDraftsRef.current.has(question.id)) continue;
+          // There may be room for it now.
+          const onlyThere = draftSync.onlyThere[question.id];
+          if (onlyThere && !met(question, onlyThere)) continue;
           // A buffer write failed (see `markUnsavedOnDevice`): only the editor
           // has the latest code, so the server's copy matters most here.
           const inEditorOnly = unsavedOnDeviceRef.current.includes(question.id);
-          const buffered = inEditorOnly
-            ? editorDraft(question.id)
-            : readAnswerBuffer(localStorage, sessionId, question.id);
-          // Never a buffer older than a copy the server is known to hold: the
-          // highest revision seen this session, or the confirmed record.
-          const confirmed = readDraftRecords(localStorage, sessionId, question.id).confirmed;
-          const seen = Math.max(
-            serverRevisionsRef.current[question.id] ?? 0,
-            confirmed?.revision ?? 0
+          const next = draftSync.next(
+            localStorage,
+            sessionId,
+            question,
+            inEditorOnly
+              ? editorDraft(question.id)
+              : readAnswerBuffer(localStorage, sessionId, question.id),
+            refused[question.id]
           );
-          if (buffered && buffered.revision < seen) continue;
-          const next = draftBackup(
-            buffered,
-            serverDraftRef.current[question.id],
-            question.multi_file_enabled === true
-          );
-          if (!next || refused[question.id] === next.fingerprint) continue;
-          // B-13: the room takes the sent revision before the PUT goes out, so
-          // every keystroke stored after this point carries at least the
-          // revision the server may commit, whether the reply comes back,
-          // fails, or is lost. The server takes any higher revision later.
-          // Unchanged code goes again at its earlier send's revision.
-          const clientRevision = noteDraftSend(localStorage, sessionId, question.id, {
-            revision: (draftRevisionsRef.current[question.id] ?? 0) + 1,
-            fingerprint: next.fingerprint,
-          });
-          draftRevisionsRef.current[question.id] = Math.max(
-            draftRevisionsRef.current[question.id] ?? 0,
-            clientRevision
-          );
+          if (!next) continue;
           try {
             const saved = await saveDraft(sessionId, question.id, {
               source: next.source,
               language: next.language,
-              clientRevision,
+              clientRevision: next.clientRevision,
               ...(next.sourceFiles
                 ? {
                     sourceFiles: next.sourceFiles,
@@ -4704,34 +4780,11 @@ export default function ContestPageClient() {
             });
             if (cancelled) return;
             // The server answers with what it holds, which is another device's
-            // copy when ours was stale; the next tick then supersedes it.
-            draftRevisionsRef.current[question.id] = Math.max(
-              draftRevisionsRef.current[question.id] ?? 0,
-              saved.client_revision
-            );
-            serverRevisionsRef.current[question.id] = Math.max(
-              serverRevisionsRef.current[question.id] ?? 0,
-              saved.client_revision
-            );
-            serverDraftRef.current[question.id] =
-              question.multi_file_enabled && saved.source_files?.length && saved.entrypoint
-                ? workspaceFingerprint(saved.language, {
-                    source_files: saved.source_files,
-                    entrypoint: saved.entrypoint,
-                    compilation_units:
-                      saved.compilation_units ??
-                      saved.source_files
-                        .filter((file) => isCompilationUnit(file.path))
-                        .map((file) => file.path),
-                  })
-                : `${saved.language}\n${saved.source}`;
-            noteDraftConfirmed(localStorage, sessionId, question.id, {
-              revision: saved.client_revision,
-              fingerprint: serverDraftRef.current[question.id],
-            });
+            // copy when ours was stale.
+            met(question, saved, next.fingerprint);
             // Another device's copy won. The editor's code has no revision of
             // its own, so only typing sends it again, as with a buffer.
-            if (inEditorOnly && serverDraftRef.current[question.id] !== next.fingerprint)
+            if (inEditorOnly && draftSync.server[question.id] !== next.fingerprint)
               refused[question.id] = next.fingerprint;
           } catch (caught) {
             if (
@@ -4739,7 +4792,7 @@ export default function ContestPageClient() {
               caught instanceof ProctorApiError &&
               stopsDraftBackup(caught.status)
             ) {
-              draftBackupOffRef.current = true;
+              draftSync.closed = true;
             }
             if (caught instanceof ProctorApiError && skipsDraftBackup(caught.status)) {
               refused[question.id] = next.fingerprint;
@@ -4766,9 +4819,23 @@ export default function ContestPageClient() {
       // Finishing sends its own last save.
       if (!exitInFlightRef.current) void startPass();
     });
+    // The server's drafts are still missing: asked for more often than that.
+    let listTimer: ReturnType<typeof setTimeout> | undefined;
+    const askForList = (tries = 1) => {
+      if (draftSync.listRead || draftSync.closed) return;
+      listTimer = setTimeout(
+        () => {
+          if (!exitInFlightRef.current) void startPass();
+          askForList(tries + 1);
+        },
+        jittered(MISSED_LIST_MS * Math.min(tries, 6))
+      );
+    };
+    askForList();
     return () => {
       cancelled = true;
       stopBackups();
+      clearTimeout(listTimer);
     };
   }, [sessionId, questions]);
 
@@ -5742,7 +5809,7 @@ export default function ContestPageClient() {
       activeFileId: draft.activeFileId,
       ...(multiFile && draft.entrypoint ? { entrypoint: draft.entrypoint } : {}),
       savedAtMs: 0,
-      revision: draftRevisionsRef.current[questionId] ?? 0,
+      revision: draftSync.revisions[questionId] ?? 0,
     };
   }
 
@@ -7000,6 +7067,15 @@ export default function ContestPageClient() {
                       more={keptDrafts[currentQId]?.more ?? 0}
                       droppedOldest={keptDrafts[currentQId]?.droppedOldest === true}
                       locked={editorLocked}
+                    />
+                  )}
+                  {earlierCodeUnread && (
+                    <Banner
+                      status="warning"
+                      container="section"
+                      title="Your earlier code has not arrived yet"
+                      description="The exam server did not send the code you wrote on another computer. We keep asking, and will offer it here. You can write meanwhile: nothing of it is overwritten."
+                      role="status"
                     />
                   )}
                   {!networkOverlayActive && (!browserOnline || connection !== "online") && (

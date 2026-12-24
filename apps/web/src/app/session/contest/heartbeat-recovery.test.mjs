@@ -80,7 +80,7 @@ function harness(random = 0.5) {
   const activeContestIdRef = { current: "contest-A" };
   const unauthorizedAtRef = { current: null };
   const resumeCountRef = { current: undefined };
-  const draftBackupOffRef = { current: true };
+  const draftSync = { closed: true };
   const clock = { now: Date.now() };
   const opened = clock.now;
   const wall = { jump: 0 };
@@ -165,7 +165,7 @@ function harness(random = 0.5) {
     unauthorizedAtRef,
     resumeCountRef,
     sessionStartedAtRef: { current: null },
-    draftBackupOffRef,
+    draftSync,
     onUnauthorized,
     AUTH_RECHECK_MS,
   };
@@ -182,7 +182,7 @@ function harness(random = 0.5) {
     lastReplyRef,
     resumeCountRef,
     sessionStartedAtRef: { current: null },
-    draftBackupOffRef,
+    draftSync,
     referenceDueRef,
     statementRevisionRef,
     announcementFetchInFlightRef,
@@ -257,7 +257,7 @@ test("a contest that goes on accepts backups again; a session that is over does 
     const stop = h.start(true);
     h.requests[0].resolve({ ...live(status), resume_count: 2 });
     await flush();
-    assert.equal(h.draftBackupOffRef.current, off, status);
+    assert.equal(h.draftSync.closed, off, status);
     assert.equal(h.resumeCountRef.current, 2);
     stop();
   }

@@ -6,6 +6,7 @@ import { teamSubmissionBlock } from "./team-workspace-entry.ts";
 import { attemptLimitError } from "./attempt-limits.ts";
 import { defaultStarterFor } from "./components/language.ts";
 import { readRetryRecord, replayDiffers, sendableDraft } from "./submission-state.ts";
+import { DraftSync } from "./draft-sync.ts";
 
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
@@ -108,7 +109,7 @@ function fixture(overrides = {}) {
     readRetryRecord,
     replayDiffers,
     sendableDraft,
-    draftRevisionsRef: { current: {} },
+    draftSync: Object.assign(new DraftSync(), { listRead: true }),
     setQuestionFiles: (update) => pending.push(update),
     setHasUnsavedChanges: () => {},
     setUnsavedOnDevice: () => {},
