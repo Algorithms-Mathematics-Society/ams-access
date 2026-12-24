@@ -45,6 +45,8 @@ export class ExamServer {
   waivers = [];
   /** Every event that reached staff. */
   events = [];
+  /** Every photo, and the server time it came at. */
+  photos = [];
   /** Requests this server does not know: a gap in this fixture. */
   unknown = new Set();
   requests = {};
@@ -183,6 +185,7 @@ export class ExamServer {
         this.events.push(...body.events);
         return { recorded: body.events.length, total: this.events.length };
       case "photo":
+        this.photos.push({ kind: body.kind, sequence: body.sequence, at: this.now });
         return {};
       case "drafts":
         return this.draftList();

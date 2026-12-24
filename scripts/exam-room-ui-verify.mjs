@@ -33,7 +33,13 @@ const PLATFORMS = { windows: "Win32", linux: "Linux x86_64", macos: "MacIntel" }
 const MINUTE = 60_000;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The exam room of one candidate, entered as setup hands it over. */
+/**
+ * The exam room of one candidate, entered as setup hands it over.
+ *
+ * `camera`: true is the browser's own test camera, false is none, and "drawn"
+ * is one that gives a picture only when `pass` draws it, so it can hang.
+ * `desktop` holds the answers of the native side; other commands never answer.
+ */
 class Room {
   constructor(page, server) {
     this.page = page;
@@ -43,16 +49,17 @@ class Room {
   static async create(
     browser,
     server,
-    { platform = "linux", camera = true, monitors = 1, storage = {} } = {}
+    { platform = "linux", camera = true, monitors = 1, desktop = {}, storage = {} } = {}
   ) {
     const context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
     const page = await context.newPage();
     const room = new Room(page, server);
     room.context = context;
     room.errors = [];
+    room.cameraHangs = camera !== "drawn";
     page.on("pageerror", (error) => room.errors.push(error.message));
     await page.addInitScript(
-      ({ CONTEST, SESSION, ATTEMPT, platform, camera, monitors, storage }) => {
+      ({ CONTEST, SESSION, ATTEMPT, platform, camera, monitors, desktop, storage }) => {
         Object.defineProperty(navigator, "platform", { value: platform });
         // Only once: a page that loads again keeps what the room has stored.
         if (!sessionStorage.getItem("fixture")) {
@@ -87,17 +94,40 @@ class Room {
             window.__camera.asked += 1;
             if (!window.__camera.there)
               throw new DOMException("Could not start video source", "NotReadableError");
+            if (window.__camera.there === "drawn") return drawnCamera();
           }
           return open(wanted);
+        };
+        const drawnCamera = () => {
+          const canvas = Object.assign(document.createElement("canvas"), {
+            width: 640,
+            height: 480,
+          });
+          const context = canvas.getContext("2d");
+          const stream = canvas.captureStream(0);
+          window.__camera.draw = () => {
+            for (let i = 0; i < 400; i++) {
+              context.fillStyle = `hsl(${Math.random() * 360} 80% 50%)`;
+              context.fillRect(Math.random() * 640, Math.random() * 480, 40, 40);
+            }
+            stream.getVideoTracks()[0].requestFrame();
+          };
+          window.__camera.draw();
+          return stream;
         };
         const answers = {
           is_lockdown_engaged: true,
           set_escape_blocked: null,
           get_check_coverage: [],
           count_monitors: monitors,
+          ...desktop,
         };
-        const invoke = (command) =>
-          command in answers ? Promise.resolve(answers[command]) : new Promise(() => {});
+        window.__desktop = answers;
+        window.__native = [];
+        const invoke = (command, args) => {
+          window.__native.push(JSON.stringify([command, args ?? null]));
+          return command in answers ? Promise.resolve(answers[command]) : new Promise(() => {});
+        };
         window.__TAURI_INTERNALS__ = {
           transformCallback: () => 1,
           invoke,
@@ -105,7 +135,10 @@ class Room {
         };
         window.__TAURI__ = { core: { invoke }, event: { listen: async () => () => {} } };
       },
-      { CONTEST, SESSION, ATTEMPT, platform: PLATFORMS[platform], camera, monitors, storage }
+      {
+        ...{ CONTEST, SESSION, ATTEMPT, camera, monitors, desktop, storage },
+        platform: PLATFORMS[platform],
+      }
     );
     await page.route("**/*", async (route) => {
       const request = route.request();
@@ -162,10 +195,27 @@ class Room {
   /** Lets time pass, in the page and on the server, with room for the requests. */
   async pass(ms, step = 5_000) {
     for (let left = ms; left > 0; left -= step) {
+      if (!this.cameraHangs) await this.page.evaluate(() => window.__camera.draw?.());
       await this.page.clock.runFor(Math.min(left, step));
       this.server.now = await this.page.evaluate(() => Date.now());
       await delay(30);
     }
+  }
+  /** Lets time pass until something has happened, `ms` at the most. */
+  async until(happened, ms, missing) {
+    for (let left = ms; !(await happened()); left -= 1_000) {
+      assert(left > 0, `${missing} (within ${ms / 1000} s)`);
+      await this.pass(1_000);
+    }
+  }
+  /** From now on the native side answers this. */
+  desktop(answers) {
+    return this.page.evaluate((next) => void Object.assign(window.__desktop, next), answers);
+  }
+  /** What the page asked of the native side with this command. */
+  async asked(command) {
+    const all = await this.page.evaluate(() => window.__native.map((entry) => JSON.parse(entry)));
+    return all.filter(([name]) => name === command).map(([, args]) => args);
   }
   /** Types as a candidate does: a click into the editor and real key presses.
    * Something that lies over the editor stops the click. */
@@ -360,6 +410,188 @@ const SCENES = [
       );
     },
   },
+  // What the room does by itself all the time. The rules behind each of these
+  // have tests of their own; here it shows that the page still uses them.
+  {
+    name: "typed code is on this device at once, and there after a reload",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      await room.type("// just typed");
+      // No time passes in the page: nothing else may bring it there.
+      for (let i = 0; i < 40 && !(await room.kept("A")).includes("// just typed"); i++)
+        await delay(50);
+      assert((await room.kept("A")).includes("// just typed"), "not saved while typing");
+      assert.equal(server.count("draft"), 0, "the server has it already: this shows nothing");
+      await room.page.reload();
+      await room.editor.waitFor({ timeout: 30_000 });
+      assert((await room.code()).includes("// just typed"), "gone after a reload");
+    },
+  },
+  {
+    name: "the connection returns",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      await room.pass(MINUTE);
+      const LOST = ["heartbeat", "events", "draft"];
+      for (const name of LOST) server.fail(name, "lost");
+      await room.context.setOffline(true);
+      // This device cannot store the code either, for as long as that lasts.
+      await room.page.evaluate((SESSION) => {
+        const { setItem } = Storage.prototype;
+        window.__storageFull = true;
+        Storage.prototype.setItem = function (key, value) {
+          if (window.__storageFull && key.includes(SESSION) && key.endsWith(":A"))
+            throw new DOMException("full", "QuotaExceededError");
+          return setItem.call(this, key, value);
+        };
+      }, SESSION);
+      await room.type("// typed without a connection");
+      await room.desktop({ count_monitors: 2 });
+      await room.pass(4 * MINUTE);
+      const told = () => server.events.some((event) => event.kind === "extra_display");
+      assert(!told(), "events arrived without a connection: this shows nothing");
+      // Just after the regular sending has tried in vain: its next turn is far.
+      const tries = server.count("events");
+      await room.until(() => server.count("events") > tries, 40_000, "events are not tried again");
+      await room.page.evaluate(() => void (window.__storageFull = false));
+      for (const name of LOST) server.heal(name);
+      await room.context.setOffline(false);
+      await room.until(told, 5_000, "events are not sent when the connection returns");
+      assert(
+        (await room.kept("A")).includes("// typed without a connection"),
+        "the code is not saved when the connection returns"
+      );
+      await room.until(
+        () => server.drafts.A?.source.includes("// typed without a connection"),
+        MINUTE,
+        "the code never reached the server"
+      );
+    },
+  },
+  {
+    name: "a second screen during the exam",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      await room.pass(3 * MINUTE);
+      const warned = async () => (await room.text()).includes("2 screens detected");
+      const event = () => server.events.find(({ kind }) => kind === "extra_display");
+      assert(!(await warned()) && !event());
+      await room.desktop({ count_monitors: 2 });
+      await room.until(warned, 15_000, "screens are not looked for again");
+      await room.until(event, 35_000, "events are not sent every half minute");
+      assert.equal(event().severity, "critical", "staff read it as a note");
+      assert.equal(event().evidence.monitors, 2);
+      await room.desktop({ count_monitors: 1 });
+      await room.until(async () => !(await warned()), 15_000, "the warning stays");
+      await room.type("// typing");
+    },
+  },
+  {
+    name: "events go through the desktop app once it is ready for them",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server, {
+        desktop: { configure_event_stream: null, log_proctoring_event: null },
+      });
+      await room.until(
+        async () => (await room.asked("configure_event_stream")).length > 0,
+        5_000,
+        "the native upload is not armed"
+      );
+      const [armed] = await room.asked("configure_event_stream");
+      assert.equal(armed.sessionId, SESSION);
+      assert.equal(armed.token, "fixture-not-a-real-token");
+      assert(armed.apiUrl && armed.deviceId, JSON.stringify(armed));
+      await room.desktop({ count_monitors: 2 });
+      const native = async () =>
+        (await room.asked("log_proctoring_event")).some(({ kind }) => kind === "extra_display");
+      await room.until(native, 15_000, "an event did not take the native way");
+      await room.pass(MINUTE);
+      assert(!server.events.some(({ kind }) => kind === "extra_display"), "the event came twice");
+    },
+  },
+  {
+    name: "a photo every two minutes",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      await room.pass(11 * MINUTE);
+      const photos = server.photos.filter(({ kind }) => kind === "interval");
+      assert(photos.length >= 4, `${photos.length} photos in eleven minutes`);
+      for (const [i, photo] of photos.entries()) {
+        if (i === 0) continue;
+        const gap = photo.at - photos[i - 1].at;
+        assert(Math.abs(gap - 2 * MINUTE) <= 10_000, `${gap / 1000} s between two photos`);
+        assert(photo.sequence > photos[i - 1].sequence, "a photo replaces the one before");
+      }
+    },
+  },
+  {
+    name: "the camera hangs and comes back",
+    knownFault: { id: "W-14", shows: /not told that the camera hangs/ },
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server, { camera: "drawn" });
+      const warned = async () => (await room.text()).includes("Camera not responding");
+      await room.pass(MINUTE, 1_000);
+      assert(!(await warned()), "a warning about a camera that works");
+      room.cameraHangs = true;
+      await room.until(warned, 30_000, "the candidate is not told that the camera hangs");
+      const event = () =>
+        server.events.find(
+          ({ kind, evidence }) => kind === "check_unavailable" && evidence.check === "camera"
+        );
+      await room.until(event, 2 * MINUTE, "staff are not told that the camera hangs");
+      room.cameraHangs = false;
+      await room.until(async () => !(await warned()), 30_000, "the warning stays");
+      await room.type("// typing");
+    },
+  },
+  ...[
+    ["401", { status: 401, body: { detail: "Sign in again" } }],
+    [
+      "another device",
+      { status: 401, body: { detail: { code: "SESSION_DEVICE_MISMATCH", message: "Moved" } } },
+    ],
+  ].map(([name, refusal]) => ({
+    name: `an old answer comes after a newer good one (${name})`,
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      await room.pass(MINUTE);
+      // Without an answer for a while there is a button that asks at once.
+      server.fail("heartbeat", 503);
+      const again = room.page.getByRole("button", { name: /^check again$/i });
+      await room.until(() => again.isVisible(), 5 * MINUTE, "no way to ask again");
+      const before = server.count("heartbeat");
+      let release;
+      const held = new Promise((resolve) => (release = resolve));
+      server.fail("heartbeat", () =>
+        server.count("heartbeat") === before + 1 ? held.then(() => refusal) : null
+      );
+      await room.until(() => server.count("heartbeat") > before, MINUTE, "no heartbeat");
+      await again.click();
+      const back = async () => !(await room.text()).includes("Reconnecting to the exam server");
+      await room.until(back, 5_000, "a good answer changes nothing");
+      assert.equal(server.count("heartbeat"), before + 2, "not one old and one newer question");
+      const arrived = room.page.waitForResponse(
+        (response) => response.url().endsWith("/heartbeat") && response.status() === 401
+      );
+      release();
+      await arrived;
+      const asked = server.count("heartbeat");
+      for (let i = 0; i < 55; i++) {
+        await room.pass(1_000);
+        assert(await room.editor.isVisible(), `thrown out by an old answer: ${room.page.url()}`);
+      }
+      // One is due in every minute. A refusal that counts is checked again.
+      assert(server.count("heartbeat") <= asked + 1, "the old refusal is taken seriously");
+      await room.type("// typing");
+    },
+  })),
 ];
 
 const browser = await chromium.launch({
