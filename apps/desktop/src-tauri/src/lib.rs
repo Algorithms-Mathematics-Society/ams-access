@@ -1,6 +1,8 @@
 mod blocking_probe;
 mod boost_reference;
 mod cppref;
+#[cfg(test)]
+mod event_chain_examples;
 mod event_recorder;
 mod event_store;
 mod exam_watch;
@@ -82,13 +84,9 @@ const EXPECTED_BLAZEFACE_ASSETS: &[(&str, &str, u64)] = &[
 ];
 // ── Violation log ─────────────────────────────────────────────────────────────
 
-// SEC-4: every event carries a monotonic `seq` and a hash-chain link
-// (`prev_hash` → `hash`). Together they make the local spool tamper-EVIDENT:
-// the server (which already receives events in near-real-time and is the system
-// of record) can detect suppression (a gap in `seq` that never arrives),
-// reordering, or any edit (a broken chain link / mismatched `hash`). The new
-// fields default on deserialize so spool files written before this change still
-// load. See `next_chain_link` for the digest definition the server re-computes.
+// SEC-4: every event carries a number and a link to the one before it. See
+// "event chain" below for what that shows.
+// The fields default on deserialize so spool files written before them still load.
 #[derive(Serialize, Deserialize, Clone)]
 struct ViolationEntry {
     kind: String,
@@ -149,21 +147,21 @@ fn unix_ts_ms() -> u64 {
         .as_millis() as u64
 }
 
-// ── SEC-4: tamper-evident event chain ─────────────────────────────────────────
+// ── SEC-4: event chain ────────────────────────────────────────────────────────
 //
-// Within each origin/session, one monotonic hash chain spans BOTH violation
-// and proctoring streams. Pre-session events have their own separate chain. The chain is anchored by a
-// per-run nonce (the genesis `prev_hash`), so chains from different app runs are
-// distinguishable and cannot be spliced together. The server merges both
-// streams by `seq`, then verifies: `seq` is contiguous from 0 (a gap that never
-// arrives = suppression), each `prev_hash` equals the previous event's `hash`
-// (no reordering/insertion), and each `hash` re-computes (no edits).
+// Within each origin and session one chain spans BOTH the violation and the
+// proctoring stream. Pre-session events have a chain of their own. `seq` counts
+// from 0, `hash` covers the event and `prev_hash`, and `prev_hash` is the `hash`
+// of the event before it. The first one has a value of its own there, new for
+// each start of the app, so a session has as many chains as the app had starts.
 //
-// This is tamper-EVIDENCE, not prevention: a candidate who fully controls the
-// machine can rewrite the on-disk spool, but the server already holds what it
-// received, so any divergence is detectable. Unforgeable integrity additionally
-// needs a server-ISSUED per-session key (HMAC) held only in memory: that is the
-// backend half of this fix and is documented in fable-sec-june-12.md (SEC-4).
+// The checkpoint of the local file notices that the file was cut or replaced, on
+// this computer and for this computer. A server can check that nothing is missing
+// inside a chain, and that no event was changed or moved after it was written down.
+// `event_chain_examples.rs` does it, and has examples for a server. What they cannot
+// show: events missing at the end of a chain, and whether this app made it, for
+// which it would take a key from the server. And an event can also be missing
+// without anybody's fault: the disk was full, or the server refused it.
 struct EventChainState {
     seq: u64,
     prev_hash: String,
@@ -265,9 +263,8 @@ fn local_event_store(app: Option<&tauri::AppHandle>) -> &'static event_store::Ev
         .get_or_init(|| event_store::EventStore::new(proctoring_log_dir(app), &gen_run_nonce()))
 }
 
-/// Per-run anchor for the event chain. Unique per process run so the server can
-/// tell runs apart; not secret (integrity comes from the server already holding
-/// received events, not from this value being unpredictable).
+/// Per-run anchor for the event chain. Unique per process run so that runs can be
+/// told apart; not secret.
 fn gen_run_nonce() -> String {
     let pid = u64::from(std::process::id());
     let nanos = std::time::SystemTime::now()
@@ -287,7 +284,7 @@ fn event_chain() -> &'static Mutex<HashMap<Option<event_store::SessionBinding>, 
 
 /// Reserve the next `(seq, prev_hash, hash)` for an event and advance the chain.
 /// `payload_digest` is a hex SHA-256 of the proctoring payload (empty for
-/// violations); the server re-computes `hash` over exactly these inputs.
+/// violations).
 fn next_chain_link(
     ts: u64,
     kind: &str,
