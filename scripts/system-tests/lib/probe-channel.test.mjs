@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
@@ -127,6 +128,22 @@ test("a restarted app is a new page, and a lost command does not reach it", asyn
     await channel.nextPage(pages);
     second.close();
     assert.deepEqual(seen, ["one"]);
+  } finally {
+    await channel.close();
+  }
+});
+
+test("an app that ends in the middle of a request does not end the test", async () => {
+  const channel = await openProbeChannel({ port: 0, pollMs: 100 });
+  try {
+    const socket = net.connect(channel.port, "localhost");
+    socket.on("error", () => {});
+    const head = "POST /hello HTTP/1.1\r\nhost: localhost\r\ncontent-length: 100\r\n\r\n";
+    await new Promise((resolve) => socket.write(`${head}{"half`, resolve));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    socket.resetAndDestroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(channel.pageCount(), 0);
   } finally {
     await channel.close();
   }
