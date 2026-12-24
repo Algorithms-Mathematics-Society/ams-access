@@ -213,8 +213,8 @@ jobs:
             scripts/check-windows-packages.test.mjs scripts/release-workflow.test.mjs
           python3 scripts/pack-macos-update.test.py
 
-      - name: Rules for the workflows
-        run: node --test scripts/workflow-rules.test.mjs
+      - name: Rules for the workflows and the release gate
+        run: node --test scripts/workflow-rules.test.mjs scripts/release-gate.test.mjs
 
       - name: TURN DNS gate regression tests
         run: node --test scripts/check-turn-dns.test.mjs

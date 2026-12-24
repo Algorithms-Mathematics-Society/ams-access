@@ -22,6 +22,9 @@ jobs:
     runs-on: ubuntu-22.04
     name: Release source gate
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     outputs:
       # "true" only when the owner has switched signed updates on and this
       # release may still get a latest.json. Empty otherwise, and then every
@@ -62,6 +65,18 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
+
+      # First, because everything after it takes long. The message says what to do.
+      - name: Only a green commit of main is released
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts=scripts
+          if [ '${{ github.event_name }}' = workflow_dispatch ]; then
+            scripts=.release-tooling/scripts
+          fi
+          node "$scripts/release-gate.mjs"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

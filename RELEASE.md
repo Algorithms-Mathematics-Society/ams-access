@@ -260,8 +260,19 @@ than a login screen that fails for no stated reason.
 
 ## Before tagging
 
-CI already runs these on every non-draft PR, so a green PR is the real
-precondition:
+Tag the merge commit on `main`, after its own CI run is finished and green. The
+first job of `release.yml`, **Release source gate**, asks GitHub for both and stops
+the release otherwise. A green pull request is not enough: the run on `main` counts.
+
+- **CI is still running:** wait, then "Re-run failed jobs" in the release run.
+- **A Mac job was cancelled and never got a computer:** GitHub had no free Mac.
+  Nothing was tested, so that is not green. Open the CI run, "Re-run failed jobs",
+  and repeat it until a Mac comes. Then the same in the release run.
+- **A test failed:** read it. If it is a fault, fix it with a pull request and make
+  a new tag with a higher version.
+- **The commit is not on main:** delete the tag and tag the commit on `main`.
+
+CI runs these on every non-draft PR and on `main`:
 
 - `pnpm test`: guard tests across every package, including the Rust/TypeScript
   readiness-policy parity fixture.

@@ -19,3 +19,15 @@ export function stepsOf(job) {
     stepTextsOf(job).map((step) => [step.match(/^name: (.+)/)?.[1] ?? step.split("\n")[0], step])
   );
 }
+
+/** The names under which GitHub shows the jobs of a workflow, one for each computer of a matrix. */
+export function checkNamesOf(workflow) {
+  return [...jobsOf(workflow)].flatMap(([id, job]) => {
+    const name = job.match(/^ {4}name: (.+)$/m)?.[1] ?? id;
+    const key = name.match(/\$\{\{ matrix\.([\w-]+) \}\}/);
+    if (key === null) return [name];
+    const values = [...job.matchAll(new RegExp(`^ {10}- ${key[1]}: (.+)$`, "gm"))];
+    if (values.length === 0) throw new Error(`no matrix values for the job ${id}`);
+    return values.map((value) => name.replace(key[0], value[1]));
+  });
+}
