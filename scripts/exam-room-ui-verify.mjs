@@ -531,7 +531,6 @@ const SCENES = [
   },
   {
     name: "the camera hangs and comes back",
-    knownFault: { id: "W-14", shows: /not told that the camera hangs/ },
     async run(open) {
       const server = new ExamServer();
       const room = await open(server, { camera: "drawn" });

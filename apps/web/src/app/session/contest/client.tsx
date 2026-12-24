@@ -6330,12 +6330,13 @@ export default function ContestPageClient() {
     setCopiedSampleKey(null);
   }, [activeQ, availableProblemTabs, problemTab]);
 
-  const cameraHealthy = Boolean(cameraStream && cameraVideoReady && !cameraError);
+  // A camera that hangs still has its stream and its last picture.
+  const cameraHealthy = Boolean(cameraStream && cameraVideoReady && !cameraError) && !cameraFailed;
   const cameraStatusLabel = !cameraEnabled
     ? "Camera off"
     : cameraHealthy
       ? "Camera active"
-      : cameraError
+      : cameraError || cameraFailed
         ? "Camera issue"
         : "Camera starting";
   const footerStatusDot = (color: string) => (
