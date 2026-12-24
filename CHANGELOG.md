@@ -63,5 +63,5 @@ itself later on Windows, on a Mac and as an AppImage.
 
 - macOS 12 and newer. macOS 12 and early macOS 13 no longer fail to load the app.
 - Windows 10 and 11, 64 bit.
-- Linux as `.deb`, `.rpm` and AppImage. The AppImage starts without FUSE and no
-  longer keeps you waiting after sign-in.
+- Linux as `.deb`, `.rpm` and AppImage. The AppImage no longer keeps you waiting
+  after sign-in. As before, it needs FUSE (`fuse3`), which most desktops have.
