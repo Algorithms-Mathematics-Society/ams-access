@@ -411,6 +411,7 @@ await runSuite({
                 const inSight = window && covers(window, state.display);
                 expect(state.frontmost === app.pid && inSight, seen);
                 expect(!optionsMissing(changes.at(-1)), `not switched off again: ${seen}`);
+                return true;
               });
               waits.push(Date.now() - since);
             }
