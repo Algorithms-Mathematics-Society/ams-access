@@ -209,25 +209,25 @@ jobs:
           # Without this the tests that need the tool would skip themselves.
           REQUIRE_UPDATER_SIGNER: "1"
         run: |
-          node --test scripts/updater-manifest.test.mjs scripts/updater-release-state.test.mjs \
+          node --test --test-timeout=120000 scripts/updater-manifest.test.mjs scripts/updater-release-state.test.mjs \
             scripts/check-windows-packages.test.mjs scripts/release-workflow.test.mjs
           python3 scripts/pack-macos-update.test.py
 
       - name: Rules for the workflows and the release gate
         run: >-
-          node --test scripts/workflow-rules.test.mjs scripts/release-gate.test.mjs
+          node --test --test-timeout=120000 scripts/workflow-rules.test.mjs scripts/release-gate.test.mjs
           scripts/ci-workflow.test.mjs
 
       - name: TURN DNS gate regression tests
-        run: node --test scripts/check-turn-dns.test.mjs
+        run: node --test --test-timeout=120000 scripts/check-turn-dns.test.mjs
 
       - name: Version check regression tests
-        run: node --test scripts/check-versions.test.mjs
+        run: node --test --test-timeout=120000 scripts/check-versions.test.mjs
 
       - name: System test tooling regression tests
         # The system tests themselves need a Mac or Windows machine (see the
         # system-* jobs). Their parsers, reports and safety net do not.
-        run: node --test "scripts/system-tests/**/*.test.mjs"
+        run: node --test --test-timeout=120000 "scripts/system-tests/**/*.test.mjs"
 
       - name: Versions agree
         run: pnpm check:versions

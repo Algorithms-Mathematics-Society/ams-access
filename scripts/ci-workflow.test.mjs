@@ -47,3 +47,18 @@ test("without the app there is one red job that says why", () => {
   assert.match(none.stdout, /^::error::There is no macOS app[^\n]*no free Mac[^\n]*Re-run/);
   assert.notEqual(askForTheApp("", 1).status, 0, "GitHub did not answer");
 });
+
+test("every test run ends by itself and names the test that hangs", () => {
+  const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+  const files = [
+    ".github/workflows/ci.yml",
+    "apps/desktop/package.json",
+    "apps/web/package.json",
+    "packages/api-client/package.json",
+  ];
+  for (const file of files) {
+    const runs = read(file).match(/node --test\b.*/g) ?? [];
+    assert.ok(runs.length > 0, file);
+    for (const run of runs) assert.match(run, /^node --test --test-timeout=120000 /, file);
+  }
+});
