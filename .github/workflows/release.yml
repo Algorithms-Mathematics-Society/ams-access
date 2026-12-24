@@ -12,8 +12,10 @@ on:
     tags:
       - "v*"
 
+# Only the two jobs that change the draft may write, and each says so itself.
+# scripts/workflow-rules.test.mjs knows them by name.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release-gate:
@@ -28,16 +30,18 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
       # Build application source from the immutable tag, with explicitly scoped
       # build/verification fixes from the reviewed workflow revision.
       - name: Checkout release repair tooling
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           ref: ${{ github.sha }}
           path: .release-tooling
           sparse-checkout: |
@@ -52,13 +56,12 @@ jobs:
           cp .release-tooling/apps/web/scripts/setup-cppreference.test.mjs apps/web/scripts/setup-cppreference.test.mjs
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-          cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -148,16 +151,18 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
       # Build application source from the immutable tag, with explicitly scoped
       # build/verification fixes from the reviewed workflow revision.
       - name: Checkout release repair tooling
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           ref: ${{ github.sha }}
           path: .release-tooling
           sparse-checkout: |
@@ -172,48 +177,21 @@ jobs:
           cp .release-tooling/apps/web/scripts/setup-cppreference.test.mjs apps/web/scripts/setup-cppreference.test.mjs
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           # Must match ci.yml and the root `engines.node` (>=22.6.0). This was
           # pinned to 20, which cannot run the test suite at all
           # (--experimental-strip-types arrived in 22.6).
           node-version: 24
-          cache: pnpm
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
-        continue-on-error: true
-        with:
-          version: v0.19.0
-          disable_annotations: true
-
-      - name: Configure sccache
-        shell: bash
-        run: |
-          if SCCACHE_GHA_ENABLED=true sccache rustc -vV; then
-            printf '%s\n' 'RUSTC_WRAPPER=sccache' 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
-          else
-            echo "::warning::sccache did not start. Rust will compile directly."
-          fi
-
-      - name: Cache Cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: |
-            ${{ matrix.target }}-cargo-
 
       - name: Install Linux system deps
         if: matrix.platform == 'ubuntu-22.04'
@@ -267,14 +245,6 @@ jobs:
 
       - name: Install frontend deps
         run: pnpm install --frozen-lockfile
-
-      - name: Turbo cache restore
-        uses: actions/cache@v4
-        with:
-          path: .turbo
-          key: ${{ matrix.platform }}-turbo-${{ hashFiles('**/package.json') }}
-          restore-keys: |
-            ${{ matrix.platform }}-turbo-
 
       # No NEXT_PUBLIC_API_URL. `resolveApiBase()` already returns the
       # production host as its own constant, and that constant is the one the
@@ -462,7 +432,7 @@ jobs:
 
       - name: Retain Linux package validation evidence
         if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-package-validation
           path: artifact-validation/*.json
@@ -470,7 +440,7 @@ jobs:
 
       - name: Retain failed Linux packages for diagnosis
         if: failure() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-package-debug
           path: |
@@ -587,27 +557,102 @@ jobs:
           printf '%s\n%s\n' "${RELEASE_FILES}" "$SUMS" >> "$GITHUB_ENV"
           echo "EOF" >> "$GITHUB_ENV"
 
-      - name: Upload to release
-        uses: softprops/action-gh-release@v2
+      # Not into the release: this job runs the code of every package we use, so
+      # it gets no right to change one. The job `upload` does that.
+      - name: Hand the files to the upload job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          draft: true
-          tag_name: ${{ inputs.release_tag || github.ref_name }}
-          name: "AMS Access ${{ inputs.release_tag || github.ref_name }}"
-          body_path: CHANGELOG.md
-          fail_on_unmatched_files: false
-          files: ${{ env.RELEASE_FILES }}
+          name: release-files-${{ matrix.target }}
+          path: ${{ env.RELEASE_FILES }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+          overwrite: true
 
       # The last job compares the draft with these lists. It takes them from
       # this run and not from the draft, because a draft can be edited by hand
       # while the job waits for its approval.
       - name: Hand the checksums to the signing job
         if: env.UPDATE_MANIFEST == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-sums-${{ matrix.target }}
           path: SHA256SUMS-${{ matrix.target }}.txt
           if-no-files-found: error
           overwrite: true
+
+  # Puts what the builds made into the draft. The only job besides the last one
+  # that may change a release. It installs nothing and runs no code but the one
+  # script below.
+  #
+  # Also runs when one platform failed: a refused Mac notarization must not keep
+  # the Windows and Linux files from the draft. After "Re-run failed jobs" it runs
+  # again and brings the missing files.
+  upload:
+    name: Upload to the draft
+    needs: [release-gate, build]
+    if: ${{ !cancelled() && needs.release-gate.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+      SCRIPTS: ${{ github.event_name == 'workflow_dispatch' && '.release-tooling/scripts' || 'scripts' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+
+      - name: Checkout release repair tooling
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          sparse-checkout: scripts
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Download the files of this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-files-*
+          path: release-files
+
+      # Without this an empty draft would look like a release.
+      - name: At least one platform was built
+        run: |
+          count=$(find release-files -type f ! -name 'SHA256SUMS-*' 2>/dev/null | wc -l)
+          if [ "$count" -eq 0 ]; then
+            echo "::error::No platform was built, so there is nothing to upload. Read the build jobs above."
+            exit 1
+          fi
+          find release-files -type f
+
+      # A latest.json of an earlier run names the files that are replaced below.
+      - name: Remove an outdated latest.json from the draft
+        if: needs.release-gate.outputs.update_manifest == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node "$SCRIPTS/updater-release-state.mjs" before-files "$RELEASE_TAG"
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          draft: true
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: "AMS Access ${{ inputs.release_tag || github.ref_name }}"
+          body_path: CHANGELOG.md
+          fail_on_unmatched_files: true
+          files: release-files/**/*
 
   # Signs the update files and uploads latest.json, the last file of a release.
   # An installed app that finds no latest.json offers the download page, so
@@ -622,7 +667,7 @@ jobs:
   # switched signed updates on, and the release is still a draft.
   updater-manifest:
     name: Sign updates and write latest.json
-    needs: [release-gate, build]
+    needs: [release-gate, build, upload]
     if: vars.UPDATER_SIGNING_ENABLED == 'true' && needs.release-gate.outputs.update_manifest == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 20

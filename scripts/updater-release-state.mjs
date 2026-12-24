@@ -1,9 +1,12 @@
 // May this run of release.yml write a latest.json, and is the draft ready for it?
 //
 //   node scripts/updater-release-state.mjs before-build v6.1.0
+//   node scripts/updater-release-state.mjs before-files v6.1.0
 //   node scripts/updater-release-state.mjs before-upload v6.1.0
 //
-// Needs GH_TOKEN and GITHUB_REPOSITORY. Installed apps read latest.json from
+// Needs GH_TOKEN and GITHUB_REPOSITORY. GitHub shows drafts only to a token that
+// may write, so before-build, which may not, sees the published releases alone.
+// Installed apps read latest.json from
 // the published release, so a published release is never signed again and its
 // files never change under a latest.json that names them.
 
@@ -24,9 +27,10 @@ const manifestOf = (release) =>
   release?.assets.find((asset) => asset.name === "latest.json") ?? null;
 
 /**
- * Before anything is built. `manifest` says whether the last job may run.
- * `stale` is a latest.json of an earlier run on the same draft: it names files
- * that the build is about to replace, so it has to go first.
+ * Before anything is built, and again before the files of the draft are replaced.
+ * `manifest` says whether the last job may run. `stale` is a latest.json of an
+ * earlier run on the same draft: it names files that are about to be replaced, so
+ * it has to go first.
  */
 export function beforeBuild(releases, tag) {
   const release = releaseOf(releases, tag);
@@ -63,11 +67,15 @@ function main([step, tag]) {
     console.log(`OK ${tag} is an unpublished draft without a latest.json`);
     return;
   }
-  if (step !== "before-build") throw new Error("expected before-build or before-upload");
+  if (step !== "before-build" && step !== "before-files") {
+    throw new Error("expected before-build, before-files or before-upload");
+  }
   const { manifest, stale } = beforeBuild(releases, tag);
-  if (stale !== null) {
+  if (step === "before-files") {
+    if (stale === null) return;
     gh("--method", "DELETE", `repos/${repository}/releases/assets/${stale}`);
     console.log("removed the latest.json of an earlier run from the draft");
+    return;
   }
   if (!manifest) {
     console.log(`::notice::${tag} is already published: rebuilding without update files`);

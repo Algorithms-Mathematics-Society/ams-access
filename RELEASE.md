@@ -121,6 +121,20 @@ account password fails with an unhelpful 401) and `APPLE_TEAM_ID`.
 `bundle.targets` lists `dmg`/`macOS` and Tauri filters by host, so
 `pnpm build:mac-dev` works locally regardless of any of this.
 
+## Who can change a release
+
+A tag makes signed installers that run on every candidate's computer, so little may
+change them. In the workflows, checked by `scripts/workflow-rules.test.mjs` in CI:
+
+- Every workflow may only read. Only the jobs `upload` and `updater-manifest` of
+  `release.yml` may change a release, and neither runs code of the packages we use.
+- Every action is named by its full commit, because its owner can move a tag. To
+  take a newer version, look up the commit of the version
+  (`gh api repos/actions/checkout/commits/v4.4.0 --jq .sha`), read what changed,
+  and replace it everywhere. The test wants the version as a comment beside it.
+- Release builds use no cache. What an earlier run left behind cannot get into an
+  installer. A build therefore takes some minutes longer than in CI.
+
 ## In-app updates
 
 **The candidate starts every update, and none is possible between the start of

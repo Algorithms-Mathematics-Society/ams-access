@@ -20,6 +20,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { draftRelease, throwawayKey } from "./updater-fixtures.mjs";
 import { UPDATES } from "./updater-manifest.mjs";
+import { jobsOf, stepsOf } from "./workflow-files.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (file) => readFileSync(path.join(root, file), "utf8");
@@ -28,24 +29,6 @@ after(() => rmSync(work, { recursive: true, force: true }));
 
 const LAST = "updater-manifest";
 const SWITCH = "vars.UPDATER_SIGNING_ENABLED == 'true'";
-
-// These workflows are written by hand with one fixed indentation. Reading that
-// needs no YAML package; a file that stops fitting fails the first test.
-
-/** `job name -> its text`, comments left out. */
-function jobsOf(workflow) {
-  const body = workflow.replace(/^\s*#.*\n/gm, "").split(/^jobs:\n/m)[1];
-  const parts = body.split(/^ {2}([\w-]+):\n/m).slice(1);
-  return new Map(parts.flatMap((name, i) => (i % 2 ? [] : [[name, parts[i + 1]]])));
-}
-
-/** `step name -> its text`, in order. */
-function stepsOf(job) {
-  const parts = job.split(/^ {6}- /m).slice(1);
-  return new Map(
-    parts.map((step) => [step.match(/^name: (.+)/)?.[1] ?? step.split("\n")[0], step])
-  );
-}
 
 /** The shell script of a step, with the given `${{ }}` values filled in. */
 function scriptOf(step, values = {}) {
@@ -63,8 +46,8 @@ const lastSteps = stepsOf(last ?? "");
 const workflows = readdirSync(path.join(root, ".github/workflows"));
 
 test("the workflow is read correctly", () => {
-  assert.deepEqual([...release.keys()], ["release-gate", "build", LAST]);
-  assert.ok(stepsOf(release.get("build")).has("Upload to release"));
+  assert.deepEqual([...release.keys()], ["release-gate", "build", "upload", LAST]);
+  assert.ok(stepsOf(release.get("upload")).has("Upload to release"));
   assert.equal(lastSteps.size, 10);
 });
 
@@ -82,14 +65,37 @@ test("one step of one job reads the signing key, in the protected environment", 
   assert.doesNotMatch(lastSteps.get("Sign the update files"), /github\.token/);
 });
 
-test("the last job waits for every build and is skipped until the owner switches it on", () => {
-  assert.match(last, /^ {4}needs: \[release-gate, build\]$/m);
+test("the last job waits for every build and the upload, and is skipped until the owner switches it on", () => {
+  assert.match(last, /^ {4}needs: \[release-gate, build, upload\]$/m);
   const condition = last.match(/^ {4}if: (.+)$/m)[1];
   assert.equal(condition, `${SWITCH} && needs.release-gate.outputs.update_manifest == 'true'`);
   const decide = stepsOf(release.get("release-gate")).get(
     "Decide whether this release gets update files"
   );
   assert.match(decide, new RegExp(`^ {8}if: ${SWITCH}$`, "m"));
+});
+
+test("the draft gets what was built, also when one platform failed", () => {
+  const upload = release.get("upload");
+  assert.match(upload, /^ {4}needs: \[release-gate, build\]$/m);
+  assert.match(
+    upload,
+    /^ {4}if: \$\{\{ !cancelled\(\) && needs\.release-gate\.result == 'success' \}\}$/m
+  );
+  const names = [...stepsOf(upload).keys()];
+  assert.equal(names.at(-1), "Upload to release");
+  // It holds the right to write, so nothing of the packages we use runs in it.
+  assert.doesNotMatch(upload, /pnpm|npm |cargo|secrets\./);
+
+  const check = scriptOf(stepsOf(upload).get("At least one platform was built"));
+  const cwd = mkdtempSync(path.join(work, "upload-"));
+  assert.equal(shell(check, cwd).status, 1, "no artifact at all");
+  const files = path.join(cwd, "release-files/release-files-x86_64-unknown-linux-gnu");
+  mkdirSync(files, { recursive: true });
+  writeFileSync(path.join(files, "SHA256SUMS-x86_64-unknown-linux-gnu.txt"), "");
+  assert.equal(shell(check, cwd).status, 1, "a list of nothing");
+  writeFileSync(path.join(files, "AMS Access_6.1.0_amd64.deb"), "");
+  assert.equal(shell(check, cwd).status, 0);
 });
 
 test("the last job uses pinned actions and uploads latest.json at the very end", () => {
