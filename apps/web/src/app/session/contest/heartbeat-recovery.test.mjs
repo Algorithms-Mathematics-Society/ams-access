@@ -74,7 +74,7 @@ function harness(random = 0.5) {
   const seenRevisionRef = { current: 0 };
   const lastReplyRef = { current: null };
   const referenceDueRef = { current: false };
-  const statementRevisionRef = { current: 0 };
+  const statementRevisionRef = { current: null };
   const announcementFetchInFlightRef = { current: false };
   const announcementRequests = [];
   const activeContestIdRef = { current: "contest-A" };
@@ -149,7 +149,7 @@ function harness(random = 0.5) {
     lastReplyRef,
     referenceDueRef,
     statementRevisionRef,
-    lastStatementRevisionRef: { current: 0 },
+    lastStatementRevisionRef: { current: null },
     setLoadAttempt: (update) => (state.reloads = update(state.reloads ?? 0)),
     setTimeout: (callback, delay) => {
       const timer = { callback, delay, cancelled: false };
@@ -844,6 +844,18 @@ test("a correction made while the paper loaded survives the effect starting agai
   h.runTimers();
   assert.equal(h.state.reloads, 1);
   again();
+});
+
+test("the first correction of a contest is noticed by the first heartbeat", async () => {
+  const h = harness();
+  // The paper was read when nothing had been corrected yet.
+  h.statementRevisionRef.current = 0;
+  const stop = h.start(true);
+  h.requests[0].resolve({ ...live(), uid: "session-A", statement_revision: 6 });
+  await flush();
+  h.runTimers();
+  assert.equal(h.state.reloads, 1);
+  stop();
 });
 
 test("the reference sheet a one-request paper left out is read once, afterwards", async () => {

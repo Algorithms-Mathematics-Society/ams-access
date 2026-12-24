@@ -46,6 +46,9 @@ function room({ paperShown = true, onScreen = "A" } = {}) {
   const r = {
     storageFull: false,
     draftSync: new DraftSync(),
+    live: { uid: "s1" },
+    /** What the paper on screen was built from. */
+    revision: { current: null },
     /** Corrections that were put off to the next heartbeat. */
     later: 0,
     /** Pictures of the paper on screen that were given up. */
@@ -87,8 +90,8 @@ function room({ paperShown = true, onScreen = "A" } = {}) {
       referenceRevisionRef: { current: 0 },
       referenceDueRef: { current: false },
       whole: null,
-      statementRevisionRef: { current: 0 },
-      lastStatementRevisionRef: { current: 0 },
+      statementRevisionRef: r.revision,
+      lastStatementRevisionRef: { current: 8 },
       ACTIVE_SESSION_KEY: "ams_active_session",
       readContestScoring: () => null,
       isBell: () => false,
@@ -101,7 +104,7 @@ function room({ paperShown = true, onScreen = "A" } = {}) {
       setSessionId: () => {},
       screenDraftRef: { current: (id) => r.screen[id] ?? null },
       indexAfterReload,
-      live: { uid: "s1" },
+      live: r.live,
       isCurrentLoad: () => true,
       readAnswerBuffer: answerBuffer.read,
       ...sourceWorkspace,
@@ -315,6 +318,17 @@ test("a paper that opens without the server's list may not write to the server y
   await r.load(paper("A"));
   assert.equal(r.state.loading, false);
   assert.equal(r.draftSync.listRead, false);
+});
+
+test("the paper is as new as the session that was read before it, not as the last heartbeat", async () => {
+  const r = room();
+  r.live = { uid: "s1", statement_revision: 5 };
+  await r.load(paper("A"));
+  assert.equal(r.revision.current, 5, "a heartbeat said 8 while this paper was loading");
+  // A server that does not say it with the session.
+  r.live = { uid: "s1" };
+  await r.load(paper("A"));
+  assert.equal(r.revision.current, 8);
 });
 
 test("a corrected paper with nothing in it does not empty the room", async () => {

@@ -1047,12 +1047,12 @@ export default function ContestPageClient() {
   // (D-07): rechecked at once, signed out through the room's one exit.
   const authRefusedRef = useRef<(caught: ProctorApiError) => void>(() => {});
   const referenceRevisionRef = useRef(0);
-  // What the paper on screen was built from. Zero until the first load
+  // What the paper on screen was built from. Null until the first load
   // records one, so an opening heartbeat never counts as a correction.
-  const statementRevisionRef = useRef(0);
+  const statementRevisionRef = useRef<number | null>(null);
   // The newest value any heartbeat has reported, whether or not the paper has
-  // caught up to it yet. The load above adopts this as its baseline.
-  const lastStatementRevisionRef = useRef(0);
+  // caught up to it yet.
+  const lastStatementRevisionRef = useRef<number | null>(null);
   const referenceFetchInFlightRef = useRef(false);
   // The one-request paper leaves the reference sheet out: read it afterwards.
   const referenceDueRef = useRef(false);
@@ -2412,9 +2412,10 @@ export default function ContestPageClient() {
       const initialReferenceSheet = readReferenceSheet(index.reference_sheet);
       referenceRevisionRef.current = initialReferenceSheet?.revision ?? 0;
       referenceDueRef.current = whole !== null;
-      // The paper on screen is now current as of whatever the last heartbeat
-      // reported; a reload triggered by a correction must not retrigger.
-      statementRevisionRef.current = lastStatementRevisionRef.current;
+      // The paper is at least as new as the session that was read before it. A
+      // correction since then has a higher revision, and the next heartbeat
+      // brings it.
+      statementRevisionRef.current = live.statement_revision ?? lastStatementRevisionRef.current;
       const scoring = readContestScoring(index);
       setContest((prev) => ({
         id: index.uid,
@@ -4546,10 +4547,8 @@ export default function ContestPageClient() {
       // reload on the same tick.
       if (typeof live.statement_revision === "number") {
         lastStatementRevisionRef.current = live.statement_revision;
-        if (statementRevisionRef.current === 0) {
-          // First report of the round. The paper on screen was loaded from
-          // this same server moments ago, so adopt it rather than treating
-          // it as a change and reloading the instant anyone opens the room.
+        if (statementRevisionRef.current === null) {
+          // No paper yet, or a server that did not report one with the session.
           statementRevisionRef.current = live.statement_revision;
         } else if (
           live.statement_revision > statementRevisionRef.current &&
