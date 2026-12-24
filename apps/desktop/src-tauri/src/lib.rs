@@ -36,6 +36,7 @@ mod lockdown_lifecycle;
 static LINUX_NETWORK: linux_network::Coordinator = linux_network::Coordinator::new();
 mod network_allowlist;
 mod network_probe;
+mod old_face_pictures;
 mod reference_navigation;
 mod shutdown;
 mod updates;
@@ -3171,7 +3172,6 @@ impl lockdown_lifecycle::Operations for DesktopOperations {
         #[cfg(target_os = "windows")]
         platform_rs::windows::stop_clipboard_monitor();
         let native = release_native_desktop();
-        purge_face_captures();
         let window = self.restore_window((false, false));
         lockdown_lifecycle::combine_cleanup(native, window)
     }
@@ -4108,47 +4108,9 @@ async fn disable_network_lockdown(keep_trying: Option<bool>) -> Result<bool, Str
     }
 }
 
-/// Where face captures land. One definition, because the purge below has to
-/// agree with the writer exactly, a purge pointed at the wrong directory
-/// silently does nothing, which is indistinguishable from working.
-fn face_capture_dir() -> String {
-    if cfg!(target_os = "windows") {
-        format!(
-            "{}\\ams_faces",
-            std::env::var("TEMP").unwrap_or_else(|_| "C:\\Windows\\Temp".into())
-        )
-    } else {
-        std::env::temp_dir().join("ams_faces").display().to_string()
-    }
-}
-
-/// Delete the face captures this machine has accumulated.
-///
-/// Nothing ever uploads these: there is no endpoint and no reviewer, so the
-/// only thing they can do after a session is sit on a contestant's disk. They
-/// were never cleaned up, so every rehearsal and every exam left another set
-/// behind indefinitely.
-///
-/// Called on teardown and again at startup. Startup is the one that matters:
-/// teardown does not run when the app is killed mid-exam, which is exactly the
-/// case that used to strand them for good.
-///
-/// Best-effort by design. A file held open by an antivirus scanner must not
-/// take down lockdown teardown, and failing to delete a temp file is not
-/// something to tell a candidate about mid-contest.
-fn purge_face_captures() {
-    let dir = face_capture_dir();
-    match std::fs::remove_dir_all(&dir) {
-        Ok(()) => eprintln!("[ams][faces] cleared {dir}"),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => eprintln!("[ams][faces] could not clear {dir}: {err}"),
-    }
-}
-
 /// Result returned by `save_face_image`, includes backend image validation outcome.
 #[derive(Serialize)]
 struct FaceSaveResult {
-    path: String,
     face_verified: bool,
     rejection_reason: Option<String>,
 }
@@ -4513,11 +4475,12 @@ fn validate_face_image_bytes(bytes: &[u8]) -> (bool, Option<String>) {
     (true, None)
 }
 
-/// Save a base64-encoded face image to the faces directory.
+/// Check a base64-encoded face image, and record the outcome.
 ///
-/// Validates the image content before writing: rejects corrupt, blank,
-/// near-uniform, or predominantly dark images so the frontend cannot advance
-/// the stage without a real face present in the capture.
+/// Rejects corrupt, blank, near-uniform, or predominantly dark images so the
+/// frontend cannot advance the stage without a real face present in the capture.
+/// The name is from the time when it also wrote the image to a file. Nothing
+/// read that file, so the image stays in memory now.
 #[tauri::command]
 async fn save_face_image(
     app: tauri::AppHandle,
@@ -4548,20 +4511,15 @@ async fn save_face_image(
         return Err(reason);
     }
 
-    let dir = face_capture_dir();
-
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = format!("{}/face_{}.png", dir, index);
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    // The console of the invigilators knows the event by this name.
     record_proctoring_event(
         Some(&app),
         "face_capture_saved",
         "backend_face_validation_passed",
-        serde_json::json!({ "index": index, "path": path.clone() }),
+        serde_json::json!({ "index": index }),
     );
 
     Ok(FaceSaveResult {
-        path,
         face_verified,
         rejection_reason,
     })
@@ -5045,11 +5003,7 @@ pub fn run() {
             local_event_store(Some(app.handle()));
             event_recorder().map_err(std::io::Error::other)?;
             drop(shutting_down);
-            // Anything left in the face-capture directory belongs to a run
-            // that did not shut down cleanly, a crash, a kill, a power cut.
-            // Teardown cannot clear those, so startup does. See
-            // purge_face_captures.
-            purge_face_captures();
+            old_face_pictures::remove();
 
             // Organizer event stream: tail the violation/proctoring spool and
             // upload once the frontend arms it with a session id.

@@ -83,13 +83,11 @@ export default function PrivacyPage() {
                 rules.
               </P>
               <P>
-                During face calibration, the client saves a face snapshot to the operating system
-                temporary directory: <code>/tmp/ams_faces</code> on Linux/macOS,{" "}
-                <code>%TEMP%\ams_faces</code> on Windows. It is used on your device to confirm the
-                camera can see one correctly framed face, and it is{" "}
-                <strong>never uploaded to us</strong>: there is no endpoint that receives it and
-                nobody reviews it. It is deleted when your session ends, and anything a crash leaves
-                behind is deleted the next time the app starts.
+                During face calibration, the app checks one snapshot on your device to confirm the
+                camera can see one correctly framed face. The snapshot is kept in memory only and is{" "}
+                <strong>never uploaded to us</strong>. Versions up to 6.1.1 also wrote it to the
+                temporary directory of your computer; anything they left there is deleted when the
+                app starts.
               </P>
               <P>
                 <strong>Photos during a proctored session are uploaded.</strong> They are separate
