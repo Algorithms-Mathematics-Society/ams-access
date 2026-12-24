@@ -5,6 +5,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { Text } from "@astryxdesign/core/Text";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
+import { CameraVideo } from "@/components/camera-video";
 
 export interface CameraTileProps {
   inLobby?: boolean;
@@ -250,24 +251,7 @@ export function CameraTile({
       )}
 
       <VStack style={{ width: "100%", height: "100%", position: "relative" }}>
-        <video
-          ref={cameraVideoRef}
-          muted
-          playsInline
-          autoPlay
-          controls={false}
-          disablePictureInPicture
-          disableRemotePlayback
-          style={{
-            pointerEvents: "none",
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            transform: "scaleX(-1)",
-            display: "block",
-            borderRadius: "0",
-          }}
-        />
+        <CameraVideo ref={cameraVideoRef} style={{ pointerEvents: "none" }} />
         {/* Shown over the candidate's own picture, where they are already
             looking, and only while they are out of shot. It clears itself:
             there is nothing to dismiss and nothing to get wrong. */}

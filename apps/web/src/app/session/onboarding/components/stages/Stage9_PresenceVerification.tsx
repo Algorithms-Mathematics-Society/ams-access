@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CameraVideo } from "@/components/camera-video";
 import { CameraTimeoutError, startCameraPreview } from "@/lib/camera-readiness";
 import {
   loadPresenceDetector,
@@ -190,12 +191,7 @@ export function Stage9_PresenceVerification({
           transition: "border-color var(--transition-slow)",
         }}
       >
-        <video
-          ref={videoRef}
-          muted
-          playsInline
-          style={{ width: "100%", height: "100%", objectFit: "cover", transform: "scaleX(-1)" }}
-        />
+        <CameraVideo ref={videoRef} />
       </VStack>
 
       <Text color="secondary">

@@ -1,4 +1,4 @@
-import { emptyStoppedPreviews } from "./camera-preview.ts";
+import { emptyStoppedVideo } from "./camera-preview.ts";
 import { withCameraTimeout } from "./camera-readiness.ts";
 import { browserCameraPreferenceStore, type CameraPreferenceStore } from "./camera-selection.ts";
 
@@ -124,7 +124,7 @@ const AUDIO_REOPEN_QUIET_MS = AUDIO_REOPEN_COOLDOWN_MS * AUDIO_REOPEN_BURST;
 
 function stopVideo(track: MediaStreamTrack | null) {
   track?.stop();
-  emptyStoppedPreviews();
+  emptyStoppedVideo();
 }
 
 export function createCameraSession(deps: CameraSessionDeps): CameraSession {

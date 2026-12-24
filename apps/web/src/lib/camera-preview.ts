@@ -1,39 +1,40 @@
 /**
- * How a camera gets into a <video> and out of it again.
+ * The one place where a camera meets a <video>.
  *
- * WebKitGTK can lock up for good, and with it the exam page, at the moment the
- * camera is stopped ("Finish and exit"). Three things lead to that, and each of
- * them can have happened long before, during setup:
+ * WebKitGTK, the engine of the Linux app, needs three rules here. It can end
+ * the whole exam page without them:
  *
- *  - a <video> plays the camera together with the microphone. So a preview only
- *    ever gets the picture.
- *  - a <video> with a running camera is paused. The browser also does that by
- *    itself when the element leaves the page. So a preview goes on playing.
- *  - a <video> is emptied, or thrown away, while its camera runs. So a preview
- *    nobody needs any more is kept until the camera has stopped.
+ *  1. One playing <video> for each camera, shared by everything that shows or
+ *     reads it. GStreamer before 1.24 keeps the graphics image of a frame on
+ *     the frame itself, and every <video> of a camera gets the same frames. Two
+ *     of them make and destroy that image under each other's hands, which
+ *     damages the memory of the page.
+ *  2. It gets only the picture. A <video> that plays the camera together with
+ *     the microphone can lock the page up when the camera stops.
+ *  3. It plays on, with its source, until the camera has stopped. A paused or
+ *     emptied one locks the page up in the same way.
  *
- * The last two cost some work for each preview, so only WebKitGTK gets them.
- * macOS and Windows have other engines and never showed this.
+ * Other engines never showed any of this. There every user has a <video> of
+ * its own and lets go of it at once.
  */
 
 /** By the platform: the app's window calls itself "AMS Access" in the user agent. */
 const isWebKitGtk = () =>
   typeof navigator !== "undefined" && /^Linux/.test(navigator.platform ?? "");
 
-/** Every preview that was given a camera which may still be running. WebKitGTK only. */
-const held = new Set<HTMLVideoElement>();
-/** Those of them that nobody needs any more. */
-const retired = new WeakSet<HTMLVideoElement>();
+/** How many use each video now. */
+const users = new Map<HTMLVideoElement, number>();
+/** The video of rule 1. WebKitGTK only. */
+let shared: HTMLVideoElement | null = null;
+
+/** The stream each video was last given. */
+const given = new WeakMap<HTMLVideoElement, MediaStream>();
+/** Videos whose camera came back and has not shown a new frame yet. */
+const unproven = new WeakSet<HTMLVideoElement>();
 
 function cameraIn(video: HTMLVideoElement): MediaStreamTrack | undefined {
   return (video.srcObject as MediaStream | null)?.getVideoTracks()[0];
 }
-
-/** The stream each preview was last given. */
-const given = new WeakMap<HTMLVideoElement, MediaStream>();
-
-/** Previews whose camera came back and has not shown a new frame yet. */
-const unproven = new WeakSet<HTMLVideoElement>();
 
 const isRunning = (video: HTMLVideoElement) => cameraIn(video)?.readyState === "live";
 
@@ -46,23 +47,56 @@ function play(video: HTMLVideoElement): void {
   }
 }
 
-function playOn(event: Event): void {
-  const video = event.currentTarget as HTMLVideoElement;
-  if (isRunning(video)) play(video);
+/**
+ * The camera is proctoring, not media. A pause, by the media keys or by the
+ * browser when the element leaves the page, would freeze the picture that the
+ * checks look at. So there are no controls, and a pause is undone at once.
+ */
+function createCameraVideo(): HTMLVideoElement {
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.controls = false;
+  video.disablePictureInPicture = true;
+  video.disableRemotePlayback = true;
+  video.addEventListener("pause", () => {
+    if (isRunning(video)) play(video);
+  });
+  return video;
+}
+
+/** A video for one more user. Each call needs its `returnCameraVideo`. */
+export function takeCameraVideo(): HTMLVideoElement {
+  const video = isWebKitGtk() ? (shared ??= createCameraVideo()) : createCameraVideo();
+  users.set(video, (users.get(video) ?? 0) + 1);
+  return video;
+}
+
+/** This user is done with the video; others, and its camera, may not be. */
+export function returnCameraVideo(video: HTMLVideoElement): void {
+  const left = (users.get(video) ?? 0) - 1;
+  if (left > 0) {
+    users.set(video, left);
+    return;
+  }
+  users.delete(video);
+  if (video !== shared || !isRunning(video)) video.srcObject = null;
+}
+
+/** `cameraSession` calls it after a stop: the shared video may let go now. */
+export function emptyStoppedVideo(): void {
+  if (shared && !users.has(shared) && !isRunning(shared)) shared.srcObject = null;
 }
 
 /**
- * Show the stream's picture and keep it playing until the camera stops. A
- * preview that already shows this stream keeps its source.
+ * Show the stream's picture. A video that already shows it keeps its source.
  *
  * The same camera in a new stream has been away for a while (muted: another
- * application, sleep). It gets a new source, except on WebKitGTK, where a
- * running camera must stay in its video. True there until `frameArrived`: the
- * picture on screen may be the last one from before.
+ * application, sleep). It gets a new source, except on WebKitGTK (rule 3).
+ * True there until `frameArrived`: the picture on screen may be the last one
+ * from before.
  */
 export function showCamera(video: HTMLVideoElement, stream: MediaStream): boolean {
-  emptyStoppedPreviews();
-  retired.delete(video);
   const tracks = stream.getVideoTracks();
   const sameCamera = isRunning(video) && cameraIn(video) === tracks[0];
   const cameBack = sameCamera && given.get(video) !== stream;
@@ -71,10 +105,6 @@ export function showCamera(video: HTMLVideoElement, stream: MediaStream): boolea
     video.srcObject = new MediaStream(tracks);
     unproven.delete(video);
   } else if (cameBack) unproven.add(video);
-  if (isWebKitGtk()) {
-    held.add(video);
-    video.addEventListener("pause", playOn); // The same listener counts once.
-  }
   play(video);
   return unproven.has(video);
 }
@@ -82,33 +112,4 @@ export function showCamera(video: HTMLVideoElement, stream: MediaStream): boolea
 /** The picture on screen is from this stream. */
 export function frameArrived(video: HTMLVideoElement): void {
   unproven.delete(video);
-}
-
-/** `video` when it can show this stream: no other camera is running in it. */
-export function reusablePreview(
-  video: HTMLVideoElement | null,
-  stream: MediaStream
-): HTMLVideoElement | null {
-  const free = video && (!isRunning(video) || cameraIn(video) === stream.getVideoTracks()[0]);
-  return free ? video : null;
-}
-
-/** The preview is not needed any more; its camera may still be. */
-export function retirePreview(video: HTMLVideoElement): void {
-  if (held.has(video) && isRunning(video)) {
-    retired.add(video);
-  } else {
-    held.delete(video);
-    video.srcObject = null;
-  }
-}
-
-/** Let go of every preview whose camera has stopped. `cameraSession` calls it after a stop. */
-export function emptyStoppedPreviews(): void {
-  for (const video of held) {
-    if (isRunning(video)) continue;
-    held.delete(video);
-    video.removeEventListener("pause", playOn);
-    if (retired.has(video)) video.srcObject = null;
-  }
 }

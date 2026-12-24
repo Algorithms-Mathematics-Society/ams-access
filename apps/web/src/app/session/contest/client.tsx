@@ -86,7 +86,7 @@ import {
 import { clearQueryCache, fetchJson, postJsonKeepalive } from "@/lib/api-client";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
-import { retirePreview, reusablePreview, showCamera } from "@/lib/camera-preview";
+import { returnCameraVideo, showCamera, takeCameraVideo } from "@/lib/camera-preview";
 import { startCameraPreview } from "@/lib/camera-readiness";
 import { INTERVAL_MS, captureFrame, jitterOffset } from "@/lib/identity-photo";
 import {
@@ -598,27 +598,7 @@ function isVideoRendering(video: HTMLVideoElement): boolean {
   return video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0;
 }
 
-// The camera feed is proctoring, not media. WebKit treats a playing <video>
-// with a microphone track as something to control: it offers play/pause on
-// hover, in Now Playing and on the media keys. Pausing froze the frame the
-// presence check samples, and the control then vanished because nothing was
-// playing any more. No native controls, and any pause is undone at once.
-function keepPlaying(video: HTMLVideoElement) {
-  video.controls = false;
-  video.disablePictureInPicture = true;
-  video.disableRemotePlayback = true;
-  if (video.dataset.keepPlaying) return;
-  video.dataset.keepPlaying = "1";
-  video.addEventListener("pause", () => {
-    const stream = video.srcObject as MediaStream | null;
-    if (stream?.getVideoTracks().some((track) => track.readyState === "live")) {
-      void video.play().catch(() => {});
-    }
-  });
-}
-
 async function attachVideoStream(video: HTMLVideoElement, stream: MediaStream): Promise<boolean> {
-  keepPlaying(video);
   try {
     // WebKit can leave play() pending. The shared preview path starts playback
     // without awaiting it and proves a decoded frame within this deadline.
@@ -5011,13 +4991,12 @@ export default function ContestPageClient() {
   // ── Periodic presence verification (every 5 s) ──────────────────────
   // Samples the live camera with BlazeFace and logs presence_ok /
   // face_missing / multiple_faces proctoring events (thumbnails only on
-  // anomalies, see lib/presence-monitor.ts for the retention notes). Uses a
-  // detached <video> bound to the stream so sampling is independent of the
-  // camera panel being collapsed. Deliberately does NOT drive faceStatus (the
+  // anomalies, see lib/presence-monitor.ts for the retention notes). Takes its
+  // own hold on the camera's <video> so sampling is independent of the camera
+  // panel being collapsed. Deliberately does NOT drive faceStatus (the
   // block/grace-period signal), and since the footer stopped reporting
   // presence it drives no candidate-facing UI at all: the sample is logged
   // for the invigilation timeline and nothing else.
-  const presenceVideoRef = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     if (!cameraStream) {
       return;
@@ -5038,14 +5017,7 @@ export default function ContestPageClient() {
     // to see a phone at all.
     const objectCanvas = document.createElement("canvas");
 
-    // The same camera comes back as a new stream after every mute. One video
-    // serves them all: on Linux each one has to play on until the camera stops.
-    const video =
-      reusablePreview(presenceVideoRef.current, cameraStream) ?? document.createElement("video");
-    presenceVideoRef.current = video;
-    video.muted = true;
-    video.playsInline = true;
-    keepPlaying(video);
+    const video = takeCameraVideo();
     showCamera(video, cameraStream);
 
     // A small JPEG for an invigilator to look at, matching the one a
@@ -5242,7 +5214,7 @@ export default function ContestPageClient() {
       cancelled = true;
       if (timer) clearTimeout(timer);
       clearTimeout(lookAgain);
-      retirePreview(video);
+      returnCameraVideo(video);
       detector?.dispose?.();
       detector = null;
       objectDetector?.close?.();

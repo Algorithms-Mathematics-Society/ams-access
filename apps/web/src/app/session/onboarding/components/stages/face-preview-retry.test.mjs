@@ -130,7 +130,7 @@ test("rendered camera stays unobscured while detector loads or needs review", ()
       ts.isJsxElement(node) &&
       node.openingElement.tagName.getText(ast) === "VStack" &&
       node.children.some(
-        (child) => ts.isJsxSelfClosingElement(child) && child.tagName.getText(ast) === "video"
+        (child) => ts.isJsxSelfClosingElement(child) && child.tagName.getText(ast) === "CameraVideo"
       )
     )
       preview = node;
@@ -167,6 +167,7 @@ test("rendered camera stays unobscured while detector loads or needs review", ()
       React,
       VStack: "stack",
       Text: "text",
+      CameraVideo: "video",
       detectorReady,
       reviewAvailable,
       stageBlocked,
