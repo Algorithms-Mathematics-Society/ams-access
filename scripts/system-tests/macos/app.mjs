@@ -11,6 +11,7 @@
  * It covers the screen and changes /etc/hosts: only for a throwaway machine.
  */
 import { readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { nameLeadsHere, replaceLiveApi } from "../lib/live-host.mjs";
 import { countColours } from "../lib/png.mjs";
@@ -30,11 +31,13 @@ import {
   photographScreen,
   photographWindow,
   pointer,
+  prepareOverlay,
   preparePointer,
   prepareScreenState,
   runningApp,
   screenState,
   startApp,
+  startOverlay,
 } from "./mac-app.mjs";
 
 /** Fewer colours than this in a window's picture means that nothing was drawn. */
@@ -55,6 +58,11 @@ const PLAN = {
   "lock.pointer":
     "during the exam the pointer moves, clicks, right clicks, selects text and scrolls in small steps",
   "lock.no-idle-quit": "the quit button for signed-out screens is refused during a lockdown",
+  "lock.overlay-noticed":
+    "a window of an unknown program in front of the exam is recorded once, and nothing else happens",
+  "lock.overlay-false-name": "a program that borrows an id of Apple is recorded as that",
+  "lock.program-in-front": "a program from the list that lies on top of the exam is named as that",
+  "lock.overlay-honest": "the window of an input method and those of macOS itself are not recorded",
   "unlock.leaves": "the window, the watchdog and the sleep guard go back to normal",
   "unlock.pointer": "the pointer does all of that after the exam too",
   "crash.cleans-up": "after a kill during a lockdown nothing of the app keeps running",
@@ -87,7 +95,7 @@ await runSuite({
   suite: "macos-app",
   plan: PLAN,
   allowedSkips: ALLOWED_SKIPS,
-  timeoutMs: 14 * 60_000,
+  timeoutMs: 16 * 60_000,
   async body({ checks, artefacts, attempt, defer }) {
     expect(process.platform === "darwin", "this test needs macOS");
     expect(diskImage && testBuild, "usage: app.mjs <shipped>.dmg <test build>.app");
@@ -116,6 +124,7 @@ await runSuite({
 
     await attempt("compile the program that lists the windows", prepareScreenState);
     const mayPoint = await attempt("compile the program that uses the pointer", preparePointer);
+    await attempt("compile the program that shows a window", prepareOverlay);
     const api = await attempt("replace the exam server", () =>
       replaceLiveApi({ version: workspaceVersion(), defer })
     );
@@ -180,7 +189,7 @@ await runSuite({
       const lock = async () => {
         const engaged = await channel.invoke("lock_desktop");
         if (!engaged) {
-          const log = await channel.invoke("get_proctoring_log_now").catch(() => []);
+          const log = await channel.invoke("get_proctoring_log").catch(() => []);
           throw new Error(`the app reports no lockdown: ${JSON.stringify(log.slice(-3))}`);
         }
         expect(await channel.invoke("is_lockdown_engaged"), "the lockdown is not engaged");
@@ -191,7 +200,7 @@ await runSuite({
         await checks.run(id, async () => {
           const window = await windowOf(app);
           return usePointer({
-            target: channel.pointerTarget,
+            target: async (action) => (await channel.invoke("pointer-target", { action })).done,
             pointer,
             inside: {
               x: Math.round(window.x + window.width / 2),
@@ -240,6 +249,87 @@ await runSuite({
         expect(channel.pageCount() === pages, "the second copy opened a page");
       });
 
+      const KINDS = ["unknown_window_over_exam", "program_with_false_name", "program_in_front"];
+      const recorded = async () =>
+        (await channel.invoke("get_proctoring_log")).filter(({ kind }) => KINDS.includes(kind));
+      /** Show a window, wait until it is in front of the exam, and leave it for a while. */
+      const inFront = async (overlay, body) => {
+        try {
+          await until(`the window of ${overlay.name}`, async () =>
+            largestWindow(await screenState(), overlay.pid)
+          );
+          return await body();
+        } finally {
+          overlay.end();
+        }
+      };
+      const checkWindowsInFront = async () => {
+        // Nothing is recorded about programs before there is a session.
+        const session = (sessionId) =>
+          channel.invoke("configure_event_stream", {
+            apiUrl: "https://exam.invalid",
+            sessionId,
+            token: "system-test",
+          });
+        await session("system-test");
+        const aboutProgram = async (name) =>
+          (await recorded()).filter(({ payload }) => payload?.program === name);
+        await checks.run("lock.overlay-noticed", async () =>
+          inFront(await startOverlay("AMS Test Note", "org.ams.system-test.note"), async () => {
+            const look = async () => (await aboutProgram("AMS Test Note"))[0];
+            const record = await until("the window is recorded", look, { timeoutMs: 30_000 });
+            expect(record.kind === KINDS[0], JSON.stringify(record));
+            const { severity, state, signature, over_exam, covers } = record.payload;
+            const facts = [severity, state, signature, over_exam].join(" ");
+            expect(facts === "info start none yes", JSON.stringify(record));
+            expect(covers > 0 && covers < 20, JSON.stringify(record));
+            expect(/ \[ams1 [^\[\]]*\]$/.test(record.detail), JSON.stringify(record));
+            await sleep(10_000);
+            expect((await aboutProgram("AMS Test Note")).length === 1, "it was recorded again");
+            expect(await channel.invoke("is_lockdown_engaged"), "the exam ended");
+            return record;
+          })
+        );
+        await checks.run("lock.overlay-false-name", async () =>
+          inFront(await startOverlay("AMS Test Helper", "com.apple.ams-system-test"), async () => {
+            const look = async () => (await aboutProgram("AMS Test Helper"))[0];
+            const record = await until("the program is recorded", look, { timeoutMs: 40_000 });
+            expect(record.kind === KINDS[1], JSON.stringify(record));
+            return record;
+          })
+        );
+        await checks.run("lock.program-in-front", async () =>
+          inFront(await startOverlay("Chromium", "org.chromium.Chromium"), async () => {
+            const look = async () => (await aboutProgram("Chromium"))[0];
+            const record = await until("the program is recorded", look, { timeoutMs: 30_000 });
+            const { severity, key, place } = record.payload;
+            const facts = [record.kind, severity, key, place].join(" ");
+            expect(facts === `${KINDS[2]} warning chromium on_top`, JSON.stringify(record));
+            return record;
+          })
+        );
+        await checks.run("lock.overlay-honest", async () => {
+          const folder = path.join(homedir(), "Library/Input Methods");
+          const typing = await startOverlay(
+            "AMS Test Typing",
+            "org.ams.inputmethod.typing",
+            folder
+          );
+          return inFront(typing, async () => {
+            await sleep(12_000);
+            // Whatever else is on this Mac's screen belongs to macOS.
+            const ours = ["AMS Test Note", "AMS Test Helper", "Chromium"];
+            const wrong = (await recorded()).filter(
+              ({ payload }) => !ours.includes(payload?.program)
+            );
+            expect(wrong.length === 0, JSON.stringify(wrong));
+            const { windows } = await screenState();
+            return { layersOnScreen: [...new Set(windows.map(({ layer }) => layer))] };
+          });
+        });
+        await session(null);
+      };
+
       const examWindow = async () => {
         await readyApp();
         const accessibility = await channel.invoke("check_accessibility_permission");
@@ -275,6 +365,7 @@ await runSuite({
           checks.skip("lock.keyboard", "check_accessibility_permission answered false");
         }
         await checkPointer("lock.pointer");
+        await checkWindowsInFront();
         await checks.run("lock.no-idle-quit", async () => {
           const refusal = await channel.invoke("quit_macos_when_idle").then(
             () => "",

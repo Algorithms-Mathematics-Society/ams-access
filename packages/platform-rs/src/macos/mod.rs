@@ -7,6 +7,7 @@
 //! VM detection: `kern.hv_vmm_present` + `system_profiler SPHardwareDataType` + `ioreg`.
 
 use crate::process_runner::{Budget, CommandDeadlineExt};
+use crate::program_watch::Look;
 use block2::RcBlock;
 use core_rs::exam::{CloseAppsResult, KeyboardInterceptResult, LockdownConfig, ProcessScanResult};
 use std::ffi::c_void;
@@ -25,8 +26,11 @@ pub mod instance;
 mod keyboard_policy;
 mod kiosk_rules;
 mod kiosk_window;
+mod leaving;
 mod nat64;
 mod network_path;
+mod overlay_rules;
+mod overlay_scan;
 mod power;
 mod power_registration;
 mod relaunch;
@@ -39,7 +43,7 @@ mod watchdog;
 pub use allowlist::{enable_and_follow, keep_trying, resolve_allowlist};
 pub use app_setup::prepare_app;
 use boot_session::{boot_session, same_boot};
-pub use displays::{scan_displays, DisplayReport};
+pub use displays::{page_counted_displays, scan_displays, DisplayReport};
 pub use kiosk_window::{
     apply_kiosk, engage_simple_fullscreen, follow_display_changes, main_window_moved,
     reapply_kiosk_later, restore_kiosk_window, simple_fullscreen_engaged, top_safe_inset,
@@ -313,6 +317,62 @@ fn emit_lockdown_notice(kind: &str, detail: &str) {
     if let Some(callback) = LOCKDOWN_NOTICE_CALLBACK.get() {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(kind, detail)));
     }
+}
+
+type RecordCallback = Box<dyn Fn(&str, &str, serde_json::Value) + Send + Sync>;
+static RECORD_CALLBACK: OnceLock<RecordCallback> = OnceLock::new();
+
+/// Sink for what only staff read: written down with its evidence, never sent to
+/// the page. Same rules as the violation callback.
+pub fn set_lockdown_record_callback<F>(callback: F)
+where
+    F: Fn(&str, &str, serde_json::Value) + Send + Sync + 'static,
+{
+    let _ = RECORD_CALLBACK.set(Box::new(callback));
+}
+
+fn emit_lockdown_record(kind: &str, detail: &str, evidence: serde_json::Value) {
+    eprintln!("AMS Access: {kind}: {detail}");
+    if let Some(callback) = RECORD_CALLBACK.get() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            callback(kind, detail, evidence)
+        }));
+    }
+}
+
+type LookCallback = Box<dyn Fn(Look, bool) -> bool + Send + Sync>;
+static LOOK_CALLBACK: OnceLock<LookCallback> = OnceLock::new();
+
+/// Takes what each look at the programs and windows found during the lockdown, and
+/// whether a second account is signed in, which is said once. The app decides what is
+/// worth telling staff, and says whether they are told what the exam was just left for.
+pub fn set_look_callback<F>(callback: F)
+where
+    F: Fn(Look, bool) -> bool + Send + Sync + 'static,
+{
+    let _ = LOOK_CALLBACK.set(Box::new(callback));
+}
+
+fn emit_look(look: Look, other_account: bool) -> bool {
+    let Some(callback) = LOOK_CALLBACK.get() else {
+        return false;
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        callback(look, other_account)
+    }))
+    .unwrap_or(false)
+}
+
+/// Whether somebody else is signed in at the screen of this Mac as well.
+fn second_account_signed_in() -> bool {
+    Command::new("/usr/bin/who")
+        .bounded_output()
+        .is_ok_and(|output| overlay_rules::other_account(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Ask a listed program to quit. It may ask about unsaved work or refuse.
+pub fn ask_program_to_quit(key: &str) -> bool {
+    overlay_scan::ask_to_quit(key)
 }
 
 fn lockdown_active() -> bool {
@@ -1522,7 +1582,7 @@ fn remove_space_observer() {
 fn spawn_space_watchdog() {
     let generation = desktop_generation();
     std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::thread::sleep(WATCH_PAUSE);
         if !owns_desktop(generation) {
             break;
         }
@@ -1531,6 +1591,35 @@ fn spawn_space_watchdog() {
         }
         // Re-check ownership when the main queue actually executes this work.
         refocus_for_generation(generation);
+    });
+}
+
+const WATCH_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Looks at the programs and windows, on a thread of its own: it asks other programs and
+/// reads their signatures, and one that hangs must hold up nothing but this look.
+fn spawn_program_watch() {
+    let generation = desktop_generation();
+    let (asks, mut asked) = leaving::questions();
+    kiosk_window::ask_when_left(asks);
+    std::thread::spawn(move || {
+        let mut scanner = overlay_scan::Scanner::default();
+        let mut other_account = second_account_signed_in();
+        let mut until = std::time::Instant::now() + WATCH_PAUSE;
+        loop {
+            let regular = !asked.wait(until);
+            if !owns_desktop(generation) {
+                break;
+            }
+            let began = std::time::Instant::now();
+            let look = scanner.look();
+            let told =
+                owns_desktop(generation) && emit_look(look, std::mem::take(&mut other_account));
+            asked.answer(began, told);
+            if regular {
+                until = std::time::Instant::now() + WATCH_PAUSE;
+            }
+        }
     });
 }
 
@@ -1663,6 +1752,7 @@ pub fn lock_desktop() -> bool {
     install_space_observer();
     kiosk_window::install_focus_observers();
     spawn_space_watchdog();
+    spawn_program_watch();
     displays::start_monitoring(config.display_policy);
     result.active
 }
@@ -1721,7 +1811,18 @@ pub fn unlock_desktop() {
 pub fn scan_processes() -> ProcessScanResult {
     let _budget = Budget::new(std::time::Duration::from_secs(5));
     let running = ps_basenames_checked();
-    restricted_in(&running, _budget.failure().is_none())
+    let mut result = restricted_in(&running, _budget.failure().is_none());
+    result.open = overlay_scan::open_before_the_exam(asked_for_already);
+    result
+}
+
+/// Whether the lists above ask for this program already.
+fn asked_for_already(file: &str) -> bool {
+    RESTRICTED
+        .iter()
+        .chain(CAPTURE_TOOLS.iter())
+        .chain(remote_access::REMOTE_APPS.iter())
+        .any(|name| name.eq_ignore_ascii_case(file))
 }
 
 /// The in-exam scan: restricted apps plus remote viewing started after entry
@@ -1839,6 +1940,13 @@ fn restricted_in(running: &[String], scan_complete: bool) -> ProcessScanResult {
         }
     }
 
+    // Tools made for hidden help, by bundle id and by file name.
+    for name in overlay_scan::tools_to_close() {
+        if !found.contains(&name) {
+            found.push(name);
+        }
+    }
+
     // Chat apps are listed separately and never affect `clean`.
     let mut advisory: Vec<String> = Vec::new();
     for &name in ADVISORY.iter() {
@@ -1853,6 +1961,7 @@ fn restricted_in(running: &[String], scan_complete: bool) -> ProcessScanResult {
         clean: found.is_empty() && scan_complete,
         found,
         advisory,
+        open: None,
     }
 }
 
@@ -2254,14 +2363,13 @@ fn home_dir() -> Option<std::path::PathBuf> {
     std::env::var("HOME").ok().map(std::path::PathBuf::from)
 }
 
-/// Query the TCC database for apps that have been granted `kTCCServiceScreenCapture`.
+/// The apps in the user's own privacy database that may capture the screen.
 ///
-/// Returns bundle IDs / process names of every app the user previously allowed to
-/// capture the screen. The caller cross-references this against RESTRICTED and the
-/// live process list to decide whether to block entry.
-///
-/// Returns an empty vec if the database cannot be opened (sandboxed builds without
-/// FDA will silently fail here, treat as unknown, not clean).
+/// Do not build a check on this: it is empty on a candidate's Mac. macOS keeps the
+/// grants for Screen Recording in the database of the whole system
+/// (`/Library/Application Support/com.apple.TCC`), not in this one, and an app can
+/// read neither without Full Disk Access, which is never asked for. An empty list
+/// says nothing about the Mac.
 pub fn apps_with_screen_capture_permission() -> Vec<String> {
     let Some(path) = home_dir().map(|h| h.join("Library/Application Support/com.apple.TCC/TCC.db"))
     else {

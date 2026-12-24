@@ -22,6 +22,9 @@ updater = ["dep:tauri-plugin-updater", "dep:plist", "dep:flate2", "dep:tar", "de
 # Updates from a server on this computer, for tests. A release build with it
 # does not compile. See src/updates/test_build.rs.
 updater-test-server = ["updater"]
+# End-to-end test builds only: lets a WebDriver client drive the page. A release
+# must never have it, see src/webview_automation.rs.
+webdriver = []
 
 [dependencies]
 # NOTE: the "devtools" feature is intentionally NOT enabled. Tauri turns

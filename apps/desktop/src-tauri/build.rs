@@ -54,7 +54,22 @@ const WINDOWS_APP_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" stand
 </assembly>
 "#;
 
+/// The `webdriver` feature opens the exam page to other programs, so a release
+/// must never contain it. The end-to-end tests drive an optimised build, which
+/// leaves the build profile unable to tell the two apart: the release workflows
+/// say what they are building instead.
+fn refuse_webdriver_in_a_release() {
+    println!("cargo:rerun-if-env-changed=AMS_RELEASE_BUILD");
+    let release = std::env::var("AMS_RELEASE_BUILD").as_deref() == Ok("1");
+    let webdriver = std::env::var_os("CARGO_FEATURE_WEBDRIVER").is_some();
+    assert!(
+        !(release && webdriver),
+        "the webdriver feature is for end-to-end test builds and must not be released"
+    );
+}
+
 fn main() {
+    refuse_webdriver_in_a_release();
     // Icon-only updates must rebuild the executable's embedded Windows resource.
     println!("cargo:rerun-if-changed=icons/icon.ico");
     // Loader-level DLL-hijack hardening: set the default search for the exe's

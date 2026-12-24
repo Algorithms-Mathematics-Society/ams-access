@@ -14,6 +14,12 @@ pub struct Moment {
     pub displays: u32,
     /// Screens that show the same picture as one of these.
     pub mirrored: u32,
+    /// Whether Windows is sure that those are there: a dock or a driver may claim
+    /// a screen that nobody has.
+    pub mirrored_for_certain: bool,
+    /// When the exam page last counted more than one display, on the clock of
+    /// `up_ms`. It records a second display itself.
+    pub page_saw_extra_ms: Option<u64>,
     /// Whether the session is shown on another computer.
     pub remote: bool,
 }
@@ -33,6 +39,7 @@ pub enum Change {
     Mirrored {
         before: u32,
         now: u32,
+        certain: bool,
     },
     RemoteStarted,
     RemoteEnded,
@@ -44,18 +51,53 @@ pub fn shown_again<T: PartialEq>(pictures: &[T]) -> u32 {
     pictures.iter().enumerate().filter(again).count() as u32
 }
 
+/// Connected screens, as far as a record is concerned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScreenCount {
+    pub connected: u32,
+    /// Those with a picture of their own. The exam page counts these.
+    pub active: u32,
+    pub mirrored: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenRecord {
+    /// The page records a second screen when it looks the next time. Record it here
+    /// only if the page did not look before the screen was gone again.
+    UnlessThePageDoes,
+    /// Nobody else notices it. `more`: a screen or a copy came, none went.
+    Now { more: bool },
+}
+
+/// Who records a change of the screens, so that one plug-in is one record.
+pub fn screen_record(before: ScreenCount, now: ScreenCount) -> ScreenRecord {
+    if before.active <= 1 && now.active > 1 {
+        return ScreenRecord::UnlessThePageDoes;
+    }
+    ScreenRecord::Now {
+        more: now.connected > before.connected
+            || now.active > before.active
+            || (now.mirrored && !before.mirrored),
+    }
+}
+
 /// Both clocks move in steps, so a small difference is no sleep.
 const ASLEEP_MS: u64 = 2_000;
 /// Modern Standby does not count as sleep for either clock, but no program runs
 /// meanwhile. A slow computer never lets a short pause get this long.
 const STOOD_STILL_MS: u64 = 30_000;
-/// While a display is plugged in, Windows reports every state in between.
-const SAME_COUNT: u32 = 3;
+/// While a display is plugged in, Windows reports every state in between. One look
+/// every 750 ms, so this is about five seconds.
+const SAME_COUNT: u32 = 7;
+/// How long before a count has settled the page can have seen it already.
+const SETTLES_IN_MS: u64 = 10_000;
 
 pub struct Surroundings {
     asleep_ms: u64,
     displays: Settling,
+    told_displays: Told,
     mirrored: Settling,
+    told_mirrored: Told,
     remote: bool,
 }
 
@@ -64,7 +106,9 @@ impl Surroundings {
         Self {
             asleep_ms: asleep(now),
             displays: Settling::from(now.displays),
+            told_displays: Told::from(now.displays),
             mirrored: Settling::from(0),
+            told_mirrored: Told::from(0),
             remote: now.remote,
         }
     }
@@ -85,21 +129,28 @@ impl Surroundings {
         }
         // 0 is no count of displays, and an unknown one at the start is nothing
         // to compare with.
-        if now.displays != 0 {
-            match self.displays.settle(now.displays) {
-                None | Some(0) => {}
-                Some(before) => changes.push(Change::Displays {
-                    before,
-                    now: now.displays,
-                }),
-            }
+        if now.displays != 0 && self.displays.settle(now.displays) == Some(0) {
+            self.told_displays = Told::from(now.displays);
         }
-        if let Some(before) = self.mirrored.settle(now.mirrored) {
-            changes.push(Change::Mirrored {
-                before,
-                now: now.mirrored,
-            });
-        }
+        let page = Page::Records {
+            saw_extra: now.page_saw_extra_ms,
+        };
+        let told = self
+            .told_displays
+            .follow(self.displays.count, now.up_ms, page);
+        changes.extend(
+            told.into_iter()
+                .map(|(before, now)| Change::Displays { before, now }),
+        );
+        self.mirrored.settle(now.mirrored);
+        let told = self
+            .told_mirrored
+            .follow(self.mirrored.count, now.up_ms, Page::CannotSee);
+        changes.extend(told.into_iter().map(|(before, count)| Change::Mirrored {
+            before,
+            now: count,
+            certain: now.mirrored_for_certain,
+        }));
         if std::mem::replace(&mut self.remote, now.remote) != now.remote {
             changes.push(if now.remote {
                 Change::RemoteStarted
@@ -108,6 +159,77 @@ impl Surroundings {
             });
         }
         changes
+    }
+}
+
+/// Who else records a change.
+#[derive(Clone, Copy)]
+enum Page {
+    CannotSee,
+    /// It counts the displays every ten seconds and records when there is a second
+    /// one, with a message to the candidate.
+    Records {
+        saw_extra: Option<u64>,
+    },
+}
+
+const PAGE_LOOKS_WITHIN_MS: u64 = 12_000;
+/// A plug that comes loose again and again is one episode.
+const SAME_EPISODE_MS: u64 = 60_000;
+
+/// Which changes of a count were recorded, so that one plug-in is one record.
+struct Told {
+    told: u32,
+    now: u32,
+    since_ms: u64,
+    quiet_until_ms: u64,
+}
+
+impl Told {
+    fn from(count: u32) -> Self {
+        Self {
+            told: count,
+            now: count,
+            since_ms: 0,
+            quiet_until_ms: 0,
+        }
+    }
+
+    /// `count` has settled. Returns what to record: before and after.
+    fn follow(&mut self, count: u32, now_ms: u64, page: Page) -> Vec<(u32, u32)> {
+        let mut records = Vec::new();
+        if count != self.now {
+            // The last chance for what is over now.
+            records.extend(self.record(now_ms, page, true));
+            self.now = count;
+            self.since_ms = now_ms;
+        }
+        records.extend(self.record(now_ms, page, false));
+        records
+    }
+
+    fn record(&mut self, now_ms: u64, page: Page, is_over: bool) -> Option<(u32, u32)> {
+        let (before, now) = (self.told, self.now);
+        if before == now {
+            return None;
+        }
+        if let (Page::Records { saw_extra }, true) = (page, before <= 1 && now > 1) {
+            if saw_extra.is_some_and(|at| at + SETTLES_IN_MS >= self.since_ms) {
+                self.told = now;
+                return None;
+            }
+            if !is_over && now_ms < self.since_ms + PAGE_LOOKS_WITHIN_MS {
+                return None;
+            }
+        }
+        if now_ms < self.quiet_until_ms {
+            return None;
+        }
+        if now < before {
+            self.quiet_until_ms = now_ms + SAME_EPISODE_MS;
+        }
+        self.told = now;
+        Some((before, now))
     }
 }
 
@@ -162,6 +284,8 @@ mod tests {
                 awake_ms: 600_000,
                 displays: 1,
                 mirrored: 0,
+                mirrored_for_certain: true,
+                page_saw_extra_ms: None,
                 remote: false,
             };
             Self {
@@ -174,6 +298,30 @@ mod tests {
             self.now.up_ms += ms;
             self.now.awake_ms += ms;
             self.watch.look(self.now, ms)
+        }
+    }
+
+    #[test]
+    fn a_second_screen_is_recorded_by_the_page_and_everything_else_here() {
+        let screens = |connected, active, mirrored| ScreenCount {
+            connected,
+            active,
+            mirrored,
+        };
+        let one = screens(1, 1, false);
+        let two = screens(2, 2, false);
+        let copy = screens(2, 1, true);
+        for (before, now, record) in [
+            (one, two, ScreenRecord::UnlessThePageDoes),
+            (copy, two, ScreenRecord::UnlessThePageDoes),
+            // The page counts one screen, or has said it already.
+            (one, copy, ScreenRecord::Now { more: true }),
+            (two, screens(3, 3, false), ScreenRecord::Now { more: true }),
+            (two, copy, ScreenRecord::Now { more: true }),
+            (two, one, ScreenRecord::Now { more: false }),
+            (copy, one, ScreenRecord::Now { more: false }),
+        ] {
+            assert_eq!(screen_record(before, now), record, "{before:?} {now:?}");
         }
     }
 
@@ -218,44 +366,90 @@ mod tests {
         assert_eq!(computer.pause(TICK), []);
     }
 
+    impl Computer {
+        /// Everything recorded while the count stays like this.
+        fn with_displays(&mut self, displays: u32, secs: u64) -> Vec<Change> {
+            self.now.displays = displays;
+            (0..secs * 1_000 / TICK)
+                .flat_map(|_| self.pause(TICK))
+                .collect()
+        }
+    }
+
+    const PLUGGED: Change = Change::Displays { before: 1, now: 2 };
+    const UNPLUGGED: Change = Change::Displays { before: 2, now: 1 };
+
     #[test]
     fn a_display_is_reported_when_it_stays() {
         let mut computer = Computer::new();
-        let mut look = |displays| {
-            computer.now.displays = displays;
-            computer.pause(TICK)
-        };
         // Plugging in: gone, two, one, and then two for good.
-        for displays in [0, 2, 1, 2, 2] {
-            assert_eq!(look(displays), []);
+        for displays in [0, 2, 1] {
+            assert_eq!(computer.with_displays(displays, 2), []);
         }
-        assert_eq!(look(2), [Change::Displays { before: 1, now: 2 }]);
-        assert_eq!(look(2), []);
-        for displays in [1, 1] {
-            assert_eq!(look(displays), []);
+        // The page has time to record it, and did not.
+        assert_eq!(computer.with_displays(2, 14), []);
+        assert_eq!(computer.with_displays(2, 14), [PLUGGED]);
+        assert_eq!(computer.with_displays(2, 300), []);
+        assert_eq!(computer.with_displays(1, 4), []);
+        assert_eq!(computer.with_displays(1, 4), [UNPLUGGED]);
+    }
+
+    #[test]
+    fn a_display_the_page_has_recorded_is_not_recorded_twice() {
+        for before_it_settled in [true, false] {
+            let mut computer = Computer::new();
+            if before_it_settled {
+                computer.now.page_saw_extra_ms = Some(computer.now.up_ms + 1_000);
+            }
+            assert_eq!(computer.with_displays(2, 9), []);
+            if !before_it_settled {
+                computer.now.page_saw_extra_ms = Some(computer.now.up_ms);
+            }
+            assert_eq!(computer.with_displays(2, 60), []);
+            // That it is gone only this side notices. The page has long looked again.
+            assert_eq!(computer.with_displays(1, 9), [UNPLUGGED]);
+            // The next one is another record, when the page does not see it.
+            computer.with_displays(1, 120);
+            assert_eq!(computer.with_displays(2, 30), [PLUGGED]);
         }
-        assert_eq!(look(1), [Change::Displays { before: 2, now: 1 }]);
+    }
+
+    #[test]
+    fn a_display_that_is_gone_before_the_page_looks_is_recorded_all_the_same() {
+        let mut computer = Computer::new();
+        assert_eq!(computer.with_displays(2, 9), []);
+        assert_eq!(computer.with_displays(1, 9), [PLUGGED, UNPLUGGED]);
+    }
+
+    #[test]
+    fn a_loose_plug_is_one_episode() {
+        let mut computer = Computer::new();
+        let mut records = Vec::new();
+        for _ in 0..4 {
+            records.extend(computer.with_displays(2, 7));
+            records.extend(computer.with_displays(1, 7));
+        }
+        assert_eq!(records, [PLUGGED, UNPLUGGED]);
+        // In the end it stays, and that is recorded.
+        assert_eq!(computer.with_displays(2, 90), [PLUGGED]);
     }
 
     #[test]
     fn a_mirrored_screen_is_reported_also_when_it_was_there_before() {
         let mut computer = Computer::new();
         computer.now.mirrored = 1;
+        computer.now.mirrored_for_certain = false;
         computer.watch = Surroundings::new(computer.now);
-        assert_eq!(computer.pause(TICK), []);
-        assert_eq!(computer.pause(TICK), []);
-        assert_eq!(
-            computer.pause(TICK),
-            [Change::Mirrored { before: 0, now: 1 }]
-        );
-        assert_eq!(computer.pause(TICK), []);
+        assert_eq!(computer.with_displays(1, 4), []);
+        let told = |before, now| Change::Mirrored {
+            before,
+            now,
+            certain: false,
+        };
+        assert_eq!(computer.with_displays(1, 4), [told(0, 1)]);
         computer.now.mirrored = 0;
-        assert_eq!(computer.pause(TICK), []);
-        assert_eq!(computer.pause(TICK), []);
-        assert_eq!(
-            computer.pause(TICK),
-            [Change::Mirrored { before: 1, now: 0 }]
-        );
+        assert_eq!(computer.with_displays(1, 4), []);
+        assert_eq!(computer.with_displays(1, 4), [told(1, 0)]);
     }
 
     #[test]

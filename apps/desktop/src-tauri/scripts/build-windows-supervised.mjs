@@ -104,7 +104,12 @@ export function main(args) {
       );
       const result = spawnSync(process.execPath, [cli, "build", "--config", config], {
         cwd: desktop,
-        env: { ...process.env, AMS_FIREWALL: "1", AMS_FIXED_WEBVIEW2_PATH: runtime },
+        env: {
+          ...process.env,
+          AMS_FIREWALL: "1",
+          AMS_FIXED_WEBVIEW2_PATH: runtime,
+          AMS_RELEASE_BUILD: "1",
+        },
         stdio: "inherit",
         shell: false,
       });

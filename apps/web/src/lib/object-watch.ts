@@ -88,11 +88,38 @@ export function drawForObjects(video: HTMLVideoElement, canvas: HTMLCanvasElemen
   return true;
 }
 
-/** A canvas on the page, its pixels in a worker. */
+/** Dark pictures are brought to this mean brightness (of 255), at most six times. */
+const BRIGHT_MEAN = 100;
+const BRIGHT_MOST = 6;
+
+/**
+ * The pixels of `canvas` as the detector gets them: a dark picture is made
+ * brighter. The canvas stays as the camera saw it, because staff get their
+ * picture from it. Not for the face detector: it finds fewer faces that way,
+ * the noise of the camera grows with the light.
+ */
+export function pixelsForObjects(canvas: HTMLCanvasElement): ImageData {
+  const image = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+  const { data } = image;
+  let sum = 0;
+  for (let i = 0; i < data.length; i += 4)
+    sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+  const times = Math.min(BRIGHT_MOST, BRIGHT_MEAN / Math.max(1, sum / (data.length / 4)));
+  if (times <= 1.2) return image;
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] *= times;
+    data[i + 1] *= times;
+    data[i + 2] *= times;
+  }
+  return image;
+}
+
+/** A canvas on the page, its pixels (from `pixelsForObjects`) in a worker. */
 export type ObjectInput = HTMLCanvasElement | ImageData;
 export type ObjectResult = {
   detections: Array<{
     categories?: Array<{ categoryName?: string; score?: number }>;
+    boundingBox?: { height: number };
   }>;
 };
 export type ObjectDetector = {
@@ -137,7 +164,26 @@ export async function loadObjectDetector(): Promise<ObjectDetector> {
     scoreThreshold: DETECT_THRESHOLD,
     maxResults: 8,
   });
-  return detector as unknown as ObjectDetector;
+  return {
+    detect: (input) =>
+      detector.detect("data" in input ? input : pixelsForObjects(input)) as ObjectResult,
+    close: () => detector.close(),
+  };
+}
+
+/** From this score, and this share of the picture's height, somebody is there.
+ * The height keeps a portrait on the wall from sitting the exam. */
+const PERSON_SCORE = 0.4;
+const PERSON_HEIGHT = 0.4;
+
+function personIn(result: ObjectResult, height: number): boolean {
+  return (result.detections ?? []).some(
+    ({ categories, boundingBox }) =>
+      (boundingBox?.height ?? 0) >= PERSON_HEIGHT * height &&
+      categories?.some(
+        ({ categoryName, score }) => categoryName === "person" && (score ?? 0) >= PERSON_SCORE
+      )
+  );
 }
 
 /** The highest-scoring watched object in one frame. */
@@ -166,6 +212,8 @@ export type ObjectFrame = {
    * score, which is a different problem from an empty list.
    */
   candidates: ObjectSample[];
+  /** Somebody is in the picture, whether or not the face can be seen. */
+  person: boolean;
 };
 
 /**
@@ -188,5 +236,9 @@ export async function sampleObjects(
   }
   candidates.sort((a, b) => b.score - a.score);
   const best = watchedObject(result);
-  return { found: best.label ? best : null, candidates: candidates.slice(0, 6) };
+  return {
+    found: best.label ? best : null,
+    candidates: candidates.slice(0, 6),
+    person: personIn(result, canvas.height),
+  };
 }

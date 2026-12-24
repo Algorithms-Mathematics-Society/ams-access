@@ -489,17 +489,16 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
-      # The system tests need an app that carries out commands. This is the
-      # program that was just built, linked once more with a page that does. It
-      # comes after the uploads and checks above, because it replaces their
-      # files. The release workflows never build it, which
-      # scripts/system-tests/probe-app/probe-app.test.mjs guards.
-      - name: Build the test app for the system tests
-        if: runner.os != 'Linux'
+      # The shipped program refuses remote control, so the system tests need one
+      # that does not. Only the feature differs; the page and all dependencies
+      # are the ones just built. After the installers, because it replaces
+      # target/release/ams-access.exe.
+      - name: Build the test program for the Windows system tests
+        if: runner.os == 'Windows'
         working-directory: apps/desktop
         run: >-
-          pnpm tauri build ${{ runner.os == 'macOS' && '--bundles app' || '--no-bundle' }}
-          --config ../../scripts/system-tests/probe-app/tauri.probe.conf.json
+          pnpm tauri build --no-bundle --features webdriver
+          --config ../../scripts/system-tests/windows/tauri.test-build.conf.json
 
       - name: Upload the Windows test program
         if: runner.os == 'Windows'
@@ -509,6 +508,17 @@ jobs:
           path: target/release/ams-access.exe
           if-no-files-found: error
           retention-days: 1
+
+      # macOS has no WebDriver for the system web view. This is the program that
+      # was just built, linked once more with a page that carries out the
+      # commands of the system tests. The release workflows never build it, which
+      # scripts/system-tests/probe-app/probe-app.test.mjs guards.
+      - name: Build the test app for the macOS system tests
+        if: runner.os == 'macOS'
+        working-directory: apps/desktop
+        run: >-
+          pnpm tauri build --bundles app
+          --config ../../scripts/system-tests/probe-app/tauri.probe.conf.json
 
       - name: Collect the macOS apps
         if: runner.os == 'macOS'
@@ -746,6 +756,24 @@ jobs:
       - name: Unpack the test app
         run: tar -xzf build/test-app.tar.gz -C build
 
+      # The app asks for the camera when it starts. macOS puts that question to
+      # the program that started the app, here the runner's own service, and
+      # nobody can answer it. While it is open, no pointer reaches the exam.
+      # The runner image has already allowed that service other things: copy that.
+      - name: Answer the camera question for the runner
+        run: |
+          user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          columns="client_type, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, flags"
+          sudo sqlite3 "$user" "
+            ATTACH '/Library/Application Support/com.apple.TCC/TCC.db' AS system;
+            INSERT OR REPLACE INTO main.access (service, client, auth_value, $columns)
+              SELECT 'kTCCServiceCamera', client, 2, $columns FROM (
+                SELECT * FROM system.access WHERE client LIKE '%hosted-compute-agent%'
+                UNION ALL SELECT * FROM main.access WHERE client LIKE '%hosted-compute-agent%')
+              GROUP BY client;
+            SELECT service, client, auth_value FROM main.access WHERE service = 'kTCCServiceCamera';"
+          sudo killall tccd || true
+
       - name: Start, lock, crash, relaunch and quit the app
         timeout-minutes: 18
         run: node scripts/system-tests/macos/app.mjs build/shipped.dmg "build/AMS Access.app"
@@ -802,7 +830,7 @@ jobs:
           retention-days: 7
 
   system-windows-app:
-    # Starts the installed app on Windows, and takes it through a lockdown.
+    # Starts the installed app on Windows and drives its own page.
     needs: bundle-smoke
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: windows-latest

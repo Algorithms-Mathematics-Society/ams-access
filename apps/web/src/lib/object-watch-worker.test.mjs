@@ -24,7 +24,12 @@ async function worker(more) {
       loads++;
       return {
         detect: () => ({
-          detections: [{ categories: [{ categoryName: "cell phone", score: 0.6, index: 1 }] }],
+          detections: [
+            {
+              categories: [{ categoryName: "cell phone", score: 0.6, index: 1 }],
+              boundingBox: { originX: 1, height: 40 },
+            },
+          ],
         }),
       };
     },
@@ -56,7 +61,14 @@ test("a worker that can draw answers each picture by its number", async () => {
     {
       type: "result",
       id: 3,
-      result: { detections: [{ categories: [{ categoryName: "cell phone", score: 0.6 }] }] },
+      result: {
+        detections: [
+          {
+            boundingBox: { height: 40 },
+            categories: [{ categoryName: "cell phone", score: 0.6 }],
+          },
+        ],
+      },
     },
   ]);
 });

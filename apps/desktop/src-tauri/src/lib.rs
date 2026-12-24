@@ -3,6 +3,7 @@ mod boost_reference;
 mod cppref;
 mod event_recorder;
 mod event_store;
+mod exam_watch;
 mod held_events;
 #[cfg(any(target_os = "linux", test))]
 mod keyboard_probe;
@@ -14,6 +15,9 @@ mod linux_allowlist;
 mod linux_appimage_restart;
 #[cfg(target_os = "linux")]
 mod linux_display_backend;
+#[cfg(target_os = "linux")]
+#[cfg_attr(feature = "webdriver", allow(dead_code))]
+mod linux_library_loading;
 #[cfg(any(target_os = "linux", test))]
 mod linux_media_permission;
 #[cfg(target_os = "linux")]
@@ -33,6 +37,8 @@ mod network_probe;
 mod reference_navigation;
 mod shutdown;
 mod updates;
+#[cfg(not(feature = "webdriver"))]
+mod webview_automation;
 #[cfg(target_os = "windows")]
 mod windows_firewall;
 #[cfg(any(target_os = "windows", test))]
@@ -624,6 +630,10 @@ fn configure_event_stream_now(
     device_id: Option<String>,
     preserve_binding: bool,
 ) {
+    // Before the locks below: the watch asks for the binding while it is held.
+    if session_id.is_none() && !preserve_binding {
+        exam_watch::signed_out();
+    }
     let _scope = EVENT_RECORD_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -721,7 +731,14 @@ fn configure_event_stream_now(
 /// session before the window and lockdown are released (see
 /// `PROCTORING_WATCHERS_SILENCED`). Arming a session turns them back on.
 #[tauri::command]
-fn end_proctoring_watchers() {
+fn end_proctoring_watchers(app: tauri::AppHandle) {
+    end_proctoring_watchers_now(Some(&app));
+}
+fn end_proctoring_watchers_now(app: Option<&tauri::AppHandle>) {
+    // What is still open ends with the exam, so it is said before the silence.
+    if !watchers_silenced() {
+        exam_watch::finish(app);
+    }
     PROCTORING_WATCHERS_SILENCED.store(true, Ordering::SeqCst);
 }
 
@@ -1291,11 +1308,12 @@ fn write_proctoring_event(
     payload: serde_json::Value,
     ts: u64,
 ) -> Result<(), String> {
+    let (detail, payload) = exam_watch::with_tail(kind, detail, payload, ts);
     let digest = payload_digest(&payload);
-    let (seq, prev_hash, hash) = next_chain_link(ts, kind, detail, &digest);
+    let (seq, prev_hash, hash) = next_chain_link(ts, kind, &detail, &digest);
     let entry = ProctoringEventEntry {
         kind: kind.to_owned(),
-        detail: detail.to_owned(),
+        detail,
         ts,
         payload,
         seq,
@@ -1335,9 +1353,9 @@ fn execute_kiosk_action(
             platform_rs::windows::cover_display(exam_hwnd);
         }
         Action::ReassertAlwaysOnTop => {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_always_on_top(true);
-            }
+            // The window library does nothing when it believes the window is on
+            // top already.
+            platform_rs::windows::put_on_top(exam_hwnd);
         }
         Action::NudgeForeground => platform_rs::windows::set_exam_foreground(exam_hwnd),
         Action::Report {
@@ -1353,10 +1371,7 @@ fn execute_kiosk_action(
                 &detail,
                 serde_json::json!({ "severity": severity_str(severity), "source": "kiosk" }),
             );
-            let _ = app.emit(
-                "lockdown-event",
-                serde_json::json!({ "kind": event, "detail": detail }),
-            );
+            tell_page_about_lockdown(app, event, &detail);
         }
         Action::ResumeBannerAndReport {
             ever_locked,
@@ -1384,6 +1399,34 @@ fn execute_kiosk_action(
                 }),
             );
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn tell_page_about_lockdown(app: &tauri::AppHandle, event: &str, detail: &str) {
+    use tauri::Emitter;
+    let _ = app.emit(
+        "lockdown-event",
+        serde_json::json!({ "kind": event, "detail": detail }),
+    );
+}
+
+/// Does what the focus watch decided. What staff already read in another entry is only
+/// told to the page.
+#[cfg(target_os = "windows")]
+fn run_kiosk_action(
+    app: &tauri::AppHandle,
+    exam_hwnd: isize,
+    action: platform_rs::kiosk::Action,
+    leaving: &mut platform_rs::leaving::Leaving,
+) {
+    match &action {
+        platform_rs::kiosk::Action::Report { event, detail, .. }
+            if !leaving.has_to_be_recorded(event) =>
+        {
+            tell_page_about_lockdown(app, event, detail);
+        }
+        _ => execute_kiosk_action(app, exam_hwnd, action),
     }
 }
 
@@ -1415,20 +1458,33 @@ fn record_surroundings_change(app: &tauri::AppHandle, change: platform_rs::surro
             "display_configuration_changed",
             format!("Displays connected: {before} before, {now} now"),
             serde_json::json!({
-                "severity": if now > before { "high" } else { "info" },
+                "severity": if now > before { "warning" } else { "info" },
                 "before": before,
                 "now": now,
             }),
         ),
-        Change::Mirrored { before, now } => (
-            "display_configuration_changed",
-            format!("Screens that repeat the picture of another one: {before} before, {now} now"),
-            serde_json::json!({
-                "severity": if now > before { "high" } else { "info" },
-                "mirrored_before": before,
-                "mirrored": now,
-            }),
-        ),
+        Change::Mirrored {
+            before,
+            now,
+            certain,
+        } => {
+            let doubt = match certain {
+                true => "",
+                false => ". Windows is not sure that they are there",
+            };
+            let detail = format!(
+                "Screens that repeat the picture of another one: {before} before, {now} now{doubt}"
+            );
+            (
+                "display_configuration_changed",
+                detail,
+                serde_json::json!({
+                    "severity": if now > before && certain { "warning" } else { "info" },
+                    "mirrored_before": before,
+                    "mirrored": now,
+                }),
+            )
+        }
         Change::RemoteStarted => (
             "remote_session_started",
             "The exam is shown on another computer through Remote Desktop".to_owned(),
@@ -1965,14 +2021,18 @@ async fn checked_informational_probe<T: Send + 'static>(
 
 /// Scan running processes for known restricted applications.
 #[tauri::command]
-async fn scan_processes() -> Result<ProcessScanResult, String> {
+async fn scan_processes() -> Result<exam_watch::Scan, String> {
     // macOS, in the exam: a Screen Sharing or SSH session started after entry
     // counts too. Setup's Restricted apps step is unchanged.
     #[cfg(target_os = "macos")]
     if LOCKDOWN_ENGAGED.load(Ordering::SeqCst) {
-        return checked_informational_probe(platform_rs::macos::scan_processes_in_exam).await;
+        return checked_informational_probe(platform_rs::macos::scan_processes_in_exam)
+            .await
+            .map(exam_watch::Scan::new);
     }
-    checked_informational_probe(native_scan_processes).await
+    checked_informational_probe(native_scan_processes)
+        .await
+        .map(exam_watch::Scan::new)
 }
 
 fn native_scan_processes() -> ProcessScanResult {
@@ -1980,6 +2040,7 @@ fn native_scan_processes() -> ProcessScanResult {
         found: vec![],
         clean: true,
         advisory: vec![],
+        open: None,
     })
 }
 
@@ -2167,15 +2228,6 @@ fn check_screen_sharing() -> bool {
     false
 }
 
-/// Detect whether any active screen capture process or mechanism is present (Windows only).
-#[tauri::command]
-fn detect_screen_capture_active() -> bool {
-    #[cfg(target_os = "windows")]
-    return platform_rs::windows::detect_screen_capture();
-    #[cfg(not(target_os = "windows"))]
-    false
-}
-
 /// Read passive Windows hook-delivery evidence without installing a hook.
 #[tauri::command]
 fn get_windows_hook_diagnostics() -> Option<serde_json::Value> {
@@ -2190,14 +2242,16 @@ fn get_windows_hook_diagnostics() -> Option<serde_json::Value> {
 }
 
 /// Request best-effort Windows window display affinity; retain the legacy bool IPC.
+/// False where nothing was done, so also on every other system.
 #[tauri::command]
 fn apply_capture_protection(app: tauri::AppHandle) -> bool {
     #[cfg(target_os = "windows")]
     return request_windows_capture_protection(&app, "ipc_legacy").applied();
+    // Nothing here keeps a window out of a recording on the other systems.
     #[cfg(not(target_os = "windows"))]
     {
         let _ = app;
-        true
+        false
     }
 }
 
@@ -2414,10 +2468,8 @@ fn native_install_network_helper(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Return the list of apps that TCC has granted `kTCCServiceScreenCapture` on macOS.
-///
-/// The frontend cross-references this with RESTRICTED + the live process scan.
-/// An empty vec on non-macOS is not a signal, only macOS uses TCC.
+/// Not used, and no evidence: an empty list is the usual answer on a Mac too, see
+/// `apps_with_screen_capture_permission`.
 #[tauri::command]
 fn get_screen_capture_permitted_apps() -> Vec<String> {
     #[cfg(target_os = "macos")]
@@ -2846,7 +2898,8 @@ fn get_security_environment() -> SecurityEnvironment {
     return SecurityEnvironment {
         os: "linux".to_string(),
         display_server: platform_rs::linux::detect_display_server(),
-        ld_preload_injection: platform_rs::linux::check_ld_preload().is_some(),
+        ld_preload_injection: platform_rs::linux::check_ld_preload().is_some()
+            || linux_library_loading::preload_stayed(),
         ptrace_scope: platform_rs::linux::check_ptrace_scope(),
     };
 
@@ -3298,6 +3351,15 @@ fn keyboard_hook_event(
 fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
     // Capture affinity is advisory; log and publish its result even without an HWND.
     request_windows_capture_protection(app, "monitor_start");
+    let policies = platform_rs::windows::other_policies();
+    if !policies.is_empty() {
+        record_watcher_event(
+            Some(app),
+            "webview_policy_present",
+            "Policies on this computer change the webview of the exam",
+            serde_json::json!({ "severity": "low", "policies": policies }),
+        );
+    }
     let kept = platform_rs::windows::take_kept_settings();
     if !kept.is_empty() {
         record_watcher_event(
@@ -3363,6 +3425,10 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                 let start = std::time::Instant::now();
                 let mut state = platform_rs::kiosk::KioskState::default();
                 let mut hook_health = platform_rs::windows::KeyboardHookHealth::Ready;
+                let mut windows = platform_rs::windows::WindowWatch::new(hwnd_raw);
+                let mut leaving = platform_rs::leaving::Leaving::default();
+                let mut looks = 0u32;
+                let mut away = false;
                 let mut around = platform_rs::surroundings::Surroundings::new(
                     platform_rs::windows::surroundings(),
                 );
@@ -3382,16 +3448,11 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                     }
                     let (exam_fg, fg_null, fg_hwnd, fg_secure, fg_proc) =
                         platform_rs::windows::observe_foreground(hwnd_raw);
-                    let (is_fs, is_aot) = app_handle
+                    let is_fs = app_handle
                         .get_webview_window("main")
-                        .map(|w| {
-                            (
-                                w.is_fullscreen().unwrap_or(true)
-                                    && platform_rs::windows::exam_covers_display(hwnd_raw),
-                                w.is_always_on_top().unwrap_or(true),
-                            )
-                        })
-                        .unwrap_or((true, true));
+                        .map(|w| w.is_fullscreen().unwrap_or(true))
+                        .unwrap_or(true)
+                        && platform_rs::windows::exam_covers_display(hwnd_raw);
                     let input = platform_rs::kiosk::TickInput {
                         now_ms,
                         exam_is_foreground: exam_fg,
@@ -3400,8 +3461,13 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         foreground_is_secure_system: fg_secure,
                         foreground_process: fg_proc,
                         is_fullscreen: is_fs,
-                        is_always_on_top: is_aot,
+                        is_always_on_top: platform_rs::windows::is_on_top(hwnd_raw),
                     };
+                    leaving.observed(&input);
+                    looks += 1;
+                    let was_away = std::mem::replace(&mut away, !exam_fg && !fg_null && !fg_secure);
+                    let seen = (looks.is_multiple_of(2) || (away && !was_away))
+                        .then(|| windows.look(now_ms, leaving.is_open()));
                     // Serialize the final ownership check and mutations with
                     // teardown. An earlier observation may outlive its session.
                     let owner = lockdown_lifecycle()
@@ -3415,6 +3481,14 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                     }
                     for change in changes {
                         record_surroundings_change(&app_handle, change);
+                    }
+                    if let Some(seen) = seen {
+                        windows.put(seen.order);
+                        leaving.looked(exam_watch::look(
+                            Some(&app_handle),
+                            seen.programs,
+                            seen.other_account,
+                        ));
                     }
                     let health = platform_rs::windows::keyboard_hook_health();
                     if health != hook_health {
@@ -3430,9 +3504,34 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         );
                         hook_health = health;
                     }
+                    let mut left = None;
                     for action in platform_rs::kiosk::decide(&mut state, input) {
-                        execute_kiosk_action(&app_handle, hwnd_raw, action);
+                        match &action {
+                            platform_rs::kiosk::Action::Report { event, .. }
+                                if leaving.has_to_wait(event) =>
+                            {
+                                left = Some(action);
+                            }
+                            _ => run_kiosk_action(&app_handle, hwnd_raw, action, &mut leaving),
+                        }
                     }
+                    drop(owner);
+                    // The exam was asked to come back; what is still in front of it now?
+                    let Some(left) = left else { continue };
+                    leaving.look_again(|open| {
+                        std::thread::sleep(platform_rs::leaving::BETWEEN);
+                        if platform_rs::windows::observe_foreground(hwnd_raw).0 {
+                            return None;
+                        }
+                        let seen = windows.look(start.elapsed().as_millis() as u64, open);
+                        let owner = lockdown_lifecycle()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        (owner.active && owner.generation == generation).then(|| {
+                            exam_watch::look(Some(&app_handle), seen.programs, seen.other_account)
+                        })
+                    });
+                    run_kiosk_action(&app_handle, hwnd_raw, left, &mut leaving);
                 }
             });
         }
@@ -3689,7 +3788,26 @@ fn webview_record_outcome(bound: bool) -> Result<(), String> {
 /// rather than needing a native probe per OS.
 #[tauri::command]
 fn count_monitors(window: tauri::Window) -> usize {
-    window.available_monitors().map(|m| m.len()).unwrap_or(1)
+    let count = window.available_monitors().map(|m| m.len()).unwrap_or(1);
+    // The page records a second one, so the native watch need not do it as well.
+    #[cfg(target_os = "macos")]
+    platform_rs::macos::page_counted_displays(count);
+    #[cfg(target_os = "linux")]
+    platform_rs::linux::page_counted_displays(count);
+    #[cfg(target_os = "windows")]
+    platform_rs::windows::page_counted_displays(count);
+    count
+}
+
+/// A second screen that the count of displays does not show: a copy of the only one,
+/// or one that is wireless or made by a program. For the display step of the setup,
+/// which says how to end it. None where there is none or nobody can say for sure.
+#[tauri::command]
+fn get_screen_hint() -> Option<serde_json::Value> {
+    #[cfg(target_os = "windows")]
+    return platform_rs::windows::screen_hint().and_then(|hint| serde_json::to_value(hint).ok());
+    #[cfg(not(target_os = "windows"))]
+    None
 }
 
 /// Return bounded persisted structured events for the current session.
@@ -4451,10 +4569,22 @@ fn finish_shutdown() {
 #[cfg(target_os = "windows")]
 fn webview_refusal() -> Option<String> {
     // `run` would panic out of sight if the runtime could not start.
-    let error = tauri::webview_version().err()?;
-    Some(format!(
-        "AMS Access could not start because Microsoft Edge WebView2 Runtime is missing or damaged ({error}).\n\nInstall AMS Access again, or install the WebView2 Runtime from Microsoft, then open AMS Access."
-    ))
+    if let Err(error) = tauri::webview_version() {
+        return Some(format!(
+            "AMS Access could not start because Microsoft Edge WebView2 Runtime is missing or damaged ({error}).\n\nInstall AMS Access again, or install the WebView2 Runtime from Microsoft, then open AMS Access."
+        ));
+    }
+    // Checked here and not in the page's environment check: a debugger
+    // controls the page, so the page cannot be the one to report it. Debug
+    // builds have developer tools anyway.
+    if cfg!(debug_assertions) {
+        return None;
+    }
+    platform_rs::windows::debugging_policy().map(|place| {
+        format!(
+            "AMS Access did not start because a Windows setting lets other programs control the exam page.\n\nRemove this registry value, or ask the person who manages this computer to do it, then open AMS Access:\n{place}"
+        )
+    })
 }
 
 /// WebKit's own right-click menu offers Writing Tools (Proofread, Rewrite),
@@ -4550,6 +4680,11 @@ fn show_linux_message(text: &str) -> bool {
 }
 
 pub fn run() {
+    #[cfg(not(feature = "webdriver"))]
+    webview_automation::refuse();
+    // May start the app again, so before anything is opened or changed.
+    #[cfg(all(target_os = "linux", not(feature = "webdriver")))]
+    linux_library_loading::refuse();
     // Even the startup error below starts GTK.
     #[cfg(target_os = "linux")]
     {
@@ -4781,6 +4916,10 @@ pub fn run() {
             evaluate_session_readiness,
             start_secure_session,
             scan_processes,
+            get_screen_hint,
+            exam_watch::note_programs_still_open,
+            exam_watch::get_check_coverage,
+            exam_watch::ask_program_to_close,
             open_external_url,
             enable_keyboard_intercept,
             disable_keyboard_intercept,
@@ -4818,7 +4957,6 @@ pub fn run() {
             network_helper_outdated,
             network_login_page,
             install_network_helper,
-            detect_screen_capture_active,
             apply_capture_protection,
             get_windows_capture_protection_status,
             get_windows_hook_diagnostics,
@@ -4909,6 +5047,8 @@ pub fn run() {
                         }
                         linux_screen_edges::keep_usable(&wv.inner());
                         linux_touchpad::keep_page_size(&wv.inner());
+                        #[cfg(not(feature = "webdriver"))]
+                        linux_library_loading::switch_off_inspector_keys();
                         // This webview hosts only the app. Navigation and CSP provide
                         // the frame boundary: WebKitGTK 2.22 does not expose a
                         // permission request's originating frame/security origin.
@@ -5075,6 +5215,17 @@ pub fn run() {
                     }
                 });
 
+                // For staff only: the page is not told and shows nothing.
+                let handle = app.handle().clone();
+                platform_rs::macos::set_lockdown_record_callback(move |kind, detail, evidence| {
+                    record_watcher_event(Some(&handle), kind, detail, evidence);
+                });
+
+                let handle = app.handle().clone();
+                platform_rs::macos::set_look_callback(move |look, other_account| {
+                    exam_watch::look(Some(&handle), look, other_account)
+                });
+
                 // Sleep during an exam (lid closed, power key, Apple menu) is a
                 // violation; the wake after it is a notice with the time
                 // asleep, which the contest shows. Called on the main thread
@@ -5121,6 +5272,17 @@ pub fn run() {
                         serde_json::json!({ "kind": kind, "detail": detail }),
                     );
                 });
+
+                // For staff only: the page is not told and shows nothing.
+                let handle = app.handle().clone();
+                platform_rs::linux::set_lockdown_record_callback(move |kind, detail, evidence| {
+                    record_watcher_event(Some(&handle), kind, detail, evidence);
+                });
+                let handle = app.handle().clone();
+                platform_rs::linux::set_look_callback(move |look, other_account| {
+                    exam_watch::look(Some(&handle), look, other_account)
+                });
+                platform_rs::linux::set_closed_program_callback(exam_watch::closed_by_app);
             }
             let _ = app;
             Ok(())
@@ -5675,7 +5837,7 @@ mod event_integration_tests {
         let recorded = std::cell::Cell::new(0);
         PROCTORING_WATCHERS_SILENCED.store(false, Ordering::SeqCst);
         when_watching(|| recorded.set(recorded.get() + 1));
-        end_proctoring_watchers();
+        end_proctoring_watchers_now(None);
         when_watching(|| recorded.set(recorded.get() + 1));
         assert_eq!(
             recorded.get(),
@@ -5936,7 +6098,7 @@ mod event_integration_tests {
         let _globals = uploader_globals();
         PROCTORING_WATCHERS_SILENCED.store(false, Ordering::SeqCst);
         assert!(!watchers_silenced());
-        end_proctoring_watchers();
+        end_proctoring_watchers_now(None);
         assert!(watchers_silenced());
         // Disarming (Leave, sign-out) does not wake them.
         configure_event_stream_now(String::new(), None, None, None, false);
@@ -5944,6 +6106,25 @@ mod event_integration_tests {
         arm("https://exam.invalid", "next-sitting");
         assert!(!watchers_silenced());
         configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
+    #[test]
+    fn signing_out_drops_what_a_setup_noted() {
+        let _globals = uploader_globals();
+        let note = || {
+            let programs = serde_json::json!([
+                { "key": "chrome", "place": "behind", "asked": "asked_to_close", "tries": 2 }
+            ]);
+            exam_watch::note_programs_still_open(serde_json::from_value(programs).unwrap());
+        };
+        note();
+        configure_event_stream_now(String::new(), None, None, None, true);
+        assert_eq!(exam_watch::noted(), 1, "the same person goes on");
+        arm("https://exam.invalid", "this-sitting");
+        assert_eq!(exam_watch::noted(), 1, "it waits for the first look");
+        configure_event_stream_now(String::new(), None, None, None, false);
+        assert_eq!(exam_watch::noted(), 0);
         EVENT_DRAINS.lock().unwrap().clear();
     }
 

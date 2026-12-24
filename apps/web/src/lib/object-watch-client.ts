@@ -1,5 +1,6 @@
 import {
   loadObjectDetector,
+  pixelsForObjects,
   type ObjectDetector,
   type ObjectInput,
   type ObjectResult,
@@ -52,10 +53,7 @@ function detectorInWorker(start: () => WorkerLike): Promise<ObjectDetector> {
         detect: (input) =>
           new Promise((resolve, reject) => {
             if (gone) return reject(gone);
-            const frame =
-              "data" in input
-                ? input
-                : input.getContext("2d")!.getImageData(0, 0, input.width, input.height);
+            const frame = "data" in input ? input : pixelsForObjects(input);
             const id = next++;
             const late = setTimeout(() => stop("the detector did not answer"), DETECT_MS);
             waiting.set(id, {

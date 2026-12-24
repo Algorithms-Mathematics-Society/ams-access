@@ -143,6 +143,8 @@ jobs:
     env:
       WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
       UPDATE_MANIFEST: ${{ needs.release-gate.outputs.update_manifest }}
+      # build.rs then refuses the end-to-end test feature.
+      AMS_RELEASE_BUILD: "1"
 
     steps:
       - name: Checkout

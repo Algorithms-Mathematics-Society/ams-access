@@ -49,6 +49,41 @@ pub struct DisplayScan {
     pub has_wireless: bool, // a Miracast/virtual/wireless output present
 }
 
+/// What a computer says about its screens, before it is judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Screens {
+    /// Connected ones, copies of another one included. 0: the look failed.
+    pub connected: u32,
+    /// Those that show a picture of their own.
+    pub active: u32,
+    /// Some screen shows the same as another one.
+    pub mirrored: bool,
+    /// One of them is reached over the air or made by software.
+    pub wireless: bool,
+}
+
+impl Screens {
+    /// The one rule for screens: a single one that shows something is always fine,
+    /// however it is connected. That includes a closed laptop with a monitor, whose
+    /// own panel may still be listed. More than one, or a copy, is an extra screen.
+    ///
+    /// Whether an extra screen only warns or keeps someone out is not decided here:
+    /// `SessionPolicy` warns on a Mac, and a contest can set `display_policy` to
+    /// `block`. No contest does so by itself.
+    pub fn judge(self) -> DisplayScan {
+        let has_extra = self.active > 1 || self.mirrored;
+        DisplayScan {
+            count: if has_extra {
+                self.connected.max(self.active)
+            } else {
+                self.connected.min(1)
+            },
+            has_extra,
+            has_wireless: self.wireless && self.connected > 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProcessScanResult {
     /// Processes that make the device ineligible: screen share, screen
@@ -69,6 +104,23 @@ pub struct ProcessScanResult {
     /// talk: an older scan simply reports none.
     #[serde(default)]
     pub advisory: Vec<String>,
+    /// Listed programs that have a window and that the candidate is asked to save and
+    /// close. They never affect `clean` and never keep anyone out. `None`: this
+    /// system could not look, which is not the same as nothing open.
+    #[serde(default)]
+    pub open: Option<Vec<OpenProgram>>,
+}
+
+/// A program from the list in `platform_rs::program_watch` that is open before the
+/// exam. The words are those of the events for staff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenProgram {
+    pub key: String,
+    /// What people call it.
+    pub program: String,
+    pub category: String,
+    pub place: String,
+    pub over_exam: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1205,6 +1257,7 @@ mod tests {
                 found: vec![],
                 clean: true,
                 advisory: vec![],
+                open: None,
             }),
             external_displays: None,
             rdp_server: None,
@@ -1388,6 +1441,101 @@ mod tests {
             .expect("external display check present");
         assert_eq!(ext.outcome, CheckOutcome::Fail);
         assert!(ext.blocking);
+    }
+
+    fn mac_display_check(screens: Screens, refuse: bool) -> ReadinessCheck {
+        let mut policy = SessionPolicy::for_profile_with_platform(
+            EnforcementProfile::StrictContest,
+            Some("macos"),
+        );
+        for check in policy.checks.iter_mut() {
+            // What the page makes of a contest's `display_policy: block`.
+            if refuse && check.kind == CheckKind::ExternalDisplay {
+                check.required = true;
+                check.severity = BlockingSeverity::Block;
+            }
+        }
+        let mut state = passing_state();
+        state.platform = Some("macos".into());
+        state.external_displays = Some(screens.judge());
+        evaluate_readiness(&policy, Some("c1".into()), Some("d1".into()), &state)
+            .checks
+            .into_iter()
+            .find(|check| check.kind == CheckKind::ExternalDisplay)
+            .expect("external display check present")
+    }
+
+    const ONE_SCREEN: Screens = Screens {
+        connected: 1,
+        active: 1,
+        mirrored: false,
+        wireless: false,
+    };
+
+    #[test]
+    fn one_active_screen_is_always_fine() {
+        let closed_laptop_with_its_panel_listed = Screens {
+            connected: 2,
+            ..ONE_SCREEN
+        };
+        // The only screen of a Mac without one of its own.
+        let only_a_wireless_one = Screens {
+            wireless: true,
+            ..ONE_SCREEN
+        };
+        for screens in [
+            ONE_SCREEN,
+            closed_laptop_with_its_panel_listed,
+            only_a_wireless_one,
+        ] {
+            assert_eq!(screens.judge().count, 1);
+            for refuse in [false, true] {
+                let check = mac_display_check(screens, refuse);
+                assert_eq!(check.outcome, CheckOutcome::Pass, "{screens:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_extra_screen_warns_on_a_mac_and_is_refused_only_when_a_contest_says_so() {
+        let two = Screens {
+            connected: 2,
+            active: 2,
+            ..ONE_SCREEN
+        };
+        let mirrored = Screens {
+            active: 1,
+            mirrored: true,
+            ..two
+        };
+        // AirPlay and Sidecar: one more screen, or a copy that is only listed.
+        let airplay = Screens {
+            wireless: true,
+            ..two
+        };
+        let airplay_copy = Screens {
+            active: 1,
+            wireless: true,
+            ..two
+        };
+        for screens in [two, mirrored, airplay, airplay_copy] {
+            let today = mac_display_check(screens, false);
+            assert_eq!(today.outcome, CheckOutcome::Warn, "{screens:?}");
+            assert!(!today.blocking);
+            assert!(mac_display_check(screens, true).blocking, "{screens:?}");
+        }
+        assert_eq!(two.judge().count, 2);
+    }
+
+    #[test]
+    fn a_failed_look_at_the_screens_is_never_one_screen() {
+        let failed = Screens {
+            connected: 0,
+            active: 0,
+            ..ONE_SCREEN
+        };
+        assert_eq!(failed.judge().count, 0);
+        assert_eq!(mac_display_check(failed, false).outcome, CheckOutcome::Warn);
     }
 
     #[test]
@@ -1763,6 +1911,7 @@ mod tests {
                 found: vec![],
                 clean: true,
                 advisory: vec![],
+                open: None,
             }),
             external_displays: Some(DisplayScan {
                 count: 1,

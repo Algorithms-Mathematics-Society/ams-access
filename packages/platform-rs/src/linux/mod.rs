@@ -11,8 +11,14 @@ use std::time::{Duration, Instant};
 mod kde;
 mod kde_live;
 mod network_path;
+mod overlay_rules;
+mod overlay_scan;
+mod program_list;
+mod screens;
 pub mod touchpad;
+mod window_list;
 pub use network_path::network_path_warnings;
+pub use overlay_scan::{page_counted_displays, set_closed_program_callback, set_look_callback};
 
 static SHIELD_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SHIELD_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -206,6 +212,7 @@ pub fn scan_processes() -> ProcessScanResult {
                 found,
                 clean: false,
                 advisory: Vec::new(),
+                open: None,
             };
         }
     };
@@ -241,12 +248,19 @@ pub fn scan_processes() -> ProcessScanResult {
         }
     }
 
-    // `advisory` deliberately does not affect `clean`.
+    let (open, have_to_close) = overlay_scan::open_programs(SHIELD_ACTIVE.load(Ordering::SeqCst));
+    for listed in have_to_close {
+        if !found.iter().any(|name| name == listed.name) {
+            found.push(listed.name.to_string());
+        }
+    }
+    // Neither `advisory` nor `open` affects `clean`.
     let clean = found.is_empty() && _budget.failure().is_none();
     ProcessScanResult {
         found,
         clean,
         advisory,
+        open,
     }
 }
 
@@ -1423,18 +1437,26 @@ fn spawn_kill_shield(generation: u64) {
     let our_pid = std::process::id();
     std::thread::Builder::new()
         .name("ams-kill-shield".into())
-        .spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            if !shield_generation_active(generation) {
-                break;
-            }
-            for (_, pid) in scan_restricted_pids() {
-                if pid == our_pid || !shield_generation_active(generation) {
-                    continue;
+        .spawn(move || {
+            let mut closed = overlay_scan::Closed::default();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if !shield_generation_active(generation) {
+                    break;
                 }
-                let _ = std::process::Command::new("kill")
-                    .args(["-9", &pid.to_string()])
-                    .bounded_output();
+                let mut ending = HashMap::new();
+                for (name, pid) in scan_restricted_pids() {
+                    if pid == our_pid || !shield_generation_active(generation) {
+                        continue;
+                    }
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", &pid.to_string()])
+                        .bounded_output();
+                    ending.insert(pid, name);
+                }
+                for name in closed.round(ending) {
+                    overlay_scan::tell_closed(&name);
+                }
             }
         })
         .ok();
@@ -1589,6 +1611,27 @@ fn emit_lockdown_event(kind: &str, detail: &str) {
     }
 }
 
+type RecordCallback = Box<dyn Fn(&str, &str, serde_json::Value) + Send + Sync>;
+static RECORD_CALLBACK: OnceLock<RecordCallback> = OnceLock::new();
+
+/// Sink for what only staff read: written down with its evidence, never sent to
+/// the page. Same rules as the event callback.
+pub fn set_lockdown_record_callback<F>(callback: F)
+where
+    F: Fn(&str, &str, serde_json::Value) + Send + Sync + 'static,
+{
+    let _ = RECORD_CALLBACK.set(Box::new(callback));
+}
+
+fn emit_lockdown_record(kind: &str, detail: &str, evidence: serde_json::Value) {
+    eprintln!("AMS Access: {kind}: {detail}");
+    if let Some(callback) = RECORD_CALLBACK.get() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            callback(kind, detail, evidence)
+        }));
+    }
+}
+
 /// All visible X11 window IDs owned by `pid` (empty if xdotool fails). Checking
 /// the active window against the whole SET, not just one id, means a focus
 /// change to one of the app's OWN windows (a GTK file dialog, a WebKitGTK
@@ -1609,10 +1652,11 @@ fn our_window_ids(pid: &str) -> std::collections::HashSet<u64> {
 
 /// Spawn a native focus-loss watchdog (X11 only; no-op on Wayland or if xdotool
 /// is absent). Emits a `focus_loss` violation once per episode when the active
-/// window is none of the app's own windows. Detection only, the workspace
+/// window is none of the app's own windows, unless the overlay watch tells staff
+/// which program it was. Detection only, the workspace
 /// watchdog handles desktop-switch correction; this never steals focus back, so
 /// it can't fight a legitimate system modal.
-fn spawn_focus_watchdog(generation: u64) {
+fn spawn_focus_watchdog(generation: u64, asks: overlay_scan::Asks) {
     let session = detect_display_server();
     if !watchdogs_supported(&session) {
         // On Wayland this leaves the webview's own blur/visibilitychange
@@ -1643,8 +1687,10 @@ fn spawn_focus_watchdog(generation: u64) {
             // Debounce: emit only on the transition into "not focused", so a
             // sustained focus loss is one violation, not one per poll.
             let mut lost = false;
+            let mut had_it = std::time::Instant::now();
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
+                let asked_at = std::time::Instant::now();
                 if !shield_generation_active(generation) {
                     break;
                 }
@@ -1665,10 +1711,17 @@ fn spawn_focus_watchdog(generation: u64) {
                 if !ours.contains(&active) {
                     if !lost {
                         lost = true;
-                        emit_lockdown_event("focus_loss", "native_focus_lost");
+                        // One leaving is one entry: the one with the program, if staff
+                        // are told which it was.
+                        if !asks.left(had_it) {
+                            emit_lockdown_event("focus_loss", "native_focus_lost");
+                        }
                     }
                 } else {
-                    lost = false;
+                    if std::mem::take(&mut lost) {
+                        asks.back();
+                    }
+                    had_it = asked_at;
                 }
             }
         })
@@ -1688,7 +1741,7 @@ pub fn lock_desktop() -> bool {
         let generation = SHIELD_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         spawn_kill_shield(generation);
         spawn_workspace_watchdog(generation);
-        spawn_focus_watchdog(generation);
+        spawn_focus_watchdog(generation, overlay_scan::spawn_overlay_watch(generation));
     }
     active
 }

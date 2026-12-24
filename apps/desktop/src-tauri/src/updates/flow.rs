@@ -770,6 +770,9 @@ mod tests {
             while setting.flow.status().state == State::Downloading {
                 std::hint::spin_loop();
             }
+            // A computer that stood still meanwhile ends the download itself.
+            let status = setting.flow.status();
+            assert_eq!(status.state, State::Ready, "{:?}", status.reason);
             let flow = Arc::clone(&setting.flow);
             let install = spawn(async move { flow.install().await });
             let deadline = Instant::now() + Duration::from_secs(20);

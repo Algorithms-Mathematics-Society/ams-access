@@ -199,9 +199,8 @@ function effectContaining(fragment, bindings) {
   const js = ts.transpileModule(`const effect = ${effect};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  return new Function(...Object.keys(bindings), `${js}; return effect;`)(
-    ...Object.values(bindings)
-  );
+  const names = { mathBeforePaper: async () => {}, ...bindings };
+  return new Function(...Object.keys(names), `${js}; return effect;`)(...Object.values(names));
 }
 // The loader imports through "@/", so its two pure helpers are lifted out.
 const { isFirstEntry, patiently } = (() => {
@@ -355,7 +354,7 @@ test("paper loading and proctor acquisition effects return before any work when 
     "cameraSession.ensure()",
     '"count_monitors"',
     '"scan_processes"',
-    "const reportFocusLoss",
+    "const leave = createFocusLeave",
   ]) {
     const effect = effectContaining(fragment, { entryReady: false });
     assert.equal(effect(), undefined, fragment);

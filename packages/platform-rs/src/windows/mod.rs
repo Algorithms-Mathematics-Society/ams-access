@@ -1,5 +1,5 @@
 use crate::process_runner::{Budget, CommandDeadlineExt};
-use core_rs::exam::{CloseAppsResult, DisplayScan, KeyboardInterceptResult, ProcessScanResult};
+use core_rs::exam::{CloseAppsResult, KeyboardInterceptResult, ProcessScanResult};
 use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -13,11 +13,22 @@ mod hook_real_tests;
 mod hook_witness;
 pub mod instance;
 mod keyboard_policy;
+mod overlay_rules;
 mod power_request;
+mod program_identity;
+mod program_scan;
 mod registry_recovery;
+mod webview_policy;
+mod window_list;
+#[cfg(test)]
+mod window_real_tests;
+mod window_watch;
 pub use edge_gestures::block_edge_swipes;
 pub use hook_delivery::{DeliverySnapshot, DeliveryStatus};
+pub use program_scan::ask_program_to_close;
 pub use registry_recovery::RegistryLockdownStatus;
+pub use webview_policy::{debugging_policy, other_policies};
+pub use window_watch::{is_on_top, put_on_top, Seen, WindowWatch};
 
 thread_local! {
     static HOOK_CALLBACK_SESSION: std::cell::RefCell<Option<std::sync::Arc<hook_lifecycle::Session>>> = const { std::cell::RefCell::new(None) };
@@ -141,54 +152,6 @@ const RESTRICTED: &[&str] = &[
 /// on that strands a candidate who has done everything asked of them. They
 /// are recorded against the session so an invigilator can see them.
 const ADVISORY: &[&str] = &["discord.exe", "slack.exe", "whatsapp.exe", "telegram.exe"];
-
-/// Processes whose mere presence is sufficient to declare active screen capture.
-/// Game Bar and nvcontainer are intentionally absent: they are gated in
-/// detect_screen_capture() Layers 2 and 3 with additional registry checks to
-/// avoid false positives on gaming PCs.
-const CAPTURE_PROCESSES: &[&str] = &[
-    "obs64.exe",
-    "obs32.exe",
-    "obs.exe",
-    "bandicam.exe",
-    "fraps.exe",
-    "dxtory.exe",
-    "xsplit.broadcaster.exe",
-    "xsplit.gamecaster.exe",
-    "action.exe",
-    "medal.exe",
-    "loom.exe",
-    "flashback.exe",
-    "screenpresso.exe",
-    "sharex.exe",
-    "lightshot.exe",
-    "greenshot.exe",
-    "snagit32.exe",
-    "snagit64.exe",
-    "snagiteditor.exe",
-    "camtasia.exe",
-    "nvcapture.exe", // nvcapture = dedicated ShadowPlay capture service; no false positives
-    "discord.exe",
-    "zoom.exe",
-    "teams.exe",
-    "ms-teams.exe",
-    "skype.exe",
-    "parsec.exe",
-    "nomachine.exe",
-    // Remote-access / screen-share tools: presence here means a remote party can
-    // see the candidate's screen (a possible proctoring bypass). These are also in
-    // RESTRICTED (killed at lockdown) but were never *flagged* at readiness.
-    "teamviewer.exe",
-    "teamviewerhost.exe",
-    "anydesk.exe",
-    "vncviewer.exe",
-    "tvnviewer.exe",
-    "rustdesk.exe",
-    "mstsc.exe",
-    "webex.exe",
-    "remotedesktopmanager.exe",
-    "nxplayer.exe",
-];
 
 // ── Elevation check ───────────────────────────────────────────────────────────
 
@@ -399,10 +362,20 @@ pub fn scan_processes() -> ProcessScanResult {
     let programs = running_programs();
     let clean = programs.is_ok();
     let programs = programs.unwrap_or_default();
-    let found: Vec<String> = restricted_in(&programs)
+    let mut found: Vec<String> = restricted_in(&programs)
         .into_iter()
         .map(|p| p.name.trim_end_matches(".exe").to_string())
         .collect();
+    let others = clean.then(|| {
+        let during_the_exam = SHIELD_ACTIVE.load(Ordering::SeqCst);
+        program_scan::before_the_exam(
+            &programs,
+            |file| RESTRICTED.contains(&file),
+            during_the_exam,
+        )
+    });
+    let (tools, open) = others.map_or((Vec::new(), None), |it| (it.has_to_be_closed, it.open));
+    found.extend(tools);
     ProcessScanResult {
         clean: clean && found.is_empty(),
         found,
@@ -411,6 +384,7 @@ pub fn scan_processes() -> ProcessScanResult {
         // Deduplicated, because Discord alone is six processes and listing it
         // six times told a candidate nothing except that something was wrong.
         advisory: advisory_in(&programs),
+        open,
     }
 }
 
@@ -428,85 +402,10 @@ fn advisory_in(programs: &[(String, u32)]) -> Vec<String> {
     names
 }
 
-/// The names of all running programs in one text, to look for parts of names.
-fn running_names() -> String {
-    let programs = running_programs().unwrap_or_default();
-    let names: Vec<&str> = programs.iter().map(|(name, _)| name.as_str()).collect();
-    names.join("\n")
-}
-
-// ── Screen capture detection ──────────────────────────────────────────────────
-
-/// Multi-layer detection of active screen capture.
-///
-/// `apply_capture_protection()` requests display affinity for the exam window.
-/// This function is the detection layer for logging and UI warnings.
-pub fn detect_screen_capture() -> bool {
-    let _budget = Budget::new(std::time::Duration::from_secs(5));
-    let ps = running_names();
-
-    // Layer 1: known capture process is running
-    for name in CAPTURE_PROCESSES {
-        if ps.contains(*name) {
-            return true;
-        }
-    }
-
-    // Layer 2: Game Bar, only flag if it survived kill-shield AND DVR is still enabled.
-    // Game Bar processes are NOT in CAPTURE_PROCESSES (Layer 1) so this check is reachable.
-    // Rationale: gamebar.exe runs for GPU overlay on many gaming PCs; its presence alone
-    // is not a capture signal. DVR-enabled + running = active capture threat.
-    let gamebar_running = ps.contains("gamebarpresencewriter")
-        || ps.contains("gamebar")
-        || ps.contains("xboxgameoverlay");
-    if gamebar_running
-        && (reg_dword_nonzero(r"HKCU\System\GameConfigStore", "GameDVR_Enabled")
-            || reg_dword_nonzero(
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR",
-                "AppCaptureEnabled",
-            ))
-    {
-        return true;
-    }
-
-    // Layer 3: nvcontainer.exe, hosts many NVIDIA services (telemetry, driver IPC, etc.)
-    // Only flag when the dedicated ShadowPlay capture registry key is enabled.
-    if ps.contains("nvcontainer")
-        && reg_dword_nonzero(
-            r"HKCU\SOFTWARE\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS",
-            "Enabled",
-        )
-    {
-        return true;
-    }
-
-    false
-}
-
 mod capture_protection;
 pub use capture_protection::{
     apply_capture_protection, capture_protection_status, CaptureProtectionStatus,
 };
-
-// ── Registry helpers ──────────────────────────────────────────────────────────
-
-fn reg_dword_nonzero(key: &str, value: &str) -> bool {
-    let Ok(out) = hidden_command("reg")
-        .args(["query", key, "/v", value])
-        .bounded_output()
-    else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    if let Some(hex) = text.split("0x").nth(1) {
-        let part = hex.split_whitespace().next().unwrap_or("0");
-        return u64::from_str_radix(part, 16).unwrap_or(0) != 0;
-    }
-    false
-}
 
 // ── Sleep prevention ──────────────────────────────────────────────────────────
 
@@ -816,9 +715,8 @@ pub fn detect_remote_desktop() -> bool {
 
     // Method 3: Known third-party remote agents not already in RESTRICTED
     // (belt-and-suspenders, RESTRICTED kill-shield covers these too)
-    let ps = running_names();
-
-    for agent in &[
+    let programs = running_programs().unwrap_or_default();
+    const AGENTS: &[&str] = &[
         "teamviewer.exe",
         "teamviewerhost.exe",
         "anydesk.exe",
@@ -826,145 +724,18 @@ pub fn detect_remote_desktop() -> bool {
         "rustdesk.exe",
         "parsec.exe",
         "nomachine.exe",
-    ] {
-        if ps.contains(*agent) {
-            return true;
-        }
-    }
-
-    false
+    ];
+    // Whole names: a part of one also belongs to other programs.
+    let known = |(name, _): &(String, u32)| AGENTS.contains(&name.as_str());
+    programs.iter().any(known)
 }
 
 // ── External-display detection (F10) ──────────────────────────────────────────
 
-/// Resolve the attached monitor count, absorbing a transient failure.
-///
-/// `read` returns the raw `SM_CMONITORS` value (`<= 0` on failure). Returns the
-/// first positive count, or `0`, the "could not verify" sentinel, if every
-/// attempt fails. `backoff(attempt)` is invoked between attempts (real sleep in
-/// production, a no-op in tests). Pure: no Win32, so it is unit-testable.
-fn resolve_monitor_count(
-    attempts: u32,
-    mut read: impl FnMut() -> i32,
-    mut backoff: impl FnMut(u32),
-) -> u32 {
-    for attempt in 0..attempts {
-        let raw = read();
-        if raw > 0 {
-            return raw as u32;
-        }
-        if attempt + 1 < attempts {
-            backoff(attempt);
-        }
-    }
-    0
-}
-
-/// Probe the attached display topology.
-///
-/// `count` is the number of display monitors currently attached (a candidate
-/// running a second screen the proctor cannot see is a high-value cheating
-/// vector). `has_extra` is the must-have signal (`count > 1`). `has_wireless`
-/// is a best-effort bonus: it scans the active QueryDisplayConfig paths for a
-/// wireless/virtual output technology (Miracast, indirect-virtual, indirect-
-/// wired e.g. Spacedesk/iDisplay), which a plain monitor count can miss when a
-/// wireless sink mirrors rather than extends. Never panics; on any Win32 error
-/// the corresponding signal degrades to a conservative default.
-pub fn detect_external_displays() -> core_rs::exam::DisplayScan {
-    use std::time::Duration;
-    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
-
-    // 3 reads at ~0/200/400 ms, early-exit on the first positive count. A
-    // transient SM_CMONITORS == 0 (GPU TDR / hotplug debounce / RDP transition)
-    // settles in ~100-300 ms; the 200 ms spacing samples ACROSS that window
-    // rather than re-reading the same instant. All-fail leaves count == 0,
-    // the indeterminate sentinel (core-rs blocks it on strict Windows).
-    let count = resolve_monitor_count(
-        3,
-        || unsafe { GetSystemMetrics(SM_CMONITORS) },
-        |_| std::thread::sleep(Duration::from_millis(200)),
-    );
-
-    DisplayScan {
-        count,
-        has_extra: count > 1,
-        has_wireless: detect_wireless_display(),
-    }
-}
-
-/// Best-effort: true when an *active* display path uses a wireless or virtual
-/// output technology. Conservative, any QueryDisplayConfig failure returns
-/// false (we never manufacture a wireless signal we can't prove).
-fn detect_wireless_display() -> bool {
-    use windows::Win32::Devices::Display::{
-        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL,
-        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST,
-    };
-    active_paths().iter().any(|p| {
-        let tech = p.targetInfo.outputTechnology;
-        tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST
-            || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL
-            || tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED
-    })
-}
-
-/// How many screens show a picture that another screen shows as well. Windows
-/// counts such a group as one display.
-fn mirrored_screens() -> u32 {
-    let pictures: Vec<_> = active_paths()
-        .iter()
-        .map(|path| {
-            let source = &path.sourceInfo;
-            let adapter = source.adapterId;
-            (adapter.HighPart, adapter.LowPart, source.id)
-        })
-        .collect();
-    crate::surroundings::shown_again(&pictures)
-}
-
-/// One entry for every screen that shows a picture. Empty on any error.
-fn active_paths() -> Vec<windows::Win32::Devices::Display::DISPLAYCONFIG_PATH_INFO> {
-    use windows::Win32::Devices::Display::{
-        GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_MODE_INFO,
-        DISPLAYCONFIG_PATH_INFO, QDC_ONLY_ACTIVE_PATHS,
-    };
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-
-    unsafe {
-        let mut path_count: u32 = 0;
-        let mut mode_count: u32 = 0;
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
-            != ERROR_SUCCESS
-        {
-            return Vec::new();
-        }
-        if path_count == 0 {
-            return Vec::new();
-        }
-
-        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> =
-            vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
-        let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> =
-            vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
-
-        if QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut path_count,
-            paths.as_mut_ptr(),
-            &mut mode_count,
-            modes.as_mut_ptr(),
-            None,
-        ) != ERROR_SUCCESS
-        {
-            return Vec::new();
-        }
-
-        // QueryDisplayConfig may report fewer paths than the buffer it sized;
-        // honour the returned count so we don't read stale/zeroed entries.
-        paths.truncate(path_count as usize);
-        paths
-    }
-}
+mod displays;
+mod screen_rules;
+pub use displays::{detect_external_displays, page_counted_displays, screen_hint};
+pub use screen_rules::ScreenHint;
 
 // ── RDP server detection (F9) ─────────────────────────────────────────────────
 
@@ -2033,7 +1804,7 @@ mod advisory_tests {
 
 #[cfg(test)]
 mod restricted_process_tests {
-    use super::{is_restricted_name, CAPTURE_PROCESSES, RESTRICTED};
+    use super::{is_restricted_name, RESTRICTED};
 
     #[test]
     fn generic_nvidia_container_is_not_restricted_regardless_of_case() {
@@ -2041,7 +1812,6 @@ mod restricted_process_tests {
             assert!(!is_restricted_name(name), "{name} should not be restricted");
         }
         assert!(!RESTRICTED.contains(&"nvcontainer.exe"));
-        assert!(!CAPTURE_PROCESSES.contains(&"nvcontainer.exe"));
     }
 
     #[test]
@@ -2049,7 +1819,33 @@ mod restricted_process_tests {
         for name in ["nvcapture", "NvCapture", "nvsphelper64", "NVSPHELPER64"] {
             assert!(is_restricted_name(name), "{name} should be restricted");
         }
-        assert!(CAPTURE_PROCESSES.contains(&"nvcapture.exe"));
+    }
+
+    /// What blocks before the exam is told by name when it starts later.
+    #[test]
+    fn what_blocks_before_the_exam_is_on_the_shared_list() {
+        use crate::program_watch::list::{find, Named, System};
+        // These also run by themselves, as parts of Windows or of a graphics driver,
+        // or help somebody to type.
+        let left_out = [
+            "rdpclip.exe",
+            "nvcapture.exe",
+            "nvsphelper64.exe",
+            "gamebarpresencewriter.exe",
+            "gamebar.exe",
+            "xboxgameoverlay.exe",
+            "autohotkey.exe",
+            "autohotkey64.exe",
+        ];
+        for name in RESTRICTED {
+            let named = Named {
+                names: vec![name],
+                second_sign: true,
+                ..Named::default()
+            };
+            let listed = find(System::Windows, &named).filter(|listed| listed.confirmed);
+            assert_eq!(listed.is_none(), left_out.contains(name), "{name}");
+        }
     }
 
     #[test]
@@ -2350,49 +2146,28 @@ pub fn observe_foreground(exam_hwnd: isize) -> (bool, bool, isize, bool, Option<
     if fg == exam {
         return (true, false, exam_hwnd, false, None);
     }
-    let name = foreground_process_name(fg);
+    let path = program_identity::path_of(process_of(fg));
+    let name = path.as_deref().and_then(file_name);
     let secure = is_secure_or_system_process(name.as_deref());
-    (false, false, fg.0 as isize, secure, name)
+    // The name goes into a record, and that of a screen reader could tell about a
+    // disability.
+    let helper = path.is_some_and(|path| program_identity::may_be_a_helper(&path));
+    (
+        false,
+        false,
+        fg.0 as isize,
+        secure,
+        name.filter(|_| !helper),
+    )
 }
 
 /// Lowercased image file name (e.g. "chrome.exe") of the process owning `fg`.
 fn foreground_process_name(fg: windows::Win32::Foundation::HWND) -> Option<String> {
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    file_name(&program_identity::path_of(process_of(fg))?)
+}
 
-    let mut pid = 0u32;
-    unsafe {
-        GetWindowThreadProcessId(fg, Some(&mut pid));
-    }
-    if pid == 0 {
-        return None;
-    }
-
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
-    let mut buf = [0u16; 260];
-    let mut len = buf.len() as u32;
-    let res = unsafe {
-        QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-    };
-    let _ = unsafe { CloseHandle(handle) };
-    if res.is_err() {
-        return None;
-    }
-
-    let full = String::from_utf16_lossy(&buf[..len as usize]);
-    full.rsplit(['\\', '/'])
-        .next()
-        .map(|s| s.to_ascii_lowercase())
+fn file_name(path: &std::path::Path) -> Option<String> {
+    Some(path.file_name()?.to_string_lossy().to_lowercase())
 }
 
 /// Secure-desktop / login-UI / UAC processes we must NEVER fight for focus
@@ -2482,22 +2257,30 @@ fn display_and_window(
 
 /// What [`crate::surroundings`] compares from one look to the next.
 pub fn surroundings() -> crate::surroundings::Moment {
-    use windows::Win32::System::SystemInformation::GetTickCount64;
     use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetSystemMetrics, SM_CMONITORS, SM_REMOTESESSION,
     };
-    let up_ms = unsafe { GetTickCount64() };
+    let up_ms = up_ms();
     let mut awake = 0;
     // In units of 100 ns. Without an answer nothing counts as asleep.
     let known = unsafe { QueryUnbiasedInterruptTime(&mut awake) }.as_bool();
+    // Not between the two clocks: this can take a moment.
+    let (mirrored, mirrored_for_certain) = displays::copies();
     crate::surroundings::Moment {
         up_ms,
         awake_ms: if known { awake / 10_000 } else { up_ms },
         displays: unsafe { GetSystemMetrics(SM_CMONITORS) }.max(0) as u32,
-        mirrored: mirrored_screens(),
+        mirrored,
+        mirrored_for_certain,
+        page_saw_extra_ms: displays::page_saw_extra_ms(),
         remote: unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0,
     }
+}
+
+/// Milliseconds since the computer started, the time asleep included.
+fn up_ms() -> u64 {
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
 }
 
 /// One gentle attempt to pull the exam window to the foreground.
@@ -2630,44 +2413,5 @@ mod hidden_command_tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
-    }
-}
-
-#[cfg(test)]
-mod display_tests {
-    use super::resolve_monitor_count;
-
-    #[test]
-    fn first_positive_read_short_circuits() {
-        let mut calls = 0;
-        let count = resolve_monitor_count(
-            3,
-            || {
-                calls += 1;
-                2
-            },
-            |_| {},
-        );
-        assert_eq!(count, 2);
-        assert_eq!(calls, 1); // no further reads after a good one
-    }
-
-    #[test]
-    fn retries_absorb_a_transient_zero() {
-        let mut reads = [0, 0, 3].into_iter();
-        let count = resolve_monitor_count(3, || reads.next().unwrap(), |_| {});
-        assert_eq!(count, 3);
-    }
-
-    #[test]
-    fn persistent_failure_yields_zero_sentinel() {
-        let count = resolve_monitor_count(3, || 0, |_| {});
-        assert_eq!(count, 0);
-    }
-
-    #[test]
-    fn negative_reads_are_treated_as_failure() {
-        let count = resolve_monitor_count(2, || -1, |_| {});
-        assert_eq!(count, 0);
     }
 }

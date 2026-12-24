@@ -121,7 +121,8 @@ pub(super) fn should_block_key(kc: i64, flags: u64, policy: Policy) -> bool {
         VK_H if cmd => true,
         // Cmd+M (minimize)
         VK_M if cmd => true,
-        // Cmd+Space with any modifier: Spotlight, Finder search, Character Viewer
+        // Cmd+Space with any modifier: Spotlight, Finder search, Character Viewer,
+        // and with Shift, since macOS 27, a question to Siri about the screen
         VK_SPACE if cmd => true,
         // Option+Space and Fn+Space: the other Siri triggers. Siri sees the
         // hold from the first key-down, so the press itself is dropped (it
@@ -203,6 +204,7 @@ mod tests {
             (VK_LEFT, FLAG_CTRL),
             (VK_ESCAPE, FLAG_CMD | FLAG_OPT),
             (VK_SPACE, FLAG_CMD),
+            (VK_SPACE, FLAG_CMD | FLAG_SHIFT),
         ] {
             assert!(should_block_key(key, flags, Policy::default()));
         }

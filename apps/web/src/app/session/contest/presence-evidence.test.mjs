@@ -1,39 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { recordProctorSignal, setNativeStreamSession } from "./proctor-signal.ts";
-
-import {
-  PRESENCE_EVIDENCE_MAX_MS,
-  PRESENCE_EVIDENCE_MIN_MS,
-  nextPresenceEvidenceDelay,
-  presenceUnavailableEvent,
-} from "./presence-evidence.ts";
-
-test("no-stream evidence cadence stays within the presence sampling window", () => {
-  assert.equal(nextPresenceEvidenceDelay(0), PRESENCE_EVIDENCE_MIN_MS);
-  assert.equal(nextPresenceEvidenceDelay(0.5), 60_000);
-  assert.equal(nextPresenceEvidenceDelay(1), PRESENCE_EVIDENCE_MAX_MS);
-  assert.equal(nextPresenceEvidenceDelay(-10), PRESENCE_EVIDENCE_MIN_MS);
-  assert.equal(nextPresenceEvidenceDelay(10), PRESENCE_EVIDENCE_MAX_MS);
-  assert.equal(nextPresenceEvidenceDelay(Number.NaN), 60_000);
-});
-
-test("no-stream evidence states the missing measurement without claiming a face result", () => {
-  const event = presenceUnavailableEvent("contest-a");
-  assert.deepEqual(event, {
-    kind: "presence_unavailable",
-    detail: "periodic presence check unavailable: no camera stream",
-    payload: { contest_id: "contest-a", reason: "no_camera_stream" },
-  });
-  assert.equal("faces" in event.payload, false);
-  assert.equal("thumbnail" in event.payload, false);
-});
+import { eventClock, recordProctorSignal, setNativeStreamSession } from "./proctor-signal.ts";
+import { createStaffEvents } from "../../../lib/staff-events.ts";
 
 // Execute the actual owning effect so late-loader cleanup cannot drift from production.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { objectMonitorFailure } from "../../../lib/object-watch.ts";
 import { ObjectMonitorLost } from "../../../lib/object-watch-client.ts";
+import {
+  createCameraRules,
+  faceHidden,
+  LOOK_AGAIN_MS,
+  personWithin,
+  QUICK_LOOK_MS,
+} from "../../../lib/camera-rules.ts";
 import ts from "typescript";
 
 const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -50,14 +31,18 @@ const presenceEffect = ts.transpileModule(
 ).outputText;
 const flushPresence = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
+  await new Promise((done) => setImmediate(done));
 };
 
+let rooms = 0;
 function mountPresenceEffect(
   pendingKind,
   sessionIdRef = { current: "synthetic-session" },
-  presenceVideoRef = { current: null }
+  presenceVideoRef = { current: null },
+  more = {}
 ) {
   let resolveLoader, rejectLoader, cleanup, tick;
+  let again = null;
   const pending = new Promise((resolve, reject) => {
     resolveLoader = resolve;
     rejectLoader = reject;
@@ -82,6 +67,20 @@ function mountPresenceEffect(
       calls.close++;
     },
   };
+  const world = {
+    now: 1_800_000_000_000,
+    // The recorder counts by session: each room here is a new one.
+    session: `session-${++rooms}`,
+    face: null,
+    object: null,
+    person: false,
+    lookMs: 100,
+    trackMuted: false,
+    failFace: false,
+    failObject: null,
+    ...more,
+  };
+  const video = { play: async () => {}, srcObject: null, videoWidth: 128, videoHeight: 128 };
   const bridge = {
     core: {
       invoke: async (_command, event) => {
@@ -93,15 +92,23 @@ function mountPresenceEffect(
     useEffect(fn) {
       cleanup = fn();
     },
-    cameraStream: {},
+    cameraStream: { getVideoTracks: () => [{ muted: world.trackMuted }] },
+    isTrackDelivering: (track) => track.muted !== true,
+    isVideoRendering: () => true,
+    eventClock: () => ({ ms: world.now, clock: "server" }),
     contestId: "synthetic",
-    cameraEnabledRef: { current: true },
+    cameraEnabledRef: (world.cameraEnabledRef = { current: true }),
     document: {
       createElement(tag) {
         if (tag === "video") calls.videos++;
         return tag === "video"
-          ? { play: async () => {}, srcObject: null, videoWidth: 128, videoHeight: 128 }
-          : { getContext: () => ({ drawImage() {} }), toDataURL: () => null };
+          ? { ...video, readyState: 4 }
+          : {
+              width: 640,
+              height: 360,
+              getContext: () => ({ drawImage() {} }),
+              toDataURL: () => world.picture ?? null,
+            };
       },
     },
     keepPlaying() {},
@@ -111,29 +118,47 @@ function mountPresenceEffect(
     objectMonitorFailure,
     retirePreview() {},
     PRESENCE_SAMPLE_MS: 5000,
-    ANOMALY_STREAK: 3,
-    setTimeout(fn) {
+    createCameraRules,
+    faceHidden,
+    personWithin,
+    LOOK_AGAIN_MS,
+    QUICK_LOOK_MS,
+    setTimeout(fn, ms) {
+      if (ms === LOOK_AGAIN_MS) {
+        again = fn;
+        return 2;
+      }
       tick = fn;
       calls.scheduled++;
       return 1;
     },
-    clearTimeout() {},
+    clearTimeout(id) {
+      if (id === 2) again = null;
+    },
     window: { __TAURI__: bridge },
     console: { info() {} },
+    process: { env: { NODE_ENV: "production" } },
     sessionIdRef,
     sittingOverRef: { current: false },
-    // The real recorder: one record per signal, by the native spool.
-    recordProctorSignal,
-    signalDeps: () => (
-      setNativeStreamSession("session-1"),
-      {
-        bridge,
-        session: "session-1",
-        enqueue: (_session, event) => calls.queued.push({ event }),
-      }
-    ),
-    setObjectHint() {},
-    setPresenceStatus() {},
+    // The real events over the real recorder: one record, by the native spool.
+    staffEvents: (world.staff = createStaffEvents({
+      now: () => ({ ms: world.now, clock: "server" }),
+      ready: () => true,
+      checks: { camera: 5_000, face: 5_000, phone: 5_000 },
+      record: ({ sentence, ...event }) => {
+        setNativeStreamSession(world.session);
+        recordProctorSignal(
+          { ...event, detail: sentence },
+          {
+            bridge,
+            session: world.session,
+            enqueue: (_session, queued) => calls.queued.push({ event: queued }),
+          }
+        );
+      },
+    })),
+    setObjectHint: (label) => (calls.objectHint = label),
+    setPresenceStatus: (status) => (calls.shown = status),
     setFramingHint() {},
     loadPresenceDetector: () => (pendingKind === "presence" ? pending : Promise.resolve(face)),
     ObjectMonitorLost,
@@ -141,16 +166,43 @@ function mountPresenceEffect(
       pendingKind === "object" ? pending : Promise.resolve(object),
     samplePresence: async () => {
       calls.sample++;
-      return null;
+      if (world.failFace) throw Error("timed out");
+      return world.face && { faces: 1, thumbnail: null, framing: "ok", status: world.face };
     },
     drawForObjects: () => true,
     sampleObjects: () => {
       calls.objectSample++;
-      return null;
+      if (world.failObject) throw world.failObject;
+      world.now += world.lookMs;
+      return { candidates: [], found: world.object, person: world.person };
     },
   });
   return {
     calls,
+    world,
+    /** `count` ticks of the room, five seconds apart. */
+    async run(count) {
+      for (let i = 0; i < count; i++) {
+        world.now += 5_000;
+        tick();
+        await flushPresence();
+      }
+    },
+    /** The look that comes a second after a first suspicion, when one is planned. */
+    async lookAgain() {
+      const look = again;
+      again = null;
+      if (!look) return false;
+      world.now += LOOK_AGAIN_MS;
+      look();
+      await flushPresence();
+      return true;
+    },
+    /** What staff receive: kind, state, severity. */
+    told: (kind) =>
+      calls.events
+        .filter((event) => !kind || event.kind === kind)
+        .map(({ kind: name, payload }) => [name, payload.state, payload.severity]),
     tick: () => tick(),
     cleanup: () => cleanup(),
     resolve: () => resolveLoader(pendingKind === "presence" ? face : object),
@@ -165,13 +217,15 @@ for (const kind of ["presence", "object"]) {
     await flushPresence();
     h.cleanup();
     const sampled = h.calls.sample;
+    const objectSampled = h.calls.objectSample;
     const scheduled = h.calls.scheduled;
     h.resolve();
     await flushPresence();
     assert.equal(h.calls.dispose, 1);
-    assert.equal(h.calls.close, kind === "object" ? 1 : 0);
+    // The phone detector loads beside the face check, so it is there to close.
+    assert.equal(h.calls.close, 1);
     assert.equal(h.calls.sample, sampled);
-    assert.equal(h.calls.objectSample, 0);
+    assert.equal(h.calls.objectSample, objectSampled);
     assert.equal(h.calls.scheduled, scheduled);
   });
 }
@@ -250,28 +304,20 @@ for (const kind of ["presence", "object"]) {
     await flushPresence();
     // C-05: recorded once. The native spool uploads it, so the webview
     // queue must not carry a second copy to the same route.
-    assert.equal(h.calls.events.length, 1);
-    assert.equal(h.calls.queued.length, 0);
-    assert.equal(
-      h.calls.events[0].kind,
-      kind === "presence" ? "presence_monitor_unavailable" : "object_monitor_unavailable"
-    );
-    assert.equal(h.calls.events[0].payload.severity, "info");
-    if (kind === "object") {
-      assert.match(h.calls.events[0].detail, /synthetic model load failure/, "staff see why");
-      assert.equal(h.calls.events[0].payload.reason, "synthetic model load failure");
-    }
-    h.tick();
-    await flushPresence();
-    // C-05: recorded once. The native spool uploads it, so the webview
-    // queue must not carry a second copy to the same route.
-    assert.equal(h.calls.events.length, 1);
-    assert.equal(h.calls.queued.length, 0);
-    assert.equal(
-      h.calls.events[0].kind,
-      kind === "presence" ? "presence_monitor_unavailable" : "object_monitor_unavailable"
-    );
-    assert.equal(h.calls.events[0].payload.severity, "info");
+    const check = kind === "presence" ? "face" : "phone";
+    const once = () => {
+      assert.deepEqual(h.told(), [["check_unavailable", "start", "info"]]);
+      assert.equal(h.calls.queued.length, 0);
+      assert.equal(h.calls.events[0].payload.check, check);
+      assert.equal(h.calls.events[0].payload.reason, "start_failed");
+    };
+    once();
+    if (kind === "object")
+      assert.equal(h.calls.events[0].payload.error, "synthetic model load failure");
+    await h.run(100);
+    once();
+    // The other check goes on: one that cannot run does not stop both.
+    assert.ok(kind === "presence" ? h.calls.objectSample > 90 : h.calls.sample > 90);
     h.cleanup();
   });
   test(`${kind} late success after stream replacement releases only obsolete models`, async () => {
@@ -287,7 +333,7 @@ for (const kind of ["presence", "object"]) {
     old.resolve();
     await flushPresence();
     assert.equal(old.calls.dispose, 1);
-    assert.equal(old.calls.close, kind === "object" ? 1 : 0);
+    assert.equal(old.calls.close, 1);
     assert.equal(replacement.calls.dispose, 0);
     assert.equal(replacement.calls.close, 0);
     replacement.tick();
@@ -298,3 +344,174 @@ for (const kind of ["presence", "object"]) {
     assert.equal(replacement.calls.close, 1);
   });
 }
+
+const PHONE = { label: "cell phone", score: 0.6 };
+
+test("a phone is told at the second look that sees it, and is one start and one end", async () => {
+  const h = mountPresenceEffect(null, undefined, undefined, {
+    face: "presence_ok",
+    object: PHONE,
+    picture: "data:image/jpeg;base64,first",
+  });
+  await h.run(1);
+  assert.deepEqual(h.told(), []);
+  assert.equal(h.calls.objectHint, null, "the banner says that it will be flagged");
+  assert.equal(await h.lookAgain(), true);
+  assert.equal(h.calls.objectHint, "cell phone");
+  assert.equal(await h.lookAgain(), false, "nothing left to find out");
+  // Here the app may be killed: the start has gone out already, with its picture.
+  assert.deepEqual(h.told(), [["object_suspected", "start", "warning"]]);
+  assert.equal(h.calls.events[0].payload.thumbnail, "data:image/jpeg;base64,first");
+  await h.run(120);
+  assert.equal(h.calls.events.length, 1, "ten minutes on the desk, no row for each look");
+  h.world.object = { label: "cell phone", score: 0.9 };
+  h.world.picture = "data:image/jpeg;base64,clear";
+  await h.run(1);
+  h.world.object = null;
+  await h.run(13);
+  assert.deepEqual(h.told(), [
+    ["object_suspected", "start", "warning"],
+    ["object_suspected", "end", "info"],
+  ]);
+  assert.equal(h.calls.events[1].payload.thumbnail, "data:image/jpeg;base64,clear");
+  h.world.object = PHONE;
+  await h.run(2);
+  assert.equal(h.calls.events.length, 3, "a new one is told again");
+  h.cleanup();
+});
+
+test("nobody in the picture is told after three looks, as before, and once", async () => {
+  const h = mountPresenceEffect(null, undefined, undefined, { face: "face_missing" });
+  await h.run(2);
+  assert.deepEqual(h.told(), []);
+  await h.run(1);
+  assert.deepEqual(h.told(), [["face_missing", "start", "warning"]]);
+  await h.run(50);
+  assert.equal(h.calls.events.length, 1);
+  // Somebody else comes in while the first incident is open: that is another one.
+  h.world.face = "multiple_faces";
+  await h.run(3);
+  assert.deepEqual(h.told().at(-1), ["multiple_faces", "start", "warning"]);
+  h.world.face = "presence_ok";
+  await h.run(13);
+  assert.deepEqual(h.told().slice(2).sort(), [
+    ["face_missing", "end", "info"],
+    ["multiple_faces", "end", "info"],
+  ]);
+  h.cleanup();
+});
+
+test("a glance away is no event", async () => {
+  const h = mountPresenceEffect(null, undefined, undefined, { face: "presence_ok" });
+  for (let i = 0; i < 50; i++) {
+    h.world.face = "face_missing";
+    await h.run(2);
+    h.world.face = "presence_ok";
+    await h.run(1);
+  }
+  assert.deepEqual(h.told(), []);
+  h.cleanup();
+});
+
+test("the camera switched off is one start and one end, at the next look each", async () => {
+  const h = mountPresenceEffect(null, undefined, undefined, { face: "presence_ok" });
+  await h.run(3);
+  h.world.cameraEnabledRef.current = false;
+  await h.run(1);
+  assert.deepEqual(h.told(), [["check_unavailable", "start", "info"]]);
+  assert.equal(h.calls.events[0].payload.reason, "switched_off");
+  await h.run(500);
+  h.world.cameraEnabledRef.current = true;
+  await h.run(1);
+  assert.deepEqual(h.told(), [
+    ["check_unavailable", "start", "info"],
+    ["check_unavailable", "end", "info"],
+  ]);
+  h.cleanup();
+});
+
+test("a frozen camera and a face check without answers are told as checks, not as the person", async () => {
+  const h = mountPresenceEffect(null, undefined, undefined, { trackMuted: true });
+  await h.run(20);
+  assert.deepEqual(h.told(), [["check_unavailable", "start", "info"]]);
+  assert.equal(h.calls.events[0].payload.check, "camera");
+  assert.equal(h.calls.events[0].payload.reason, "stopped_answering");
+  h.cleanup();
+  const slow = mountPresenceEffect(null, undefined, undefined, { failFace: true });
+  await slow.run(20);
+  assert.deepEqual(slow.told(), [["check_unavailable", "start", "info"]]);
+  assert.equal(slow.calls.events[0].payload.check, "face");
+  slow.cleanup();
+});
+
+test("phone detection that is gone for good says so and ends no incident", async () => {
+  const h = mountPresenceEffect(null, undefined, undefined, {
+    face: "presence_ok",
+    object: PHONE,
+  });
+  await h.run(2);
+  h.world.failObject = new ObjectMonitorLost("worker gone");
+  await h.run(50);
+  assert.deepEqual(h.told(), [
+    ["object_suspected", "start", "warning"],
+    ["check_unavailable", "start", "info"],
+  ]);
+  h.cleanup();
+});
+
+test("a slow computer looks for the phone in its usual rhythm only", async () => {
+  const h = mountPresenceEffect(null, undefined, undefined, {
+    face: "presence_ok",
+    object: PHONE,
+    lookMs: QUICK_LOOK_MS + 1,
+  });
+  await h.run(1);
+  assert.equal(await h.lookAgain(), false);
+  await h.run(1);
+  assert.deepEqual(h.told(), [["object_suspected", "start", "warning"]]);
+  h.cleanup();
+});
+
+test("no look comes after the camera is gone", async () => {
+  const h = mountPresenceEffect(null, undefined, undefined, { object: PHONE });
+  await h.run(1);
+  h.cleanup();
+  assert.equal(await h.lookAgain(), false);
+});
+
+test("somebody who writes is not told to come back, and staff hear nothing", async () => {
+  const h = mountPresenceEffect(null, undefined, undefined, {
+    face: "face_missing",
+    person: true,
+  });
+  await h.run(50);
+  assert.equal(h.calls.shown, "presence_ok");
+  assert.deepEqual(h.told(), []);
+  // The chair is empty: as before.
+  h.world.person = false;
+  await h.run(1);
+  assert.equal(h.calls.shown, "face_missing");
+  await h.run(2);
+  assert.deepEqual(h.told(), [["face_missing", "start", "warning"]]);
+  h.cleanup();
+});
+
+test("without the object detector a missing face is told as it was before", async () => {
+  for (const [name, start, more] of [
+    ["it did not start", "object", {}],
+    ["it is still loading", "object", {}],
+    ["it fails at each look", null, { failObject: new Error("slow") }],
+    ["it is gone", null, { failObject: new ObjectMonitorLost("gone") }],
+  ]) {
+    const h = mountPresenceEffect(start, undefined, undefined, {
+      face: "face_missing",
+      person: true,
+      ...more,
+    });
+    if (name === "it did not start") h.reject();
+    await h.run(3);
+    assert.equal(h.calls.shown, "face_missing", name);
+    assert.deepEqual(h.told("face_missing"), [["face_missing", "start", "warning"]], name);
+    h.cleanup();
+  }
+});

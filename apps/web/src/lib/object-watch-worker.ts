@@ -34,7 +34,8 @@ self.onmessage = async (event: MessageEvent<{ id: number; frame: ImageData }>) =
       type: "result",
       id,
       result: {
-        detections: detections.map(({ categories }) => ({
+        detections: detections.map(({ categories, boundingBox }) => ({
+          boundingBox: boundingBox && { height: boundingBox.height },
           categories: categories?.map(({ categoryName, score }) => ({ categoryName, score })),
         })),
       },

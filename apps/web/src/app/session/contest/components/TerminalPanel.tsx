@@ -1,4 +1,5 @@
 import { dateTimeFormatter } from "@/lib/date-time-format";
+import { copyFromOutput, registerOutput } from "../clipboard-provenance";
 import type { CompilerDiagnostic } from "../compiler-diagnostics";
 import { attemptLanguageLabel } from "./language";
 import { memoryLabel } from "../memory-label";
@@ -226,6 +227,7 @@ export function TerminalPanel({
       gap={0}
       role="region"
       aria-label="Test results and custom cases"
+      onCopy={(event) => copyFromOutput(event.target, window.getSelection())}
       style={{
         height: terminalCollapsed ? "var(--spacing-10)" : `${outputHeightPercent}%`,
         minHeight: terminalCollapsed ? "var(--spacing-10)" : "calc(var(--spacing-10) * 3)",
@@ -793,7 +795,12 @@ const AttemptRow = memo(function AttemptRow({
                         <Text type="supporting" weight="medium">
                           Compiler output
                         </Text>
-                        <CodeBlock code={sub.compile_output} language="text" />
+                        <CodeBlock
+                          code={sub.compile_output}
+                          language="text"
+                          // Its button writes to the clipboard without an event.
+                          onCopy={() => registerOutput(sub.compile_output ?? "")}
+                        />
                       </VStack>
                     )}
                   {visibleTests.length === 0 && (

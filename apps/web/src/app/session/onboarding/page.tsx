@@ -75,6 +75,7 @@ import { Stage1_Fullscreen } from "./components/stages/Stage1_Fullscreen";
 import { Stage2_MonitorDetection } from "./components/stages/Stage2_MonitorDetection";
 import { Stage3_KeyboardLockdown } from "./components/stages/Stage3_KeyboardLockdown";
 import { Stage4_EnvironmentValidation } from "./components/stages/Stage4_EnvironmentValidation";
+import { DISPLAY_NOTE_ONLY, rememberAllowances } from "@/lib/contest-allowances";
 import { Stage5_RestrictedApps } from "./components/stages/Stage5_RestrictedApps";
 import { Stage7_CameraInit } from "./components/stages/Stage7_CameraInit";
 import { Stage8_FaceCalibration } from "./components/stages/Stage8_FaceCalibration";
@@ -630,6 +631,11 @@ export default function OnboardingPage() {
   );
   const cameraOverride = overrides.some(
     (o) => o.check_kind === "camera" && o.expires_at_ms > serverNow()
+  );
+  const programsOverride = overrides.some(
+    (o) =>
+      (o.check_kind === "restricted_apps" || o.check_kind === "remote_server") &&
+      o.expires_at_ms > serverNow()
   );
   const effectivePolicy = useMemo(
     () =>
@@ -1243,6 +1249,16 @@ export default function OnboardingPage() {
       setEntryProgress("Applying contest protection requirements");
       const lockdownConfig = freshIndex?.lockdown ?? null;
       const policy = contestPolicy(devicePlatform, lockdownConfig, liveOverrides, serverNow());
+      // The exam page must not hold against anybody what staff permitted here.
+      const liveGrants = liveOverrides.filter((grant) => grant.expires_at_ms > serverNow());
+      rememberAllowances(
+        localStorage,
+        contestId,
+        liveGrants
+          .map((grant): string => grant.check_kind)
+          .concat(lockdownConfig?.display_policy === "log_only" ? [DISPLAY_NOTE_ONLY] : []),
+        liveGrants
+      );
 
       // Locks the desktop, arms the keyboard intercept and applies egress
       // rules, all native, none of which exist in a browser. Skipped there
@@ -2254,7 +2270,13 @@ export default function OnboardingPage() {
                             <Stage4_EnvironmentValidation onPass={advancePass} />
                           )}
                           {currentStage === 5 && (
-                            <Stage5_RestrictedApps onPass={advancePass} onWarn={advanceWarn} />
+                            <Stage5_RestrictedApps
+                              onPass={advancePass}
+                              onWarn={advanceWarn}
+                              allowed={programsOverride}
+                              practice={dryRun}
+                              onOverridesChanged={setOverrides}
+                            />
                           )}
                           {currentStage === 6 && (
                             <Stage7_CameraInit

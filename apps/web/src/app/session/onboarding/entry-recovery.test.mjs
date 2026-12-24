@@ -1,3 +1,4 @@
+import { DISPLAY_NOTE_ONLY, rememberAllowances } from "../../../lib/contest-allowances.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -141,6 +142,9 @@ function fixture({ enumerateDevices, collectDeviceState, overrides = {} }) {
     setTimeout,
     ENTRY_TIMEOUT_MS: 75_000,
     serverNow: () => 0,
+    DISPLAY_NOTE_ONLY,
+    localStorage: { setItem: (key, value) => (state.allowances = [key, JSON.parse(value)]) },
+    rememberAllowances,
     noteStart: (...note) => (state.start = note),
     startSession: async () => {
       state.sessions += 1;

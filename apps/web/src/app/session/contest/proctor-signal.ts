@@ -5,12 +5,18 @@
  * the native spool, which ships everything recorded through the desktop
  * bridge, and the webview's own queue. A detector that wrote to both put the
  * same incident on the server twice, and the server counts every row.
+ *
+ * Every signal is one incident for staff. A sample that says nothing about the
+ * sitting is not recorded at all: it used to be uploaded and counted too, so a
+ * candidate's own paste stood among the incidents.
  */
+import { finishEvent, hexId, isoSeconds, type Severity } from "../../../lib/event-contract.ts";
+import { clockIsSynchronised, serverNow } from "../../../lib/proctor-api.ts";
 
 export type ProctorSignal = {
   kind: string;
-  /** Present when the signal is a claim about the sitting, not a routine sample. */
-  severity?: "info" | "warning" | "critical";
+  severity: Severity;
+  /** One plain sentence. The fields for the staff site are added to it here. */
   detail: string;
   evidence: Record<string, unknown>;
 };
@@ -25,6 +31,9 @@ let nativeSession: string | null = null;
 export function setNativeStreamSession(session: string | null): void {
   nativeSession = session;
 }
+/** Whether what the desktop side records reaches staff for this session. */
+export const nativeStreamArmed = (session: string | null): boolean =>
+  session !== null && nativeSession === session;
 
 /** How long a native write may take before the webview asks to take the signal. */
 export const NATIVE_WRITE_TIMEOUT_MS = 3000;
@@ -40,6 +49,59 @@ export const NATIVE_WRITE_GIVE_UP_MS = 15_000;
 
 const newEventId = () =>
   globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+/** New at each start of the app; the desktop side can name its own. */
+let run = hexId(6);
+export function setRun(id: unknown): void {
+  if (typeof id === "string" && /^[0-9a-f]{6}$/.test(id)) run = id;
+}
+export const currentRun = () => run;
+export const eventClock = () => ({
+  ms: serverNow(),
+  clock: clockIsSynchronised() ? ("server" as const) : ("device" as const),
+});
+
+// A page that reports without end hides everything else. The desktop side has
+// its own share. What is critical always goes out.
+const MAX_PER_KIND = 40;
+const MAX_ALL = 200;
+let sentFor = "";
+let sentAll = 0;
+const sentOfKind = new Map<string, number>();
+const dropped = new Set<unknown>();
+
+/** The bell rang for this session: nothing new is told about it. The end of what
+ * began goes out, and so does what is told late but happened before. */
+let closed: { session: string; at: number } | null = null;
+export function closeSignals(session: string | null): void {
+  if (closed?.session === session) return;
+  closed = session ? { session, at: Math.floor(eventClock().ms / 1000) * 1000 } : null;
+}
+function isAfterTheBell(session: string, { evidence }: ProctorSignal): boolean {
+  if (closed?.session !== session || evidence.state === "end") return false;
+  if (typeof evidence.at === "string" && Date.parse(evidence.at) < closed.at) return false;
+  // Its end is not told either.
+  if (evidence.episode) dropped.add(evidence.episode);
+  return true;
+}
+
+function hasRoom(session: string, { kind, severity, evidence }: ProctorSignal): boolean {
+  if (sentFor !== session) {
+    sentFor = session;
+    sentAll = 0;
+    sentOfKind.clear();
+    dropped.clear();
+  }
+  // Staff wait for the end of what they were told.
+  if (evidence.state === "end") return true;
+  const count = (sentOfKind.get(kind) ?? 0) + 1;
+  sentOfKind.set(kind, count);
+  sentAll += 1;
+  const room = count <= MAX_PER_KIND && sentAll <= MAX_ALL;
+  if (room || severity === "critical" || kind === "check_coverage") return true;
+  if (evidence.episode) dropped.add(evidence.episode);
+  return false;
+}
 
 /**
  * One incident, one record, one way to the server.
@@ -59,8 +121,7 @@ const newEventId = () =>
  * queued (unless that write then fails, or has not finished by
  * `NATIVE_WRITE_GIVE_UP_MS`). When the claim itself fails or hangs, or at
  * that give-up deadline, the webview queues anyway: a possible duplicate (the
- * server does not de-duplicate) is better than a lost signal. Routine
- * samples (no severity) have no webview copy and are never claimed.
+ * server does not de-duplicate) is better than a lost signal.
  */
 export function recordProctorSignal(
   signal: ProctorSignal,
@@ -76,9 +137,39 @@ export function recordProctorSignal(
   }
 ): void {
   const { session } = deps;
-  if (!session) return;
-  const { kind, severity, detail } = signal;
-  const evidence = { ...signal.evidence, client_event_id: (deps.newId ?? newEventId)() };
+  if (!session || isAfterTheBell(session, signal)) return;
+  // Of what was never told there is no end to tell.
+  if (signal.evidence.state === "end" && dropped.has(signal.evidence.episode)) return;
+  if (!hasRoom(session, signal)) {
+    // Said once for each kind.
+    const said = `${signal.kind} limit`;
+    if (sentOfKind.has(said)) return;
+    sentOfKind.set(said, 1);
+    signal = {
+      kind: "check_unavailable",
+      severity: "info",
+      detail: "There were very many events of one kind. Further ones of it are not reported.",
+      evidence: { check: "event_storage", reason: "limit_reached" },
+    };
+  }
+  write(signal, session, deps);
+}
+
+type SignalDeps = Parameters<typeof recordProctorSignal>[1];
+function write(signal: ProctorSignal, session: string, deps: SignalDeps): void {
+  const { kind, severity } = signal;
+  const { ms, clock } = eventClock();
+  const { detail, evidence } = finishEvent(kind, signal.detail, {
+    id: hexId(8),
+    episode: hexId(12),
+    state: "single",
+    at: isoSeconds(ms),
+    clock,
+    run,
+    ...signal.evidence,
+    severity,
+    client_event_id: (deps.newId ?? newEventId)(),
+  });
   // When it happened, not when a fallback got round to queueing it.
   const raisedAt = (deps.now ?? Date.now)();
   let settled = false;
@@ -89,37 +180,23 @@ export function recordProctorSignal(
     settled = true;
     clearTimeout(timer);
     clearTimeout(giveUp);
-    if (severity)
-      deps.enqueue(session, {
-        kind,
-        severity,
-        detail,
-        evidence,
-        occurred_at: new Date(raisedAt).toISOString(),
-      });
+    deps.enqueue(session, {
+      kind,
+      severity,
+      detail,
+      evidence,
+      occurred_at: new Date(raisedAt).toISOString(),
+    });
   };
-  // A routine sample (no severity) has no webview copy, so it is written
-  // natively even before the room's own configure resolves: setup armed the
-  // same session already, and an unbound write is refused, not uploaded.
-  if (!deps.bridge || (severity && nativeSession !== session)) return queue();
+  if (!deps.bridge || nativeSession !== session) return queue();
   const bridge = deps.bridge;
-  const write = () =>
+  const send = () =>
     bridge.core.invoke("log_proctoring_event", {
       kind,
       detail,
       timestamp: raisedAt,
-      payload: severity ? { ...evidence, severity } : evidence,
+      payload: evidence,
     });
-  if (!severity) {
-    // A routine sample has no webview copy: never claim it, or a slow write
-    // would be claimed by the webview, queued nowhere, and then refused.
-    try {
-      void write().catch(() => {});
-    } catch {
-      // No bridge after all: a routine sample is not worth a fallback.
-    }
-    return;
-  }
   giveUp = setTimeout(queue, deps.giveUpMs ?? NATIVE_WRITE_GIVE_UP_MS);
   timer = setTimeout(() => {
     if (settled) return;
@@ -146,7 +223,7 @@ export function recordProctorSignal(
     }
   }, deps.timeoutMs ?? NATIVE_WRITE_TIMEOUT_MS);
   try {
-    void write().then(() => {
+    void send().then(() => {
       settled = true;
       clearTimeout(timer);
       clearTimeout(giveUp);

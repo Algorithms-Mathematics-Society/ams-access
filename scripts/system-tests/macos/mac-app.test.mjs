@@ -3,7 +3,14 @@ import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { appProcesses, covers, crashReports, largestWindow, parseProcesses } from "./mac-app.mjs";
+import {
+  appProcesses,
+  bundleFiles,
+  covers,
+  crashReports,
+  largestWindow,
+  parseProcesses,
+} from "./mac-app.mjs";
 
 const PROGRAM = "/Applications/AMS Access.app/Contents/MacOS/ams-access";
 
@@ -57,4 +64,11 @@ test("finds only new crash reports of our programs", () => {
     file("ams-access-new.ips"),
     file("com.ams.access.networkhelper-new.ips"),
   ]);
+});
+
+test("an app folder holds its program and says its id", () => {
+  const made = bundleFiles("/tmp/x", "AMS Test Note", "org.ams.test");
+  assert.equal(made.program, "/tmp/x/AMS Test Note.app/Contents/MacOS/AMS Test Note");
+  assert.equal(made.info, "/tmp/x/AMS Test Note.app/Contents/Info.plist");
+  assert.match(made.plist, /<key>CFBundleIdentifier<\/key><string>org\.ams\.test<\/string>/);
 });

@@ -132,3 +132,38 @@ fn the_app_setup_and_the_tap_witness_are_used() {
         "before the web view exists"
     );
 }
+
+/// The watch over the windows uses only what every app may read. Asking for Screen
+/// Recording would put one more permission between a candidate and the exam, and
+/// without it the sharing state is zero for every honest window as well.
+#[test]
+fn the_overlay_watch_needs_no_permission_and_holds_up_nothing_else() {
+    let scan = include_str!("../src/macos/overlay_scan.rs");
+    for forbidden in [
+        "kCGWindowSharingState",
+        "kCGWindowOwnerName",
+        "kCGWindowName",
+        "ScreenCaptureAccess",
+        // An app is asked whether it has windows, never what is in them.
+        "AXTitle",
+        "AXURL",
+        "AXDocument",
+        "thread::spawn",
+    ] {
+        assert!(!scan.contains(forbidden), "{forbidden}");
+    }
+    // Another program can hang while it is asked. Bringing the exam back goes on.
+    let native = include_str!("../src/macos/mod.rs");
+    let watchdog = function(native, "spawn_space_watchdog");
+    position(&watchdog, "refocus_for_generation(");
+    assert!(!watchdog.contains("overlay_scan") && !watchdog.contains("asked"));
+    let watch = function(native, "spawn_program_watch");
+    position(&watch, "scanner.look()");
+    assert!(!watch.contains("refocus_for_generation(") && !watch.contains("quit_siri("));
+    // The limit holds for one object, so it is set where every question is asked.
+    let question = function(scan, "attribute");
+    assert!(
+        position(&question, "AXUIElementSetMessagingTimeout(element.0")
+            < position(&question, "AXUIElementCopyAttributeValue(element.0")
+    );
+}

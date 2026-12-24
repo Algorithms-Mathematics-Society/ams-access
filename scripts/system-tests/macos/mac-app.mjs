@@ -1,5 +1,14 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { alive, expect, run, until } from "../lib/process.mjs";
@@ -70,6 +79,7 @@ export async function runningApp(app = INSTALLED_APP) {
 
 let windowReader;
 let pointerProgram;
+let overlayProgram;
 
 /** Compile a program beside this file, once: run as a script it takes seconds each time. */
 async function compile(name) {
@@ -105,6 +115,53 @@ export async function pointer(action, { x, y }, to) {
   const off = Math.max(Math.abs(done.at.x - end.x), Math.abs(done.at.y - end.y));
   expect(off <= 2, `the pointer is not where it was moved: ${JSON.stringify({ x, y, to, done })}`);
   return done;
+}
+
+/** Compile the program that shows a window in front of everything. */
+export async function prepareOverlay() {
+  overlayProgram = await compile("overlay");
+}
+
+/** An app folder: what macOS and the exam app know a program by. */
+export function bundleFiles(folder, name, bundleId) {
+  const contents = path.join(folder, `${name}.app`, "Contents");
+  const plist = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<plist version="1.0"><dict>',
+    `<key>CFBundleExecutable</key><string>${name}</string>`,
+    `<key>CFBundleIdentifier</key><string>${bundleId}</string>`,
+    `<key>CFBundleName</key><string>${name}</string>`,
+    "<key>CFBundlePackageType</key><string>APPL</string>",
+    "</dict></plist>",
+  ].join("\n");
+  return {
+    app: path.join(folder, `${name}.app`),
+    program: path.join(contents, "MacOS", name),
+    info: path.join(contents, "Info.plist"),
+    plist,
+  };
+}
+
+/**
+ * Show that window from an app with this name and id. Another folder than a new
+ * temporary one is for programs that macOS keeps in a place of their own.
+ */
+export async function startOverlay(name, bundleId, folder) {
+  expect(overlayProgram, "the program that shows a window was not compiled");
+  const home = folder ?? mkdtempSync(path.join(tmpdir(), "ams-overlay-"));
+  const { app, program, info, plist } = bundleFiles(home, name, bundleId);
+  mkdirSync(path.dirname(program), { recursive: true });
+  copyFileSync(overlayProgram, program);
+  writeFileSync(info, plist);
+  // Signed on this Mac without an account, as a program somebody built at home.
+  await run("codesign", ["--force", "--sign", "-", app]);
+  const child = spawn(program, [], { stdio: "ignore" });
+  child.on("error", () => {});
+  const end = () => {
+    child.kill("SIGKILL");
+    rmSync(app, { recursive: true, force: true });
+  };
+  return { pid: child.pid, name, end };
 }
 
 /** Windows on screen [{pid, layer, x, y, width, height, id}], the display, the app in front. */

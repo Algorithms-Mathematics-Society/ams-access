@@ -1,9 +1,9 @@
 "use client";
-import { isAllowedClipboard, registerAllowedClipboard } from "./clipboard-provenance";
+import { isAllowedClipboard, isFromOutput, registerAllowedClipboard } from "./clipboard-provenance";
 
 import { canNavigateDiagnostic, type DiagnosticNavigation } from "./compiler-diagnostics";
 import { currentSession, enqueueFor } from "@/lib/violation-queue";
-import { recordProctorSignal } from "./proctor-signal";
+import { recordProctorSignal, type NativeBridge } from "./proctor-signal";
 import { toLanguageId } from "./components/language";
 import { editorLockExtensions } from "./editor-lock";
 import { CONTEST_INDENT_UNIT, FORMAT_TOO_LARGE, formatView } from "./format-code";
@@ -555,40 +555,22 @@ export function formatActiveEditor(): boolean {
   return activeView ? formatWithNotice(activeView) : false;
 }
 
-/// Fire-and-forget proctoring event to the native audit log. Metadata only,
-/// never clipboard content. No-op (silently) outside Tauri, like the focus-loss
-/// effect in client.tsx.
-function logClipboardEvent(kind: string, detail: string, payload: Record<string, unknown>) {
-  // Uploaded as well as recorded locally, but only when it came from
-  // outside the exam.
-  //
-  // A paste into the answer editor is the least ambiguous signal this app
-  // produces, and it has never reached the server. Copying and pasting your
-  // own code around the editor, though, is ordinary work: uploading that
-  // would put dozens of rows against every honest candidate and bury the one
-  // that matters. The editor has already decided which is which, so this
-  // reads its answer rather than guessing again.
-  // One record, one way out (see `recordProctorSignal`): the native spool and
-  // the webview queue both upload, so writing to both sent each paste twice.
-  // Only a paste from outside carries a severity, which is what makes it a
-  // claim about the sitting rather than a local audit line.
-  type TauriGlobal = {
-    core: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
-  };
+/** A paste from outside the exam, for staff. Metadata only, never what was
+ * pasted. Copying and pasting one's own code is ordinary work and no event:
+ * it would stand beside the one that matters, dozens of times. */
+function reportBlockedPaste(facts: Record<string, unknown>, text: string) {
+  const fromOutput = isFromOutput(text);
   recordProctorSignal(
     {
-      kind,
-      severity:
-        payload.external === true
-          ? payload.severity === "high"
-            ? "critical"
-            : "warning"
-          : undefined,
-      detail,
-      evidence: payload,
+      kind: "clipboard_paste_blocked",
+      severity: fromOutput ? "warning" : "critical",
+      detail: fromOutput
+        ? "A paste into the editor was blocked. The text was copied inside the exam, from program output or an input field."
+        : "A paste into the editor was blocked. The text does not seem to come from the exam.",
+      evidence: { ...facts, external: !fromOutput },
     },
     {
-      bridge: (window as unknown as { __TAURI__?: TauriGlobal }).__TAURI__,
+      bridge: (window as unknown as { __TAURI__?: NativeBridge }).__TAURI__,
       session: currentSession(),
       enqueue: enqueueFor,
     }
@@ -611,66 +593,33 @@ function createEditorExtensions(
       blur: () => {
         setEditorEscapeFocused(false);
       },
-      copy: (_event, view) => {
-        const sel = view.state.sliceDoc(
-          view.state.selection.main.from,
-          view.state.selection.main.to
-        );
-        registerAllowedClipboard(sel);
-        logClipboardEvent("clipboard_copy", "Editor copy", {
-          ...metaPayload,
-          source: "editor",
-          len: sel.length,
-          severity: "info",
-        });
-        return false; // don't block, let CodeMirror copy normally.
-      },
-      cut: (_event, view) => {
-        const sel = view.state.sliceDoc(
-          view.state.selection.main.from,
-          view.state.selection.main.to
-        );
-        registerAllowedClipboard(sel);
-        logClipboardEvent("clipboard_copy", "Editor cut", {
-          ...metaPayload,
-          source: "editor",
-          len: sel.length,
-          severity: "info",
-        });
-        return false; // don't block, let CodeMirror cut normally.
-      },
       paste: (event, _view): boolean => {
         const text = event.clipboardData?.getData("text/plain") ?? "";
         if (!text) return false;
 
-        const internal = isAllowedClipboard(text);
-
-        const lines = text.split("\n").length;
-
-        if (internal) {
-          logClipboardEvent("clipboard_paste", "Internal paste", {
-            ...metaPayload,
-            internal: true,
-            len: text.length,
-            lines,
-            severity: "info",
-          });
-          return false; // allow.
-        }
+        if (isAllowedClipboard(text)) return false; // Their own: allow.
 
         // External content is blocked regardless of length, including text
         // copied before entering the contest. No clipboard content is logged.
         event.preventDefault();
-        logClipboardEvent("clipboard_paste_blocked", "External paste blocked", {
-          ...metaPayload,
-          external: true,
-          len: text.length,
-          lines,
-          severity: "high",
-        });
+        reportBlockedPaste(
+          {
+            ...metaPayload,
+            external: true,
+            len: text.length,
+            lines: text.split("\n").length,
+          },
+          text
+        );
         onBlockedPaste?.();
         return true;
       },
+    }),
+    // CodeMirror's own text for the clipboard, copied or cut: also the whole line
+    // when nothing is selected, and all parts of a selection with several.
+    EditorView.clipboardOutputFilter.of((text) => {
+      registerAllowedClipboard(text);
+      return text;
     }),
     lineNumbers(),
     foldGutter(),

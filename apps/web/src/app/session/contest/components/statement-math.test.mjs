@@ -11,17 +11,29 @@ const require = createRequire(import.meta.url);
 const js = ts.transpileModule(readFileSync(new URL("./markdown.ts", import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const mod = { exports: {} };
+let mod;
 globalThis.window ??= globalThis;
 let sanitized = [];
-new Function("require", "exports", js)((name) => {
-  if (name === "dompurify")
-    return { __esModule: true, default: { sanitize: (html) => (sanitized.push(html), html) } };
-  if (name === "katex") return { __esModule: true, default: require("katex") };
-  if (name.startsWith("../")) return { resolveCandidateAssetURL: () => null };
-  return require(name);
-}, mod.exports);
-const { parseDescription } = mod.exports;
+let katexLoads = 0;
+/** What `import("katex")` does; a test can make it fail or wait. */
+let katexFile = () => ({ __esModule: true, default: require("katex") });
+/** A page that has just been opened. */
+function open() {
+  mod = { exports: {} };
+  new Function("require", "exports", js)((name) => {
+    if (name === "dompurify")
+      return { __esModule: true, default: { sanitize: (html) => (sanitized.push(html), html) } };
+    if (name === "katex") {
+      katexLoads++;
+      return katexFile();
+    }
+    if (name.startsWith("../")) return { resolveCandidateAssetURL: () => null };
+    return require(name);
+  }, mod.exports);
+  return mod.exports;
+}
+const { parseDescription, loadMath } = open();
+await loadMath();
 
 /** The HTML with every formula written as [its letters and digits]. */
 function shown(md, options) {
@@ -120,4 +132,51 @@ test("a statement of unclosed dollars is read quickly", () => {
   const started = performance.now();
   parseDescription("\\$5 $$ a \\$ ".repeat(4000));
   assert.ok(performance.now() - started < 3000);
+});
+
+test("the page's own script does not contain the formula library", () => {
+  const source = readFileSync(new URL("./markdown.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /^import .*"katex"/m);
+  katexLoads = 0;
+  const page = open();
+  assert.equal(katexLoads, 0);
+  assert.equal(page.isMathLoaded(), false);
+});
+
+test("the paper waits for its formulas, and they are loaded once", async () => {
+  katexLoads = 0;
+  const page = open();
+  await Promise.all([page.loadMath(), page.mathBeforePaper()]);
+  await page.mathBeforePaper();
+  assert.equal(page.isMathLoaded(), true);
+  assert.match(page.parseDescription("$n$"), /class="katex/);
+  assert.equal(katexLoads, 1);
+});
+
+test("without the library a formula is readable, the paper comes, and it is tried again", async () => {
+  const good = katexFile;
+  katexFile = () => {
+    throw Error("Loading chunk failed");
+  };
+  const page = open();
+  await page.mathBeforePaper();
+  assert.equal(page.isMathLoaded(), false);
+  assert.match(
+    page.parseDescription("Given $a < b$ and `x`."),
+    /<code>a &lt; b<\/code> and <code>x<\/code>/
+  );
+  katexFile = good;
+  await page.loadMath();
+  assert.match(page.parseDescription("$n$"), /class="katex/);
+});
+
+test("a library that never answers holds the paper for a moment only", async () => {
+  const good = katexFile;
+  katexFile = () => Object.assign(new Promise(() => {}), { __esModule: true });
+  const page = open();
+  const started = performance.now();
+  await page.mathBeforePaper(50);
+  assert.ok(performance.now() - started < 5_000);
+  assert.equal(page.isMathLoaded(), false);
+  katexFile = good;
 });

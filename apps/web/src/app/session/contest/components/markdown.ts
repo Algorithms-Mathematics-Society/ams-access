@@ -1,5 +1,4 @@
 import { marked } from "marked";
-import katex from "katex";
 import DOMPurify from "dompurify";
 import { resolveCandidateAssetURL } from "../candidate-question-projection";
 
@@ -8,6 +7,42 @@ export type ProblemAssetContext = {
   statementPath: string;
   assets: ReadonlyArray<{ path: string; object_url: string }>;
 };
+
+// The formula library is a third of a megabyte that the page does not need for
+// its first picture, so it is a file of its own. It comes from the app itself,
+// never over the network.
+type Katex = typeof import("katex").default;
+let katex: Katex | null = null;
+let loading: Promise<void> | null = null;
+
+export const isMathLoaded = () => katex !== null;
+
+/** Ends when formulas can be drawn, or could not be loaded. A call after a
+ * failure tries again. */
+export function loadMath(): Promise<void> {
+  loading ??= import("katex")
+    .then((module) => {
+      katex = module.default;
+    })
+    .catch(() => {
+      loading = null;
+    });
+  return loading;
+}
+
+/** The paper waits for its formulas, so that nobody sees it change, but not long:
+ * without them a formula is shown as it was written. */
+export async function mathBeforePaper(atMostMs = 2_000): Promise<void> {
+  if (katex) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    loadMath(),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, atMostMs);
+    }),
+  ]);
+  clearTimeout(timer);
+}
 
 // Configure marked once at module level, pays cost on first import, never again.
 marked.use({ breaks: true, gfm: true });
@@ -43,6 +78,8 @@ export function escapeHtml(value: string): string {
 // class/style, so a tampered LaTeX payload can never produce a script, an event
 // handler, or a javascript: URL that could reach window.__TAURI__.
 export function renderMath(tex: string, displayMode: boolean): string {
+  // Not an error of the statement, so without the mark of one.
+  if (!katex) return `<code>${escapeHtml(tex)}</code>`;
   let html: string;
   try {
     html = katex.renderToString(tex, {

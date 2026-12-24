@@ -8,12 +8,6 @@ const POLL_MS = 10_000;
 /**
  * The test's end of the probe page. The page polls for commands, so a command
  * waits here until the page fetches it, and its result comes back the same way.
- *
- * On Windows the page is http://tauri.localhost and this server is on loopback.
- * Chrome asks a person before it lets a page do that (Local Network Access).
- * WebView2 has the same check, off by default up to and including Runtime 159.
- * If no page connects on a newer one, look there first:
- * https://github.com/MicrosoftEdge/WebView2Announcements/issues/126
  */
 export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } = {}) {
   const pages = [];
@@ -65,25 +59,6 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
     server.listen(port, "localhost", resolve);
   });
 
-  const ask = (action, details, timeoutMs = 45_000) => {
-    const id = ++lastId;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        waiting.delete(id);
-        const unsent = queue.findIndex((task) => task.id === id);
-        if (unsent >= 0) queue.splice(unsent, 1);
-        reject(new Error(`${details.command ?? action}: no answer within ${timeoutMs} ms`));
-      }, timeoutMs);
-      const settle = (finish) => (outcome) => {
-        clearTimeout(timer);
-        finish(outcome);
-      };
-      waiting.set(id, { resolve: settle(resolve), reject: settle(reject) });
-      queue.push({ id, action, ...details });
-      wake();
-    });
-  };
-
   return {
     port: server.address().port,
     /** The next page to connect that was not there before; its first words. */
@@ -91,16 +66,24 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
       until("the app's page connects", () => pages[seen], { timeoutMs }),
     pageCount: () => pages.length,
     /** Run one app command from the page and return what it returned. */
-    invoke: (command, args = {}, timeoutMs) => ask("invoke", { command, args }, timeoutMs),
-    /** Keep a value in the page's storage, where the app's real page keeps its own. */
-    store: (key, value) => ask("store", { key, value }),
-    recall: (key) => ask("recall", { key }),
-    /** The middle of an element, in physical pixels of the screen. */
-    place: (selector) => ask("place", { selector }),
-    /** The mouse button the page saw go down last, and the id of what was under it. */
-    lastPress: () => ask("lastPress"),
-    /** "show", "seen" or "hide" of the page's pointer-target.js. */
-    pointerTarget: (step) => ask("pointerTarget", { step }),
+    invoke(command, args = {}, timeoutMs = 45_000) {
+      const id = ++lastId;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          waiting.delete(id);
+          const unsent = queue.findIndex((task) => task.id === id);
+          if (unsent >= 0) queue.splice(unsent, 1);
+          reject(new Error(`${command}: no answer within ${timeoutMs} ms`));
+        }, timeoutMs);
+        const settle = (action) => (outcome) => {
+          clearTimeout(timer);
+          action(outcome);
+        };
+        waiting.set(id, { resolve: settle(resolve), reject: settle(reject) });
+        queue.push({ id, command, args });
+        wake();
+      });
+    },
     close: () =>
       new Promise((resolve) => {
         wake();

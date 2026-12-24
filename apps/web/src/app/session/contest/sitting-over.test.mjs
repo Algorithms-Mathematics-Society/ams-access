@@ -7,14 +7,24 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { presenceUnavailableEvent, nextPresenceEvidenceDelay } from "./presence-evidence.ts";
 import {
+  closeSignals,
+  eventClock,
   recordProctorSignal,
   setNativeStreamSession,
   stopNativeRecording,
 } from "./proctor-signal.ts";
 import { LEGACY_STORAGE_KEY, ViolationQueue } from "../../../lib/violation-queue-core.ts";
 import { createBlockedAppIncidents } from "./blocked-app-incidents.ts";
+import { createFocusLeave } from "./focus-leave.ts";
+import { createStaffEvents } from "../../../lib/staff-events.ts";
+import {
+  createAllowances,
+  DISPLAY_NOTE_ONLY,
+  permitPrograms,
+  rememberAllowances,
+} from "../../../lib/contest-allowances.ts";
+import { couldNotLook } from "../../../lib/program-scan.ts";
 
 const ts = createRequire(import.meta.url)("typescript");
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -86,62 +96,165 @@ function channels() {
       setNativeStreamSession("session-1"),
       { bridge, session: "session-1", enqueue: (_session, event) => queued.push(event.kind) }
     ),
-    reportViolation: (event) => queued.push(event.kind),
     postJsonKeepalive: (url, body) => (posted.push(body.category), Promise.resolve({ ok: true })),
   };
 }
+/** The room's own staff events, over the real recorder. */
+function staffFor(c, { now = () => 1_800_000_000_000 } = {}) {
+  return createStaffEvents({
+    now: () => ({ ms: now(), clock: "server" }),
+    ready: () => true,
+    checks: { camera: 5_000, displays: 10_000 },
+    record: ({ sentence, ...event }) =>
+      recordProctorSignal({ ...event, detail: sentence }, c.signalDeps()),
+  });
+}
+const memory = (entries = {}) => {
+  const map = new Map(Object.entries(entries));
+  return {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => void map.set(key, value),
+    removeItem: (key) => void map.delete(key),
+  };
+};
 const flush = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 };
+
+const screens = (c, sittingOverRef, { told = [], store = memory(), grants = [] } = {}) => ({
+  entryReady: true,
+  bellRung: false,
+  contestId: "contest-1",
+  sittingOverRef,
+  allowancesRef: { current: null },
+  createAllowances,
+  DISPLAY_NOTE_ONLY,
+  localStorage: store,
+  fetchOrganizerOverrides: async () => grants,
+  API_URL: "https://fixture.invalid",
+  storedDeviceId: () => "device",
+  participantToken: () => "token",
+  serverNow: () => 0,
+  staffEvents: staffFor(c),
+  setMonitorCount: (count) => told.push(count),
+  setInterval: () => 1,
+  clearInterval() {},
+  window: { __TAURI__: c.bridge },
+});
+
+test("a second screen that staff permitted is no incident, and the candidate reads nothing", async () => {
+  const kept = (checks) =>
+    memory({ ams_contest_allowances: JSON.stringify({ contestId: "contest-1", checks }) });
+  for (const allowed of [
+    // Known from setup, and given only now.
+    { store: kept(["external_display"]) },
+    { grants: [{ check_kind: "external_display" }] },
+  ]) {
+    const c = channels();
+    const told = [];
+    runEffect('"count_monitors"', screens(c, { current: false }, { told, ...allowed }));
+    await flush();
+    assert.deepEqual(c.native, [["count_monitors", null]]);
+    assert.deepEqual(told, [1]);
+  }
+  // The contest wants a note only: staff read it, the candidate nothing.
+  const c = channels();
+  const told = [];
+  const store = kept([DISPLAY_NOTE_ONLY]);
+  runEffect('"count_monitors"', screens(c, { current: false }, { told, store }));
+  await flush();
+  assert.deepEqual(c.native.at(-1), ["log_proctoring_event", "extra_display"]);
+  assert.deepEqual(told, [1]);
+  // Another permission does not cover a screen.
+  const other = channels();
+  runEffect('"count_monitors"', screens(other, { current: false }, { store: kept(["camera"]) }));
+  await flush();
+  assert.deepEqual(other.native.at(-1), ["log_proctoring_event", "extra_display"]);
+});
 
 for (const over of [true, false]) {
   const when = over ? "after the exit teardown" : "during the sitting";
   const sittingOverRef = { current: over };
 
-  test(`${when}: the no-camera evidence loop ${over ? "records nothing" : "records"}`, () => {
+  test(`${when}: a missing camera is ${over ? "not recorded" : "one record, however long it lasts"}`, () => {
     const c = channels();
     const timers = [];
-    runEffect("presenceUnavailableEvent(contestId)", {
+    let now = 1_800_000_000_000;
+    runEffect("cameraFailureReason(cameraError)", {
       cameraStream: null,
+      cameraError: "No camera was found.",
+      cameraFailureReason: () => "device_missing",
       sessionId: "session-1",
       contestId: "contest-1",
       sittingOverRef,
-      presenceUnavailableEvent,
-      nextPresenceEvidenceDelay,
-      Math,
-      Date,
-      setTimeout: (fn) => (timers.push(fn), timers.length),
-      clearTimeout() {},
-      window: { __TAURI__: c.bridge },
+      PRESENCE_SAMPLE_MS: 5_000,
+      staffEvents: staffFor(c, { now: () => now }),
+      setInterval: (fn) => (timers.push(fn), timers.length),
+      clearInterval() {},
     });
-    for (let i = 0; i < 10 && timers.length; i++) timers.shift()();
-    assert.equal(c.native.length, over ? 0 : 10);
+    const looks = (count) => {
+      for (let i = 0; i < count; i++, now += 5_000) timers[0]?.();
+    };
+    looks(6);
+    assert.equal(c.native.length, 0, "not yet: it may still be starting");
+    looks(1);
+    assert.equal(c.native.length, over ? 0 : 1, "sooner than before, which was up to 90 seconds");
+    looks(1000);
+    assert.equal(c.native.length, over ? 0 : 1);
   });
 
-  test(`${when}: leaving the window ${over ? "is not recorded" : "is one record"}`, () => {
-    const c = channels();
+  const leaveRoom = (c, more = {}) => {
     const listeners = {};
-    runEffect('reportFocusLoss("window_blur")', {
+    const timers = [];
+    const cleanup = runEffect('leave.left("window_blur")', {
       entryReady: true,
+      sessionId: "session-1",
       contestId: "contest-1",
       sittingOverRef,
-      lastFocusLossRef: { current: 0 },
-      performance: { now: () => 5_000 },
+      focusLeaveRef: { current: null },
+      staffEvents: { isOver: () => more.bell === true },
+      createFocusLeave: (deps) => createFocusLeave({ ...deps, ...more.deps }),
+      currentViolationSession: () => "session-1",
+      nativeStreamArmed: () => more.armed !== false,
+      eventClock,
+      listen: async (_name, handler) => ((listeners.native = handler), () => {}),
       recordProctorSignal,
       signalDeps: c.signalDeps,
       document: { hidden: false, addEventListener() {}, removeEventListener() {} },
       window: {
+        localStorage: memory(),
         addEventListener: (type, fn) => (listeners[type] = fn),
         removeEventListener() {},
         __TAURI__: c.bridge,
       },
     });
-    listeners.blur();
+    return { listeners, timers, cleanup };
+  };
+  test(`${when}: leaving the window ${over ? "is not recorded" : "is one incident"}`, (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     // C-05: one alt-tab, one server-bound record, not one per uploader.
+    const c = channels();
+    const { listeners } = leaveRoom(c);
+    listeners.blur();
+    t.mock.timers.tick(1_500);
     assert.deepEqual(
       [...c.native, ...c.queued],
       over ? [] : [["log_proctoring_event", "focus_loss"]]
     );
+    // Where the desktop side has told it, the page is silent.
+    const known = channels();
+    const second = leaveRoom(known);
+    second.listeners.blur();
+    second.listeners.native({ kind: "focus_loss" });
+    t.mock.timers.tick(60_000);
+    assert.deepEqual([...known.native, ...known.queued], []);
+    // It noticed, but its record would never be sent.
+    const alone = channels();
+    const third = leaveRoom(alone, { armed: false });
+    third.listeners.blur();
+    third.listeners.native({ kind: "focus_loss" });
+    t.mock.timers.tick(1_500);
+    assert.equal(alone.native.length, over ? 0 : 1);
   });
 
   test(`${when}: the process scan ${over ? "does not run" : "reports a blocked application"}`, async () => {
@@ -153,8 +266,12 @@ for (const over of [true, false]) {
       sessionId: "session-1",
       sittingOverRef,
       processScanInFlightRef: { current: false },
-      activeViolationDetailRef: { current: "" },
-      blockedAppIncidentsRef: { current: createBlockedAppIncidents() },
+      allowancesRef: { current: null },
+      blockedAppIncidentsRef: { current: createBlockedAppIncidents(staffFor(c)) },
+      staffEvents: staffFor(c),
+      couldNotLook,
+      PROGRAM_SCAN_MS: 5_000,
+      askNativeCoverage: async () => [],
       withTimeout: (promise) => promise,
       setBlockedApps() {},
       setProctoringOk() {},
@@ -173,28 +290,30 @@ for (const over of [true, false]) {
       assert.deepEqual(c.native, []);
       assert.deepEqual(c.posted, []);
     } else {
-      assert.deepEqual(c.posted, ["blocked_app_started"]);
-      assert.ok(c.native.some(([command]) => command === "scan_processes"));
+      assert.deepEqual(c.posted, [], "nobody is called before the candidate could close it");
+      assert.deepEqual(
+        c.native.filter(([command]) => command === "log_proctoring_event"),
+        [["log_proctoring_event", "blocked_app_started"]],
+        "recorded at the first scan, and once"
+      );
     }
   });
 
   test(`${when}: a second screen ${over ? "is not looked for" : "is reported"}`, async () => {
     const c = channels();
-    runEffect('"count_monitors"', {
-      entryReady: true,
-      bellRung: false,
-      contestId: "contest-1",
-      sittingOverRef,
-      extraScreensReportedRef: { current: false },
-      setMonitorCount() {},
-      reportViolation: c.reportViolation,
-      setInterval: () => 1,
-      clearInterval() {},
-      window: { __TAURI__: c.bridge },
-    });
+    const told = [];
+    runEffect('"count_monitors"', screens(c, sittingOverRef, { told }));
     await flush();
-    assert.deepEqual(c.queued, over ? [] : ["extra_display"]);
-    assert.equal(c.native.length, over ? 0 : 1);
+    assert.deepEqual(
+      c.native,
+      over
+        ? []
+        : [
+            ["count_monitors", null],
+            ["log_proctoring_event", "extra_display"],
+          ]
+    );
+    assert.deepEqual(told, over ? [] : [2]);
   });
 
   test(`${when}: copying from the statement ${over ? "is not recorded" : "is one record"}`, () => {
@@ -227,56 +346,42 @@ for (const over of [true, false]) {
     );
   });
 
-  test(`${when}: a media change ${over ? "raises no incident" : "raises one incident"}`, () => {
+  test(`${when}: a media change ${over ? "is not recorded" : "is recorded, and calls nobody"}`, () => {
     const c = channels();
     const logMediaToggle = run(
       findFunction("logMediaToggle"),
-      {
-        sessionId: "session-1",
-        contestId: "contest-1",
-        sittingOverRef,
-        postJsonKeepalive: c.postJsonKeepalive,
-        authHeaders: () => ({}),
-        API_URL: "https://fixture.invalid",
-        Date,
-        window: { __TAURI__: c.bridge },
-      },
+      { contestId: "contest-1", sittingOverRef, staffEvents: staffFor(c) },
       "return logMediaToggle;"
     );
     // Releasing the camera at teardown drops the microphone track too.
     logMediaToggle("mic", false, "after the device disconnected");
-    assert.deepEqual(c.posted, over ? [] : ["media_toggle_off"]);
-    assert.equal(c.native.length, over ? 0 : 1);
+    logMediaToggle("camera", false);
+    logMediaToggle("camera", true);
+    assert.deepEqual(
+      c.native,
+      over
+        ? []
+        : [
+            ["log_proctoring_event", "media_toggle"],
+            ["log_proctoring_event", "check_unavailable"],
+          ],
+      "the camera's end comes with its next picture"
+    );
   });
 
-  test(`${when}: a wake ${over ? "is not an incident, and earlier ones are still delivered" : "is queued as an incident"}`, async () => {
-    const enqueued = [];
-    let stopped = 0;
+  test(`${when}: a wake ${over ? "asks for nothing" : "asks for the right time"}`, async () => {
+    let beats = 0;
     let onEvent;
-    const cleanup = runEffect("createWakeIncidentDelivery", {
+    runEffect('"system_woke"', {
       sessionId: "session-1",
-      contestId: "contest-1",
       sittingOverRef,
-      createWakeIncidentDelivery: () => ({
-        enqueue: (body) => enqueued.push(body.category),
-        stop: () => void stopped++,
-      }),
-      subscribeAuthChanges: () => () => {},
       listen: (_name, handler) => ((onEvent = handler), Promise.resolve(() => {})),
-      retryBeatRef: { current() {} },
-      postJsonKeepalive() {},
-      authHeaders: () => ({}),
-      API_URL: "https://fixture.invalid",
-      Date,
-      console,
+      retryBeatRef: { current: () => void beats++ },
+      nativeStreamArmed: () => true,
     });
-    onEvent({ kind: "system_woke", detail: "", payload: { slept_secs: 30 } });
-    assert.deepEqual(enqueued, over ? [] : ["system_sleep"]);
-    // PR #528's retention: ending the sitting must not empty the queue of
-    // incidents raised before it. Only leaving the room stops delivery.
-    assert.equal(stopped, 0);
-    cleanup();
-    assert.equal(stopped, 1);
+    onEvent({ kind: "system_woke" });
+    onEvent({ kind: "focus_loss" });
+    assert.equal(beats, over ? 0 : 1);
   });
 }
 
@@ -301,8 +406,12 @@ test("a process scan still running when the exit teardown starts reports nothing
     sessionId: "session-1",
     sittingOverRef,
     processScanInFlightRef: { current: false },
-    activeViolationDetailRef: { current: "" },
-    blockedAppIncidentsRef: { current: createBlockedAppIncidents() },
+    allowancesRef: { current: null },
+    blockedAppIncidentsRef: { current: createBlockedAppIncidents(staffFor(c)) },
+    staffEvents: staffFor(c),
+    couldNotLook,
+    PROGRAM_SCAN_MS: 5_000,
+    askNativeCoverage: async () => [],
     withTimeout: (promise) => promise,
     setBlockedApps: (apps) => (blocked = apps),
     setProctoringOk() {},
@@ -320,54 +429,8 @@ test("a process scan still running when the exit teardown starts reports nothing
   answer({ found: ["discord"], clean: false });
   await flush();
   assert.deepEqual(c.posted, [], "no incident for an app opened after the finish");
-  assert.deepEqual(c.native, [["scan_processes", null]], "no violation either");
+  assert.deepEqual(c.native, [["scan_processes", null]], "no record either");
   assert.equal(blocked, null, "no blocked-app overlay over the finish receipt");
-});
-
-// Review round 3, F6 (K6e): the room never sends an incident to a session
-// path it does not have. A scan before hydration and one after, through the
-// real scan effect, share one reporter as the room does.
-test("no incident is ever posted to /sessions/unregistered/", async () => {
-  const urls = [];
-  const reporter = createBlockedAppIncidents();
-  const scanOnce = async (sessionId) => {
-    const intervals = [];
-    runEffect('"scan_processes"', {
-      entryReady: true,
-      contestId: "contest-1",
-      sessionId,
-      sittingOverRef: { current: false },
-      processScanInFlightRef: { current: false },
-      activeViolationDetailRef: { current: "" },
-      blockedAppIncidentsRef: { current: reporter },
-      withTimeout: (promise) => promise,
-      setBlockedApps() {},
-      setProctoringOk() {},
-      postJsonKeepalive: async (url) => (urls.push(url), { ok: true }),
-      authHeaders: () => ({}),
-      API_URL: "https://fixture.invalid",
-      Date,
-      setInterval: (fn) => (intervals.push(fn), 1),
-      clearInterval() {},
-      window: {
-        __TAURI__: {
-          core: {
-            invoke: (command) =>
-              Promise.resolve(
-                command === "scan_processes" ? { found: ["discord"], clean: false } : undefined
-              ),
-          },
-        },
-      },
-    });
-    await flush();
-  };
-  await scanOnce(null); // before the solo load sets the session id
-  assert.deepEqual(urls, []);
-  await scanOnce("session-1");
-  assert.deepEqual(urls, ["https://fixture.invalid/participant/sessions/session-1/incidents"]);
-  assert.ok(urls.every((url) => !url.includes("/sessions/unregistered/")));
-  assert.doesNotMatch(findEffect('"scan_processes"'), /unregistered/);
 });
 
 test("the exit teardown ends the sitting before it releases the camera or the device", async () => {
@@ -377,6 +440,8 @@ test("the exit teardown ends the sitting before it releases the camera or the de
     findFunction("runExitTeardown"),
     {
       sittingOverRef,
+      focusLeaveRef: { current: { close: () => order.push("focus-closed") } },
+      staffEvents: { close: () => order.push("staff-events-closed") },
       setViolationSession: (value) => order.push(`violation-session:${value}`),
       setNativeStreamSession: (value) => order.push(`native-stream:${value}`),
       endNativeWatchers: async () => void order.push("native-watchers-ended"),
@@ -403,6 +468,9 @@ test("the exit teardown ends the sitting before it releases the camera or the de
   );
   await runExitTeardown(false);
   assert.deepEqual(order, [
+    // What is still open ends while the session can take it...
+    "focus-closed",
+    "staff-events-closed",
     // The webview queue stops taking reports for this session...
     "violation-session:null",
     "native-stream:null",
@@ -458,8 +526,17 @@ const sitting = (overrides = {}) => {
 const signal = { kind: "focus_loss", severity: "warning", detail: "d", evidence: { a: 1 } };
 const withId = {
   ...signal,
-  evidence: { a: 1, client_event_id: "event-1" },
+  evidence: { a: 1, v: 1, severity: "warning", client_event_id: "event-1" },
   occurred_at: new Date(1234).toISOString(),
+};
+// What every event gets from the recorder is new each time: checked, then left out.
+const TAIL =
+  / \[ams1 id=[0-9a-f]{8} episode=[0-9a-f]{12} state=single at=\S+Z clock=device run=[0-9a-f]{6}\]$/;
+const plain = (event) => {
+  assert.match(event.detail, TAIL);
+  const { id, episode, state, at, clock, run, ...evidence } = event.evidence;
+  assert.ok(id && episode && state && at && clock && run);
+  return { ...event, detail: event.detail.replace(TAIL, ""), evidence };
 };
 
 test("a signal goes to the armed native spool with its evidence, severity, time and id, and nowhere else", async () => {
@@ -467,17 +544,14 @@ test("a signal goes to the armed native spool with its evidence, severity, time 
   const h = sitting();
   recordProctorSignal(signal, h.deps);
   await flush();
-  assert.deepEqual(h.native, [
-    [
-      "log_proctoring_event",
-      {
-        kind: "focus_loss",
-        detail: "d",
-        timestamp: 1234,
-        payload: { a: 1, client_event_id: "event-1", severity: "warning" },
-      },
-    ],
-  ]);
+  const [[command, { payload: evidence, ...rest }], ...more] = h.native;
+  assert.deepEqual([command, more], ["log_proctoring_event", []]);
+  assert.deepEqual(plain({ ...rest, evidence }), {
+    kind: "focus_loss",
+    detail: "d",
+    timestamp: 1234,
+    evidence: withId.evidence,
+  });
   assert.deepEqual(h.queued, []);
 });
 
@@ -490,10 +564,13 @@ test("without an armed native stream, or when the native write fails, the webvie
     recordProctorSignal(signal, { ...h.deps, bridge: undefined });
     await flush();
     assert.deepEqual(h.native, []);
-    assert.deepEqual(h.queued, [
-      ["session-1", withId],
-      ["session-1", withId],
-    ]);
+    assert.deepEqual(
+      h.queued.map(([session, event]) => [session, plain(event)]),
+      [
+        ["session-1", withId],
+        ["session-1", withId],
+      ]
+    );
   }
   setNativeStreamSession("session-1");
   for (const invoke of [
@@ -505,7 +582,10 @@ test("without an armed native stream, or when the native write fails, the webvie
     const h = sitting({ bridge: { core: { invoke } } });
     recordProctorSignal(signal, h.deps);
     await flush();
-    assert.deepEqual(h.queued, [["session-1", withId]]);
+    assert.deepEqual(
+      h.queued.map(([session, event]) => [session, plain(event)]),
+      [["session-1", withId]]
+    );
   }
 });
 
@@ -603,33 +683,6 @@ test("the recorder held it and then failed to write: the webview queues it once"
   assert.deepEqual([r.persisted, queued], [[], [["session-1", "event-1"]]]);
 });
 
-// Review round 3, F3: a routine sample is never claimed, so a slow native
-// write still lands (it has no webview copy to fall back to).
-test("a routine sample whose native write is late is still written, once", async () => {
-  setNativeStreamSession("session-1");
-  const r = claimingRecorder();
-  const claims = [];
-  const invoke = r.bridge.core.invoke;
-  r.bridge.core.invoke = (command, args) => (claims.push(command), invoke(command, args));
-  const queued = [];
-  recordProctorSignal(
-    { kind: "presence_ok", detail: "ok", evidence: { faces: 1 } },
-    {
-      bridge: r.bridge,
-      session: "session-1",
-      enqueue: (s, e) => queued.push([s, e.evidence.client_event_id]),
-      newId: () => "sample-1",
-      timeoutMs: 5,
-      claimTimeoutMs: 5,
-    }
-  );
-  await tick();
-  r.job().finish();
-  await tick();
-  assert.deepEqual([r.persisted, queued], [["sample-1"], []]);
-  assert.deepEqual(claims, ["log_proctoring_event"], "never claimed");
-});
-
 // Review round 3, F4: the recorder took the signal and its write hangs; at
 // the give-up deadline the webview queues it (a late write would be the one
 // accepted duplicate).
@@ -696,34 +749,34 @@ test("a queued fallback carries the time the signal was raised", async () => {
   assert.deepEqual(stored, [new Date(2_000).toISOString()]);
 });
 
-test("a routine sample without a severity is recorded natively and never queued", async () => {
-  setNativeStreamSession("session-1");
-  const sample = { kind: "presence_ok", detail: "ok", evidence: { faces: 1 } };
-  const h = sitting({
-    bridge: {
-      core: { invoke: (_c, args) => (h.native.push(args.payload), Promise.reject(Error("x"))) },
-    },
-  });
-  recordProctorSignal(sample, h.deps);
-  recordProctorSignal(sample, { ...h.deps, bridge: undefined });
-  await flush();
-  assert.deepEqual(h.queued, []);
-  assert.deepEqual(h.native, [{ faces: 1, client_event_id: "event-1" }]);
-});
-
-// Review round 2, nit: before the room's configure resolves (setup already
-// armed the same session), routine samples still reach the native spool.
-test("a routine sample is written natively even before the room's own configure resolves", async () => {
+test("one kind without end is cut off and said so; what is critical, and the end of what began, still goes out", async () => {
   setNativeStreamSession(null);
-  const sample = { kind: "presence_ok", detail: "ok", evidence: { faces: 1 } };
-  const h = sitting();
-  recordProctorSignal(sample, h.deps);
-  await flush();
-  assert.deepEqual(
-    h.native.map(([command]) => command),
-    ["log_proctoring_event"]
-  );
-  assert.deepEqual(h.queued, []);
+  const h = sitting({ bridge: undefined, session: "session-limit" });
+  const many = (severity, evidence = {}) => {
+    for (let i = 0; i < 100; i++)
+      recordProctorSignal({ kind: "face_missing", severity, detail: "d", evidence }, h.deps);
+  };
+  const first = { episode: "aaaaaaaaaaaa", state: "start" };
+  recordProctorSignal({ ...signal, kind: "face_missing", evidence: first }, h.deps);
+  many("warning", { episode: "bbbbbbbbbbbb", state: "start" });
+  const kinds = () => h.queued.map(([, event]) => event.kind);
+  assert.equal(kinds().filter((kind) => kind === "face_missing").length, 40);
+  const notes = h.queued.filter(([, event]) => event.kind === "check_unavailable");
+  assert.equal(notes.length, 1);
+  assert.match(notes[0][1].detail, / check=event_storage reason=limit_reached\]$/);
+  const before = h.queued.length;
+  many("critical");
+  assert.equal(h.queued.length, before + 100);
+  const end = (episode) =>
+    recordProctorSignal(
+      { kind: "face_missing", severity: "info", detail: "d", evidence: { episode, state: "end" } },
+      h.deps
+    );
+  end("aaaaaaaaaaaa");
+  assert.equal(h.queued.length, before + 101);
+  // Another session has all of it again.
+  recordProctorSignal({ ...signal, kind: "face_missing" }, { ...h.deps, session: "session-next" });
+  assert.equal(kinds().at(-1), "face_missing");
 });
 
 test("a signal raised with no session running (after Finish) records nothing anywhere", async () => {
@@ -754,7 +807,8 @@ function webviewQueue() {
   )(
     ViolationQueue,
     LEGACY_STORAGE_KEY,
-    async (session, events) => void uploads.push([session, events.map((e) => e.detail)]),
+    async (session, events) =>
+      void uploads.push([session, events.map((e) => e.detail.replace(TAIL, ""))]),
     memoryStorage()
   );
   return { api, uploads };
@@ -822,6 +876,10 @@ test("a native stream the room could not arm is logged and leaves signals on the
     const warnings = [];
     runEffect("native event upload not armed", {
       sessionId: "session-1",
+      sittingOverRef: { current: false },
+      bellRung: false,
+      nativeStreamArmed: () => false,
+      staffEvents: { isOver: () => false },
       redirectInFlightRef: { current: false },
       pendingRedirect: null,
       API_URL: "https://fixture.invalid",
@@ -859,9 +917,9 @@ test("no detector in the room writes the same incident to both uploaders", () =>
     }
   }
   const pane = readFileSync(new URL("./editor-pane.tsx", import.meta.url), "utf8");
-  const logClipboard = /function logClipboardEvent[\s\S]*?\n}\n/.exec(pane)[0];
-  assert.match(logClipboard, /recordProctorSignal\(/);
-  assert.doesNotMatch(logClipboard, /reportViolation\(\{|invoke\("log_proctoring_event"/);
+  const report = /function reportBlockedPaste[\s\S]*?\n}\n/.exec(pane)[0];
+  assert.match(report, /recordProctorSignal\(/);
+  assert.doesNotMatch(report, /invoke\(/);
 });
 
 // Review item 4: setup wrote the network gate incident and lockdown_failed to
@@ -884,31 +942,271 @@ test("setup records each incident once, through the proctoring stream", () => {
   assert.equal(page.match(/kind: "lockdown_failed"/g)?.length, 1);
 });
 
-test("leaving the window is still recorded after the computer's clock was set back", () => {
+// The bell ends the exam, but the candidate stays in the room until they leave.
+test("at the bell what is open gets its end, and after it nothing is recorded or asked", async () => {
   const c = channels();
-  const listeners = {};
-  let sinceLoad = 5_000;
-  let wall = 1_800_000_000_000;
-  runEffect('reportFocusLoss("window_blur")', {
+  const sent = [];
+  const deps = () => ({
+    ...c.signalDeps(),
+    bridge: undefined,
+    enqueue: (_session, event) => sent.push([event.kind, event.evidence.state]),
+  });
+  const staffEvents = createStaffEvents({
+    now: eventClock,
+    ready: () => true,
+    checks: { camera: 5_000 },
+    record: ({ sentence, ...event }) => recordProctorSignal({ ...event, detail: sentence }, deps()),
+  });
+  const phone = { kind: "object_suspected", severity: "warning", sentence: "a", ended: "b" };
+  let left = 0;
+  const bell = (bellRung, sitting = { current: false }) =>
+    runEffect("closeSignals(sessionId)", {
+      bellRung,
+      sessionId: "session-1",
+      sittingOverRef: sitting,
+      focusLeaveRef: { current: { close: () => void left++ } },
+      staffEvents,
+      closeSignals,
+    });
+  try {
+    bell(false);
+    staffEvents.openExam("session-1");
+    staffEvents.seen(phone);
+    bell(true);
+    assert.deepEqual(sent, [
+      ["object_suspected", "start"],
+      ["object_suspected", "end"],
+      ["check_coverage", "single"],
+    ]);
+    assert.equal(left, 1, "a leaving that is still open ends too");
+    staffEvents.seen(phone);
+    // Whoever raises it, also from the editor.
+    const paste = (evidence = {}) =>
+      recordProctorSignal(
+        { kind: "clipboard_paste_blocked", severity: "critical", detail: "x", evidence },
+        deps()
+      );
+    for (let i = 0; i < 60; i++) paste({ episode: "e1", state: "start" });
+    paste({ episode: "e1", state: "end" });
+    assert.equal(sent.length, 3);
+    // Told late, but from before the bell.
+    paste({ at: "2020-01-01T00:00:00Z" });
+    assert.equal(sent.length, 4);
+    // Nobody is called to somebody whose exam is over.
+    const sync = createBlockedAppIncidents(staffEvents, () => now);
+    let now = 0;
+    for (; now < 100_000; now += 5_000)
+      await sync(
+        "session-1",
+        { found: ["obs"], clean: false },
+        String,
+        () => false,
+        c.postJsonKeepalive
+      );
+    assert.deepEqual([sent.length, c.posted], [4, []]);
+    // The bell was taken back.
+    bell(false);
+    staffEvents.seen(phone);
+    paste();
+    assert.equal(sent.length, 6);
+  } finally {
+    closeSignals(null);
+  }
+});
+
+/** The room's program scan, one look every five seconds. `scan` answers each. */
+function programs(scan, more = {}) {
+  const h = { now: 1_800_000_000_000, shown: undefined, ok: undefined, sent: [], looks: [] };
+  const c = channels();
+  const staffEvents = createStaffEvents({
+    now: () => ({ ms: h.now, clock: "server" }),
+    ready: () => true,
+    checks: { programs: 5_000 },
+    record: ({ kind, severity, evidence }) =>
+      kind !== "check_coverage" && h.sent.push([kind, evidence.state, severity]),
+  });
+  staffEvents.openExam("session-1");
+  const sittingOverRef = { current: false };
+  runEffect('"scan_processes"', {
     entryReady: true,
     contestId: "contest-1",
-    sittingOverRef: { current: false },
-    lastFocusLossRef: { current: 0 },
-    performance: { now: () => sinceLoad },
-    Date: { now: () => wall },
-    recordProctorSignal,
-    signalDeps: c.signalDeps,
-    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
-    window: {
-      addEventListener: (type, fn) => (listeners[type] = fn),
-      removeEventListener() {},
-      __TAURI__: c.bridge,
-    },
+    sessionId: "session-1",
+    sittingOverRef,
+    processScanInFlightRef: { current: false },
+    allowancesRef: { current: more.allowances ?? null },
+    blockedAppIncidentsRef: { current: createBlockedAppIncidents(staffEvents, () => h.now) },
+    staffEvents,
+    couldNotLook,
+    PROGRAM_SCAN_MS: 5_000,
+    askNativeCoverage: async () => more.coverage?.(h) ?? [],
+    withTimeout: (promise) => promise,
+    setBlockedApps: (apps) => (h.shown = apps),
+    setProctoringOk: (ok) => (h.ok = ok),
+    postJsonKeepalive: c.postJsonKeepalive,
+    authHeaders: () => ({}),
+    API_URL: "https://fixture.invalid",
+    Date,
+    setInterval: (fn) => (h.looks.push(fn), 1),
+    clearInterval() {},
+    window: { __TAURI__: { core: { invoke: async () => scan(h) } } },
   });
-  listeners.blur();
-  listeners.blur();
-  sinceLoad += 2_000;
-  wall -= 60 * 60 * 1000;
-  listeners.blur();
-  assert.equal(c.native.length + c.queued.length, 2, "one per switch, whatever the clock says");
+  h.look = async (times = 1) => {
+    for (let i = 0; i < times; i++) {
+      h.now += 5_000;
+      h.looks[0]();
+      await flush();
+    }
+  };
+  return Object.assign(h, { staffEvents, posted: c.posted, sittingOverRef });
+}
+
+for (const [what, failed] of [
+  ["cannot read the programs", () => ({ found: [], clean: false })],
+  ["does not answer in time", () => Promise.reject(new Error("Process scan timed out"))],
+])
+  test(`a scan that ${what} is no clean look: staff read it once, and nobody stays stopped`, async () => {
+    let answer = () => ({ found: ["discord"], clean: false });
+    const h = programs((h) => answer(h));
+    await flush();
+    assert.deepEqual(h.shown, ["Discord"]);
+    answer = failed;
+    await h.look();
+    assert.deepEqual(h.shown, ["Discord"], "one failed look says nothing");
+    await h.look(40);
+    assert.deepEqual(h.sent, [
+      ["blocked_app_started", "start", "warning"],
+      ["check_unavailable", "start", "info"],
+    ]);
+    assert.deepEqual([h.shown, h.ok], [[], true], "nobody can close what we cannot see");
+    assert.deepEqual(h.posted, []);
+    const [ran, of] = h.staffEvents.totals().programs;
+    assert.ok(ran <= 15_000 && of > 200_000, "the failed looks are not counted");
+    answer = () => ({ found: [], clean: true });
+    await h.look();
+    assert.deepEqual(h.sent.slice(2), [
+      ["check_unavailable", "end", "info"],
+      ["blocked_app_resolved", "end", "info"],
+    ]);
+    // After the finish a scan that fails is nobody's business.
+    answer = failed;
+    h.sittingOverRef.current = true;
+    await h.look(20);
+    assert.equal(h.sent.length, 4);
+  });
+
+test("the desktop side stops watching at the bell, and starts again when it is taken back", async () => {
+  for (const loadedAfterTheBell of [false, true]) {
+    const sent = [];
+    let armed = false;
+    let over = false;
+    const render = async (bellRung, finished = false) => {
+      over = bellRung;
+      runEffect("native event upload not armed", {
+        sessionId: "session-1",
+        sittingOverRef: { current: finished },
+        bellRung,
+        nativeStreamArmed: () => armed,
+        staffEvents: { isOver: () => over },
+        endNativeWatchers: async () => void sent.push("end"),
+        redirectInFlightRef: { current: false },
+        pendingRedirect: null,
+        API_URL: "https://fixture.invalid",
+        participantToken: () => "token",
+        storedDeviceId: () => "device",
+        setNativeStreamSession: () => (armed = true),
+        console,
+        window: { __TAURI__: { core: { invoke: async () => void sent.push("arm") } } },
+      });
+      await flush();
+    };
+    if (!loadedAfterTheBell) await render(false);
+    await render(true);
+    // What was recorded before still has to leave, so it is armed in any case.
+    assert.deepEqual(sent, ["arm", "end"]);
+    await render(false);
+    assert.deepEqual(sent, ["arm", "end", "arm"]);
+    // Finished: a late answer about the bell starts nothing on their machine.
+    await render(true, true);
+    await render(false, true);
+    assert.equal(sent.length, 3);
+  }
+});
+
+test("a waiver covers the programs it was given for; one started later is stopped", async () => {
+  const disk = memory();
+  permitPrograms(disk, "contest-1", ["discord"]);
+  const first = { check_kind: "restricted_apps", expires_at_ms: 1 };
+  rememberAllowances(disk, "contest-1", ["restricted_apps"], [first]);
+  const grants = [first];
+  let h;
+  const enter = () => {
+    const allowances = createAllowances({
+      store: disk,
+      contestId: "contest-1",
+      fetch: async () => grants,
+      now: () => h?.now ?? 0,
+    });
+    return programs((it) => ({ found: it?.found ?? [], clean: !it?.found?.length }), {
+      allowances,
+    });
+  };
+  h = enter();
+  h.found = ["discord"];
+  await h.look(20);
+  assert.deepEqual([h.shown, h.ok, h.posted], [[], true, []]);
+  h.found = ["discord", "teamviewer"];
+  await h.look(40);
+  assert.deepEqual([h.shown, h.ok], [["TeamViewer"], false]);
+  assert.deepEqual(h.posted, ["blocked_app_started"], "staff are asked for that one");
+  // Staff permit it: the exam goes on without leaving the room.
+  grants.push({ ...first, expires_at_ms: 2 });
+  await h.look(16);
+  assert.deepEqual([h.shown, h.ok], [[], true]);
+  h.found = ["anydesk"];
+  await h.look(40);
+  assert.deepEqual(h.shown, ["AnyDesk"]);
+  // The page loads again, and the programs are closed and opened again.
+  h = enter();
+  await h.look(3);
+  h.found = ["discord", "teamviewer", "anydesk"];
+  await h.look();
+  assert.deepEqual(h.shown, ["AnyDesk"]);
+});
+
+test("a failed scan is told where the desktop side's own look works, and once where both fail", async () => {
+  for (const [ran, told] of [
+    [(h) => (h.now - 1_800_000_000_000) / 1000, 1],
+    [() => 0, 0],
+  ]) {
+    const coverage = (h) => [{ check: "programs", ran: ran(h), of: 60, reason: "unknown" }];
+    let answer = () => ({ found: ["discord"], clean: false });
+    const h = programs(() => answer(), { coverage });
+    await flush();
+    answer = () => ({ found: [], clean: false });
+    await h.look(20);
+    assert.equal(h.sent.filter(([kind]) => kind === "check_unavailable").length, told);
+    assert.deepEqual(h.shown, []);
+  }
+});
+
+test("let in with a waiver for what only the exam sees: nobody is stopped", async () => {
+  const disk = memory();
+  const grant = { check_kind: "remote_server", expires_at_ms: 1_000 };
+  rememberAllowances(disk, "contest-1", ["remote_server"], [grant]);
+  const allowances = createAllowances({
+    store: disk,
+    contestId: "contest-1",
+    fetch: async () => [grant],
+    now: () => h?.now ?? 0,
+    serverNow: () => 0,
+  });
+  let found = ["Screen Sharing"];
+  let h;
+  h = programs(() => ({ found, clean: false }), { allowances });
+  await flush();
+  assert.deepEqual([h.shown, h.ok], [[], true], "not even for one look");
+  assert.deepEqual(h.sent, [["blocked_app_started", "start", "info"]], "staff still read it");
+  found = ["Screen Sharing", "teamviewer"];
+  await h.look(60);
+  assert.deepEqual([h.shown, h.posted], [["TeamViewer"], ["blocked_app_started"]]);
 });

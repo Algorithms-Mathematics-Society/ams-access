@@ -19,6 +19,10 @@ libc = "0.2"
 glib = "0.22"
 gio = "0.22"
 x11 = { version = "2", optional = true }
+x11rb = { version = "0.13", default-features = false, features = ["randr", "res", "shape"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["composite"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rusqlite = { version = "0.31", features = ["bundled"] }
@@ -31,6 +35,7 @@ raw-cpuid = "11"
 windows = { version = "0.62", features = [
     "Win32_Devices_Display",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
@@ -38,6 +43,10 @@ windows = { version = "0.62", features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",

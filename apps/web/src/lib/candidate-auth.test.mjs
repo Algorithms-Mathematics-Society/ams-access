@@ -605,6 +605,8 @@ function contestExitFixture(fail = "", browser = false, hang = "") {
     },
     setRestoreStatus() {},
     sittingOverRef: { current: false },
+    focusLeaveRef: { current: null },
+    staffEvents: { close() {}, seen() {}, clear() {}, good() {}, bad() {} },
     setViolationSession() {},
     setNativeStreamSession() {},
     endNativeWatchers,

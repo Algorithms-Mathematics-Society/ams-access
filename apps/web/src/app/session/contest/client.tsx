@@ -3,7 +3,11 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 
 import { supportsTeamDesktopWebView } from "@/lib/team-platform";
 
-import { registerAllowedClipboard, resetAllowedClipboard } from "./clipboard-provenance";
+import {
+  openAllowedClipboard,
+  registerAllowedClipboard,
+  resetAllowedClipboard,
+} from "./clipboard-provenance";
 
 import { formatSource } from "./format-code";
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from "framer-motion";
@@ -55,7 +59,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { invoke, listen, type RestoreStatus } from "@ams/api-client";
+import { fetchOrganizerOverrides, invoke, listen, type RestoreStatus } from "@ams/api-client";
 import { useRouter, useSearchParams } from "next/navigation";
 import { resolveApiBase } from "@/lib/api-base";
 import {
@@ -80,7 +84,6 @@ import {
   type WorkspaceIdentity,
 } from "./team-workspace-entry";
 import { clearQueryCache, fetchJson, postJsonKeepalive } from "@/lib/api-client";
-import { createWakeIncidentDelivery } from "./wake-incident-delivery";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
 import { retirePreview, reusablePreview, showCamera } from "@/lib/camera-preview";
@@ -93,11 +96,17 @@ import {
   type ObjectDetector,
 } from "@/lib/object-watch";
 import { loadBackgroundObjectDetector, ObjectMonitorLost } from "@/lib/object-watch-client";
+import {
+  createCameraRules,
+  faceHidden,
+  LOOK_AGAIN_MS,
+  personWithin,
+  QUICK_LOOK_MS,
+} from "@/lib/camera-rules";
 import { isGatingRelaxed } from "@/lib/gating";
 import {
   loadPresenceDetector,
   samplePresence,
-  ANOMALY_STREAK,
   PRESENCE_SAMPLE_MS,
   type Framing,
   type PresenceStatus,
@@ -146,6 +155,9 @@ import {
 import { memoryLabel } from "./memory-label";
 import { classifyRunPollError, RUN_GONE_LABEL, RUN_GONE_MESSAGE } from "./run-poll-refusal";
 import {
+  isMathLoaded,
+  loadMath,
+  mathBeforePaper,
   parseDescription,
   splitProblemDescription,
   getAvailableProblemTabs,
@@ -176,17 +188,26 @@ import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay"
 import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip } from "./components/FooterTrustStrip";
 import { footerCameraStatus } from "./camera-status";
-import { nextPresenceEvidenceDelay, presenceUnavailableEvent } from "./presence-evidence";
+import { createFocusLeave } from "./focus-leave";
 import {
+  closeSignals,
+  currentRun,
   endNativeWatchers,
+  eventClock,
   flushNativeEvents,
+  nativeStreamArmed,
   recordProctorSignal,
   setNativeStreamSession,
+  setRun,
   stopNativeRecording,
+  type NativeBridge,
 } from "./proctor-signal";
+import { createStaffEvents, type CheckRan } from "@/lib/staff-events";
+import { couldNotLook } from "@/lib/program-scan";
+import { createAllowances, DISPLAY_NOTE_ONLY, type Allowances } from "@/lib/contest-allowances";
 import { createSessionReopener, reopenNotice, type ReopenState } from "./session-reopen";
 import { scheduleAutoFinish } from "./auto-finish";
-import { createBlockedAppIncidents } from "./blocked-app-incidents";
+import { createBlockedAppIncidents, type ProgramScan } from "./blocked-app-incidents";
 import { TopBar } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
 import { QuestionRail } from "./components/QuestionRail";
@@ -284,8 +305,8 @@ import {
 import {
   flush as flushViolationQueue,
   flushBeforeExit as flushViolationsBeforeExit,
-  report as reportViolation,
   currentSession as currentViolationSession,
+  pendingCount as pendingViolationCount,
   enqueueFor as enqueueViolationFor,
   setActiveSession as setViolationSession,
 } from "@/lib/violation-queue";
@@ -416,6 +437,76 @@ const signalDeps = () => ({
   session: currentViolationSession(),
   enqueue: enqueueViolationFor,
 });
+const PROGRAM_SCAN_MS = 5_000;
+// One incident is one start and one end for staff, however often we look.
+const staffEvents = createStaffEvents({
+  now: eventClock,
+  ready: () => currentViolationSession() !== null,
+  // How often this page looks.
+  checks: {
+    camera: PRESENCE_SAMPLE_MS,
+    face: PRESENCE_SAMPLE_MS,
+    phone: PRESENCE_SAMPLE_MS,
+    photos: INTERVAL_MS,
+    displays: 10_000,
+    programs: PROGRAM_SCAN_MS,
+  },
+  record: ({ sentence, ...event }) =>
+    recordProctorSignal({ ...event, detail: sentence }, signalDeps()),
+});
+
+/** What the desktop side says about its own checks. Versions without that answer
+ * leave all of it to the page. */
+async function askNativeCoverage(core: NativeBridge["core"]): Promise<CheckRan[]> {
+  const answer = await withTimeout(core.invoke("get_check_coverage"), 1000, "No answer").catch(
+    () => null
+  );
+  return Array.isArray(answer) ? (answer as CheckRan[]) : [];
+}
+
+/** Storage can be switched off; then only this page knows. */
+function ownStorage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+// A page that loads again goes on counting. This storage ends with the app, as
+// the run does.
+const COVERAGE_KEY = "ams_check_coverage";
+function openCoverage(store: Storage, session: string): void {
+  let before = {};
+  try {
+    const kept = JSON.parse(store.getItem(COVERAGE_KEY) ?? "null");
+    if (kept?.session === session) {
+      setRun(kept.run);
+      before = kept.totals;
+    }
+  } catch {
+    // It counts from here.
+  }
+  staffEvents.openExam(session, before);
+}
+function keepCoverage(store: Storage, session: string): void {
+  try {
+    store.setItem(
+      COVERAGE_KEY,
+      JSON.stringify({ session, run: currentRun(), totals: staffEvents.totals() })
+    );
+  } catch {
+    // Only a page that loads again would need it.
+  }
+}
+
+/** Why there is no camera, from what the candidate is told about it. */
+function cameraFailureReason(error: string | null): string {
+  if (!error) return "start_failed";
+  if (error.includes("denied")) return "permission_missing";
+  if (error.includes("in this environment")) return "not_supported";
+  return /No camera|disconnected|Reconnect/.test(error) ? "device_missing" : "start_failed";
+}
 
 function isContestEditorTheme(value: string | null): value is ContestEditorThemeId {
   return Boolean(value && CONTEST_EDITOR_THEMES.some((theme) => theme.id === value));
@@ -1010,8 +1101,7 @@ export default function ContestPageClient() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraVideoReady, setCameraVideoReady] = useState(false);
   const processScanInFlightRef = useRef(false);
-  const activeViolationDetailRef = useRef("");
-  const lastFocusLossRef = useRef(-Infinity);
+  const focusLeaveRef = useRef<ReturnType<typeof createFocusLeave> | null>(null);
   const lastStatementCopyRef = useRef(-Infinity);
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [showSupportChat, setShowSupportChat] = useState(false);
@@ -1096,7 +1186,7 @@ export default function ContestPageClient() {
   // CodeMirror, the window focus listener -- report against this rather than
   // having a session id threaded down to them.
   useEffect(() => {
-    resetAllowedClipboard();
+    if (sessionId) openAllowedClipboard(sessionId, ownStorage());
     setViolationSession(sessionId);
     return () => {
       resetAllowedClipboard();
@@ -1140,7 +1230,6 @@ export default function ContestPageClient() {
   const micResumeRef = useRef(false);
   const micOpeningRef = useRef(false);
   const [micUnavailable, setMicUnavailable] = useState(false);
-  const mediaInitialStateLoggedRef = useRef(false);
   const hasToggledMediaRef = useRef(false);
   const [showMediaToggleWarning, setShowMediaToggleWarning] = useState(false);
   const pendingMediaToggleRef = useRef<{
@@ -1573,42 +1662,17 @@ export default function ContestPageClient() {
   function logMediaToggle(type: "camera" | "mic", enabled: boolean, cause = "by contestant") {
     // Releasing the camera at exit also drops the microphone track.
     if (sittingOverRef.current) return;
-    const timestamp = new Date().toISOString();
-    const detail = `${type === "camera" ? "Camera" : "Microphone"} turned ${enabled ? "on" : "off"} ${cause}`;
-    // Server-side incident record, organizers/admins see when and what changed.
-    // Use keepalive fetch (not beacon) so the Authorization + X-Device-Id headers
-    // are sent; media toggles are user-initiated so we're not on the unload path.
-    void postJsonKeepalive(
-      `${API_URL}/participant/sessions/${sessionId ?? "unregistered"}/incidents`,
-      {
-        category: enabled ? "media_toggle_on" : "media_toggle_off",
-        message: detail,
-        diagnostics: {
-          timestamp,
-          contest_id: contestId,
-          session_id: sessionId ?? "unregistered",
-          media: type,
-          enabled,
-        },
-        contact: "",
-        contest_uid: contestId,
-      },
-      { headers: authHeaders() }
-    ).catch(() => {});
-    // Local persistent audit trail (proctoring-events.jsonl), survives offline.
-    void window.__TAURI__?.core
-      .invoke("log_proctoring_event", {
-        kind: "media_toggle",
-        detail,
-        timestamp: Date.now(),
-        payload: {
-          media: type,
-          enabled,
-          contest_id: contestId,
-          session_id: sessionId ?? "unregistered",
-        },
-      })
-      .catch(() => {});
+    if (type === "camera") {
+      // Off: said now, not at the next look. On: the next picture ends it.
+      if (!enabled) staffEvents.bad("camera", "switched_off", {}, true);
+      return;
+    }
+    staffEvents.single(
+      "media_toggle",
+      "info",
+      `Microphone turned ${enabled ? "on" : "off"} ${cause}.`,
+      { media: type, enabled, contest_id: contestId }
+    );
   }
 
   function applyMediaToggle(type: "camera" | "mic", value: boolean) {
@@ -2292,6 +2356,7 @@ export default function ContestPageClient() {
           teamRoom ? teamWorkspaceLabels(lobbyState) : undefined,
           options
         ));
+      await mathBeforePaper();
       const index = paper.index;
       const labels = teamRoom ? teamWorkspaceLabels(lobbyState) : null;
       const questions = labels
@@ -3675,6 +3740,10 @@ export default function ContestPageClient() {
     // The sitting ends here, before anything is released: a detector that
     // fires during or after the release must not flag a finished candidate.
     // What the queue already holds still leaves with the exit photo below.
+    if (!sittingOverRef.current) {
+      focusLeaveRef.current?.close();
+      staffEvents.close();
+    }
     sittingOverRef.current = true;
     setViolationSession(null);
     setNativeStreamSession(null);
@@ -4161,21 +4230,6 @@ export default function ContestPageClient() {
         setCameraStream(stream);
         setCameraVideoReady(false);
         setCameraError(null);
-        if (!mediaInitialStateLoggedRef.current) {
-          mediaInitialStateLoggedRef.current = true;
-          void window.__TAURI__?.core
-            .invoke("log_proctoring_event", {
-              kind: "media_initial_state",
-              detail: `camera ${cameraEnabledRef.current ? "on" : "off"}, microphone ${micEnabledRef.current ? "on" : "off"}`,
-              timestamp: Date.now(),
-              payload: {
-                camera_enabled: cameraEnabledRef.current,
-                mic_enabled: micEnabledRef.current,
-                contest_id: contestId,
-              },
-            })
-            .catch(() => {});
-        }
         void bindStream(stream, attempt);
         // The microphone is advisory. A slow permission/device request must
         // not hold an already-open camera behind its eight-second deadline.
@@ -4731,10 +4785,21 @@ export default function ContestPageClient() {
   // autosave backoff. A candidate who reconnects with thirty seconds left
   // should not lose them to a timer.
   const wasOnlineRef = useRef(true);
+  const offlineSinceRef = useRef<number | null>(null);
   useEffect(() => {
     const recovered = online && !wasOnlineRef.current;
     wasOnlineRef.current = online;
+    if (!online && offlineSinceRef.current === null) offlineSinceRef.current = serverNow();
     if (!recovered || !sessionId || bellRung) return;
+    const seconds = Math.round((serverNow() - (offlineSinceRef.current ?? serverNow())) / 1000);
+    offlineSinceRef.current = null;
+    if (seconds >= 180)
+      staffEvents.single(
+        "connection_gap",
+        "info",
+        "The exam had no connection for some time. Events of that time came later.",
+        { seconds, held: pendingViolationCount(sessionId) }
+      );
     void handleSave();
     void flushViolationQueue(sessionId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4745,33 +4810,61 @@ export default function ContestPageClient() {
   // The readiness probe counted them once, at the door. Plugging a monitor in
   // afterwards was invisible for the rest of the paper, and the exam being
   // pinned to one screen is no help at all when there is a second one next to
-  // it. Reported once per run of a change, so a candidate sitting with a
-  // second screen for two hours is one flag rather than seven hundred.
-  const extraScreensReportedRef = useRef(false);
+  // it. One incident with a start and an end, so a candidate sitting with a
+  // second screen for two hours is one flag rather than seven hundred. The
+  // desktop side leaves it to this look, which also knows what staff allowed.
+  const allowancesRef = useRef<Allowances | null>(null);
   useEffect(() => {
     if (!entryReady || !window.__TAURI__ || bellRung) return;
     let cancelled = false;
+    let askedAt = -Infinity;
+    const allowances = createAllowances({
+      store: localStorage,
+      contestId,
+      fetch: () =>
+        fetchOrganizerOverrides(
+          API_URL,
+          contestId,
+          storedDeviceId() ?? "",
+          participantToken() ?? ""
+        ),
+      serverNow,
+    });
+    allowancesRef.current = allowances;
     const look = async () => {
       if (sittingOverRef.current) return;
+      let count: unknown;
       try {
-        const count = (await window.__TAURI__?.core.invoke("count_monitors")) as number;
-        if (cancelled || typeof count !== "number") return;
-        setMonitorCount(count);
-        if (count > 1) {
-          if (!extraScreensReportedRef.current) {
-            extraScreensReportedRef.current = true;
-            reportViolation({
-              kind: "extra_display",
-              severity: "critical",
-              detail: `${count} screens connected during the exam`,
-              evidence: { monitors: count, contest_id: contestId },
-            });
-          }
-        } else {
-          extraScreensReportedRef.current = false;
-        }
+        count = await window.__TAURI__?.core.invoke("count_monitors");
       } catch {
         // A probe that fails is not the candidate's problem.
+      }
+      if (cancelled || sittingOverRef.current) return;
+      if (typeof count !== "number" || count < 1) return staffEvents.bad("displays", "unknown");
+      staffEvents.good("displays");
+      // Staff may have allowed it since setup: ask before it is held against
+      // anybody, and then once a minute.
+      const asked = performance.now();
+      if (count > 1 && !allowances.has("external_display") && asked - askedAt >= 60_000) {
+        askedAt = asked;
+        await allowances.refresh();
+        if (cancelled || sittingOverRef.current) return;
+      }
+      if (count > 1 && !allowances.has("external_display")) {
+        // A contest can want a note only: the candidate is told nothing then.
+        const noteOnly = allowances.has(DISPLAY_NOTE_ONLY);
+        setMonitorCount(noteOnly ? 1 : count);
+        staffEvents.seen({
+          kind: "extra_display",
+          severity: noteOnly ? "info" : "critical",
+          sentence: `${count} screens were connected during the exam.`,
+          ended: "Only one screen was connected again.",
+          evidence: { monitors: count, contest_id: contestId },
+          everyMs: 10_000,
+        });
+      } else {
+        setMonitorCount(1);
+        staffEvents.clear("extra_display");
       }
     };
     void look();
@@ -4781,6 +4874,39 @@ export default function ContestPageClient() {
       clearInterval(id);
     };
   }, [bellRung, contestId, entryReady]);
+
+  // How long each check really ran. The page sends the one event for the whole
+  // app, because it knows when the paper opens and when the sitting ends. The
+  // desktop side gives its own numbers; versions without that command leave the
+  // page to its own.
+  useEffect(() => {
+    if (!sessionId || !paperOnScreen || bellRung) return;
+    const bridge = window.__TAURI__;
+    if (!bridge) return;
+    openCoverage(sessionStorage, sessionId);
+    const tick = async () => {
+      const native = await askNativeCoverage(bridge.core);
+      if (sittingOverRef.current) return;
+      staffEvents.tick(native);
+      keepCoverage(sessionStorage, sessionId);
+    };
+    void tick();
+    const id = setInterval(() => void tick(), 30_000);
+    return () => clearInterval(id);
+  }, [bellRung, paperOnScreen, sessionId]);
+  // The paper is closed: what is open ends here, not when the page is left, and
+  // nothing begins any more. A bell that is taken back opens it again.
+  useEffect(() => {
+    if (sittingOverRef.current) return;
+    if (!bellRung) {
+      staffEvents.enter();
+      closeSignals(null);
+      return;
+    }
+    focusLeaveRef.current?.close();
+    staffEvents.close();
+    closeSignals(sessionId);
+  }, [bellRung, sessionId]);
 
   // A steady flush, because reconnecting was the only thing that sent one.
   //
@@ -4814,8 +4940,15 @@ export default function ContestPageClient() {
   // Arm the native event-stream uploader: the Rust side tails the local
   // violation/proctoring spool and ships batches to
   // POST /participant/sessions/:id/events with retry/backoff once it knows the session.
+  // At the bell its watchers close what is open and record nothing more; the
+  // upload goes on. Arming it again, when the bell is taken back, starts them.
   useEffect(() => {
     if (!sessionId || redirectInFlightRef.current || pendingRedirect) return;
+    if (sittingOverRef.current) return;
+    if (bellRung && nativeStreamArmed(sessionId)) {
+      void endNativeWatchers(window.__TAURI__);
+      return;
+    }
     void window.__TAURI__?.core
       .invoke("configure_event_stream", {
         apiUrl: API_URL,
@@ -4826,97 +4959,56 @@ export default function ContestPageClient() {
       // Until this succeeds a native record would never be uploaded, so
       // signals take the webview queue (see `recordProctorSignal`).
       .then(
-        () => setNativeStreamSession(sessionId),
+        () => {
+          setNativeStreamSession(sessionId);
+          if (staffEvents.isOver()) void endNativeWatchers(window.__TAURI__);
+        },
         (error) => {
           setNativeStreamSession(null);
           console.warn("[proctor] native event upload not armed; using the webview queue", error);
         }
       );
-  }, [sessionId]);
+  }, [bellRung, sessionId]);
 
-  // The Mac slept mid-exam (lid closed, power key, Apple menu). Raised as an
-  // incident, like a media toggle, so it reaches the organizer's incident
-  // list. Sent on wake: at sleep the network is already going. Wi-Fi takes a
-  // few seconds to rejoin after wake, so delivery has a bounded retry window.
+  // The computer slept mid-exam (lid closed, power key, menu). The desktop
+  // side records it for staff and sends it once the network is back; it is no
+  // request for help. The page only needs the right time again.
   useEffect(() => {
     if (!sessionId) return;
-    const delivery = createWakeIncidentDelivery((body, signal) =>
-      postJsonKeepalive(`${API_URL}/participant/sessions/${sessionId}/incidents`, body, {
-        headers: authHeaders(),
-        signal,
-      })
-    );
-    const unsubscribeAuth = subscribeAuthChanges(() => delivery.stop());
-    let cancelled = false;
-    // Only the Windows app names its computer.
-    type Payload = { slept_secs?: number; computer?: string };
-    const unlisten = listen<{ kind: string; detail: string; payload?: Payload }>(
-      "lockdown-event",
-      (event) => {
-        // After the exit a sleep is not an incident. Delivery is not stopped:
-        // incidents queued before the exit keep their retry window.
-        if (cancelled || sittingOverRef.current || event?.kind !== "system_woke") return;
-        // performance.now() can pause during Mac sleep. Refresh the server
-        // anchor immediately through the existing single-flight heartbeat.
-        retryBeatRef.current?.();
-        const sleptSecs = event.payload?.slept_secs ?? 0;
-        const body = {
-          category: "system_sleep",
-          message: `${event.payload?.computer ?? "Mac"} went to sleep during the exam (lid closed or sleep) and was asleep for ${sleptSecs}s`,
-          diagnostics: {
-            timestamp: new Date().toISOString(),
-            contest_id: contestId,
-            session_id: sessionId,
-            slept_secs: sleptSecs,
-          },
-          contact: "",
-          contest_uid: contestId,
-        };
-        delivery.enqueue(body);
-      }
-    ).catch(() => {
-      console.warn("Wake incident listener unavailable");
-      delivery.stop();
-      return () => {};
-    });
-    return () => {
-      cancelled = true;
-      delivery.stop();
-      unsubscribeAuth();
-      void unlisten.then((stop) => stop()).catch(() => {});
-    };
-  }, [sessionId, contestId]);
+    type Payload = { slept_secs?: number };
+    const unlisten = listen<{ kind: string; payload?: Payload }>("lockdown-event", (event) => {
+      if (sittingOverRef.current || event?.kind !== "system_woke") return;
+      // performance.now() can pause during Mac sleep. Refresh the server
+      // anchor immediately through the existing single-flight heartbeat.
+      retryBeatRef.current?.();
+      // What the desktop side recorded stays there: the page tells it instead.
+      if (!nativeStreamArmed(sessionId))
+        staffEvents.single(
+          "system_sleep",
+          "warning",
+          `The computer was asleep for ${event.payload?.slept_secs ?? 0}s during the exam.`,
+          { seconds: event.payload?.slept_secs }
+        );
+    }).catch(() => () => {});
+    return () => void unlisten.then((stop) => stop()).catch(() => {});
+  }, [sessionId]);
 
   // A camera-less advisory entry must leave evidence rather than creating a
-  // silent hole in the invigilation timeline. This loop only records that a
-  // sample was unavailable; camera acquisition remains owned by the bounded
-  // acquisition effect above, and detector loading remains in the stream path.
+  // silent hole in the invigilation timeline: staff read once that the camera
+  // gives no picture, and once that it does again. Camera acquisition remains
+  // owned by the bounded acquisition effect above.
   useEffect(() => {
     // The exit teardown releases the camera, which would otherwise start this
     // loop on the finish receipt and flag the candidate for as long as it shows.
     if (cameraStream || !sessionId || sittingOverRef.current) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    const id = setInterval(() => {
+      if (sittingOverRef.current) return;
+      staffEvents.bad("camera", cameraFailureReason(cameraError), { contest_id: contestId });
+    }, PRESENCE_SAMPLE_MS);
+    return () => clearInterval(id);
+  }, [cameraError, cameraStream, contestId, sessionId]);
 
-    const tick = () => {
-      if (cancelled || sittingOverRef.current) return;
-      const event = presenceUnavailableEvent(contestId);
-      void window.__TAURI__?.core
-        .invoke("log_proctoring_event", { ...event, timestamp: Date.now() })
-        .catch(() => {});
-      timer = setTimeout(tick, nextPresenceEvidenceDelay(Math.random()));
-    };
-
-    // Give the bounded acquisition owner a full sampling interval before
-    // recording absence; a transient null while it starts is not evidence.
-    timer = setTimeout(tick, nextPresenceEvidenceDelay(Math.random()));
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [cameraStream, contestId, sessionId]);
-
-  // ── Periodic presence verification (jittered 30–90 s) ──────────────────────
+  // ── Periodic presence verification (every 5 s) ──────────────────────
   // Samples the live camera with BlazeFace and logs presence_ok /
   // face_missing / multiple_faces proctoring events (thumbnails only on
   // anomalies, see lib/presence-monitor.ts for the retention notes). Uses a
@@ -4936,12 +5028,10 @@ export default function ContestPageClient() {
     let detector: PresenceDetector | null = null;
     let objectDetector: ObjectDetector | null = null;
     let objectDetectorFailed = false;
-    let lookingForObjects = false;
-    // Consecutive bad samples, and whether this run of them has been sent.
-    // Reported once per run: a candidate who steps away for two minutes is
-    // one event, not twenty-four.
-    let anomalyStreak = 0;
-    let anomalyReported = false;
+    // The look that is running; it answers whether a person is in the picture.
+    let objectLook: Promise<boolean | null> | null = null;
+    let lookAgain: ReturnType<typeof setTimeout> | undefined;
+    const rules = createCameraRules({ staff: staffEvents, now: () => eventClock().ms, contestId });
     const canvas = document.createElement("canvas");
     // Separate from the presence canvas on purpose: that one is 128x128 for
     // BlazeFace, and the object detector needs a great deal more than that
@@ -4978,69 +5068,23 @@ export default function ContestPageClient() {
       }
     };
 
-    // Whether a run of camera-off / phone-in-frame samples has already been
-    // reported. Same contract as `anomalyReported`: a candidate who leaves a
-    // phone on the desk for ten minutes is one flag, not a hundred and
-    // twenty.
-    let cameraOffReported = false;
-    let objectReported = false;
+    /** One look at a time: the next sample shares the one that still runs. */
+    function lookForObjects(): Promise<boolean | null> {
+      return (objectLook ??= findObjects().finally(() => (objectLook = null)));
+    }
 
-    /**
-     * Record one proctoring event.
-     *
-     * `severity` is what decides whether it also reaches the server. Local
-     * recording is free; a row in `proctor.violations` is a claim about
-     * somebody's exam, and the five-second presence sample is far too noisy
-     * to make one of every tick. Only confirmed anomalies are uploaded, and
-     * each is reported once per run rather than once per sample.
-     */
-    const logPresence = (
-      kind: string,
-      detail: string,
-      payload: Record<string, unknown>,
-      severity?: "info" | "warning" | "critical"
-    ) => {
-      // A sample still in flight when the exit teardown starts.
-      if (sittingOverRef.current) return;
-      // Browser-hosted dev has no Tauri bridge, so every one of these calls
-      // is a no-op there -- which is how phone detection could be debugged
-      // for an hour with the one event that explains it going nowhere.
-      // The console is the timeline when there isn't one.
-      if (!window.__TAURI__) {
-        console.info(`[proctor] ${kind}: ${detail}`, payload);
-        return;
-      }
-
-      // One record, one way out (see `recordProctorSignal`). This used to
-      // write to the native spool and, for anomalies, to the webview queue as
-      // well; both upload to the same route, so each anomaly arrived twice.
-      recordProctorSignal(
-        { kind, severity, detail, evidence: { ...payload, contest_id: contestId } },
-        signalDeps()
-      );
-    };
-
-    /** Phone detection for one frame. One look at a time: the next sample
-     * skips it while one is still running. */
-    async function lookForObjects() {
-      if (cancelled || objectDetectorFailed || lookingForObjects) return;
-      lookingForObjects = true;
-      const unavailable = (error: unknown) => {
+    /** Phone detection for one frame. Null: it cannot say who is there. */
+    async function findObjects(): Promise<boolean | null> {
+      if (cancelled || objectDetectorFailed) return null;
+      const unavailable = (error: unknown, reason: string) => {
         // One attempt. A machine that cannot load this must not
         // retry every minute for two hours.
         objectDetectorFailed = true;
         setObjectHint(null);
-        // Said out loud, which it was not before. The presence
-        // detector logs `presence_monitor_unavailable` when it
-        // cannot start; this latch was silent, so a bundle that
-        // shipped without the wasm runtime looked exactly like a
-        // room with no phones in it.
-        logPresence(
-          "object_monitor_unavailable",
-          `object detector failed to initialise; phone detection disabled: ${objectMonitorFailure(error)}`,
-          { reason: objectMonitorFailure(error) },
-          "info"
-        );
+        // Said out loud: a bundle that shipped without the wasm runtime
+        // looked exactly like a room with no phones in it.
+        if (sittingOverRef.current) return;
+        staffEvents.bad("phone", reason, { error: objectMonitorFailure(error) }, true);
       };
       try {
         if (!objectDetector) {
@@ -5048,28 +5092,30 @@ export default function ContestPageClient() {
             const loaded = await loadBackgroundObjectDetector();
             if (cancelled) {
               loaded.close?.();
-              return;
+              return null;
             }
             objectDetector = loaded;
           } catch (error) {
-            if (!cancelled) unavailable(error);
-            return;
+            if (!cancelled) unavailable(error, "start_failed");
+            return null;
           }
         }
         // Switched off while the detector was loading.
-        if (!cameraEnabledRef.current) return;
+        if (!cameraEnabledRef.current) return null;
         // Drawn fresh at the detector's own resolution rather than
         // reusing the 128px presence canvas, which is what kept
         // this from ever detecting anything.
+        const startedAt = eventClock().ms;
         const drawn = drawForObjects(video, objectCanvas);
         const frame = drawn ? await sampleObjects(objectCanvas, objectDetector) : null;
-        if (cancelled) return;
-        const seen = frame?.found ?? null;
+        if (cancelled || sittingOverRef.current) return null;
+        if (!frame) return null;
+        staffEvents.good("phone");
         // Every frame, in dev only: the whole candidate list with
         // scores. This is the difference between "the detector is
         // dead" and "the phone scored 0.31", which look identical
         // from the outside and want opposite fixes.
-        if (frame && process.env.NODE_ENV !== "production") {
+        if (process.env.NODE_ENV !== "production") {
           console.debug(
             "[proctor] objects:",
             frame.candidates.length
@@ -5077,131 +5123,101 @@ export default function ContestPageClient() {
               : "(nothing above the detector threshold)"
           );
         }
+        // The picture is the very frame that was looked at.
+        const { flagged, again } = rules.phone(frame.found, () =>
+          thumbnailOf(objectCanvas, objectCanvas.width, objectCanvas.height)
+        );
         // Told to the candidate as well as logged. Cleared as
         // soon as a later sample is clean, the same way the
         // presence border is: the banner tracks the frame, so
         // moving the phone off the desk takes it away.
-        setObjectHint(seen && cameraEnabledRef.current ? (seen.label ?? null) : null);
-        if (seen) {
-          // Advisory, with a thumbnail, for a human to look at. At
-          // webcam resolution a dark rectangle is a phone, a wallet
-          // or a calculator case, so this decides nothing.
-          logPresence(
-            "object_suspected",
-            `possible ${seen.label} in frame`,
-            {
-              label: seen.label,
-              score: Number(seen.score.toFixed(3)),
-              // The very frame that was looked at.
-              thumbnail: thumbnailOf(objectCanvas, objectCanvas.width, objectCanvas.height),
-            },
-            objectReported ? undefined : "warning"
-          );
-          objectReported = true;
-        } else {
-          // Clean frame: re-arm, so a phone put away and brought
-          // back out is two flags rather than one.
-          objectReported = false;
-        }
+        setObjectHint(flagged && cameraEnabledRef.current ? (frame.found?.label ?? null) : null);
+        clearTimeout(lookAgain);
+        if (again && eventClock().ms - startedAt <= QUICK_LOOK_MS)
+          lookAgain = setTimeout(() => void lookForObjects(), LOOK_AGAIN_MS);
+        return frame.person;
       } catch (error) {
         // A detector that throws mid-exam is not the candidate's
         // problem either, but staff see when it is gone for good.
-        if (!cancelled && error instanceof ObjectMonitorLost) unavailable(error);
-      } finally {
-        lookingForObjects = false;
+        if (cancelled || sittingOverRef.current) return null;
+        if (error instanceof ObjectMonitorLost) unavailable(error, "stopped_answering");
+        else staffEvents.bad("phone", "timed_out");
+        return null;
       }
+    }
+
+    async function lookForFaces(objects: Promise<boolean | null> | null) {
+      if (!detector && !detectorFailed) {
+        try {
+          const loaded = await loadPresenceDetector();
+          if (cancelled) {
+            loaded.dispose?.();
+            return;
+          }
+          detector = loaded;
+        } catch {
+          if (cancelled || sittingOverRef.current) return;
+          detectorFailed = true;
+          staffEvents.bad("face", "start_failed", {}, true);
+        }
+      }
+      if (!detector || cancelled) return;
+      let sample: Awaited<ReturnType<typeof samplePresence>>;
+      try {
+        sample = await samplePresence(video, detector, canvas);
+      } catch {
+        if (!cancelled && !sittingOverRef.current) staffEvents.bad("face", "timed_out");
+        return;
+      }
+      // Null: there was no picture. The camera check says so.
+      if (!sample || cancelled) return;
+      // Somebody bent over their paper has no face for the camera but is
+      // there. While the other detector loads there is no answer to wait for.
+      const person =
+        sample.status === "face_missing" && objects && objectDetector
+          ? await personWithin(objects)
+          : null;
+      if (cancelled) return;
+      const hidden = faceHidden(sample, person);
+      // Shown on the tile immediately, every sample. The border is
+      // feedback for the candidate -- "the camera cannot see you" is
+      // something they can act on in a second, and most of the time
+      // acting on it is all that was needed.
+      setPresenceStatus(hidden ? "presence_ok" : sample.status);
+      // Advice, not a flag. Most face_missing samples are someone who
+      // has drifted out of shot while thinking, so saying so removes
+      // the false reading at source. Cleared as soon as they are back.
+      setFramingHint(sample.status === "presence_ok" ? sample.framing : "ok");
+      if (sittingOverRef.current) return;
+      staffEvents.good("face");
+
+      rules.face(sample, person, () => thumbnailOf(video, video.videoWidth, video.videoHeight));
     }
 
     async function tick() {
       if (cancelled) return;
       try {
         if (!cameraEnabledRef.current) {
-          // Camera is policy-allowed off; attest that no sample was possible
-          // so the organizer timeline has no silent gaps.
-          logPresence(
-            "presence_skipped_camera_off",
-            "presence check skipped: camera disabled by contestant",
-            {},
-            // Once per run. The camera being off is worth a flag; it is not
-            // worth one every five seconds for as long as it stays off.
-            cameraOffReported ? undefined : "warning"
-          );
-          cameraOffReported = true;
+          // The candidate may switch the camera off. Staff read once that no
+          // look was possible, so that the timeline has no silent gap.
+          if (!sittingOverRef.current) staffEvents.bad("camera", "switched_off", {}, true);
           // No frame, so no claim either way. Leaving a stale phone banner
           // up behind a disabled camera would be unanswerable.
           setObjectHint(null);
         } else {
-          cameraOffReported = false;
-          if (!detector && !detectorFailed) {
-            try {
-              const loaded = await loadPresenceDetector();
-              if (cancelled) {
-                loaded.dispose?.();
-                return;
-              }
-              detector = loaded;
-            } catch {
-              if (cancelled) return;
-              detectorFailed = true;
-              logPresence(
-                "presence_monitor_unavailable",
-                "face detector failed to initialise; periodic presence checks disabled",
-                {},
-                "info"
-              );
-            }
+          if (!sittingOverRef.current) {
+            const live = isTrackDelivering(cameraStream?.getVideoTracks()[0]);
+            if (live && isVideoRendering(video)) staffEvents.good("camera");
+            else staffEvents.bad("camera", "stopped_answering");
           }
-          if (detector && !cancelled) {
-            const sample = await samplePresence(video, detector, canvas);
-            if (sample && !cancelled) {
-              // Shown on the tile immediately, every sample. The border is
-              // feedback for the candidate -- "the camera cannot see you" is
-              // something they can act on in a second, and most of the time
-              // acting on it is all that was needed.
-              setPresenceStatus(sample.status);
-
-              // Recorded only once it persists. At a five-second cadence a
-              // glance at the keyboard or a blink caught mid-frame makes one
-              // bad sample, which is noise; ANOMALY_STREAK of them in a row
-              // is fifteen seconds, which is not.
-              if (sample.status === "presence_ok") {
-                anomalyStreak = 0;
-                anomalyReported = false;
-              } else {
-                anomalyStreak += 1;
-                if (anomalyStreak >= ANOMALY_STREAK && !anomalyReported) {
-                  anomalyReported = true;
-                  logPresence(
-                    sample.status,
-                    `presence check: ${sample.faces} face(s) over ${anomalyStreak} samples`,
-                    {
-                      faces: sample.faces,
-                      samples: anomalyStreak,
-                      // A readable frame, not the 96px indicator thumbnail:
-                      // this is the one an invigilator opens.
-                      thumbnail:
-                        thumbnailOf(video, video.videoWidth, video.videoHeight) ?? sample.thumbnail,
-                      framing: sample.framing,
-                    },
-                    "warning"
-                  );
-                }
-              }
-
-              // Advice, not a flag. Most face_missing samples are someone who
-              // has drifted out of shot while thinking, so saying so removes
-              // the false reading at source. Cleared as soon as they are back.
-              setFramingHint(sample.status === "presence_ok" ? sample.framing : "ok");
-            }
-
-            // Not awaited: the face check keeps its rhythm on a slow computer.
-            void lookForObjects();
-          }
+          // Side by side: the face check keeps its rhythm on a slow computer,
+          // and one of the two goes on where the other cannot run.
+          await lookForFaces(video.readyState >= 2 ? lookForObjects() : null);
         }
       } catch {
         // Sampling must never disturb the exam surface.
       } finally {
-        if (!cancelled && !detectorFailed) schedule();
+        if (!cancelled) schedule();
       }
     }
 
@@ -5225,6 +5241,7 @@ export default function ContestPageClient() {
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
+      clearTimeout(lookAgain);
       retirePreview(video);
       detector?.dispose?.();
       detector = null;
@@ -5266,8 +5283,10 @@ export default function ContestPageClient() {
     photoInFlightRef.current = true;
     try {
       const frame = captureFrame(cameraVideoRef.current, undefined, kind);
-      if (!frame) return;
-      await uploadIdentityPhoto(uid, kind, frame, sequence);
+      const sent = frame ? await uploadIdentityPhoto(uid, kind, frame, sequence) : false;
+      if (sittingOverRef.current) return;
+      if (sent) staffEvents.good("photos");
+      else staffEvents.bad("photos", frame ? "unknown" : "device_missing");
     } catch {
       // Deliberately silent. See above.
     } finally {
@@ -5393,7 +5412,7 @@ export default function ContestPageClient() {
 
   // Survives the scan effect re-running when the session id arrives.
   const blockedAppIncidentsRef = useRef<ReturnType<typeof createBlockedAppIncidents> | null>(null);
-  blockedAppIncidentsRef.current ??= createBlockedAppIncidents();
+  blockedAppIncidentsRef.current ??= createBlockedAppIncidents(staffEvents);
   // Periodic process scan, every 5s, log + alert on violation
   useEffect(() => {
     if (!entryReady) return;
@@ -5415,30 +5434,45 @@ export default function ContestPageClient() {
       mstsc: "Remote Desktop",
     };
 
+    /** A scan that failed is no clean look and no fault of the candidate. For a
+     * moment all stays as it was. When it does not come back, staff are told, and
+     * nobody is kept from the exam by a program that may be closed long ago. */
+    const noAnswer = async (reason: string) => {
+      // The desktop side may have met the same failure, and tells it then.
+      staffEvents.tick(await askNativeCoverage(tauriCore));
+      if (sittingOverRef.current) return;
+      staffEvents.bad("programs", reason);
+      if (!staffEvents.isFailing("programs")) return;
+      allowancesRef.current?.stopped([]);
+      setBlockedApps([]);
+      setProctoringOk(true);
+    };
+
     async function scan() {
       if (sittingOverRef.current || processScanInFlightRef.current) return;
       processScanInFlightRef.current = true;
       try {
         const result = await withTimeout(
-          invoke<{ found: string[]; clean: boolean }>("scan_processes"),
+          invoke<ProgramScan>("scan_processes"),
           2500,
           "Process scan timed out"
         );
         // Finish was pressed while the scan ran: the machine is theirs again.
         if (sittingOverRef.current) return;
-        // Server incidents: only under the real session, and marked reported
-        // only once the server took them (see `blocked-app-incidents.ts`).
-        const blocked = !result.clean && result.found.length > 0;
-        const detail = blocked
-          ? result.found
-              .map((f) => f.toLowerCase())
-              .sort()
-              .join(", ")
-          : "";
+        if (couldNotLook(result)) return await noAnswer("unknown");
+        staffEvents.good("programs");
+        const label = (name: string) => prettyName[name.toLowerCase()] ?? name;
+        // No overlay for the programs staff let this candidate in with. For any
+        // other the server is asked now and then whether staff permit it.
+        const found = result.clean ? [] : result.found;
+        const stopping = allowancesRef.current?.stopped(found) ?? found;
+        const permitted = (name: string) => allowancesRef.current?.permits(name) ?? false;
+        // For staff: see `blocked-app-incidents.ts`.
         void blockedAppIncidentsRef.current?.(
           sessionId,
-          detail,
-          result.found.join(", "),
+          result,
+          label,
+          permitted,
           async (session, category, message) =>
             // Keepalive fetch (not beacon) so the auth header is sent.
             (
@@ -5459,29 +5493,18 @@ export default function ContestPageClient() {
               )
             ).ok
         );
-        // The local trace and the overlay follow every change, session or not.
-        const previousDetail = activeViolationDetailRef.current;
-        if (detail !== previousDetail) {
-          activeViolationDetailRef.current = detail;
-          if (previousDetail)
-            await invoke("log_violation", { kind: "blocked_app_resolved", detail: previousDetail });
-          if (blocked)
-            await invoke("log_violation", {
-              kind: "blocked_app_started",
-              detail: result.found.join(", "),
-            });
-        }
-        setBlockedApps(blocked ? result.found.map((f) => prettyName[f.toLowerCase()] ?? f) : []);
-        setProctoringOk(!blocked);
-      } catch {
-        // Tauri not available or scan timed out; keep the last known state.
+        setBlockedApps(stopping.map(label));
+        setProctoringOk(stopping.length === 0);
+      } catch (error) {
+        if (!sittingOverRef.current)
+          await noAnswer(String(error).includes("timed out") ? "timed_out" : "start_failed");
       } finally {
         processScanInFlightRef.current = false;
       }
     }
 
     void scan();
-    const id = setInterval(() => void scan(), 5000);
+    const id = setInterval(() => void scan(), PROGRAM_SCAN_MS);
     return () => clearInterval(id);
   }, [contestId, sessionId, entryReady]);
 
@@ -5513,44 +5536,49 @@ export default function ContestPageClient() {
     };
   }, []);
 
-  // Focus-loss proctoring, when the locked window is hidden/blurred (alt-tab,
-  // minimize, another window, virtual-desktop switch), log a violation. This is
-  // the immediate signal; a native backstop exists elsewhere. Debounced so one
-  // switch (which can fire both blur and visibilitychange) logs at most once.
+  // The exam window was left (alt-tab, minimize, another window, another virtual
+  // desktop). One leaving is one event: the desktop side tells it where it can,
+  // and this page where nothing came from there.
   useEffect(() => {
     if (!entryReady) return;
-    const reportFocusLoss = (detail: "document_hidden" | "window_blur") => {
-      // The candidate's own machine again: the device has been released.
-      if (sittingOverRef.current) return;
-      const now = performance.now();
-      if (now - lastFocusLossRef.current < 1000) return;
-      lastFocusLossRef.current = now;
-      // Leaving the exam window is the least ambiguous signal this app
-      // produces. Recorded once: it used to go to the native spool and to
-      // the webview queue, and both upload, so one alt-tab was two flags.
-      recordProctorSignal(
-        {
-          kind: "focus_loss",
-          severity: "warning",
-          detail,
-          evidence: { source: detail, contest_id: contestId },
-        },
-        signalDeps()
-      );
-    };
-
+    const leave = createFocusLeave({
+      session: currentViolationSession,
+      now: eventClock,
+      record: ({ evidence, sentence, ...event }) =>
+        recordProctorSignal(
+          { ...event, detail: sentence, evidence: { ...evidence, contest_id: contestId } },
+          signalDeps()
+        ),
+      storage: window.localStorage,
+    });
+    focusLeaveRef.current = leave;
     const onVisibilityChange = () => {
-      if (document.hidden) reportFocusLoss("document_hidden");
+      // The candidate's own machine again: the device has been released.
+      if (sittingOverRef.current || staffEvents.isOver()) return;
+      if (document.hidden) leave.left("document_hidden");
+      else if (document.hasFocus()) leave.back();
     };
-    const onBlur = () => reportFocusLoss("window_blur");
+    const onBlur = () => {
+      if (!sittingOverRef.current && !staffEvents.isOver()) leave.left("window_blur");
+    };
+    const onFocus = () => leave.back();
+    const unlisten = window.__TAURI__
+      ? listen<{ kind?: string }>("lockdown-event", (event) => {
+          if (nativeStreamArmed(sessionId)) leave.native(event?.kind);
+        })
+      : null;
 
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      leave.close();
+      void unlisten?.then((stop) => stop()).catch(() => {});
     };
-  }, [entryReady]);
+  }, [contestId, entryReady, sessionId]);
 
   // Statement copy proctoring (F6), copying *out of the problem statement* is a
   // weak cheating signal (e.g. pasting it into an external tool), so log it as a
@@ -5574,7 +5602,7 @@ export default function ContestPageClient() {
         {
           kind: "clipboard_copy",
           severity: "warning",
-          detail: `Statement ${verb}`,
+          detail: `Statement text was ${verb === "copy" ? "copied" : "cut"}.`,
           evidence: {
             source: "statement",
             length: String(selection).length,
@@ -5741,6 +5769,19 @@ export default function ContestPageClient() {
     [problemSections]
   );
   const activeProblemTab = availableProblemTabs.includes(problemTab) ? problemTab : "statement";
+  // Loaded as soon as the page is there, long before there is a paper. If that
+  // failed, the next problem tries again.
+  const [mathReady, setMathReady] = useState(isMathLoaded);
+  useEffect(() => {
+    if (mathReady) return;
+    let left = false;
+    void loadMath().then(() => {
+      if (!left) setMathReady(isMathLoaded());
+    });
+    return () => {
+      left = true;
+    };
+  }, [mathReady, activeQ]);
   const parsedProblemHtml = useMemo(
     () =>
       parseDescription(
@@ -5753,7 +5794,8 @@ export default function ContestPageClient() {
           : undefined,
         { latexCode: currentQuestion?.judge_engine === "cp" }
       ),
-    [activeProblemTab, currentDescriptionMd, currentQuestion, problemSections]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- drawn again with the formulas
+    [activeProblemTab, currentDescriptionMd, currentQuestion, problemSections, mathReady]
   );
   const problemBodyHtml = useMemo(
     () => enhanceSampleBlocks(parsedProblemHtml, copiedSampleKey),

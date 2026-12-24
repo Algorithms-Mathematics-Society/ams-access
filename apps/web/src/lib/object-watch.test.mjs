@@ -5,6 +5,7 @@ import {
   DETECT_WIDTH,
   MIN_SCORE,
   drawForObjects,
+  pixelsForObjects,
   sampleObjects,
   watchedObject,
 } from "./object-watch.ts";
@@ -62,6 +63,54 @@ test("a camera with no frame yet is skipped rather than scored blank", () => {
 test("a canvas without a 2d context reports failure instead of throwing", () => {
   const canvas = { width: 0, height: 0, getContext: () => null };
   assert.equal(drawForObjects({ videoWidth: 640, videoHeight: 480 }, canvas), false);
+});
+
+/** A canvas of one colour, with what was written back to it. */
+function grey(value) {
+  const written = [];
+  const image = () => ({
+    data: new Uint8ClampedArray([value, value, value, 255, value, value, value, 255]),
+  });
+  return {
+    width: 2,
+    height: 1,
+    written,
+    getContext: () => ({ getImageData: image, putImageData: (...it) => written.push(it) }),
+  };
+}
+
+test("a dark picture is made brighter for the detector, and only for it", () => {
+  const seen = (value) => {
+    const canvas = grey(value);
+    const { data } = pixelsForObjects(canvas);
+    assert.equal(canvas.written.length, 0, "staff get their picture from this canvas");
+    assert.equal(data[3], 255);
+    return data[0];
+  };
+  assert.equal(seen(130), 130, "a normal picture stays as it is");
+  assert.equal(seen(90), 90, "and so does one that is nearly normal");
+  assert.equal(seen(50), 100);
+  assert.equal(seen(25), 100);
+  assert.equal(seen(5), 30, "at most six times");
+  assert.equal(seen(0), 0);
+});
+
+test("a person counts when it is large enough to sit at this computer", async () => {
+  const canvas = { width: 320, height: 240 };
+  const look = async (score, height, categoryName = "person") =>
+    (
+      await sampleObjects(canvas, {
+        detect: () => ({
+          detections: [{ categories: [{ categoryName, score }], boundingBox: { height } }],
+        }),
+      })
+    ).person;
+  assert.equal(await look(0.4, 200), true);
+  assert.equal(await look(0.39, 200), false, "too unsure");
+  assert.equal(await look(0.9, 90), false, "a portrait on the wall");
+  assert.equal(await look(0.9, 200, "teddy bear"), false);
+  const bare = { detect: () => ({ detections: [{ categories: [{ categoryName: "person" }] }] }) };
+  assert.equal((await sampleObjects(canvas, bare)).person, false);
 });
 
 test("only watched classes are reported, and only above the threshold", () => {

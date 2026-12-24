@@ -11,6 +11,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     environment: microsoft-store
+    env:
+      # build.rs then refuses the end-to-end test feature.
+      AMS_RELEASE_BUILD: "1"
 
     steps:
       - name: Checkout

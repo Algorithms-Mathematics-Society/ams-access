@@ -49,8 +49,10 @@ export function Stage4_EnvironmentValidation({ onPass }: { onPass(): void }) {
       );
       resolveCheck("Keyboard controls", kbr?.active ? "pass" : "warn");
 
-      pushCheck("Screen capture guard");
+      // Only Windows can keep the exam out of a recording. Elsewhere nothing is
+      // done, so the list does not name it.
       if (navigator.platform.toLowerCase().startsWith("win")) {
+        pushCheck("Screen capture guard");
         const capture = await withNullableTimeout(
           invoke<WindowsCaptureStatus>("get_windows_capture_protection_status"),
           2500
@@ -65,12 +67,6 @@ export function Stage4_EnvironmentValidation({ onPass }: { onPass(): void }) {
           );
         }
         resolveCheck("Screen capture guard", capture?.status === "exclusion" ? "pass" : "warn");
-      } else {
-        const capture = await withNullableTimeout(
-          invoke<boolean>("apply_capture_protection"),
-          2500
-        );
-        resolveCheck("Screen capture guard", capture === true ? "pass" : "warn");
       }
 
       // "Session baseline" is gone. It slept 300 ms and passed; there was no
@@ -90,7 +86,7 @@ export function Stage4_EnvironmentValidation({ onPass }: { onPass(): void }) {
     <VStack gap={6} width="100%">
       <StageHeader label="Setup verification" />
       <Text color="secondary">
-        We’re confirming your display, keyboard and screen capture settings before continuing.
+        We’re confirming your display and keyboard settings before continuing.
       </Text>
       <VStack gap={2}>
         {checks.map((c) => (

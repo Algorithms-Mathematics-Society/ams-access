@@ -4,9 +4,9 @@
  *
  *   node scripts/system-tests/windows/installers.mjs <setup.exe> <package.msi> <test program.exe>
  *
- * The installed app is always the one that ships, watched from outside. The test
- * program (see probe-app/) uses the same data folder and the same page address:
- * it stores a value before the upgrade and reads it afterwards.
+ * The installed app is only watched from outside, because it accepts no remote
+ * control. The test program, which uses the same data folder, reads the stored
+ * value after the upgrade.
  *
  * It installs and removes AMS Access several times: only for a throwaway machine.
  */
@@ -14,7 +14,6 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { replaceLiveApi } from "../lib/live-host.mjs";
-import { openProbeChannel } from "../lib/probe-channel.mjs";
 import { expect, run, until } from "../lib/process.mjs";
 import { runSuite } from "../lib/suite.mjs";
 import { workspaceVersion } from "../lib/version.mjs";
@@ -59,9 +58,9 @@ for (const kind of ["nsis", "msi"]) {
   for (const base of bases) {
     const step = `${kind}.over-${base.version}`;
     plan[`${step}.base`] =
-      `${kind}: the public ${base.version} installs and starts, and a value is stored`;
+      `${kind}: the public ${base.version} installs, starts and stores a value`;
     plan[`${step}.upgrades`] = `${kind}: installing over it leaves one entry and the new program`;
-    plan[`${step}.keeps-data`] = `${kind}: the new app starts and the stored value is still there`;
+    plan[`${step}.keeps-data`] = `${kind}: the new app starts and still has the stored value`;
     plan[`${step}.removes`] = `${kind}: removal leaves no program, entry, shortcut or autostart`;
   }
 }
@@ -80,27 +79,11 @@ await runSuite({
     defer("stop every copy of the app", stopAll);
     defer("photograph the screen", () => photographScreen(path.join(artefacts, "at-the-end.png")));
     const api = await replaceLiveApi({ version, defer });
-    const channel = await openProbeChannel();
-    defer("close the channel to the test program", channel.close);
-    /** Close the program also after a failure: a copy left running would stop the next one. */
-    const whileRunning = async (program, use) => {
-      const app = await startApp(program);
-      try {
-        return await use(app);
-      } finally {
-        await closeInOrder(app);
-      }
-    };
-    const startAndClose = () => {
+    const startAndClose = async () => {
       const since = Date.now();
-      return whileRunning(INSTALLED_PROGRAM, (app) => launchScreen(app, api, since));
-    };
-    const withProbe = (use) => {
-      const pages = channel.pageCount();
-      return whileRunning(path.resolve(testProgram), async () => {
-        await channel.nextPage(pages);
-        return use();
-      });
+      const app = await startApp();
+      await launchScreen(app, api, since);
+      await closeInOrder(app);
     };
 
     const install = (kind, file) => silentInstall(kind, file, artefacts);
@@ -120,14 +103,9 @@ await runSuite({
       await checks.run(`${kind}.first.starts`, startAndClose);
       const { settings: before } = await desktopState();
       await checks.run(`${kind}.first.crashes`, async () => {
-        const pages = channel.pageCount();
-        const app = await startApp(path.resolve(testProgram));
-        try {
-          await channel.nextPage(pages);
-          expect(await channel.invoke("lock_desktop"), "the app reports no lockdown");
-        } finally {
-          await killApp(app);
-        }
+        const app = await openPage(path.resolve(testProgram));
+        expect(await app.opened.invoke("lock_desktop"), "the app reports no lockdown");
+        await killApp(app);
         const { settings } = await desktopState();
         expect(settings.DisableTaskMgr === 1, JSON.stringify(settings));
         expect(existsSync(JOURNAL), `there is no ${JOURNAL}`);
@@ -146,8 +124,10 @@ await runSuite({
         const step = `${kind}.over-${base.version}`;
         await checks.run(`${step}.base`, async () => {
           await install(kind, await downloadInstaller(base, kind, downloads));
-          await startAndClose();
-          await withProbe(() => channel.store(KEPT.key, KEPT.value));
+          const { key, value } = KEPT;
+          await usePage(INSTALLED_PROGRAM, (page) =>
+            page.evaluate(`localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)})`)
+          );
           return expectOneEntry(base.version);
         });
         await checks.run(`${step}.upgrades`, async () => {
@@ -158,8 +138,10 @@ await runSuite({
         });
         await checks.run(`${step}.keeps-data`, async () => {
           await startAndClose();
-          const kept = await withProbe(() => channel.recall(KEPT.key));
-          expect(kept === KEPT.value, `the stored value is now ${kept}`);
+          await usePage(path.resolve(testProgram), async (page) => {
+            const kept = await page.evaluate(`localStorage.getItem(${JSON.stringify(KEPT.key)})`);
+            expect(kept === KEPT.value, `the stored value is now ${kept}`);
+          });
         });
         await removes(`${step}.removes`);
       }
@@ -228,6 +210,22 @@ async function remove(kind, artefacts) {
   );
   expect(!existsSync(path.dirname(INSTALLED_PROGRAM)), "the program folder is left");
   return ended;
+}
+
+/** Start a program that accepts remote control, wait for sign-in, use its page. */
+async function usePage(program, use) {
+  const app = await openPage(program);
+  await use(app.opened);
+  await closeInOrder(app);
+}
+
+async function openPage(program) {
+  const app = await startApp(program);
+  const opened = await app.page();
+  await until("the sign-in screen", () =>
+    opened.evaluate("location.pathname.startsWith('/login')")
+  );
+  return Object.assign(app, { opened });
 }
 
 async function closeInOrder(app) {

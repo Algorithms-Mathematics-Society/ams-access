@@ -18,6 +18,25 @@ test("Windows executable rebuilds its embedded icon when the artwork changes", a
   assert.match(build, /\.window_icon_path\("icons\/icon\.ico"\)/);
 });
 
+test("no release can contain the end-to-end test feature", async () => {
+  const [build, manifest, ...workflows] = await Promise.all(
+    [
+      "apps/desktop/src-tauri/build.rs",
+      "apps/desktop/src-tauri/Cargo.toml",
+      ".github/workflows/release.yml",
+      ".github/workflows/store-release.yml",
+    ].map(read)
+  );
+  assert.match(build, /fn main\(\) \{\s*refuse_webdriver_in_a_release\(\);/);
+  assert.match(manifest, /^webdriver = \[\]$/m);
+  assert.doesNotMatch(manifest, /^default = .*webdriver/m);
+  for (const workflow of workflows) {
+    const buildJob = workflow.slice(0, workflow.indexOf("pnpm tauri build"));
+    assert.match(buildJob, /^    env:\n(?: {6}.*\n)* {6}AMS_RELEASE_BUILD: "1"$/m);
+    assert.doesNotMatch(workflow, /webdriver/);
+  }
+});
+
 test("a Store package has no updater of its own", async () => {
   const [manifest, ci, store] = await Promise.all(
     [
@@ -140,7 +159,7 @@ test("WebView2 does not offer what somebody typed here before", async () => {
   assert.equal(config.app.windows[0].generalAutofillEnabled, false);
 });
 
-test("Windows refuses a missing WebView2 before the window is created", async () => {
+test("Windows refuses a missing or debuggable WebView2 before the window is created", async () => {
   const desktop = await read("apps/desktop/src-tauri/src/lib.rs");
   const start = desktop.slice(desktop.search(APP_BUILD));
   const check = start.indexOf("webview_refusal()");
@@ -154,6 +173,7 @@ test("Windows refuses a missing WebView2 before the window is created", async ()
     desktop.indexOf("const BLOCK_NATIVE_CONTEXT_MENU")
   );
   assert.match(refusal, /tauri::webview_version\(\)/);
+  assert.match(refusal, /windows::debugging_policy\(\)/);
 });
 
 test("a Windows sign-out or restart gets the short shutdown plan", async () => {

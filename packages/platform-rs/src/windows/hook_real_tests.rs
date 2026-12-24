@@ -70,6 +70,8 @@ fn a_hook_windows_does_not_call_is_noticed_and_a_working_one_is_not_suspected() 
         return;
     }
     let _sessions = hook_delivery::TEST_LOCK.lock().unwrap();
+    // Another test's window would take the focus.
+    let _desktop = window_real_tests::alone_on_the_desktop();
     let style = WS_POPUP | WS_VISIBLE;
     let (class, name) = (w!("STATIC"), w!("AMS test"));
     let window = unsafe {

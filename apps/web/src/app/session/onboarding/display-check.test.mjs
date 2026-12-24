@@ -5,7 +5,7 @@ import {
   applyOrganizerOverrides,
   sessionPolicy,
 } from "../../../../../../packages/api-client/src/index.ts";
-import { displayObservation } from "./display-check.ts";
+import { displayObservation, screenHint } from "./display-check.ts";
 import { readinessAction } from "./readiness-action.ts";
 
 const one = [{ name: "Primary" }];
@@ -70,4 +70,14 @@ test("an organizer override relaxes the Windows action without changing the meas
     { check_kind: "external_display", expires_at_ms: Date.now() + 60_000 },
   ]);
   assert.equal(readinessAction(overridden, "external_display", observed).decision, "warn");
+});
+
+test("a copied screen is explained, and any other answer is no screen", () => {
+  for (const kind of ["same_picture", "wireless", "made_by_program"]) {
+    const { title, description } = screenHint(kind);
+    assert.ok(title && description.endsWith("Then check again."), kind);
+  }
+  for (const answer of [null, undefined, "", "toString", "other", {}]) {
+    assert.equal(screenHint(answer), null);
+  }
 });

@@ -1,9 +1,11 @@
 #[cfg(unix)]
 mod helper_client;
 pub mod kiosk;
+pub mod leaving;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod network_record;
 pub mod process_runner;
+pub mod program_watch;
 pub mod surroundings;
 pub mod system;
 
@@ -68,6 +70,21 @@ mod windows_keyboard_policy_tests;
 #[allow(dead_code)]
 mod windows_clipboard_policy_tests;
 
+// Finding a debugging switch in browser arguments is ordinary text work.
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "windows/webview_policy.rs"]
+mod windows_webview_policy_tests;
+
+// What a window above the exam means is decided from plain facts about it.
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "windows/overlay_rules.rs"]
+#[allow(dead_code)]
+mod windows_overlay_rules_tests;
+
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "windows/screen_rules.rs"]
+mod windows_screen_rules_tests;
+
 // Mac AppKit dispatch cancellation is pure and can be exercised on every host.
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos/deferred_job.rs"]
@@ -82,6 +99,18 @@ mod macos_keyboard_policy_tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos/kiosk_rules.rs"]
 mod macos_kiosk_rules_tests;
+
+// What a window in front of the exam means is decided from plain facts about it.
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos/overlay_rules.rs"]
+#[allow(dead_code)]
+mod macos_overlay_rules_tests;
+
+// Who is told that the exam was left is decided between threads, without macOS.
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos/leaving.rs"]
+#[allow(dead_code)]
+mod macos_leaving_tests;
 
 // Power observer ownership and rollback use fake handles on non-Mac hosts.
 #[cfg(all(test, not(target_os = "macos")))]

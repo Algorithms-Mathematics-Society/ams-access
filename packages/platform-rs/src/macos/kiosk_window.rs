@@ -11,13 +11,14 @@
 //! unwinding into Rust aborts the process.
 
 use super::kiosk_rules;
+use super::leaving::{self, Asks};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send, MainThreadMarker};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -94,6 +95,13 @@ static WINDOW: Mutex<Option<(usize, isize, usize)>> = Mutex::new(None);
 static WINDOW_SHAPE: Mutex<Option<(usize, usize, Rect)>> = Mutex::new(None);
 // (notification center, +1 observer token) as raw addresses.
 static OBSERVERS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+/// The exam window as the window server counts it; 0 while there is none.
+static WINDOW_NUMBER: AtomicU32 = AtomicU32::new(0);
+
+pub(super) fn exam_window_number() -> Option<u32> {
+    Some(WINDOW_NUMBER.load(Ordering::SeqCst)).filter(|number| *number != 0)
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -273,6 +281,9 @@ fn apply_on_main(ns_window: usize) -> Result<(), String> {
         let behavior: usize = msg_send![window, collectionBehavior];
         (level, behavior)
     });
+    let number: Option<isize> = guarded(|| unsafe { msg_send![window, windowNumber] });
+    let number = number.and_then(|number| u32::try_from(number).ok());
+    WINDOW_NUMBER.store(number.unwrap_or(0), Ordering::SeqCst);
     if let Some((level, behavior)) = original {
         {
             let mut saved = lock(&WINDOW);
@@ -846,12 +857,40 @@ fn refit_on_main() {
 
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {
+    static NSApplicationDidBecomeActiveNotification: *mut AnyObject;
     static NSApplicationDidResignActiveNotification: *mut AnyObject;
     static NSWorkspaceActiveSpaceDidChangeNotification: *mut AnyObject;
     static NSWorkspaceSessionDidResignActiveNotification: *mut AnyObject;
 }
 
 type Handler = RcBlock<dyn Fn(*mut AnyObject)>;
+
+/// Who can say what the exam was left for, while an exam is locked down.
+static ASKS: Mutex<Option<Asks>> = Mutex::new(None);
+/// When this app became the active one.
+static ACTIVE_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub(super) fn ask_when_left(asks: Asks) {
+    *lock(&ASKS) = Some(asks);
+}
+
+/// Runs on the main queue, so it waits for nothing: the exam comes back first.
+fn app_left() {
+    let _ = catch_unwind(|| {
+        if !super::lockdown_active() {
+            return;
+        }
+        let asks = lock(&ASKS).clone();
+        let since = lock(&ACTIVE_SINCE).unwrap_or_else(Instant::now);
+        leaving::left(asks, since, || {
+            super::emit_lockdown_event(
+                "focus_loss",
+                "AMS Access lost focus to another app or system window during the exam",
+            );
+        });
+        super::refocus_our_app();
+    });
+}
 
 /// A notification handler that records `kind` during lockdown. Runs on the
 /// main queue as an Objective-C block, so a panic is contained here.
@@ -878,15 +917,19 @@ pub(super) fn install_focus_observers() {
     if !observers.is_empty() {
         return;
     }
+    *lock(&ACTIVE_SINCE) = Some(Instant::now());
     let registrations = [
         (
             false,
+            unsafe { NSApplicationDidBecomeActiveNotification },
+            RcBlock::new(|_notification: *mut AnyObject| {
+                let _ = catch_unwind(|| *lock(&ACTIVE_SINCE) = Some(Instant::now()));
+            }) as Handler,
+        ),
+        (
+            false,
             unsafe { NSApplicationDidResignActiveNotification },
-            handler(
-                "focus_loss",
-                "AMS Access lost focus to another app or system window during the exam",
-                true,
-            ),
+            RcBlock::new(|_notification: *mut AnyObject| app_left()) as Handler,
         ),
         (
             true,
