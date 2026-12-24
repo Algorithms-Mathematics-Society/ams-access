@@ -208,6 +208,8 @@ export async function openScene(
       const answers = {
         is_lockdown_engaged: true,
         set_escape_blocked: null,
+        // As the app answers without an exam session.
+        get_check_coverage: [],
         ...(voiceFault?.startsWith("gain")
           ? {
               linux_voice_probe: { available: true, backend: "gstreamer" },
