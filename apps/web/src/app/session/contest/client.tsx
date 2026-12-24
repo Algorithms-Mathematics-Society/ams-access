@@ -1943,10 +1943,10 @@ export default function ContestPageClient() {
 
   const handleProblemBodyClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     const target = event.target instanceof HTMLElement ? event.target : null;
-    const button = target?.closest<HTMLButtonElement>("[data-copy-sample]");
+    const button = target?.closest<HTMLButtonElement>("[data-copy-key]");
     if (!button) return;
 
-    const sample = button.getAttribute("data-copy-sample") ?? "";
+    const sample = (button.nextElementSibling?.textContent ?? "").replace(/\n$/, "");
     const key = button.getAttribute("data-copy-key") ?? "sample";
     void navigator.clipboard?.writeText(sample).catch(() => {});
     // Mark this sample as an allowed clipboard source so pasting it back into the
