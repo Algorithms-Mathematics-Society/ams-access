@@ -11,11 +11,15 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Loaded by the linker, before the first line of ours.
 const BY_LINKER: [&str; 2] = ["LD_PRELOAD", "LD_AUDIT"];
+
+/// Folders the linker searches before those of the system. It reads them once,
+/// before the first line of ours.
+const LINKER_FOLDERS: &str = "LD_LIBRARY_PATH";
 
 /// Names of extra modules. GTK runs without any.
 const MODULES: [&str; 2] = ["GTK_MODULES", "GTK3_MODULES"];
@@ -42,7 +46,7 @@ const RESTARTED: &str = "AMS_ACCESS_WITHOUT_PRELOAD";
 
 static STAYED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a foreign library was there again after the restart.
+/// Whether a foreign library was there again after the restart, or had to stay.
 pub(crate) fn preload_stayed() -> bool {
     STAYED.load(Ordering::Relaxed)
 }
@@ -70,6 +74,7 @@ pub(crate) fn refuse() {
             None => std::env::remove_var(name),
         }
     }
+    preloaded |= refuse_linker_folders(image.as_deref());
     let restarted = std::env::var_os(RESTARTED).is_some();
     std::env::remove_var(RESTARTED);
     if !preloaded {
@@ -91,6 +96,45 @@ pub(crate) fn refuse() {
         eprintln!("AMS Access could not start again without a foreign library: {error}");
     }
     STAYED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the app has to start again to be rid of a foreign folder.
+fn refuse_linker_folders(image: Option<&Path>) -> bool {
+    let Some(folders) = std::env::var_os(LINKER_FOLDERS).filter(|list| !list.is_empty()) else {
+        return false;
+    };
+    let here = std::env::current_dir().unwrap_or_default();
+    let kept = without_foreign(&folders, |folder| folder_may_stay(folder, &here, image));
+    if kept.as_ref() == Some(&folders) {
+        return false;
+    }
+    match kept {
+        Some(kept) => std::env::set_var(LINKER_FOLDERS, kept),
+        None => std::env::remove_var(LINKER_FOLDERS),
+    }
+    if std::env::current_exe().is_ok_and(|program| finds_its_libraries(&program)) {
+        return true;
+    }
+    // Somebody has libraries that the app needs in such a folder. It goes on with
+    // them and says so, as for a preloaded one that stays.
+    std::env::set_var(LINKER_FOLDERS, folders);
+    STAYED.store(true, Ordering::Relaxed);
+    false
+}
+
+/// Whether `program` could start with the environment as it is now. The linker
+/// answers this in place of the program, as it does for `ldd`.
+fn finds_its_libraries(program: &Path) -> bool {
+    std::process::Command::new(program)
+        .env("LD_TRACE_LOADED_OBJECTS", "1")
+        // Should the program itself run after all, it must not come back here.
+        .env(RESTARTED, "1")
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|answer| {
+            answer.status.success()
+                && !String::from_utf8_lossy(&answer.stdout).contains("not found")
+        })
 }
 
 /// The folder of the AppImage this program runs from.
@@ -134,6 +178,31 @@ fn may_stay(path: &Path, image: Option<&Path>) -> bool {
         || path
             .metadata()
             .is_ok_and(|file| file.uid() == 0 && file.mode() & 0o022 == 0)
+}
+
+/// The same for a folder that the linker searches. `here` is the folder the app
+/// was started in, which an empty entry stands for.
+fn folder_may_stay(folder: &Path, here: &Path, image: Option<&Path>) -> bool {
+    // Separates folders in this list too.
+    if folder.as_os_str().as_bytes().contains(&b';') {
+        return false;
+    }
+    let folder = if folder.as_os_str().is_empty() {
+        here
+    } else {
+        folder
+    };
+    // The start program of an AppImage names folders that not every one has.
+    let missing_in_image = || {
+        image.is_some_and(|image| {
+            !folder.components().any(|part| part == Component::ParentDir)
+                && folder
+                    .ancestors()
+                    .find_map(|parent| parent.canonicalize().ok())
+                    .is_some_and(|parent| parent.starts_with(image))
+        })
+    };
+    may_stay(folder, image) || missing_in_image()
 }
 
 /// GTK's inspector shows and changes everything in a window. Two keys open it
@@ -208,6 +277,52 @@ mod tests {
         assert!(!may_stay(Path::new(&ours), None));
         // Steam's overlay names a folder the linker fills in.
         assert_eq!(kept("/home/x/.steam/$LIB/gameoverlayrenderer.so"), None);
+    }
+
+    #[test]
+    fn the_linker_searches_only_folders_of_the_administrator_and_our_appimage() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let image = home.join("mount AMS");
+        std::fs::create_dir_all(image.join("usr/lib")).unwrap();
+        std::fs::create_dir(home.join("lib")).unwrap();
+        let kept = |list: &str, here: &Path| {
+            without_foreign(OsStr::new(list), |folder| {
+                folder_may_stay(folder, here, Some(&image))
+            })
+            .map(|kept| kept.into_string().unwrap())
+        };
+        // As the start program of the AppImage sets it, from inside the image.
+        // Not all of them exist, and the list ends in an empty entry.
+        let (mount, inside) = (image.to_str().unwrap(), image.join("usr"));
+        let own = format!("{mount}/usr/lib/:{mount}/lib/x86_64-linux-gnu/:");
+        assert_eq!(kept(&own, &inside).as_deref(), Some(&*own));
+        let with_system = format!("{own}/usr/lib");
+        assert_eq!(kept(&with_system, &inside), Some(with_system.clone()));
+
+        let foreign = home.join("lib").to_str().unwrap().to_owned();
+        assert_eq!(kept(&foreign, &inside), None);
+        assert_eq!(
+            kept(&format!("{own}{foreign}"), &inside).unwrap(),
+            &own[..own.len() - 1]
+        );
+        // An empty entry is the folder of the start, wherever that is.
+        assert_eq!(kept(&own, &home).unwrap(), &own[..own.len() - 1]);
+        let twice = format!("{mount}/gone;{foreign}");
+        for folder in [
+            "lib",
+            "/gone/lib",
+            &format!("{mount}/gone/../../lib"),
+            &twice,
+        ] {
+            assert_eq!(kept(folder, &inside), None, "{folder}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_would_miss_a_library_is_noticed() {
+        assert!(finds_its_libraries(&std::env::current_exe().unwrap()));
+        assert!(!finds_its_libraries(Path::new("/gone")));
     }
 
     #[test]
