@@ -14,7 +14,7 @@ use super::kiosk_rules;
 use super::leaving::{self, Asks};
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Bool};
+use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{class, msg_send, MainThreadMarker};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -163,6 +163,14 @@ pub(super) fn on_main<R: Send + 'static>(
         pending.cancel();
     }
     result
+}
+
+/// Run `f` on the main thread after what it is doing now, and do not wait for it.
+fn after_this_turn(f: impl FnOnce() + Send + 'static) {
+    let job: Job = Box::new(f);
+    let context = Box::into_raw(Box::new(job)) as *mut c_void;
+    // SAFETY: as in `on_main`.
+    unsafe { dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), context, run_job) };
 }
 
 /// Run an AppKit call behind a panic guard and an Objective-C exception
@@ -340,6 +348,7 @@ fn apply_on_main(ns_window: usize) -> Result<(), String> {
     {
         problems.push("the exam could not be brought to the front");
     }
+    wake_page_if_restyled();
 
     if problems.is_empty() {
         Ok(())
@@ -722,6 +731,7 @@ pub fn restore_kiosk_window(ns_window: usize) {
             let _: () = msg_send![window, setLevel: level];
         });
         restore_window_shape(ns_window);
+        wake_page_if_restyled();
     });
 }
 
@@ -763,7 +773,31 @@ pub fn follow_display_changes(ns_window: usize) {
     MAIN_WINDOW.store(ns_window, Ordering::SeqCst);
     if ns_window != 0 {
         let _ = super::displays::register();
+        watch_window_updates();
     }
+}
+
+/// AppKit updates its windows after every event. The page changes its window by
+/// itself too, and not each of those changes moves or resizes it.
+fn watch_window_updates() {
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    if WATCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let updated: Handler = RcBlock::new(|_notification: *mut AnyObject| {
+        let _ = catch_unwind(wake_page_if_restyled);
+    });
+    // For as long as the app runs: without a window there is nothing to do.
+    guarded(|| unsafe {
+        let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+        let _: *mut AnyObject = msg_send![
+            center,
+            addObserverForName: NSWindowDidUpdateNotification,
+            object: std::ptr::null_mut::<AnyObject>(),
+            queue: std::ptr::null_mut::<AnyObject>(),
+            usingBlock: &*updated
+        ];
+    });
 }
 
 /// Main thread only: the window was moved or resized. Leaving simple
@@ -774,6 +808,7 @@ pub fn main_window_moved() {
     if window.is_null() {
         return;
     }
+    wake_page_if_restyled();
     let on_no_screen = guarded(|| unsafe {
         let screen: *mut AnyObject = msg_send![window, screen];
         screen.is_null()
@@ -781,6 +816,77 @@ pub fn main_window_moved() {
     if on_no_screen == Some(true) {
         refit_soon();
     }
+}
+
+/// Give the page its input back after the window's title bar went or came.
+///
+/// AppKit then takes the page out of the window and puts it in again. WebKit
+/// looks at that moment whether the window is active, and the answer can be no
+/// although it stays the key window all along: no notification follows, and the
+/// page keeps ignoring every pointer movement without a button pressed. The
+/// window library also hands the keyboard to a view that is not in the window
+/// any more, so it ends up with nobody.
+///
+/// This takes the keyboard back and has WebKit look again. A window that is not
+/// the key one needs nothing: AppKit tells WebKit when it becomes that.
+///
+/// Main thread only, like everything that changes the window.
+fn wake_page_if_restyled() {
+    static STYLE: AtomicUsize = AtomicUsize::new(0);
+    fn style_now() -> Option<(*mut AnyObject, usize)> {
+        let window = MAIN_WINDOW.load(Ordering::SeqCst) as *mut AnyObject;
+        if window.is_null() {
+            return None;
+        }
+        guarded(|| unsafe { msg_send![window, styleMask] }).map(|style| (window, style))
+    }
+    let restyled = |(_, style): &(_, usize)| *style != STYLE.load(Ordering::SeqCst);
+    if style_now().filter(restyled).is_none() {
+        return;
+    }
+    // Not inside the change itself, which may have more steps to come.
+    after_this_turn(|| {
+        let Some((window, style)) = style_now() else {
+            return;
+        };
+        if STYLE.swap(style, Ordering::SeqCst) == style {
+            return;
+        }
+        guarded(|| unsafe {
+            let is_key: Bool = msg_send![window, isKeyWindow];
+            if !is_key.as_bool() {
+                return;
+            }
+            let holder: *mut AnyObject = msg_send![window, firstResponder];
+            if holder.is_null() || holder == window {
+                if let Some(page) = page_of(window) {
+                    let _: Bool = msg_send![window, makeFirstResponder: page];
+                }
+            }
+            let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let _: () = msg_send![
+                center,
+                postNotificationName: NSWindowDidBecomeKeyNotification,
+                object: window
+            ];
+        });
+    });
+}
+
+/// The web view in `window`: the library puts it into a view of its own.
+unsafe fn page_of(window: *mut AnyObject) -> Option<*mut AnyObject> {
+    let web_view = AnyClass::get(c"WKWebView")?;
+    let content: *mut AnyObject = msg_send![window, contentView];
+    if content.is_null() {
+        return None;
+    }
+    let views: *mut AnyObject = msg_send![content, subviews];
+    let count: usize = msg_send![views, count];
+    (0..count).find_map(|index| {
+        let view: *mut AnyObject = msg_send![views, objectAtIndex: index];
+        let found: Bool = msg_send![view, isKindOfClass: web_view];
+        found.as_bool().then_some(view)
+    })
 }
 
 /// Refit once the change has settled: one unplugged cable produces a callback
@@ -859,6 +965,8 @@ fn refit_on_main() {
 extern "C" {
     static NSApplicationDidBecomeActiveNotification: *mut AnyObject;
     static NSApplicationDidResignActiveNotification: *mut AnyObject;
+    static NSWindowDidBecomeKeyNotification: *mut AnyObject;
+    static NSWindowDidUpdateNotification: *mut AnyObject;
     static NSWorkspaceActiveSpaceDidChangeNotification: *mut AnyObject;
     static NSWorkspaceSessionDidResignActiveNotification: *mut AnyObject;
 }

@@ -65,6 +65,7 @@ const PLAN = {
   "lock.overlay-honest": "the window of an input method and those of macOS itself are not recorded",
   "unlock.leaves": "the window, the watchdog and the sleep guard go back to normal",
   "unlock.pointer": "the pointer does all of that after the exam too",
+  "setup.pointer": "in the full screen of setup, which the page asks for itself, it does too",
   "crash.cleans-up": "after a kill during a lockdown nothing of the app keeps running",
   "crash.restarts": "the next start finds nothing left to restore and can lock again",
   "crash.pointer": "after a crash the pointer does all of that in the next lockdown",
@@ -76,6 +77,7 @@ const NO_POINTER = "Only a person or the runner image can allow a program to mak
 const ALLOWED_SKIPS = {
   "lock.pointer": NO_POINTER,
   "unlock.pointer": NO_POINTER,
+  "setup.pointer": NO_POINTER,
   "crash.pointer": NO_POINTER,
   "lock.keyboard":
     "The keyboard filter needs the Accessibility permission, which only a person or the runner image can grant.",
@@ -84,8 +86,8 @@ const ALLOWED_SKIPS = {
 const idsOf = (...groups) =>
   Object.keys(PLAN).filter((id) => groups.some((group) => id.startsWith(`${group}.`)));
 /** The checks that need the engaged exam window, and all that need the test build's page. */
-const EXAM_WINDOW = idsOf("lock", "unlock").filter((id) => id !== "lock.enters");
-const TEST_APP = idsOf("probe", "lock", "unlock", "crash", "relaunch", "quit").filter(
+const EXAM_WINDOW = idsOf("lock", "unlock", "setup").filter((id) => id !== "lock.enters");
+const TEST_APP = idsOf("probe", "lock", "unlock", "setup", "crash", "relaunch", "quit").filter(
   (id) => id !== "probe.page"
 );
 
@@ -391,6 +393,12 @@ await runSuite({
           });
         });
         await checkPointer("unlock.pointer");
+        const fullScreen = (value) =>
+          channel.invoke("plugin:window|set_simple_fullscreen", { label: "main", value });
+        await fullScreen(true);
+        await sleep(1_000);
+        await checkPointer("setup.pointer");
+        await fullScreen(false);
       };
       await attempt("the exam window", examWindow, ["lock.enters", ...EXAM_WINDOW]);
 

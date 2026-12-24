@@ -27,6 +27,8 @@ itself later on Windows, on a Mac and as an AppImage.
 - Touchpads work as usual for pointing, clicking, dragging and scrolling with
   two fingers. Gestures that leave the exam stay off. On Linux the app offers to
   switch on a touchpad that is off.
+- On a Mac the page reacts to the pointer and to the keyboard again right after
+  the window goes to full screen or comes back from it.
 - Your work is kept and sent also when the disk of your computer is full.
 - The network protection starts again by itself when something on the computer
   resets it, follows a change of Wi-Fi, and works on networks with IPv6.

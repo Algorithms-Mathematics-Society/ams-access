@@ -92,6 +92,8 @@ globalThis.pointerTarget = (() => {
       // Other than 1 means that the page itself was enlarged by a pinch.
       enlarged: globalThis.visualViewport?.scale ?? 1,
       pixelRatio: devicePixelRatio,
+      // An inactive page gets no movement unless a button is pressed.
+      active: document.hasFocus(),
     };
   }
 
