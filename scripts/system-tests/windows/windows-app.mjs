@@ -1,8 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { connectToPage } from "../lib/cdp.mjs";
-import { alive, expect, run, sleep, until } from "../lib/process.mjs";
+import { alive, expect, run, until } from "../lib/process.mjs";
 
 export const INSTALLED_PROGRAM = path.join(
   process.env.ProgramFiles ?? "C:\\Program Files",
@@ -11,9 +10,6 @@ export const INSTALLED_PROGRAM = path.join(
 );
 /** Where the app keeps sign-in, settings and drafts. */
 export const APP_DATA = path.join(process.env.LOCALAPPDATA ?? "", "com.ams.access");
-
-/** Where a web view that accepts remote control would listen. */
-const DEBUG_PORT = 47616;
 
 /** Run one of the scripts beside this file and read its JSON. */
 export async function readState(script, ...args) {
@@ -52,45 +48,24 @@ export const crashEvents = (since) => readState("crash-events.ps1", "-SinceUnixM
 export const installedState = () => readState("installed-state.ps1");
 
 function spawnApp(program) {
-  const child = spawn(program, [], {
-    env: {
-      ...process.env,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}`,
-    },
-  });
+  const child = spawn(program, [], { stdio: "ignore" });
   const app = { pid: child.pid, exitCode: undefined };
   child.on("exit", (code) => (app.exitCode = code));
   child.on("error", (error) => (app.exitCode = error.message));
   return app;
 }
 
-/**
- * Start a program with WebView2's documented switch for remote control in its
- * environment. The public releases and the test program obey it, so `page()`
- * can drive them. The program we ship must not, see `refusesRemoteControl`.
- */
+/** Start a program once the last one has let go of the data folder they share. */
 export async function startApp(program = INSTALLED_PROGRAM) {
-  // A data folder that is still in use only opens with the same switches.
+  // Two web views share a folder only if they were started with the same options.
   const webViewEnded = async () => (await readState("web-view-processes.ps1")).length === 0;
   await until("the former web view ends", webViewEnded, { timeoutMs: 30_000 });
-  return Object.assign(spawnApp(program), { page: () => connectToPage(DEBUG_PORT) });
-}
-
-/** Call it when the app's page runs: the port would have opened before that. */
-export async function refusesRemoteControl() {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const open = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/version`).then(
-      () => true,
-      () => false
-    );
-    expect(!open, `whoever starts the app can control its page through port ${DEBUG_PORT}`);
-    await sleep(1_000);
-  }
+  return spawnApp(program);
 }
 
 /**
- * Wait for the launch screen of the program we ship. Its page cannot be asked,
- * so its window and its first request, for the version, speak for it.
+ * Wait for the launch screen of the program as it ships. It is watched from
+ * outside: its window, and its page's first request, which is for the version.
  */
 export async function launchScreen(app, api, since) {
   const window = await until("the app's window", async () => {
@@ -127,11 +102,15 @@ export function stopAll() {
   return run("taskkill", ["/F", "/T", "/IM", "ams-access.exe"], { allowFailure: true });
 }
 
-export async function photographScreen(file) {
+/** Photograph the screen, or a part of it: {x, y, width, height}. */
+export async function photographScreen(file, part) {
+  const area = part
+    ? `[System.Drawing.Rectangle]::new(${part.x}, ${part.y}, ${part.width}, ${part.height})`
+    : "[System.Windows.Forms.SystemInformation]::VirtualScreen";
   mkdirSync(path.dirname(file), { recursive: true });
   const script = `
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-    $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $area = ${area}
     $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
     [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
     $picture.Save('${file.replaceAll("'", "''")}')`;

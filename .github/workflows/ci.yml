@@ -489,16 +489,17 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
-      # The shipped program refuses remote control, so the system tests need one
-      # that does not. Only the feature differs; the page and all dependencies
-      # are the ones just built. After the installers, because it replaces
-      # target/release/ams-access.exe.
-      - name: Build the test program for the Windows system tests
-        if: runner.os == 'Windows'
+      # The system tests need an app that carries out commands. This is the
+      # program that was just built, linked once more with a page that does. It
+      # comes after the uploads and checks above, because it replaces their
+      # files. The release workflows never build it, which
+      # scripts/system-tests/probe-app/probe-app.test.mjs guards.
+      - name: Build the test app for the system tests
+        if: runner.os != 'Linux'
         working-directory: apps/desktop
         run: >-
-          pnpm tauri build --no-bundle --features webdriver
-          --config ../../scripts/system-tests/windows/tauri.test-build.conf.json
+          pnpm tauri build ${{ runner.os == 'macOS' && '--bundles app' || '--no-bundle' }}
+          --config ../../scripts/system-tests/probe-app/tauri.probe.conf.json
 
       - name: Upload the Windows test program
         if: runner.os == 'Windows'
@@ -508,17 +509,6 @@ jobs:
           path: target/release/ams-access.exe
           if-no-files-found: error
           retention-days: 1
-
-      # macOS has no WebDriver for the system web view. This is the program that
-      # was just built, linked once more with a page that carries out the
-      # commands of the system tests. The release workflows never build it, which
-      # scripts/system-tests/probe-app/probe-app.test.mjs guards.
-      - name: Build the test app for the macOS system tests
-        if: runner.os == 'macOS'
-        working-directory: apps/desktop
-        run: >-
-          pnpm tauri build --bundles app
-          --config ../../scripts/system-tests/probe-app/tauri.probe.conf.json
 
       - name: Collect the macOS apps
         if: runner.os == 'macOS'
@@ -830,7 +820,7 @@ jobs:
           retention-days: 7
 
   system-windows-app:
-    # Starts the installed app on Windows and drives its own page.
+    # Starts the installed app on Windows, and takes it through a lockdown.
     needs: bundle-smoke
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: windows-latest

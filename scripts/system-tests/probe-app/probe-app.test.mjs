@@ -23,14 +23,6 @@ test("no release workflow and no shipped configuration knows the test page", () 
   assert.equal(shipped.build.frontendDist, "../../web/out");
 });
 
-test("no release workflow builds the program that accepts remote control", () => {
-  for (const name of ["release.yml", "store-release.yml"]) {
-    assert.doesNotMatch(read(`.github/workflows/${name}`), /webdriver/, name);
-  }
-  const test = JSON.parse(read("scripts/system-tests/windows/tauri.test-build.conf.json"));
-  assert.deepEqual(test, { build: { beforeBuildCommand: null } }, "the page must be the real one");
-});
-
 test("the test build changes the page, its address book and nothing else", () => {
   assert.deepEqual(Object.keys(probe).sort(), ["app", "build", "bundle"]);
   assert.deepEqual(Object.keys(probe.build).sort(), ["beforeBuildCommand", "frontendDist"]);

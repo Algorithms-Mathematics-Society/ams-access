@@ -200,7 +200,7 @@ await runSuite({
         await checks.run(id, async () => {
           const window = await windowOf(app);
           return usePointer({
-            target: async (action) => (await channel.invoke("pointer-target", { action })).done,
+            target: channel.pointerTarget,
             pointer,
             inside: {
               x: Math.round(window.x + window.width / 2),
