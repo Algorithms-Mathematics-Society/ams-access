@@ -5937,8 +5937,8 @@ export default function ContestPageClient() {
   //
   // The editor locks for reasons that are about the sitting -- the bell, a
   // session an invigilator ended, a submission already made -- and not because
-  // a heartbeat was slow (`heartbeat-policy`). A long outage covers the room
-  // with a dialog instead, see `networkOverlayActive`.
+  // a heartbeat was slow (`heartbeat-policy`). An outage shows a banner over the
+  // editor, and `networkOverlayActive` says when it covers the room.
   const networkDisconnected = connectionLevel(heartbeatState) === "offline" || !browserOnline;
   // macOS: a single missed beat, a Wi-Fi roam or a wake shows the banner only;
   // the modal (which makes the editor inert) waits for a sustained outage.
@@ -6456,7 +6456,11 @@ export default function ContestPageClient() {
   // that a lower-priority dialog could cover is an announcement missed.
   const announcementActive = pendingAnnouncement !== null;
   const criticalOverlayActive = (lockGraceActive && lockGraceCountdown === 0) || announcementActive;
+  // Writing needs no connection while this device keeps the code. Only when it
+  // cannot, the editor has the one copy there is, and the candidate has to stop
+  // and call for help.
   const networkOverlayActive =
+    unsavedOnDevice.length > 0 &&
     connectionInterrupted &&
     disconnectGraceExpired &&
     !criticalOverlayActive &&
@@ -7139,6 +7143,14 @@ export default function ContestPageClient() {
                       title="Reconnecting to the exam server"
                       description={connectionDraftAssurance(unsavedOnDevice.length === 0)}
                       role="status"
+                      endContent={
+                        <Button
+                          label="Check again"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => retryBeatRef.current()}
+                        />
+                      }
                     />
                   )}
                   {activeUnsavedOnDevice && (
@@ -7347,7 +7359,7 @@ export default function ContestPageClient() {
           </Heading>
 
           <Text id="network-disconnection-assurance" role="status">
-            {connectionDraftAssurance(unsavedOnDevice.length === 0)}
+            {connectionDraftAssurance(false)}
           </Text>
           <HStack gap={3} align="center">
             <Spinner />

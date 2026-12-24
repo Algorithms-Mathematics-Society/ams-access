@@ -22,7 +22,7 @@ export function draftStatus(savedOnDevice = true): { label: string; confirmed: b
 
 export function connectionDraftAssurance(savedOnDevice: boolean): string {
   return savedOnDevice
-    ? "Your draft is saved on this device. We’re trying to reconnect. Submit your solution when connected and before the contest ends."
+    ? "Go on writing: your draft is saved on this device. We’re trying to reconnect. Submit your solution when connected and before the contest ends. If this lasts, ask an invigilator."
     : "Some changes could not be saved on this device. Keep this app open and ask an invigilator for help.";
 }
 

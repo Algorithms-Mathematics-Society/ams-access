@@ -280,7 +280,6 @@ const SCENES = [
   },
   ...["windows", "linux", "macos"].map((platform) => ({
     name: `no heartbeat for ten minutes on ${platform}`,
-    knownFault: { id: "W-2", shows: /<dialog[^>]*contest-network-dialog/ },
     async run(open) {
       const server = new ExamServer();
       const room = await open(server, { platform });
@@ -296,8 +295,37 @@ const SCENES = [
       server.heal("heartbeat");
       await room.pass(MINUTE);
       assert(!(await room.text()).includes("Reconnecting to the exam server"));
+      const native = await room.page.evaluate(() => window.__native.join("\n"));
+      assert.match(
+        native + JSON.stringify(server.events),
+        /connection_gap/,
+        "staff know nothing of the gap"
+      );
     },
   })),
+  {
+    name: "no heartbeat, and no room for the code on this device",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      await room.pass(MINUTE);
+      await room.page.evaluate(() => {
+        Storage.prototype.setItem = () => {
+          throw new DOMException("full", "QuotaExceededError");
+        };
+      });
+      await room.type("// only in the editor");
+      server.fail("heartbeat", 503);
+      await room.pass(5 * MINUTE);
+      const dialog = room.page.locator("dialog.contest-network-dialog[open]");
+      assert.equal(await dialog.count(), 1, "nobody tells the candidate to stop");
+      assert.match(await dialog.innerText(), /Keep this app open and ask an invigilator/);
+      server.heal("heartbeat");
+      await room.pass(MINUTE);
+      assert.equal(await dialog.count(), 0);
+      assert((await room.code()).includes("// only in the editor"));
+    },
+  },
   ...[503, 401, 403, 404, "lost"].map((failure) => ({
     name: `the session cannot be read during a correction (${failure})`,
     async run(open) {
