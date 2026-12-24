@@ -153,6 +153,8 @@ jobs:
           AMS_TEST_REAL_FIREWALL: "1"
           # And with a real keyboard hook, while a window of the test is in front.
           AMS_TEST_REAL_KEYBOARD: "1"
+          # And the settings of the lockdown as a new user without administrator rights.
+          AMS_TEST_NORMAL_USER: "1"
 
   web-tests:
     runs-on: ubuntu-latest

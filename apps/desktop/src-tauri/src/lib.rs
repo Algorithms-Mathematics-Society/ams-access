@@ -3100,13 +3100,15 @@ impl lockdown_lifecycle::Operations for DesktopOperations {
         #[cfg(target_os = "windows")]
         let protected = {
             let status = platform_rs::windows::lock_desktop_with_status()?;
-            if status.registry == platform_rs::windows::RegistryLockdownStatus::SkippedUnelevated {
+            if let Some(advice) = status.registry.advice() {
                 record_proctoring_event(
                     Some(&self.app),
                     "registry_lockdown_advisory",
-                    "Unelevated Windows session: registry controls for Task Manager, Game DVR/Game Bar and touchpad gestures were not applied. Keyboard and full-screen protections are checked separately.",
+                    &advice,
                     serde_json::json!({
-                        "registry_status": status.registry,
+                        "registry_status": status.registry.status,
+                        "registry_applied": status.registry.applied,
+                        "registry_not_applied": status.registry.not_applied,
                         "keyboard_active": status.keyboard_active,
                     }),
                 );

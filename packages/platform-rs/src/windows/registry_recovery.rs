@@ -1,5 +1,8 @@
 //! Crash-safe HKCU lockdown. The caller holds the named instance mutex across
 //! processes; this module serializes its own calls within the process.
+
+use super::registry_normal_user;
+use super::registry_status::RegistryLockdown;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -11,14 +14,14 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Registry::{
     RegCreateKeyExW, RegDeleteValueW, RegEnumKeyW, RegGetValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_CREATE_SUB_KEY,
     KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
     REG_VALUE_TYPE, RRF_RT_REG_SZ,
 };
 
 const MAX_JOURNAL: u64 = 64 * 1024;
 const MAX_VALUE: usize = 4096;
-const SETTINGS: [(&str, &str, u32); 6] = [
+pub(super) const SETTINGS: [(&str, &str, u32); 6] = [
     (
         r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
         "DisableTaskMgr",
@@ -55,38 +58,30 @@ pub(super) fn take_kept() -> Vec<String> {
     std::mem::take(&mut KEPT.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RegistryLockdownStatus {
-    Applied,
-    SkippedUnelevated,
-    NotApplicablePackaged,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawValue {
+pub(super) struct RawValue {
     kind: u32,
     bytes: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
-    key: String,
-    name: String,
-    applied: u32,
-    original: Option<RawValue>,
+pub(super) struct Entry {
+    pub(super) key: String,
+    pub(super) name: String,
+    pub(super) applied: u32,
+    pub(super) original: Option<RawValue>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Journal {
-    version: u32,
-    entries: Vec<Entry>,
+pub(super) struct Journal {
+    pub(super) version: u32,
+    pub(super) entries: Vec<Entry>,
 }
 
-fn applied(value: u32) -> RawValue {
+pub(super) fn applied(value: u32) -> RawValue {
     RawValue {
         kind: 4,
         bytes: value.to_le_bytes().to_vec(),
@@ -112,12 +107,14 @@ fn validate(journal: &Journal) -> Result<(), String> {
     Ok(())
 }
 
-trait Registry {
+pub(super) trait Registry {
     fn read(&mut self, key: &str, name: &str) -> Result<Option<RawValue>, String>;
     fn write(&mut self, key: &str, name: &str, value: Option<&RawValue>) -> Result<(), String>;
+    /// Whether Windows lets this process write values of `key`, or make it.
+    fn may_write(&mut self, key: &str) -> bool;
 }
 
-trait Storage {
+pub(super) trait Storage {
     fn load(&mut self) -> Result<Option<Journal>, String>;
     fn publish(&mut self, journal: &Journal) -> Result<(), String>;
     fn remove(&mut self) -> Result<(), String>;
@@ -127,21 +124,28 @@ fn engage_for_privilege_with(
     registry: &mut impl Registry,
     storage: &mut impl Storage,
     elevated: bool,
-) -> Result<RegistryLockdownStatus, String> {
+) -> Result<RegistryLockdown, String> {
     if elevated {
         engage_with(registry, storage)?;
-        Ok(RegistryLockdownStatus::Applied)
+        Ok(RegistryLockdown::of(|_| Ok(())))
     } else {
-        // Never leave a previous session's changes behind or replace its
-        // snapshot. With no journal this performs no registry reads or writes.
-        restore_with(registry, storage)?;
-        Ok(RegistryLockdownStatus::SkippedUnelevated)
+        registry_normal_user::engage(registry, storage)
     }
 }
 
+/// With administrator rights every setting has to be applied, or the exam does not start.
 fn engage_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Result<(), String> {
     // A previous session's original state must never be replaced by a new snapshot.
     restore_with(registry, storage)?;
+    let journal = snapshot(registry)?;
+    storage.publish(&journal)?;
+    journal
+        .entries
+        .iter()
+        .try_for_each(|entry| apply(registry, entry))
+}
+
+pub(super) fn snapshot(registry: &mut impl Registry) -> Result<Journal, String> {
     let mut entries = Vec::with_capacity(SETTINGS.len());
     for &(key, name, desired) in &SETTINGS {
         let original = registry.read(key, name)?;
@@ -157,36 +161,37 @@ fn engage_with(registry: &mut impl Registry, storage: &mut impl Storage) -> Resu
             original,
         });
     }
-    let journal = Journal {
+    Ok(Journal {
         version: 1,
         entries,
-    };
-    storage.publish(&journal)?;
-    for entry in &journal.entries {
-        let desired = applied(entry.applied);
-        let current = registry.read(&entry.key, &entry.name)?;
-        if current.as_ref() == Some(&desired) {
-            continue;
-        }
-        if current != entry.original {
-            return Err(format!(
-                "Registry changed during engagement: {}\\{}",
-                entry.key, entry.name
-            ));
-        }
-        registry.write(&entry.key, &entry.name, Some(&desired))?;
-        if registry.read(&entry.key, &entry.name)? != Some(desired) {
-            return Err(format!(
-                "Registry engagement verification failed: {}\\{}",
-                entry.key, entry.name
-            ));
-        }
+    })
+}
+
+/// Only for an entry of a journal that is published.
+pub(super) fn apply(registry: &mut impl Registry, entry: &Entry) -> Result<(), String> {
+    let desired = applied(entry.applied);
+    let current = registry.read(&entry.key, &entry.name)?;
+    if current.as_ref() == Some(&desired) {
+        return Ok(());
+    }
+    if current != entry.original {
+        return Err(format!(
+            "Registry changed during engagement: {}\\{}",
+            entry.key, entry.name
+        ));
+    }
+    registry.write(&entry.key, &entry.name, Some(&desired))?;
+    if registry.read(&entry.key, &entry.name)? != Some(desired) {
+        return Err(format!(
+            "Registry engagement verification failed: {}\\{}",
+            entry.key, entry.name
+        ));
     }
     Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Restored {
+pub(super) enum Restored {
     NothingToDo,
     All,
     /// Somebody had changed a setting since, and it stays like that.
@@ -196,7 +201,7 @@ enum Restored {
 /// Puts the values from before back. A value that is neither ours nor the one
 /// from before was chosen by a person since then: it stays, and is settled.
 /// Fails, and keeps the journal, only while one of ours cannot be put back.
-fn restore_with(
+pub(super) fn restore_with(
     registry: &mut impl Registry,
     storage: &mut impl Storage,
 ) -> Result<Restored, String> {
@@ -242,7 +247,7 @@ fn restore_with(
     Ok(Restored::SomeKept)
 }
 
-struct FileStorage(PathBuf);
+pub(super) struct FileStorage(pub(super) PathBuf);
 
 impl FileStorage {
     fn local() -> Result<Self, String> {
@@ -338,14 +343,14 @@ impl Storage for FileStorage {
 }
 
 /// The settings of one account.
-struct WindowsRegistry {
+pub(super) struct WindowsRegistry {
     root: HKEY,
     /// Where they begin below `root`, with its last `\`.
     start: String,
 }
 
 impl WindowsRegistry {
-    fn own() -> Self {
+    pub(super) fn own() -> Self {
         Self {
             root: HKEY_CURRENT_USER,
             start: String::new(),
@@ -501,6 +506,28 @@ impl Registry for WindowsRegistry {
         }
         Ok(())
     }
+
+    fn may_write(&mut self, key: &str) -> bool {
+        // A key that is missing is made below the nearest one that exists.
+        let mut path = format!("{}{key}", self.start);
+        let mut access = KEY_SET_VALUE;
+        loop {
+            let mut handle = HKEY::default();
+            let name = HSTRING::from(&path);
+            let status = unsafe { RegOpenKeyExW(self.root, &name, None, access, &mut handle) };
+            if status == ERROR_SUCCESS {
+                drop(Key(handle));
+                return true;
+            }
+            let missing = status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
+            if !missing || path.is_empty() {
+                return false;
+            }
+            // Above the first part of the path is `root`, which has no name.
+            path.truncate(path.rfind('\\').unwrap_or(0));
+            access = KEY_CREATE_SUB_KEY;
+        }
+    }
 }
 
 struct Key(windows::Win32::System::Registry::HKEY);
@@ -510,7 +537,7 @@ impl Drop for Key {
     }
 }
 
-pub(super) fn engage(elevated: bool) -> Result<RegistryLockdownStatus, String> {
+pub(super) fn engage(elevated: bool) -> Result<RegistryLockdown, String> {
     let _lock = LOCK
         .lock()
         .map_err(|_| "Registry transaction lock poisoned")?;
@@ -703,7 +730,7 @@ pub(super) fn pending() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -711,12 +738,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
-    struct Fake {
-        values: HashMap<(String, String), RawValue>,
-        writes: usize,
-        fail_at: Option<usize>,
-        fail_read: Option<String>,
-        silent_write: bool,
+    pub(in super::super) struct Fake {
+        pub values: HashMap<(String, String), RawValue>,
+        pub writes: usize,
+        pub fail_at: Option<usize>,
+        pub fail_read: Option<String>,
+        pub silent_write: bool,
+        /// Keys below this one are closed to this process.
+        pub closed: Option<&'static str>,
     }
     impl Registry for Fake {
         fn read(&mut self, key: &str, name: &str) -> Result<Option<RawValue>, String> {
@@ -730,6 +759,9 @@ mod tests {
             if self.fail_at == Some(self.writes) {
                 return Err("injected write failure".into());
             }
+            if !self.may_write(key) {
+                return Err("access denied".into());
+            }
             if self.silent_write {
                 return Ok(());
             }
@@ -741,14 +773,17 @@ mod tests {
             }
             Ok(())
         }
+        fn may_write(&mut self, key: &str) -> bool {
+            !self.closed.is_some_and(|closed| key.starts_with(closed))
+        }
     }
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    struct TestStore {
-        storage: FileStorage,
+    pub(in super::super) struct TestStore {
+        pub storage: FileStorage,
         dir: PathBuf,
     }
     impl TestStore {
-        fn new() -> Self {
+        pub fn new() -> Self {
             let dir = std::env::temp_dir().join(format!(
                 "ams-registry-test-{}-{}",
                 std::process::id(),
@@ -767,7 +802,7 @@ mod tests {
         }
     }
 
-    struct RejectPublish(FileStorage);
+    pub(in super::super) struct RejectPublish(pub FileStorage);
     impl Storage for RejectPublish {
         fn load(&mut self) -> Result<Option<Journal>, String> {
             self.0.load()
@@ -781,98 +816,12 @@ mod tests {
     }
 
     #[test]
-    fn unelevated_entry_skips_registry_without_probing_protected_values() {
-        let mut store = TestStore::new();
-        let mut reg = Fake {
-            fail_read: Some("DisableTaskMgr".into()),
-            fail_at: Some(1),
-            ..Default::default()
-        };
-        let before = reg.values.clone();
-        assert_eq!(
-            engage_for_privilege_with(&mut reg, &mut store.storage, false).unwrap(),
-            RegistryLockdownStatus::SkippedUnelevated
-        );
-        assert_eq!(reg.writes, 0);
-        assert_eq!(reg.values, before);
-        assert!(store.storage.load().unwrap().is_none());
-        restore_with(&mut reg, &mut store.storage).unwrap();
-        assert_eq!(reg.writes, 0);
-    }
-
-    #[test]
-    fn unelevated_entry_restores_existing_owned_changes_without_reapplying() {
-        let mut store = TestStore::new();
-        let mut reg = Fake::default();
-        let (key, name, _) = SETTINGS[0];
-        reg.values.insert((key.into(), name.into()), applied(0));
-        let before = reg.values.clone();
-        engage_with(&mut reg, &mut store.storage).unwrap();
-        assert_eq!(
-            engage_for_privilege_with(&mut reg, &mut store.storage, false).unwrap(),
-            RegistryLockdownStatus::SkippedUnelevated
-        );
-        assert_eq!(reg.values, before);
-        assert!(store.storage.load().unwrap().is_none());
-    }
-
-    #[test]
-    fn unelevated_entry_cannot_waive_failed_recovery_or_corrupt_journals() {
-        let mut store = TestStore::new();
-        let mut reg = Fake::default();
-        engage_with(&mut reg, &mut store.storage).unwrap();
-        reg.fail_at = Some(reg.writes + 1);
-        assert!(engage_for_privilege_with(&mut reg, &mut store.storage, false).is_err());
-        assert!(store.storage.load().unwrap().is_some());
-        reg.fail_at = None;
-        assert_eq!(
-            engage_for_privilege_with(&mut reg, &mut store.storage, false).unwrap(),
-            RegistryLockdownStatus::SkippedUnelevated
-        );
-        assert!(reg.values.is_empty());
-        assert!(store.storage.load().unwrap().is_none());
-        fs::write(&store.storage.0, b"broken").unwrap();
-        let writes = reg.writes;
-        assert!(engage_for_privilege_with(&mut reg, &mut store.storage, false).is_err());
-        assert_eq!(reg.writes, writes);
-        assert_eq!(fs::read(&store.storage.0).unwrap(), b"broken");
-    }
-
-    /// What somebody chose after a crash keeps nobody out of the next exam.
-    #[test]
-    fn entry_keeps_external_edits_and_goes_on() {
-        let mut store = TestStore::new();
-        let mut reg = Fake::default();
-        engage_with(&mut reg, &mut store.storage).unwrap();
-        let (key, name, _) = SETTINGS[0];
-        reg.values.insert((key.into(), name.into()), applied(42));
-        assert_eq!(
-            engage_for_privilege_with(&mut reg, &mut store.storage, false).unwrap(),
-            RegistryLockdownStatus::SkippedUnelevated
-        );
-        let chosen = HashMap::from([((key.into(), name.into()), applied(42))]);
-        assert_eq!(reg.values, chosen);
-        assert!(store.storage.load().unwrap().is_none());
-        let place = format!("{key}\\{name}");
-        assert!(KEPT.lock().unwrap().contains(&place));
-
-        // From now on it is the value from before, also for an elevated exam.
-        engage_with(&mut reg, &mut store.storage).unwrap();
-        assert_eq!(
-            reg.values.get(&(key.into(), name.into())),
-            Some(&applied(1))
-        );
-        restore_with(&mut reg, &mut store.storage).unwrap();
-        assert_eq!(reg.values, chosen);
-    }
-
-    #[test]
     fn elevated_entry_still_applies_registry_and_propagates_write_failures() {
         let mut store = TestStore::new();
         let mut reg = Fake::default();
         assert_eq!(
             engage_for_privilege_with(&mut reg, &mut store.storage, true).unwrap(),
-            RegistryLockdownStatus::Applied
+            RegistryLockdown::of(|_| Ok(()))
         );
         assert!(store.storage.load().unwrap().is_some());
         restore_with(&mut reg, &mut store.storage).unwrap();
@@ -1061,6 +1010,9 @@ mod tests {
         }
         fn write(&mut self, key: &str, name: &str, value: Option<&RawValue>) -> Result<(), String> {
             self.borrow_mut().write(key, name, value)
+        }
+        fn may_write(&mut self, key: &str) -> bool {
+            self.borrow_mut().may_write(key)
         }
     }
     impl TwoAccounts {

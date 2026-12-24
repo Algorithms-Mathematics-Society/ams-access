@@ -219,7 +219,7 @@ test("MSIX keeps proctor lockdown but does not write virtualized Windows policie
 
   assert.match(
     windows,
-    /let registry = if is_packaged\(\) \{\s*RegistryLockdownStatus::NotApplicablePackaged\s*\} else \{\s*match registry_recovery::engage\(is_elevated\(\)\)/s
+    /let registry = if is_packaged\(\) \{\s*RegistryLockdown::packaged\(\)\s*\} else \{\s*match registry_recovery::engage\(is_elevated\(\)\)/s
   );
   const recovery = windows.slice(
     windows.indexOf("pub fn recover_registry_if_crashed()"),
@@ -314,11 +314,12 @@ test("Windows restore failure stays visible and retry uses the journal", async (
   assert.match(release, /windows::desktop_recovery_pending\(\)[\s\S]*?return Err/);
 });
 
-test("unelevated Windows entry records skipped registry controls without waiving keyboard protection", async () => {
-  const [windows, desktop, registry] = await Promise.all([
+test("unelevated Windows entry records what was not applied without waiving keyboard protection", async () => {
+  const [windows, desktop, registry, normalUser] = await Promise.all([
     read("packages/platform-rs/src/windows/mod.rs"),
     read("apps/desktop/src-tauri/src/lib.rs"),
     read("packages/platform-rs/src/windows/registry_recovery.rs"),
+    read("packages/platform-rs/src/windows/registry_normal_user.rs"),
   ]);
   const engage = desktop.slice(
     desktop.indexOf("impl lockdown_lifecycle::Operations for DesktopOperations"),
@@ -327,9 +328,9 @@ test("unelevated Windows entry records skipped registry controls without waiving
   assert.match(engage, /lock_desktop_with_status\(\)\?/);
   assert.match(
     engage,
-    /SkippedUnelevated[\s\S]*?record_proctoring_event\([\s\S]*?"registry_lockdown_advisory"/
+    /status\.registry\.advice\(\)[\s\S]*?record_proctoring_event\([\s\S]*?"registry_lockdown_advisory"/
   );
-  assert.match(engage, /"registry_status": status\.registry/);
+  assert.match(engage, /"registry_status": status\.registry\.status/);
   assert.match(engage, /if !protected \{\s*if self\.require_keyboard \{\s*return Err/);
   assert.match(windows, /keyboard_active: enable_keyboard_intercept\(\)\.active/);
   const privilege = registry.slice(
@@ -337,9 +338,11 @@ test("unelevated Windows entry records skipped registry controls without waiving
     registry.indexOf("fn engage_with(")
   );
   assert.match(privilege, /if elevated \{\s*engage_with\(registry, storage\)\?/);
+  assert.match(privilege, /else \{\s*registry_normal_user::engage\(registry, storage\)/);
+  // An earlier exam is undone, and the values are written down, before the first change.
   assert.match(
-    privilege,
-    /else \{[\s\S]*?restore_with\(registry, storage\)\?;\s*Ok\(RegistryLockdownStatus::SkippedUnelevated\)/
+    normalUser,
+    /restore_with\(registry, storage\)\?;[\s\S]*?storage\.publish\([\s\S]*?apply\(registry, entry\)/
   );
 });
 
