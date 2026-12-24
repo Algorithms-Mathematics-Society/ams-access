@@ -23,8 +23,8 @@ const flush = async () => {
   for (let i = 0; i < 8; i++) await Promise.resolve();
 };
 class ApiError extends Error {
-  constructor(status) {
-    super();
+  constructor(status, message) {
+    super(message);
     this.status = status;
   }
 }
@@ -281,6 +281,26 @@ test("a draft the server refuses does not stop the other problems being backed u
   await flush();
   assert.equal(r.context.draftBackupFlightRef.current, false);
   assert.equal(r.context.draftSync.closed, false);
+});
+
+test("a 409 about one problem's files leaves the other backups running, a closed session does not", async () => {
+  const r = room(["A", "B", "C"]);
+  for (const label of ["A", "B", "C"]) r.type(label, `code for ${label}`);
+  r.tick();
+  await flush();
+  r.puts[0].reject(
+    new ApiError(
+      409,
+      "this draft contains multiple files; use an app that preserves the complete workspace"
+    )
+  );
+  await flush();
+  assert.equal(r.puts[1]?.label, "B");
+  assert.equal(r.context.draftSync.closed, false);
+  r.puts[1].reject(new ApiError(409, "session is no longer accepting drafts"));
+  await flush();
+  assert.equal(r.puts.length, 2);
+  assert.equal(r.context.draftSync.closed, true);
 });
 
 // B-13 follow-up: the room's revision is raised to the sent one before the

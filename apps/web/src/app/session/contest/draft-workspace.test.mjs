@@ -134,6 +134,7 @@ test("backup sends the active answer only when the server does not already hold 
 
 test("backup stops for the session only on closed drafts", () => {
   assert.equal(stopsDraftBackup(409), true);
+  assert.equal(stopsDraftBackup(409, "session is no longer accepting drafts"), true);
   for (const status of [0, 401, 422, 429, 500, 503]) assert.equal(stopsDraftBackup(status), false);
 });
 

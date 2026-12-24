@@ -4810,11 +4810,14 @@ export default function ContestPageClient() {
             if (
               !cancelled &&
               caught instanceof ProctorApiError &&
-              stopsDraftBackup(caught.status)
+              stopsDraftBackup(caught.status, caught.message)
             ) {
               draftSync.closed = true;
             }
-            if (caught instanceof ProctorApiError && skipsDraftBackup(caught.status)) {
+            if (
+              caught instanceof ProctorApiError &&
+              skipsDraftBackup(caught.status, caught.message)
+            ) {
               refused[question.id] = next.fingerprint;
               continue;
             }
