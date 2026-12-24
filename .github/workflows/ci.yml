@@ -750,6 +750,7 @@ jobs:
       # the program that started the app, here the runner's own service, and
       # nobody can answer it. While it is open, no pointer reaches the exam.
       # The runner image has already allowed that service other things: copy that.
+      # A copy that the app opened itself asks under its own name.
       - name: Answer the camera question for the runner
         run: |
           user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
@@ -761,6 +762,9 @@ jobs:
                 SELECT * FROM system.access WHERE client LIKE '%hosted-compute-agent%'
                 UNION ALL SELECT * FROM main.access WHERE client LIKE '%hosted-compute-agent%')
               GROUP BY client;
+            INSERT OR REPLACE INTO main.access
+              (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags)
+              VALUES ('kTCCServiceCamera', 'com.ams.access', 0, 2, 3, 1, 'UNUSED', 0);
             SELECT service, client, auth_value FROM main.access WHERE service = 'kTCCServiceCamera';"
           sudo killall tccd || true
 

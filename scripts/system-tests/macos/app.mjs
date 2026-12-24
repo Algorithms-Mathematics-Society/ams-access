@@ -203,6 +203,8 @@ await runSuite({
       const checkPointer = async (id) => {
         if (mayPoint === false) return checks.skip(id, "CGPreflightPostEventAccess is false");
         await checks.run(id, async () => {
+          // The app gives the page its pointer back within a tenth of a second.
+          await sleep(500);
           const window = await windowOf(app);
           return usePointer({
             target: channel.pointerTarget,

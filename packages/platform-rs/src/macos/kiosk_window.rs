@@ -840,15 +840,10 @@ pub fn main_window_moved() {
 
 /// Give the page its input back after the window's title bar went or came.
 ///
-/// AppKit then takes the page out of the window and puts it in again. WebKit
-/// looks at that moment whether the window is active, and the answer can be no
-/// although it stays the key window all along: no notification follows, and the
-/// page keeps ignoring every pointer movement without a button pressed. The
-/// window library also hands the keyboard to a view that is not in the window
-/// any more, so it ends up with nobody.
-///
-/// This takes the keyboard back and has WebKit look again. A window that is not
-/// the key one only needs the first: AppKit tells WebKit when it becomes that.
+/// Two things are lost then. macOS sends the window no more pointer movement
+/// while the pointer stays over it, only clicks (seen on macOS 26.7 with a bare
+/// window and web view too). And the window library hands the keyboard to a view
+/// that is not in the window any more, so it ends up with nobody.
 ///
 /// Main thread only, like everything that changes the window.
 fn wake_page_if_restyled() {
@@ -878,18 +873,86 @@ fn wake_page_if_restyled() {
                     let _: Bool = msg_send![window, makeFirstResponder: page];
                 }
             }
-            let is_key: Bool = msg_send![window, isKeyWindow];
-            if !is_key.as_bool() {
-                return;
-            }
-            let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
-            let _: () = msg_send![
-                center,
-                postNotificationName: NSWindowDidBecomeKeyNotification,
-                object: window
-            ];
         });
+        guarded(|| unsafe { veil_pointer(window) });
     });
+}
+
+/// Lay a small window under the pointer for a moment. When it goes, the pointer
+/// enters the exam window anew, and macOS sends the movement again. The exam
+/// window itself stays where it is and stays the key one. Nobody sees the veil:
+/// it darkens a small spot by 2 % for a tenth of a second.
+unsafe fn veil_pointer(window: *mut AnyObject) {
+    const SIDE: f64 = 40.0;
+    const NONACTIVATING_PANEL: usize = 1 << 7;
+    const BUFFERED: usize = 2;
+    const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+    /// One panel for as long as the app runs; main thread only.
+    static VEIL: AtomicUsize = AtomicUsize::new(0);
+
+    let pointer: Point = msg_send![class!(NSEvent), mouseLocation];
+    let frame: Rect = msg_send![window, frame];
+    let over = |at: f64, start: f64, length: f64| at >= start && at <= start + length;
+    if !over(pointer.x, frame.origin.x, frame.size.width)
+        || !over(pointer.y, frame.origin.y, frame.size.height)
+    {
+        return;
+    }
+    let spot = Rect {
+        origin: Point {
+            x: pointer.x - SIDE / 2.0,
+            y: pointer.y - SIDE / 2.0,
+        },
+        size: Size {
+            width: SIDE,
+            height: SIDE,
+        },
+    };
+    let mut veil = VEIL.load(Ordering::SeqCst) as *mut AnyObject;
+    if veil.is_null() {
+        let new: *mut AnyObject = msg_send![class!(NSPanel), alloc];
+        veil = msg_send![
+            new,
+            initWithContentRect: spot,
+            styleMask: NONACTIVATING_PANEL,
+            backing: BUFFERED,
+            defer: Bool::NO
+        ];
+        if veil.is_null() {
+            return;
+        }
+        VEIL.store(veil as usize, Ordering::SeqCst);
+        let shade: *mut AnyObject =
+            msg_send![class!(NSColor), colorWithWhite: 0.0_f64, alpha: 0.02_f64];
+        let _: () = msg_send![veil, setBackgroundColor: shade];
+        let _: () = msg_send![veil, setOpaque: Bool::NO];
+        let _: () = msg_send![veil, setHasShadow: Bool::NO];
+        let _: () = msg_send![veil, setReleasedWhenClosed: Bool::NO];
+        let _: () = msg_send![veil, setExcludedFromWindowsMenu: Bool::YES];
+        let everywhere = CAN_JOIN_ALL_SPACES | STATIONARY | IGNORES_CYCLE | FULL_SCREEN_AUXILIARY;
+        let _: () = msg_send![veil, setCollectionBehavior: everywhere];
+    }
+    let level: isize = msg_send![window, level];
+    let _: () = msg_send![veil, setLevel: level + 1];
+    let _: () = msg_send![veil, setFrame: spot, display: Bool::YES];
+    let _: () = msg_send![veil, orderFrontRegardless];
+
+    let veil = veil as usize;
+    let lift = move || {
+        guarded(|| unsafe {
+            let veil = veil as *mut AnyObject;
+            let _: () = msg_send![veil, orderOut: std::ptr::null::<AnyObject>()];
+        });
+    };
+    let later = std::thread::Builder::new()
+        .name("ams-pointer-veil".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            after_this_turn(lift);
+        });
+    if later.is_err() {
+        lift();
+    }
 }
 
 /// The web view in `window`: the library puts it into a view of its own.
@@ -984,7 +1047,6 @@ fn refit_on_main() {
 extern "C" {
     static NSApplicationDidBecomeActiveNotification: *mut AnyObject;
     static NSApplicationDidResignActiveNotification: *mut AnyObject;
-    static NSWindowDidBecomeKeyNotification: *mut AnyObject;
     static NSWindowDidUpdateNotification: *mut AnyObject;
     static NSWindowWillCloseNotification: *mut AnyObject;
     static NSWorkspaceActiveSpaceDidChangeNotification: *mut AnyObject;
