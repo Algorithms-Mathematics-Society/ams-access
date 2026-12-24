@@ -56,13 +56,14 @@ pub fn place(facts: Facts) -> Option<Place> {
 }
 
 pub const STORE_FRAME: &str = "ApplicationFrameWindow";
+pub const STORE_CONTENT: &str = "Windows.UI.Core.CoreWindow";
 
 /// Windows keeps apps from the Store ready in the background, and the shell holds their
 /// windows back as it does on another desktop. While an app is in use its content lies
 /// inside a frame; without the other half nobody has it open and nobody could close it.
 /// Only says something about a window that the shell holds back.
 pub fn is_store_app_asleep(class: &str, has_content: bool) -> bool {
-    class == "Windows.UI.Core.CoreWindow" || (class == STORE_FRAME && !has_content)
+    class == STORE_CONTENT || (class == STORE_FRAME && !has_content)
 }
 
 /// A window at one look.

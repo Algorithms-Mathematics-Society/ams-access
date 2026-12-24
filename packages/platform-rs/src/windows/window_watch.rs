@@ -1,7 +1,8 @@
 //! Looks at the windows around the exam about every 1.5 seconds, from the thread
 //! that watches the focus.
 
-use super::overlay_rules::{Above, OnTop, Order, Signature, Standing, Window};
+use super::front_watch::Left;
+use super::overlay_rules::{Above, OnTop, Order, Place, Signature, Standing, Window};
 use super::program_identity::{self as identity, FileIdentity};
 use super::{program_scan, window_list};
 use crate::program_watch::{Check, Look, Place as InExam, Reason};
@@ -43,13 +44,15 @@ impl WindowWatch {
 
     /// `leaving_open`: the exam was left and staff do not know it yet, so an entry about
     /// the window it was left for stands in for that. See `leaving`.
-    pub fn look(&mut self, now_ms: u64, leaving_open: bool) -> Seen {
+    /// `left`: a window that had the keyboard since the last look. By now the exam is back
+    /// and the window minimised; for the record it counts as it was.
+    pub fn look(&mut self, now_ms: u64, leaving_open: bool, left: Option<&Left>) -> Seen {
         let until = Instant::now() + READING;
         let (processes, windows) = (
             super::running_programs(),
             window_list::look(Some(self.exam)),
         );
-        let (Ok(processes), Some(windows)) = (processes, windows) else {
+        let (Ok(processes), Some(mut windows)) = (processes, windows) else {
             let failed = [Check::Programs, Check::WindowsAbove, Check::CaptureMark];
             return Seen {
                 programs: Look {
@@ -61,6 +64,12 @@ impl WindowWatch {
         };
         // What lies over the exam is read first.
         let order = self.order(now_ms, &windows, until);
+        if let Some(left) = left {
+            for window in windows.iter_mut().filter(|it| it.id == left.window) {
+                window.place = Place::Front;
+                window.covers = left.covers;
+            }
+        }
         let mut programs = Look::default();
         if !windows.is_empty() && windows.iter().all(|window| window.hides.is_none()) {
             programs.failed.push((Check::CaptureMark, Reason::Unknown));
@@ -78,7 +87,7 @@ impl WindowWatch {
     }
 
     fn order(&mut self, now_ms: u64, windows: &[Window], until: Instant) -> Order {
-        // Another program has the keyboard: the focus watch answers that.
+        // Another program has the keyboard: `front_watch` answers that.
         let minimised = unsafe { IsIconic(HWND(self.exam as *mut _)) }.as_bool();
         if minimised || !window_list::exam_has_keyboard(self.exam) {
             return Order::Leave;
@@ -88,7 +97,7 @@ impl WindowWatch {
             .filter(|window| window.is_over_exam())
             .map(|window| Above {
                 id: window.id,
-                keep: window.must_stay_visible(standing_of(window, until)),
+                keep: window.must_stay_visible(standing_of(window.pid, until)),
             })
             .collect();
         self.on_top.decide(now_ms, &above)
@@ -123,8 +132,8 @@ fn raise(exam: isize, below: HWND) {
 }
 
 /// None until the program is known.
-fn standing_of(window: &Window, until: Instant) -> Option<Standing> {
-    let program = identity::identity(&identity::path_of(window.pid)?, until)?;
+pub(super) fn standing_of(pid: u32, until: Instant) -> Option<Standing> {
+    let program = identity::identity(&identity::path_of(pid)?, until)?;
     Some(program.standing(signature_of(&program)?))
 }
 

@@ -3,7 +3,7 @@
 
 use super::overlay_rules::{
     covered_percent, is_store_app_asleep, looks_like_input_method, place, Area, Facts, Window,
-    STORE_FRAME,
+    STORE_CONTENT, STORE_FRAME,
 };
 use super::program_identity::path_of;
 use super::program_scan::WEBVIEW;
@@ -86,6 +86,22 @@ pub(super) fn exam_has_keyboard(exam: isize) -> bool {
     front == exam || is_ours(front, exam)
 }
 
+/// How much of the exam a window covers.
+pub(super) fn covers(exam: isize, window: HWND) -> Option<u8> {
+    covered_percent(area_of(HWND(exam as *mut _))?, area_of(window)?)
+}
+
+pub(super) fn is_ordinary(window: HWND) -> bool {
+    let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
+    is_in_task_bar(window, style)
+}
+
+/// The start menu, the search and the notifications are such windows of their own.
+/// An app from the Store has a frame around it.
+pub(super) fn is_store_content(window: HWND) -> bool {
+    class_of(window) == STORE_CONTENT
+}
+
 pub(super) fn is_topmost(window: isize) -> bool {
     let style = unsafe { GetWindowLongPtrW(HWND(window as *mut _), GWL_EXSTYLE) } as u32;
     style & WS_EX_TOPMOST.0 != 0
@@ -144,8 +160,8 @@ fn process_inside(window: HWND, class: &str) -> Option<u32> {
     if class != STORE_FRAME {
         return None;
     }
-    let inside = windows::core::w!("Windows.UI.Core.CoreWindow");
-    let app = unsafe { FindWindowExW(Some(window), None, inside, None) }.ok()?;
+    let inside = windows::core::HSTRING::from(STORE_CONTENT);
+    let app = unsafe { FindWindowExW(Some(window), None, &inside, None) }.ok()?;
     Some(process_of(app)).filter(|pid| *pid != 0)
 }
 

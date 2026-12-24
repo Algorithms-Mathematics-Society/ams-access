@@ -1,3 +1,4 @@
+pub mod front;
 #[cfg(unix)]
 mod helper_client;
 pub mod kiosk;

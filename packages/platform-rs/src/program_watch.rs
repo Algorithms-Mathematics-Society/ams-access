@@ -468,7 +468,7 @@ impl Asked {
 }
 
 const GONE_AFTER_MS: u64 = 60_000;
-const IN_FRONT_MS: u64 = 3_000;
+pub(crate) const IN_FRONT_MS: u64 = 3_000;
 const FAILED_LOOKS: u32 = 3;
 const FAILED_MS: u64 = 30_000;
 const EPISODES: u32 = 5;

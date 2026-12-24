@@ -6,6 +6,9 @@ use std::sync::OnceLock;
 
 mod clipboard_policy;
 mod edge_gestures;
+#[cfg(test)]
+mod front_real_tests;
+mod front_watch;
 mod hook_delivery;
 mod hook_lifecycle;
 #[cfg(test)]
@@ -24,6 +27,7 @@ mod window_list;
 mod window_real_tests;
 mod window_watch;
 pub use edge_gestures::block_edge_swipes;
+pub use front_watch::{spawn_front_watch, Leavings, Left};
 pub use hook_delivery::{DeliverySnapshot, DeliveryStatus};
 pub use program_scan::ask_program_to_close;
 pub use registry_recovery::RegistryLockdownStatus;

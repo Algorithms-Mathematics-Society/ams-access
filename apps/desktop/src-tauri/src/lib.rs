@@ -3403,6 +3403,8 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
         if let Ok(hwnd) = win.hwnd() {
             platform_rs::windows::spawn_virtual_desktop_guard(hwnd.0 as isize);
             platform_rs::windows::block_edge_swipes(hwnd.0 as isize);
+            // Brings the exam back within moments. The watch below records why.
+            let leavings = platform_rs::windows::spawn_front_watch(hwnd.0 as isize);
 
             // F6: native clipboard monitor. Subscribes to WM_CLIPBOARDUPDATE and
             // emits classified clipboard events (image capture / external write /
@@ -3475,8 +3477,13 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         }
                         break;
                     }
-                    let (exam_fg, fg_null, fg_hwnd, fg_secure, fg_proc) =
-                        platform_rs::windows::observe_foreground(hwnd_raw);
+                    // A leaving since the last look comes first, also when the exam is
+                    // back already.
+                    let left_for = leavings.take();
+                    let (exam_fg, fg_null, fg_hwnd, fg_secure, fg_proc) = match &left_for {
+                        Some(left) => left.observed.clone(),
+                        None => platform_rs::windows::observe_foreground(hwnd_raw),
+                    };
                     let is_fs = app_handle
                         .get_webview_window("main")
                         .map(|w| w.is_fullscreen().unwrap_or(true))
@@ -3492,11 +3499,12 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         is_fullscreen: is_fs,
                         is_always_on_top: platform_rs::windows::is_on_top(hwnd_raw),
                     };
-                    leaving.observed(&input);
+                    let owed = leaving.observed(&input);
                     looks += 1;
                     let was_away = std::mem::replace(&mut away, !exam_fg && !fg_null && !fg_secure);
-                    let seen = (looks.is_multiple_of(2) || (away && !was_away))
-                        .then(|| windows.look(now_ms, leaving.is_open()));
+                    let new = left_for.is_some() || (away && !was_away);
+                    let seen = (looks.is_multiple_of(2) || new)
+                        .then(|| windows.look(now_ms, leaving.is_open(), left_for.as_ref()));
                     // Serialize the final ownership check and mutations with
                     // teardown. An earlier observation may outlive its session.
                     let owner = lockdown_lifecycle()
@@ -3510,6 +3518,15 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                     }
                     for change in changes {
                         record_surroundings_change(&app_handle, change);
+                    }
+                    if let Some(detail) = owed {
+                        // The page was told when it happened.
+                        record_watcher_event(
+                            Some(&app_handle),
+                            "focus_loss",
+                            &detail,
+                            serde_json::json!({ "severity": "medium", "source": "kiosk" }),
+                        );
                     }
                     if let Some(seen) = seen {
                         windows.put(seen.order);
@@ -3552,7 +3569,7 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         if platform_rs::windows::observe_foreground(hwnd_raw).0 {
                             return None;
                         }
-                        let seen = windows.look(start.elapsed().as_millis() as u64, open);
+                        let seen = windows.look(start.elapsed().as_millis() as u64, open, None);
                         let owner = lockdown_lifecycle()
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
