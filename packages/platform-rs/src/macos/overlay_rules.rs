@@ -48,8 +48,12 @@ const SYSTEM_FOLDERS: &[&str] = &[
     "/Library/Apple/",
 ];
 
+/// The way into the same disk that leads to the folders of the people who use it.
+const NOT_OF_THE_SYSTEM: &str = "/System/Volumes/Data/";
+
 pub(super) fn is_system_path(path: &str) -> bool {
-    SYSTEM_FOLDERS.iter().any(|folder| path.starts_with(folder))
+    !path.starts_with(NOT_OF_THE_SYSTEM)
+        && SYSTEM_FOLDERS.iter().any(|folder| path.starts_with(folder))
 }
 
 /// Who signed a running program.
@@ -393,6 +397,10 @@ mod tests {
                 assert!(program.sighting(&ON_TOP).is_none(), "{path}");
             }
         }
+        // The same way leads to the folders of the people who use the disk.
+        let own = "/System/Volumes/Data/Users/me/Notes.app/Contents/MacOS/Notes";
+        let own = program(own, "com.example.notes", Signer::Nobody);
+        assert!(own.sighting(&ON_TOP).is_some());
         let pages = "/Applications/Pages.app/Contents/MacOS/Pages";
         let pages = program(pages, "com.apple.iWork.Pages", Signer::Apple);
         assert!(pages.sighting(&ON_TOP).is_none());
