@@ -7,7 +7,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" != inside ]; then
   binary=$(realpath "${1:?the test binary of platform-rs}")
   home=$(mktemp -d)
-  trap 'rm -rf "$home"' EXIT
+  # The desktop's document service may have mounted its folder there.
+  trap 'fusermount -uq "$home/run/doc"; rm -rf --one-file-system "$home"' EXIT
   mkdir -m 700 "$home/run"
   env -u DISPLAY -u WAYLAND_DISPLAY HOME="$home" XDG_RUNTIME_DIR="$home/run" \
     XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache" \

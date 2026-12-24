@@ -9,7 +9,8 @@
 //! writing. While the fingers are still down it does not close, so it is asked
 //! again until it has. On other desktops nobody owns the name and the watch ends.
 
-use glib::{prelude::ToVariant, MainContext, Variant};
+use gio::DBusError;
+use glib::{prelude::ToVariant, Error, MainContext, Variant};
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
 const NAME: &str = "org.gnome.Shell";
@@ -23,7 +24,7 @@ const PULSE: Duration = Duration::from_millis(500);
 /// A shell that is busy with its animation answers late.
 const ANSWER_MS: i32 = 1_000;
 
-fn ask(bus: &gio::DBusConnection, method: &str, arguments: &Variant) -> Option<Variant> {
+fn ask(bus: &gio::DBusConnection, method: &str, arguments: &Variant) -> Result<Variant, Error> {
     bus.call_sync(
         Some(NAME),
         PATH,
@@ -36,12 +37,13 @@ fn ask(bus: &gio::DBusConnection, method: &str, arguments: &Variant) -> Option<V
         ANSWER_MS,
         gio::Cancellable::NONE,
     )
-    .ok()
 }
 
-fn is_open(bus: &gio::DBusConnection) -> Option<bool> {
+fn is_open(bus: &gio::DBusConnection) -> Result<bool, Error> {
     let answer = ask(bus, "Get", &(NAME, ACTIVE).to_variant())?;
-    answer.child_value(0).as_variant()?.get()
+    let value = answer.child_value(0).as_variant();
+    let value = value.and_then(|value| value.get());
+    value.ok_or_else(|| Error::new(DBusError::InvalidArgs, "not a yes or no"))
 }
 
 fn close(bus: &gio::DBusConnection) {
@@ -56,13 +58,44 @@ fn says_open(signal: &Variant) -> bool {
         .unwrap_or(false)
 }
 
+/// What an answer to "is it open" means.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Open,
+    Closed,
+    /// Nobody on this bus has such an overview.
+    NotGnome,
+    /// A shell that is busy answers late, or not at all this time.
+    Unknown,
+}
+
+fn meaning(answer: &Result<bool, Error>) -> Answer {
+    match answer {
+        Ok(true) => Answer::Open,
+        Ok(false) => Answer::Closed,
+        Err(error) => match error.kind() {
+            Some(
+                DBusError::ServiceUnknown
+                | DBusError::NameHasNoOwner
+                | DBusError::UnknownObject
+                | DBusError::UnknownInterface
+                | DBusError::UnknownMethod
+                | DBusError::UnknownProperty
+                | DBusError::InvalidArgs,
+            ) => Answer::NotGnome,
+            _ => Answer::Unknown,
+        },
+    }
+}
+
 /// Closes the overview for as long as `active` says that the exam is on.
 fn watch(bus: &gio::DBusConnection, active: impl Fn() -> bool) {
     // Signals of the bus arrive on this thread, in a loop of its own.
     let context = MainContext::new();
     let _ = context.with_thread_default(|| {
-        let opened = Rc::new(Cell::new(false));
-        let heard = opened.clone();
+        // Until the shell says that it is closed: it may be open already.
+        let look = Rc::new(Cell::new(true));
+        let heard = look.clone();
         let _subscription = bus.subscribe_to_signal(
             Some(NAME),
             Some(PROPERTIES),
@@ -76,15 +109,19 @@ fn watch(bus: &gio::DBusConnection, active: impl Fn() -> bool) {
                 }
             },
         );
-        // It may be open already. No answer means that this is not GNOME.
-        let Some(open) = is_open(bus) else { return };
-        opened.set(open);
+        let mut is_gnome = false;
         while active() {
-            if opened.get() {
-                close(bus);
-                opened.set(is_open(bus).unwrap_or(false));
+            let answer = look.get().then(|| meaning(&is_open(bus)));
+            match answer {
+                Some(Answer::Open) => close(bus),
+                Some(Answer::Closed) => look.set(false),
+                // Later in the exam it is a shell that starts again.
+                Some(Answer::NotGnome) if !is_gnome => return,
+                _ => {}
             }
-            wait(&context, if opened.get() { RETRY } else { PULSE });
+            is_gnome |= matches!(answer, Some(Answer::Open | Answer::Closed));
+            let soon = answer == Some(Answer::Open);
+            wait(&context, if soon { RETRY } else { PULSE });
         }
     });
 }
@@ -134,14 +171,29 @@ mod tests {
         assert!(!says_open(&("a", 1).to_variant()));
     }
 
+    #[test]
+    fn a_late_answer_does_not_end_the_watch() {
+        let failed = |kind: DBusError| meaning(&Err(Error::new(kind, "")));
+        for late in [DBusError::Timeout, DBusError::NoReply, DBusError::TimedOut] {
+            assert_eq!(failed(late), Answer::Unknown);
+        }
+        let io = Error::new(gio::IOErrorEnum::TimedOut, "");
+        assert_eq!(meaning(&Err(io)), Answer::Unknown);
+        for other in [DBusError::ServiceUnknown, DBusError::UnknownProperty] {
+            assert_eq!(failed(other), Answer::NotGnome);
+        }
+        assert_eq!(meaning(&Ok(true)), Answer::Open);
+        assert_eq!(meaning(&Ok(false)), Answer::Closed);
+    }
+
     /// Against a GNOME Shell without a screen, see `scripts/system-tests/gnome-overview`.
     #[test]
     #[ignore = "needs a GNOME Shell of its own on the session bus"]
     fn closes_the_overview_of_the_running_shell() {
         let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
-        assert!(is_open(&bus).is_some(), "no GNOME Shell here");
+        assert!(is_open(&bus).is_ok(), "no GNOME Shell here");
         let end = std::time::Instant::now() + Duration::from_secs(20);
         watch(&bus, || std::time::Instant::now() < end);
-        assert_eq!(is_open(&bus), Some(false));
+        assert_eq!(meaning(&is_open(&bus)), Answer::Closed);
     }
 }
