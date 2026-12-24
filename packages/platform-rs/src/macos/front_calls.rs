@@ -268,11 +268,17 @@ mod tests {
     #[test]
     fn many_calls_at_once_are_one_thread_and_few_steps() {
         let (mac, calls) = mac(Act::Ask);
+        // The first look takes as long as all the other calls.
+        let look = lock(&mac.exam_in_front);
+        assert!(calls.call(mac, 1));
+        wait_for("the first look", || mac.steps.load(Ordering::SeqCst) == 1);
         for _ in 0..200 {
             assert!(calls.call(mac, 1));
         }
+        drop(look);
         wait_for("the end of the thread", || !lock(&calls.state).running);
-        assert!(mac.steps.load(Ordering::SeqCst) < 60);
+        // One more look for all of them.
+        assert_eq!(mac.steps.load(Ordering::SeqCst), 2);
     }
 
     #[test]
