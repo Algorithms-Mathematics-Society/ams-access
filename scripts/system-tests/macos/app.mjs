@@ -21,7 +21,7 @@ import { alive, expect, sleep, until } from "../lib/process.mjs";
 import { runSuite } from "../lib/suite.mjs";
 import { workspaceVersion } from "../lib/version.mjs";
 import { keepCrashReports, keepLogs, keepMoment } from "./evidence.mjs";
-import { takeTheFront } from "./front.mjs";
+import { optionsMissing, takeTheFront } from "./front.mjs";
 import {
   covers,
   crashReports,
@@ -64,7 +64,8 @@ const PLAN = {
   "lock.back-in-front":
     "when an ordinary app starts, is opened again or clicked, the exam has the front back within a second each time, Dock and switching are off again, and every leaving is recorded",
   "lock.back-with-keys": "after that a letter goes to the exam and not to the other app",
-  "lock.back-from-full-screen": "the exam is back also from an app that goes to full screen",
+  "lock.back-from-full-screen":
+    "the exam is to be seen again, with Dock and switching off, each time an app in full screen takes the front",
   "lock.no-idle-quit": "the quit button for signed-out screens is refused during a lockdown",
   "lock.overlay-noticed":
     "a window of an unknown program in front of the exam is recorded once, and nothing else happens",
@@ -397,14 +398,23 @@ await runSuite({
         await checks.run("lock.back-from-full-screen", async () => {
           const large = await startRival({ fullScreen: true });
           try {
-            await sleep(4_000); // The way to full screen and back takes macOS a while.
-            return await until("the exam is in front and to be seen", async () => {
-              const state = await screenState();
-              const window = largestWindow(state, app.pid);
-              const seen = JSON.stringify({ state, changes: large.changes().slice(-20) });
-              expect(state.frontmost === app.pid && window && covers(window, state.display), seen);
-              return { changes: large.changes().length };
-            });
+            const waits = [];
+            for (const take of [undefined, large.show, large.show]) {
+              await take?.();
+              await sleep(4_000); // The way to full screen and back takes macOS a while.
+              const since = Date.now();
+              await until("the exam is in front and to be seen", async () => {
+                const state = await screenState();
+                const window = largestWindow(state, app.pid);
+                const changes = large.changes();
+                const seen = JSON.stringify({ state, changes: changes.slice(-20) });
+                const inSight = window && covers(window, state.display);
+                expect(state.frontmost === app.pid && inSight, seen);
+                expect(!optionsMissing(changes.at(-1)), `not switched off again: ${seen}`);
+              });
+              waits.push(Date.now() - since);
+            }
+            return { waits, changes: large.changes().length };
           } finally {
             large.end();
           }

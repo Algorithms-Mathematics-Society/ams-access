@@ -17,6 +17,9 @@ pub(super) enum InFront {
     Program {
         may_be_hidden: bool,
     },
+    /// The exam has the keys, but the screen shows a desktop without it: that of a program
+    /// in full screen.
+    ExamOutOfSight,
     /// macOS names nobody, as in the middle of a change.
     Nobody,
 }
@@ -31,6 +34,10 @@ pub(super) enum Act {
     /// The other program is hidden, and macOS gives the front to the next one, which is
     /// the exam on top of all ordinary windows.
     Hide,
+    /// The screen goes back to the desktop of the exam.
+    GoHome,
+    /// Nothing: macOS is on the way there.
+    Wait,
 }
 
 /// The ways one after the other, and how long each gets until the next look.
@@ -44,10 +51,18 @@ const WAYS: [(Act, u64); 7] = [
     (Act::Hide, 250),
 ];
 
+/// While macOS changes the desktop, how long until the next look.
+const LOOK_FOR_HOME: Duration = Duration::from_millis(100);
+/// So many looks wait for one change of the desktop. It takes well under a second.
+const LOOKS: usize = 10;
+/// How often the change is asked for.
+const TIMES_HOME: usize = 2;
+
 /// One return of the exam to the front.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Return {
     tried: usize,
+    looked_for_home: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +78,7 @@ impl Return {
     pub fn next(&mut self, front: InFront) -> Next {
         let may_be_hidden = match front {
             InFront::Exam | InFront::System => return Next::Rest,
+            InFront::ExamOutOfSight => return self.go_home(),
             InFront::Program { may_be_hidden } => may_be_hidden,
             InFront::Nobody => false,
         };
@@ -77,8 +93,21 @@ impl Return {
         Next::Do(act, Duration::from_millis(pause))
     }
 
+    fn go_home(&mut self) -> Next {
+        let look = self.looked_for_home;
+        if look == LOOKS * TIMES_HOME {
+            return Next::GiveUp;
+        }
+        self.looked_for_home += 1;
+        let act = match look % LOOKS {
+            0 => Act::GoHome,
+            _ => Act::Wait,
+        };
+        Next::Do(act, LOOK_FOR_HOME)
+    }
+
     pub fn has_tried(&self) -> bool {
-        self.tried > 0
+        self.tried + self.looked_for_home > 0
     }
 }
 
@@ -215,6 +244,31 @@ mod tests {
         let lasts: u64 = WAYS.iter().map(|(_, pause)| pause).sum();
         assert!((500..=2_000).contains(&lasts), "{lasts} ms");
         assert!(WAYS.iter().all(|(_, pause)| *pause >= 50), "no busy loop");
+    }
+
+    #[test]
+    fn from_the_desktop_of_another_program_the_screen_goes_home_once() {
+        let (back, tried) = come_back(InFront::ExamOutOfSight, &[Act::GoHome], 700);
+        assert_eq!(back, Some(700));
+        // Asked once, and nothing disturbs the change until it is done.
+        assert_eq!(tried[0], Act::GoHome);
+        assert_eq!(tried[1..], [Act::Wait; 6]);
+
+        // A Mac that does not go is asked again, and not without end.
+        let (back, tried) = come_back(InFront::ExamOutOfSight, &[], 0);
+        let asked = tried.iter().filter(|act| **act == Act::GoHome).count();
+        assert_eq!(
+            (back, asked, tried.len()),
+            (None, TIMES_HOME, LOOKS * TIMES_HOME)
+        );
+    }
+
+    #[test]
+    fn a_program_that_went_to_full_screen_first_leaves_every_way_home() {
+        let mut going_back = Return::default();
+        while going_back.next(APP) != Next::GiveUp {}
+        let home = going_back.next(InFront::ExamOutOfSight);
+        assert!(matches!(home, Next::Do(Act::GoHome, _)), "{home:?}");
     }
 
     #[test]

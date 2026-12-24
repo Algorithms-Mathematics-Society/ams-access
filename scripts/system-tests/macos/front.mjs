@@ -25,7 +25,7 @@ export function readChanges(text) {
 
 const has = (state, pid) => state.frontmost === pid;
 const rivalHasIt = (state) => state.active || has(state, state.pid);
-const optionsMissing = ({ options }) => (options & SWITCHED_OFF) !== SWITCHED_OFF;
+export const optionsMissing = ({ options }) => (options & SWITCHED_OFF) !== SWITCHED_OFF;
 
 /**
  * Every time the other app had the front: from when, how long until the exam had it

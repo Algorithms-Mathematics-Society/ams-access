@@ -181,7 +181,7 @@ fn the_exam_asks_for_the_front_in_a_way_that_has_an_effect_and_looks_again() {
         position(&ask, "respondsToSelector: sel!(activate)")
             < position(&ask, "msg_send![app, activate]")
     );
-    assert!(position(front, "so_far.next(front)") < position(front, "act(way)"));
+    assert!(position(front, "so_far.next(look())") < position(front, "act(way)"));
     // Both observers and the wake go this way.
     let native = include_str!("../src/macos/mod.rs");
     position(&function(native, "refocus_our_app"), "front::call_back(");
@@ -191,6 +191,34 @@ fn the_exam_asks_for_the_front_in_a_way_that_has_an_effect_and_looks_again() {
     ] {
         let body = function(source, caller);
         assert!(position(&body, record) < position(&body, "refocus_our_app()"));
+    }
+}
+
+/// From the desktop of a program in full screen the exam only comes back while the Dock may
+/// work and the exam window belongs to one desktop. Nothing may keep it that loose.
+#[test]
+fn an_exam_that_was_loosened_for_the_way_home_is_fastened_again() {
+    let loosen = function(KIOSK_WINDOW, "loosen");
+    // Only during an exam, and what was in force is kept first.
+    let kept = position(&loosen, "*fastened = before");
+    assert!(position(&loosen, "lock(&PRESENTATION).is_none()") < kept);
+    assert!(kept < position(&loosen, "ON_THE_WAY_HOME"));
+    assert!(kept < position(&loosen, "setCollectionBehavior: one_desktop"));
+    let fasten = function(KIOSK_WINDOW, "fasten");
+    position(&fasten, "setCollectionBehavior: behavior");
+    position(&fasten, "set_presentation(app, options)");
+
+    let front = include_str!("../src/macos/front.rs");
+    // Every look that finds anything else fastens, and so does the end of the tries.
+    let look = function(front, "look");
+    assert!(
+        position(&look, "front != InFront::ExamOutOfSight")
+            < position(&look, "kiosk_window::fasten()")
+    );
+    position(front, "Next::GiveUp => kiosk_window::fasten()");
+    // After the exam the values from before it count, not those from during it.
+    for name in ["restore_kiosk_window", "restore_kiosk_presentation"] {
+        position(&function(KIOSK_WINDOW, name), "*lock(&FASTENED) = None");
     }
 }
 

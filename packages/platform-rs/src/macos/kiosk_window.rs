@@ -49,6 +49,8 @@ const KIOSK_OPTIONS: usize = HIDE_DOCK
 const REDUCED_OPTIONS: usize =
     HIDE_DOCK | HIDE_MENU_BAR | DISABLE_PROCESS_SWITCHING | DISABLE_FORCE_QUIT;
 const MINIMAL_OPTIONS: usize = HIDE_DOCK | HIDE_MENU_BAR;
+// While the Dock takes the screen back to the desktop of the exam, see `loosen`.
+const ON_THE_WAY_HOME: usize = 0;
 // Bits only kiosk mode sets; nothing else in the app uses them. Session
 // termination is still cleared so options saved by an older release go too.
 const KIOSK_ONLY: usize = DISABLE_APPLE_MENU
@@ -61,6 +63,7 @@ const KIOSK_ONLY: usize = DISABLE_APPLE_MENU
 // enforces: two members of one group raise.
 const CAN_JOIN_ALL_SPACES: usize = 1 << 0;
 const SPACE_BITS: usize = (1 << 0) | (1 << 1);
+const MANAGED: usize = 1 << 2;
 const STATIONARY: usize = 1 << 4;
 const EXPOSE_BITS: usize = (1 << 2) | (1 << 3) | (1 << 4);
 const IGNORES_CYCLE: usize = 1 << 6;
@@ -95,6 +98,10 @@ static WINDOW: Mutex<Option<(usize, isize, usize)>> = Mutex::new(None);
 static WINDOW_SHAPE: Mutex<Option<(usize, usize, Rect)>> = Mutex::new(None);
 // (notification center, +1 observer token) as raw addresses.
 static OBSERVERS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+/// The presentation options and the collection behaviour of the exam window from before
+/// `loosen`.
+static FASTENED: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
 /// The exam window as the window server counts it; 0 while there is none.
 static WINDOW_NUMBER: AtomicU32 = AtomicU32::new(0);
@@ -720,6 +727,7 @@ pub fn restore_kiosk_window(ns_window: usize) {
         // Taken here, not before the dispatch: a main thread too busy to run
         // this job cancels it, and the originals must still be there for the
         // next release instead of the pinned state being saved as original.
+        *lock(&FASTENED) = None;
         let Some((window, level, behavior)) = lock(&WINDOW).take() else {
             return;
         };
@@ -749,6 +757,7 @@ pub fn restore_kiosk_window(ns_window: usize) {
 pub(super) fn restore_kiosk_presentation() {
     let _ = on_main(Duration::from_secs(2), move || {
         // Taken here for the same reason as in `restore_kiosk_window`.
+        *lock(&FASTENED) = None;
         let saved = lock(&PRESENTATION).take();
         let Some(app) = shared_app() else {
             return;
@@ -786,6 +795,52 @@ pub(super) fn keep_presentation() {
     if let Some(wanted) = options.and_then(kiosk_rules::options_not_in_force) {
         let _ = set_presentation(app, wanted & !KIOSK_ONLY);
         let _ = set_presentation(app, wanted);
+    }
+}
+
+/// Main thread only: for the way back from the desktop of a program in full screen.
+///
+/// The exam window belongs to every desktop, so macOS sees no reason to change the desktop
+/// for it, although it shows no other window on that of a program in full screen. And the
+/// Dock makes the change, which cannot do it while it is switched off. Without this the
+/// screen stayed black, also after that program had ended. The exam has the keys all the
+/// while, and `fasten` follows within moments.
+pub(super) fn loosen() {
+    let mut fastened = lock(&FASTENED);
+    if fastened.is_some() || lock(&PRESENTATION).is_none() {
+        return;
+    }
+    let (Some(app), Some(window)) = (shared_app(), main_window()) else {
+        return;
+    };
+    let before = guarded(|| unsafe {
+        let options: usize = msg_send![app, presentationOptions];
+        let behavior: usize = msg_send![window, collectionBehavior];
+        (options, behavior)
+    });
+    let Some((_, behavior)) = before else {
+        return;
+    };
+    *fastened = before;
+    let _ = set_presentation(app, ON_THE_WAY_HOME);
+    let one_desktop = behavior & !(SPACE_BITS | EXPOSE_BITS | CYCLE_BITS) | MANAGED;
+    guarded(|| unsafe {
+        let _: () = msg_send![window, setCollectionBehavior: one_desktop];
+    });
+}
+
+/// Main thread only: everything as it was before `loosen`.
+pub(super) fn fasten() {
+    let Some((options, behavior)) = lock(&FASTENED).take() else {
+        return;
+    };
+    if let Some(window) = main_window() {
+        guarded(|| unsafe {
+            let _: () = msg_send![window, setCollectionBehavior: behavior];
+        });
+    }
+    if let Some(app) = shared_app() {
+        let _ = set_presentation(app, options);
     }
 }
 

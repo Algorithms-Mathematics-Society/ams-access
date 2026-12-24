@@ -41,13 +41,11 @@ impl Exam for ThisExam {
             if !super::owns_desktop(generation) {
                 return (so_far, Next::GiveUp);
             }
-            let front = in_front();
-            if front == InFront::Exam {
-                kiosk_window::is_back();
-            }
-            let next = so_far.next(front);
-            if let Next::Do(way, _) = next {
-                act(way);
+            let next = so_far.next(look());
+            match next {
+                Next::Do(way, _) => act(way),
+                Next::GiveUp => kiosk_window::fasten(),
+                Next::Rest => {}
             }
             (so_far, next)
         })
@@ -55,7 +53,7 @@ impl Exam for ThisExam {
 
     fn settle(&self, generation: u64) {
         let _ = on_main(MAIN_THREAD, move || {
-            if super::owns_desktop(generation) && in_front() == InFront::Exam {
+            if super::owns_desktop(generation) && look() == InFront::Exam {
                 put_in_order();
             }
         });
@@ -72,9 +70,8 @@ pub(super) fn call_back(generation: u64) {
 
 /// The slow watch, for whatever macOS did not tell. Costs one look while all is well.
 pub(super) fn watch(generation: u64) {
-    match on_main(MAIN_THREAD, in_front) {
-        Some(InFront::Exam) => kiosk_window::is_back(),
-        _ => call_back(generation),
+    if on_main(MAIN_THREAD, look) != Some(InFront::Exam) {
+        call_back(generation);
     }
 }
 
@@ -96,6 +93,19 @@ pub(super) fn just_taken_by() -> Option<i32> {
         .map(|(pid, _)| pid)
 }
 
+/// Main thread only: who is in front. An exam that is there again is told as that, and is
+/// only looser than usual on its way home.
+fn look() -> InFront {
+    let front = in_front();
+    if front == InFront::Exam {
+        kiosk_window::is_back();
+    }
+    if front != InFront::ExamOutOfSight {
+        kiosk_window::fasten();
+    }
+    front
+}
+
 /// Main thread only.
 fn in_front() -> InFront {
     autoreleasepool(|_| {
@@ -107,10 +117,11 @@ fn in_front() -> InFront {
                 guarded(|| unsafe {
                     let active: Bool = msg_send![app, isActive];
                     let hidden: Bool = msg_send![app, isHidden];
-                    active.as_bool() && !hidden.as_bool() && !on_another_space()
+                    active.as_bool() && !hidden.as_bool()
                 })
             });
             return match ready {
+                Some(true) if on_another_space() => InFront::ExamOutOfSight,
                 Some(true) => InFront::Exam,
                 _ => InFront::Nobody,
             };
@@ -146,7 +157,9 @@ fn has_dock_icon(app: *mut AnyObject) -> bool {
 fn act(way: Act) {
     autoreleasepool(|_| {
         match way {
+            Act::Wait => return,
             Act::Ask => {}
+            Act::GoHome => kiosk_window::loosen(),
             Act::Open => open_own_app(),
             Act::Hide => hide_who_is_in_front(),
         }
