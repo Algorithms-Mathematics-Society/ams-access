@@ -88,7 +88,14 @@ import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
 import { returnCameraVideo, showCamera, switchCamera, takeCameraVideo } from "@/lib/camera-preview";
 import { startCameraPreview } from "@/lib/camera-readiness";
-import { INTERVAL_MS, captureFrame, jitterOffset } from "@/lib/identity-photo";
+import {
+  INTERVAL_MS,
+  captureFrame,
+  firstPhotoNumber,
+  jitterOffset,
+  sendEntryPhoto,
+  type EntryPhoto,
+} from "@/lib/identity-photo";
 import {
   drawForObjects,
   objectMonitorFailure,
@@ -2246,6 +2253,7 @@ export default function ContestPageClient() {
       if (!isCurrentLoad()) return;
       unauthorizedAtRef.current = null;
       resumeCountRef.current = live.resume_count;
+      sessionStartedAtRef.current = live.started_at;
       livePhase = live.phase;
 
       if (live.status === "submitted" || live.status === "terminated") {
@@ -4423,6 +4431,7 @@ export default function ContestPageClient() {
     const accept = (live: ProctorSession) => {
       unauthorizedAtRef.current = null;
       resumeCountRef.current = live.resume_count;
+      sessionStartedAtRef.current = live.started_at;
       quickTries = 0;
       // A server reply is stronger evidence than navigator.onLine's hint.
       setBrowserOnline(true);
@@ -5236,32 +5245,35 @@ export default function ContestPageClient() {
   // server, so a retry after a dropped connection replaces that frame
   // rather than adding a near-identical one to the strip.
   const photoSequenceRef = useRef(0);
+  const sessionStartedAtRef = useRef<string | null>(null);
   const photoInFlightRef = useRef(false);
 
   async function captureAndUploadIdentityPhoto(
     uid: string,
     kind: "entry" | "interval" | "exit",
     sequence: number
-  ): Promise<void> {
+  ): Promise<boolean> {
     // A camera the candidate has switched off still delivers frames (see
     // switchCamera): real ones on Linux, black ones elsewhere. A black 640x480
     // JPEG clears MIN_PLAUSIBLE_BYTES comfortably. At half-hourly cadence
     // that put six black rectangles in the strip; at two minutes it would be
     // sixty. The presence loop already refuses to sample in this state.
-    if (!cameraEnabledRef.current) return;
+    if (!cameraEnabledRef.current) return false;
     // setInterval has no idea whether the last upload finished. At two
     // minutes against a 20 s timeout they cannot overlap today, but the
     // guard is what keeps that true if either number moves.
-    if (photoInFlightRef.current) return;
+    if (photoInFlightRef.current) return false;
     photoInFlightRef.current = true;
     try {
       const frame = captureFrame(cameraVideoRef.current, undefined, kind);
       const sent = frame ? await uploadIdentityPhoto(uid, kind, frame, sequence) : false;
-      if (sittingOverRef.current) return;
+      if (sittingOverRef.current) return sent;
       if (sent) staffEvents.good("photos");
       else staffEvents.bad("photos", frame ? "unknown" : "device_missing");
+      return sent;
     } catch {
       // Deliberately silent. See above.
+      return false;
     } finally {
       photoInFlightRef.current = false;
     }
@@ -5271,7 +5283,7 @@ export default function ContestPageClient() {
   // take it from. Keyed off the ref rather than a timer so it fires when the
   // camera is genuinely delivering -- a frame grabbed before the first
   // decode is a black rectangle, which `captureFrame` throws out anyway.
-  const entryPhotoDoneRef = useRef<string | null>(null);
+  const entryPhotoRef = useRef<EntryPhoto | null>(null);
   // A ref rather than a captured `sessionId`, matching `redirectSaveRef`:
   // `runExitTeardown` is lifted out of this component and run in isolation
   // by candidate-auth.test.mjs, so anything it closes over has to be
@@ -5293,14 +5305,19 @@ export default function ContestPageClient() {
   };
   useEffect(() => {
     if (!sessionId || !cameraVideoReady || !cameraStream) return;
-    if (entryPhotoDoneRef.current === sessionId) return;
-    // Marked before the upload, not after: a retry loop on a flaky
-    // connection would otherwise photograph the candidate every few seconds
-    // for the length of the contest. One attempt, and the roster shows the
-    // gap if it missed.
-    entryPhotoDoneRef.current = sessionId;
-    photoSequenceRef.current = 0;
-    void captureAndUploadIdentityPhoto(sessionId, "entry", 0);
+    let entry = entryPhotoRef.current;
+    if (entry?.session !== sessionId) {
+      const number = firstPhotoNumber(sessionStartedAtRef.current, serverNow());
+      entry = { session: sessionId, number, tries: 0, sent: false };
+      entryPhotoRef.current = entry;
+      photoSequenceRef.current = number;
+    }
+    const { number } = entry;
+    // Few tries, far apart: a flaky connection must not have the candidate
+    // photographed every few seconds. The roster shows the gap if all missed.
+    return sendEntryPhoto(entry, async () =>
+      sittingOverRef.current ? false : captureAndUploadIdentityPhoto(sessionId, "entry", number)
+    );
   }, [cameraStream, cameraVideoReady, sessionId]);
 
   // A frame every half hour for as long as the paper is open.

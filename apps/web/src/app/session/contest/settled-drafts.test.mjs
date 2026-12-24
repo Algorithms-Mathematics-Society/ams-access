@@ -106,6 +106,7 @@ function open(
     screenDraftRef: { current: () => null },
     serverRevisionsRef: { current: {} },
     resumeCountRef: { current: 0 },
+    sessionStartedAtRef: { current: null },
     finishReceiptView,
     requestFinish,
     API_URL: "https://fixture.invalid",
