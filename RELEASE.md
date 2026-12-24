@@ -32,7 +32,7 @@ the draft. Existing local 3.1.0 installers must be rebuilt to carry 3.1.1 metada
 
 | Platform | Artifacts                   | Signed                   |
 | -------- | --------------------------- | ------------------------ |
-| Windows  | `.msi`, `-setup.exe`        | **No** â€” see below     |
+| Windows  | `.msi`, `-setup.exe`        | **No**, see below        |
 | Linux    | `.deb`, `.rpm`, `.AppImage` | n/a                      |
 | macOS    | `.dmg` (arm64 + Intel)      | signed **and notarized** |
 
@@ -56,7 +56,7 @@ malware. That is why the release body publishes SHA-256 sums for every
 artifact and tells people to check them. Candidates should be sent the hash
 through a channel other than the download link.
 
-No certificate is being bought â€” that is settled. The Microsoft Store build
+No certificate is being bought: that is settled. The Microsoft Store build
 avoids the warning entirely, because Microsoft signs it; see
 `apps/desktop/msix/README.md`. The signing scaffolding in `release.yml` stays
 inert unless secrets appear.
@@ -86,17 +86,17 @@ it because they run without the secret, and `tauri dev` missed it because
 
 macOS is in the release matrix: two `macos-latest` rows (Apple Silicon, and
 Intel cross-compiled on the same runner because GitHub retired the `macos-13`
-Intel runners â€” a job pinned to that label queues 24h and cancels the whole
+Intel runners: a job pinned to that label queues 24h and cancels the whole
 run, which killed v1.0.3 and v1.0.4).
 
-It was parked for a while because notarization returned `403 â€” A required
+It was parked for a while because notarization returned `403: A required
 agreement is missing or has expired`, and an unnotarized `.dmg` is worse than
 none: Gatekeeper refuses to open it, so the candidate cannot run the app at
 all. **That 403 is an Apple-account state, not a code problem.** Apple
 publishes new Program License Agreement versions periodically and notarization
 stops until someone accepts the new one in App Store Connect.
 
-Before tagging a release that includes macOS, check the agreement is live â€”
+Before tagging a release that includes macOS, check the agreement is live:
 it takes one command on any Mac and costs nothing:
 
 ```
@@ -104,7 +104,7 @@ xcrun notarytool history --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --pas
 ```
 
 A 403 there means the agreement needs accepting at
-<https://developer.apple.com/account> and in App Store Connect â†’ Business â†’
+<https://developer.apple.com/account> and in App Store Connect, Business,
 Agreements. Anything else means notarization will work.
 
 `fail-fast: false` means a blocked Apple account costs a red macOS job rather
@@ -113,7 +113,7 @@ upload.
 
 **The six secrets this needs** are already set on the repository:
 `APPLE_CERTIFICATE` (base64 `.p12` holding a **Developer ID Application**
-certificate â€” not "Mac App Distribution", which cannot notarize),
+certificate, not "Mac App Distribution", which cannot notarize),
 `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
 `APPLE_PASSWORD` (an **app-specific** password from appleid.apple.com; the
 account password fails with an unhelpful 401) and `APPLE_TEAM_ID`.
@@ -249,11 +249,11 @@ than a login screen that fails for no stated reason.
 CI already runs these on every non-draft PR, so a green PR is the real
 precondition:
 
-- `pnpm test` â€” guard tests across every package, including the Rust/TypeScript
+- `pnpm test`: guard tests across every package, including the Rust/TypeScript
   readiness-policy parity fixture.
 - `cargo test --workspace`, `cargo clippy --workspace -- -D warnings`,
   `cargo fmt --check`.
-- **`bundle-smoke`** â€” a real `tauri build` on Linux, Windows and macOS that
+- **`bundle-smoke`**: a real `tauri build` on Linux, Windows and macOS that
   asserts an installer came out. macOS is included even though it is not
   released: it is the only job that compiles `platform-rs/src/macos/mod.rs`.
 
