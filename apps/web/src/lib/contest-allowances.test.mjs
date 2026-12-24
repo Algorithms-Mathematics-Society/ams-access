@@ -132,13 +132,22 @@ test("the server is asked about once a minute, only while something is stopped",
   assert.equal(h.asked, 0);
   await h.looks(3600, ["obs"]);
   assert.ok(h.asked >= 50 && h.asked <= 72, String(h.asked));
-  // One that comes and goes asks no more often.
+  // One that comes and goes asks no more often, and hardly less.
   const blinking = exam(store(), [], { random: Math.random });
   for (let i = 0; i < 180; i++) {
     await blinking.looks(10, ["obs"]);
     await blinking.looks(10, []);
   }
-  assert.ok(blinking.asked >= 15 && blinking.asked <= 76, String(blinking.asked));
+  assert.ok(blinking.asked >= 20 && blinking.asked <= 76, String(blinking.asked));
+});
+
+test("a program that shows up for a single look each time is still asked about", async () => {
+  const h = exam(store(), [], { random: Math.random });
+  for (let i = 0; i < 360; i++) {
+    await h.looks(5, ["obs"]);
+    await h.looks(5, []);
+  }
+  assert.ok(h.asked >= 15 && h.asked <= 76, String(h.asked));
 });
 
 test("5,000 candidates that are stopped at the same moment do not ask at the same moment", async () => {

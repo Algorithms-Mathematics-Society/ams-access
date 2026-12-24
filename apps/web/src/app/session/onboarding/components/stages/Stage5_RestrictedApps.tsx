@@ -201,7 +201,9 @@ export function Stage5_RestrictedApps({
                 }
                 description={
                   allowed
-                    ? "You can continue with them open."
+                    ? /^Linux/i.test(navigator.platform)
+                      ? "You can continue. Save your work in them first: on Linux the exam can still close them when it starts."
+                      : "You can continue with them open."
                     : tries >= HONEST_TRIES
                       ? "If one of them does not close, ask your invigilator. They can permit it, and you continue here."
                       : "After closing each application below, run the check again."

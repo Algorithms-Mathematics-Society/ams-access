@@ -138,6 +138,10 @@ async function step({ native, platform = "Win32", ...props }) {
       nodes(tree)
         .filter((it) => it.type === "CheckLine")
         .map((it) => it.props.label),
+    says: () =>
+      nodes(tree)
+        .filter((it) => it.type === "Banner")
+        .map((it) => it.props.description),
     async click(label) {
       const button = nodes(tree).find((it) => it.type === "Button" && it.props.label === label);
       assert.ok(button, label);
@@ -179,6 +183,16 @@ test("staff permit what is open when the person goes on, and the exam page knows
     await it.click("Continue with organizer approval");
     assert.deepEqual(it.went, ["warn"]);
     assert.deepEqual(it.permitted, practice ? [] : [["c1", ["anydesk", "Foo"]]]);
+  }
+});
+
+test("on Linux the person is told that a permitted program can still be closed", async () => {
+  const native = { scan_processes: scan({ clean: false, found: ["anydesk"] }) };
+  const linux = await step({ allowed: true, platform: "Linux x86_64", native });
+  assert.match(linux.says()[0], /Save your work in them first/);
+  for (const platform of ["Win32", "MacIntel"]) {
+    const it = await step({ allowed: true, platform, native });
+    assert.deepEqual(it.says(), ["You can continue with them open."]);
   }
 });
 

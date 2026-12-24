@@ -19,6 +19,8 @@ export const DISPLAY_NOTE_ONLY = "external_display_note_only";
 const FOR_PROGRAMS = ["restricted_apps", "remote_server"];
 /** About how often the server is asked while a program is stopped. */
 const ASK_EVERY_MS = 60_000;
+/** Below this a moment that has passed is not moved again. */
+const SOONEST_MS = 5_000;
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 type Grant = { check_kind: string; expires_at_ms?: number };
@@ -133,6 +135,7 @@ export function createAllowances(deps: {
   /** The programs that are stopped now. */
   let onOverlay: string[] = [];
   let askAt = -Infinity;
+  let spread = ASK_EVERY_MS;
   const has = (check: string) => kept.checks.includes(check);
   const permits = (name: string) => kept.programs.includes(name.toLowerCase());
 
@@ -181,9 +184,16 @@ export function createAllowances(deps: {
       onOverlay = names.map((name) => name.toLowerCase());
       permitWith(kept.waiting.filter((grant) => (grant.expires_at_ms ?? 0) > serverNow()));
       if (onOverlay.length === 0) return [];
-      if (before === 0 && askAt < now()) askAt = now() + random() * ASK_EVERY_MS;
+      // The moment passed while nothing was stopped: a new one, so that candidates who
+      // are stopped together do not ask together. Sooner each time that this happens,
+      // or a program that comes and goes would put the question off for ever.
+      if (before === 0 && askAt < now() && spread >= SOONEST_MS) {
+        askAt = now() + random() * spread;
+        spread /= 2;
+      }
       if (now() < askAt) return names;
       askAt = now() + (0.8 + 0.4 * random()) * ASK_EVERY_MS;
+      spread = ASK_EVERY_MS;
       void refresh();
       return names;
     },
