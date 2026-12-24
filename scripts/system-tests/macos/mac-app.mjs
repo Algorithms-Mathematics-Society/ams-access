@@ -117,6 +117,12 @@ export async function pointer(action, { x, y }, to) {
   return done;
 }
 
+/** Press and release one letter, wherever the keyboard goes. */
+export async function typeLetter() {
+  expect(pointerProgram, "the program that uses the pointer was not compiled");
+  await run(pointerProgram, ["type"]);
+}
+
 /** Compile the program that shows a window in front of everything. */
 export async function prepareOverlay() {
   overlayProgram = await compile("overlay");

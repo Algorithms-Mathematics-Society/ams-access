@@ -517,6 +517,9 @@ pub fn engage_simple_fullscreen(
                 if !confirmed {
                     // tao caches simple-fullscreen state; reset it before retrying.
                     let _ = guarded(|| set_fullscreen(false));
+                    // There and back leaves the style as it was, but not the page.
+                    SEEN_STYLE.store(0, Ordering::SeqCst);
+                    wake_page_if_restyled();
                 }
                 confirmed
             })
@@ -766,6 +769,8 @@ pub(super) fn restore_kiosk_presentation() {
 
 /// The app's window while it exists; 0 before and after.
 static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// The window's style when the page last got its input back.
+static SEEN_STYLE: AtomicUsize = AtomicUsize::new(0);
 
 /// Keep `ns_window` on a screen when displays come, go or change size, during
 /// setup as well as the exam. Pass 0 once the window is being destroyed.
@@ -787,17 +792,32 @@ fn watch_window_updates() {
     let updated: Handler = RcBlock::new(|_notification: *mut AnyObject| {
         let _ = catch_unwind(wake_page_if_restyled);
     });
-    // For as long as the app runs: without a window there is nothing to do.
-    guarded(|| unsafe {
-        let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
-        let _: *mut AnyObject = msg_send![
-            center,
-            addObserverForName: NSWindowDidUpdateNotification,
-            object: std::ptr::null_mut::<AnyObject>(),
-            queue: std::ptr::null_mut::<AnyObject>(),
-            usingBlock: &*updated
-        ];
+    // The app hears that its window is gone only after AppKit may have freed it.
+    let closing: Handler = RcBlock::new(|notification: *mut AnyObject| {
+        let window: Option<usize> = guarded(|| unsafe {
+            let window: *mut AnyObject = msg_send![notification, object];
+            window as usize
+        });
+        if let Some(window) = window.filter(|window| *window != 0) {
+            let _ = MAIN_WINDOW.compare_exchange(window, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
     });
+    // For as long as the app runs: without a window there is nothing to do.
+    for (name, block) in [
+        (unsafe { NSWindowDidUpdateNotification }, updated),
+        (unsafe { NSWindowWillCloseNotification }, closing),
+    ] {
+        guarded(|| unsafe {
+            let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let _: *mut AnyObject = msg_send![
+                center,
+                addObserverForName: name,
+                object: std::ptr::null_mut::<AnyObject>(),
+                queue: std::ptr::null_mut::<AnyObject>(),
+                usingBlock: &*block
+            ];
+        });
+    }
 }
 
 /// Main thread only: the window was moved or resized. Leaving simple
@@ -828,11 +848,10 @@ pub fn main_window_moved() {
 /// any more, so it ends up with nobody.
 ///
 /// This takes the keyboard back and has WebKit look again. A window that is not
-/// the key one needs nothing: AppKit tells WebKit when it becomes that.
+/// the key one only needs the first: AppKit tells WebKit when it becomes that.
 ///
 /// Main thread only, like everything that changes the window.
 fn wake_page_if_restyled() {
-    static STYLE: AtomicUsize = AtomicUsize::new(0);
     fn style_now() -> Option<(*mut AnyObject, usize)> {
         let window = MAIN_WINDOW.load(Ordering::SeqCst) as *mut AnyObject;
         if window.is_null() {
@@ -840,7 +859,7 @@ fn wake_page_if_restyled() {
         }
         guarded(|| unsafe { msg_send![window, styleMask] }).map(|style| (window, style))
     }
-    let restyled = |(_, style): &(_, usize)| *style != STYLE.load(Ordering::SeqCst);
+    let restyled = |(_, style): &(_, usize)| *style != SEEN_STYLE.load(Ordering::SeqCst);
     if style_now().filter(restyled).is_none() {
         return;
     }
@@ -849,19 +868,19 @@ fn wake_page_if_restyled() {
         let Some((window, style)) = style_now() else {
             return;
         };
-        if STYLE.swap(style, Ordering::SeqCst) == style {
+        if SEEN_STYLE.swap(style, Ordering::SeqCst) == style {
             return;
         }
         guarded(|| unsafe {
-            let is_key: Bool = msg_send![window, isKeyWindow];
-            if !is_key.as_bool() {
-                return;
-            }
             let holder: *mut AnyObject = msg_send![window, firstResponder];
             if holder.is_null() || holder == window {
                 if let Some(page) = page_of(window) {
                     let _: Bool = msg_send![window, makeFirstResponder: page];
                 }
+            }
+            let is_key: Bool = msg_send![window, isKeyWindow];
+            if !is_key.as_bool() {
+                return;
             }
             let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
             let _: () = msg_send![
@@ -967,6 +986,7 @@ extern "C" {
     static NSApplicationDidResignActiveNotification: *mut AnyObject;
     static NSWindowDidBecomeKeyNotification: *mut AnyObject;
     static NSWindowDidUpdateNotification: *mut AnyObject;
+    static NSWindowWillCloseNotification: *mut AnyObject;
     static NSWorkspaceActiveSpaceDidChangeNotification: *mut AnyObject;
     static NSWorkspaceSessionDidResignActiveNotification: *mut AnyObject;
 }

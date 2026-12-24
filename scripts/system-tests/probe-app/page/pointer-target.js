@@ -12,6 +12,7 @@ globalThis.pointerTarget = (() => {
   let cover;
   let record;
   let parts;
+  const typed = () => (record.keys += 1);
 
   const box = (parent, style, text = "") => {
     const element = document.createElement("div");
@@ -27,7 +28,7 @@ globalThis.pointerTarget = (() => {
 
   function show() {
     hide();
-    record = { moves: 0, left: 0, right: 0, dragMoves: 0, wheels: [], last: null };
+    record = { moves: 0, left: 0, right: 0, dragMoves: 0, wheels: [], keys: 0, last: null };
     cover = box(document.documentElement, {
       position: "fixed",
       inset: "0",
@@ -66,6 +67,7 @@ globalThis.pointerTarget = (() => {
       record.last = { x: clientX, y: clientY };
       if (buttons === 1) record.dragMoves += 1;
     });
+    listen(globalThis, "keydown", typed);
     listen(button, "click", ({ isTrusted }) => (record.left += isTrusted ? 1 : 0));
     listen(button, "contextmenu", (event) => {
       event.preventDefault(); // An open menu would take the next click.
@@ -99,6 +101,7 @@ globalThis.pointerTarget = (() => {
 
   function hide() {
     getSelection()?.removeAllRanges();
+    globalThis.removeEventListener("keydown", typed);
     cover?.remove();
     cover = undefined;
     return null;

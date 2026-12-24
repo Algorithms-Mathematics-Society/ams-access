@@ -38,6 +38,7 @@ import {
   screenState,
   startApp,
   startOverlay,
+  typeLetter,
 } from "./mac-app.mjs";
 
 /** Fewer colours than this in a window's picture means that nothing was drawn. */
@@ -65,6 +66,7 @@ const PLAN = {
   "lock.overlay-honest": "the window of an input method and those of macOS itself are not recorded",
   "unlock.leaves": "the window, the watchdog and the sleep guard go back to normal",
   "unlock.pointer": "the pointer does all of that after the exam too",
+  "setup.typing": "a letter reaches the page in the full screen of setup without a click before",
   "setup.pointer": "in the full screen of setup, which the page asks for itself, it does too",
   "crash.cleans-up": "after a kill during a lockdown nothing of the app keeps running",
   "crash.restarts": "the next start finds nothing left to restore and can lock again",
@@ -77,6 +79,7 @@ const NO_POINTER = "Only a person or the runner image can allow a program to mak
 const ALLOWED_SKIPS = {
   "lock.pointer": NO_POINTER,
   "unlock.pointer": NO_POINTER,
+  "setup.typing": NO_POINTER,
   "setup.pointer": NO_POINTER,
   "crash.pointer": NO_POINTER,
   "lock.keyboard":
@@ -397,6 +400,19 @@ await runSuite({
           channel.invoke("plugin:window|set_simple_fullscreen", { label: "main", value });
         await fullScreen(true);
         await sleep(1_000);
+        if (mayPoint === false) {
+          checks.skip("setup.typing", "CGPreflightPostEventAccess is false");
+        } else {
+          await checks.run("setup.typing", async () => {
+            await channel.pointerTarget("show");
+            await typeLetter();
+            return until("the page gets the letter", async () => {
+              const now = await channel.pointerTarget("seen");
+              expect(now.keys > 0, JSON.stringify(now));
+              return now;
+            }).finally(() => channel.pointerTarget("hide"));
+          });
+        }
         await checkPointer("setup.pointer");
         await fullScreen(false);
       };

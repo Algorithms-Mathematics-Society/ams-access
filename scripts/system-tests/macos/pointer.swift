@@ -4,6 +4,7 @@
 //   pointer allowed                       may this program make input at all?
 //   pointer move|click|right-click x y
 //   pointer drag x y toX toY
+//   pointer type                          one letter, wherever the keyboard goes
 //   pointer scroll x y                    twelve small turns, as two fingers send them
 //
 // Positions are points of the whole desktop, from its top left. Prints JSON.
@@ -18,6 +19,15 @@ func answer(_ value: [String: Any]) -> Never {
 let arguments = CommandLine.arguments.dropFirst()
 let action = arguments.first ?? ""
 if action == "allowed" { answer(["allowed": CGPreflightPostEventAccess()]) }
+
+if action == "type" {
+    let source = CGEventSource(stateID: .hidSystemState)
+    for down in [true, false] {
+        CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)?.post(tap: .cghidEventTap)
+        usleep(60_000)
+    }
+    answer(["typed": "a"])
+}
 
 let numbers = arguments.dropFirst().compactMap(Double.init)
 guard numbers.count == (action == "drag" ? 4 : 2) else {
