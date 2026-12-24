@@ -99,16 +99,18 @@ export type EntryPhoto = { session: string; number: number; tries: number; sent:
 /**
  * Sends the entry photo, and again when it did not arrive, a few times at most.
  * `entry` outlives the call: a camera that comes back goes on where this ended.
- * `send` says whether the photo arrived, and never throws. Returns the stop.
+ * `send` says whether the photo arrived, or null when none could be taken, with
+ * the camera off for example: that is no try. It never throws. Returns the stop.
  */
-export function sendEntryPhoto(entry: EntryPhoto, send: () => Promise<boolean>): () => void {
+export function sendEntryPhoto(entry: EntryPhoto, send: () => Promise<boolean | null>): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   const attempt = async () => {
     if (stopped || entry.sent || entry.tries > ENTRY_RETRY_MS.length) return;
-    const pause = ENTRY_RETRY_MS[entry.tries++];
-    if (await send()) entry.sent = true;
-    if (!stopped && pause !== undefined) timer = setTimeout(attempt, pause);
+    const arrived = await send();
+    if (arrived) entry.sent = true;
+    const pause = arrived === null ? ENTRY_RETRY_MS[0] : ENTRY_RETRY_MS[entry.tries++];
+    if (!stopped && !entry.sent && pause !== undefined) timer = setTimeout(attempt, pause);
   };
   void attempt();
   return () => {

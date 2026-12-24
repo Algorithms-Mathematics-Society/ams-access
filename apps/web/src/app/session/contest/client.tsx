@@ -1394,6 +1394,9 @@ export default function ContestPageClient() {
                   (trouble) => setPaperWait({ progress: { loaded: 0, total: 0, trouble } })
                 )
               : await enter();
+            // The room shows the camera before its first heartbeat, and the
+            // number of the entry photo counts from here.
+            sessionStartedAtRef.current = session.started_at;
             if (start?.solo && isFirstEntry(session)) reply = session;
             return session;
           },
@@ -5252,21 +5255,22 @@ export default function ContestPageClient() {
     uid: string,
     kind: "entry" | "interval" | "exit",
     sequence: number
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
     // A camera the candidate has switched off still delivers frames (see
     // switchCamera): real ones on Linux, black ones elsewhere. A black 640x480
     // JPEG clears MIN_PLAUSIBLE_BYTES comfortably. At half-hourly cadence
     // that put six black rectangles in the strip; at two minutes it would be
     // sixty. The presence loop already refuses to sample in this state.
-    if (!cameraEnabledRef.current) return false;
+    if (!cameraEnabledRef.current) return null;
     // setInterval has no idea whether the last upload finished. At two
     // minutes against a 20 s timeout they cannot overlap today, but the
-    // guard is what keeps that true if either number moves.
-    if (photoInFlightRef.current) return false;
+    // guard is what keeps that true if either number moves. The exit photo has
+    // no later moment, so it goes out beside another one.
+    if (photoInFlightRef.current && kind !== "exit") return null;
     photoInFlightRef.current = true;
     try {
       const frame = captureFrame(cameraVideoRef.current, undefined, kind);
-      const sent = frame ? await uploadIdentityPhoto(uid, kind, frame, sequence) : false;
+      const sent = frame ? await uploadIdentityPhoto(uid, kind, frame, sequence) : null;
       if (sittingOverRef.current) return sent;
       if (sent) staffEvents.good("photos");
       else staffEvents.bad("photos", frame ? "unknown" : "device_missing");

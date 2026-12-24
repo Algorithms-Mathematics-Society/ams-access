@@ -56,7 +56,7 @@ import {
   type ProctorSession,
   type ResumeRequest,
 } from "@/lib/proctor-api";
-import { captureFrame } from "@/lib/identity-photo";
+import { captureFrame, firstPhotoNumber } from "@/lib/identity-photo";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
 import { blockedMessage, decideEntry, shouldRunChecks } from "./entry-gate";
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
@@ -299,6 +299,7 @@ export default function OnboardingPage() {
   const preparedEntryRef = useRef<{ contestId: string; entered: boolean } | null>(null);
   const preparedSessionIdRef = useRef<string | null>(null);
   const resumeSetupRef = useRef<ResumeSetup | null>(null);
+  const resumeStartedAtRef = useRef<string | null>(null);
   const passedFaceRef = useRef<{ cameraId: string; passedAt: number } | null>(null);
   const [reusedFaceScan, setReusedFaceScan] = useState(false);
 
@@ -550,6 +551,7 @@ export default function OnboardingPage() {
       });
       if (!saved) return;
       resumeSetupRef.current = saved;
+      resumeStartedAtRef.current = setupGate.session.started_at;
       setCurrentStage((stage) => (stage === 0 ? 1 : stage));
     } catch {
       // Optional recovery falls back to complete setup after authorization.
@@ -1562,7 +1564,9 @@ export default function OnboardingPage() {
       "Reference photo save timed out"
     );
     if (!result?.face_verified) return false;
-    return uploadIdentityPhoto(saved.sessionId, "entry", frame, 0);
+    // A number of its own: the server keeps the photos from before the restart.
+    const number = firstPhotoNumber(resumeStartedAtRef.current, serverNow());
+    return uploadIdentityPhoto(saved.sessionId, "entry", frame, number);
   }, []);
 
   const retryFullFaceScan = useCallback(() => {

@@ -257,6 +257,7 @@ function gateFixture({ marked = true, dry = false, start, native = true, overrid
     setQuestions() {},
     redirectAfterRelease: async (route) => calls.push(route),
     getOrCreateDeviceId: () => "device-1",
+    sessionStartedAtRef: { current: null },
     startSession: async (input) => {
       calls.push(input);
       return start ? start() : echo;
@@ -901,6 +902,7 @@ function startFixture({ turnAt = 7_000, solo: known = true, answers = [firstRepl
       startWaitMs,
       serverNow: () => clock.now,
       isFirstEntry,
+      sessionStartedAtRef: { current: null },
       patiently,
       setEntryReply: (value) => (ui.reply = value),
       setLobbyState: (value) => (ui.lobby = value),

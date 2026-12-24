@@ -195,6 +195,23 @@ test("a photo that arrives after the stop is not sent again", async () => {
   assert.equal(sent, 1);
 });
 
+test("a camera that is off uses up no try, and the photo comes when it is on", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let on = false;
+  const entry = entryPhoto();
+  sendEntryPhoto(entry, async () => (on ? true : null));
+  await settle();
+  for (let look = 0; look < 20; look++) {
+    t.mock.timers.tick(ENTRY_RETRY_MS[0]);
+    await settle();
+  }
+  assert.deepEqual([entry.sent, entry.tries], [false, 0]);
+  on = true;
+  t.mock.timers.tick(ENTRY_RETRY_MS[0]);
+  await settle();
+  assert.deepEqual([entry.sent, entry.tries], [true, 1]);
+});
+
 test("a later sitting never takes the number of an earlier frame", () => {
   const start = "2026-12-24T07:48:04.639849Z";
   const at = (seconds) => firstPhotoNumber(start, Date.parse(start) + seconds * 1_000);

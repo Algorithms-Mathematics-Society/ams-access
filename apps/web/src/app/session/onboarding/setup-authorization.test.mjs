@@ -267,6 +267,7 @@ function probes(gate) {
     setupAccessReady: gate.kind === "ready",
     hasNativeBridge: () => true,
     resumeSetupRef: { current: null },
+    resumeStartedAtRef: { current: null },
     readResumeSetup,
     RESUME_SETUP_KEY,
     getOrCreateDeviceId: () => "device",
