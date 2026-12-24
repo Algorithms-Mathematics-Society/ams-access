@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  ENTRY_RETRY_MS,
   INTERVAL_MS,
   INTERVAL_PHOTO_QUALITY,
   INTERVAL_PHOTO_WIDTH,
@@ -10,9 +11,11 @@ import {
   PHOTO_WIDTH,
   base64Bytes,
   captureFrame,
+  firstPhotoNumber,
   isPlausiblePhoto,
   jitterOffset,
   scaledSize,
+  sendEntryPhoto,
   stripDataUrl,
 } from "./identity-photo.ts";
 
@@ -136,4 +139,90 @@ test("jitter is bounded and centred on zero", () => {
     jitterOffset(() => 0.5),
     0
   );
+});
+
+const entryPhoto = () => ({ session: "s", number: 0, tries: 0, sent: false });
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+};
+
+test("an entry photo that did not arrive is taken again, until it has", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answers = [false, false, true];
+  const entry = entryPhoto();
+  sendEntryPhoto(entry, async () => answers.shift());
+  await settle();
+  assert.equal(answers.length, 2, "the first one goes out at once");
+  for (const pause of ENTRY_RETRY_MS) {
+    t.mock.timers.tick(pause);
+    await settle();
+  }
+  assert.deepEqual([entry.sent, entry.tries, answers.length], [true, 3, 0]);
+});
+
+test("the entry photo is tried four times at most, also when the camera comes back", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let sent = 0;
+  const send = async () => (sent++, false);
+  const entry = entryPhoto();
+  const stop = sendEntryPhoto(entry, send);
+  await settle();
+  stop();
+  t.mock.timers.tick(100_000);
+  await settle();
+  assert.equal(sent, 1, "nothing is taken after the stop");
+  for (let round = 0; round < 3; round++) {
+    sendEntryPhoto(entry, send);
+    await settle();
+    for (const pause of ENTRY_RETRY_MS) {
+      t.mock.timers.tick(pause);
+      await settle();
+    }
+  }
+  assert.equal(sent, ENTRY_RETRY_MS.length + 1);
+});
+
+test("a photo that arrives after the stop is not sent again", async () => {
+  const entry = entryPhoto();
+  let arrive;
+  let sent = 0;
+  const stop = sendEntryPhoto(entry, () => (sent++, new Promise((resolve) => (arrive = resolve))));
+  stop();
+  arrive(true);
+  await settle();
+  sendEntryPhoto(entry, async () => (sent++, true));
+  await settle();
+  assert.equal(sent, 1);
+});
+
+test("a camera that is off uses up no try, and the photo comes when it is on", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let on = false;
+  const entry = entryPhoto();
+  sendEntryPhoto(entry, async () => (on ? true : null));
+  await settle();
+  for (let look = 0; look < 20; look++) {
+    t.mock.timers.tick(ENTRY_RETRY_MS[0]);
+    await settle();
+  }
+  assert.deepEqual([entry.sent, entry.tries], [false, 0]);
+  on = true;
+  t.mock.timers.tick(ENTRY_RETRY_MS[0]);
+  await settle();
+  assert.deepEqual([entry.sent, entry.tries], [true, 1]);
+});
+
+test("a later sitting never takes the number of an earlier frame", () => {
+  const start = "2026-12-24T07:48:04.639849Z";
+  const at = (seconds) => firstPhotoNumber(start, Date.parse(start) + seconds * 1_000);
+  assert.equal(at(3), 0);
+  assert.equal(firstPhotoNumber(null, Date.now()), 0);
+  assert.equal(at(-60), 0, "a clock that is behind");
+  // The most frames a sitting can send: the entry, one each interval, the exit.
+  const shortest = (INTERVAL_MS - JITTER_MS) / 1_000;
+  for (const minutes of [2, 5, 45, 180, 1_400]) {
+    const last = Math.floor((minutes * 60) / shortest) + 1;
+    assert.ok(at(minutes * 60) > last, `${minutes} minutes`);
+  }
+  assert.ok(at(30 * 86_400) + 900 <= 9_999, "the server's limit");
 });

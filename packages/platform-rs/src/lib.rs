@@ -1,7 +1,10 @@
+pub mod front;
 #[cfg(unix)]
 mod helper_client;
 pub mod kiosk;
 pub mod leaving;
+#[cfg(any(target_os = "windows", test))]
+pub mod leavings;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod network_record;
 pub mod process_runner;
@@ -99,6 +102,16 @@ mod macos_keyboard_policy_tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos/kiosk_rules.rs"]
 mod macos_kiosk_rules_tests;
+
+// How the exam gets back to the front, and when it leaves others alone, is decided
+// without AppKit.
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos"]
+#[allow(dead_code)]
+mod macos_front_tests {
+    mod front_calls;
+    mod front_rules;
+}
 
 // What a window in front of the exam means is decided from plain facts about it.
 #[cfg(all(test, not(target_os = "macos")))]

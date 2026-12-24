@@ -12,7 +12,7 @@ import type { StaffEvents } from "./staff-events.ts";
 /** A person without a visible face is told after this long, as information. */
 const FACE_HIDDEN_MS = 5 * 60_000;
 /** Looks further apart than this do not confirm each other. */
-const PHONE_WINDOW_MS = 30_000;
+const CONFIRM_MS = 30_000;
 /** After a first suspicion the next look comes this soon, not after five seconds. */
 export const LOOK_AGAIN_MS = 1_000;
 /** But only where a look is this fast. A slow computer keeps its rhythm. */
@@ -48,6 +48,7 @@ export function createCameraRules(deps: {
   let kindStreak = 0;
   let anomalySince = 0;
   let hiddenSince: number | null = null;
+  let faceLookAt = 0;
 
   return {
     /** One look for a phone. `flagged`: staff hear of it. `again`: one more
@@ -66,7 +67,7 @@ export function createCameraRules(deps: {
       }
       const wanted = found && (!open || score > bestScore + 0.1);
       const look = { at, score, thumbnail: wanted ? picture() : null };
-      looks = [...looks.filter((one) => at - one.at < PHONE_WINDOW_MS), look].slice(-3);
+      looks = [...looks.filter((one) => at - one.at < CONFIRM_MS), look].slice(-3);
       const hits = looks.filter((one) => one.score > 0);
       if (!found || (!open && hits.length < 2))
         return { flagged: false, again: looks.slice(-2).some((one) => one.score > 0) };
@@ -95,6 +96,14 @@ export function createCameraRules(deps: {
     face(sample: PresenceSample, person: boolean | null, picture: () => string | null): void {
       const at = now();
       const hidden = faceHidden(sample, person);
+      // Nobody looked for a while, because the camera was off for example. That
+      // time says nothing about the person, so counting starts again.
+      if (at - faceLookAt > CONFIRM_MS) {
+        anomalyStreak = kindStreak = 0;
+        anomalyKind = "";
+        hiddenSince = null;
+      }
+      faceLookAt = at;
       for (const kind of ["face_missing", "multiple_faces"])
         if (hidden || kind !== sample.status) staff.clear(kind);
       if (sample.status !== "face_missing") {

@@ -74,6 +74,51 @@ export function jitterOffset(random: () => number = Math.random): number {
   return Math.round((random() * 2 - 1) * JITTER_MS);
 }
 
+/**
+ * The number of a sitting's first frame.
+ *
+ * The number is the identity of a frame on the server: a frame that comes twice
+ * replaces itself. A counter that began at 0 again after a restart of the app
+ * therefore replaced the frames from before it, the first entry photo included.
+ * Counting from the start of the session keeps later sittings behind earlier
+ * ones, also on another computer: intervals are far longer than one step.
+ */
+const PHOTO_STEP_MS = 10_000;
+/** The server takes numbers up to 9,999. This leaves room for a day of frames. */
+const LAST_FIRST_NUMBER = 9_000;
+export function firstPhotoNumber(startedAt: string | null, now: number): number {
+  const steps = Math.floor((now - Date.parse(startedAt ?? "")) / PHOTO_STEP_MS);
+  return Math.min(Math.max(steps || 0, 0), LAST_FIRST_NUMBER);
+}
+
+/** The pauses before an entry photo that did not arrive is taken again. */
+export const ENTRY_RETRY_MS = [5_000, 15_000, 45_000];
+
+export type EntryPhoto = { session: string; number: number; tries: number; sent: boolean };
+
+/**
+ * Sends the entry photo, and again when it did not arrive, a few times at most.
+ * `entry` outlives the call: a camera that comes back goes on where this ended.
+ * `send` says whether the photo arrived, or null when none could be taken, with
+ * the camera off for example: that is no try. It never throws. Returns the stop.
+ */
+export function sendEntryPhoto(entry: EntryPhoto, send: () => Promise<boolean | null>): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const attempt = async () => {
+    if (stopped || entry.sent || entry.tries > ENTRY_RETRY_MS.length) return;
+    const arrived = await send();
+    if (arrived) entry.sent = true;
+    const pause = arrived === null ? ENTRY_RETRY_MS[0] : ENTRY_RETRY_MS[entry.tries++];
+    if (!stopped && !entry.sent && pause !== undefined) timer = setTimeout(attempt, pause);
+  };
+  void attempt();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
 export type PhotoKind = "entry" | "interval" | "exit";
 
 /** The JPEG payload, base64 without the data-URL prefix. */

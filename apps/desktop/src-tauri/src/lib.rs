@@ -16,6 +16,8 @@ mod linux_appimage_restart;
 #[cfg(target_os = "linux")]
 mod linux_display_backend;
 #[cfg(target_os = "linux")]
+mod linux_front;
+#[cfg(target_os = "linux")]
 #[cfg_attr(feature = "webdriver", allow(dead_code))]
 mod linux_library_loading;
 #[cfg(any(target_os = "linux", test))]
@@ -3098,13 +3100,15 @@ impl lockdown_lifecycle::Operations for DesktopOperations {
         #[cfg(target_os = "windows")]
         let protected = {
             let status = platform_rs::windows::lock_desktop_with_status()?;
-            if status.registry == platform_rs::windows::RegistryLockdownStatus::SkippedUnelevated {
+            if let Some(advice) = status.registry.advice() {
                 record_proctoring_event(
                     Some(&self.app),
                     "registry_lockdown_advisory",
-                    "Unelevated Windows session: registry controls for Task Manager, Game DVR/Game Bar and touchpad gestures were not applied. Keyboard and full-screen protections are checked separately.",
+                    &advice,
                     serde_json::json!({
-                        "registry_status": status.registry,
+                        "registry_status": status.registry.status,
+                        "registry_applied": status.registry.applied,
+                        "registry_not_applied": status.registry.not_applied,
                         "keyboard_active": status.keyboard_active,
                     }),
                 );
@@ -3232,6 +3236,29 @@ fn release_native_desktop() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn keep_exam_in_front(app: &tauri::AppHandle, generation: u64) {
+    let locked = move || {
+        LOCKDOWN_ENGAGED.load(Ordering::SeqCst)
+            && LOCKDOWN_GENERATION.load(Ordering::SeqCst) == generation
+    };
+    let handle = app.clone();
+    let asked = app.run_on_main_thread(move || {
+        let window = handle.get_webview_window("main");
+        match window.map(|window| window.gtk_window()) {
+            Some(Ok(window)) => linux_front::keep(
+                window.into(),
+                locked,
+                platform_rs::linux::gnome_shell_answers,
+            ),
+            _ => eprintln!("[ams][front] no exam window to keep in front"),
+        }
+    });
+    if let Err(error) = asked {
+        eprintln!("[ams][front] {error}");
+    }
+}
+
 async fn engage_desktop(
     app: tauri::AppHandle,
     require_keyboard: bool,
@@ -3259,7 +3286,11 @@ async fn engage_desktop(
                 if started {
                     start_windows_monitors(&app, state.generation);
                 }
-                #[cfg(not(target_os = "windows"))]
+                #[cfg(target_os = "linux")]
+                if started {
+                    keep_exam_in_front(&app, state.generation);
+                }
+                #[cfg(target_os = "macos")]
                 let _ = started;
                 Ok(())
             }
@@ -3374,6 +3405,8 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
         if let Ok(hwnd) = win.hwnd() {
             platform_rs::windows::spawn_virtual_desktop_guard(hwnd.0 as isize);
             platform_rs::windows::block_edge_swipes(hwnd.0 as isize);
+            // Brings the exam back within moments. The watch below records why.
+            let leavings = platform_rs::windows::spawn_front_watch(hwnd.0 as isize);
 
             // F6: native clipboard monitor. Subscribes to WM_CLIPBOARDUPDATE and
             // emits classified clipboard events (image capture / external write /
@@ -3429,6 +3462,8 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                 let mut leaving = platform_rs::leaving::Leaving::default();
                 let mut looks = 0u32;
                 let mut away = false;
+                // When what is looked at happened. It never goes back.
+                let mut happened_ms = 0u64;
                 let mut around = platform_rs::surroundings::Surroundings::new(
                     platform_rs::windows::surroundings(),
                 );
@@ -3446,15 +3481,28 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         }
                         break;
                     }
-                    let (exam_fg, fg_null, fg_hwnd, fg_secure, fg_proc) =
-                        platform_rs::windows::observe_foreground(hwnd_raw);
+                    // A leaving since the last look comes first, also when the exam is
+                    // back already.
+                    let change = leavings.take();
+                    let left_for = change.as_ref().and_then(|change| change.left.as_ref());
+                    let (exam_fg, fg_null, fg_hwnd, fg_secure, fg_proc) = match (&change, left_for)
+                    {
+                        (_, Some(left)) => left.observed.clone(),
+                        (Some(_back), None) => (true, false, hwnd_raw, false, None),
+                        (None, None) => platform_rs::windows::observe_foreground(hwnd_raw),
+                    };
+                    let happened = change
+                        .as_ref()
+                        .map_or_else(std::time::Instant::now, |it| it.at);
+                    happened_ms =
+                        happened_ms.max(happened.duration_since(start).as_millis() as u64);
                     let is_fs = app_handle
                         .get_webview_window("main")
                         .map(|w| w.is_fullscreen().unwrap_or(true))
                         .unwrap_or(true)
                         && platform_rs::windows::exam_covers_display(hwnd_raw);
                     let input = platform_rs::kiosk::TickInput {
-                        now_ms,
+                        now_ms: happened_ms,
                         exam_is_foreground: exam_fg,
                         foreground_is_null: fg_null,
                         foreground_hwnd: fg_hwnd,
@@ -3463,11 +3511,12 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         is_fullscreen: is_fs,
                         is_always_on_top: platform_rs::windows::is_on_top(hwnd_raw),
                     };
-                    leaving.observed(&input);
+                    let owed = leaving.observed(&input);
                     looks += 1;
                     let was_away = std::mem::replace(&mut away, !exam_fg && !fg_null && !fg_secure);
-                    let seen = (looks.is_multiple_of(2) || (away && !was_away))
-                        .then(|| windows.look(now_ms, leaving.is_open()));
+                    let new = left_for.is_some() || (away && !was_away);
+                    let seen = (looks.is_multiple_of(2) || new)
+                        .then(|| windows.look(now_ms, leaving.is_open(), left_for));
                     // Serialize the final ownership check and mutations with
                     // teardown. An earlier observation may outlive its session.
                     let owner = lockdown_lifecycle()
@@ -3481,6 +3530,15 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                     }
                     for change in changes {
                         record_surroundings_change(&app_handle, change);
+                    }
+                    if let Some(detail) = owed {
+                        // The page was told when it happened.
+                        record_watcher_event(
+                            Some(&app_handle),
+                            "focus_loss",
+                            &detail,
+                            serde_json::json!({ "severity": "medium", "source": "kiosk" }),
+                        );
                     }
                     if let Some(seen) = seen {
                         windows.put(seen.order);
@@ -3523,7 +3581,7 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         if platform_rs::windows::observe_foreground(hwnd_raw).0 {
                             return None;
                         }
-                        let seen = windows.look(start.elapsed().as_millis() as u64, open);
+                        let seen = windows.look(start.elapsed().as_millis() as u64, open, None);
                         let owner = lockdown_lifecycle()
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);

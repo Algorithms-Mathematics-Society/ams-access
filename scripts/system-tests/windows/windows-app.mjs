@@ -30,6 +30,11 @@ export async function webViewWindows() {
 }
 /** What Windows makes of a key that is pressed three times. */
 export const pressKey = async () => (await readState("press-key.ps1")).presses;
+/** Another program is clicked over the exam so many times; how long it kept the keyboard. */
+export async function takeFront(kind, examPid, times) {
+  const wanted = ["-Kind", kind, "-ExamPid", String(examPid), "-Times", String(times)];
+  return (await readState("take-front.ps1", ...wanted)).times;
+}
 /**
  * Real input from Windows at a place on the screen, in physical pixels: "move",
  * "click", "right-click", "scroll", and "drag" to a second place.

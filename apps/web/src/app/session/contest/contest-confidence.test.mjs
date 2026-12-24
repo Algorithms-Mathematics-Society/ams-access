@@ -210,6 +210,7 @@ function finishHarness({
     draftRevisionsRef: { current: {} },
     serverRevisionsRef: { current: {} },
     resumeCountRef: { current: 0 },
+    sessionStartedAtRef: { current: null },
     window: {},
     stopNativeRecording() {},
     finishReceiptView,

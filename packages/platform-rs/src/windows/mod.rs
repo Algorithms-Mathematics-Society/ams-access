@@ -6,6 +6,9 @@ use std::sync::OnceLock;
 
 mod clipboard_policy;
 mod edge_gestures;
+#[cfg(test)]
+mod front_real_tests;
+mod front_watch;
 mod hook_delivery;
 mod hook_lifecycle;
 #[cfg(test)]
@@ -17,16 +20,21 @@ mod overlay_rules;
 mod power_request;
 mod program_identity;
 mod program_scan;
+mod registry_normal_user;
+#[cfg(test)]
+mod registry_real_tests;
 mod registry_recovery;
+mod registry_status;
 mod webview_policy;
 mod window_list;
 #[cfg(test)]
 mod window_real_tests;
 mod window_watch;
 pub use edge_gestures::block_edge_swipes;
+pub use front_watch::spawn_front_watch;
 pub use hook_delivery::{DeliverySnapshot, DeliveryStatus};
 pub use program_scan::ask_program_to_close;
-pub use registry_recovery::RegistryLockdownStatus;
+pub use registry_status::{RegistryLockdown, RegistryLockdownStatus};
 pub use webview_policy::{debugging_policy, other_policies};
 pub use window_watch::{is_on_top, put_on_top, Seen, WindowWatch};
 
@@ -623,14 +631,15 @@ pub fn lock_desktop() -> bool {
 
 pub struct DesktopLockdownStatus {
     pub keyboard_active: bool,
-    pub registry: RegistryLockdownStatus,
+    pub registry: RegistryLockdown,
 }
 
 pub fn lock_desktop_checked() -> Result<bool, String> {
     lock_desktop_with_status().map(|status| status.keyboard_active)
 }
 
-/// Unelevated entry skips new registry policies, never unfinished recovery.
+/// Without administrator rights the exam starts without the settings that Windows keeps to
+/// administrators, but never over an unfinished recovery.
 pub fn lock_desktop_with_status() -> Result<DesktopLockdownStatus, String> {
     let _operation = DESKTOP_GATE
         .enter()
@@ -640,7 +649,7 @@ pub fn lock_desktop_with_status() -> Result<DesktopLockdownStatus, String> {
     }
     // MSIX virtualizes HKCU; packaged builds must not mutate these settings.
     let registry = if is_packaged() {
-        RegistryLockdownStatus::NotApplicablePackaged
+        RegistryLockdown::packaged()
     } else {
         match registry_recovery::engage(is_elevated()) {
             Ok(status) => status,

@@ -22,6 +22,10 @@ const SHAPE: &str = "AMS_TEST_WINDOW";
 /// The window of another process that the new one belongs to.
 const OWNER: &str = "AMS_TEST_OWNER";
 
+/// The second process answers nothing any more once its window had the keyboard so long.
+const HANGS: &str = "AMS_TEST_HANGS";
+pub(super) const HANGS_AFTER_MS: u64 = 300;
+
 /// `style` in the extended styles, `affinity` as Windows takes it.
 fn open_window(style: WINDOW_EX_STYLE, affinity: u32, x: i32) -> (HWND, bool) {
     let owner = std::env::var(OWNER).ok().and_then(|id| id.parse().ok());
@@ -51,7 +55,7 @@ fn open_window(style: WINDOW_EX_STYLE, affinity: u32, x: i32) -> (HWND, bool) {
     }
 }
 
-fn pump() {
+pub(super) fn pump() {
     let mut message = MSG::default();
     unsafe {
         while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
@@ -73,27 +77,40 @@ fn second_process() {
     std::io::stdout().flush().unwrap();
     // Until the test closes the pipe, also when it fails.
     let waiting = std::thread::spawn(|| std::io::stdin().read(&mut [0u8]));
-    let start = Instant::now();
+    let (start, mut hung) = (Instant::now(), 0);
     while !waiting.is_finished() && start.elapsed() < Duration::from_secs(60) {
         pump();
+        let hangs = std::env::var_os(HANGS).is_some();
+        if hangs && unsafe { GetForegroundWindow() } == window {
+            hung += 10;
+        }
+        if hung >= HANGS_AFTER_MS / 2 {
+            let _ = waiting.join();
+            return;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
-struct Other {
-    process: Child,
-    window: isize,
+pub(super) struct Other {
+    pub(super) process: Child,
+    pub(super) window: isize,
     /// Whether Windows took the wish to be left out of pictures.
     hidden: bool,
 }
 
 impl Other {
-    fn with(style: WINDOW_EX_STYLE, affinity: u32) -> Self {
+    pub(super) fn with(style: WINDOW_EX_STYLE, affinity: u32) -> Self {
         Self::of(&std::env::current_exe().unwrap(), style, affinity)
     }
 
-    fn of(program: &std::path::Path, style: WINDOW_EX_STYLE, affinity: u32) -> Self {
+    pub(super) fn of(program: &std::path::Path, style: WINDOW_EX_STYLE, affinity: u32) -> Self {
         Self::owned_by(None, program, style, affinity)
+    }
+
+    pub(super) fn hanging(style: WINDOW_EX_STYLE) -> Self {
+        let program = std::env::current_exe().unwrap();
+        Self::started(Some((HANGS, "1".into())), &program, style, 0)
     }
 
     fn owned_by(
@@ -102,11 +119,20 @@ impl Other {
         style: WINDOW_EX_STYLE,
         affinity: u32,
     ) -> Self {
-        let name = "windows::window_real_tests::second_process";
         let owner = owner.map(|other| (OWNER, other.window.to_string()));
+        Self::started(owner, program, style, affinity)
+    }
+
+    fn started(
+        setting: Option<(&str, String)>,
+        program: &std::path::Path,
+        style: WINDOW_EX_STYLE,
+        affinity: u32,
+    ) -> Self {
+        let name = "windows::window_real_tests::second_process";
         let mut process = Command::new(program)
             .args([name, "--exact", "--nocapture"])
-            .envs(owner)
+            .envs(setting)
             .env(SHAPE, format!("{} {affinity}", style.0))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -173,7 +199,7 @@ pub(super) fn alone_on_the_desktop() -> MutexGuard<'static, ()> {
 }
 
 /// Wine does not take the mark a window sets to stay out of pictures.
-fn is_wine() -> bool {
+pub(super) fn is_wine() -> bool {
     use windows::core::s;
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     unsafe {
@@ -183,9 +209,9 @@ fn is_wine() -> bool {
 }
 
 /// Stands for the exam window, on the thread of the test.
-struct Exam(HWND, #[allow(dead_code)] MutexGuard<'static, ()>);
+pub(super) struct Exam(pub(super) HWND, #[allow(dead_code)] MutexGuard<'static, ()>);
 impl Exam {
-    fn open(style: WINDOW_EX_STYLE) -> Self {
+    pub(super) fn open(style: WINDOW_EX_STYLE) -> Self {
         let alone = alone_on_the_desktop();
         Self(open_window(style, 0, 50).0, alone)
     }
@@ -330,9 +356,9 @@ fn a_program_is_known_by_its_file() {
 }
 
 /// This test program under the name of another one.
-struct Copied(std::path::PathBuf);
+pub(super) struct Copied(pub(super) std::path::PathBuf);
 impl Copied {
-    fn named(file: &str) -> Self {
+    pub(super) fn named(file: &str) -> Self {
         let folder =
             std::env::temp_dir().join(format!("ams-windows-{}-{file}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -355,7 +381,7 @@ fn events_of(exam: isize) -> Vec<serde_json::Value> {
     for look in 0..8u64 {
         pump();
         let start = Instant::now();
-        let seen: Seen = windows.look(look * 1_500, true);
+        let seen: Seen = windows.look(look * 1_500, true, None);
         println!("look {look}: {:?}", start.elapsed());
         let now = Now {
             unix_ms: look * 1_500,

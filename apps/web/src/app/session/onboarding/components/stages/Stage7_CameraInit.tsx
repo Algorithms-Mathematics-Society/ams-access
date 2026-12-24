@@ -8,6 +8,7 @@ import { Spinner, StageHeader, StatusBadge } from "../ui";
 import { SetupPermissionInfo } from "../SetupPermissionInfo";
 import { cameraSession } from "@/lib/camera-session";
 import { invoke } from "../../support";
+import { CameraVideo } from "@/components/camera-video";
 import { startCameraPreview } from "@/lib/camera-readiness";
 import type { SessionPolicy } from "@ams/api-client";
 import { classifyCameraFailure, type CameraFailure } from "../../camera-failure";
@@ -280,13 +281,7 @@ export function Stage7_CameraInit({
           transition: "border-color var(--transition-slow)",
         }}
       >
-        <video
-          ref={videoRef}
-          muted
-          playsInline
-          aria-label="Live camera preview"
-          style={{ width: "100%", height: "100%", objectFit: "cover", transform: "scaleX(-1)" }}
-        />
+        <CameraVideo ref={videoRef} label="Live camera preview" />
         {phase === "checking" && (
           <VStack
             hAlign="center"

@@ -13,7 +13,7 @@ import { StageHeader } from "../ui";
 import { type TauriGlobals } from "../tauri-globals";
 import { invoke, invokeStrict } from "../../support";
 import { loadPresenceDetector, type PresenceDetector } from "@/lib/presence-monitor";
-import { retirePreview } from "@/lib/camera-preview";
+import { CameraVideo } from "@/components/camera-video";
 import { CameraTimeoutError, startCameraPreview, withCameraTimeout } from "@/lib/camera-readiness";
 import {
   createFaceScanAttempt,
@@ -687,7 +687,6 @@ function FaceCalibrationAttempt({
       if (inference) void inference.then(dispose, dispose);
       else dispose();
       detectorRef.current = null;
-      if (videoRef.current) retirePreview(videoRef.current);
       // The detector is this stage's to dispose. The camera is not, it
       // belongs to `cameraSession` and the contest room is about to use it.
       localStreamRef.current = null;
@@ -1111,18 +1110,7 @@ function FaceCalibrationAttempt({
             />
           </VStack>
         )}
-        <video
-          ref={videoRef}
-          muted
-          playsInline
-          style={{
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            borderRadius: "var(--radius-sm)",
-            transform: "scaleX(-1)",
-          }}
-        />
+        <CameraVideo ref={videoRef} style={{ borderRadius: "var(--radius-sm)" }} />
 
         <canvas
           ref={overlayCanvasRef}

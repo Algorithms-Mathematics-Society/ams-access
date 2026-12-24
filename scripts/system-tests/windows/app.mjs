@@ -19,6 +19,7 @@ import { openProbeChannel } from "../lib/probe-channel.mjs";
 import { alive, expect, run, sleep, until } from "../lib/process.mjs";
 import { runSuite } from "../lib/suite.mjs";
 import { workspaceVersion } from "../lib/version.mjs";
+import { expectBackEachTime, expectRecorded, TIMES } from "./front-checks.mjs";
 import {
   closeApp,
   crashEvents,
@@ -32,6 +33,7 @@ import {
   startApp,
   startSecondCopy,
   stopAll,
+  takeFront,
   webViewWindows,
 } from "./windows-app.mjs";
 
@@ -62,6 +64,10 @@ const PLAN = {
     "a copy made in the exam is recorded as the exam's own, and one of another program is not",
   "lock.pointer":
     "during the exam the pointer moves, clicks, right clicks, selects text and scrolls in small steps",
+  "lock.back-from-window":
+    "the exam is back within half a second each time an ordinary window of another program is clicked",
+  "lock.back-from-window-on-top": "the same for a window that stays above all others",
+  "lock.leaving-recorded": "staff have an entry for each time the exam was left and was back",
   "unlock.leaves": "the window returns to its former size and is no longer on top",
   "unlock.settings": "every changed setting has its former value",
   "unlock.keyboard": "the same key press reaches Windows again",
@@ -236,6 +242,24 @@ await runSuite({
       expect(!other.owner_is_exam && other.severity !== "info", JSON.stringify(other));
       return { own, other };
     });
+
+    // The pointer and the copies above may have left the exam as well.
+    const log = () => channel.invoke("get_proctoring_log");
+    const already = new Set((await log()).map(({ seq }) => seq));
+    await checks.run("lock.back-from-window", async () =>
+      expectBackEachTime(await takeFront("ordinary", app.pid, TIMES))
+    );
+    await checks.run("lock.back-from-window-on-top", async () =>
+      expectBackEachTime(await takeFront("on-top", app.pid, TIMES))
+    );
+    await checks.run("lock.leaving-recorded", () =>
+      until("every leaving is recorded", async () =>
+        expectRecorded(
+          (await log()).filter(({ seq }) => !already.has(seq)),
+          2 * TIMES
+        )
+      )
+    );
 
     await checks.run("unlock.leaves", async () => {
       await channel.invoke("unlock_desktop");

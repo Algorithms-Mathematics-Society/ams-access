@@ -25,6 +25,12 @@ pub(super) fn options_after_kiosk(
     options.map(|options| options & !kiosk_only)
 }
 
+/// What this app `wanted` for as long as it is in front, if a part of it is missing from
+/// what is `in_force` on this Mac.
+pub(super) fn options_not_in_force((wanted, in_force): (usize, usize)) -> Option<usize> {
+    (wanted & !in_force != 0).then_some(wanted)
+}
+
 /// A window or screen frame in AppKit's global coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Frame {
@@ -115,6 +121,18 @@ mod tests {
             }
         }
         assert_eq!(options_after_kiosk(None, None, KIOSK_ONLY), None);
+    }
+
+    #[test]
+    fn only_missing_options_are_switched_on_again() {
+        assert_eq!(options_not_in_force((KIOSK, KIOSK)), None);
+        // macOS may add options of its own.
+        assert_eq!(options_not_in_force((KIOSK, KIOSK | (1 << 10))), None);
+        assert_eq!(options_not_in_force((KIOSK, 0)), Some(KIOSK));
+        assert_eq!(
+            options_not_in_force((KIOSK, KIOSK & !(1 << 5))),
+            Some(KIOSK)
+        );
     }
 
     const BUILT_IN: Frame = Frame {

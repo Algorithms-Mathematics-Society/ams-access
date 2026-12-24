@@ -20,7 +20,7 @@ import { SettingsAbout, SettingsPermissions, SettingsSecurity } from "./Settings
 import type { ReadinessState, SecurityLogLevel, TelemetryQueryState } from "./types";
 import { createMediaRequestOwner } from "./media-availability";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
-import { retirePreview } from "@/lib/camera-preview";
+import { CameraVideo } from "@/components/camera-video";
 import { startCameraPreview } from "@/lib/camera-readiness";
 import { useCameraDevices } from "@/lib/use-camera-devices";
 import { useAppVersion } from "@/lib/use-app-version";
@@ -160,7 +160,6 @@ export const SettingsPanel = memo(function SettingsPanel({
       stopWatchingFrames();
       track?.removeEventListener("ended", lost);
       track?.removeEventListener("mute", lost);
-      retirePreview(video);
     };
   }, [camStream, onSecurityEvent, setReadiness]);
 
@@ -515,19 +514,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                         }}
                       >
                         {camStream ? (
-                          <video
-                            ref={videoRef}
-                            muted
-                            playsInline
-                            autoPlay
-                            aria-label="Mirrored camera preview"
-                            style={{
-                              width: "100%",
-                              height: "100%",
-                              objectFit: "cover",
-                              transform: "scaleX(-1)",
-                            }}
-                          />
+                          <CameraVideo ref={videoRef} label="Mirrored camera preview" />
                         ) : (
                           <VStack gap={2} padding={4} align="center">
                             <Text weight="medium" justify="center">

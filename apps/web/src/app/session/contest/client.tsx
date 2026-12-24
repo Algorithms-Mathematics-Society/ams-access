@@ -86,9 +86,17 @@ import {
 import { clearQueryCache, fetchJson, postJsonKeepalive } from "@/lib/api-client";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
-import { retirePreview, reusablePreview, showCamera } from "@/lib/camera-preview";
+import { returnCameraVideo, showCamera, switchCamera, takeCameraVideo } from "@/lib/camera-preview";
 import { startCameraPreview } from "@/lib/camera-readiness";
-import { INTERVAL_MS, captureFrame, jitterOffset } from "@/lib/identity-photo";
+import { createPictureWatch } from "@/lib/camera-frame-progress";
+import {
+  INTERVAL_MS,
+  captureFrame,
+  firstPhotoNumber,
+  jitterOffset,
+  sendEntryPhoto,
+  type EntryPhoto,
+} from "@/lib/identity-photo";
 import {
   drawForObjects,
   objectMonitorFailure,
@@ -598,27 +606,7 @@ function isVideoRendering(video: HTMLVideoElement): boolean {
   return video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0;
 }
 
-// The camera feed is proctoring, not media. WebKit treats a playing <video>
-// with a microphone track as something to control: it offers play/pause on
-// hover, in Now Playing and on the media keys. Pausing froze the frame the
-// presence check samples, and the control then vanished because nothing was
-// playing any more. No native controls, and any pause is undone at once.
-function keepPlaying(video: HTMLVideoElement) {
-  video.controls = false;
-  video.disablePictureInPicture = true;
-  video.disableRemotePlayback = true;
-  if (video.dataset.keepPlaying) return;
-  video.dataset.keepPlaying = "1";
-  video.addEventListener("pause", () => {
-    const stream = video.srcObject as MediaStream | null;
-    if (stream?.getVideoTracks().some((track) => track.readyState === "live")) {
-      void video.play().catch(() => {});
-    }
-  });
-}
-
 async function attachVideoStream(video: HTMLVideoElement, stream: MediaStream): Promise<boolean> {
-  keepPlaying(video);
   try {
     // WebKit can leave play() pending. The shared preview path starts playback
     // without awaiting it and proves a decoded frame within this deadline.
@@ -1407,6 +1395,9 @@ export default function ContestPageClient() {
                   (trouble) => setPaperWait({ progress: { loaded: 0, total: 0, trouble } })
                 )
               : await enter();
+            // The room shows the camera before its first heartbeat, and the
+            // number of the entry photo counts from here.
+            sessionStartedAtRef.current = session.started_at;
             if (start?.solo && isFirstEntry(session)) reply = session;
             return session;
           },
@@ -1691,9 +1682,7 @@ export default function ContestPageClient() {
       // The sampling loop stops while the camera is off, so the last status
       // would otherwise stay on screen for the rest of the paper.
       if (!value) setPresenceStatus("presence_ok");
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getVideoTracks().forEach((t) => (t.enabled = value));
-      }
+      if (cameraStreamRef.current) switchCamera(cameraStreamRef.current, value);
     } else {
       // Without a live audio track (denied, or no device) the microphone
       // cannot be on, never report or audit-log a state that isn't real.
@@ -2268,6 +2257,7 @@ export default function ContestPageClient() {
       if (!isCurrentLoad()) return;
       unauthorizedAtRef.current = null;
       resumeCountRef.current = live.resume_count;
+      sessionStartedAtRef.current = live.started_at;
       livePhase = live.phase;
 
       if (live.status === "submitted" || live.status === "terminated") {
@@ -4225,7 +4215,7 @@ export default function ContestPageClient() {
         cameraStreamRef.current = stream;
         // Honor the current toggles on every (re)acquisition: camera defaults
         // on, microphone defaults off until the contestant enables it.
-        stream.getVideoTracks().forEach((t) => (t.enabled = cameraEnabledRef.current));
+        switchCamera(stream, cameraEnabledRef.current);
         stream.getAudioTracks().forEach((t) => (t.enabled = micEnabledRef.current));
         setCameraStream(stream);
         setCameraVideoReady(false);
@@ -4445,6 +4435,7 @@ export default function ContestPageClient() {
     const accept = (live: ProctorSession) => {
       unauthorizedAtRef.current = null;
       resumeCountRef.current = live.resume_count;
+      sessionStartedAtRef.current = live.started_at;
       quickTries = 0;
       // A server reply is stronger evidence than navigator.onLine's hint.
       setBrowserOnline(true);
@@ -5011,13 +5002,12 @@ export default function ContestPageClient() {
   // ── Periodic presence verification (every 5 s) ──────────────────────
   // Samples the live camera with BlazeFace and logs presence_ok /
   // face_missing / multiple_faces proctoring events (thumbnails only on
-  // anomalies, see lib/presence-monitor.ts for the retention notes). Uses a
-  // detached <video> bound to the stream so sampling is independent of the
-  // camera panel being collapsed. Deliberately does NOT drive faceStatus (the
+  // anomalies, see lib/presence-monitor.ts for the retention notes). Takes its
+  // own hold on the camera's <video> so sampling is independent of the camera
+  // panel being collapsed. Deliberately does NOT drive faceStatus (the
   // block/grace-period signal), and since the footer stopped reporting
   // presence it drives no candidate-facing UI at all: the sample is logged
   // for the invigilation timeline and nothing else.
-  const presenceVideoRef = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     if (!cameraStream) {
       return;
@@ -5038,14 +5028,7 @@ export default function ContestPageClient() {
     // to see a phone at all.
     const objectCanvas = document.createElement("canvas");
 
-    // The same camera comes back as a new stream after every mute. One video
-    // serves them all: on Linux each one has to play on until the camera stops.
-    const video =
-      reusablePreview(presenceVideoRef.current, cameraStream) ?? document.createElement("video");
-    presenceVideoRef.current = video;
-    video.muted = true;
-    video.playsInline = true;
-    keepPlaying(video);
+    const video = takeCameraVideo();
     showCamera(video, cameraStream);
 
     // A small JPEG for an invigilator to look at, matching the one a
@@ -5067,6 +5050,8 @@ export default function ContestPageClient() {
         return null;
       }
     };
+
+    const picturesCome = createPictureWatch();
 
     /** One look at a time: the next sample shares the one that still runs. */
     function lookForObjects(): Promise<boolean | null> {
@@ -5141,10 +5126,13 @@ export default function ContestPageClient() {
         // problem either, but staff see when it is gone for good.
         if (cancelled || sittingOverRef.current) return null;
         if (error instanceof ObjectMonitorLost) unavailable(error, "stopped_answering");
-        else staffEvents.bad("phone", "timed_out");
+        else staffEvents.bad("phone", "unknown", { error: objectMonitorFailure(error) });
         return null;
       }
     }
+
+    /** Switched off meanwhile: nothing may look at the video any more. */
+    const mayNotLook = () => cancelled || !cameraEnabledRef.current;
 
     async function lookForFaces(objects: Promise<boolean | null> | null) {
       if (!detector && !detectorFailed) {
@@ -5161,7 +5149,7 @@ export default function ContestPageClient() {
           staffEvents.bad("face", "start_failed", {}, true);
         }
       }
-      if (!detector || cancelled) return;
+      if (!detector || mayNotLook()) return;
       let sample: Awaited<ReturnType<typeof samplePresence>>;
       try {
         sample = await samplePresence(video, detector, canvas);
@@ -5170,14 +5158,14 @@ export default function ContestPageClient() {
         return;
       }
       // Null: there was no picture. The camera check says so.
-      if (!sample || cancelled) return;
+      if (!sample || mayNotLook()) return;
       // Somebody bent over their paper has no face for the camera but is
       // there. While the other detector loads there is no answer to wait for.
       const person =
         sample.status === "face_missing" && objects && objectDetector
           ? await personWithin(objects)
           : null;
-      if (cancelled) return;
+      if (mayNotLook()) return;
       const hidden = faceHidden(sample, person);
       // Shown on the tile immediately, every sample. The border is
       // feedback for the candidate -- "the camera cannot see you" is
@@ -5207,7 +5195,8 @@ export default function ContestPageClient() {
         } else {
           if (!sittingOverRef.current) {
             const live = isTrackDelivering(cameraStream?.getVideoTracks()[0]);
-            if (live && isVideoRendering(video)) staffEvents.good("camera");
+            const answers = live && isVideoRendering(video) && picturesCome(video);
+            if (answers) staffEvents.good("camera");
             else staffEvents.bad("camera", "stopped_answering");
           }
           // Side by side: the face check keeps its rhythm on a slow computer,
@@ -5242,7 +5231,7 @@ export default function ContestPageClient() {
       cancelled = true;
       if (timer) clearTimeout(timer);
       clearTimeout(lookAgain);
-      retirePreview(video);
+      returnCameraVideo(video);
       detector?.dispose?.();
       detector = null;
       objectDetector?.close?.();
@@ -5263,32 +5252,36 @@ export default function ContestPageClient() {
   // server, so a retry after a dropped connection replaces that frame
   // rather than adding a near-identical one to the strip.
   const photoSequenceRef = useRef(0);
+  const sessionStartedAtRef = useRef<string | null>(null);
   const photoInFlightRef = useRef(false);
 
   async function captureAndUploadIdentityPhoto(
     uid: string,
     kind: "entry" | "interval" | "exit",
     sequence: number
-  ): Promise<void> {
-    // A camera the candidate has switched off still delivers frames --
-    // applyMediaToggle only sets track.enabled = false -- and a black 640x480
+  ): Promise<boolean | null> {
+    // A camera the candidate has switched off still delivers frames (see
+    // switchCamera): real ones on Linux, black ones elsewhere. A black 640x480
     // JPEG clears MIN_PLAUSIBLE_BYTES comfortably. At half-hourly cadence
     // that put six black rectangles in the strip; at two minutes it would be
     // sixty. The presence loop already refuses to sample in this state.
-    if (!cameraEnabledRef.current) return;
+    if (!cameraEnabledRef.current) return null;
     // setInterval has no idea whether the last upload finished. At two
     // minutes against a 20 s timeout they cannot overlap today, but the
-    // guard is what keeps that true if either number moves.
-    if (photoInFlightRef.current) return;
+    // guard is what keeps that true if either number moves. The exit photo has
+    // no later moment, so it goes out beside another one.
+    if (photoInFlightRef.current && kind !== "exit") return null;
     photoInFlightRef.current = true;
     try {
       const frame = captureFrame(cameraVideoRef.current, undefined, kind);
-      const sent = frame ? await uploadIdentityPhoto(uid, kind, frame, sequence) : false;
-      if (sittingOverRef.current) return;
+      const sent = frame ? await uploadIdentityPhoto(uid, kind, frame, sequence) : null;
+      if (sittingOverRef.current) return sent;
       if (sent) staffEvents.good("photos");
       else staffEvents.bad("photos", frame ? "unknown" : "device_missing");
+      return sent;
     } catch {
       // Deliberately silent. See above.
+      return false;
     } finally {
       photoInFlightRef.current = false;
     }
@@ -5298,7 +5291,7 @@ export default function ContestPageClient() {
   // take it from. Keyed off the ref rather than a timer so it fires when the
   // camera is genuinely delivering -- a frame grabbed before the first
   // decode is a black rectangle, which `captureFrame` throws out anyway.
-  const entryPhotoDoneRef = useRef<string | null>(null);
+  const entryPhotoRef = useRef<EntryPhoto | null>(null);
   // A ref rather than a captured `sessionId`, matching `redirectSaveRef`:
   // `runExitTeardown` is lifted out of this component and run in isolation
   // by candidate-auth.test.mjs, so anything it closes over has to be
@@ -5320,14 +5313,19 @@ export default function ContestPageClient() {
   };
   useEffect(() => {
     if (!sessionId || !cameraVideoReady || !cameraStream) return;
-    if (entryPhotoDoneRef.current === sessionId) return;
-    // Marked before the upload, not after: a retry loop on a flaky
-    // connection would otherwise photograph the candidate every few seconds
-    // for the length of the contest. One attempt, and the roster shows the
-    // gap if it missed.
-    entryPhotoDoneRef.current = sessionId;
-    photoSequenceRef.current = 0;
-    void captureAndUploadIdentityPhoto(sessionId, "entry", 0);
+    let entry = entryPhotoRef.current;
+    if (entry?.session !== sessionId) {
+      const number = firstPhotoNumber(sessionStartedAtRef.current, serverNow());
+      entry = { session: sessionId, number, tries: 0, sent: false };
+      entryPhotoRef.current = entry;
+      photoSequenceRef.current = number;
+    }
+    const { number } = entry;
+    // Few tries, far apart: a flaky connection must not have the candidate
+    // photographed every few seconds. The roster shows the gap if all missed.
+    return sendEntryPhoto(entry, async () =>
+      sittingOverRef.current ? false : captureAndUploadIdentityPhoto(sessionId, "entry", number)
+    );
   }, [cameraStream, cameraVideoReady, sessionId]);
 
   // A frame every half hour for as long as the paper is open.
@@ -5377,6 +5375,7 @@ export default function ContestPageClient() {
 
   useEffect(() => {
     if (!cameraStream) return;
+    const picturesCome = createPictureWatch();
 
     const updateCameraStatus = () => {
       const video = cameraVideoRef.current;
@@ -5390,7 +5389,10 @@ export default function ContestPageClient() {
       // been frozen for ten minutes. Both together said "fine" about a
       // candidate nobody could see.
       const track = cameraStream.getVideoTracks()[0];
-      const cameraOk = isTrackDelivering(track) && Boolean(video && isVideoRendering(video));
+      // A camera that hangs keeps even its track live: only new pictures tell.
+      const cameraOk =
+        isTrackDelivering(track) &&
+        Boolean(video && isVideoRendering(video) && picturesCome(video));
       const next = { cameraOk, blockedCount: blockedApps.length };
       const prev = prevCameraStatusRef.current;
       if (prev?.cameraOk === next.cameraOk && prev.blockedCount === next.blockedCount) return;

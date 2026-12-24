@@ -156,6 +156,10 @@ export async function loadObjectDetector(): Promise<ObjectDetector> {
   if (!(await vision.FilesetResolver.isSimdSupported())) throw new Error(NO_SIMD);
   const files = await vision.FilesetResolver.forVisionTasks("/mediapipe/wasm");
   const detector = await vision.ObjectDetector.createFromOptions(files, {
+    // It draws each picture with WebGL. Left alone it takes an OffscreenCanvas,
+    // which has no WebGL in WebKitGTK: it loads, and then every look throws. A
+    // canvas of the page has it. In a worker there is no page to take one from.
+    canvas: typeof document === "undefined" ? undefined : document.createElement("canvas"),
     baseOptions: {
       modelAssetPath: "/mediapipe/efficientdet_lite0.tflite",
       delegate: "CPU",

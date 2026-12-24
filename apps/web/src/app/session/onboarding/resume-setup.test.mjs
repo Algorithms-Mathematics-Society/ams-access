@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { firstPhotoNumber } from "../../../lib/identity-photo.ts";
 import { readResumeSetup, canReuseFaceScan, RESUME_SETUP_MAX_AGE_MS } from "./resume-setup.ts";
 
 const context = { sessionId: "s", contestId: "c", deviceId: "d" };
@@ -127,6 +128,9 @@ function photoFixture(overrides = {}) {
   const context = {
     useCallback: (callback) => callback,
     resumeSetupRef: { current: saved },
+    resumeStartedAtRef: { current: "2026-12-24T08:00:00Z" },
+    serverNow: () => Date.parse("2026-12-24T08:40:00Z"),
+    firstPhotoNumber,
     cameraStreamRef: {
       current: {
         getVideoTracks: () => [{ enabled: true, getSettings: () => ({ deviceId: "camera" }) }],
@@ -159,7 +163,8 @@ test("resume saves the fresh frame natively and awaits the existing session iden
   assert.deepEqual(fixture.calls, [
     "capture",
     ["save_face_image", { imageData: "data:image/jpeg;base64,fresh", index: 0, dryRun: false }],
-    [saved.sessionId, "entry", "fresh", 0],
+    // Forty minutes in: not 0, which is the photo from before the restart.
+    [saved.sessionId, "entry", "fresh", 240],
   ]);
 });
 

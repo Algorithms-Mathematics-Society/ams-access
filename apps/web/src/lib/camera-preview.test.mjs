@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
-import test, { beforeEach } from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  emptyStoppedPreviews,
-  retirePreview,
-  reusablePreview,
+  emptyStoppedVideo,
+  returnCameraVideo,
   showCamera,
+  switchCamera,
+  takeCameraVideo,
 } from "./camera-preview.ts";
 import { CameraTimeoutError, startCameraPreview } from "./camera-readiness.ts";
 import { createCameraSession } from "./camera-session.ts";
@@ -17,7 +18,6 @@ const onPlatform = (platform) =>
     value: { platform, userAgent: "AMS Access" },
     configurable: true,
   });
-beforeEach(() => onPlatform("Linux x86_64"));
 
 const track = (kind = "video") => ({
   kind,
@@ -30,7 +30,8 @@ const track = (kind = "video") => ({
 });
 
 /** A <video> that complains about everything that can lock WebKitGTK up. */
-class Preview extends EventTarget {
+class Video extends EventTarget {
+  style = {};
   sources = [];
   source = null;
   playing = false;
@@ -40,7 +41,7 @@ class Preview extends EventTarget {
   set srcObject(value) {
     const old = this.source?.getVideoTracks()[0];
     if (old && navigator.platform.startsWith("Linux"))
-      assert.equal(old.readyState, "ended", "a preview lost its running camera");
+      assert.equal(old.readyState, "ended", "a video lost its running camera");
     this.source = value;
     this.sources.push(value);
   }
@@ -53,36 +54,101 @@ class Preview extends EventTarget {
     this.dispatchEvent(new Event("pause"));
   }
 }
-const preview = () => new Preview();
+globalThis.document = { createElement: () => new Video() };
 
-test("a preview gets the picture and never the microphone", () => {
+const OTHERS = ["MacIntel", "Win32"];
+
+/** What a test takes is given back after it, also when it fails. */
+let taken = [];
+let cameras = [];
+const take = () => {
+  const video = takeCameraVideo();
+  taken.push(video);
+  return video;
+};
+const giveBack = (video) => {
+  taken.splice(taken.indexOf(video), 1);
+  returnCameraVideo(video);
+};
+const openCamera = () => {
   const camera = track();
-  const video = preview();
+  cameras.push(camera);
+  return camera;
+};
+beforeEach(() => onPlatform("Linux x86_64"));
+afterEach(() => {
+  for (const camera of cameras) camera.stop();
+  onPlatform("Linux x86_64");
+  for (const video of [...taken]) giveBack(video);
+  emptyStoppedVideo();
+  taken = [];
+  cameras = [];
+});
+
+test("on Linux everything that shows or reads a camera shares one video", () => {
+  const stream = new MediaStream([openCamera()]);
+  const preview = take();
+  const detector = take();
+  assert.equal(detector, preview);
+  const before = preview.sources.length;
+  showCamera(preview, stream);
+  showCamera(detector, stream);
+  assert.equal(preview.sources.length, before + 1, "and it gets the camera once");
+
+  // The next step of the setup, and the contest after it.
+  giveBack(preview);
+  giveBack(detector);
+  assert.equal(take(), preview);
+});
+
+test("macOS and Windows have a video for each user", () => {
+  for (const platform of OTHERS) {
+    onPlatform(platform);
+    assert.notEqual(take(), take(), platform);
+  }
+});
+
+test("a camera video has no controls and no sound", () => {
+  const video = take();
+  assert.deepEqual(
+    [
+      video.muted,
+      video.playsInline,
+      video.controls,
+      video.disablePictureInPicture,
+      video.disableRemotePlayback,
+    ],
+    [true, true, false, true, true]
+  );
+});
+
+test("a video gets the picture and never the microphone", () => {
+  const camera = openCamera();
+  const video = take();
   showCamera(video, new MediaStream([camera, track("audio")]));
   assert.deepEqual(video.srcObject.getTracks(), [camera]);
-  camera.stop();
 });
 
 test("showing the same camera again keeps the source", () => {
-  const camera = track();
-  const video = preview();
+  const camera = openCamera();
+  const video = take();
   showCamera(video, new MediaStream([camera]));
+  const { length } = video.sources;
   showCamera(video, new MediaStream([camera, track("audio")]));
-  assert.equal(video.sources.length, 1);
+  assert.equal(video.sources.length, length);
 
   // A camera that was opened again is a new picture.
   camera.stop();
-  const next = track();
+  const next = openCamera();
   showCamera(video, new MediaStream([next]));
   assert.deepEqual(video.srcObject.getTracks(), [next]);
-  next.stop();
 });
 
 test("a camera that comes back from a mute gets a new source on macOS and Windows", () => {
-  for (const platform of ["MacIntel", "Win32"]) {
+  for (const platform of OTHERS) {
     onPlatform(platform);
-    const camera = track();
-    const video = preview();
+    const camera = openCamera();
+    const video = take();
     const stream = new MediaStream([camera]);
     showCamera(video, stream);
     showCamera(video, stream);
@@ -92,111 +158,172 @@ test("a camera that comes back from a mute gets a new source on macOS and Window
   }
 });
 
-test("on Linux it keeps its source and counts as ready only with a new frame", async () => {
-  const camera = track();
-  const video = Object.assign(preview(), {
+/** A video with a picture. It counts its frames, like WebKit does. */
+const withPicture = (video, frames = 7) =>
+  Object.assign(video, {
     readyState: 4,
     videoWidth: 640,
     videoHeight: 480,
     currentTime: 7,
+    frames,
+    getVideoPlaybackQuality: () => ({ totalVideoFrames: video.frames }),
   });
-  await startCameraPreview(video, new MediaStream([camera]), 20);
-  const back = new MediaStream([camera]);
-  await assert.rejects(startCameraPreview(video, back, 20), CameraTimeoutError);
-  // Whoever asks next for the same stream is not told otherwise.
-  await assert.rejects(startCameraPreview(video, back, 20), CameraTimeoutError);
-  const moving = startCameraPreview(video, back, 500);
+
+test("on Linux each step needs a new frame, not only a picture and a running clock", async () => {
+  const camera = openCamera();
+  const video = withPicture(take());
+  const stream = new MediaStream([camera]);
+  await startCameraPreview(video, stream, 20);
+  const { length } = video.sources;
+
+  // The next step, and a camera that came back: the old picture is on screen.
+  for (const next of [stream, new MediaStream([camera])]) {
+    const clock = setInterval(() => (video.currentTime += 0.005), 5);
+    try {
+      await assert.rejects(startCameraPreview(video, next, 80), CameraTimeoutError);
+    } finally {
+      clearInterval(clock);
+    }
+    const moving = startCameraPreview(video, next, 500);
+    video.frames++;
+    await moving;
+  }
+  assert.equal(video.sources.length, length);
+});
+
+test("the clock counts only for a video that cannot count its frames", async () => {
+  const video = Object.assign(withPicture(take()), { getVideoPlaybackQuality: undefined });
+  const stream = new MediaStream([openCamera()]);
+  await startCameraPreview(video, stream, 20);
+  await assert.rejects(startCameraPreview(video, stream, 20), CameraTimeoutError);
+  const moving = startCameraPreview(video, stream, 500);
   video.currentTime = 7.1;
   await moving;
-  await startCameraPreview(video, back, 20);
-  assert.equal(video.sources.length, 1);
-
-  // Or the frame reports itself.
-  let frame;
-  let cancelled = 0;
-  video.requestVideoFrameCallback = (callback) => ((frame = callback), 0);
-  video.cancelVideoFrameCallback = () => cancelled++;
-  const again = startCameraPreview(video, new MediaStream([camera]), 500);
-  frame();
-  await again;
-  assert.equal(cancelled, 1);
-  camera.stop();
 });
 
-test("a detached preview is used again unless another camera runs in it", () => {
-  const camera = track();
-  const video = preview();
-  const stream = new MediaStream([camera]);
-  assert.equal(reusablePreview(null, stream), null);
+test("on Linux a camera that is switched off is hidden and never disabled", () => {
+  const camera = openCamera();
+  const stream = new MediaStream([camera, track("audio")]);
+  const video = take();
   showCamera(video, stream);
-  retirePreview(video);
-  assert.equal(reusablePreview(video, new MediaStream([camera])), video);
-  assert.equal(reusablePreview(video, new MediaStream([track()])), null);
+  switchCamera(stream, false);
+  assert.equal(video.style.visibility, "hidden");
+  assert.notEqual(camera.enabled, false);
+
+  // It stays so for whoever takes the video next, and for this camera only.
+  giveBack(video);
+  showCamera(take(), new MediaStream([camera]));
+  assert.equal(video.style.visibility, "hidden");
   camera.stop();
-  assert.equal(reusablePreview(video, new MediaStream([track()])), video);
+  const next = new MediaStream([openCamera()]);
+  switchCamera(next, false);
+  showCamera(video, next);
+  assert.equal(video.style.visibility, "hidden", "switched off before it was shown");
+  switchCamera(next, true);
+  assert.equal(video.style.visibility, "");
 });
 
-test("a paused preview plays on for as long as the camera runs, also after it left the page", () => {
-  const camera = track();
-  const video = preview();
-  showCamera(video, new MediaStream([camera]));
-  video.pause();
-  assert.equal(video.playing, true);
-  retirePreview(video);
-  video.pause();
-  assert.equal(video.playing, true);
-  camera.stop();
-  video.pause();
-  assert.equal(video.playing, false);
+test("on Linux the video shows and hides with the camera it gets", () => {
+  const video = take();
+  const off = openCamera();
+  const first = new MediaStream([off]);
+  showCamera(video, first);
+  switchCamera(first, false);
+  // The exam ends with the camera off. Settings open one that is on.
+  off.stop();
+  const on = openCamera();
+  showCamera(video, new MediaStream([on]));
+  assert.equal(video.style.visibility, "");
+  // And the other way round: another camera is chosen while it is off.
+  const chosen = new MediaStream([openCamera()]);
+  switchCamera(chosen, false);
+  on.stop();
+  showCamera(video, chosen);
+  assert.equal(video.style.visibility, "hidden");
 });
 
-test("macOS and Windows let go of a preview at once, as before", () => {
-  for (const platform of ["MacIntel", "Win32"]) {
+test("macOS and Windows disable the track and leave the microphone alone", () => {
+  for (const platform of OTHERS) {
     onPlatform(platform);
-    const camera = track();
-    const video = preview();
-    showCamera(video, new MediaStream([camera]));
-    video.pause();
-    assert.equal(video.playing, false);
-    retirePreview(video);
-    assert.equal(video.srcObject, null, platform);
+    const camera = openCamera();
+    const microphone = { ...track("audio"), enabled: true };
+    const stream = new MediaStream([camera, microphone]);
+    const video = take();
+    showCamera(video, stream);
+    switchCamera(stream, false);
+    assert.equal(camera.enabled, false, platform);
+    assert.equal(microphone.enabled, true);
+    assert.ok(!video.style.visibility);
+    switchCamera(stream, true);
+    assert.equal(camera.enabled, true, platform);
   }
 });
 
-test("a preview nobody needs is emptied only once the camera has stopped", () => {
-  const camera = track();
-  const video = preview();
+test("on Linux a stream that has ended does not push a running camera out", () => {
+  const video = take();
+  const camera = openCamera();
   showCamera(video, new MediaStream([camera]));
-  retirePreview(video);
+  const ended = track();
+  ended.stop();
+  assert.equal(showCamera(video, new MediaStream([ended])), true);
+  assert.deepEqual(video.srcObject.getTracks(), [camera]);
+});
+
+test("a paused video plays on for as long as the camera runs", () => {
+  for (const platform of ["Linux x86_64", ...OTHERS]) {
+    onPlatform(platform);
+    const camera = openCamera();
+    const video = take();
+    showCamera(video, new MediaStream([camera]));
+    video.pause();
+    assert.equal(video.playing, true, platform);
+    camera.stop();
+    video.pause();
+    assert.equal(video.playing, false, platform);
+    giveBack(video);
+  }
+});
+
+test("macOS and Windows let go of a video at once", () => {
+  for (const platform of OTHERS) {
+    onPlatform(platform);
+    const video = take();
+    showCamera(video, new MediaStream([openCamera()]));
+    giveBack(video);
+    assert.equal(video.srcObject, null);
+    video.pause();
+    assert.equal(video.playing, false, platform);
+  }
+});
+
+test("on Linux a video nobody uses plays on and is emptied once the camera has stopped", () => {
+  const camera = openCamera();
+  const video = take();
+  showCamera(video, new MediaStream([camera]));
+  giveBack(video);
+  video.pause();
   assert.equal(video.playing, true);
-  emptyStoppedPreviews();
+  emptyStoppedVideo();
   assert.ok(video.srcObject, "kept while the camera runs");
   camera.stop();
-  emptyStoppedPreviews();
+  emptyStoppedVideo();
   assert.equal(video.srcObject, null);
 });
 
-test("a retired preview can be used again", () => {
-  const camera = track();
-  const video = preview();
-  showCamera(video, new MediaStream([camera]));
-  retirePreview(video);
-  showCamera(video, new MediaStream([camera]));
+test("a video in use is left to its user when the camera stops", () => {
+  const camera = openCamera();
+  const preview = take();
+  const detector = take();
+  showCamera(preview, new MediaStream([camera]));
+  giveBack(detector);
   camera.stop();
-  emptyStoppedPreviews();
-  assert.ok(video.srcObject, "a preview in use is left to its owner");
+  emptyStoppedVideo();
+  assert.ok(preview.srcObject);
+  giveBack(preview);
+  assert.equal(preview.srcObject, null, "the last one empties it");
 });
 
-test("a preview whose camera is already gone is emptied at once", () => {
-  const camera = track();
-  const video = preview();
-  showCamera(video, new MediaStream([camera]));
-  camera.stop();
-  retirePreview(video);
-  assert.equal(video.srcObject, null);
-});
-
-test("the camera session lets go of retired previews on every way a camera stops", async () => {
+test("the camera session lets go of an unused video on every way a camera stops", async () => {
   const ways = {
     release: (session) => session.release(),
     releaseVideo: (session) => session.releaseVideo(),
@@ -211,9 +338,9 @@ test("the camera session lets go of retired previews on every way a camera stops
       },
       createStream: (tracks) => new MediaStream(tracks),
     });
-    const video = preview();
+    const video = take();
     showCamera(video, await session.ensure());
-    retirePreview(video);
+    giveBack(video);
     assert.ok(video.srcObject);
     await stop(session);
     assert.equal(video.srcObject, null, name);
@@ -221,17 +348,31 @@ test("the camera session lets go of retired previews on every way a camera stops
   }
 });
 
-test("no other file puts a camera into a video or takes it out", () => {
-  const root = fileURLToPath(new URL("../", import.meta.url));
-  const writes = globSync("**/*.{ts,tsx}", { cwd: root }).flatMap((file) =>
-    [...readFileSync(root + file, "utf8").matchAll(/([\w.?]+)\.srcObject\s*=[^=]/g)].map(
-      (match) => `${file}: ${match[1]}`
-    )
+const root = fileURLToPath(new URL("../", import.meta.url));
+/** Every match in the app's source, as "file: group". */
+const inSource = (pattern) =>
+  globSync("**/*.{ts,tsx}", { cwd: root }).flatMap((file) =>
+    [...readFileSync(root + file, "utf8").matchAll(pattern)].map((match) => `${file}: ${match[1]}`)
   );
+
+test("no other file makes a video of its own", () => {
+  assert.deepEqual(inSource(/(<video\b(?!>)|createElement\(\s*["'`]video)/g), [
+    'lib/camera-preview.ts: createElement("video',
+  ]);
+});
+
+test("no other file puts a camera into a video or takes it out", () => {
+  const writes = inSource(/([\w.?]+)\.srcObject\s*=[^=]/g);
   assert.deepEqual([...new Set(writes)].sort(), [
+    "lib/camera-preview.ts: shared",
     "lib/camera-preview.ts: video",
     // Sound of a team mate, not a camera.
     "lib/team-voice-engine.ts: audio",
     "lib/team-voice-engine.ts: p.audio",
   ]);
+});
+
+test("no other file disables a camera's track", () => {
+  const files = inSource(/getVideoTracks\(\)[^;]{0,80}\.(enabled)\s*=[^=]/g);
+  assert.deepEqual(files, ["lib/camera-preview.ts: enabled"]);
 });

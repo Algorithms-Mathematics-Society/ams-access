@@ -11,7 +11,7 @@
 //! unwinding into Rust aborts the process.
 
 use super::kiosk_rules;
-use super::leaving::{self, Asks};
+use super::leaving::{self, Asks, Away};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
@@ -49,6 +49,8 @@ const KIOSK_OPTIONS: usize = HIDE_DOCK
 const REDUCED_OPTIONS: usize =
     HIDE_DOCK | HIDE_MENU_BAR | DISABLE_PROCESS_SWITCHING | DISABLE_FORCE_QUIT;
 const MINIMAL_OPTIONS: usize = HIDE_DOCK | HIDE_MENU_BAR;
+// While the Dock takes the screen back to the desktop of the exam, see `loosen`.
+const ON_THE_WAY_HOME: usize = 0;
 // Bits only kiosk mode sets; nothing else in the app uses them. Session
 // termination is still cleared so options saved by an older release go too.
 const KIOSK_ONLY: usize = DISABLE_APPLE_MENU
@@ -61,6 +63,7 @@ const KIOSK_ONLY: usize = DISABLE_APPLE_MENU
 // enforces: two members of one group raise.
 const CAN_JOIN_ALL_SPACES: usize = 1 << 0;
 const SPACE_BITS: usize = (1 << 0) | (1 << 1);
+const MANAGED: usize = 1 << 2;
 const STATIONARY: usize = 1 << 4;
 const EXPOSE_BITS: usize = (1 << 2) | (1 << 3) | (1 << 4);
 const IGNORES_CYCLE: usize = 1 << 6;
@@ -95,6 +98,10 @@ static WINDOW: Mutex<Option<(usize, isize, usize)>> = Mutex::new(None);
 static WINDOW_SHAPE: Mutex<Option<(usize, usize, Rect)>> = Mutex::new(None);
 // (notification center, +1 observer token) as raw addresses.
 static OBSERVERS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+/// The presentation options and the collection behaviour of the exam window from before
+/// `loosen`.
+static FASTENED: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
 /// The exam window as the window server counts it; 0 while there is none.
 static WINDOW_NUMBER: AtomicU32 = AtomicU32::new(0);
@@ -184,7 +191,7 @@ pub(super) fn guarded<R>(f: impl FnOnce() -> R) -> Option<R> {
     }
 }
 
-fn shared_app() -> Option<*mut AnyObject> {
+pub(super) fn shared_app() -> Option<*mut AnyObject> {
     guarded(|| unsafe {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         app as usize
@@ -720,6 +727,7 @@ pub fn restore_kiosk_window(ns_window: usize) {
         // Taken here, not before the dispatch: a main thread too busy to run
         // this job cancels it, and the originals must still be there for the
         // next release instead of the pinned state being saved as original.
+        *lock(&FASTENED) = None;
         let Some((window, level, behavior)) = lock(&WINDOW).take() else {
             return;
         };
@@ -749,6 +757,7 @@ pub fn restore_kiosk_window(ns_window: usize) {
 pub(super) fn restore_kiosk_presentation() {
     let _ = on_main(Duration::from_secs(2), move || {
         // Taken here for the same reason as in `restore_kiosk_window`.
+        *lock(&FASTENED) = None;
         let saved = lock(&PRESENTATION).take();
         let Some(app) = shared_app() else {
             return;
@@ -765,10 +774,87 @@ pub(super) fn restore_kiosk_presentation() {
     });
 }
 
+/// Main thread only, once the exam has the front again: whether the Dock, the menu bar
+/// and the ways to switch programs are really off, and if not, switch them off again.
+///
+/// macOS does that by itself for the app in front, but apps have been seen without it
+/// after they came back. AppKit may pass over a value it has already, so the options that
+/// can go without anything appearing on the screen are taken out and put back.
+pub(super) fn keep_presentation() {
+    if lock(&PRESENTATION).is_none() {
+        return;
+    }
+    let Some(app) = shared_app() else {
+        return;
+    };
+    let options = guarded(|| unsafe {
+        let wanted: usize = msg_send![app, presentationOptions];
+        let in_force: usize = msg_send![app, currentSystemPresentationOptions];
+        (wanted, in_force)
+    });
+    if let Some(wanted) = options.and_then(kiosk_rules::options_not_in_force) {
+        let _ = set_presentation(app, wanted & !KIOSK_ONLY);
+        let _ = set_presentation(app, wanted);
+    }
+}
+
+/// Main thread only: for the way back from the desktop of a program in full screen.
+///
+/// The exam window belongs to every desktop, so macOS sees no reason to change the desktop
+/// for it, although it shows no other window on that of a program in full screen. And the
+/// Dock makes the change, which cannot do it while it is switched off. Without this the
+/// screen stayed black, also after that program had ended. The exam has the keys all the
+/// while, and `fasten` follows within moments.
+pub(super) fn loosen() {
+    let mut fastened = lock(&FASTENED);
+    if fastened.is_some() || lock(&PRESENTATION).is_none() {
+        return;
+    }
+    let (Some(app), Some(window)) = (shared_app(), main_window()) else {
+        return;
+    };
+    let before = guarded(|| unsafe {
+        let options: usize = msg_send![app, presentationOptions];
+        let behavior: usize = msg_send![window, collectionBehavior];
+        (options, behavior)
+    });
+    let Some((_, behavior)) = before else {
+        return;
+    };
+    *fastened = before;
+    let _ = set_presentation(app, ON_THE_WAY_HOME);
+    let one_desktop = behavior & !(SPACE_BITS | EXPOSE_BITS | CYCLE_BITS) | MANAGED;
+    guarded(|| unsafe {
+        let _: () = msg_send![window, setCollectionBehavior: one_desktop];
+    });
+}
+
+/// Main thread only: everything as it was before `loosen`.
+pub(super) fn fasten() {
+    let Some((options, behavior)) = lock(&FASTENED).take() else {
+        return;
+    };
+    if let Some(window) = main_window() {
+        guarded(|| unsafe {
+            let _: () = msg_send![window, setCollectionBehavior: behavior];
+        });
+    }
+    if let Some(app) = shared_app() {
+        let _ = set_presentation(app, options);
+    }
+}
+
 // ── Display changes ───────────────────────────────────────────────────────────
 
 /// The app's window while it exists; 0 before and after.
 static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// The app's window, while it exists.
+pub(super) fn main_window() -> Option<*mut AnyObject> {
+    Some(MAIN_WINDOW.load(Ordering::SeqCst))
+        .filter(|window| *window != 0)
+        .map(|window| window as *mut AnyObject)
+}
+
 /// The window's style when the page last got its input back.
 static SEEN_STYLE: AtomicUsize = AtomicUsize::new(0);
 
@@ -1049,6 +1135,7 @@ fn refit_on_main() {
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {
     static NSApplicationDidBecomeActiveNotification: *mut AnyObject;
+    static NSWorkspaceApplicationKey: *mut AnyObject;
     static NSApplicationDidResignActiveNotification: *mut AnyObject;
     static NSWindowDidUpdateNotification: *mut AnyObject;
     static NSWindowWillCloseNotification: *mut AnyObject;
@@ -1063,15 +1150,45 @@ static ASKS: Mutex<Option<Asks>> = Mutex::new(None);
 /// When this app became the active one.
 static ACTIVE_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// Whether the exam is away from the front, and staff have heard of it.
+static AWAY: Mutex<Away> = Mutex::new(Away::new());
+
+/// The exam is in front.
+pub(super) fn is_back() {
+    lock(&AWAY).back(Instant::now());
+}
+
 pub(super) fn ask_when_left(asks: Asks) {
     *lock(&ASKS) = Some(asks);
 }
 
-/// Runs on the main queue, so it waits for nothing: the exam comes back first.
-fn app_left() {
+/// macOS says that a program came to the front. Main queue.
+pub(super) fn app_came(notification: *mut AnyObject) {
+    // SAFETY: a notification of NSWorkspace names its program under this key.
+    let pid = guarded(|| unsafe {
+        let facts: *mut AnyObject = msg_send![notification, userInfo];
+        let app: *mut AnyObject = msg_send![facts, objectForKey: NSWorkspaceApplicationKey];
+        let pid: i32 = msg_send![app, processIdentifier];
+        pid
+    });
+    match pid {
+        // Asked of nobody: no program is known.
+        None | Some(0) => {}
+        Some(pid) if pid == std::process::id() as i32 => {}
+        Some(pid) => app_left(Some(pid)),
+    }
+}
+
+/// The exam was left, for `taken_by` if that is known. Runs on the main queue, so it
+/// waits for nothing: the exam comes back first.
+fn app_left(taken_by: Option<i32>) {
     let _ = catch_unwind(|| {
         if !super::lockdown_active() {
             return;
+        }
+        super::front::remember_who_took_it(taken_by);
+        if !lock(&AWAY).left(Instant::now()) {
+            return super::refocus_our_app();
         }
         let asks = lock(&ASKS).clone();
         let since = lock(&ACTIVE_SINCE).unwrap_or_else(Instant::now);
@@ -1111,18 +1228,22 @@ pub(super) fn install_focus_observers() {
         return;
     }
     *lock(&ACTIVE_SINCE) = Some(Instant::now());
+    *lock(&AWAY) = Away::new();
     let registrations = [
         (
             false,
             unsafe { NSApplicationDidBecomeActiveNotification },
             RcBlock::new(|_notification: *mut AnyObject| {
-                let _ = catch_unwind(|| *lock(&ACTIVE_SINCE) = Some(Instant::now()));
+                let _ = catch_unwind(|| {
+                    *lock(&ACTIVE_SINCE) = Some(Instant::now());
+                    is_back();
+                });
             }) as Handler,
         ),
         (
             false,
             unsafe { NSApplicationDidResignActiveNotification },
-            RcBlock::new(|_notification: *mut AnyObject| app_left()) as Handler,
+            RcBlock::new(|_notification: *mut AnyObject| app_left(None)) as Handler,
         ),
         (
             true,

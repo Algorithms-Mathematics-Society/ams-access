@@ -37,6 +37,8 @@ export async function keepLogs(artefacts, began) {
   const about = [
     ...['process == "ams-access"', 'process == "com.ams.access.networkhelper"'],
     ...['process == "ReportCrash"', 'process == "authd"', 'eventMessage CONTAINS "ams-access"'],
+    // Who was given the front, and who was refused it.
+    '(eventMessage CONTAINS "SetFrontProcess" OR eventMessage CONTAINS "SETFRONT")',
     '((process == "trustd" OR process == "tccd") AND (messageType == error OR messageType == fault))',
   ];
   const question = ["show", "--last", `${minutes}m`, "--style", "compact"];

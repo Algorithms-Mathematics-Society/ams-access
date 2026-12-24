@@ -12,6 +12,43 @@ use std::time::{Duration, Instant};
 /// the way there.
 const ANSWER: Duration = Duration::from_millis(700);
 
+/// Whether a leaving is a new one. macOS says in two ways that the exam was left, and
+/// leaves one of them out when the exam is back within a moment. So both count, and what
+/// belongs to one leaving is one.
+pub(super) struct Away {
+    left: bool,
+    back: Option<Instant>,
+}
+
+impl Away {
+    /// Another program that asks for the front a second time gets it for a blink after
+    /// the exam was back. Nobody leaves twice in this time.
+    const SAME: Duration = Duration::from_millis(500);
+
+    pub const fn new() -> Self {
+        Self {
+            left: false,
+            back: None,
+        }
+    }
+
+    /// True if staff have to hear of it.
+    pub fn left(&mut self, now: Instant) -> bool {
+        let known = std::mem::replace(&mut self.left, true);
+        let same = self
+            .back
+            .is_some_and(|back| now.saturating_duration_since(back) < Self::SAME);
+        !known && !same
+    }
+
+    /// The exam is in front.
+    pub fn back(&mut self, now: Instant) {
+        if std::mem::take(&mut self.left) {
+            self.back = Some(now);
+        }
+    }
+}
+
 /// The exam does not have the keyboard any more.
 struct Left {
     /// When it got it the last time.
@@ -106,6 +143,29 @@ mod tests {
 
     fn later(millis: u64) -> Instant {
         Instant::now() + Duration::from_millis(millis)
+    }
+
+    #[test]
+    fn a_leaving_counts_once_whichever_way_macos_says_it() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut away = Away::new();
+        // Both messages, one of them late.
+        assert!(away.left(at(0)));
+        assert!(!away.left(at(5)));
+        away.back(at(20));
+        assert!(!away.left(at(25)));
+        away.back(at(30));
+        // Only one of them, a second later. A return can be told twice.
+        assert!(away.left(at(1_000)));
+        away.back(at(1_016));
+        away.back(at(1_400));
+        // The time counts from the return itself.
+        assert!(away.left(at(1_600)));
+        // Away for long is still one leaving.
+        assert!(!away.left(at(60_000)));
+        away.back(at(60_100));
+        assert!(away.left(at(61_000)));
     }
 
     /// One leaving, answered by looks that say `looks`. How often it was told itself.

@@ -21,6 +21,7 @@ import { alive, expect, sleep, until } from "../lib/process.mjs";
 import { runSuite } from "../lib/suite.mjs";
 import { workspaceVersion } from "../lib/version.mjs";
 import { keepCrashReports, keepLogs, keepMoment } from "./evidence.mjs";
+import { optionsMissing, takeTheFront } from "./front.mjs";
 import {
   covers,
   crashReports,
@@ -33,11 +34,13 @@ import {
   pointer,
   prepareOverlay,
   preparePointer,
+  prepareRival,
   prepareScreenState,
   runningApp,
   screenState,
   startApp,
   startOverlay,
+  startRival,
   typeLetter,
 } from "./mac-app.mjs";
 
@@ -58,6 +61,11 @@ const PLAN = {
   "lock.keyboard": "the keyboard filter is active",
   "lock.pointer":
     "during the exam the pointer moves, clicks, right clicks, selects text and scrolls in small steps",
+  "lock.back-in-front":
+    "when an ordinary app starts, is opened again or clicked, the exam has the front back within a second each time, Dock and switching are off again, and every leaving is recorded",
+  "lock.back-with-keys": "after that a letter goes to the exam and not to the other app",
+  "lock.back-from-full-screen":
+    "the exam is to be seen again, with Dock and switching off, each time an app in full screen takes the front",
   "lock.no-idle-quit": "the quit button for signed-out screens is refused during a lockdown",
   "lock.overlay-noticed":
     "a window of an unknown program in front of the exam is recorded once, and nothing else happens",
@@ -72,12 +80,15 @@ const PLAN = {
   "crash.restarts": "the next start finds nothing left to restore and can lock again",
   "crash.pointer": "after a crash the pointer does all of that in the next lockdown",
   "relaunch.one-new-copy": "the app opens itself again: one copy runs, it is new and in front",
+  "relaunch.back-in-front":
+    "the exam comes back in front of an ordinary app also when macOS itself opened the exam app",
   "quit.clean": "quit ends the app with exit code 0 and leaves no process",
   "all.no-crash-report": "macOS wrote no crash report for any of this",
 };
 const NO_POINTER = "Only a person or the runner image can allow a program to make pointer input.";
 const ALLOWED_SKIPS = {
   "lock.pointer": NO_POINTER,
+  "lock.back-with-keys": NO_POINTER,
   "unlock.pointer": NO_POINTER,
   "setup.typing": NO_POINTER,
   "setup.pointer": NO_POINTER,
@@ -88,6 +99,7 @@ const ALLOWED_SKIPS = {
 
 const idsOf = (...groups) =>
   Object.keys(PLAN).filter((id) => groups.some((group) => id.startsWith(`${group}.`)));
+const WAY_BACK = idsOf("lock").filter((id) => id.startsWith("lock.back-"));
 /** The checks that need the engaged exam window, and all that need the test build's page. */
 const EXAM_WINDOW = idsOf("lock", "unlock", "setup").filter((id) => id !== "lock.enters");
 const TEST_APP = idsOf("probe", "lock", "unlock", "setup", "crash", "relaunch", "quit").filter(
@@ -130,6 +142,7 @@ await runSuite({
     await attempt("compile the program that lists the windows", prepareScreenState);
     const mayPoint = await attempt("compile the program that uses the pointer", preparePointer);
     await attempt("compile the program that shows a window", prepareOverlay);
+    await attempt("compile the app that takes the front", prepareRival);
     const api = await attempt("replace the exam server", () =>
       replaceLiveApi({ version: workspaceVersion(), defer })
     );
@@ -337,6 +350,78 @@ await runSuite({
         await session(null);
       };
 
+      /** Without a hand on the pointer the other app is only opened, never clicked. */
+      const clickOn = async (rival) => {
+        const window = await until("the window of the other app", async () =>
+          largestWindow(await screenState(), rival.pid)
+        );
+        const x = Math.round(window.x + window.width / 2);
+        await pointer("click", { x, y: Math.round(window.y + window.height * 0.7) });
+      };
+      const comesBackFrom = (rival) =>
+        takeTheFront(rival, app.pid, mayPoint === false ? undefined : () => clickOn(rival));
+      const leavings = async () =>
+        (await channel.invoke("get_proctoring_log")).filter(({ kind }) => kind === "focus_loss")
+          .length;
+      const checkWayBack = async () => {
+        const before = await leavings();
+        const rival = await startRival();
+        try {
+          await checks.run("lock.back-in-front", async () => {
+            const back = await comesBackFrom(rival);
+            const recorded = await until("every leaving is recorded", async () => {
+              const count = (await leavings()) - before;
+              expect(count >= back.leavings, `${count} of ${JSON.stringify(back)}`);
+              return count;
+            });
+            expect(await channel.invoke("is_lockdown_engaged"), "the exam ended");
+            return { ...back, recorded };
+          });
+          if (mayPoint === false) {
+            checks.skip("lock.back-with-keys", "CGPreflightPostEventAccess is false");
+          } else {
+            await checks.run("lock.back-with-keys", async () => {
+              const before = rival.changes().at(-1).keys;
+              await channel.pointerTarget("show");
+              await typeLetter();
+              return until("the exam gets the letter", async () => {
+                const { keys } = await channel.pointerTarget("seen");
+                expect(keys > 0, "no letter in the exam");
+                expect(rival.changes().at(-1).keys === before, "the other app got it");
+                return { keys };
+              }).finally(() => channel.pointerTarget("hide"));
+            });
+          }
+        } finally {
+          rival.end();
+        }
+        await checks.run("lock.back-from-full-screen", async () => {
+          const large = await startRival({ fullScreen: true });
+          try {
+            const waits = [];
+            for (const take of [undefined, large.show, large.show]) {
+              await take?.();
+              await sleep(4_000); // The way to full screen and back takes macOS a while.
+              const since = Date.now();
+              await until("the exam is in front and to be seen", async () => {
+                const state = await screenState();
+                const window = largestWindow(state, app.pid);
+                const changes = large.changes();
+                const seen = JSON.stringify({ state, changes: changes.slice(-20) });
+                const inSight = window && covers(window, state.display);
+                expect(state.frontmost === app.pid && inSight, seen);
+                expect(!optionsMissing(changes.at(-1)), `not switched off again: ${seen}`);
+                return true;
+              });
+              waits.push(Date.now() - since);
+            }
+            return { waits, changes: large.changes().length };
+          } finally {
+            large.end();
+          }
+        });
+      };
+
       const examWindow = async () => {
         await readyApp();
         const accessibility = await channel.invoke("check_accessibility_permission");
@@ -373,6 +458,7 @@ await runSuite({
         }
         await checkPointer("lock.pointer");
         await checkWindowsInFront();
+        await attempt("the way back to the exam", checkWayBack, WAY_BACK);
         await checks.run("lock.no-idle-quit", async () => {
           const refusal = await channel.invoke("quit_macos_when_idle").then(
             () => "",
@@ -473,6 +559,17 @@ await runSuite({
           return true;
         };
         await until("the new copy is in front", inFront, { timeoutMs: 30_000, everyMs: 1_000 });
+      });
+      await checks.run("relaunch.back-in-front", async () => {
+        await readyApp();
+        await lock();
+        const rival = await startRival();
+        try {
+          return await comesBackFrom(rival);
+        } finally {
+          rival.end();
+          await channel.invoke("unlock_desktop");
+        }
       });
       await checks.run("quit.clean", async () => {
         const quit = async ({ pid }) => {

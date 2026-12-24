@@ -3,15 +3,22 @@
 //!
 //! An entry only stands in for the leaving when it was really sent and weighs as much.
 //! `program_watch` says that after each look. A name that is a guess, a program over the
-//! limit and a window nobody could look at leave the leaving to be told.
+//! limit and a window nobody could look at leave the leaving to be told. A program that
+//! was in front for a moment only gets a note, and that later: such a leaving is told as
+//! well once the exam is back.
 
 use crate::kiosk::TickInput;
+use crate::program_watch::IN_FRONT_MS;
 use std::time::Duration;
 
 /// The page waits a second and a half before it tells the leaving itself. An unknown
 /// window needs three looks, and its signature may be read meanwhile.
 pub const BETWEEN: Duration = Duration::from_millis(120);
 const LOOKS: usize = 5;
+
+/// Shorter than this, the entry about a program may have been too short for more than a
+/// note. The looks are up to two and a quarter seconds apart from what they measure.
+const SHORT_MS: u64 = IN_FRONT_MS + 2_250;
 
 /// From the moment the exam loses the keyboard until it has it again.
 #[derive(Default)]
@@ -23,18 +30,27 @@ pub struct Leaving {
     /// What has the keyboard, and whether staff were told that.
     front: Option<(Option<String>, isize)>,
     front_told: bool,
+    /// When it began, and the name of what it was left for.
+    began: Option<(u64, Option<String>)>,
 }
 
 impl Leaving {
-    /// Before each look: who has the keyboard.
-    pub fn observed(&mut self, now: &TickInput) {
+    /// Before each look: who has the keyboard. Says what the exam was left for when it is
+    /// back and that leaving still needs an entry of its own.
+    #[must_use]
+    pub fn observed(&mut self, now: &TickInput) -> Option<String> {
         if now.exam_is_foreground {
-            *self = Self::default();
-            return;
+            let over = std::mem::take(self);
+            let (began, name) = over.began?;
+            let short = now.now_ms.saturating_sub(began) < SHORT_MS;
+            return (over.told && !over.recorded && short)
+                .then(|| name.unwrap_or_else(|| "unknown".into()));
         }
         if now.foreground_is_null || now.foreground_is_secure_system {
-            return;
+            return None;
         }
+        self.began
+            .get_or_insert_with(|| (now.now_ms, now.foreground_process.clone()));
         let front = match &now.foreground_process {
             Some(name) => (Some(name.clone()), 0),
             None => (None, now.foreground_hwnd),
@@ -44,6 +60,7 @@ impl Leaving {
             self.front_told = false;
         }
         self.front = Some(front);
+        None
     }
 
     /// Whether an entry about a window would stand in for the leaving, and so has to
@@ -149,7 +166,9 @@ mod tests {
                 is_fullscreen: true,
                 is_always_on_top: true,
             };
-            self.leaving.observed(&input);
+            if self.leaving.observed(&input).is_some() {
+                self.staff.push(("focus_loss".into(), "own".into()));
+            }
             let left = front.is_some() && !self.away;
             self.away = front.is_some();
             if left || self.rounds.is_multiple_of(2) {
@@ -220,6 +239,24 @@ mod tests {
         let mut exam = Exam::default();
         let staff = exam.leave(Some(("chrome.exe", listed(true))), 40);
         assert_eq!(staff, [told("program_in_front", "warning")]);
+    }
+
+    /// The exam comes back by itself within moments. The program then only gets a note, so
+    /// the leaving is told itself, each time.
+    #[test]
+    fn a_known_program_that_was_in_front_for_a_moment_does_not_hide_the_leaving() {
+        for rounds in 1..=4 {
+            let mut exam = Exam::default();
+            let front = Some(("chrome.exe", listed(true)));
+            for _ in 0..3 {
+                exam.staff.clear();
+                (0..rounds).for_each(|_| exam.round(&front, 0));
+                exam.round(&None, 9);
+                // Often enough, and the program has its entry as well.
+                let itself = exam.staff.iter().filter(|it| **it == own("focus_loss"));
+                assert_eq!(itself.count(), 1, "{rounds}: {:?}", exam.staff);
+            }
+        }
     }
 
     #[test]
@@ -295,9 +332,9 @@ mod tests {
         let mut leaving = Leaving::default();
         // The look was quicker than the watch over the keyboard.
         leaving.looked(true);
-        leaving.observed(&at(1, "a.exe"));
+        assert_eq!(leaving.observed(&at(1, "a.exe")), None);
         assert!(!leaving.has_to_be_recorded("focus_loss_persistent"));
-        leaving.observed(&at(2, "b.exe"));
+        assert_eq!(leaving.observed(&at(2, "b.exe")), None);
         assert!(leaving.has_to_be_recorded("focus_loss_persistent"));
         // It is still the same leaving, and other events are never held back.
         assert!(!leaving.has_to_be_recorded("focus_loss"));
@@ -307,7 +344,8 @@ mod tests {
             exam_is_foreground: true,
             ..at(3, "")
         };
-        leaving.observed(&back);
+        assert_eq!(leaving.observed(&back), Some("a.exe".into()));
+        assert_eq!(leaving.observed(&back), None, "once");
         assert!(leaving.has_to_be_recorded("focus_loss"));
     }
 }

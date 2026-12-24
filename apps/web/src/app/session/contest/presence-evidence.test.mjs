@@ -15,6 +15,7 @@ import {
   personWithin,
   QUICK_LOOK_MS,
 } from "../../../lib/camera-rules.ts";
+import { createPictureWatch } from "../../../lib/camera-frame-progress.ts";
 import ts from "typescript";
 
 const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -38,11 +39,11 @@ let rooms = 0;
 function mountPresenceEffect(
   pendingKind,
   sessionIdRef = { current: "synthetic-session" },
-  presenceVideoRef = { current: null },
   more = {}
 ) {
   let resolveLoader, rejectLoader, cleanup, tick;
   let again = null;
+  let taken;
   const pending = new Promise((resolve, reject) => {
     resolveLoader = resolve;
     rejectLoader = reject;
@@ -95,28 +96,33 @@ function mountPresenceEffect(
     cameraStream: { getVideoTracks: () => [{ muted: world.trackMuted }] },
     isTrackDelivering: (track) => track.muted !== true,
     isVideoRendering: () => true,
+    createPictureWatch: () => createPictureWatch(() => world.now),
     eventClock: () => ({ ms: world.now, clock: "server" }),
     contestId: "synthetic",
     cameraEnabledRef: (world.cameraEnabledRef = { current: true }),
     document: {
       createElement(tag) {
-        if (tag === "video") calls.videos++;
-        return tag === "video"
-          ? { ...video, readyState: 4 }
-          : {
-              width: 640,
-              height: 360,
-              getContext: () => ({ drawImage() {} }),
-              toDataURL: () => world.picture ?? null,
-            };
+        assert.equal(tag, "canvas", "the camera's video comes from takeCameraVideo");
+        return {
+          width: 640,
+          height: 360,
+          getContext: () => ({ drawImage() {} }),
+          toDataURL: () => world.picture ?? null,
+        };
       },
     },
-    keepPlaying() {},
     showCamera() {},
-    presenceVideoRef,
-    reusablePreview: (video) => video,
     objectMonitorFailure,
-    retirePreview() {},
+    takeCameraVideo() {
+      calls.videos++;
+      const pictures = () => (world.hangs ? 1 : (world.pictures = (world.pictures ?? 1) + 1));
+      const getVideoPlaybackQuality = () => ({ totalVideoFrames: pictures() });
+      return (taken = { ...video, readyState: 4, getVideoPlaybackQuality });
+    },
+    returnCameraVideo(video) {
+      assert.equal(video, taken);
+      calls.videos--;
+    },
     PRESENCE_SAMPLE_MS: 5000,
     createCameraRules,
     faceHidden,
@@ -166,6 +172,7 @@ function mountPresenceEffect(
       pendingKind === "object" ? pending : Promise.resolve(object),
     samplePresence: async () => {
       calls.sample++;
+      world.duringLook?.();
       if (world.failFace) throw Error("timed out");
       return world.face && { faces: 1, thumbnail: null, framing: "ok", status: world.face };
     },
@@ -174,7 +181,8 @@ function mountPresenceEffect(
       calls.objectSample++;
       if (world.failObject) throw world.failObject;
       world.now += world.lookMs;
-      return { candidates: [], found: world.object, person: world.person };
+      const answer = { candidates: [], found: world.object, person: world.person };
+      return world.answerLater?.(answer) ?? answer;
     },
   });
   return {
@@ -244,15 +252,59 @@ test("a slow look for phones does not hold up the face check", async () => {
   h.cleanup();
 });
 
-test("twenty mutes of one camera use one presence video", () => {
-  const presenceVideoRef = { current: null };
-  let made = 0;
-  for (let i = 0; i < 20; i++) {
-    const h = mountPresenceEffect(null, undefined, presenceVideoRef);
-    h.cleanup();
-    made += h.calls.videos;
-  }
-  assert.equal(made, 1);
+test("a camera switched off while the detector loads is not looked at", async () => {
+  const h = mountPresenceEffect("presence");
+  h.tick();
+  await flushPresence();
+  h.world.cameraEnabledRef.current = false;
+  h.resolve();
+  await flushPresence();
+  assert.equal(h.calls.sample, 0);
+  h.cleanup();
+});
+
+test("a camera switched off during a look: the look says nothing", async () => {
+  const h = mountPresenceEffect(null, undefined, { face: "face_missing" });
+  h.world.duringLook = () => (h.world.cameraEnabledRef.current = false);
+  await h.run(1);
+  assert.equal(h.calls.sample, 1);
+  assert.equal(h.calls.shown, undefined);
+  h.cleanup();
+});
+
+test("a camera switched off while the phone detector loads is not looked at", async () => {
+  const h = mountPresenceEffect("object");
+  h.tick();
+  await flushPresence();
+  h.world.cameraEnabledRef.current = false;
+  h.resolve();
+  await flushPresence();
+  assert.equal(h.calls.objectSample, 0);
+  h.cleanup();
+});
+
+test("a camera switched off while the phone detector answers: no new picture is taken", async () => {
+  const h = mountPresenceEffect(null, undefined, { face: "face_missing", picture: "real" });
+  await h.run(2);
+  h.world.answerLater = (answer) =>
+    new Promise((resolve) =>
+      setImmediate(() => {
+        h.world.cameraEnabledRef.current = false;
+        resolve(answer);
+      })
+    );
+  await h.run(1);
+  await flushPresence();
+  assert.equal(h.calls.sample, 3, "the third look would have been told, with a picture");
+  assert.deepEqual(h.told("face_missing"), []);
+  h.cleanup();
+});
+
+test("the presence check gives the camera's video back", () => {
+  const h = mountPresenceEffect();
+  assert.equal(h.calls.videos, 1);
+  h.cleanup();
+  assert.equal(h.calls.videos, 0);
 });
 
 test("the reason phone detection is off is one short line", () => {
@@ -348,7 +400,7 @@ for (const kind of ["presence", "object"]) {
 const PHONE = { label: "cell phone", score: 0.6 };
 
 test("a phone is told at the second look that sees it, and is one start and one end", async () => {
-  const h = mountPresenceEffect(null, undefined, undefined, {
+  const h = mountPresenceEffect(null, undefined, {
     face: "presence_ok",
     object: PHONE,
     picture: "data:image/jpeg;base64,first",
@@ -381,7 +433,7 @@ test("a phone is told at the second look that sees it, and is one start and one 
 });
 
 test("nobody in the picture is told after three looks, as before, and once", async () => {
-  const h = mountPresenceEffect(null, undefined, undefined, { face: "face_missing" });
+  const h = mountPresenceEffect(null, undefined, { face: "face_missing" });
   await h.run(2);
   assert.deepEqual(h.told(), []);
   await h.run(1);
@@ -402,7 +454,7 @@ test("nobody in the picture is told after three looks, as before, and once", asy
 });
 
 test("a glance away is no event", async () => {
-  const h = mountPresenceEffect(null, undefined, undefined, { face: "presence_ok" });
+  const h = mountPresenceEffect(null, undefined, { face: "presence_ok" });
   for (let i = 0; i < 50; i++) {
     h.world.face = "face_missing";
     await h.run(2);
@@ -414,7 +466,7 @@ test("a glance away is no event", async () => {
 });
 
 test("the camera switched off is one start and one end, at the next look each", async () => {
-  const h = mountPresenceEffect(null, undefined, undefined, { face: "presence_ok" });
+  const h = mountPresenceEffect(null, undefined, { face: "presence_ok" });
   await h.run(3);
   h.world.cameraEnabledRef.current = false;
   await h.run(1);
@@ -431,13 +483,18 @@ test("the camera switched off is one start and one end, at the next look each", 
 });
 
 test("a frozen camera and a face check without answers are told as checks, not as the person", async () => {
-  const h = mountPresenceEffect(null, undefined, undefined, { trackMuted: true });
+  const h = mountPresenceEffect(null, undefined, { trackMuted: true });
   await h.run(20);
   assert.deepEqual(h.told(), [["check_unavailable", "start", "info"]]);
   assert.equal(h.calls.events[0].payload.check, "camera");
   assert.equal(h.calls.events[0].payload.reason, "stopped_answering");
   h.cleanup();
-  const slow = mountPresenceEffect(null, undefined, undefined, { failFace: true });
+  const hangs = mountPresenceEffect(null, undefined, { hangs: true });
+  await hangs.run(20);
+  assert.deepEqual(hangs.told(), [["check_unavailable", "start", "info"]]);
+  assert.equal(hangs.calls.events[0].payload.check, "camera");
+  hangs.cleanup();
+  const slow = mountPresenceEffect(null, undefined, { failFace: true });
   await slow.run(20);
   assert.deepEqual(slow.told(), [["check_unavailable", "start", "info"]]);
   assert.equal(slow.calls.events[0].payload.check, "face");
@@ -445,7 +502,7 @@ test("a frozen camera and a face check without answers are told as checks, not a
 });
 
 test("phone detection that is gone for good says so and ends no incident", async () => {
-  const h = mountPresenceEffect(null, undefined, undefined, {
+  const h = mountPresenceEffect(null, undefined, {
     face: "presence_ok",
     object: PHONE,
   });
@@ -460,7 +517,7 @@ test("phone detection that is gone for good says so and ends no incident", async
 });
 
 test("a slow computer looks for the phone in its usual rhythm only", async () => {
-  const h = mountPresenceEffect(null, undefined, undefined, {
+  const h = mountPresenceEffect(null, undefined, {
     face: "presence_ok",
     object: PHONE,
     lookMs: QUICK_LOOK_MS + 1,
@@ -473,14 +530,14 @@ test("a slow computer looks for the phone in its usual rhythm only", async () =>
 });
 
 test("no look comes after the camera is gone", async () => {
-  const h = mountPresenceEffect(null, undefined, undefined, { object: PHONE });
+  const h = mountPresenceEffect(null, undefined, { object: PHONE });
   await h.run(1);
   h.cleanup();
   assert.equal(await h.lookAgain(), false);
 });
 
 test("somebody who writes is not told to come back, and staff hear nothing", async () => {
-  const h = mountPresenceEffect(null, undefined, undefined, {
+  const h = mountPresenceEffect(null, undefined, {
     face: "face_missing",
     person: true,
   });
@@ -503,7 +560,7 @@ test("without the object detector a missing face is told as it was before", asyn
     ["it fails at each look", null, { failObject: new Error("slow") }],
     ["it is gone", null, { failObject: new ObjectMonitorLost("gone") }],
   ]) {
-    const h = mountPresenceEffect(start, undefined, undefined, {
+    const h = mountPresenceEffect(start, undefined, {
       face: "face_missing",
       person: true,
       ...more,

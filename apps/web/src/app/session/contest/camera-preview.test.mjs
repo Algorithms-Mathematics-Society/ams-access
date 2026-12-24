@@ -24,12 +24,10 @@ const code = ts.transpileModule(helper.getText(ast), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const attach = new Function(
-  "keepPlaying",
   "startCameraPreview",
   "isVideoRendering",
   `${code}; return attachVideoStream;`
 )(
-  () => {},
   (video, stream, ms) => {
     assert.equal(ms, 3000, "contest preview retains its bounded three-second deadline");
     return startCameraPreview(video, stream, 20);
@@ -106,7 +104,9 @@ for (const stale of [false, true]) {
       },
       withTimeout: (promise) => promise,
       cameraStreamRef,
-      cameraEnabledRef: { current: true },
+      // Off stays off for a camera that is opened again.
+      cameraEnabledRef: { current: !stale },
+      switchCamera: (value, on) => assert.deepEqual([value, on, bound], [stream, !stale, false]),
       micEnabledRef: { current: false },
       syncMicTrackRef: { current: (value) => synced.push(value) },
       setCameraStream: noop,
@@ -232,6 +232,7 @@ test("lobby camera occupies its own region even after the workspace preview was 
         "Mic",
         "MicOff",
         "SwitchCamera",
+        "CameraVideo",
       ].map((n) => [n, n])
     );
   }, exports);
@@ -260,7 +261,7 @@ test("lobby camera occupies its own region even after the workspace preview was 
   assert.equal(docked.props.style.zIndex, undefined, "lobby preview never floats over actions");
   assert.equal(
     docked.props.children[2].props.children.type,
-    "video",
+    "CameraVideo",
     "same video subtree remains mounted across presentation changes"
   );
 });
@@ -302,6 +303,7 @@ test("five rendered camera choices remain in a bounded scroll region in workspac
     if (name === "@astryxdesign/core/Button") return { Button };
     if (name === "@astryxdesign/core/Text") return { Text };
     if (name === "@astryxdesign/core/StatusDot") return { StatusDot: Text };
+    if (name === "@/components/camera-video") return { CameraVideo: () => jsx("video", {}) };
     return Object.fromEntries(
       ["Video", "VideoOff", "Mic", "MicOff", "SwitchCamera"].map((key) => [key, Text])
     );
