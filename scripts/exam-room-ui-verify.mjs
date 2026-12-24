@@ -329,7 +329,6 @@ const SCENES = [
   },
   {
     name: "permitted without a camera",
-    knownFault: { id: "W-7", shows: /a warning for what staff permitted/ },
     async run(open) {
       const server = new ExamServer();
       const room = await open(server, {
@@ -349,7 +348,6 @@ const SCENES = [
   },
   {
     name: "a busy camera is free again after some minutes",
-    knownFault: { id: "W-8", shows: /the camera stays off/ },
     async run(open) {
       const server = new ExamServer();
       const room = await open(server, { platform: "windows", camera: false });

@@ -55,6 +55,7 @@ function render(name, state, props) {
       useCameraDevices: () => ({ state: { devices: [], status: "empty" }, refresh() {} }),
     },
     "@/lib/camera-selection": { isSavedCameraUnavailable: () => false },
+    "../../use-waiver-watch": { useWaiverWatch() {} },
     "../../readiness-action": { readinessAction: () => ({ decision: "block" }) },
   };
   const exports = {};

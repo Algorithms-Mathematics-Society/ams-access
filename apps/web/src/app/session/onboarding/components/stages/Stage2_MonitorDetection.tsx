@@ -4,22 +4,12 @@ import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList"
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  fetchOrganizerOverrides,
-  type OrganizerOverride,
-  type SessionPolicy,
-} from "@ams/api-client";
+import type { OrganizerOverride, SessionPolicy } from "@ams/api-client";
 import { displayObservation, screenHint } from "../../display-check";
 import { readinessAction, type ReadinessObservation } from "../../readiness-action";
 import { CheckLine, StageHeader } from "../ui";
-import {
-  API_URL,
-  availableMonitors,
-  getOrCreateDeviceId,
-  invoke,
-  type MonitorInfo,
-} from "../../support";
-import { participantToken } from "@/lib/candidate-auth";
+import { availableMonitors, invoke, type MonitorInfo } from "../../support";
+import { useWaiverWatch } from "../../use-waiver-watch";
 
 export function Stage2_MonitorDetection({
   onPass,
@@ -115,38 +105,10 @@ export function Stage2_MonitorDetection({
     };
   }, [runDetection]);
 
-  // Fetch only authoritative organizer grants; parent recomputes policy.
-  // A grant does not change what this scan observed or imply a verified pass.
+  // The parent works the policy out again. A grant does not change what this
+  // scan observed or imply a verified pass.
   const blocked = done && action.decision === "block";
-  useEffect(() => {
-    if (!blocked) return;
-    const contestId =
-      typeof window !== "undefined"
-        ? new URLSearchParams(window.location.search).get("contestId")
-        : null;
-    if (!contestId) return;
-    let cancelled = false;
-    const id = setInterval(async () => {
-      try {
-        const grants = await fetchOrganizerOverrides(
-          API_URL,
-          contestId,
-          getOrCreateDeviceId(),
-          participantToken() ?? ""
-        );
-        if (!cancelled && grants.some((g) => g.check_kind === "external_display")) {
-          clearInterval(id);
-          onOverridesChanged(grants);
-        }
-      } catch {
-        /* transient fetch error, keep polling */
-      }
-    }, 10_000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [blocked, onOverridesChanged]);
+  useWaiverWatch(blocked, ["external_display"], onOverridesChanged);
 
   return (
     <VStack gap={6} width="100%">

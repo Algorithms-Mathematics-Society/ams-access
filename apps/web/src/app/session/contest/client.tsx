@@ -445,6 +445,10 @@ const MAX_AUTO_LOAD_RETRIES = 20;
 // correction, so the next one loads it again.
 const PAPER_OUTDATED = -1;
 
+// A camera that another program holds is free again when that program ends, and
+// no event says so.
+const CAMERA_RETRY_MS = 30_000;
+
 // Where a proctoring signal goes: see `recordProctorSignal`.
 // The session is read when the signal is raised: a late fallback still goes
 // to that session, never to whichever is active by then.
@@ -1158,6 +1162,10 @@ export default function ContestPageClient() {
   const [faceGraceActive, setFaceGraceActive] = useState(false);
 
   const [softBlockActive, setSoftBlockActive] = useState(false);
+  // Staff permitted this exam without a camera, and the candidate has read it.
+  const [cameraWaived, setCameraWaived] = useState(false);
+  const [cameraWaiverTold, setCameraWaiverTold] = useState(false);
+  const cameraFailed = softBlockActive && faceStatus !== "ok";
   const prevCameraStatusRef = useRef<{ cameraOk: boolean; blockedCount: number } | null>(null);
   // Camera defaults ON (permission was granted during onboarding); microphone
   // defaults OFF, contestants opt in once inside the contest area. Refs mirror
@@ -1976,6 +1984,11 @@ export default function ContestPageClient() {
       setSoftBlockActive(true);
     }
   }, [faceGraceActive, faceGraceCountdown]);
+  useEffect(() => {
+    if (!cameraFailed || !cameraWaived) return;
+    const timer = setTimeout(() => setCameraWaiverTold(true), 12_000);
+    return () => clearTimeout(timer);
+  }, [cameraFailed, cameraWaived]);
 
   // Monitor blockedApps changes to trigger the grace period
   useEffect(() => {
@@ -4215,12 +4228,13 @@ export default function ContestPageClient() {
       if (stream) cameraSession.releaseVideo(stream, { preserveRecovery: true });
     };
 
+    // Asking again could open the system's question over the exam.
+    const isPermissionRefusal = (msg: string) =>
+      /NotAllowed|not allowed|denied|Permission/.test(msg);
+
     const displayCameraError = (err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
-      return msg.includes("NotAllowed") ||
-        msg.includes("not allowed") ||
-        msg.includes("denied") ||
-        msg.includes("Permission")
+      return isPermissionRefusal(msg)
         ? "Camera access was denied. Please check your system settings to grant camera permission."
         : msg.includes("NotFound") || msg.includes("not found")
           ? "No camera was found. Please ensure your camera is connected securely."
@@ -4327,9 +4341,16 @@ export default function ContestPageClient() {
         setProctoringOk(false);
         setFaceStatus("away");
         setCameraError(displayCameraError(err));
+        if (!isPermissionRefusal(msg)) scheduleRetry(acquireAgain, CAMERA_RETRY_MS);
       } finally {
         acquiring = false;
       }
+    }
+
+    // One quiet attempt, unless the candidate has switched the camera off.
+    function acquireAgain() {
+      if (cameraEnabledRef.current) void acquire(2);
+      else scheduleRetry(acquireAgain, CAMERA_RETRY_MS);
     }
 
     void acquire();
@@ -4889,6 +4910,7 @@ export default function ContestPageClient() {
       serverNow,
     });
     allowancesRef.current = allowances;
+    setCameraWaived(allowances.has("camera"));
     const look = async () => {
       if (sittingOverRef.current) return;
       let count: unknown;
@@ -4932,6 +4954,25 @@ export default function ContestPageClient() {
       clearInterval(id);
     };
   }, [bellRung, contestId, entryReady]);
+
+  // Without a picture: staff may permit that during the exam.
+  useEffect(() => {
+    const allowances = allowancesRef.current;
+    if (!cameraFailed || cameraWaived || bellRung || !allowances) return;
+    let over = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = async () => {
+      await allowances.refresh();
+      if (over) return;
+      if (allowances.has("camera")) setCameraWaived(true);
+      else timer = setTimeout(() => void ask(), 60_000);
+    };
+    timer = setTimeout(() => void ask(), jittered(30_000));
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  }, [bellRung, cameraFailed, cameraWaived]);
 
   // How long each check really ran. The page sends the one event for the whole
   // app, because it knows when the paper opens and when the sitting ends. The
@@ -6317,7 +6358,12 @@ export default function ContestPageClient() {
   // Warned on the first bad sample, logged only after three. The warning is
   // free and the candidate can act on it in a second; the record is a claim
   // about their sitting and deserves fifteen seconds of evidence.
-  const presenceWarning = cameraEnabled && presenceStatus !== "presence_ok";
+  //
+  // Nothing about the camera to somebody whom staff permitted without one: they
+  // read once that it is permitted.
+  const withoutCamera = cameraWaived && !cameraHealthy;
+  const cameraWatched = cameraEnabled && !withoutCamera;
+  const presenceWarning = cameraWatched && presenceStatus !== "presence_ok";
   // Framing shares the same banner. It lived inside the camera tile, where
   // it overlapped the buttons and truncated mid-word -- a thumbnail in the
   // corner is not somewhere a sentence can be read. One place for anything
@@ -6330,15 +6376,17 @@ export default function ContestPageClient() {
   // for the whole paper, and it is the one a candidate can fix in seconds by
   // unplugging it.
   const displayWarning = monitorCount > 1;
-  const objectWarning = cameraEnabled && !presenceWarning && !displayWarning && objectHint !== null;
+  const objectWarning = cameraWatched && !presenceWarning && !displayWarning && objectHint !== null;
   const framingWarning =
-    cameraEnabled && !presenceWarning && !displayWarning && !objectWarning && framingHint !== "ok";
+    cameraWatched && !presenceWarning && !displayWarning && !objectWarning && framingHint !== "ok";
+  const cameraWaiverNews = withoutCamera && !displayWarning && !cameraWaiverTold;
   const shouldShowFaceBlock =
     displayWarning ||
     presenceWarning ||
     objectWarning ||
     framingWarning ||
-    (softBlockActive && faceStatus !== "ok");
+    cameraWaiverNews ||
+    (cameraFailed && !withoutCamera);
   // Says what to do, in the fewest words that still say it. Nothing about
   // pausing or resuming: nothing is paused any more.
   const FRAMING_TITLE: Record<string, string> = {
@@ -6353,26 +6401,30 @@ export default function ContestPageClient() {
   };
   const faceBlockTitle = displayWarning
     ? `${monitorCount} screens detected - disconnect the extra one`
-    : !cameraHealthy
-      ? "Camera not responding"
-      : presenceStatus === "multiple_faces"
-        ? "More than one person in frame"
-        : presenceWarning
-          ? "Come back into frame"
-          : objectWarning
-            ? (OBJECT_TITLE[objectHint ?? ""] ?? "Something on your desk will be flagged")
-            : (FRAMING_TITLE[framingHint] ?? "Adjust your position");
+    : cameraWaiverNews
+      ? "You were permitted to take this exam without a camera"
+      : !cameraHealthy
+        ? "Camera not responding"
+        : presenceStatus === "multiple_faces"
+          ? "More than one person in frame"
+          : presenceWarning
+            ? "Come back into frame"
+            : objectWarning
+              ? (OBJECT_TITLE[objectHint ?? ""] ?? "Something on your desk will be flagged")
+              : (FRAMING_TITLE[framingHint] ?? "Adjust your position");
   const faceBlockMessage = displayWarning
     ? "Only one screen is allowed during the exam. This has been flagged."
-    : !cameraHealthy
-      ? cameraError || "Waiting for a live camera frame."
-      : presenceStatus === "multiple_faces"
-        ? "Make sure nobody else is visible behind you."
-        : presenceWarning
-          ? "Face the camera so it can see you."
-          : objectWarning
-            ? "Move it out of view of the camera. An invigilator will review the frame."
-            : "The camera can see you, but not clearly enough to check.";
+    : cameraWaiverNews
+      ? "You do not have to do anything."
+      : !cameraHealthy
+        ? cameraError || "Waiting for a live camera frame."
+        : presenceStatus === "multiple_faces"
+          ? "Make sure nobody else is visible behind you."
+          : presenceWarning
+            ? "Face the camera so it can see you."
+            : objectWarning
+              ? "Move it out of view of the camera. An invigilator will review the frame."
+              : "The camera can see you, but not clearly enough to check.";
   // The camera warning is not critical and never was. It paused the
   // workspace behind a modal for a candidate who had looked down at their
   // keyboard, and the only button on it was Exit contest -- so a two-second
@@ -7395,7 +7447,7 @@ export default function ContestPageClient() {
             status={
               displayWarning
                 ? "error"
-                : framingWarning
+                : framingWarning || cameraWaiverNews
                   ? "info"
                   : objectWarning || presenceStatus === "multiple_faces"
                     ? "warning"

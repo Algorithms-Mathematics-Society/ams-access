@@ -83,14 +83,21 @@ function write(store: Store, contestId: string, kept: Kept): void {
   }
 }
 
-/** At the entry: what staff allow now. The programs stay while a waiver does. */
+/** At the entry: what staff allow now. The programs stay while a waiver does.
+ * With null for `grants` the server gave no answer: what an earlier setup for
+ * this contest was told stays, and `checks` has only the contest's own choices. */
 export function rememberAllowances(
   store: Store,
   contestId: string,
   checks: string[],
-  grants: Grant[] = []
+  grants: Grant[] | null = []
 ): void {
   const kept = read(store, contestId);
+  if (grants === null) {
+    const told = kept.checks.filter((check) => check !== DISPLAY_NOTE_ONLY);
+    kept.checks = [...new Set([...told, ...checks])];
+    return write(store, contestId, kept);
+  }
   kept.checks = checks;
   if (!checks.some(forPrograms)) kept.programs = [];
   kept.waiting = grants.filter(
@@ -121,7 +128,8 @@ export function readAllowances(store: Store, contestId: string): string[] {
 export function createAllowances(deps: {
   store: Store;
   contestId: string;
-  fetch: () => Promise<Grant[]>;
+  /** Null: no answer. */
+  fetch: () => Promise<Grant[] | null>;
   now?: () => number;
   /** The clock that the ends of the waivers go by. */
   serverNow?: () => number;
@@ -149,7 +157,8 @@ export function createAllowances(deps: {
     write(deps.store, deps.contestId, kept);
   }
 
-  function take(grants: Grant[]): void {
+  function take(grants: Grant[] | null): void {
+    if (!grants) return;
     const fresh = grants.map((grant) => grant.check_kind).filter((check) => !has(check));
     if (fresh.length > 0) {
       kept.checks = [...new Set([...kept.checks, ...fresh])];

@@ -10,9 +10,10 @@ import { cameraSession } from "@/lib/camera-session";
 import { invoke } from "../../support";
 import { CameraVideo } from "@/components/camera-video";
 import { startCameraPreview } from "@/lib/camera-readiness";
-import type { SessionPolicy } from "@ams/api-client";
+import type { OrganizerOverride, SessionPolicy } from "@ams/api-client";
 import { classifyCameraFailure, type CameraFailure } from "../../camera-failure";
 import { readinessAction } from "../../readiness-action";
+import { useWaiverWatch } from "../../use-waiver-watch";
 import { useCameraDevices } from "@/lib/use-camera-devices";
 import { isSavedCameraUnavailable, missingCameraGuidance } from "@/lib/camera-selection";
 
@@ -23,6 +24,7 @@ export function Stage7_CameraInit({
   policy,
   overrideActive,
   platform,
+  onOverridesChanged,
   onQuitAndReopen,
 }: {
   onPass(): void;
@@ -31,6 +33,7 @@ export function Stage7_CameraInit({
   policy: SessionPolicy | null;
   overrideActive: boolean;
   platform: string | null;
+  onOverridesChanged(grants: OrganizerOverride[]): void;
   onQuitAndReopen?(): void;
 }) {
   const { theme } = useTheme();
@@ -178,6 +181,8 @@ export function Stage7_CameraInit({
   };
 
   const failureAction = readinessAction(policy, "camera", "failure");
+  const stopped = phase === "fail" && failureAction.decision === "block";
+  useWaiverWatch(stopped, ["camera"], onOverridesChanged);
   const selectableCameraDevices = cameraDevices.devices.filter((device) => device.deviceId);
   const cameraIdentitiesHidden =
     cameraDevices.status === "available" &&
@@ -345,6 +350,8 @@ export function Stage7_CameraInit({
             }}
           >
             {error}
+            {stopped &&
+              " If no camera works, ask your invigilator. They can permit it, and you continue here."}
           </Text>
           {isWindows && permissionIssue && (
             <Button
