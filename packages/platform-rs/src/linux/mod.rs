@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+mod gnome_overview;
 mod kde;
 mod kde_live;
 mod network_path;
@@ -1735,12 +1736,13 @@ pub fn lock_desktop() -> bool {
     let active = enable_keyboard_intercept().active;
     // Detection runs independently of shortcut-setting support. These
     // watchdogs still explicitly decline Wayland-wide window claims.
-    // Preserve pointer input. A single GNOME workspace mitigates workspace
-    // switching; overview and other compositor gestures still need verification.
+    // Preserve pointer input. With a single GNOME workspace no swipe leads to
+    // another one, and the overview is closed whenever a swipe opens it.
     if !SHIELD_ACTIVE.swap(true, Ordering::SeqCst) {
         let generation = SHIELD_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         spawn_kill_shield(generation);
         spawn_workspace_watchdog(generation);
+        gnome_overview::spawn_overview_guard(generation);
         spawn_focus_watchdog(generation, overlay_scan::spawn_overlay_watch(generation));
     }
     active
