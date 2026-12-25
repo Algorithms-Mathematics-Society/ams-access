@@ -45,7 +45,7 @@ test("measures every time the exam was left", () => {
   ]);
   assert.deepEqual(expectBack(changes, EXAM, { atLeast: 2 }), {
     timesInMs: [80, 350],
-    leavings: 1,
+    leavings: { least: 1, most: 2 },
     hidden: 1,
   });
 });
@@ -83,7 +83,8 @@ test("lets the other app take the front six times and wants the exam back each t
   const good = mac({ backAfterMs: 90 });
   await good.take();
   const result = await takeTheFront(good.rival, EXAM, good.take, quick);
-  assert.deepEqual(result, { timesInMs: Array(6).fill(90), leavings: 6, hidden: 0 });
+  const leavings = { least: 6, most: 6 };
+  assert.deepEqual(result, { timesInMs: Array(6).fill(90), leavings, hidden: 0 });
 
   // As before the way back was built: the other app keeps the front.
   const bad = mac({});
@@ -97,7 +98,10 @@ test("lets the other app take the front six times and wants the exam back each t
 
 test("an app that gets the front twice in a blink was one leaving", () => {
   const first = { from: 1_000, ms: 20 };
-  assert.equal(leavingsIn([]), 0);
-  assert.equal(leavingsIn([first, { from: 1_034, ms: 116 }, { from: 1_649, ms: 20 }]), 1);
-  assert.equal(leavingsIn([first, { from: 1_034, ms: 116 }, { from: 1_650, ms: 20 }]), 2);
+  assert.deepEqual(leavingsIn([]), { least: 0, most: 0 });
+  const twice = [first, { from: 1_034, ms: 116 }];
+  assert.deepEqual(leavingsIn(twice), { least: 1, most: 1 });
+  assert.deepEqual(leavingsIn([...twice, { from: 1_310, ms: 20 }]), { least: 2, most: 2 });
+  // Too close to the limit: the exam may have seen it otherwise.
+  assert.deepEqual(leavingsIn([...twice, { from: 1_250, ms: 20 }]), { least: 1, most: 2 });
 });

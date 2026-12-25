@@ -13,6 +13,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { expectOneEntryEach } from "../lib/leavings.mjs";
 import { nameLeadsHere, replaceLiveApi } from "../lib/live-host.mjs";
 import { countColours } from "../lib/png.mjs";
 import { usePointer } from "../lib/pointer-checks.mjs";
@@ -283,14 +284,14 @@ await runSuite({
           overlay.end();
         }
       };
+      /** Nothing is recorded about programs and leavings before there is a session. */
+      const session = (sessionId) =>
+        channel.invoke("configure_event_stream", {
+          apiUrl: "https://exam.invalid",
+          sessionId,
+          token: "system-test",
+        });
       const checkWindowsInFront = async () => {
-        // Nothing is recorded about programs before there is a session.
-        const session = (sessionId) =>
-          channel.invoke("configure_event_stream", {
-            apiUrl: "https://exam.invalid",
-            sessionId,
-            token: "system-test",
-          });
         await session("system-test");
         const aboutProgram = async (name) =>
           (await recorded()).filter(({ payload }) => payload?.program === name);
@@ -360,20 +361,18 @@ await runSuite({
       };
       const comesBackFrom = (rival) =>
         takeTheFront(rival, app.pid, mayPoint === false ? undefined : () => clickOn(rival));
-      const leavings = async () =>
-        (await channel.invoke("get_proctoring_log")).filter(({ kind }) => kind === "focus_loss")
-          .length;
       const checkWayBack = async () => {
-        const before = await leavings();
+        await session("system-test-front");
+        const log = () => channel.invoke("get_proctoring_log");
+        const before = new Set((await log()).map(({ seq }) => seq));
         const rival = await startRival();
         try {
           await checks.run("lock.back-in-front", async () => {
             const back = await comesBackFrom(rival);
-            const recorded = await until("every leaving is recorded", async () => {
-              const count = (await leavings()) - before;
-              expect(count >= back.leavings, `${count} of ${JSON.stringify(back)}`);
-              return count;
-            });
+            const recorded = await expectOneEntryEach(
+              async () => (await log()).filter(({ seq }) => !before.has(seq)),
+              back.leavings
+            );
             expect(await channel.invoke("is_lockdown_engaged"), "the exam ended");
             return { ...back, recorded };
           });
@@ -459,6 +458,7 @@ await runSuite({
         await checkPointer("lock.pointer");
         await checkWindowsInFront();
         await attempt("the way back to the exam", checkWayBack, WAY_BACK);
+        await session(null);
         await checks.run("lock.no-idle-quit", async () => {
           const refusal = await channel.invoke("quit_macos_when_idle").then(
             () => "",
