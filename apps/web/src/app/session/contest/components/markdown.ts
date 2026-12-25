@@ -48,9 +48,9 @@ export async function mathBeforePaper(atMostMs = 2_000): Promise<void> {
 marked.use({ breaks: true, gfm: true });
 
 // Opaque sentinels used to lift code and math out of the markdown before marked
-// runs, then re-inject them after sanitization. They contain no markdown-active
-// (_ * ` [ ] $) or HTML-active characters, so marked and DOMPurify pass them
-// through verbatim. (HTML comments would be stripped by DOMPurify, don't use them.)
+// runs, then put them back before the one sanitizing at the end. They contain no
+// markdown-active (_ * ` [ ] $) or HTML-active characters, so marked passes them
+// through verbatim.
 // Bracketed by private-use characters, which markdown reads as letters: with
 // punctuation there, `**exactly $n$**shares` never closed its bold.
 export const MATH_TOKEN = (n: number) => `\uE000M${n}\uE001`;

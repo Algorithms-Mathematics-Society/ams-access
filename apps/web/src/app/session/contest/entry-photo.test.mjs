@@ -17,12 +17,14 @@ const compiled = ts.transpileModule(found, {
 }).outputText;
 
 function page({ on = true, frame = "frame", arrives = true } = {}) {
-  const calls = { taken: 0, sent: [], good: 0, bad: [] };
+  const calls = { taken: 0, sent: [], good: 0, bad: [], held: [] };
   const deps = {
     cameraEnabledRef: { current: on },
     photoInFlightRef: { current: false },
     cameraVideoRef: { current: {} },
     sittingOverRef: { current: false },
+    heldPhotosRef: { current: calls.held },
+    holdPhoto: (held, photo) => held.push(photo),
     captureFrame: () => (calls.taken++, frame),
     uploadIdentityPhoto: async (...what) => (calls.sent.push(what), arrives),
     staffEvents: { good: () => calls.good++, bad: (_check, reason) => calls.bad.push(reason) },
@@ -56,6 +58,18 @@ test("it says whether the photo arrived", async () => {
   assert.equal(await empty.take("s", "entry", 0), null);
   assert.deepEqual(empty.calls.bad, ["device_missing"]);
   assert.deepEqual(empty.calls.sent, []);
+});
+
+test("an interval photo that did not arrive is kept, and only that one", async () => {
+  const lost = page({ arrives: false });
+  for (const kind of ["entry", "interval", "exit"]) await lost.take("s", kind, 7);
+  assert.deepEqual(lost.calls.held, [{ session: "s", number: 7, image: "frame" }]);
+
+  const good = page();
+  await good.take("s", "interval", 7);
+  const empty = page({ frame: null });
+  await empty.take("s", "interval", 7);
+  assert.deepEqual([good.calls.held, empty.calls.held], [[], []]);
 });
 
 test("the exit photo goes out beside one that is still under way", async () => {

@@ -626,7 +626,8 @@ export default function OnboardingPage() {
         () => void ask(tries + 1),
         jitteredDelayMs(tries, {
           baseMs: 4_000,
-          capMs: 30_000,
+          // A route that refuses everybody must not be asked by all of them at once.
+          capMs: 120_000,
           floorMs: 2_000,
           random: Math.random,
         })

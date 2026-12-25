@@ -185,10 +185,9 @@ export type ScreenDraft = Pick<ReturnType<typeof restoreProblem>, "workspace" | 
  * and the set of held problems rebuilt from the results (a problem is held
  * only for the restore that held it).
  *
- * `onScreen` are the problems whose latest code this device could not store,
- * when the paper is loaded again behind an open editor. The editor holds the
- * only copy, so they are not restored but handed back as they are, and one
- * that was held stays held.
+ * `onScreen` are the problems that the editor holds when the paper is loaded
+ * again behind it. What it holds is the latest, and may be the only copy, so they
+ * are not restored but handed back as they are, and one that was held stays held.
  */
 export function restorePaper(
   store: KeyValueStore,

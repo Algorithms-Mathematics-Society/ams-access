@@ -93,9 +93,12 @@ import {
   INTERVAL_MS,
   captureFrame,
   firstPhotoNumber,
+  holdPhoto,
   jitterOffset,
   sendEntryPhoto,
+  sendHeldPhoto,
   type EntryPhoto,
+  type HeldPhoto,
 } from "@/lib/identity-photo";
 import {
   drawForObjects,
@@ -4846,7 +4849,7 @@ export default function ContestPageClient() {
     // The server's drafts are still missing: asked for more often than that.
     let listTimer: ReturnType<typeof setTimeout> | undefined;
     const askForList = (tries = 1) => {
-      if (draftSync.listRead || draftSync.closed) return;
+      if (draftSync.listRead || draftSync.closed || sittingOverRef.current) return;
       listTimer = setTimeout(
         () => {
           if (!exitInFlightRef.current) void startPass();
@@ -5365,6 +5368,7 @@ export default function ContestPageClient() {
   const photoSequenceRef = useRef(0);
   const sessionStartedAtRef = useRef<string | null>(null);
   const photoInFlightRef = useRef(false);
+  const heldPhotosRef = useRef<HeldPhoto[]>([]);
 
   async function captureAndUploadIdentityPhoto(
     uid: string,
@@ -5386,6 +5390,8 @@ export default function ContestPageClient() {
     try {
       const frame = captureFrame(cameraVideoRef.current, undefined, kind);
       const sent = frame ? await uploadIdentityPhoto(uid, kind, frame, sequence) : null;
+      if (frame && sent === false && kind === "interval")
+        holdPhoto(heldPhotosRef.current, { session: uid, number: sequence, image: frame });
       if (sittingOverRef.current) return sent;
       if (sent) staffEvents.good("photos");
       else staffEvents.bad("photos", frame ? "unknown" : "device_missing");
@@ -5397,6 +5403,11 @@ export default function ContestPageClient() {
       photoInFlightRef.current = false;
     }
   }
+
+  const sendOneHeldPhoto = () =>
+    sendHeldPhoto(heldPhotosRef.current, ({ session, number, image }) =>
+      uploadIdentityPhoto(session, "interval", image, number)
+    );
 
   // The entry frame: once per session, as soon as there is a live picture to
   // take it from. Keyed off the ref rather than a timer so it fires when the
@@ -5415,12 +5426,18 @@ export default function ContestPageClient() {
     // sorts last in the strip however long the paper ran.
     photoSequenceRef.current += 1;
     await captureAndUploadIdentityPhoto(sessionId, "exit", photoSequenceRef.current);
-    // Unsent violation events leave with the exit frame, the last evidence
-    // this session sends. Bounded: whatever is left stays queued under this
-    // session's key and must never hold the candidate in the locked room.
-    await withTimeout(flushViolationsBeforeExit(sessionId), 3000, "Event flush timed out").catch(
-      () => {}
-    );
+    // Unsent violation events and the photos that still wait leave with the exit
+    // frame, the last evidence this session sends. Bounded: events that are left
+    // stay queued under this session's key, and nothing here may ever hold the
+    // candidate in the locked room.
+    const heldPhotos = async () => {
+      while (await sendOneHeldPhoto());
+    };
+    await withTimeout(
+      Promise.all([flushViolationsBeforeExit(sessionId), heldPhotos()]),
+      3000,
+      "Event flush timed out"
+    ).catch(() => {});
   };
   useEffect(() => {
     if (!sessionId || !cameraVideoReady || !cameraStream) return;
@@ -5459,13 +5476,26 @@ export default function ContestPageClient() {
     // candidate's own cadence stays even.
     const offset = jitterOffset();
     let timer: ReturnType<typeof setTimeout>;
+    let heldTimer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
     const tick = () => {
       photoSequenceRef.current += 1;
-      void captureAndUploadIdentityPhoto(sessionId, "interval", photoSequenceRef.current);
+      void captureAndUploadIdentityPhoto(sessionId, "interval", photoSequenceRef.current).then(
+        (sent) => {
+          // One that waits, half an interval later: after an outage for everybody
+          // the server gets twice as many as usual and not all at once.
+          if (sent && !stopped)
+            heldTimer = setTimeout(() => void sendOneHeldPhoto(), INTERVAL_MS / 2);
+        }
+      );
       timer = setTimeout(tick, INTERVAL_MS);
     };
     timer = setTimeout(tick, Math.max(1_000, INTERVAL_MS + offset));
-    return () => clearTimeout(timer);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      clearTimeout(heldTimer);
+    };
   }, [bellRung, cameraStream, cameraVideoReady, contestPhase, sessionId]);
 
   useEffect(() => {
@@ -7131,8 +7161,8 @@ export default function ContestPageClient() {
                     <Banner
                       status="warning"
                       container="section"
-                      title="Your earlier code has not arrived yet"
-                      description="The exam server did not send the code you wrote on another computer. We keep asking, and will offer it here. You can write meanwhile: nothing of it is overwritten."
+                      title="Earlier code has not been checked yet"
+                      description="The exam server did not say whether you wrote code on another computer. We keep asking, and will offer it here. You can write meanwhile: nothing of it is overwritten."
                       role="status"
                     />
                   )}

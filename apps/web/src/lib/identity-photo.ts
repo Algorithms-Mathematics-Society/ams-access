@@ -119,6 +119,36 @@ export function sendEntryPhoto(entry: EntryPhoto, send: () => Promise<boolean | 
   };
 }
 
+/**
+ * Interval photos that did not arrive wait here, in memory only. Who loses the
+ * connection writes on, so without them a stand-in would only have to pull the
+ * plug. A few, spread over the whole time, show who sat there.
+ */
+export const HELD_PHOTOS = 6;
+export type HeldPhoto = { session: string; number: number; image: string };
+
+/** Keeps the photo. One too many: the one whose neighbours are nearest goes. */
+export function holdPhoto(held: HeldPhoto[], photo: HeldPhoto): void {
+  held.push(photo);
+  if (held.length <= HELD_PHOTOS) return;
+  const between = (at: number) => held[at + 1].number - held[at - 1].number;
+  let drop = 1;
+  for (let at = 2; at < held.length - 1; at++) if (between(at) < between(drop)) drop = at;
+  held.splice(drop, 1);
+}
+
+/** Sends the oldest that waits. Returns whether it arrived, false when none waits. */
+export async function sendHeldPhoto(
+  held: HeldPhoto[],
+  send: (photo: HeldPhoto) => Promise<boolean>
+): Promise<boolean> {
+  const [photo] = held;
+  if (!photo || !(await send(photo))) return false;
+  const at = held.indexOf(photo);
+  if (at >= 0) held.splice(at, 1);
+  return true;
+}
+
 export type PhotoKind = "entry" | "interval" | "exit";
 
 /** The JPEG payload, base64 without the data-URL prefix. */
