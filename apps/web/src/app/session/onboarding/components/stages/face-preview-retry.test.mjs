@@ -303,3 +303,14 @@ test("a scan that still runs after rejected captures keeps its display and offer
   assert.doesNotMatch(text, /not working|proctor/);
   assert.doesNotMatch(said(step({ ...running, captureRejections: 2 })), /Retry face scan/);
 });
+
+test("the two ways on after a stopped scan look alike and may take two lines", () => {
+  const buttons = step({ ...STOPPED }).filter((part) => part.type === "Button");
+  assert.deepEqual(
+    buttons.map((part) => part.text),
+    ["Retry face scan", "Continue and ask for an invigilator review"]
+  );
+  assert.deepEqual(buttons[0].props.style, buttons[1].props.style);
+  assert.equal(buttons[0].props.style.height, "auto");
+  assert.equal(buttons[0].props.style.whiteSpace, "normal");
+});

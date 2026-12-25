@@ -4,20 +4,19 @@ import { ProgressBar as AstryxProgressBar } from "@astryxdesign/core/ProgressBar
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { PHASE_FRIENDLY_NAME, computePhases } from "./labels";
 import { STAGES, type StageStatus } from "../support";
-import { setupProgress, setupPhase } from "./progress-state";
+import { setupProgress, setupPhase, type BlockedBy } from "./progress-state";
 
 export function ProgressBar({
   current,
   results,
   compact = false,
-  blocked = false,
+  blocked = null,
   waiting = false,
 }: {
   current: number;
   results: Record<number, StageStatus>;
   compact?: boolean;
-  /** "contest" when the contest itself ended or moved. */
-  blocked?: boolean | "contest";
+  blocked?: BlockedBy;
   /** All checks are done and the contest has not started. */
   waiting?: boolean;
 }) {

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { entryBlock } from "../progress-state.ts";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
@@ -131,7 +132,9 @@ test("onboarding passes both native-policy and contest-window reasons into the r
   );
   assert.ok(attribute, "review must receive the block reason, not just a boolean");
   const expression = attribute.initializer.expression.getText(ast);
-  const reason = new Function("policyBlock", "entryBlockedMessage", `return ${expression};`);
+  const given = new Function("block", `return ${expression};`);
+  const reason = (policyBlock, entryBlockedMessage) =>
+    given(entryBlock({ policyBlock, entryBlockedMessage, reviewOnScreen: true }));
   assert.equal(reason("native readiness failed", null), "native readiness failed");
   assert.equal(reason(null, "Check-in has not opened yet."), "Check-in has not opened yet.");
 });
@@ -549,65 +552,6 @@ test("ready checks are a short list, what needs attention stays a full row above
   }
 });
 
-/** The conditions under which page.tsx shows an element, from its source. */
-function shownWhen(tag, title) {
-  const ast = ts.createSourceFile(
-    "page.tsx",
-    pageSource,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX
-  );
-  const found = [];
-  const values = new Map();
-  (function visit(node) {
-    if (ts.isVariableDeclaration(node) && node.initializer)
-      values.set(node.name.getText(ast), node.initializer.getText(ast));
-    if (
-      ts.isJsxSelfClosingElement(node) &&
-      node.tagName.getText(ast) === tag &&
-      (!title || node.getText(ast).includes(title))
-    )
-      found.push(node);
-    ts.forEachChild(node, visit);
-  })(ast);
-  assert.equal(found.length, 1, `${tag} is in the page once`);
-  const conditions = [];
-  for (let node = found[0]; node.parent; node = node.parent)
-    if (
-      ts.isBinaryExpression(node.parent) &&
-      node.parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
-      node.parent.right === node
-    )
-      conditions.push(node.parent.left.getText(ast));
-  assert.ok(conditions.length);
-  const own = values.has("reviewOnScreen")
-    ? `const reviewOnScreen = ${values.get("reviewOnScreen")};`
-    : "";
-  return (state) => {
-    const all = { REVIEW_STAGE: 11, setupAccessReady: true, dryRunComplete: false, ...state };
-    return Boolean(
-      new Function(
-        ...Object.keys(all),
-        `${own} return ${conditions.map((c) => `(${c})`).join("&&")}`
-      )(...Object.values(all))
-    );
-  };
-}
-test("the reason of a blocked entry stands once: in the review, or else in the page's banner", () => {
-  const banner = shownWhen("Banner", "Setup needs your attention");
-  const review = shownWhen("Stage12_IntegrityConfirmation");
-  for (let currentStage = 1; currentStage <= 12; currentStage++)
-    // Without the checks the review is not on screen, for example before check-in opens.
-    for (const canRunChecks of [true, false]) {
-      const state = { currentStage, canRunChecks, policyBlock: "OBS Studio is running" };
-      const where = `step ${currentStage}, checks ${canRunChecks}`;
-      assert.equal(review(state), currentStage === 11 && canRunChecks, where);
-      assert.equal(banner(state), !review(state), where);
-      assert.equal(banner({ ...state, policyBlock: null }), false, where);
-    }
-});
-
 test("a block that arrives at the review is a new alert, so it is read out", () => {
   const key = (props) => render(props).find((n) => n.type === "Banner").props;
   const [open, blocked] = [key({}), key({ blocked: true, blockReason: "x" })];
@@ -717,33 +661,6 @@ test("the display check shows the screen, not its technical data", () => {
     shown.filter((n) => n.type === "MetadataListItem").map((n) => n.props.label),
     ["Primary display"]
   );
-});
-
-test("the rail knows whether the contest or the student's device is what blocks", () => {
-  const ast = ts.createSourceFile(
-    "page.tsx",
-    pageSource,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX
-  );
-  let given;
-  (function visit(node) {
-    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(ast) === "ProgressBar")
-      given = node.attributes.properties.find((a) => a.name?.getText(ast) === "blocked");
-    ts.forEachChild(node, visit);
-  })(ast);
-  const blockedBy = (policyBlock, entryBlockedMessage) =>
-    new Function(
-      "policyBlock",
-      "entryBlockedMessage",
-      "blocked",
-      `return ${given.initializer.expression.getText(ast)}`
-    )(policyBlock, entryBlockedMessage, Boolean(policyBlock) || Boolean(entryBlockedMessage));
-  assert.equal(blockedBy(null, "This contest has ended."), "contest");
-  assert.equal(blockedBy("OBS Studio is running", null), true);
-  assert.equal(blockedBy("OBS Studio is running", "This contest has ended."), true);
-  assert.equal(blockedBy(null, null), false);
 });
 
 test("a practice without the network protection shows a warning, and help still hears of the failure", () => {

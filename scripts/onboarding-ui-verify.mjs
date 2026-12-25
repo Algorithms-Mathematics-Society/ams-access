@@ -80,13 +80,14 @@ function onboardingFixtures() {
         ...(await answer.json()),
         starts_at: new Date(Date.now() + 600_000).toISOString(),
         ends_at: new Date(Date.now() + 7_200_000).toISOString(),
-        phase: "verification",
+        phase: window.__contestPhase ?? "verification",
       });
     return answer;
   };
 }
 /** The names of a component's states, in their order, from its source: a list
- * written here went out of date with every new state. */
+ * written here went out of date with every new state. And its longer texts, by
+ * which it is known in a finished build. */
 async function statesOf(file, component) {
   const source = await readFile("apps/web/src/app/session/onboarding/" + file, "utf8");
   const [, from] = source.split(new RegExp(`function ${component}\\b`));
@@ -95,7 +96,10 @@ async function statesOf(file, component) {
   // `useCameraDevices` keeps one state of its own.
   const states =
     /const (?:\[(\w+)(?:,\s*\w+)?\]\s*=\s*useState|\{ state: (\w+)[^}]*\} = useCameraDevices)/g;
-  return [...body.matchAll(states)].map((m) => m[1] ?? m[2]);
+  return {
+    names: [...body.matchAll(states)].map((m) => m[1] ?? m[2]),
+    texts: [...body.matchAll(/"([\w ,.]{12,})"/g)].map((m) => m[1]),
+  };
 }
 // The steps are counted there: they were renumbered once and this file was not.
 const steps = await readFile("apps/web/src/app/session/onboarding/support.ts", "utf8");
@@ -104,15 +108,20 @@ const FINAL = steps
   .split("];")[0]
   .match(/\{ id: \d+,/g).length;
 const REVIEW = FINAL - 1;
-const stateNames = await statesOf("page.tsx", "OnboardingPage");
-async function setFixtureState(values, component = "OnboardingPage", names = stateNames) {
+const pageStates = await statesOf("page.tsx", "OnboardingPage");
+async function setFixtureState(
+  values,
+  component = "OnboardingPage",
+  { names, texts } = pageStates
+) {
   return evaluate(`(()=>{
     let fiber=null;
-    const names=${JSON.stringify(names)},values=${JSON.stringify(values)};
+    const names=${JSON.stringify(names)},texts=${JSON.stringify(texts)},values=${JSON.stringify(values)};
     const hooksOf=(f)=>{const hooks=[];if(typeof f.type==='function')for(let h=f.memoizedState;h;h=h.next)if(h.queue?.dispatch)hooks.push(h);return hooks};
-    const find=(is)=>{for(const e of document.querySelectorAll('*')){const k=Object.keys(e).find(k=>k.startsWith('__reactFiber$'));for(let f=k&&e[k];f;f=f.return)if(is(f))return f}return null};
-    // A finished build shortens the names: there the number of states tells which one it is.
-    fiber=find(f=>f.type?.name===${JSON.stringify(component)}||f.type?.displayName===${JSON.stringify(component)})??find(f=>hooksOf(f).length===names.length);
+    const all=(is)=>{const found=new Set();for(const e of document.querySelectorAll('*')){const k=Object.keys(e).find(k=>k.startsWith('__reactFiber$'));for(let f=k&&e[k];f;f=f.return)if(is(f)&&!found.has(f.alternate))found.add(f)}return [...found]};
+    // A finished build shortens the names: there the number of states and the texts tell which one it is.
+    [fiber]=all(f=>f.type?.name===${JSON.stringify(component)}||f.type?.displayName===${JSON.stringify(component)});
+    if(!fiber){const same=all(f=>hooksOf(f).length===names.length&&texts.some(t=>String(f.type).includes(t)));if(same.length>1)throw Error(same.length+' components look like '+${JSON.stringify(component)});[fiber]=same}
     if(!fiber)throw Error('Missing React fixture component '+${JSON.stringify(component)});
     const hooks=hooksOf(fiber);
     if(hooks.length!==names.length)throw Error('Fixture hook count mismatch '+hooks.length+' vs '+names.length);
@@ -616,8 +625,14 @@ try {
     `(()=>{const all=[...document.querySelectorAll('[data-onboarding-stage] *')].filter(e=>e.getClientRects().length&&e.textContent.includes(${JSON.stringify(text)})&&[...e.childNodes].some(n=>n.nodeType===3));if(all.length!==1)return false;const e=all[0].closest('button')??all[0],r=e.getBoundingClientRect();return r.top>=0&&r.left>=0&&r.bottom<=innerHeight&&r.right<=innerWidth&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`;
   const refuse = (name) =>
     `navigator.mediaDevices.getUserMedia=()=>Promise.reject(new DOMException('Fixture',${JSON.stringify(name)}))`;
+  // The model check answers only when it is told to, so that the scan has painted by then.
   const picture =
-    "navigator.mediaDevices.getUserMedia=async()=>{const c=document.createElement('canvas');c.width=640;c.height=480;const x=c.getContext('2d');setInterval(()=>{x.fillStyle='#456';x.fillRect(0,0,640,480)},50);return c.captureStream(20)};window.__TAURI__.core.invoke=(command)=>command==='verify_face_model_assets'?Promise.resolve({ok:false,error:'fixture'}):new Promise(()=>{})";
+    "navigator.mediaDevices.getUserMedia=async()=>{const c=document.createElement('canvas');c.width=640;c.height=480;const x=c.getContext('2d');setInterval(()=>{x.fillStyle='#456';x.fillRect(0,0,640,480)},50);return c.captureStream(20)};window.__TAURI__.core.invoke=(command)=>command==='verify_face_model_assets'?new Promise(answer=>{window.__failModel=()=>answer({ok:false,error:'fixture'})}):new Promise(()=>{})";
+  // The first canvas is the drawing over the preview.
+  const painted =
+    "(()=>{const c=document.querySelector('[data-onboarding-stage] canvas');return c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(Boolean)})()";
+  const twoButtons = (are) =>
+    `(()=>{const all=[...document.querySelectorAll('[data-onboarding-stage] [role=alert] button')];const [a,b]=all.map(e=>e.getBoundingClientRect());return all.length===2&&${are}})()`;
   const CAMERA = 6;
   const FACE = 7;
   const REVIEW_TEXT = "Try again, or continue and ask for an invigilator review.";
@@ -663,6 +678,11 @@ try {
       for (const [label, number, media, reason, retry, ...others] of failures) {
         const platform = label.endsWith("macos") ? "macos" : "linux";
         await stage(number, { platform }, undefined, { theme, before: media });
+        if (media === picture) {
+          await until("window.__failModel");
+          await until(painted);
+          await evaluate("window.__failModel()");
+        }
         await until(
           `[...document.querySelectorAll('[data-onboarding-stage] button')].some(b=>b.textContent.trim()===${JSON.stringify(retry)})`
         );
@@ -675,11 +695,17 @@ try {
           `${label}: one alert holds them`,
           `(()=>{const a=document.querySelectorAll('[data-onboarding-stage] [role=alert]');return a.length===1&&[${JSON.stringify(reason)},${JSON.stringify(retry)}].every(t=>a[0].textContent.includes(t))})()`
         );
-        if (number === FACE)
+        if (number === FACE) {
+          await recordCheck(`${label}: nothing stays painted over the preview`, `!${painted}`);
+          await recordCheck(
+            `${label}: the two buttons stand on one line with one height`,
+            twoButtons("a.top===b.top&&a.height===b.height")
+          );
           await recordCheck(
             `${label}: nothing says that the scan still runs`,
             "!/SCANNING|\\d%|Tracking|Preparing|needs review|proctor/i.test(document.querySelector('[data-onboarding-stage]').innerText)"
           );
+        }
         await contrastAudit("[data-onboarding-stage] [role=alert] *", 2);
       }
   }
@@ -736,6 +762,8 @@ try {
   const allPass = Object.fromEntries(checkNames.map((_, i) => [i + 1, "pass"]));
   const BLOCKED = "Restricted applications: OBS Studio is running.";
   const times = (text) => `document.body.innerText.split(${JSON.stringify(text)}).length-1`;
+  const retries =
+    "[...document.querySelectorAll('button')].filter(b=>/^Retry/.test(b.textContent.trim())).length";
   for (const theme of ["light", "dark"]) {
     await stage(REVIEW, { results: { ...allPass, 9: "warn", 10: undefined } }, CONTEST, { theme });
     await capture(`review-warning-${theme}`);
@@ -759,6 +787,7 @@ try {
     await stage(REVIEW, blocked, CONTEST, { theme });
     await capture(`review-blocked-${theme}`);
     await recordCheck("Blocked at the review: the reason stands once", `${times(BLOCKED)}===1`);
+    await recordCheck("Blocked at the review: one retry", `${retries}===1`);
     await recordCheck(
       "Blocked at the review: it is told, with its way on in the focus",
       `(()=>{const a=[...document.querySelectorAll('[data-onboarding-stage] [role=alert]')].filter(a=>a.textContent.includes(${JSON.stringify(BLOCKED)}));return a.length===1&&a[0].contains(document.activeElement)&&document.activeElement.textContent.trim()==='Retry contest entry'})()`
@@ -774,6 +803,7 @@ try {
       "Blocked at another step: the reason stands once, in the page's banner",
       `${times(BLOCKED)}===1&&document.body.innerText.includes('Setup needs your attention')`
     );
+    await recordCheck("Blocked at another step: one retry", `${retries}===1`);
     await recordCheck(
       "Blocked at another step: nothing says that all is done",
       `!${rail}.includes(${JSON.stringify(WAITING)})&&${rail}.includes('Must fix')&&${bar}==='${REVIEW}'`
@@ -805,6 +835,28 @@ try {
       `!${rail}.includes('All checks done')&&/\\d steps completed/.test(${rail})&&${bar}!=='${FINAL}'`
     );
   }
+  // The contest ended, or was moved, while the student looked at the review: the
+  // server says so when they continue.
+  for (const [phase, text, card] of [
+    ["ended", "This contest has ended.", "Contest has ended"],
+    ["before_window", "Check-in has not opened yet.", "Verification not open yet"],
+  ])
+    for (const theme of ["light", "dark"]) {
+      const label = `review-contest-${phase}-${theme}`;
+      await stage(REVIEW, {}, CONTEST, { theme });
+      await evaluate(`void (window.__contestPhase=${JSON.stringify(phase)})`);
+      await click("Continue");
+      await until(`document.body.innerText.includes(${JSON.stringify(card)})`);
+      await delay(400);
+      await capture(label);
+      await recordCheck(`${label}: the reason stands once`, `${times(text)}===1`);
+      await recordCheck(
+        `${label}: the student cannot continue, and has nothing to fix`,
+        `document.querySelector('[data-onboarding-stage="${REVIEW}"]')&&${rail}.includes('Cannot continue')&&!${rail}.includes('Must fix')`
+      );
+      await recordCheck(`${label}: no retry that cannot help`, `${retries}===0`);
+      await contrastAudit("main *,[role=main] *", 8);
+    }
   // The student has gone down to the preview when the failure arrives. In a
   // short window, where the top of the step is then out of sight.
   viewport = { width: 1280, height: 500 };
@@ -839,6 +891,55 @@ try {
     "window.__focused!==document.body&&document.activeElement===window.__focused"
   );
   await capture("camera-denied-after-scrolling");
+  // Staff permit it while the student waits further down, at a camera that blocks.
+  await stage(CAMERA, { platform: "windows", overrides: [] }, CONTEST, {
+    before: refuse("NotAllowedError"),
+  });
+  await until("document.body.innerText.includes('Camera access was denied.')");
+  await recordCheck(
+    "A blocked camera offers no way past it",
+    "!document.body.innerText.includes('Continue with')"
+  );
+  await evaluate(
+    "document.querySelector('[data-onboarding-stage] [role=combobox]').focus();window.__focused=document.activeElement;true"
+  );
+  await send("Input.dispatchMouseEvent", {
+    type: "mouseWheel",
+    x: viewport.width * 0.7,
+    y: viewport.height / 2,
+    deltaX: 0,
+    deltaY: 5000,
+  });
+  await delay(400);
+  await recordCheck("Student waits below the reason", `!${inScreen("Try again")}`);
+  await setFixtureState({
+    overrides: [{ check_kind: "camera", expires_at_ms: Date.now() + 3_600_000 }],
+  });
+  await delay(1200);
+  await recordCheck(
+    "The way on that staff permitted comes into view",
+    inScreen("Continue with organizer approval")
+  );
+  await recordCheck(
+    "The permission leaves the focus where it was",
+    "window.__focused!==document.body&&document.activeElement===window.__focused"
+  );
+  await capture("camera-permitted-after-scrolling");
+  // The two ways on after a stopped face scan, in the narrowest window.
+  viewport = { width: 320, height: 640 };
+  await send("Emulation.setDeviceMetricsOverride", {
+    ...viewport,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await stage(FACE, {}, undefined, { before: refuse("NotAllowedError") });
+  await until("document.body.innerText.includes('Retry face scan')");
+  await recordCheck(
+    "Narrow window: the two buttons stand below each other, with their whole text",
+    `${twoButtons("b.top>=a.bottom&&[a,b].every(r=>r.left>=0&&r.right<=innerWidth)")}&&[...document.querySelectorAll('[data-onboarding-stage] [role=alert] button')].every(e=>e.scrollWidth<=e.clientWidth&&e.scrollHeight<=e.clientHeight)`
+  );
+  await delay(700);
+  await capture("face-stopped-narrow");
   viewport = { width: 1280, height: 800 };
   await send("Emulation.setDeviceMetricsOverride", {
     ...viewport,

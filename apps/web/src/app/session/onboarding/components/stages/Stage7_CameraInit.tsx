@@ -140,10 +140,6 @@ export function Stage7_CameraInit({
     return cancelPass;
   }, [phase, policy, onPass]);
 
-  useEffect(() => {
-    if (phase === "fail") revealFailure(failureRef.current);
-  }, [phase]);
-
   const selectCamera = async (deviceId: string) => {
     const generation = ++generationRef.current;
     completedRef.current = true;
@@ -189,6 +185,10 @@ export function Stage7_CameraInit({
   const failureAction = readinessAction(policy, "camera", "failure");
   const stopped = phase === "fail" && failureAction.decision === "block";
   useWaiverWatch(stopped, ["camera"], onOverridesChanged);
+  // Also when staff permit it during the failure: the way on appears in that block.
+  useEffect(() => {
+    if (phase === "fail") revealFailure(failureRef.current);
+  }, [phase, stopped]);
   const selectableCameraDevices = cameraDevices.devices.filter((device) => device.deviceId);
   const cameraIdentitiesHidden =
     cameraDevices.status === "available" &&

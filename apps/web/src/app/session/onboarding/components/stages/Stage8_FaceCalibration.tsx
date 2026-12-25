@@ -1000,9 +1000,20 @@ function FaceCalibrationAttempt({
   const stopped = !done && (stageBlocked || reviewAvailable);
   const stoppedRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (stopped) revealFailure(stoppedRef.current);
+    if (!stopped) return;
+    // The last frame would stay painted, and even a green one, beside the message.
+    const overlay = overlayCanvasRef.current;
+    overlay?.getContext("2d")?.clearRect(0, 0, overlay.width, overlay.height);
+    revealFailure(stoppedRef.current);
   }, [stopped]);
 
+  // One height for both, and the long one may take two lines.
+  const wayOnStyle = {
+    height: "auto",
+    whiteSpace: "normal",
+    minHeight: "var(--spacing-10)",
+    paddingBlock: "var(--spacing-2)",
+  } as const;
   const retryOrReview = (
     <>
       <Button
@@ -1019,6 +1030,7 @@ function FaceCalibrationAttempt({
           }
           onRetry();
         }}
+        style={wayOnStyle}
       />
       {onFaceFallback && (
         <Button
@@ -1031,12 +1043,7 @@ function FaceCalibrationAttempt({
             invalidateAttempt();
             onFaceFallback(reviewContext(reviewReasonRef.current));
           }}
-          style={{
-            height: "auto",
-            whiteSpace: "normal",
-            minHeight: "var(--spacing-10)",
-            paddingBlock: "var(--spacing-2)",
-          }}
+          style={wayOnStyle}
         />
       )}
     </>

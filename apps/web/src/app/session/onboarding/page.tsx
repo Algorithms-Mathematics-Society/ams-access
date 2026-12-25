@@ -58,7 +58,13 @@ import {
 } from "@/lib/proctor-api";
 import { captureFrame, firstPhotoNumber } from "@/lib/identity-photo";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
-import { blockedMessage, decideEntry, shouldRunChecks } from "./entry-gate";
+import {
+  blockedMessage,
+  decideEntry,
+  ENDED_MESSAGE,
+  shouldRunChecks,
+  TOO_EARLY_MESSAGE,
+} from "./entry-gate";
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
 import { exitToHome } from "@/lib/exit-to-home";
 import { dateTimeFormatter } from "@/lib/date-time-format";
@@ -123,7 +129,7 @@ import {
   type FaceReviewContext,
 } from "./face-review";
 import { ProgressBar } from "./components/ProgressBar";
-import { waitsForStart } from "./components/progress-state";
+import { entryBlock, waitsForStart } from "./components/progress-state";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { AccessLogo } from "@/components/AccessLogo";
 
@@ -149,8 +155,6 @@ import {
   type Stage,
   type StageStatus,
 } from "./support";
-
-const TOO_EARLY_MESSAGE = blockedMessage({ kind: "too_early", opensInMs: 0 });
 
 // Astryx Kbd uses modifier glyphs; this shortcut intentionally spells out its keys.
 function SetupExitShortcut() {
@@ -831,7 +835,7 @@ export default function OnboardingPage() {
       if (contestWindow && !isTestAccount) {
         if (new Date(contestWindow.startAt).getTime() > serverNow()) return;
         if (contestWindow.endAt && new Date(contestWindow.endAt).getTime() <= serverNow()) {
-          setPolicyBlock("This contest has ended.");
+          setPolicyBlock(ENDED_MESSAGE);
           setReadyForStart(false);
           return;
         }
@@ -1778,12 +1782,12 @@ export default function OnboardingPage() {
     }
   }, [canRunChecks, transitioning, policyBlock, finalizeSecureStart]);
   const entryBlockedMessage = isTestAccount ? null : blockedMessage(entry);
-  const blocked = Boolean(policyBlock) || Boolean(entryBlockedMessage);
   const reviewOnScreen = canRunChecks && currentStage === REVIEW_STAGE && !dryRunComplete;
+  const block = entryBlock({ policyBlock, entryBlockedMessage, reviewOnScreen });
   const waiting = waitsForStart({
     ready: currentStage === FINAL_STAGE && readyForStart,
     practice: dryRun,
-    blocked,
+    blocked: block.by !== null,
     waitMs,
     results,
     checks: REVIEW_STAGE - 1,
@@ -1944,13 +1948,12 @@ export default function OnboardingPage() {
                 <Text color="secondary">{setupGateFooter(setupGate.kind)}</Text>
               </VStack>
             )}
-            {/* The review step shows the reason itself. */}
-            {setupAccessReady && policyBlock && !reviewOnScreen && (
+            {setupAccessReady && block.shownIn === "banner" && (
               <Banner
                 status="error"
                 title="Setup needs your attention"
                 role="alert"
-                endContent={currentStage === REVIEW_STAGE ? undefined : retryEntry}
+                endContent={block.retryInBanner ? retryEntry : undefined}
                 description={
                   <Text style={{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}>
                     {policyBlock}
@@ -2106,7 +2109,7 @@ export default function OnboardingPage() {
                     current={currentStage}
                     results={results}
                     compact={!wideLayout}
-                    blocked={blocked && !policyBlock ? "contest" : blocked}
+                    blocked={block.by}
                     waiting={waiting}
                   />
                 </VStack>
@@ -2355,8 +2358,8 @@ export default function OnboardingPage() {
                               results={results}
                               warningDetails={warningDetails}
                               onPass={advancePass}
-                              blocked={blocked}
-                              blockReason={policyBlock || entryBlockedMessage}
+                              blocked={block.by !== null}
+                              blockReason={block.reason}
                               platform={platform}
                               action={retryEntry}
                               recovery={

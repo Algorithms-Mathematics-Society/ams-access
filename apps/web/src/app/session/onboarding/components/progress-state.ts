@@ -1,3 +1,4 @@
+import { ENDED_MESSAGE, TOO_EARLY_MESSAGE } from "../entry-gate.ts";
 import type { StageStatus } from "../support";
 
 /** Display only: a retry starts a new pass through the current and later steps.
@@ -16,6 +17,37 @@ export function setupProgress(
     Number(id) >= 1 && Number(id) < step && (status === "pass" || status === "warn")
   ).length;
   return { step, completed };
+}
+
+/** "contest": it ended or moved, and the student has nothing to fix. */
+export type BlockedBy = "contest" | "device" | null;
+
+/** What stops the entry, and the one place that says so. `policyBlock` is the
+ * refusal of an entry, `entryBlockedMessage` what the contest's times say now;
+ * a contest that ended or moved can arrive as either or as both. */
+export function entryBlock({
+  policyBlock,
+  entryBlockedMessage,
+  reviewOnScreen,
+}: {
+  policyBlock: string | null;
+  entryBlockedMessage: string | null;
+  reviewOnScreen: boolean;
+}) {
+  const reason = policyBlock || entryBlockedMessage || null;
+  let by: BlockedBy = null;
+  if (entryBlockedMessage || reason === ENDED_MESSAGE || reason === TOO_EARLY_MESSAGE) by = "contest";
+  else if (reason) by = "device";
+  // Without a refused entry the step's own card says it, with its countdown or way home.
+  const shownIn = !reason ? null : reviewOnScreen ? "review" as const : policyBlock ? "banner" as const : "card" as const;
+  return {
+    by,
+    reason,
+    shownIn,
+    // The review has its own. A retry does not open an ended contest, and the page
+    // asks by itself again when check-in is not open yet.
+    retryInBanner: shownIn === "banner" && by === "device",
+  };
 }
 
 /** Everything the student can do is done, and only the start is missing. A check
@@ -46,8 +78,7 @@ export function setupPhase(
   phase: { start: number; end: number },
   current: number,
   results: Record<number, StageStatus>,
-  /** "contest": it ended or moved, and the student has nothing to fix. */
-  blocked: boolean | "contest" = false,
+  blocked: BlockedBy = null,
   waiting = false,
 ) {
   const active = current >= phase.start && current <= phase.end;

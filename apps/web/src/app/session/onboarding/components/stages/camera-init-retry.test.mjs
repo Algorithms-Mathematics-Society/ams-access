@@ -312,23 +312,71 @@ test("a failure comes into view when the student has scrolled away from it, with
   assert.deepEqual(moved(-200, -80, true), [{ block: "start", behavior: "auto" }]);
   ui.revealFailure(null);
 
-  for (const [file, state, stopped] of [
-    ["./Stage7_CameraInit.tsx", "phase", ["fail"]],
-    ["./Stage8_FaceCalibration.tsx", "stopped", [true]],
-  ]) {
-    const text = readFileSync(new URL(file, import.meta.url), "utf8");
-    const [, effect, watched] = text.match(
-      /useEffect\((\(\) => \{\s*if \([^\n]*revealFailure[\s\S]*?\n  \}), \[(\w+)\]\)/
-    );
-    assert.equal(watched, state, `${file}: once for each failure`);
+  // Each change of what an effect watches runs it once, as React does.
+  const shownOver = (file, visits, scope = {}) => {
+    const { effect, watched } = effectWith(file, "revealFailure");
     const shown = [];
-    const run = new Function(state, "revealFailure", "failureRef", "stoppedRef", `(${effect})()`);
-    for (const value of ["checking", "pass", false, ...stopped])
-      if (typeof value === typeof stopped[0])
-        run(value, (block) => shown.push(block), { current: "block" }, { current: "block" });
-    assert.deepEqual(shown, ["block"], file);
-  }
+    let before = null;
+    for (const visit of visits) {
+      const now = watched.map((name) => visit[name]);
+      if (before?.every((value, i) => Object.is(value, now[i]))) continue;
+      before = now;
+      const all = {
+        ...visit,
+        ...scope,
+        revealFailure: (block) => shown.push(block),
+        failureRef: { current: "block" },
+        stoppedRef: { current: "block" },
+      };
+      new Function(...Object.keys(all), `(${effect})()`)(...Object.values(all));
+    }
+    return shown.length;
+  };
+  const camera = "./Stage7_CameraInit.tsx";
+  const checking = { phase: "checking", stopped: false };
+  const blocked = { phase: "fail", stopped: true };
+  const mayGoOn = { phase: "fail", stopped: false };
+  assert.equal(shownOver(camera, [checking, { ...checking, phase: "pass" }]), 0);
+  assert.equal(shownOver(camera, [checking, blocked, blocked]), 1, "once for each failure");
+  assert.equal(shownOver(camera, [checking, mayGoOn, mayGoOn]), 1);
+  // Staff permit it while the student waits below: the way on appears in the block.
+  assert.equal(shownOver(camera, [checking, blocked, mayGoOn]), 2);
+
+  const cleared = [];
+  const overlay = {
+    width: 320,
+    height: 240,
+    getContext: () => ({ clearRect: (...area) => cleared.push(area) }),
+  };
+  const scan = { overlayCanvasRef: { current: overlay } };
+  const visits = [{ stopped: false }, { stopped: true }, { stopped: true }];
+  assert.equal(shownOver("./Stage8_FaceCalibration.tsx", visits, scan), 1);
+  assert.deepEqual(cleared, [[0, 0, 320, 240]], "no frozen face frame beside the message");
 });
+
+/** The effect of a step that calls `name`, and what it watches. */
+function effectWith(file, name) {
+  const text = readFileSync(new URL(file, import.meta.url), "utf8");
+  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const found = [];
+  (function visit(node) {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.getText(tree) === "useEffect" &&
+      node.arguments[0].getText(tree).includes(`${name}(`)
+    )
+      found.push(node);
+    ts.forEachChild(node, visit);
+  })(tree);
+  assert.equal(found.length, 1, `${file}: one effect calls ${name}`);
+  const [callback, watched] = found[0].arguments;
+  return {
+    effect: compile(`(${callback.getText(tree)})`)
+      .trim()
+      .replace(/;$/, ""),
+    watched: watched.elements.map((element) => element.getText(tree)),
+  };
+}
 
 test("while the names of the cameras are hidden, the list says when they appear", () => {
   const text = readFileSync(new URL("./Stage7_CameraInit.tsx", import.meta.url), "utf8");

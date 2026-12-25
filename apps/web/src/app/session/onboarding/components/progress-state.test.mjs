@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { setupProgress, setupPhase, waitsForStart } from "./progress-state.ts";
+import { blockedMessage } from "../entry-gate.ts";
+import { entryBlock, setupProgress, setupPhase, waitsForStart } from "./progress-state.ts";
 
 const passed = count => Object.fromEntries(Array.from({ length: count }, (_, i) => [i + 1, "pass"]));
 
@@ -31,10 +32,10 @@ test("failed or missing checks are not invented completion", () => {
   assert.equal(setupPhase({ start: 1, end: 3 }, 4, { 1: "pass" }).label, "Not fully checked");
 });
 test("a policy block is shown on the current phase even when earlier checks passed", () => {
-  assert.deepEqual(setupPhase({ start: 11, end: 13 }, 12, passed(12), true), {
+  assert.deepEqual(setupPhase({ start: 11, end: 13 }, 12, passed(12), "device"), {
     active: true, label: "Must fix", variant: "error",
   });
-  assert.equal(setupPhase({ start: 1, end: 3 }, 12, passed(12), true).label, "Complete");
+  assert.equal(setupPhase({ start: 1, end: 3 }, 12, passed(12), "device").label, "Complete");
 });
 test("stale future failures and warnings do not mark upcoming phases", () => {
   assert.equal(setupPhase({ start: 8, end: 9 }, 4, { 8: "fail", 9: "warn" }).label, "Upcoming");
@@ -51,16 +52,16 @@ const atTheStart = { ready: true, practice: false, blocked: false, waitMs: 60_00
 test("all checks done: the wait for the start is full, and the last phase says what it waits for", () => {
   assert.equal(waitsForStart(atTheStart), true);
   assert.deepEqual(setupProgress(12, passed(11), 12, true), { step: 12, completed: 12 });
-  assert.deepEqual(setupPhase({ start: 10, end: 12 }, 12, passed(11), false, true), {
+  assert.deepEqual(setupPhase({ start: 10, end: 12 }, 12, passed(11), null, true), {
     active: true, label: "Waiting for the start", variant: "accent",
   });
-  assert.equal(setupPhase({ start: 1, end: 3 }, 12, passed(11), false, true).label, "Complete");
+  assert.equal(setupPhase({ start: 1, end: 3 }, 12, passed(11), null, true).label, "Complete");
 });
 test("a check that ended with a warning is done, and its phase keeps the warning", () => {
   const results = { ...passed(11), 2: "warn", 10: "warn" };
   assert.equal(waitsForStart({ ...atTheStart, results }), true);
-  assert.equal(setupPhase({ start: 1, end: 3 }, 12, results, false, true).label, "Complete with warnings");
-  assert.deepEqual(setupPhase({ start: 10, end: 12 }, 12, results, false, true), {
+  assert.equal(setupPhase({ start: 1, end: 3 }, 12, results, null, true).label, "Complete with warnings");
+  assert.deepEqual(setupPhase({ start: 10, end: 12 }, 12, results, null, true), {
     active: true, label: "Waiting for the start · warning recorded", variant: "warning",
   });
 });
@@ -85,6 +86,43 @@ test("a contest that ended or moved is no task for the student", () => {
   assert.deepEqual(setupPhase(last, 11, passed(10), "contest"), {
     active: true, label: "Cannot continue", variant: "error",
   });
-  assert.equal(setupPhase(last, 11, passed(10), true).label, "Must fix");
+  assert.equal(setupPhase(last, 11, passed(10), "device").label, "Must fix");
   assert.equal(setupPhase({ start: 1, end: 3 }, 11, passed(10), "contest").label, "Complete");
+});
+
+const ENDED = blockedMessage({ kind: "ended" });
+const TOO_EARLY = blockedMessage({ kind: "too_early", opensInMs: 60_000 });
+const DEVICE = "Restricted applications: OBS Studio is running.";
+const block = (policyBlock, entryBlockedMessage = null, reviewOnScreen = false) =>
+  entryBlock({ policyBlock, entryBlockedMessage, reviewOnScreen });
+test("a contest that ended or moved blocks by itself, whichever way the page learns it", () => {
+  // The server's answer at entry sets both; the clock at the start only the first;
+  // the poll during setup only the second.
+  for (const [policyBlock, message] of [
+    [ENDED, ENDED], [TOO_EARLY, TOO_EARLY], [ENDED, null], [TOO_EARLY, null], [null, ENDED], [null, TOO_EARLY],
+  ]) {
+    const { by, reason } = block(policyBlock, message);
+    assert.equal(by, "contest");
+    assert.equal(reason, policyBlock ?? message);
+    assert.equal(setupPhase({ start: 10, end: 12 }, 11, passed(10), by).label, "Cannot continue");
+  }
+});
+test("anything else is for the student to fix, and nothing blocks without a reason", () => {
+  assert.equal(block(DEVICE).by, "device");
+  assert.equal(block("Unable to validate contest entry window.").by, "device");
+  assert.deepEqual(block(null), { by: null, reason: null, shownIn: null, retryInBanner: false });
+  assert.equal(setupPhase({ start: 10, end: 12 }, 11, passed(10), block(DEVICE).by).label, "Must fix");
+});
+test("the reason stands in one place, with a retry only where it can help", () => {
+  const at = (...given) => {
+    const { shownIn, retryInBanner } = block(...given);
+    return [shownIn, retryInBanner];
+  };
+  // The review has a retry of its own, so the page's banner is not there as well.
+  assert.deepEqual(at(DEVICE, null, true), ["review", false]);
+  assert.deepEqual(at(DEVICE), ["banner", true]);
+  assert.deepEqual(at(ENDED, ENDED), ["banner", false]);
+  assert.deepEqual(at(TOO_EARLY, TOO_EARLY), ["banner", false]);
+  // Without a block from entry the step's card tells it, with its countdown or way home.
+  assert.deepEqual(at(null, ENDED), ["card", false]);
 });
