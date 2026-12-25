@@ -349,7 +349,7 @@ export default function HomePage() {
         // (restricted apps are advisory on macOS) and the real keyboard
         // permission. This scan only fills checks the report has not reached
         // yet and refreshes what it measured, without changing severity,
-        // overwriting it made a row flip between "needs action" and advisory,
+        // overwriting it made a row flip between "must fix" and advisory,
         // and reported keyboard lockdown as passed without Accessibility.
         const supported =
           snapshot.platform &&
@@ -982,8 +982,8 @@ export default function HomePage() {
           "Organizer rejected the previous resume request.";
       } else if (resumeRequestStatus === "EXPIRED") {
         statusText = "Previous resume request expired. Submit again to rejoin.";
-      } else if (mode === "hydrate") {
-        statusText = "Stored session verified.";
+      } else if (mode === "hydrate" && live.phase !== "ended") {
+        statusText = "Your contest is saved. You can go back in.";
       }
       try {
         localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(withResume));
@@ -1390,6 +1390,7 @@ export default function HomePage() {
           isOpen={true}
           onClose={() => setActiveResolveModal(null)}
           checkKey={activeResolveModal}
+          advisory={readiness[activeResolveModal as keyof ReadinessState] === "warn"}
           theme={theme}
           telemetry={telemetryQuery}
           onOpenSettings={() => {

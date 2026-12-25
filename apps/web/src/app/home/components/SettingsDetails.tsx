@@ -343,7 +343,7 @@ export function SettingsPermissions({
             <PermissionLine
               label="Camera"
               status={readiness.camera}
-              description="Used for identity and camera checks during a proctored contest."
+              description="Used for the camera checks during a proctored contest."
             />
             <PermissionLine
               label="Microphone"
@@ -617,8 +617,8 @@ export function SettingsAbout() {
             About AMS Access
           </Heading>
           <Text type="supporting">
-            AMS Access helps verify your identity, check your device, and keep the contest
-            environment ready before and during your contests.
+            AMS Access checks your device and camera, and keeps the contest environment ready before
+            and during your contests.
           </Text>
         </VStack>
         <MetadataList>

@@ -234,7 +234,7 @@ test("readiness rows expose actual outcome visibly, not only in aria labels", ()
   const { ReadinessItem } = component("./ReadinessPanel.tsx");
   for (const [status, label] of [
     ["ok", "Passed"],
-    ["fail", "Needs action"],
+    ["fail", "Must fix"],
     ["warn", "Warning"],
     ["unavailable", "Not verified"],
     ["checking", "Checking"],
@@ -303,6 +303,98 @@ test("declined and expired decisions retain help independently of message wordin
       );
     }
   }
+});
+
+function sessionPanel(props) {
+  const { SessionActionsPanel } = component("./SessionActionsPanel.tsx");
+  return SessionActionsPanel({
+    activeSession: { id: "s", contest_id: "contest" },
+    onResume() {},
+    resumeBusy: false,
+    resumeStatus: null,
+    resumeVerification: "verified",
+    sessionsError: null,
+    theme: "light",
+    ...props,
+  });
+}
+
+test("Resume is the main button only when pressing it goes back in", () => {
+  const session = (status) => ({
+    id: "s",
+    contest_id: "contest",
+    resume_request_status: status,
+  });
+  const resume = (props) => nodes(sessionPanel(props)).find((node) => node.type === "Button").props;
+  for (const activeSession of [session(), session("APPROVED"), session("CONSUMED")]) {
+    const button = resume({ activeSession });
+    assert.equal(button.label, "Resume Active Session");
+    assert.equal(button.isDisabled, false);
+    assert.equal(button.variant, "primary");
+  }
+  for (const [name, props] of [
+    ["pending approval", { activeSession: session("PENDING") }],
+    ["declined", { activeSession: session("REJECTED") }],
+    ["expired", { activeSession: session("expired") }],
+    ["still checking", { resumeVerification: "checking" }],
+    ["busy", { resumeBusy: true }],
+    ["not confirmed", { resumeVerification: "invalid" }],
+    [
+      "retry, beside help",
+      {
+        resumeVerification: "retryable",
+        resumeStatus: "Your saved session could not be verified.",
+      },
+    ],
+  ])
+    assert.equal(resume(props).variant, "secondary", name);
+  // Retrying is the main button when there is nothing else to press.
+  const only = nodes(sessionPanel({ resumeVerification: "retryable" })).filter(
+    (node) => node.type === "Button"
+  );
+  assert.deepEqual(
+    only.map((node) => [node.props.label, node.props.variant]),
+    [["Retry verification", "primary"]]
+  );
+});
+
+test("Home shows no recovery section when there is nothing to resume", () => {
+  const nothing = { activeSession: null, resumeVerification: "none" };
+  assert.equal(sessionPanel(nothing), null);
+  // Anything there is to say still has its section.
+  for (const props of [
+    { sessionsError: "Could not refresh sessions." },
+    { resumeStatus: "Stored active session has expired.", resumeVerification: "invalid" },
+  ])
+    assert.equal(sessionPanel({ ...nothing, ...props }).props["aria-label"], "Session recovery");
+});
+
+test("the app check says must fix only when the open apps block entry", () => {
+  const { ResolveModal } = component("./ResolveModal.tsx", {
+    react: {
+      useState: (value) => [value, () => {}],
+      useEffect() {},
+      useMemo: (compute) => compute(),
+      useRef: (value) => ({ current: value }),
+      useCallback: (fn) => fn,
+    },
+    "./utils": { getThemeColors: () => ({}) },
+    "@/app/session/contest/restricted-apps": { appList: String, trayHint: () => null },
+  });
+  const text = (advisory) =>
+    JSON.stringify(
+      ResolveModal({
+        isOpen: true,
+        onClose() {},
+        checkKey: "restrictedApps",
+        advisory,
+        theme: "light",
+        telemetry: { processes: { clean: false, found: ["obs"] } },
+      })
+    );
+  assert.match(text(false), /"Must fix"/);
+  assert.doesNotMatch(text(true), /Must fix/);
+  assert.match(text(true), /"Warning"/);
 });
 
 function entryFeedbackHarness(onPreflight) {

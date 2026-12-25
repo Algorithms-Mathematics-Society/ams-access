@@ -31,14 +31,23 @@ export function formatHandle(raw: string): string {
     .trim();
 }
 
+/** `XXXX-XXXX-XXXX`, hyphens included. */
+export const PASSWORD_LENGTH = 14;
+
+/** A password as it is issued, inside a pasted line such as `Password: ...`. */
+const ISSUED_PASSWORD = /(?:^|[^A-Z0-9-])([A-Z0-9]{4}(?:-[A-Z0-9]{4}){2})(?![A-Z0-9-])/;
+
 /** `XXXX-XXXX-XXXX`. Unchanged: the server still issues this format, and a
  * field that reshaped it into something else would reject every real password.
+ *
+ * Letters pasted in front of it, such as a label, are not part of it.
  *
  * Anything past twelve characters is dropped rather than
  * sent for the server to reject with a message that would not say which
  * character was extra. */
 export function formatPassword(raw: string): string {
-  const body = raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const text = raw.toUpperCase();
+  const body = (ISSUED_PASSWORD.exec(text)?.[1] ?? text).replace(/[^A-Z0-9]/g, "");
   const groups: string[] = [];
   for (let index = 0; index < body.length && groups.length < 3; index += 4) {
     groups.push(body.slice(index, index + 4));

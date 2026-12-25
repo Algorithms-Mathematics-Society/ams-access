@@ -100,7 +100,11 @@ test("only a failure to reach the server is described as a connection problem", 
     const message = resultsErrorMessage(Object.assign(Error("x"), { status }));
     assert.doesNotMatch(message, /connection/i);
     assert.match(message, /try again|refresh/i);
-    assert.match(message, /last successful update/);
+    assert.doesNotMatch(message, /last successful update/);
+    assert.equal(
+      resultsErrorMessage(Object.assign(Error("x"), { status }), true),
+      `${message} Any results below are from the last successful update.`
+    );
     assert.doesNotMatch(message, /\u2014/);
   }
 });
@@ -108,6 +112,6 @@ test("only a failure to reach the server is described as a connection problem", 
 test("the results page loads through the fallback", () => {
   const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
   assert.match(page, /loadForSession\(/);
-  assert.match(page, /resultsErrorMessage\(caught\)/);
+  assert.match(page, /resultsErrorMessage\(caught, /);
   assert.doesNotMatch(page, /function resolveSessionId/);
 });

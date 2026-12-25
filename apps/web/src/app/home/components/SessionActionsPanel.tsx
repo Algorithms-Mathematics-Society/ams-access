@@ -54,14 +54,15 @@ export function SessionActionsPanel({
 
   const hasQuietEmptyState =
     !activeSession && !resumeBusy && !resumeChecking && !sessionsError && !resumeStatus;
+  if (hasQuietEmptyState) return null;
 
-  if (hasQuietEmptyState) {
-    return (
-      <VStack as="section" aria-label="Session recovery" gap={0}>
-        <Text type="supporting">No active session to resume.</Text>
-      </VStack>
-    );
-  }
+  const helpOffered = resumeFailed || resumeRequestPending || approvalUnavailable;
+  // Declined and expired requests stay quieter: pressing only asks again.
+  const goesBackIn =
+    resumeVerified &&
+    !approvalUnavailable &&
+    !["PENDING", "REJECTED", "EXPIRED"].includes(requestStatus ?? "");
+  const resumeIsMain = !resumeButtonDisabled && (goesBackIn || !helpOffered);
 
   return (
     <VStack
@@ -135,7 +136,7 @@ export function SessionActionsPanel({
             onClick={onResume}
             isDisabled={resumeButtonDisabled}
             isLoading={resumeBusy || resumeChecking}
-            variant="secondary"
+            variant={resumeIsMain ? "primary" : "secondary"}
             icon={<Icon icon={Play} size="sm" />}
             tooltip={
               !activeSession
@@ -145,9 +146,7 @@ export function SessionActionsPanel({
                   : undefined
             }
           />
-          {(resumeFailed || resumeRequestPending || approvalUnavailable) && (
-            <Button label="Get help rejoining" onClick={() => setHelpOpen(true)} />
-          )}
+          {helpOffered && <Button label="Get help rejoining" onClick={() => setHelpOpen(true)} />}
         </HStack>
       </HStack>
       {requestTime && activeSession?.resume_request_id && (

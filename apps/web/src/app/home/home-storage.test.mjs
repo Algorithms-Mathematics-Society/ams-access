@@ -398,6 +398,33 @@ test("unknown approval state keeps saved pending request and blocks entry", asyn
   assert.equal(h.state.session.resume_request_status, "PENDING");
   assert.equal(h.state.verification, "retryable");
 });
+const SAVED = "Your contest is saved. You can go back in.";
+test("Home says the contest is saved only when the candidate can go back in", async () => {
+  const running = { uid: "saved", contest_uid: "contest", status: "active", phase: "running" };
+  const message = async (request, options = {}, mode = "hydrate") => {
+    const h = validationHarness({ live: running, ...options });
+    h.context.latestResumeRequest = async () => request && { uid: "request", ...request };
+    await h.validate(mode);
+    return h.state.status;
+  };
+  assert.equal(await message(null), SAVED);
+  assert.equal(await message({ status: "approved" }), SAVED);
+  assert.equal(await message({ status: "consumed" }), SAVED);
+  assert.equal(await message(null, { writeDenied: true }), `${SAVED} ${STORAGE_FULL_NOTE}`);
+  // The panel shows statuses with these words as errors; this one is not.
+  assert.doesNotMatch(SAVED, /rejected|expired|failed|not found|mismatch|could not/i);
+
+  for (const [name, status] of [
+    ["waiting for approval", await message({ status: "pending" })],
+    ["declined", await message({ status: "rejected" })],
+    ["approval expired", await message({ status: "expired" })],
+    ["contest over", await message(null, { live: { ...running, phase: "ended" } })],
+    ["submitted", await message(null, { live: { ...running, status: "submitted" } })],
+    ["server not reached", await message(null, { error: new TypeError("offline") })],
+    ["already going back in", await message(null, {}, "resume")],
+  ])
+    assert.doesNotMatch(status ?? "", /go back in/, name);
+});
 test("a full device keeps its recovery record and still lets a confirmed session resume", async () => {
   const h = validationHarness({ writeDenied: true });
   const before = h.state.stored;

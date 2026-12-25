@@ -51,6 +51,7 @@ function ResultsView({ contestId }: { contestId: string }) {
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const requestVersion = useRef(0);
   const inFlight = useRef(false);
+  const resultsShown = useRef(false);
 
   const fetchResults = useCallback(async () => {
     if (inFlight.current) return;
@@ -94,6 +95,7 @@ function ResultsView({ contestId }: { contestId: string }) {
       const [index, problemRows] = loaded;
       setContestTitle(index.title);
       setRows(problemRows);
+      resultsShown.current = true;
       setUpdatedAt(new Date());
     } catch (caught) {
       if (version !== requestVersion.current) return;
@@ -103,7 +105,7 @@ function ResultsView({ contestId }: { contestId: string }) {
         router.push("/login");
         return;
       }
-      setError(resultsErrorMessage(caught));
+      setError(resultsErrorMessage(caught, resultsShown.current));
     } finally {
       if (version === requestVersion.current) {
         inFlight.current = false;

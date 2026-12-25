@@ -18,6 +18,8 @@ interface ResolveModalProps {
   isOpen: boolean;
   onClose: () => void;
   checkKey: string | null;
+  /** The check is a warning here: it does not keep the candidate out. */
+  advisory?: boolean;
   theme: "dark" | "light";
   telemetry?: TelemetryQueryState;
   onOpenSettings?: () => void;
@@ -39,7 +41,11 @@ function formatValue(value: unknown, fallback = "Not available") {
   return String(value);
 }
 
-function buildFlow(checkKey: string, telemetry?: TelemetryQueryState): ResolveFlow {
+function buildFlow(
+  checkKey: string,
+  telemetry?: TelemetryQueryState,
+  advisory = false
+): ResolveFlow {
   const processes = telemetry?.processes;
   const network = telemetry?.network;
   const platform = telemetry?.platform;
@@ -78,7 +84,9 @@ function buildFlow(checkKey: string, telemetry?: TelemetryQueryState): ResolveFl
             value: processes
               ? processes.clean
                 ? "No restricted apps found"
-                : "Needs action"
+                : advisory
+                  ? "Warning"
+                  : "Must fix"
               : "Unknown",
           },
         ],
@@ -260,6 +268,7 @@ export function ResolveModal({
   isOpen,
   onClose,
   checkKey,
+  advisory,
   theme,
   telemetry,
   onOpenSettings,
@@ -271,8 +280,8 @@ export function ResolveModal({
   const [helpOpen, setHelpOpen] = useState(false);
   const c = getThemeColors(theme);
   const flow = useMemo(
-    () => (checkKey ? buildFlow(checkKey, telemetry) : null),
-    [checkKey, telemetry]
+    () => (checkKey ? buildFlow(checkKey, telemetry, advisory) : null),
+    [checkKey, telemetry, advisory]
   );
 
   if (!isOpen || !checkKey || !flow) return null;

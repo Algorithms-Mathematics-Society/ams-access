@@ -240,7 +240,7 @@ export const ReadinessItem = memo(function ReadinessItem({
     status === "ok"
       ? "Passed"
       : status === "fail"
-        ? "Needs action"
+        ? "Must fix"
         : status === "warn"
           ? "Warning: review contest requirements"
           : status === "unavailable"

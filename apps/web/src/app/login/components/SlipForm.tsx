@@ -12,7 +12,7 @@ import { IconButton } from "@astryxdesign/core/IconButton";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 
-import { formatHandle, formatPassword, HANDLE_SUFFIX } from "./slip-format";
+import { formatHandle, formatPassword, HANDLE_SUFFIX, PASSWORD_LENGTH } from "./slip-format";
 import styles from "../login.module.css";
 
 export function SlipForm({
@@ -118,13 +118,20 @@ export function SlipForm({
               className={styles.fieldInput}
               style={passwordVisible ? { fontFamily: "var(--font-mono), monospace" } : undefined}
               value={password}
-              onChange={(event) => setPassword(formatPassword(event.target.value))}
+              // No maxLength: it would cut a pasted password that has a space
+              // in front before formatPassword can drop that space.
+              onChange={(event) => {
+                const { inputType } = event.nativeEvent as InputEvent;
+                const next = event.target.value;
+                // A key pressed inside a full password must not push its last letter out.
+                if (inputType === "insertText" && next.length > PASSWORD_LENGTH) return;
+                setPassword(formatPassword(next));
+              }}
               placeholder="Enter your password"
               autoComplete="off"
               autoCapitalize="characters"
               autoCorrect="off"
               spellCheck={false}
-              maxLength={14}
               aria-describedby={["login-password-help", errorDescription].filter(Boolean).join(" ")}
               aria-invalid={invalidField === "password" || undefined}
               required
