@@ -1,4 +1,4 @@
-# AMS Access 6.1.1
+# AMS Access 6.1.2
 
 Windows, Linux and macOS. Check the SHA-256 of your installer against the
 `SHA256SUMS-*.txt` file for your platform before running it.
@@ -6,9 +6,30 @@ Windows, Linux and macOS. Check the SHA-256 of your installer against the
 On Windows the installer is unsigned, so SmartScreen may show "Windows
 protected your PC". Choose **More info**, then **Run anyway**.
 
-6.1.1 repairs faults that practice exams on real laptops have shown. **On Linux,
-please install it:** with some cameras 6.1.0 could close during setup. Install it
-by hand, as before. The app does not announce it by itself.
+6.1.2 makes the exam room steadier when the connection or the camera fails. Install
+it by hand, as before. The app does not announce it by itself.
+
+## New in 6.1.2
+
+- When the exam server cannot be reached, you can go on writing. A line above the
+  editor says that your code is kept on this computer, when to submit, and to ask an
+  invigilator if it lasts.
+- When the server refuses one saved draft, the other problems are still saved.
+- A correction of the problem text that comes while the exam loads is shown.
+- A camera that stops sending pictures is called that. You are no longer asked to
+  change your position.
+- A camera that another program was using is tried again by itself.
+- Photos that are due while you have no connection are kept until the app closes, up
+  to six of them, and sent when the connection is back.
+- When staff let you continue without a camera, or past another check, it works
+  while you wait at that step. You do not have to start again.
+- The picture of the face check is no longer written to your disk, and pictures that
+  older versions left there are removed.
+- Leaving the exam once is one entry for the staff, with the time at which it
+  happened, in the same way on Windows, Linux and macOS.
+- Several repairs in the protection of the exam and of the app's own updates.
+
+# Also in this release: 6.1.1
 
 ## New in 6.1.1
 
