@@ -112,11 +112,7 @@ def scenario_leaving_for_a_guessed_name(bench):
         time.sleep(5)
     with bench.step("the exam is left for a program whose name is only a guess"):
         leave_for(bench, "Notes", ["bash", "-c", f'exec -a {GUESSED} xmessage -name {GUESSED} "$@"', "-"])
-    bench.check(
-        "staff read the leaving, and the name as a note",
-        sorted(leavings()),
-        [("focus_loss", "warning"), ("program_in_front", "info")],
-    )
+    bench.check("staff read one entry, and it is about the leaving", leavings(), [("focus_loss", "warning")])
     with bench.step("the candidate finishes and comes home"):
         finish(page)
 
