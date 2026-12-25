@@ -13,19 +13,20 @@
   --access-brand-ink: #000000;
 }
 
-/* The name in a header: the height of the text beside it, not of a title. */
+/* The name alone, a little taller than the text beside it. */
 .logo {
-  width: calc(var(--spacing-8) * 3);
-  aspect-ratio: 351 / 82;
+  width: calc(var(--spacing-8) * 2.5);
+  aspect-ratio: 262 / 76;
   mask: url(/brand/access-logo.svg) center / contain no-repeat;
   -webkit-mask: url(/brand/access-logo.svg) center / contain no-repeat;
 }
 
 .mark {
   width: var(--spacing-8);
-  aspect-ratio: 152 / 136;
-  mask: url(/brand/access-mark.svg) center / contain no-repeat;
-  -webkit-mask: url(/brand/access-mark.svg) center / contain no-repeat;
+  aspect-ratio: 1;
+  /* The small cut: at 32px every edge falls on a whole pixel. */
+  mask: url(/brand/access-mark-small.svg) center / contain no-repeat;
+  -webkit-mask: url(/brand/access-mark-small.svg) center / contain no-repeat;
 }
 
 .wordmark {

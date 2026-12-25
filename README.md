@@ -9,7 +9,7 @@ The contestant desktop app: Tauri/Rust native controls with a Next.js static fro
 - [Release and packaging](RELEASE.md)
 - [Known Linux camera issue and verification](LINUX-CAMERA.md)
 
-The candidate UI uses Astryx and Geist with a shared monochrome spire brand.
+The candidate UI uses Astryx and Geist with a shared monochrome brand.
 Current behavior and development commands are documented above. Historical
 reconciliation and native implementation reviews are records of earlier work,
 not instructions to use a particular machine's checkout or a current test pass.

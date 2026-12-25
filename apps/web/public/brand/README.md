@@ -1,37 +1,31 @@
-# Access spire assets
+# Access brand assets
 
 Current UI usage and visual rules: [DESIGN.md](../../../../DESIGN.md) and
 [UI.md](../../UI.md).
 
-Sources: the supplied `Logo system/Brand guidelines.pdf` (October 2026),
-`1  PRIMARY HORIZONTAL.png`, and these Figma references:
+Source: the [Figma logo pages](https://www.figma.com/design/FEhbQ0cMnzcStGfBK1K2pb/).
+The logo is the name alone. The symbol, Opening, is a line that widens into the
+whole screen: panels 8, 16 and 32 wide, gaps 6, corners 8, on a 68 unit square.
 
-- [Logo system](https://www.figma.com/design/FEhbQ0cMnzcStGfBK1K2pb/Untitled?node-id=19-27)
-- [Sized assets](https://www.figma.com/design/FEhbQ0cMnzcStGfBK1K2pb/Untitled?node-id=20-294)
+| File | Use |
+| --- | --- |
+| `access-logo.svg` | the name in headers |
+| `access-mark-small.svg` | the symbol at 32px; every edge is on a whole pixel |
+| `access-mark.svg` | the symbol at 64px and above, as in the startup intro |
+| `access-wordmark.svg` | the name below the symbol in the startup intro |
 
-The SVGs retain the PDF's original spire and Geist Semibold letter outlines.
-Their view boxes include the required clear space. The UI uses black in light
-mode and white in dark mode. Do not stretch, outline, recolor or add effects.
-The horizontal logo renders at a wordmark cap height above the 24px minimum;
-use the standalone mark for compact placements.
+View boxes include the clear space. The UI uses black in light mode and white in
+dark mode. Do not stretch, outline, recolor or add effects.
 
-`apps/desktop/app-icon.svg` uses the square black tile and white spire from
-Figma's `app-icon-1024` design. Regenerate native icons from the repository root:
-
-```sh
-pnpm --filter @ams/desktop exec tauri icon app-icon.svg
-```
-
-The browser icon and Apple touch icon use the same desktop artwork.
-
-`access-wordmark.svg` isolates the unchanged Geist letter path from
-`access-logo.svg` for the stacked startup composition. `StartupAnimation.tsx`
-references the supplied `Logo system/Startup_animation.mp4` and keeps its
-monochrome mark/wordmark/tagline, with growth anchored at the top of the spire.
-The MP4 itself is not bundled in the app.
+`apps/desktop/app-icon.svg` is the square black tile with the white symbol.
+`pnpm --filter @ams/desktop exec tauri icon app-icon.svg` makes the Store, Square,
+Android and iOS images from it. These files are drawn separately and must be put
+back after that command: `icon.ico` (16, 24, 32 and 48px drawn on whole pixels),
+`icon.icns` (rounded plate with the margin macOS expects), `icon.png`, `32x32.png`,
+`64x64.png`, `128x128.png` and `128x128@2x.png` (rounded tile).
 
 Windows embeds `src-tauri/icons/icon.ico` in the app executable. `build.rs`
 tracks that file so icon-only updates invalidate Cargo's cached resource.
 NSIS installer/uninstaller icons explicitly use the same ICO; MSI uses the
 bundle icon and MSIX copies the generated Store/Square PNGs. Rebuild installers
-after regenerating artwork: existing EXE/MSI/MSIX files retain their old icons.
+after changing artwork: existing EXE/MSI/MSIX files retain their old icons.

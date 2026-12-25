@@ -1,5 +1,10 @@
 # Astryx UI update
 
+## 2026-12-25
+
+- Replaced the spire with the Opening symbol in the app icons, the exam bar, the
+  compact header and the startup intro. Other headers now show the name alone.
+
 ## 2026-10-20
 
 - Added the supplied startup composition to Welcome with the spire growing
