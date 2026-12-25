@@ -62,9 +62,10 @@ impl Run {
             .is_ok()
     }
 
-    /// Everything that waits, one body for each batch.
+    /// Everything that waits, one body for each batch, the oldest first: the app
+    /// takes the files as the disk lists them, and every disk does that in its way.
     fn upload(&self) -> Vec<Value> {
-        let mut bodies = Vec::new();
+        let mut bodies: Vec<Value> = Vec::new();
         while let Some(batch) = self
             .store
             .next_batch(&self.session, 200, MAX_BATCH_BYTES)
@@ -73,6 +74,7 @@ impl Run {
             bodies.push(serde_json::from_slice(&batch.body).unwrap());
             self.store.acknowledge(&self.session, &batch).unwrap();
         }
+        bodies.sort_by_key(|body| body["events"][0]["ts"].as_u64());
         bodies
     }
 }

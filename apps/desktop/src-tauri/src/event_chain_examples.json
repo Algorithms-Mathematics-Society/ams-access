@@ -305,40 +305,6 @@
         {
           "events": [
             {
-              "detail": "",
-              "evidence": {
-                "client_event_id": "45db3fc8128898125a4da67a7728456b59730a39d276b9ff13aa48a16c668f90",
-                "client_seq": 0
-              },
-              "hash": "45db3fc8128898125a4da67a7728456b59730a39d276b9ff13aa48a16c668f90",
-              "kind": "app_started",
-              "occurred_at": "2026-12-23T04:33:21.000Z",
-              "prev_hash": "0404040404040404040404040404040404040404040404040404040404040404",
-              "seq": 0,
-              "stream": "violation",
-              "ts": 1798000401000
-            },
-            {
-              "detail": "",
-              "evidence": {
-                "client_event_id": "f91eb041bee57356a9f9fd98d4ebed849a04e2037e6f28648f2d977e97b17118",
-                "client_seq": 1,
-                "displays": 2,
-                "names": ["b", "a"]
-              },
-              "hash": "f91eb041bee57356a9f9fd98d4ebed849a04e2037e6f28648f2d977e97b17118",
-              "kind": "display_added",
-              "occurred_at": "2026-12-23T04:33:22.000Z",
-              "prev_hash": "45db3fc8128898125a4da67a7728456b59730a39d276b9ff13aa48a16c668f90",
-              "seq": 1,
-              "stream": "proctoring",
-              "ts": 1798000402000
-            }
-          ]
-        },
-        {
-          "events": [
-            {
               "detail": "another window",
               "evidence": {
                 "client_event_id": "b344cfd824bb1a21566ae6ba9ba7d055c5ab3d30a07bd9341bf5519b2785ba10",
@@ -367,6 +333,40 @@
               "seq": 1,
               "stream": "proctoring",
               "ts": 1798000302000
+            }
+          ]
+        },
+        {
+          "events": [
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "45db3fc8128898125a4da67a7728456b59730a39d276b9ff13aa48a16c668f90",
+                "client_seq": 0
+              },
+              "hash": "45db3fc8128898125a4da67a7728456b59730a39d276b9ff13aa48a16c668f90",
+              "kind": "app_started",
+              "occurred_at": "2026-12-23T04:33:21.000Z",
+              "prev_hash": "0404040404040404040404040404040404040404040404040404040404040404",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798000401000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "f91eb041bee57356a9f9fd98d4ebed849a04e2037e6f28648f2d977e97b17118",
+                "client_seq": 1,
+                "displays": 2,
+                "names": ["b", "a"]
+              },
+              "hash": "f91eb041bee57356a9f9fd98d4ebed849a04e2037e6f28648f2d977e97b17118",
+              "kind": "display_added",
+              "occurred_at": "2026-12-23T04:33:22.000Z",
+              "prev_hash": "45db3fc8128898125a4da67a7728456b59730a39d276b9ff13aa48a16c668f90",
+              "seq": 1,
+              "stream": "proctoring",
+              "ts": 1798000402000
             }
           ]
         }
