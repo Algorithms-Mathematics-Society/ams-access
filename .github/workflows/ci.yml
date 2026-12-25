@@ -159,6 +159,13 @@ jobs:
           # And the settings of the lockdown as a new user without administrator rights.
           AMS_TEST_NORMAL_USER: "1"
 
+      # They change the firewall and the desktop settings, or end programs, so each
+      # runs in a container of its own. The file says which, and where the rest runs.
+      - name: Tests that need a computer of their own
+        if: matrix.platform == 'ubuntu-22.04'
+        timeout-minutes: 20
+        run: node scripts/system-tests/linux/ignored-tests.mjs
+
   web-tests:
     runs-on: ubuntu-latest
     name: Web tests
