@@ -323,6 +323,20 @@ mod tests {
     fn a_program_that_would_miss_a_library_is_noticed() {
         assert!(finds_its_libraries(&std::env::current_exe().unwrap()));
         assert!(!finds_its_libraries(Path::new("/gone")));
+        // The same length, so the program is in order but for the name.
+        let mut program = std::fs::read("/bin/true").unwrap();
+        let (there, gone) = (b"libc.so.6\0", b"libq.so.9\0");
+        let at = program
+            .windows(there.len())
+            .position(|part| part == there)
+            .unwrap();
+        program[at..at + gone.len()].copy_from_slice(gone);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("program");
+        std::fs::write(&path, program).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        assert!(!finds_its_libraries(&path));
     }
 
     #[test]

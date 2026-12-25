@@ -2554,6 +2554,9 @@ mod tests {
         assert_eq!(same(&["192.0.2.10"], dns), Ok(false));
         let more = ["192.0.2.10", "2001:db8::10", "203.0.113.66"];
         assert_eq!(same(&more, dns), Ok(false));
+        // One more DNS server.
+        let more = ["192.0.2.10", "2001:db8::10", "9.9.9.9", "1.1.1.1"];
+        assert_eq!(same(&more, &["9.9.9.9", "1.1.1.1"]), Ok(false));
         // The same address, but open on every port.
         assert_eq!(
             same(&["192.0.2.10", "2001:db8::10", "9.9.9.9"], &[]),
