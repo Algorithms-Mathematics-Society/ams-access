@@ -32,7 +32,7 @@ function open() {
   }, mod.exports);
   return mod.exports;
 }
-const { parseDescription, loadMath } = open();
+const { enhanceSampleBlocks, parseDescription, loadMath } = open();
 await loadMath();
 
 /** The HTML with every formula written as [its letters and digits]. */
@@ -119,13 +119,27 @@ test("what worked before still does", () => {
   assert.equal(shown("$a$$b$"), "<p>[a][b]</p>");
 });
 
-test("the markdown is sanitised before formulas return, and each formula on its own", () => {
+test("the sanitiser is the last step, after formulas, code and Copy buttons", () => {
   sanitized = [];
-  parseDescription("<img src=x onerror=alert(1)> \\$5 $n$");
-  assert.equal(sanitized.length, 2);
-  assert.match(sanitized[0], /^<span class="katex/);
-  assert.match(sanitized[1], /onerror/);
-  assert.doesNotMatch(sanitized[1], /katex/);
+  const html = parseDescription("<img src=x onerror=alert(1)> \\$5 $n$ `x`");
+  assert.equal(sanitized.at(-1), html);
+  assert.match(html, /onerror.*\$5 <span class="katex.*<code>x<\/code>/);
+  const samples = enhanceSampleBlocks("<pre><code>1</code></pre>", null);
+  assert.equal(sanitized.at(-1), samples);
+  assert.match(samples, /<button[^>]*>Copy<\/button><pre><code>1<\/code><\/pre>/);
+});
+
+test("an attribute has what the author wrote, and no element", () => {
+  assert.equal(
+    parseDescription("![at \\$5 for `x` or $a < b$](a.png)"),
+    '<p><img src="a.png" alt="at $5 for `x` or $a &lt; b$"></p>\n'
+  );
+  // As older WebKit writes it back.
+  const title = '<a title="<pre><code>1</code></pre>">x</a>';
+  assert.equal(
+    enhanceSampleBlocks(title, null),
+    '<a title="&lt;pre&gt;&lt;code&gt;1&lt;/code&gt;&lt;/pre&gt;">x</a>'
+  );
 });
 
 test("a statement of unclosed dollars is read quickly", () => {

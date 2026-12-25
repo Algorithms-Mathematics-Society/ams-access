@@ -16,7 +16,7 @@ import {
 } from "./proctor-signal.ts";
 import { LEGACY_STORAGE_KEY, ViolationQueue } from "../../../lib/violation-queue-core.ts";
 import { createBlockedAppIncidents } from "./blocked-app-incidents.ts";
-import { createFocusLeave } from "./focus-leave.ts";
+import { createFocusLeave, NATIVE_WORD_MS } from "./focus-leave.ts";
 import { createStaffEvents } from "../../../lib/staff-events.ts";
 import {
   createAllowances,
@@ -137,6 +137,7 @@ const screens = (c, sittingOverRef, { told = [], store = memory(), grants = [] }
   serverNow: () => 0,
   staffEvents: staffFor(c),
   setMonitorCount: (count) => told.push(count),
+  setCameraWaived() {},
   setInterval: () => 1,
   clearInterval() {},
   window: { __TAURI__: c.bridge },
@@ -236,7 +237,7 @@ for (const over of [true, false]) {
     const c = channels();
     const { listeners } = leaveRoom(c);
     listeners.blur();
-    t.mock.timers.tick(1_500);
+    t.mock.timers.tick(NATIVE_WORD_MS);
     assert.deepEqual(
       [...c.native, ...c.queued],
       over ? [] : [["log_proctoring_event", "focus_loss"]]
@@ -245,15 +246,15 @@ for (const over of [true, false]) {
     const known = channels();
     const second = leaveRoom(known);
     second.listeners.blur();
-    second.listeners.native({ kind: "focus_loss" });
+    second.listeners.native({ kind: "exam_left", leaving: "a1", since_ms_ago: 20, ms_ago: 5 });
     t.mock.timers.tick(60_000);
     assert.deepEqual([...known.native, ...known.queued], []);
     // It noticed, but its record would never be sent.
     const alone = channels();
     const third = leaveRoom(alone, { armed: false });
     third.listeners.blur();
-    third.listeners.native({ kind: "focus_loss" });
-    t.mock.timers.tick(1_500);
+    third.listeners.native({ kind: "exam_left", leaving: "a1", since_ms_ago: 20, ms_ago: 5 });
+    t.mock.timers.tick(NATIVE_WORD_MS);
     assert.equal(alone.native.length, over ? 0 : 1);
   });
 

@@ -773,13 +773,19 @@ impl EventStore {
                     continue;
                 }
                 let mut bytes = fs::read(&path)?;
-                if redact_thumbnails_in_place(&mut bytes) {
-                    let original = bytes.len() as u64;
-                    fs::write(&path, &bytes)?;
-                    debug_assert_eq!(fs::metadata(&path)?.len(), original);
-                    sync_directory(path.parent().expect("spool parent"))?;
-                    redacted += 1;
+                let changed = redact_thumbnails_in_place(&mut bytes);
+                if changed.is_empty() {
+                    continue;
                 }
+                // Only the images, in the file as it is. Emptied and written
+                // again, it would lose its unsent events to a power cut.
+                let mut file = OpenOptions::new().write(true).open(&path)?;
+                for part in changed {
+                    file.seek(SeekFrom::Start(part.start as u64))?;
+                    file.write_all(&bytes[part])?;
+                }
+                file.sync_all()?;
+                redacted += 1;
             }
         }
         Ok(redacted)
@@ -1138,15 +1144,15 @@ const REDACTED_MARKER: &[u8] = b"<redacted: thumbnail retention>";
 
 /// Overwrite every `payload.thumbnail` value with a same-length marker.
 ///
-/// Returns whether anything changed. Works on bytes rather than parsed JSON
+/// Returns the places that changed. Works on bytes rather than parsed JSON
 /// for two reasons: a spool is append-only JSONL that may contain a partially
 /// written final line, and re-serialising would change widths. Every offset in
 /// the file survives this untouched.
 ///
 /// JSON strings may not contain a raw quote, so the first unescaped `"` ends
 /// the value; a backslash escape is skipped over rather than counted.
-fn redact_thumbnails_in_place(bytes: &mut [u8]) -> bool {
-    let mut changed = false;
+fn redact_thumbnails_in_place(bytes: &mut [u8]) -> Vec<std::ops::Range<usize>> {
+    let mut changed = Vec::new();
     let mut at = 0usize;
     while let Some(found) = find_subslice(&bytes[at..], THUMBNAIL_KEY) {
         let value_start = at + found + THUMBNAIL_KEY.len();
@@ -1170,7 +1176,7 @@ fn redact_thumbnails_in_place(bytes: &mut [u8]) -> bool {
             for (offset, slot) in bytes[value_start..end].iter_mut().enumerate() {
                 *slot = *REDACTED_MARKER.get(offset).unwrap_or(&b' ');
             }
-            changed = true;
+            changed.push(value_start..end);
         }
         at = end.max(value_start + 1);
     }
@@ -2009,7 +2015,7 @@ mod tests {
         let mut bytes = line.to_vec();
         let before = bytes.len();
 
-        assert!(redact_thumbnails_in_place(&mut bytes));
+        assert_eq!(redact_thumbnails_in_place(&mut bytes).len(), 1);
         assert_eq!(bytes.len(), before, "length must be preserved exactly");
 
         let text = String::from_utf8(bytes.clone()).unwrap();
@@ -2019,7 +2025,7 @@ mod tests {
         serde_json::from_str::<Value>(&text).expect("still valid JSON");
 
         // Idempotent: a second hourly pass must not rewrite the file again.
-        assert!(!redact_thumbnails_in_place(&mut bytes));
+        assert!(redact_thumbnails_in_place(&mut bytes).is_empty());
     }
 
     #[test]
@@ -2027,7 +2033,7 @@ mod tests {
         let mut bytes =
             br#"{"kind":"presence_ok","payload":{"faces":1,"thumbnail":null}}"#.to_vec();
         let original = bytes.clone();
-        assert!(!redact_thumbnails_in_place(&mut bytes));
+        assert!(redact_thumbnails_in_place(&mut bytes).is_empty());
         assert_eq!(bytes, original);
     }
 
@@ -2066,6 +2072,80 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(!text.contains("data:image/jpeg"));
         assert!(text.contains("face_missing"), "the event itself survives");
+    }
+
+    /// The hash of an event is made before it is written. Read back with another
+    /// last digit, an event that nobody touched would not fit its own hash.
+    #[test]
+    fn decimals_come_back_from_the_file_as_they_were() {
+        let fixture = Fixture::new();
+        let store = fixture.store("run");
+        let binding = binding("session");
+        // The same numbers at every run, most with 16 or 17 digits.
+        let mut state = 7_u64;
+        let numbers: Vec<f64> = (0..2000)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                (state >> 11) as f64 / (1_u64 << 53) as f64 * 1000.0
+            })
+            .collect();
+        let payload = json!({ "numbers": numbers });
+        let event = json!({"kind":"face","detail":"","ts":1,"payload":payload});
+        store
+            .append(Some(&binding), EventStream::Proctoring, &event)
+            .unwrap();
+        let body: Value = serde_json::from_slice(&pending(&store, &binding).body).unwrap();
+        let changed = body["events"][0]["evidence"]["numbers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(&numbers)
+            .filter(|(sent, number)| **sent != json!(number))
+            .count();
+        assert_eq!(changed, 0, "of {}", numbers.len());
+        let sent = &pending(&store, &binding).events[0]["evidence"];
+        assert_eq!(crate::payload_digest(sent), crate::payload_digest(&payload));
+    }
+
+    /// The computer can lose power at any moment, so no event may be missing from
+    /// the file even for an instant. Another reader watches it meanwhile.
+    #[test]
+    fn events_stay_in_the_file_while_its_thumbnails_go() {
+        let fixture = Fixture::new();
+        let store = fixture.store("current");
+        let spool = fixture.0.join("bound-events-v1").join("unbound");
+        fs::create_dir_all(&spool).unwrap();
+        let path = spool.join("older-run.jsonl");
+        let image = "Z".repeat(20_000);
+        let lines: String = (0..200)
+            .map(|n| {
+                format!(
+                    r#"{{"kind":"face_missing","seq":{n},"payload":{{"thumbnail":"data:image/jpeg;base64,{image}"}}}}"#
+                ) + "\n"
+            })
+            .collect();
+        fs::write(&path, &lines).unwrap();
+        let later = std::time::SystemTime::now()
+            + std::time::Duration::from_secs(THUMBNAIL_RETENTION_SECS + 60);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    assert_eq!(fs::metadata(&path).unwrap().len(), lines.len() as u64);
+                }
+            });
+            let redacted = store.redact_stale_thumbnails(later);
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(redacted.unwrap(), 1);
+        });
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("data:image/jpeg"));
+        for (n, line) in text.lines().enumerate() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(event["seq"], n);
+        }
     }
 
     #[test]

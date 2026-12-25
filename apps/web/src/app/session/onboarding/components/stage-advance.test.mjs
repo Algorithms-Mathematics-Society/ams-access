@@ -251,8 +251,6 @@ async function restrictedAppsHarness() {
         };
       if (name === "../../support")
         return {
-          API_URL: "https://fixture.invalid",
-          getOrCreateDeviceId: () => "device",
           invoke: (command) => {
             calls.push(command);
             return new Promise((resolve) => nativeReplies.push(resolve));
@@ -264,6 +262,7 @@ async function restrictedAppsHarness() {
         };
       if (name === "../../program-check") return programCheck;
       if (name === "@/lib/program-scan") return programScan;
+      if (name === "../../use-waiver-watch") return { useWaiverWatch() {} };
       return new Proxy({}, { get: (_, key) => key });
     },
     output,

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ENTRY_RETRY_MS,
+  HELD_PHOTOS,
   INTERVAL_MS,
   INTERVAL_PHOTO_QUALITY,
   INTERVAL_PHOTO_WIDTH,
@@ -12,10 +13,12 @@ import {
   base64Bytes,
   captureFrame,
   firstPhotoNumber,
+  holdPhoto,
   isPlausiblePhoto,
   jitterOffset,
   scaledSize,
   sendEntryPhoto,
+  sendHeldPhoto,
   stripDataUrl,
 } from "./identity-photo.ts";
 
@@ -225,4 +228,31 @@ test("a later sitting never takes the number of an earlier frame", () => {
     assert.ok(at(minutes * 60) > last, `${minutes} minutes`);
   }
   assert.ok(at(30 * 86_400) + 900 <= 9_999, "the server's limit");
+});
+
+const waiting = (...numbers) => numbers.map((number) => ({ session: "s", number, image: "i" }));
+
+test("photos that wait stay few and cover the whole time without a connection", () => {
+  const held = [];
+  for (let number = 1; number <= 60; number++) holdPhoto(held, waiting(number)[0]);
+  const numbers = held.map((photo) => photo.number);
+  assert.equal(numbers.length, HELD_PHOTOS);
+  assert.deepEqual([numbers[0], numbers.at(-1)], [1, 60], "the first and the last stay");
+  const gaps = numbers.slice(1).map((number, at) => number - numbers[at]);
+  assert.ok(Math.max(...gaps) <= 30, `no half of the time without a photo: ${numbers}`);
+});
+
+test("a photo that waits is gone only when it arrived", async () => {
+  const held = waiting(1, 2);
+  assert.equal(await sendHeldPhoto(held, async () => false), false);
+  assert.deepEqual(held, waiting(1, 2));
+  const sent = [];
+  while (await sendHeldPhoto(held, async (photo) => sent.push(photo.number) > 0));
+  assert.deepEqual([sent, held], [[1, 2], []]);
+});
+
+test("a photo dropped while it was being sent takes no other with it", async () => {
+  const held = waiting(1, 2, 3);
+  await sendHeldPhoto(held, async () => !!held.splice(0, 1));
+  assert.deepEqual(held, waiting(2, 3));
 });

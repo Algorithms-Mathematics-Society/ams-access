@@ -57,7 +57,10 @@ this occurred. A thread ID and a successful past installation are insufficient
 proof of current delivery. See [LowLevelKeyboardProc remarks](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc#remarks).
 
 The owning thread therefore installs a replacement every five seconds,
-independently of input activity, then retires the previous handle. This limits
+independently of input activity, and retires the previous handle one second later.
+Windows hands a key to a hook as a message to its thread and waits at most one
+second, so a key on its way to the old hook still finds it. In that second a key
+that both let pass is counted twice in `callback_count`. This limits
 exposure to silent removal under normal scheduling; it is mitigation, not a
 health detector or uninterrupted-interception guarantee. Scheduler delays,
 suspended threads, a blocked callback, OS/API failures, and repeated removals can
@@ -93,7 +96,7 @@ hooks, call `SendInput`, or manipulate the host keyboard/desktop.
 
 With `AMS_TEST_REAL_KEYBOARD` set, as on GitHub's Windows machines, one more test
 puts a small window in front, installs the real hook and presses A. It checks that
-a working hook is not suspected, asks for raw keyboard events to stop Windows from
+a working hook is not suspected and that no key is missed over two renewals, asks for raw keyboard events to stop Windows from
 calling the hook, and expects the report and then the recovery.
 
 Physical timeout removal and recovery have not been reproduced on Windows by

@@ -312,7 +312,6 @@ function FaceCalibrationAttempt({
             // (no Tauri) the check is skipped so the dev flow still works.
             if (window.__TAURI__) {
               type FaceSaveResult = {
-                path: string;
                 face_verified: boolean;
                 rejection_reason: string | null;
               };

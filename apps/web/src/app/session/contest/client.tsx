@@ -93,9 +93,12 @@ import {
   INTERVAL_MS,
   captureFrame,
   firstPhotoNumber,
+  holdPhoto,
   jitterOffset,
   sendEntryPhoto,
+  sendHeldPhoto,
   type EntryPhoto,
+  type HeldPhoto,
 } from "@/lib/identity-photo";
 import {
   drawForObjects,
@@ -196,7 +199,7 @@ import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay"
 import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip } from "./components/FooterTrustStrip";
 import { footerCameraStatus } from "./camera-status";
-import { createFocusLeave } from "./focus-leave";
+import { createFocusLeave, type NativeWord } from "./focus-leave";
 import {
   closeSignals,
   currentRun,
@@ -268,9 +271,9 @@ import {
 import { deriveSubmitButton } from "./submit-button";
 import {
   DRAFT_BACKUP_MS,
+  bufferFingerprint,
   createLastSave,
   createDraftSaveQueue,
-  draftBackup,
   indexAfterReload,
   restorePaper,
   type ScreenDraft,
@@ -324,15 +327,12 @@ import {
   dropNewestKept as dropNewestKeptDraft,
   keep as keepDraft,
   keepWouldDrop,
-  noteConfirmed as noteDraftConfirmed,
-  noteSend as noteDraftSend,
   read as readAnswerBuffer,
   readKept as readKeptDraft,
-  readRecords as readDraftRecords,
-  recordedRevision,
   swapKept as swapKeptDraft,
   write as writeAnswerBuffer,
   type BufferedAnswer,
+  type ServerDraft,
   type KeptAnswer,
 } from "./answer-buffer";
 import {
@@ -342,6 +342,13 @@ import {
   isStarterCopy,
   knownOnServer,
 } from "./settled-drafts";
+import {
+  DRAFT_LIST_WAIT_MS,
+  DRAFT_LIST_WAIT_SPARE_MS,
+  DraftSync,
+  MISSED_LIST_MS,
+  answerWithin,
+} from "./draft-sync";
 import { AUTH_RECHECK_MS, onUnauthorized } from "./auth-loss";
 import { createRetryStore } from "./retry-store";
 import { attemptLimitError, runCooldownMessage } from "./attempt-limits";
@@ -436,6 +443,14 @@ const SAVE_TIMEOUT_MS = 10_000;
 // unreachable). Backoff doubles from 2 s to a 15 s cap; after this many the
 // gate keeps its Retry button and stops polling on its own.
 const MAX_AUTO_LOAD_RETRIES = 20;
+
+// Below every revision that a heartbeat reports: the paper on screen misses a
+// correction, so the next one loads it again.
+const PAPER_OUTDATED = -1;
+
+// A camera that another program holds is free again when that program ends, and
+// no event says so.
+const CAMERA_RETRY_MS = 30_000;
 
 // Where a proctoring signal goes: see `recordProctorSignal`.
 // The session is read when the signal is raised: a late fallback still goes
@@ -948,9 +963,13 @@ export default function ContestPageClient() {
   // `keptDrafts`, so nothing writes or backs up the problem until the
   // candidate restores or dismisses it.
   const heldDraftsRef = useRef<Set<string>>(new Set());
-  // The highest draft revision the server has been seen to hold, per problem,
-  // this session (the restore's draft list and every backup reply).
-  const serverRevisionsRef = useRef<Record<string, number>>({});
+  // What this device knows of the server's drafts, and whether it may write
+  // there. Not state: it is read and changed inside the save paths and must
+  // never cause a render.
+  const [draftSync] = useState(() => new DraftSync());
+  // The server's drafts could not be read, and this device has no code of the
+  // session: the candidate has to know why the editor shows the starter.
+  const [earlierCodeUnread, setEarlierCodeUnread] = useState(false);
   // Problems whose latest local write failed (quota, blocked storage). Their
   // only copy is the in-memory editor. The ref is read by the finish path,
   // which runs after awaits and would otherwise see a stale closure.
@@ -960,13 +979,6 @@ export default function ContestPageClient() {
   // stay open behind the receipt for hours, and the bell or a connection that
   // returns saves once more: that must not bring a removed copy back.
   const settledDraftsRef = useRef(new Set<string>());
-  // Per-problem autosave revision. A ref rather than state: it is read and
-  // bumped inside the save path and must never trigger a render.
-  const draftRevisionsRef = useRef<Record<string, number>>({});
-  // What the server's backup copy holds per problem (see `draftBackup`), and
-  // whether backing up has been given up for this session.
-  const serverDraftRef = useRef<Record<string, string>>({});
-  const draftBackupOffRef = useRef(false);
   const draftBackupFlightRef = useRef(false);
   // The backup pass now running, and the last one before a finish (set by the
   // backup effect; see `createLastSave`).
@@ -1038,12 +1050,12 @@ export default function ContestPageClient() {
   // (D-07): rechecked at once, signed out through the room's one exit.
   const authRefusedRef = useRef<(caught: ProctorApiError) => void>(() => {});
   const referenceRevisionRef = useRef(0);
-  // What the paper on screen was built from. Zero until the first load
+  // What the paper on screen was built from. Null until the first load
   // records one, so an opening heartbeat never counts as a correction.
-  const statementRevisionRef = useRef(0);
+  const statementRevisionRef = useRef<number | null>(null);
   // The newest value any heartbeat has reported, whether or not the paper has
-  // caught up to it yet. The load above adopts this as its baseline.
-  const lastStatementRevisionRef = useRef(0);
+  // caught up to it yet.
+  const lastStatementRevisionRef = useRef<number | null>(null);
   const referenceFetchInFlightRef = useRef(false);
   // The one-request paper leaves the reference sheet out: read it afterwards.
   const referenceDueRef = useRef(false);
@@ -1153,6 +1165,10 @@ export default function ContestPageClient() {
   const [faceGraceActive, setFaceGraceActive] = useState(false);
 
   const [softBlockActive, setSoftBlockActive] = useState(false);
+  // Staff permitted this exam without a camera, and the candidate has read it.
+  const [cameraWaived, setCameraWaived] = useState(false);
+  const [cameraWaiverTold, setCameraWaiverTold] = useState(false);
+  const cameraFailed = softBlockActive && faceStatus !== "ok";
   const prevCameraStatusRef = useRef<{ cameraOk: boolean; blockedCount: number } | null>(null);
   // Camera defaults ON (permission was granted during onboarding); microphone
   // defaults OFF, contestants opt in once inside the contest area. Refs mirror
@@ -1930,10 +1946,10 @@ export default function ContestPageClient() {
 
   const handleProblemBodyClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     const target = event.target instanceof HTMLElement ? event.target : null;
-    const button = target?.closest<HTMLButtonElement>("[data-copy-sample]");
+    const button = target?.closest<HTMLButtonElement>("[data-copy-key]");
     if (!button) return;
 
-    const sample = button.getAttribute("data-copy-sample") ?? "";
+    const sample = (button.nextElementSibling?.textContent ?? "").replace(/\n$/, "");
     const key = button.getAttribute("data-copy-key") ?? "sample";
     void navigator.clipboard?.writeText(sample).catch(() => {});
     // Mark this sample as an allowed clipboard source so pasting it back into the
@@ -1971,6 +1987,11 @@ export default function ContestPageClient() {
       setSoftBlockActive(true);
     }
   }, [faceGraceActive, faceGraceCountdown]);
+  useEffect(() => {
+    if (!cameraFailed || !cameraWaived) return;
+    const timer = setTimeout(() => setCameraWaiverTold(true), 12_000);
+    return () => clearTimeout(timer);
+  }, [cameraFailed, cameraWaived]);
 
   // Monitor blockedApps changes to trigger the grace period
   useEffect(() => {
@@ -2226,9 +2247,15 @@ export default function ContestPageClient() {
     // Server phase from the session read, so a 409 after the end is not
     // mistaken for "not started yet" and polled for nothing.
     let livePhase: string | null = null;
+    // Only a correction is missing. The paper, the editor and Submit stay as
+    // they are, and the next heartbeat asks for the new paper again.
+    const correctLater = () => {
+      statementRevisionRef.current = PAPER_OUTDATED;
+    };
     // A state the candidate can wait out: show it, offer Retry, and reload on
     // a bounded backoff so the page really does let them in.
     const failRetryable = (message: string) => {
+      if (roomStands) return correctLater();
       setLoadError(message);
       setLoadRetryable(true);
       setLoading(false);
@@ -2240,6 +2267,10 @@ export default function ContestPageClient() {
 
     // Loading again behind a paper already on screen: staff corrected it.
     const paperShown = questions.length > 0 && contest?.id === contestId;
+    const shownIds = questions.map((question) => question.id);
+    // The room works with that paper, whatever becomes of the new one. A team
+    // member who was given another part has no paper yet.
+    const roomStands = paperShown && (!teamRoom || shownIds.includes(teamOwnLabel ?? ""));
     const firstPaper = questions.length === 0 && !wholePaperGoneRef.current;
     // Adopt only the completed setup whose exact nonce POST passed the gate.
     let loadedObjectUrls: string[] = [];
@@ -2253,7 +2284,16 @@ export default function ContestPageClient() {
     (async () => {
       // `getSession` validates ownership server-side, someone else's session
       // is a 404, not a 403, and syncs the clock offset as a side effect.
-      const live = entryReply && loadAttempt === 0 ? entryReply : await getSession(stored.id);
+      const live =
+        entryReply && loadAttempt === 0
+          ? entryReply
+          : roomStands
+            ? await patiently(
+                () => getSession(stored.id),
+                () => Boolean(isCurrentLoad()),
+                () => {}
+              )
+            : await getSession(stored.id);
       if (!isCurrentLoad()) return;
       unauthorizedAtRef.current = null;
       resumeCountRef.current = live.resume_count;
@@ -2360,6 +2400,8 @@ export default function ContestPageClient() {
         );
         return;
       }
+      // A paper with nothing in it corrects nothing.
+      if (roomStands && questions.length === 0) return correctLater();
       // Held for the cleanup below. Blob URLs are document references the
       // browser keeps alive until revoked explicitly, not garbage-collected
       // values.
@@ -2373,9 +2415,10 @@ export default function ContestPageClient() {
       const initialReferenceSheet = readReferenceSheet(index.reference_sheet);
       referenceRevisionRef.current = initialReferenceSheet?.revision ?? 0;
       referenceDueRef.current = whole !== null;
-      // The paper on screen is now current as of whatever the last heartbeat
-      // reported; a reload triggered by a correction must not retrigger.
-      statementRevisionRef.current = lastStatementRevisionRef.current;
+      // The paper is at least as new as the session that was read before it. A
+      // correction since then has a higher revision, and the next heartbeat
+      // brings it.
+      statementRevisionRef.current = live.statement_revision ?? lastStatementRevisionRef.current;
       const scoring = readContestScoring(index);
       setContest((prev) => ({
         id: index.uid,
@@ -2426,51 +2469,44 @@ export default function ContestPageClient() {
       const restored: string[] = [];
       // The device buffer is primary. The server's backup copy only matters
       // when it is newer or the buffer is gone (a spare machine), which
-      // `chooseRestore` decides; failing to fetch it must not stop the room.
-      const serverDrafts = await listDrafts(live.uid).catch(() => [] as Draft[]);
+      // `chooseRestore` decides. Without an answer the room opens as well, and
+      // sends nothing until there is one (see `draftSync`). For a correction
+      // the editor has the newest code: only a problem that is new needs it.
+      const serverDrafts =
+        paperShown && questions.every((question) => shownIds.includes(question.id))
+          ? null
+          : await readServerDrafts(live, questions, () => Boolean(isCurrentLoad()));
       if (!isCurrentLoad()) return;
       const restoredFiles: Record<string, EditorFile[]> = {};
       const restoredActiveFiles: Record<string, string> = {};
       const restoredEntrypoints: Record<string, string> = {};
       const keptOnDevice: Record<string, KeptAnswer> = {};
       const restoreItems: Parameters<typeof restorePaper>[2][number][] = [];
+      // Every problem the editor holds is handed back as it is.
+      const onScreen: Record<string, ScreenDraft> = {};
       // A first offline draft may have no server row at all. Enumerate the paper.
       for (const question of questions) {
-        const buffered = readAnswerBuffer(localStorage, live.uid, question.id);
-        const server = serverDrafts.find((draft) => draft.problem_label === question.id) ?? null;
-        draftRevisionsRef.current[question.id] = Math.max(
-          buffered?.revision ?? 0,
-          server?.client_revision ?? 0,
-          recordedRevision(readDraftRecords(localStorage, live.uid, question.id))
-        );
-        if (server)
-          serverDraftRef.current[question.id] =
-            question.multi_file_enabled && server.source_files?.length && server.entrypoint
-              ? workspaceFingerprint(server.language, {
-                  source_files: server.source_files,
-                  entrypoint: server.entrypoint,
-                  compilation_units:
-                    server.compilation_units ??
-                    server.source_files
-                      .filter((file) => isCompilationUnit(file.path))
-                      .map((file) => file.path),
-                })
-              : `${server.language}\n${server.source}`;
-        if (server) serverRevisionsRef.current[question.id] = server.client_revision;
+        const mainName = mainFileName(question);
+        const screen = paperShown ? screenDraftRef.current(question.id) : null;
+        if (screen) {
+          onScreen[question.id] = screen;
+          restoreItems.push({
+            id: question.id,
+            mainName,
+            server: null,
+            fingerprint: undefined,
+          });
+          continue;
+        }
+        const server = serverDrafts?.find((draft) => draft.problem_label === question.id) ?? null;
         restoreItems.push({
           id: question.id,
-          mainName: question.starter_filename ?? questionFileName(question, "C++23"),
-          buffered,
-          server,
-          fingerprint: server ? serverDraftRef.current[question.id] : undefined,
+          mainName,
+          ...draftSync.opening(localStorage, live.uid, question, server),
         });
       }
+      if (serverDrafts) draftSync.listRead = true;
       // Every problem, not only the one on screen: see `restorePaper`.
-      const onScreen: Record<string, ScreenDraft> = {};
-      for (const id of paperShown ? unsavedOnDeviceRef.current : []) {
-        const draft = screenDraftRef.current(id);
-        if (draft) onScreen[id] = draft;
-      }
       const restoredPaper = restorePaper(
         localStorage,
         live.uid,
@@ -2547,12 +2583,15 @@ export default function ContestPageClient() {
           void redirectAfterRelease("/login");
           return;
         }
-        setLoadError("Checking your sign-in. This page will retry in a few seconds.");
-        setLoadRetryable(true);
-        setLoading(false);
+        if (!roomStands) {
+          setLoadError("Checking your sign-in. This page will retry in a few seconds.");
+          setLoadRetryable(true);
+          setLoading(false);
+        }
         retryTimer = setTimeout(() => setLoadAttempt((n) => n + 1), AUTH_RECHECK_MS);
         return;
       }
+      if (roomStands) return correctLater();
       if (error instanceof ProctorApiError && error.status === 404) {
         // The stored session is gone or was never ours. Go and get a real one.
         void redirectAfterRelease(`/session/onboarding?contestId=${encodeURIComponent(contestId)}`);
@@ -2604,6 +2643,43 @@ export default function ContestPageClient() {
     teamProbeResult,
     entryReply,
   ]);
+
+  /** The file that a problem of one file opens with. */
+  function mainFileName(question: Question) {
+    return question.starter_filename ?? questionFileName(question, "C++23");
+  }
+
+  /**
+   * The server's drafts for a room that opens, or null for no answer.
+   *
+   * A candidate who comes back with none of the session's code on this device
+   * is waiting for the only copy of it: worth some seconds more than usual, and
+   * a word if it does not come. The backup goes on asking for it.
+   */
+  async function readServerDrafts(
+    live: ProctorSession,
+    paper: Question[],
+    isCurrent: () => boolean
+  ): Promise<Draft[] | null> {
+    const spare =
+      !isFirstEntry(live) && paper.every(({ id }) => !readAnswerBuffer(localStorage, live.uid, id));
+    const drafts = await answerWithin(
+      (wanted) =>
+        patiently(
+          () => listDrafts(live.uid),
+          () => wanted() && isCurrent(),
+          (trouble) => {
+            if (spare && wanted() && isCurrent())
+              setPaperWait({
+                progress: { loaded: paper.length, total: paper.length, trouble },
+              });
+          }
+        ),
+      spare ? DRAFT_LIST_WAIT_SPARE_MS : DRAFT_LIST_WAIT_MS
+    );
+    if (isCurrent()) setEarlierCodeUnread(spare && drafts === null);
+    return drafts;
+  }
 
   function loadQuestionWithAnswers(
     q: Question,
@@ -3184,7 +3260,8 @@ export default function ContestPageClient() {
 
   // Persist the current editor content locally. Storage failures (quota,
   // private mode) must never throw into the save/submit/exit paths, but they
-  // are returned and recorded: this buffer is the only copy of the draft.
+  // are returned and recorded: until the next backup this buffer is the only
+  // copy of the newest code.
   //
   // Unlike before, this is *read back*, see `restoreAnswer` in the bootstrap.
   // It previously wrote a key nothing consulted, while the UI told candidates
@@ -3210,7 +3287,7 @@ export default function ContestPageClient() {
         activeFileId: draft.fileId,
         ...(questions[activeQ]?.multi_file_enabled ? { entrypoint: draft.entrypoint } : {}),
         savedAtMs: Date.now(),
-        revision: draftRevisionsRef.current[qId] ?? 0,
+        revision: draftSync.revisions[qId] ?? 0,
       });
     markUnsavedOnDevice(qId, !saved);
     return saved;
@@ -3256,7 +3333,7 @@ export default function ContestPageClient() {
     const kept = keptDrafts[questionId];
     // After the bell the editor is not changed; the code stays kept.
     if (!kept || !sessionId || editorLocked) return;
-    const revision = draftRevisionsRef.current[questionId] ?? 0;
+    const revision = draftSync.revisions[questionId] ?? 0;
     const draft = activeDraftSnapshot();
     const current: BufferedAnswer = {
       language: draft.language,
@@ -3319,7 +3396,7 @@ export default function ContestPageClient() {
     clearAnswerBuffer(localStorage, sessionId, questionId);
   }
 
-  // Work lives on the device only.
+  // The copy on the device is the primary one.
   //
   // Drafts used to be PUT to the server on a debounce, with a revision
   // counter, an exponential-backoff retry, and a visible failure banner. All
@@ -3971,9 +4048,9 @@ export default function ContestPageClient() {
     if (settled && sessionId) {
       try {
         const serverHolds = knownOnServer(
-          serverDraftRef.current,
-          draftRevisionsRef.current,
-          serverRevisionsRef.current,
+          draftSync.server,
+          draftSync.revisions,
+          draftSync.serverRevisions,
           resumeCountRef.current,
           receipt.resumeCount
         );
@@ -4077,7 +4154,7 @@ export default function ContestPageClient() {
       deviceFingerprint: getOrCreateDeviceId(),
     });
     // Draft backup turned itself off on the closed session's first 409.
-    if (reopened.status === "active") draftBackupOffRef.current = false;
+    if (reopened.status === "active") draftSync.closed = false;
     return reopened;
   }
 
@@ -4156,12 +4233,13 @@ export default function ContestPageClient() {
       if (stream) cameraSession.releaseVideo(stream, { preserveRecovery: true });
     };
 
+    // Asking again could open the system's question over the exam.
+    const isPermissionRefusal = (msg: string) =>
+      /NotAllowed|not allowed|denied|Permission/.test(msg);
+
     const displayCameraError = (err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
-      return msg.includes("NotAllowed") ||
-        msg.includes("not allowed") ||
-        msg.includes("denied") ||
-        msg.includes("Permission")
+      return isPermissionRefusal(msg)
         ? "Camera access was denied. Please check your system settings to grant camera permission."
         : msg.includes("NotFound") || msg.includes("not found")
           ? "No camera was found. Please ensure your camera is connected securely."
@@ -4268,9 +4346,16 @@ export default function ContestPageClient() {
         setProctoringOk(false);
         setFaceStatus("away");
         setCameraError(displayCameraError(err));
+        if (!isPermissionRefusal(msg)) scheduleRetry(acquireAgain, CAMERA_RETRY_MS);
       } finally {
         acquiring = false;
       }
+    }
+
+    // One quiet attempt, unless the candidate has switched the camera off.
+    function acquireAgain() {
+      if (cameraEnabledRef.current) void acquire(2);
+      else scheduleRetry(acquireAgain, CAMERA_RETRY_MS);
     }
 
     void acquire();
@@ -4466,10 +4551,8 @@ export default function ContestPageClient() {
       // reload on the same tick.
       if (typeof live.statement_revision === "number") {
         lastStatementRevisionRef.current = live.statement_revision;
-        if (statementRevisionRef.current === 0) {
-          // First report of the round. The paper on screen was loaded from
-          // this same server moments ago, so adopt it rather than treating
-          // it as a change and reloading the instant anyone opens the room.
+        if (statementRevisionRef.current === null) {
+          // No paper yet, or a server that did not report one with the session.
           statementRevisionRef.current = live.statement_revision;
         } else if (
           live.statement_revision > statementRevisionRef.current &&
@@ -4503,7 +4586,7 @@ export default function ContestPageClient() {
         // re-synced from this response, says time remains, so it does.
         setBellRung(false);
         // Nor is a backup refused at the old end of a contest since extended.
-        if (live.status === "active") draftBackupOffRef.current = false;
+        if (live.status === "active") draftSync.closed = false;
       }
 
       reopenSessionRef.current(live);
@@ -4640,60 +4723,77 @@ export default function ContestPageClient() {
 
   // Background backup of the device buffer to the server, only for problems
   // whose answer changed since the server last accepted one. It never blocks
-  // and never shows an error. Closed drafts stop backup for the session.
+  // and never shows an error. Closed drafts stop backup for the session. What
+  // may be sent is decided in `draft-sync.ts`.
   useEffect(() => {
     if (!sessionId || questions.length === 0) return;
     let cancelled = false;
     // Drafts the server refused (too large, malformed), by fingerprint: sent
     // again only once they change, not on every tick.
     const refused: Record<string, string> = {};
+    /** The server showed its copy. False: it is the only one, and stays there. */
+    const met = (question: Question, draft: ServerDraft, here?: string | null) => {
+      const copy = draftSync.met(
+        localStorage,
+        sessionId,
+        question,
+        mainFileName(question),
+        draft,
+        here
+      );
+      if (copy === "set_aside") offerKeptDraft(question.id);
+      return copy !== "only_there";
+    };
+    // The list that the room opened without. Whatever it holds that this device
+    // has never seen is offered beside the code in the editor.
+    const readMissedList = async () => {
+      const drafts = await listDrafts(sessionId).catch(() => null);
+      if (cancelled || drafts === null) return false;
+      for (const question of questions) {
+        const draft = drafts.find((row) => row.problem_label === question.id);
+        const buffered = readAnswerBuffer(localStorage, sessionId, question.id);
+        if (draft)
+          met(
+            question,
+            draft,
+            buffered && bufferFingerprint(buffered, question.multi_file_enabled === true)
+          );
+      }
+      draftSync.listRead = true;
+      setEarlierCodeUnread(false);
+      return true;
+    };
     const backup = async (isOver = () => false) => {
       if (cancelled || draftBackupFlightRef.current) return;
       draftBackupFlightRef.current = true;
       try {
+        if (!draftSync.listRead && !draftSync.closed && !(await readMissedList())) return;
         for (const question of questions) {
-          if (cancelled || isOver() || draftBackupOffRef.current) return;
+          if (cancelled || isOver() || draftSync.closed) return;
           // Skipped: a problem held after a restore (see `restoreProblem`),
           // untouched until the candidate chooses.
           if (heldDraftsRef.current.has(question.id)) continue;
+          // There may be room for it now.
+          const onlyThere = draftSync.onlyThere[question.id];
+          if (onlyThere && !met(question, onlyThere)) continue;
           // A buffer write failed (see `markUnsavedOnDevice`): only the editor
           // has the latest code, so the server's copy matters most here.
           const inEditorOnly = unsavedOnDeviceRef.current.includes(question.id);
-          const buffered = inEditorOnly
-            ? editorDraft(question.id)
-            : readAnswerBuffer(localStorage, sessionId, question.id);
-          // Never a buffer older than a copy the server is known to hold: the
-          // highest revision seen this session, or the confirmed record.
-          const confirmed = readDraftRecords(localStorage, sessionId, question.id).confirmed;
-          const seen = Math.max(
-            serverRevisionsRef.current[question.id] ?? 0,
-            confirmed?.revision ?? 0
+          const next = draftSync.next(
+            localStorage,
+            sessionId,
+            question,
+            inEditorOnly
+              ? editorDraft(question.id)
+              : readAnswerBuffer(localStorage, sessionId, question.id),
+            refused[question.id]
           );
-          if (buffered && buffered.revision < seen) continue;
-          const next = draftBackup(
-            buffered,
-            serverDraftRef.current[question.id],
-            question.multi_file_enabled === true
-          );
-          if (!next || refused[question.id] === next.fingerprint) continue;
-          // B-13: the room takes the sent revision before the PUT goes out, so
-          // every keystroke stored after this point carries at least the
-          // revision the server may commit, whether the reply comes back,
-          // fails, or is lost. The server takes any higher revision later.
-          // Unchanged code goes again at its earlier send's revision.
-          const clientRevision = noteDraftSend(localStorage, sessionId, question.id, {
-            revision: (draftRevisionsRef.current[question.id] ?? 0) + 1,
-            fingerprint: next.fingerprint,
-          });
-          draftRevisionsRef.current[question.id] = Math.max(
-            draftRevisionsRef.current[question.id] ?? 0,
-            clientRevision
-          );
+          if (!next) continue;
           try {
             const saved = await saveDraft(sessionId, question.id, {
               source: next.source,
               language: next.language,
-              clientRevision,
+              clientRevision: next.clientRevision,
               ...(next.sourceFiles
                 ? {
                     sourceFiles: next.sourceFiles,
@@ -4704,44 +4804,24 @@ export default function ContestPageClient() {
             });
             if (cancelled) return;
             // The server answers with what it holds, which is another device's
-            // copy when ours was stale; the next tick then supersedes it.
-            draftRevisionsRef.current[question.id] = Math.max(
-              draftRevisionsRef.current[question.id] ?? 0,
-              saved.client_revision
-            );
-            serverRevisionsRef.current[question.id] = Math.max(
-              serverRevisionsRef.current[question.id] ?? 0,
-              saved.client_revision
-            );
-            serverDraftRef.current[question.id] =
-              question.multi_file_enabled && saved.source_files?.length && saved.entrypoint
-                ? workspaceFingerprint(saved.language, {
-                    source_files: saved.source_files,
-                    entrypoint: saved.entrypoint,
-                    compilation_units:
-                      saved.compilation_units ??
-                      saved.source_files
-                        .filter((file) => isCompilationUnit(file.path))
-                        .map((file) => file.path),
-                  })
-                : `${saved.language}\n${saved.source}`;
-            noteDraftConfirmed(localStorage, sessionId, question.id, {
-              revision: saved.client_revision,
-              fingerprint: serverDraftRef.current[question.id],
-            });
+            // copy when ours was stale.
+            met(question, saved, next.fingerprint);
             // Another device's copy won. The editor's code has no revision of
             // its own, so only typing sends it again, as with a buffer.
-            if (inEditorOnly && serverDraftRef.current[question.id] !== next.fingerprint)
+            if (inEditorOnly && draftSync.server[question.id] !== next.fingerprint)
               refused[question.id] = next.fingerprint;
           } catch (caught) {
             if (
               !cancelled &&
               caught instanceof ProctorApiError &&
-              stopsDraftBackup(caught.status)
+              stopsDraftBackup(caught.status, caught.message)
             ) {
-              draftBackupOffRef.current = true;
+              draftSync.closed = true;
             }
-            if (caught instanceof ProctorApiError && skipsDraftBackup(caught.status)) {
+            if (
+              caught instanceof ProctorApiError &&
+              skipsDraftBackup(caught.status, caught.message)
+            ) {
               refused[question.id] = next.fingerprint;
               continue;
             }
@@ -4766,9 +4846,23 @@ export default function ContestPageClient() {
       // Finishing sends its own last save.
       if (!exitInFlightRef.current) void startPass();
     });
+    // The server's drafts are still missing: asked for more often than that.
+    let listTimer: ReturnType<typeof setTimeout> | undefined;
+    const askForList = (tries = 1) => {
+      if (draftSync.listRead || draftSync.closed || sittingOverRef.current) return;
+      listTimer = setTimeout(
+        () => {
+          if (!exitInFlightRef.current) void startPass();
+          askForList(tries + 1);
+        },
+        jittered(MISSED_LIST_MS * Math.min(tries, 6))
+      );
+    };
+    askForList();
     return () => {
       cancelled = true;
       stopBackups();
+      clearTimeout(listTimer);
     };
   }, [sessionId, questions]);
 
@@ -4822,6 +4916,7 @@ export default function ContestPageClient() {
       serverNow,
     });
     allowancesRef.current = allowances;
+    setCameraWaived(allowances.has("camera"));
     const look = async () => {
       if (sittingOverRef.current) return;
       let count: unknown;
@@ -4865,6 +4960,25 @@ export default function ContestPageClient() {
       clearInterval(id);
     };
   }, [bellRung, contestId, entryReady]);
+
+  // Without a picture: staff may permit that during the exam.
+  useEffect(() => {
+    const allowances = allowancesRef.current;
+    if (!cameraFailed || cameraWaived || bellRung || !allowances) return;
+    let over = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = async () => {
+      await allowances.refresh();
+      if (over) return;
+      if (allowances.has("camera")) setCameraWaived(true);
+      else timer = setTimeout(() => void ask(), 60_000);
+    };
+    timer = setTimeout(() => void ask(), jittered(30_000));
+    return () => {
+      over = true;
+      clearTimeout(timer);
+    };
+  }, [bellRung, cameraFailed, cameraWaived]);
 
   // How long each check really ran. The page sends the one event for the whole
   // app, because it knows when the paper opens and when the sitting ends. The
@@ -5254,6 +5368,7 @@ export default function ContestPageClient() {
   const photoSequenceRef = useRef(0);
   const sessionStartedAtRef = useRef<string | null>(null);
   const photoInFlightRef = useRef(false);
+  const heldPhotosRef = useRef<HeldPhoto[]>([]);
 
   async function captureAndUploadIdentityPhoto(
     uid: string,
@@ -5262,9 +5377,9 @@ export default function ContestPageClient() {
   ): Promise<boolean | null> {
     // A camera the candidate has switched off still delivers frames (see
     // switchCamera): real ones on Linux, black ones elsewhere. A black 640x480
-    // JPEG clears MIN_PLAUSIBLE_BYTES comfortably. At half-hourly cadence
-    // that put six black rectangles in the strip; at two minutes it would be
-    // sixty. The presence loop already refuses to sample in this state.
+    // JPEG clears MIN_PLAUSIBLE_BYTES comfortably, and one every two minutes
+    // would fill the strip. The presence loop already refuses to sample in
+    // this state.
     if (!cameraEnabledRef.current) return null;
     // setInterval has no idea whether the last upload finished. At two
     // minutes against a 20 s timeout they cannot overlap today, but the
@@ -5275,6 +5390,8 @@ export default function ContestPageClient() {
     try {
       const frame = captureFrame(cameraVideoRef.current, undefined, kind);
       const sent = frame ? await uploadIdentityPhoto(uid, kind, frame, sequence) : null;
+      if (frame && sent === false && kind === "interval")
+        holdPhoto(heldPhotosRef.current, { session: uid, number: sequence, image: frame });
       if (sittingOverRef.current) return sent;
       if (sent) staffEvents.good("photos");
       else staffEvents.bad("photos", frame ? "unknown" : "device_missing");
@@ -5286,6 +5403,11 @@ export default function ContestPageClient() {
       photoInFlightRef.current = false;
     }
   }
+
+  const sendOneHeldPhoto = () =>
+    sendHeldPhoto(heldPhotosRef.current, ({ session, number, image }) =>
+      uploadIdentityPhoto(session, "interval", image, number)
+    );
 
   // The entry frame: once per session, as soon as there is a live picture to
   // take it from. Keyed off the ref rather than a timer so it fires when the
@@ -5304,12 +5426,18 @@ export default function ContestPageClient() {
     // sorts last in the strip however long the paper ran.
     photoSequenceRef.current += 1;
     await captureAndUploadIdentityPhoto(sessionId, "exit", photoSequenceRef.current);
-    // Unsent violation events leave with the exit frame, the last evidence
-    // this session sends. Bounded: whatever is left stays queued under this
-    // session's key and must never hold the candidate in the locked room.
-    await withTimeout(flushViolationsBeforeExit(sessionId), 3000, "Event flush timed out").catch(
-      () => {}
-    );
+    // Unsent violation events and the photos that still wait leave with the exit
+    // frame, the last evidence this session sends. Bounded: events that are left
+    // stay queued under this session's key, and nothing here may ever hold the
+    // candidate in the locked room.
+    const heldPhotos = async () => {
+      while (await sendOneHeldPhoto());
+    };
+    await withTimeout(
+      Promise.all([flushViolationsBeforeExit(sessionId), heldPhotos()]),
+      3000,
+      "Event flush timed out"
+    ).catch(() => {});
   };
   useEffect(() => {
     if (!sessionId || !cameraVideoReady || !cameraStream) return;
@@ -5328,7 +5456,7 @@ export default function ContestPageClient() {
     );
   }, [cameraStream, cameraVideoReady, sessionId]);
 
-  // A frame every half hour for as long as the paper is open.
+  // A frame every two minutes (`INTERVAL_MS`) for as long as the paper is open.
   //
   // Entry and exit alone cannot show that the same person sat the whole
   // time -- a stand-in only has to be absent for the two moments that get
@@ -5348,13 +5476,26 @@ export default function ContestPageClient() {
     // candidate's own cadence stays even.
     const offset = jitterOffset();
     let timer: ReturnType<typeof setTimeout>;
+    let heldTimer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
     const tick = () => {
       photoSequenceRef.current += 1;
-      void captureAndUploadIdentityPhoto(sessionId, "interval", photoSequenceRef.current);
+      void captureAndUploadIdentityPhoto(sessionId, "interval", photoSequenceRef.current).then(
+        (sent) => {
+          // One that waits, half an interval later: after an outage for everybody
+          // the server gets twice as many as usual and not all at once.
+          if (sent && !stopped)
+            heldTimer = setTimeout(() => void sendOneHeldPhoto(), INTERVAL_MS / 2);
+        }
+      );
       timer = setTimeout(tick, INTERVAL_MS);
     };
     timer = setTimeout(tick, Math.max(1_000, INTERVAL_MS + offset));
-    return () => clearTimeout(timer);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      clearTimeout(heldTimer);
+    };
   }, [bellRung, cameraStream, cameraVideoReady, contestPhase, sessionId]);
 
   useEffect(() => {
@@ -5565,8 +5706,8 @@ export default function ContestPageClient() {
     };
     const onFocus = () => leave.back();
     const unlisten = window.__TAURI__
-      ? listen<{ kind?: string }>("lockdown-event", (event) => {
-          if (nativeStreamArmed(sessionId)) leave.native(event?.kind);
+      ? listen<NativeWord>("lockdown-event", (event) => {
+          if (nativeStreamArmed(sessionId)) leave.native(event);
         })
       : null;
 
@@ -5742,7 +5883,7 @@ export default function ContestPageClient() {
       activeFileId: draft.activeFileId,
       ...(multiFile && draft.entrypoint ? { entrypoint: draft.entrypoint } : {}),
       savedAtMs: 0,
-      revision: draftRevisionsRef.current[questionId] ?? 0,
+      revision: draftSync.revisions[questionId] ?? 0,
     };
   }
 
@@ -5823,13 +5964,11 @@ export default function ContestPageClient() {
   // "C++23 judging is not available in this release" for every cxxprobe
   // problem, the third copy of that block, and the one that actually kept
   // the buttons disabled after the two inline guards were removed.
-  // The editor goes read-only on a *sustained* outage, not the first dropped
-  // packet, see `heartbeat-policy`. Locking a whole exam hall on one lost
-  // packet would be a self-inflicted incident.
-  // Connectivity is reported, never enforced: see `shouldLockEditor`. The
-  // editor locks for reasons that are actually about the sitting -- the bell,
-  // a session an invigilator ended, a submission already made -- and not
-  // because a heartbeat was slow.
+  //
+  // The editor locks for reasons that are about the sitting -- the bell, a
+  // session an invigilator ended, a submission already made -- and not because
+  // a heartbeat was slow (`heartbeat-policy`). An outage shows a banner over the
+  // editor, and `networkOverlayActive` says when it covers the room.
   const networkDisconnected = connectionLevel(heartbeatState) === "offline" || !browserOnline;
   // macOS: a single missed beat, a Wi-Fi roam or a wake shows the banner only;
   // the modal (which makes the editor inert) waits for a sustained outage.
@@ -6221,12 +6360,13 @@ export default function ContestPageClient() {
     setCopiedSampleKey(null);
   }, [activeQ, availableProblemTabs, problemTab]);
 
-  const cameraHealthy = Boolean(cameraStream && cameraVideoReady && !cameraError);
+  // A camera that hangs still has its stream and its last picture.
+  const cameraHealthy = Boolean(cameraStream && cameraVideoReady && !cameraError) && !cameraFailed;
   const cameraStatusLabel = !cameraEnabled
     ? "Camera off"
     : cameraHealthy
       ? "Camera active"
-      : cameraError
+      : cameraError || cameraFailed
         ? "Camera issue"
         : "Camera starting";
   const footerStatusDot = (color: string) => (
@@ -6250,7 +6390,12 @@ export default function ContestPageClient() {
   // Warned on the first bad sample, logged only after three. The warning is
   // free and the candidate can act on it in a second; the record is a claim
   // about their sitting and deserves fifteen seconds of evidence.
-  const presenceWarning = cameraEnabled && presenceStatus !== "presence_ok";
+  //
+  // Nothing about the camera to somebody whom staff permitted without one: they
+  // read once that it is permitted.
+  const withoutCamera = cameraWaived && !cameraHealthy;
+  const cameraWatched = cameraEnabled && !withoutCamera;
+  const presenceWarning = cameraWatched && presenceStatus !== "presence_ok";
   // Framing shares the same banner. It lived inside the camera tile, where
   // it overlapped the buttons and truncated mid-word -- a thumbnail in the
   // corner is not somewhere a sentence can be read. One place for anything
@@ -6263,15 +6408,17 @@ export default function ContestPageClient() {
   // for the whole paper, and it is the one a candidate can fix in seconds by
   // unplugging it.
   const displayWarning = monitorCount > 1;
-  const objectWarning = cameraEnabled && !presenceWarning && !displayWarning && objectHint !== null;
+  const objectWarning = cameraWatched && !presenceWarning && !displayWarning && objectHint !== null;
   const framingWarning =
-    cameraEnabled && !presenceWarning && !displayWarning && !objectWarning && framingHint !== "ok";
+    cameraWatched && !presenceWarning && !displayWarning && !objectWarning && framingHint !== "ok";
+  const cameraWaiverNews = withoutCamera && !displayWarning && !cameraWaiverTold;
   const shouldShowFaceBlock =
     displayWarning ||
     presenceWarning ||
     objectWarning ||
     framingWarning ||
-    (softBlockActive && faceStatus !== "ok");
+    cameraWaiverNews ||
+    (cameraFailed && !withoutCamera);
   // Says what to do, in the fewest words that still say it. Nothing about
   // pausing or resuming: nothing is paused any more.
   const FRAMING_TITLE: Record<string, string> = {
@@ -6286,26 +6433,30 @@ export default function ContestPageClient() {
   };
   const faceBlockTitle = displayWarning
     ? `${monitorCount} screens detected - disconnect the extra one`
-    : !cameraHealthy
-      ? "Camera not responding"
-      : presenceStatus === "multiple_faces"
-        ? "More than one person in frame"
-        : presenceWarning
-          ? "Come back into frame"
-          : objectWarning
-            ? (OBJECT_TITLE[objectHint ?? ""] ?? "Something on your desk will be flagged")
-            : (FRAMING_TITLE[framingHint] ?? "Adjust your position");
+    : cameraWaiverNews
+      ? "You were permitted to take this exam without a camera"
+      : !cameraHealthy
+        ? "Camera not responding"
+        : presenceStatus === "multiple_faces"
+          ? "More than one person in frame"
+          : presenceWarning
+            ? "Come back into frame"
+            : objectWarning
+              ? (OBJECT_TITLE[objectHint ?? ""] ?? "Something on your desk will be flagged")
+              : (FRAMING_TITLE[framingHint] ?? "Adjust your position");
   const faceBlockMessage = displayWarning
     ? "Only one screen is allowed during the exam. This has been flagged."
-    : !cameraHealthy
-      ? cameraError || "Waiting for a live camera frame."
-      : presenceStatus === "multiple_faces"
-        ? "Make sure nobody else is visible behind you."
-        : presenceWarning
-          ? "Face the camera so it can see you."
-          : objectWarning
-            ? "Move it out of view of the camera. An invigilator will review the frame."
-            : "The camera can see you, but not clearly enough to check.";
+    : cameraWaiverNews
+      ? "You do not have to do anything."
+      : !cameraHealthy
+        ? cameraError || "Waiting for a live camera frame."
+        : presenceStatus === "multiple_faces"
+          ? "Make sure nobody else is visible behind you."
+          : presenceWarning
+            ? "Face the camera so it can see you."
+            : objectWarning
+              ? "Move it out of view of the camera. An invigilator will review the frame."
+              : "The camera can see you, but not clearly enough to check.";
   // The camera warning is not critical and never was. It paused the
   // workspace behind a modal for a candidate who had looked down at their
   // keyboard, and the only button on it was Exit contest -- so a two-second
@@ -6335,7 +6486,11 @@ export default function ContestPageClient() {
   // that a lower-priority dialog could cover is an announcement missed.
   const announcementActive = pendingAnnouncement !== null;
   const criticalOverlayActive = (lockGraceActive && lockGraceCountdown === 0) || announcementActive;
+  // Writing needs no connection while this device keeps the code. Only when it
+  // cannot, the editor has the one copy there is, and the candidate has to stop
+  // and call for help.
   const networkOverlayActive =
+    unsavedOnDevice.length > 0 &&
     connectionInterrupted &&
     disconnectGraceExpired &&
     !criticalOverlayActive &&
@@ -7002,6 +7157,15 @@ export default function ContestPageClient() {
                       locked={editorLocked}
                     />
                   )}
+                  {earlierCodeUnread && (
+                    <Banner
+                      status="warning"
+                      container="section"
+                      title="Earlier code has not been checked yet"
+                      description="The exam server did not say whether you wrote code on another computer. We keep asking, and will offer it here. You can write meanwhile: nothing of it is overwritten."
+                      role="status"
+                    />
+                  )}
                   {!networkOverlayActive && (!browserOnline || connection !== "online") && (
                     <Banner
                       status="warning"
@@ -7009,6 +7173,14 @@ export default function ContestPageClient() {
                       title="Reconnecting to the exam server"
                       description={connectionDraftAssurance(unsavedOnDevice.length === 0)}
                       role="status"
+                      endContent={
+                        <Button
+                          label="Check again"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => retryBeatRef.current()}
+                        />
+                      }
                     />
                   )}
                   {activeUnsavedOnDevice && (
@@ -7217,7 +7389,7 @@ export default function ContestPageClient() {
           </Heading>
 
           <Text id="network-disconnection-assurance" role="status">
-            {connectionDraftAssurance(unsavedOnDevice.length === 0)}
+            {connectionDraftAssurance(false)}
           </Text>
           <HStack gap={3} align="center">
             <Spinner />
@@ -7319,7 +7491,7 @@ export default function ContestPageClient() {
             status={
               displayWarning
                 ? "error"
-                : framingWarning
+                : framingWarning || cameraWaiverNews
                   ? "info"
                   : objectWarning || presenceStatus === "multiple_faces"
                     ? "warning"

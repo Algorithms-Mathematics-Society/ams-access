@@ -1,0 +1,354 @@
+[
+  {
+    "name": "S001 Codeforces flat LF",
+    "html": "<h1>Road repairs</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Examples</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S002 Codeforces nested LF",
+    "html": "<h1>Road repairs</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Examples</h2>\n<h3>Input</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S003 Codeforces numbered LF",
+    "html": "<h1>Road repairs</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Examples</h2>\n<h3>Sample Input 2</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S004 Codeforces explanation LF",
+    "html": "<h1>Road repairs</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Examples</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n<h2>Explanation</h2>\n<p>EXPLAIN_SENTINEL: Both edges are necessary.</p>\n"
+  },
+  {
+    "name": "S005 Codeforces flat CRLF",
+    "html": "<h1>Road repairs</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Examples</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S006 Codeforces nested CRLF",
+    "html": "<h1>Road repairs</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Examples</h2>\n<h3>Input</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S007 Codeforces numbered CRLF",
+    "html": "<h1>Road repairs</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Examples</h2>\n<h3>Sample Input 2</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S008 Codeforces explanation CRLF",
+    "html": "<h1>Road repairs</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Examples</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n<h2>Explanation</h2>\n<p>EXPLAIN_SENTINEL: Both edges are necessary.</p>\n"
+  },
+  {
+    "name": "S009 AtCoder flat LF",
+    "html": "<h1>A - Pair Sum</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input 1</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S010 AtCoder nested LF",
+    "html": "<h1>A - Pair Sum</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input 1</h2>\n<h3>Input</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S011 AtCoder numbered LF",
+    "html": "<h1>A - Pair Sum</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input 1</h2>\n<h3>Sample Input 2</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S012 AtCoder explanation LF",
+    "html": "<h1>A - Pair Sum</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input 1</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n<h2>Explanation</h2>\n<p>EXPLAIN_SENTINEL: Both edges are necessary.</p>\n"
+  },
+  {
+    "name": "S013 AtCoder flat CRLF",
+    "html": "<h1>A - Pair Sum</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input 1</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S014 AtCoder nested CRLF",
+    "html": "<h1>A - Pair Sum</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input 1</h2>\n<h3>Input</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S015 AtCoder numbered CRLF",
+    "html": "<h1>A - Pair Sum</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input 1</h2>\n<h3>Sample Input 2</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S016 AtCoder explanation CRLF",
+    "html": "<h1>A - Pair Sum</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input 1</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n<h2>Explanation</h2>\n<p>EXPLAIN_SENTINEL: Both edges are necessary.</p>\n"
+  },
+  {
+    "name": "S017 ICPC flat LF",
+    "html": "<h1>Routing packets</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Limits</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S018 ICPC nested LF",
+    "html": "<h1>Routing packets</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Limits</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input</h2>\n<h3>Input</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S019 ICPC numbered LF",
+    "html": "<h1>Routing packets</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Limits</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input</h2>\n<h3>Sample Input 2</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S020 ICPC explanation LF",
+    "html": "<h1>Routing packets</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Limits</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n<h2>Explanation</h2>\n<p>EXPLAIN_SENTINEL: Both edges are necessary.</p>\n"
+  },
+  {
+    "name": "S021 ICPC flat CRLF",
+    "html": "<h1>Routing packets</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Limits</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S022 ICPC nested CRLF",
+    "html": "<h1>Routing packets</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Limits</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input</h2>\n<h3>Input</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S023 ICPC numbered CRLF",
+    "html": "<h1>Routing packets</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Limits</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input</h2>\n<h3>Sample Input 2</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S024 ICPC explanation CRLF",
+    "html": "<h1>Routing packets</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Limits</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Sample Input</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n<h2>Explanation</h2>\n<p>EXPLAIN_SENTINEL: Both edges are necessary.</p>\n"
+  },
+  {
+    "name": "S025 IOI flat LF",
+    "html": "<h1>Hidden tree</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints and Subtasks</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Example</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S026 IOI nested LF",
+    "html": "<h1>Hidden tree</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints and Subtasks</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Example</h2>\n<h3>Input</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S027 IOI numbered LF",
+    "html": "<h1>Hidden tree</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints and Subtasks</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Example</h2>\n<h3>Sample Input 2</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S028 IOI explanation LF",
+    "html": "<h1>Hidden tree</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints and Subtasks</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Example</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3</code></pre></div><p></p>\n<h2>Explanation</h2>\n<p>EXPLAIN_SENTINEL: Both edges are necessary.</p>\n"
+  },
+  {
+    "name": "S029 IOI flat CRLF",
+    "html": "<h1>Hidden tree</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints and Subtasks</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Example</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S030 IOI nested CRLF",
+    "html": "<h1>Hidden tree</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints and Subtasks</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Example</h2>\n<h3>Input</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S031 IOI numbered CRLF",
+    "html": "<h1>Hidden tree</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints and Subtasks</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Example</h2>\n<h3>Sample Input 2</h3>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n"
+  },
+  {
+    "name": "S032 IOI explanation CRLF",
+    "html": "<h1>Hidden tree</h1>\n<p>Find the minimum cost of connecting the vertices.</p>\n<h2>Input</h2>\n<p>The first line contains n and m.</p>\n<h2>Output</h2>\n<p>Print the minimum total cost.</p>\n<h2>Constraints and Subtasks</h2>\n<p>CONSTRAINT_SENTINEL: 1 &lt;= n &lt;= 200000.</p>\n<h2>Example</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>SAMPLE_SENTINEL: 3 2\n1 2\n2 3\n</code></pre></div><p></p>\n<h2>Explanation</h2>\n<p>EXPLAIN_SENTINEL: Both edges are necessary.</p>\n"
+  },
+  {
+    "name": "S033 Indented code '    ' ## Examples",
+    "html": "<p>Task: interpret the script literally.</p>\n<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>## Examples\nCODE_SENTINEL = 1\n</code></pre></div>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 20</p>\n"
+  },
+  {
+    "name": "S034 Indented code '    ' # Constraints",
+    "html": "<p>Task: interpret the script literally.</p>\n<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code># Constraints\nCODE_SENTINEL = 1\n</code></pre></div>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 20</p>\n"
+  },
+  {
+    "name": "S035 Indented code '    ' ### Sample Input 1",
+    "html": "<p>Task: interpret the script literally.</p>\n<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>### Sample Input 1\nCODE_SENTINEL = 1\n</code></pre></div>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 20</p>\n"
+  },
+  {
+    "name": "S036 Indented code '    ' ## Limits",
+    "html": "<p>Task: interpret the script literally.</p>\n<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>## Limits\nCODE_SENTINEL = 1\n</code></pre></div>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 20</p>\n"
+  },
+  {
+    "name": "S037 Indented code '\\t' ## Examples",
+    "html": "<p>Task: interpret the script literally.</p>\n<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>## Examples\nCODE_SENTINEL = 1\n</code></pre></div>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 20</p>\n"
+  },
+  {
+    "name": "S038 Indented code '\\t' # Constraints",
+    "html": "<p>Task: interpret the script literally.</p>\n<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code># Constraints\nCODE_SENTINEL = 1\n</code></pre></div>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 20</p>\n"
+  },
+  {
+    "name": "S039 Indented code '\\t' ### Sample Input 1",
+    "html": "<p>Task: interpret the script literally.</p>\n<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>### Sample Input 1\nCODE_SENTINEL = 1\n</code></pre></div>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 20</p>\n"
+  },
+  {
+    "name": "S040 Indented code '\\t' ## Limits",
+    "html": "<p>Task: interpret the script literally.</p>\n<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>## Limits\nCODE_SENTINEL = 1\n</code></pre></div>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 20</p>\n"
+  },
+  {
+    "name": "S041 Fenced grid ```'\\n'",
+    "html": "<h1>Grid paths</h1>\n<p>Count open cells.</p>\n<h2>Examples</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code># . #\n## Constraints\nGRID_SENTINEL: . # .</code></pre></div><p></p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 10</p>\n"
+  },
+  {
+    "name": "S042 Fenced grid ```'\\r\\n'",
+    "html": "<h1>Grid paths</h1>\n<p>Count open cells.</p>\n<h2>Examples</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code># . #\n## Constraints\nGRID_SENTINEL: . # .\n</code></pre></div><p></p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 10</p>\n"
+  },
+  {
+    "name": "S043 Fenced grid ~~~'\\n'",
+    "html": "<h1>Grid paths</h1>\n<p>Count open cells.</p>\n<h2>Examples</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code># . #\n## Constraints\nGRID_SENTINEL: . # .</code></pre></div><p></p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 10</p>\n"
+  },
+  {
+    "name": "S044 Fenced grid ~~~'\\r\\n'",
+    "html": "<h1>Grid paths</h1>\n<p>Count open cells.</p>\n<h2>Examples</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code># . #\n## Constraints\nGRID_SENTINEL: . # .\n</code></pre></div><p></p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 10</p>\n"
+  },
+  {
+    "name": "S045 Fenced grid ````'\\n'",
+    "html": "<h1>Grid paths</h1>\n<p>Count open cells.</p>\n<h2>Examples</h2>\n<p>`</p>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code># . #\n## Constraints\nGRID_SENTINEL: . # .</code></pre></div><p></p>\n<p>`</p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 10</p>\n"
+  },
+  {
+    "name": "S046 Fenced grid ````'\\r\\n'",
+    "html": "<h1>Grid paths</h1>\n<p>Count open cells.</p>\n<h2>Examples</h2>\n<p>`</p>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code># . #\n## Constraints\nGRID_SENTINEL: . # .\n</code></pre></div><p></p>\n<p>`</p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 10</p>\n"
+  },
+  {
+    "name": "S047 Fenced grid ~~~~'\\n'",
+    "html": "<h1>Grid paths</h1>\n<p>Count open cells.</p>\n<h2>Examples</h2>\n<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code class=\"language-text\"># . #\n## Constraints\nGRID_SENTINEL: . # .\n</code></pre></div>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 10</p>\n"
+  },
+  {
+    "name": "S048 Fenced grid ~~~~'\\r\\n'",
+    "html": "<h1>Grid paths</h1>\n<p>Count open cells.</p>\n<h2>Examples</h2>\n<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code class=\"language-text\"># . #\n## Constraints\nGRID_SENTINEL: . # .\n</code></pre></div>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 10</p>\n"
+  },
+  {
+    "name": "S049 Title Speed Limits",
+    "html": "<h1>Speed Limits</h1>\n<p>TITLE_SENTINEL: Find an optimal arrangement.</p>\n<h2>Examples</h2>\n<p>SAMPLE_SENTINEL: 1 2</p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 100</p>\n"
+  },
+  {
+    "name": "S050 Title Sample Sort",
+    "html": "<h1>Sample Sort</h1>\n<p>TITLE_SENTINEL: Find an optimal arrangement.</p>\n<h2>Examples</h2>\n<p>SAMPLE_SENTINEL: 1 2</p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 100</p>\n"
+  },
+  {
+    "name": "S051 Title Limits of Computation",
+    "html": "<h1>Limits of Computation</h1>\n<p>TITLE_SENTINEL: Find an optimal arrangement.</p>\n<h2>Examples</h2>\n<p>SAMPLE_SENTINEL: 1 2</p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 100</p>\n"
+  },
+  {
+    "name": "S052 Title Example of a Bad Idea",
+    "html": "<h1>Example of a Bad Idea</h1>\n<p>TITLE_SENTINEL: Find an optimal arrangement.</p>\n<h2>Examples</h2>\n<p>SAMPLE_SENTINEL: 1 2</p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 100</p>\n"
+  },
+  {
+    "name": "S053 Title A.I. Ethics",
+    "html": "<h1>A.I. Ethics</h1>\n<p>TITLE_SENTINEL: Find an optimal arrangement.</p>\n<h2>Examples</h2>\n<p>SAMPLE_SENTINEL: 1 2</p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 100</p>\n"
+  },
+  {
+    "name": "S054 Title Limits",
+    "html": "<h1>Limits</h1>\n<p>TITLE_SENTINEL: Find an optimal arrangement.</p>\n<h2>Examples</h2>\n<p>SAMPLE_SENTINEL: 1 2</p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 100</p>\n"
+  },
+  {
+    "name": "S055 Title Sample",
+    "html": "<h1>Sample</h1>\n<p>TITLE_SENTINEL: Find an optimal arrangement.</p>\n<h2>Examples</h2>\n<p>SAMPLE_SENTINEL: 1 2</p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 100</p>\n"
+  },
+  {
+    "name": "S056 Title A - Sample Distribution",
+    "html": "<h1>A - Sample Distribution</h1>\n<p>TITLE_SENTINEL: Find an optimal arrangement.</p>\n<h2>Examples</h2>\n<p>SAMPLE_SENTINEL: 1 2</p>\n<h2>Constraints</h2>\n<p>BOUND_SENTINEL: n &lt;= 100</p>\n"
+  },
+  {
+    "name": "S057 Heading Sample Test Cases",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Sample Test Cases</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S058 Heading Input/Output Example",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Input/Output Example</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S059 Heading Sample 1 - explanation",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Sample 1 - explanation</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S060 Heading Example II",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Example II</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S061 Heading Sample Input 1:",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Sample Input 1:</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S062 Heading Worked Example",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Worked Example</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S063 Heading Constraints for Subtask 2",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Constraints for Subtask 2</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S064 Heading Time limit per test",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Time limit per test</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S065 Heading Time and Memory Limits",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Time and Memory Limits</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S066 Heading Input Data Constraints",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Input Data Constraints</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S067 Heading Constraints on Input",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Constraints on Input</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S068 Heading Resource Limits",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Resource Limits</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S069 Heading Sample Input for the first test",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Sample Input for the first test</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S070 Heading Sample Output for the first test",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Sample Output for the first test</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S071 Heading Sample 1 - small case",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Sample 1 - small case</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S072 Heading Sample 2 - large case",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Sample 2 - large case</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S073 Heading Time Limit: 2 seconds",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Time Limit: 2 seconds</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S074 Heading Memory Limit: 256 MB",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Memory Limit: 256 MB</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S075 Heading Constraints - Easy Version",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Constraints - Easy Version</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "S076 Heading Constraints - Hard Version",
+    "html": "<h1>Network planning</h1>\n<p>Find a feasible flow.</p>\n<h2>Constraints - Hard Version</h2>\n<p>TARGET_SENTINEL: 4 5</p>\n<h2>Notes</h2>\n<p>Use 64-bit integers.</p>\n"
+  },
+  {
+    "name": "formulas",
+    "html": "<p>Given <span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:0.4306em;\"></span><span class=\"mord mathnormal\">n</span></span></span></span> and <span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:0.625em;vertical-align:-0.1944em;\"></span><span class=\"mord\"><span class=\"mord mathnormal\">a</span><span class=\"msupsub\"><span class=\"vlist-t vlist-t2\"><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.3011em;\"><span style=\"top:-2.55em;margin-left:0em;margin-right:0.05em;\"><span class=\"pstrut\" style=\"height:2.7em;\"></span><span class=\"sizing reset-size6 size3 mtight\"><span class=\"mord mtight\">1</span></span></span></span><span class=\"vlist-s\">​</span></span><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.15em;\"><span></span></span></span></span></span></span><span class=\"mpunct\">,</span><span class=\"mspace\" style=\"margin-right:0.1667em;\"></span><span class=\"minner\">…</span><span class=\"mspace\" style=\"margin-right:0.1667em;\"></span><span class=\"mpunct\">,</span><span class=\"mspace\" style=\"margin-right:0.1667em;\"></span><span class=\"mord\"><span class=\"mord mathnormal\">a</span><span class=\"msupsub\"><span class=\"vlist-t vlist-t2\"><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.1514em;\"><span style=\"top:-2.55em;margin-left:0em;margin-right:0.05em;\"><span class=\"pstrut\" style=\"height:2.7em;\"></span><span class=\"sizing reset-size6 size3 mtight\"><span class=\"mord mathnormal mtight\">n</span></span></span></span><span class=\"vlist-s\">​</span></span><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.15em;\"><span></span></span></span></span></span></span></span></span></span> with <span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:0.7804em;vertical-align:-0.136em;\"></span><span class=\"mord\">1</span><span class=\"mspace\" style=\"margin-right:0.2778em;\"></span><span class=\"mrel\">≤</span><span class=\"mspace\" style=\"margin-right:0.2778em;\"></span></span><span class=\"base\"><span class=\"strut\" style=\"height:0.7719em;vertical-align:-0.136em;\"></span><span class=\"mord mathnormal\">n</span><span class=\"mspace\" style=\"margin-right:0.2778em;\"></span><span class=\"mrel\">≤</span><span class=\"mspace\" style=\"margin-right:0.2778em;\"></span></span><span class=\"base\"><span class=\"strut\" style=\"height:0.8141em;\"></span><span class=\"mord\">1</span><span class=\"mord\"><span class=\"mord\">0</span><span class=\"msupsub\"><span class=\"vlist-t\"><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.8141em;\"><span style=\"top:-3.063em;margin-right:0.05em;\"><span class=\"pstrut\" style=\"height:2.7em;\"></span><span class=\"sizing reset-size6 size3 mtight\"><span class=\"mord mtight\">5</span></span></span></span></span></span></span></span></span></span></span>.</p>\n<p><span class=\"katex-display\"><span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:2.9291em;vertical-align:-1.2777em;\"></span><span class=\"mop op-limits\"><span class=\"vlist-t vlist-t2\"><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:1.6514em;\"><span style=\"top:-1.8723em;margin-left:0em;\"><span class=\"pstrut\" style=\"height:3.05em;\"></span><span class=\"sizing reset-size6 size3 mtight\"><span class=\"mord mtight\"><span class=\"mord mathnormal mtight\">i</span><span class=\"mrel mtight\">=</span><span class=\"mord mtight\">1</span></span></span></span><span style=\"top:-3.05em;\"><span class=\"pstrut\" style=\"height:3.05em;\"></span><span><span class=\"mop op-symbol large-op\">∑</span></span></span><span style=\"top:-4.3em;margin-left:0em;\"><span class=\"pstrut\" style=\"height:3.05em;\"></span><span class=\"sizing reset-size6 size3 mtight\"><span class=\"mord mtight\"><span class=\"mord mathnormal mtight\">n</span></span></span></span></span><span class=\"vlist-s\">​</span></span><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:1.2777em;\"><span></span></span></span></span></span><span class=\"mspace\" style=\"margin-right:0.1667em;\"></span><span class=\"mord sqrt\"><span class=\"vlist-t vlist-t2\"><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.7742em;\"><span class=\"svg-align\" style=\"top:-3em;\"><span class=\"pstrut\" style=\"height:3em;\"></span><span class=\"mord\" style=\"padding-left:0.833em;\"><span class=\"mord\"><span class=\"mord mathnormal\">a</span><span class=\"msupsub\"><span class=\"vlist-t vlist-t2\"><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.3117em;\"><span style=\"top:-2.55em;margin-left:0em;margin-right:0.05em;\"><span class=\"pstrut\" style=\"height:2.7em;\"></span><span class=\"sizing reset-size6 size3 mtight\"><span class=\"mord mathnormal mtight\">i</span></span></span></span><span class=\"vlist-s\">​</span></span><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.15em;\"><span></span></span></span></span></span></span></span></span><span style=\"top:-2.7342em;\"><span class=\"pstrut\" style=\"height:3em;\"></span><span class=\"hide-tail\" style=\"min-width:0.853em;height:1.08em;\"></span></span></span><span class=\"vlist-s\">​</span></span><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.2658em;\"><span></span></span></span></span></span><span class=\"mspace\" style=\"margin-right:0.2222em;\"></span><span class=\"mbin\">+</span><span class=\"mspace\" style=\"margin-right:0.2222em;\"></span></span><span class=\"base\"><span class=\"strut\" style=\"height:2.0074em;vertical-align:-0.686em;\"></span><span class=\"mord\"><span class=\"mopen nulldelimiter\"></span><span class=\"mfrac\"><span class=\"vlist-t vlist-t2\"><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:1.3214em;\"><span style=\"top:-2.314em;\"><span class=\"pstrut\" style=\"height:3em;\"></span><span class=\"mord\"><span class=\"mord\">2</span></span></span><span style=\"top:-3.23em;\"><span class=\"pstrut\" style=\"height:3em;\"></span><span class=\"frac-line\" style=\"border-bottom-width:0.04em;\"></span></span><span style=\"top:-3.677em;\"><span class=\"pstrut\" style=\"height:3em;\"></span><span class=\"mord\"><span class=\"mord\">1</span></span></span></span><span class=\"vlist-s\">​</span></span><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.686em;\"><span></span></span></span></span></span><span class=\"mclose nulldelimiter\"></span></span></span></span></span></span></p>\n<p>then <span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:0.8141em;\"></span><span class=\"mord\"><span class=\"mord mathnormal\">x</span><span class=\"msupsub\"><span class=\"vlist-t\"><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.8141em;\"><span style=\"top:-3.063em;margin-right:0.05em;\"><span class=\"pstrut\" style=\"height:2.7em;\"></span><span class=\"sizing reset-size6 size3 mtight\"><span class=\"mord mtight\">2</span></span></span></span></span></span></span></span></span></span></span>.</p>\n"
+  },
+  {
+    "name": "a formula with a mistake",
+    "html": "<p>Given <span class=\"katex-error\" style=\"color:#cc0000\">\\frac{1}{</span> and <span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:1em;vertical-align:-0.25em;\"></span><span class=\"mord text\" style=\"color:#cc0000;\"><span class=\"mord\" style=\"color:#cc0000;\">\\badmacro</span></span></span></span></span>.</p>\n"
+  },
+  {
+    "name": "prices",
+    "html": "<p>Pay $5, then <strong>$2 for <span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:0.4306em;\"></span><span class=\"mord mathnormal\">n</span></span></span></span> shares</strong>, <code>$HOME</code> and a lone $ sign.</p>\n"
+  },
+  {
+    "name": "LaTeX in code",
+    "html": "<p>Print <code>$5</code> and <code>max_n</code> for <span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:0.4306em;\"></span><span class=\"mord mathnormal\">n</span></span></span></span>.</p>\n"
+  },
+  {
+    "name": "samples",
+    "html": "<h2>Sample</h2>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>1 --&gt; 2 &amp;&amp; \"a\" &lt; 'b'\n\n  &lt;b&gt;x&lt;/b&gt; &amp; &amp;amp;</code></pre></div><p></p>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-1\">Copy</button><pre><code>$5 $AAPL</code></pre></div><p></p>\n<p>text <code>a &lt; b</code>.</p>\n"
+  },
+  {
+    "name": "samples in a list",
+    "html": "<ol>\n<li>first</li>\n</ol>\n<p></p><div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code>   3 4\n   </code></pre></div><p></p>\n<ol start=\"2\">\n<li>second <span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:0.6944em;\"></span><span class=\"mord mathnormal\" style=\"margin-right:0.0315em;\">k</span></span></span></span></li>\n</ol>\n"
+  },
+  {
+    "name": "samples as HTML",
+    "html": "<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code class=\"language-text\">1 2\n3</code></pre></div><pre>plain</pre><pre class=\"x\"><code>4</code></pre>"
+  },
+  {
+    "name": "tables",
+    "html": "<table>\n<thead>\n<tr>\n<th align=\"center\">Item</th>\n<th align=\"right\">Cost</th>\n</tr>\n</thead>\n<tbody><tr>\n<td align=\"center\"><span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:0.5806em;vertical-align:-0.15em;\"></span><span class=\"mord\"><span class=\"mord mathnormal\">a</span><span class=\"msupsub\"><span class=\"vlist-t vlist-t2\"><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.3011em;\"><span style=\"top:-2.55em;margin-left:0em;margin-right:0.05em;\"><span class=\"pstrut\" style=\"height:2.7em;\"></span><span class=\"sizing reset-size6 size3 mtight\"><span class=\"mord mtight\">1</span></span></span></span><span class=\"vlist-s\">​</span></span><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.15em;\"><span></span></span></span></span></span></span></span></span></span></td>\n<td align=\"right\">$5</td>\n</tr>\n<tr>\n<td align=\"center\"><code>x</code></td>\n<td align=\"right\"><strong>2</strong></td>\n</tr>\n</tbody></table>\n"
+  },
+  {
+    "name": "HTML of the author",
+    "html": "<center>Two <font color=\"red\">words</font></center><div style=\"text-align:center\" title=\"a note\"><span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:0.4306em;\"></span><span class=\"mord mathnormal\">n</span></span></span></span><br>x<sub>1</sub></div>"
+  },
+  {
+    "name": "links and pictures",
+    "html": "<p><a href=\"https://example.test/a?b=1&amp;c=2\" title=\"a title\">site</a> <img src=\"https://example.test/g.png\" alt=\"graph\" title=\"g\"></p>\n<img src=\"data:image/png;base64,AAAA\" alt=\"dot\" width=\"20\">"
+  },
+  {
+    "name": "pictures of the paper",
+    "html": "<p><img src=\"blob:http://statement.test/1\" alt=\"the graph\"></p>\n<p>no picture <a>link</a></p>\n"
+  },
+  {
+    "name": "quote, rule, headings",
+    "html": "<h1>One</h1>\n<blockquote>\n<p>quoted <strong>text</strong><br>second line</p>\n</blockquote>\n<hr>\n<h4>Four</h4>\n<ul>\n<li>a<ul>\n<li>b</li>\n</ul>\n</li>\n</ul>\n<p><del>gone</del> and <em>this</em></p>\n"
+  }
+]

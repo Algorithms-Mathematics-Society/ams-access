@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  DISPLAY_NOTE_ONLY,
   createAllowances,
   permitPrograms,
   readAllowances,
@@ -283,4 +284,23 @@ test("what an earlier version kept", () => {
   // Before there were names at all.
   kept({ checks: ["restricted_apps"] });
   assert.deepEqual(exam(disk, []).allowances.stopped(["obs"]), ["obs"]);
+});
+
+test("an entry without an answer from the server keeps what an earlier setup was told", async () => {
+  const disk = store();
+  const waiver = { check_kind: "restricted_apps", expires_at_ms: 9_000 };
+  rememberAllowances(disk, "c1", ["restricted_apps", "camera"], [waiver]);
+  permitPrograms(disk, "c1", ["Notes"]);
+  rememberAllowances(disk, "c1", ["restricted_apps", "camera"], [waiver]);
+
+  rememberAllowances(disk, "c1", [DISPLAY_NOTE_ONLY], null);
+  assert.deepEqual(readAllowances(disk, "c1"), ["restricted_apps", "camera", DISPLAY_NOTE_ONLY]);
+  const allowances = createAllowances({ store: disk, contestId: "c1", fetch: async () => null });
+  assert.equal(allowances.permits("notes"), true);
+  await allowances.refresh();
+  assert.equal(allowances.has("camera"), true);
+  assert.equal(allowances.has("external_display"), false, "nothing is permitted by it");
+
+  rememberAllowances(disk, "c2", [], null);
+  assert.deepEqual(readAllowances(disk, "c2"), [], "nor for another contest");
 });

@@ -200,13 +200,21 @@ fn the_exam_asks_for_the_front_in_a_way_that_has_an_effect_and_looks_again() {
 fn an_exam_that_was_loosened_for_the_way_home_is_fastened_again() {
     let loosen = function(KIOSK_WINDOW, "loosen");
     // Only during an exam, and what was in force is kept first.
-    let kept = position(&loosen, "*fastened = before");
-    assert!(position(&loosen, "lock(&PRESENTATION).is_none()") < kept);
+    let kept = position(&loosen, "*lock(&FASTENED) = before");
+    assert!(position(&loosen, "lock(&WANTED).is_none()") < kept);
     assert!(kept < position(&loosen, "ON_THE_WAY_HOME"));
     assert!(kept < position(&loosen, "setCollectionBehavior: one_desktop"));
     let fasten = function(KIOSK_WINDOW, "fasten");
     position(&fasten, "setCollectionBehavior: behavior");
-    position(&fasten, "set_presentation(app, options)");
+    position(&fasten, "fitting(wanted");
+    // Until macOS has accepted it.
+    position(&fasten, "LOOSE.store(!set_presentation(app, options)");
+    // The second apply of an exam sets everything itself, and nothing puts back later what
+    // was before it.
+    position(
+        &function(KIOSK_WINDOW, "apply_on_main"),
+        "*lock(&FASTENED) = None",
+    );
 
     let front = include_str!("../src/macos/front.rs");
     // Every look that finds anything else fastens, and so does the end of the tries.

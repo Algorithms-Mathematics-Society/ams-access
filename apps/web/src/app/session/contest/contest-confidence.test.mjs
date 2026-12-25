@@ -114,6 +114,7 @@ test("a lost finish response cannot erase an already confirmed final draft save"
 // recovery/teardown decision, with deterministic transport and storage.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { DraftSync } from "./draft-sync.ts";
 const ts = createRequire(import.meta.url)("typescript");
 const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const clientAst = ts.createSourceFile(
@@ -187,7 +188,7 @@ function finishHarness({
     },
     // Review F6: drafts the server holds are cleared only after a confirmed finish.
     questions: [{ id: "A" }],
-    serverDraftRef: { current: { A: "cpp\nx" } },
+    draftSync: Object.assign(new DraftSync(), { listRead: true, server: { A: "cpp\nx" } }),
     heldDraftsRef: { current: new Set() },
     localStorage: {},
     settledDraftsRef: { current: new Set() },
@@ -207,8 +208,6 @@ function finishHarness({
     finalDraftText,
     setFinalDraftNote() {},
     editorDraft: () => null,
-    draftRevisionsRef: { current: {} },
-    serverRevisionsRef: { current: {} },
     resumeCountRef: { current: 0 },
     sessionStartedAtRef: { current: null },
     window: {},

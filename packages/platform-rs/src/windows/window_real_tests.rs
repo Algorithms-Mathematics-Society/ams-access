@@ -381,7 +381,7 @@ fn events_of(exam: isize) -> Vec<serde_json::Value> {
     for look in 0..8u64 {
         pump();
         let start = Instant::now();
-        let seen: Seen = windows.look(look * 1_500, true, None);
+        let seen: Seen = windows.look(look * 1_500, None);
         println!("look {look}: {:?}", start.elapsed());
         let now = Now {
             unix_ms: look * 1_500,
@@ -432,9 +432,8 @@ fn staff_are_told_about_a_browser_and_about_an_unknown_window_over_the_exam() {
     // Whether Windows gives a new window the keyboard is up to Windows.
     let place = over[0]["place"].as_str().unwrap();
     assert!(["on_top", "front"].contains(&place), "{place}");
-    // If the exam was left for it, this entry stands in for the leaving.
-    let weight = if place == "front" { "warning" } else { "info" };
-    assert_eq!(over[0]["severity"], weight);
+    // Nobody said here that the exam was left.
+    assert_eq!(over[0]["severity"], "info");
     // Wherever Windows put the window of the browser: told by its name, and once for
     // each way it was open.
     let browser: Vec<_> = events.iter().filter(|it| it["key"] == "chrome").collect();

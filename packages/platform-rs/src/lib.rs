@@ -1,10 +1,10 @@
+#[cfg(any(target_os = "windows", test))]
+pub mod focus_watch;
 pub mod front;
 #[cfg(unix)]
 mod helper_client;
 pub mod kiosk;
 pub mod leaving;
-#[cfg(any(target_os = "windows", test))]
-pub mod leavings;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod network_record;
 pub mod process_runner;
@@ -118,12 +118,6 @@ mod macos_front_tests {
 #[path = "macos/overlay_rules.rs"]
 #[allow(dead_code)]
 mod macos_overlay_rules_tests;
-
-// Who is told that the exam was left is decided between threads, without macOS.
-#[cfg(all(test, not(target_os = "macos")))]
-#[path = "macos/leaving.rs"]
-#[allow(dead_code)]
-mod macos_leaving_tests;
 
 // Power observer ownership and rollback use fake handles on non-Mac hosts.
 #[cfg(all(test, not(target_os = "macos")))]

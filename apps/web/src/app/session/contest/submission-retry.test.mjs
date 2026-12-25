@@ -34,6 +34,7 @@ import { workspaceFromFiles } from "./source-workspace.ts";
 import vm from "node:vm";
 import { createRetryStore, makeRoom } from "./retry-store.ts";
 import { write as writeAnswerBuffer } from "./answer-buffer.ts";
+import { DraftSync } from "./draft-sync.ts";
 
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const start = client.indexOf("  async function handleSubmitSolution()");
@@ -2296,7 +2297,7 @@ async function submitEditThen401(mode) {
     settledDraftsRef: { current: new Set() },
     heldDraftsRef: { current: new Set(mode === "held" ? ["A"] : []) },
     writeAnswerBuffer,
-    draftRevisionsRef: { current: { A: 2 } },
+    draftSync: Object.assign(new DraftSync(), { listRead: true, revisions: { A: 2 } }),
     unsavedOnDeviceRef: { current: [] },
     setUnsavedOnDevice: () => {},
   });

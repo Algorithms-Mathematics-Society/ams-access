@@ -32,6 +32,7 @@ async function step({ native, platform = "Win32", ...props }) {
   const sent = [];
   const went = [];
   const permitted = [];
+  let watch = null;
   let at = 0;
   let dirty = false;
   let tree;
@@ -83,6 +84,8 @@ async function step({ native, platform = "Win32", ...props }) {
       if (name === "react") return react;
       if (name === "../../program-check") return programCheck;
       if (name === "@/lib/program-scan") return programScan;
+      if (name === "../../use-waiver-watch")
+        return { useWaiverWatch: (stopped, checks) => (watch = stopped ? checks : null) };
       if (name === "@/lib/contest-allowances")
         return { permitPrograms: (_store, ...args) => permitted.push(args) };
       if (name === "../../support")
@@ -130,6 +133,8 @@ async function step({ native, platform = "Win32", ...props }) {
     sent,
     went,
     permitted,
+    /** The permissions that the step waits for, or null. */
+    watch: () => watch,
     buttons: () =>
       nodes(tree)
         .filter((it) => it.type === "Button")
@@ -173,6 +178,7 @@ test("a desktop side that does not fill the list goes on by itself, as before", 
   assert.deepEqual(blocked.lines(), ["AnyDesk"]);
   assert.deepEqual(blocked.buttons(), ["Check apps again"], "only staff can permit this one");
   assert.deepEqual(blocked.went, []);
+  assert.deepEqual(blocked.watch(), ["restricted_apps", "remote_server"]);
 });
 
 test("staff permit what is open when the person goes on, and the exam page knows it", async () => {
@@ -180,6 +186,7 @@ test("staff permit what is open when the person goes on, and the exam page knows
   for (const practice of [false, true]) {
     const it = await step({ allowed: true, practice, native });
     assert.deepEqual(it.permitted, []);
+    assert.equal(it.watch(), null, "nothing to wait for");
     await it.click("Continue with organizer approval");
     assert.deepEqual(it.went, ["warn"]);
     assert.deepEqual(it.permitted, practice ? [] : [["c1", ["anydesk", "Foo"]]]);

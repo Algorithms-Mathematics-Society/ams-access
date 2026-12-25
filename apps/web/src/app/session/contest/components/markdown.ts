@@ -48,15 +48,16 @@ export async function mathBeforePaper(atMostMs = 2_000): Promise<void> {
 marked.use({ breaks: true, gfm: true });
 
 // Opaque sentinels used to lift code and math out of the markdown before marked
-// runs, then re-inject them after sanitization. They contain no markdown-active
-// (_ * ` [ ] $) or HTML-active characters, so marked and DOMPurify pass them
-// through verbatim. (HTML comments would be stripped by DOMPurify, don't use them.)
+// runs, then put them back before the one sanitizing at the end. They contain no
+// markdown-active (_ * ` [ ] $) or HTML-active characters, so marked passes them
+// through verbatim.
 // Bracketed by private-use characters, which markdown reads as letters: with
 // punctuation there, `**exactly $n$**shares` never closed its bold.
 export const MATH_TOKEN = (n: number) => `\uE000M${n}\uE001`;
 export const CODE_TOKEN = (n: number) => `\uE000C${n}\uE001`;
 /** An escaped dollar: a price, never a math delimiter. */
 const DOLLAR_TOKEN = "\uE000D\uE001";
+const TOKEN = /\uE000[MCD]\d*\uE001/g;
 
 // Read left to right, so what a dollar means is settled by what came before
 // it: a backslash pair (`\$` is a price), then display math, then inline math.
@@ -72,11 +73,37 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-// Render a single LaTeX fragment to HTML with KaTeX, then sanitize it in
-// isolation. KaTeX HTML is injected AFTER the main DOMPurify pass, so it must be
-// scrubbed here: with output:"html" KaTeX emits only <span> elements carrying
-// class/style, so a tampered LaTeX payload can never produce a script, an event
-// handler, or a javascript: URL that could reach window.__TAURI__.
+// A start tag as `innerHTML` writes it: every value in double quotes, and no
+// double quote inside one.
+const START_TAG = /<[a-z][^"<>]*(?:"[^"]*"[^"<>]*)*>/gi;
+
+/**
+ * The HTML with the values of its attributes changed by `change`, and `<` and
+ * `>` in them escaped. Older WebKit writes both as they are, so a search of the
+ * text for a tag also found the ones that are only words in a title.
+ */
+function withAttributes(html: string, change = (value: string) => value): string {
+  return html.replace(START_TAG, (tag) =>
+    tag.replace(
+      /"([^"]*)"/g,
+      (_m, value: string) => `"${change(value).replace(/</g, "&lt;").replace(/>/g, "&gt;")}"`
+    )
+  );
+}
+
+/** The last step before HTML goes to the page, whatever was put together before
+ * it. `blob:` is the address of a picture that came with the paper. */
+function clean(html: string): string {
+  return DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true },
+    ALLOWED_URI_REGEXP:
+      /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|blob):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
+  });
+}
+
+// Render a single LaTeX fragment to HTML with KaTeX. With output:"html" KaTeX
+// emits <span> elements carrying class/style; whatever else a tampered LaTeX
+// payload may produce ends here.
 export function renderMath(tex: string, displayMode: boolean): string {
   // Not an error of the statement, so without the mark of one.
   if (!katex) return `<code>${escapeHtml(tex)}</code>`;
@@ -139,9 +166,9 @@ export function parseDescription(
 ): string {
   // SECURITY: problem statements are untrusted (backend / contest-authored, and
   // could be tampered with in transit) and are rendered into the privileged
-  // Tauri webview via dangerouslySetInnerHTML. Sanitize the marked() output,
-  // stripping <script>, inline event handlers, and javascript:/data: URLs,
-  // before it can reach the DOM, so injected markup cannot reach window.__TAURI__.
+  // Tauri webview via dangerouslySetInnerHTML. The result is sanitized as the
+  // last step, stripping <script>, inline event handlers, and javascript:/data:
+  // URLs, so injected markup cannot reach window.__TAURI__.
   // DOMPurify needs a DOM; during static prerender (Node) there is none, but
   // contest content is only ever fetched and rendered in the browser, so the
   // prerender path only ever sees empty placeholder strings.
@@ -149,20 +176,26 @@ export function parseDescription(
 
   const codeFragments: string[] = [];
   const mathFragments: string[] = [];
+  // As the author wrote them, for an attribute: a description of a picture is
+  // text, and has no place for a formula.
+  const written = new Map<string, string>([[DOLLAR_TOKEN, "$"]]);
+  const asWritten = (text: string) => text.replace(TOKEN, (token) => written.get(token) ?? "");
 
   // 1. Lift code out first so a `$` inside code/`...` is never treated as math.
   //    Fenced blocks before inline spans. The original raw text is preserved and
   //    re-emitted (escaped) as standard <pre><code>/<code> after sanitization.
-  const liftBlock = (_m: string, _lang: string, body: string) => {
+  const liftBlock = (match: string, _lang: string, body: string) => {
     const i = codeFragments.length;
+    written.set(CODE_TOKEN(i), asWritten(match));
     codeFragments.push(`<pre><code>${escapeHtml(String(body).replace(/\n$/, ""))}</code></pre>`);
     return `\n\n${CODE_TOKEN(i)}\n\n`;
   };
   let working = md
     .replace(/```[ \t]*([\w-]*)[ \t]*\r?\n([\s\S]*?)```/g, liftBlock)
     .replace(/^~~~[ \t]*([\w-]*)[ \t]*\r?\n([\s\S]*?)^~~~[ \t]*$/gm, liftBlock);
-  working = working.replace(/`([^`\n]+?)`/g, (_m, body: string) => {
+  working = working.replace(/`([^`\n]+?)`/g, (match, body: string) => {
     const i = codeFragments.length;
+    written.set(CODE_TOKEN(i), asWritten(match));
     const code = latexCode ? body.replace(/\\([$_])/g, "$1") : body;
     codeFragments.push(`<code>${escapeHtml(code)}</code>`);
     return CODE_TOKEN(i);
@@ -175,6 +208,7 @@ export function parseDescription(
     (match, escaped?: string, display?: string, inline?: string) => {
       if (escaped !== undefined) return escaped === "$" ? DOLLAR_TOKEN : match;
       const i = mathFragments.length;
+      written.set(MATH_TOKEN(i), asWritten(match));
       mathFragments.push(renderMath((display ?? inline ?? "").trim(), display !== undefined));
       return MATH_TOKEN(i);
     }
@@ -184,46 +218,34 @@ export function parseDescription(
   const rawHtml = marked.parse(working) as string;
 
   // 4. Sanitize the markdown-derived body with the standard untrusted-content
-  //    profile (unchanged). Tokens are inert plain text and survive intact.
-  let safeHtml = DOMPurify.sanitize(rawHtml, { USE_PROFILES: { html: true } });
+  //    profile. Tokens are inert plain text and survive intact.
+  let html = DOMPurify.sanitize(rawHtml, { USE_PROFILES: { html: true } });
+  if (assetContext) html = bindProjectionAssets(html, assetContext);
 
-  // 5. Re-inject the (independently sanitized / escaped) code and math fragments.
-  safeHtml = safeHtml
+  // 5. Put code and math back, only into text.
+  html = withAttributes(html, (value) =>
+    value.replace(TOKEN, (token) => escapeHtml(asWritten(token)))
+  );
+  html = html
     .replace(/\uE000C(\d+)\uE001/g, (_m, n: string) => codeFragments[Number(n)] ?? "")
     .replace(/\uE000M(\d+)\uE001/g, (_m, n: string) => mathFragments[Number(n)] ?? "")
     .replaceAll(DOLLAR_TOKEN, () => "$");
 
-  if (assetContext) {
-    safeHtml = bindProjectionAssets(safeHtml, assetContext);
-  }
-
-  return safeHtml;
+  return clean(html);
 }
-export function decodeHtmlEntities(value: string): string {
-  return value
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
-}
-
-export function escapeHtmlAttribute(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
+/** A Copy button for each sample. It has no text of its own to copy: the page
+ * takes what the block beside it shows. */
 export function enhanceSampleBlocks(html: string, copiedSampleKey: string | null): string {
   let index = 0;
-  return html.replace(/<pre><code([^>]*)>([\s\S]*?)<\/code><\/pre>/g, (_match, attrs, code) => {
-    const key = `sample-${index++}`;
-    const plain = decodeHtmlEntities(code).replace(/\n$/, "");
-    const label = copiedSampleKey === key ? "Copied" : "Copy";
-    return `<div class="pb-sample-block"><button type="button" class="pb-copy-button" data-copy-key="${key}" data-copy-sample="${escapeHtmlAttribute(plain)}">${label}</button><pre><code${attrs}>${code}</code></pre></div>`;
-  });
+  const samples = withAttributes(html).replace(
+    /<pre><code[^>]*>[\s\S]*?<\/code><\/pre>/g,
+    (block) => {
+      const key = `sample-${index++}`;
+      const label = copiedSampleKey === key ? "Copied" : "Copy";
+      return `<div class="pb-sample-block"><button type="button" class="pb-copy-button" data-copy-key="${key}">${label}</button>${block}</div>`;
+    }
+  );
+  return clean(samples);
 }
 
 export function splitProblemDescription(md: string): Record<ProblemSectionKey, string> {

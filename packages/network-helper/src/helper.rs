@@ -13,7 +13,9 @@
 //!             {"cmd":"enable","ips":["1.2.3.4"],"resolvers":["9.9.9.9"],"relays":["5.6.7.8"],"token":"<hex>"}
 //!             {"cmd":"disable","token":"<token from enable>"}
 //!             {"cmd":"check"}                        (macOS: does pf act on the rules?)
-//!             {"cmd":"check","token":"<token from enable>"}  (Linux: are they still there?)
+//!             {"cmd":"check","token":"<token from enable>","ips":[...],"resolvers":[...]}
+//!                                                    (Linux: are the rules for these addresses
+//!                                                    still there? Older clients name none)
 //!   Response: {"ok":true}
 //!             {"ok":false,"error":"<message>"}
 
@@ -41,6 +43,13 @@ const MAX_CONNECTIONS: usize = 8;
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Clients open a connection for each request. The system says only who opened
+/// it, and an open connection can be handed on or outlive that program, so an old
+/// one says nothing about who is asking.
+#[cfg(not(test))]
+const CONNECTION_LIFETIME: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const CONNECTION_LIFETIME: Duration = Duration::from_millis(500);
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const FIREWALL_TIMEOUT: Duration = Duration::from_secs(8);
@@ -228,19 +237,24 @@ fn user_of(pid: libc::pid_t) -> Option<u32> {
 const HELD_BY_ANOTHER_APP: &str = "held_by_another_app";
 
 /// The rules are one for the whole computer. While the app that has them up
-/// runs and has not given them back, nobody else sets, changes or lifts them.
+/// runs and has not given them back, nobody else sets, changes or lifts them. The
+/// token is for the next start of an app that is gone.
 #[cfg(target_os = "linux")]
 fn check_not_held(
     state: &MarkerState,
     token: &str,
+    client: Option<Owner>,
     gone: impl FnOnce(Owner) -> bool,
 ) -> Result<(), String> {
     match state {
         MarkerState::Present(marker)
-            if marker.token != token
+            if (marker.token != token || marker.owner != client)
                 && !marker.disabling
                 && marker.owner.is_some_and(|owner| !gone(owner)) =>
         {
+            if client.is_none() {
+                return Err("unable to identify client process".to_string());
+            }
             Err(format!(
                 "{HELD_BY_ANOTHER_APP}: a running app on this computer has its network lockdown in force"
             ))
@@ -381,8 +395,10 @@ const PROTOCOL: u32 = 5;
 /// the new helper.
 /// 1: rules replaced in one step, IPv6 kept working, rules lifted once no app
 ///    is left, `check`. Helpers before it have no number and reject the question.
+/// 2: only the running app that has the lockdown up changes it, also when another
+///    program knows its token; `check` compares with the addresses the app names.
 #[cfg(target_os = "linux")]
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
@@ -420,12 +436,17 @@ enum Request {
     /// Whether pf acts on the live rules. Changes nothing.
     #[cfg(target_os = "macos")]
     Check,
-    /// Whether the rules of this client are in the firewall as they were loaded.
-    /// Changes nothing.
+    /// Whether the rules of this client are in the firewall as they were loaded,
+    /// and let through what it names here. Changes nothing.
     #[cfg(target_os = "linux")]
     Check {
         #[serde(default)]
         token: String,
+        /// As in `Enable`. `None` from an older client.
+        #[serde(default)]
+        ips: Option<Vec<String>>,
+        #[serde(default)]
+        resolvers: Vec<String>,
     },
 }
 
@@ -795,12 +816,33 @@ fn admit_client(
 }
 
 fn handle_client(stream: UnixStream) {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if let Ok(pid) = peer_pid(&stream) {
-        PEER_PID.with(|peer| peer.set(pid));
-    }
-    serve_client(stream, REQUEST_TIMEOUT, authorize_client, dispatch);
+    // Before the check of its program, so that both speak of the same process.
+    let caller = caller_of(&stream);
+    serve_client(stream, REQUEST_TIMEOUT, authorize_client, |request| {
+        dispatch(request, caller)
+    });
 }
+
+/// The process that connected, by the socket and never by the request. Taken as
+/// soon as it connects: its number may belong to another program later.
+#[cfg(target_os = "linux")]
+type Caller = Option<Owner>;
+/// 0 when it is not known.
+#[cfg(target_os = "macos")]
+type Caller = libc::pid_t;
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+type Caller = ();
+
+#[cfg(target_os = "linux")]
+fn caller_of(stream: &UnixStream) -> Caller {
+    peer_pid(stream).ok().and_then(Owner::of)
+}
+#[cfg(target_os = "macos")]
+fn caller_of(stream: &UnixStream) -> Caller {
+    peer_pid(stream).unwrap_or(0)
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn caller_of(_stream: &UnixStream) -> Caller {}
 
 /// Authorization precedes request reads and dispatch. Callbacks allow tests to
 /// exercise framing/lifecycle without inspecting real peers or running firewall
@@ -828,8 +870,9 @@ fn serve_client(
         return;
     }
     let mut reader = BufReader::new(stream);
-    loop {
-        match read_request(&mut reader, request_timeout) {
+    let until = Instant::now() + CONNECTION_LIFETIME;
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match read_request(&mut reader, request_timeout.min(left)) {
             Ok(Some(line)) => {
                 let response = execute(&line);
                 if writeln!(writer, "{response}").is_err() {
@@ -1248,7 +1291,7 @@ fn pid_path(pid: libc::pid_t) -> Result<String, String> {
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
 
-fn dispatch(json: &str) -> String {
+fn dispatch(json: &str, caller: Caller) -> String {
     let _deadline = FirewallDeadline::begin();
     match serde_json::from_str::<Request>(json.trim()) {
         Ok(Request::Ping) => json_ok(),
@@ -1266,16 +1309,16 @@ fn dispatch(json: &str) -> String {
             token,
         }) => {
             #[cfg(target_os = "macos")]
-            let result = firewall_enable(&ips, &resolvers, &relays, &token);
+            let result = firewall_enable(&ips, &resolvers, &relays, &token, caller);
             #[cfg(not(target_os = "macos"))]
-            let result = firewall_enable(&ips, &resolvers, &token);
+            let result = firewall_enable(&ips, &resolvers, &token, caller);
             match result {
                 Ok(()) => json_ok(),
                 Err(e) => json_err(&e),
             }
         }
         Ok(Request::Disable { token }) => {
-            let result = firewall_disable(&token);
+            let result = firewall_disable(&token, caller);
             match result {
                 Ok(()) => json_ok(),
                 Err(e) => json_err(&e),
@@ -1287,7 +1330,11 @@ fn dispatch(json: &str) -> String {
             Err(e) => json_err(&e),
         },
         #[cfg(target_os = "linux")]
-        Ok(Request::Check { token }) => match firewall_check(&token) {
+        Ok(Request::Check {
+            token,
+            ips,
+            resolvers,
+        }) => match firewall_check(&token, caller, ips.as_deref(), &resolvers) {
             Ok(()) => json_ok(),
             Err(e) => json_err(&e),
         },
@@ -1300,13 +1347,6 @@ fn dispatch(json: &str) -> String {
 /// neither does the claim.
 #[cfg(target_os = "macos")]
 const OWNER_PATH: &str = "/private/var/run/ams-proctor.owner";
-
-// The connected client's pid, taken from the socket (never from the request),
-// so an enable can record which process armed the rules.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-thread_local! {
-    static PEER_PID: std::cell::Cell<libc::pid_t> = const { std::cell::Cell::new(0) };
-}
 
 /// The token holding this boot's rules and the pid of the app that armed
 /// them; `None` when nothing claims them.
@@ -1331,7 +1371,7 @@ fn pid_alive(pid: libc::pid_t) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn write_pf_owner(token: &str) -> Result<(), String> {
+fn write_pf_owner(token: &str, pid: Caller) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = format!("{OWNER_PATH}.tmp");
@@ -1342,7 +1382,6 @@ fn write_pf_owner(token: &str) -> Result<(), String> {
         .mode(0o600)
         .open(&tmp)
         .map_err(|e| format!("write lockdown owner: {e}"))?;
-    let pid = PEER_PID.with(std::cell::Cell::get);
     file.write_all(format!("{}\n{token}\n{pid}", boot_session()).as_bytes())
         .and_then(|()| std::fs::rename(&tmp, OWNER_PATH))
         .map_err(|e| format!("write lockdown owner: {e}"))
@@ -1367,6 +1406,7 @@ fn firewall_enable(
     resolvers: &[String],
     relays: &[String],
     token: &str,
+    caller: Caller,
 ) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     check_pf_owner(token)?;
@@ -1378,13 +1418,13 @@ fn firewall_enable(
     // Claim first, so rules that land are never left unclaimed. An older
     // client sends no token and keeps the previous, unclaimed behaviour.
     if !token.is_empty() {
-        write_pf_owner(token)?;
+        write_pf_owner(token, caller)?;
     }
     pfctl_enable(&ips, &dns, &relays)
 }
 
 #[cfg(target_os = "macos")]
-fn firewall_disable(token: &str) -> Result<(), String> {
+fn firewall_disable(token: &str, _caller: Caller) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     check_pf_owner(token)?;
     pfctl_disable()?;
@@ -1472,20 +1512,28 @@ fn acquire_firewall(lock: &std::sync::Mutex<()>) -> Result<std::sync::MutexGuard
 /// goes back to the lockdown this client already had, if any; otherwise it
 /// persists cleanup intent and retains the recovery capability.
 #[cfg(target_os = "linux")]
-fn firewall_enable(ips: &[String], resolvers: &[String], token: &str) -> Result<(), String> {
+fn firewall_enable(
+    ips: &[String],
+    resolvers: &[String],
+    token: &str,
+    caller: Caller,
+) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     validate_linux_enable_input(ips, resolvers, token)?;
     let state = read_marker();
-    check_not_held(&state, token, Owner::gone)?;
+    check_not_held(&state, token, caller, Owner::gone)?;
+    // Rules that nobody answers for would stay after the exam.
+    let owner = caller
+        .filter(|caller| !caller.gone())
+        .ok_or("the app that asked for the network lockdown is gone")?;
     let live = live_lockdown(state, token);
-    let client = PEER_PID.with(std::cell::Cell::get);
     let marker = Marker {
         disabling: false,
         token: token.to_string(),
         ips: ips.to_vec(),
         resolvers: resolvers.to_vec(),
-        owner: Owner::of(client),
-        user: user_of(client),
+        owner: Some(owner),
+        user: user_of(owner.pid),
     };
     write_marker(&marker).map_err(|e| format!("write marker: {e}"))?;
 
@@ -1523,22 +1571,35 @@ fn live_lockdown(state: MarkerState, token: &str) -> Option<Marker> {
 }
 
 /// Whether the lockdown of the app behind `token` is in the firewall as it was
-/// loaded. Other programs reset the firewall without knowing of it. The app puts
-/// the rules back with an `enable`, which decides again who may.
+/// loaded, for the addresses that the app expects. Other programs reset the
+/// firewall without knowing of it. The app puts the rules back with an `enable`,
+/// which decides again who may.
 #[cfg(target_os = "linux")]
-fn firewall_check(token: &str) -> Result<(), String> {
+fn firewall_check(
+    token: &str,
+    caller: Caller,
+    ips: Option<&[String]>,
+    resolvers: &[String],
+) -> Result<(), String> {
     use crate::chain_check::{check, NOT_ENFORCED};
     // The rules must not change between two questions.
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     let state = read_marker();
-    check_not_held(&state, token, Owner::gone)?;
+    check_not_held(&state, token, caller, Owner::gone)?;
     if state == MarkerState::Corrupt {
         return Err("lock state unreadable".into());
     }
-    if live_lockdown(state, token).is_none() {
+    let Some(live) = live_lockdown(state, token) else {
         return Err(format!(
             "{NOT_ENFORCED}the network helper has no record of the exam rules"
         ));
+    };
+    if let Some(ips) = ips {
+        if !same_destinations((&live.ips, &live.resolvers), (ips, resolvers))? {
+            return Err(format!(
+                "{NOT_ENFORCED}the rules in the firewall let through other addresses than the exam asked for"
+            ));
+        }
     }
     let look = |bin, loaded: &Mutex<Option<Vec<String>>>| {
         let loaded = loaded
@@ -1562,10 +1623,10 @@ fn firewall_check(token: &str) -> Result<(), String> {
 /// Token-gated restore. Journal cleanup intent before mutation and clear the
 /// marker only after verified teardown. Restart retries cleanup, never reapply.
 #[cfg(target_os = "linux")]
-fn firewall_disable(token: &str) -> Result<(), String> {
+fn firewall_disable(token: &str, caller: Caller) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     let state = read_marker();
-    check_not_held(&state, token, Owner::gone)?;
+    check_not_held(&state, token, caller, Owner::gone)?;
     let stored = match &state {
         MarkerState::Present(m) => Some(m),
         MarkerState::Absent => None,
@@ -1597,12 +1658,17 @@ fn finish_cleanup(
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn firewall_enable(_ips: &[String], _resolvers: &[String], _token: &str) -> Result<(), String> {
+fn firewall_enable(
+    _ips: &[String],
+    _resolvers: &[String],
+    _token: &str,
+    _caller: Caller,
+) -> Result<(), String> {
     Err("network lockdown not supported on this platform".to_string())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn firewall_disable(_token: &str) -> Result<(), String> {
+fn firewall_disable(_token: &str, _caller: Caller) -> Result<(), String> {
     Ok(())
 }
 
@@ -2083,6 +2149,27 @@ fn unrestricted_ips(ips: &[String], resolvers: &[String]) -> Result<Vec<String>,
     Ok(full)
 }
 
+/// Whether two lists, each of addresses and DNS servers, open the same, whatever
+/// their order and spelling.
+#[cfg(target_os = "linux")]
+fn same_destinations(
+    one: (&[String], &[String]),
+    other: (&[String], &[String]),
+) -> Result<bool, String> {
+    let sorted = |(ips, resolvers): (&[String], &[String])| -> Result<_, String> {
+        let mut lists = [
+            split_ip_families(&unrestricted_ips(ips, resolvers)?)?,
+            split_ip_families(resolvers)?,
+        ];
+        for (v4, v6) in &mut lists {
+            v4.sort_unstable();
+            v6.sort_unstable();
+        }
+        Ok(lists)
+    };
+    Ok(sorted(one)? == sorted(other)?)
+}
+
 /// Apply the lockdown, or replace the one that is up. On an error each table
 /// holds either its old rules or its new ones.
 #[cfg(target_os = "linux")]
@@ -2168,9 +2255,9 @@ fn iptables_disable() -> Result<(), String> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{
-        authorize_disable, check_not_held, read_marker_at, remove_marker_at, should_build_v6_chain,
-        split_ip_families, startup_action, write_marker_at, DisableDecision, Marker, MarkerState,
-        Owner, StartupAction, HELD_BY_ANOTHER_APP,
+        authorize_disable, check_not_held, read_marker_at, remove_marker_at, same_destinations,
+        should_build_v6_chain, split_ip_families, startup_action, write_marker_at, DisableDecision,
+        Marker, MarkerState, Owner, StartupAction, HELD_BY_ANOTHER_APP,
     };
 
     #[test]
@@ -2401,7 +2488,7 @@ mod tests {
         assert!(me.is_some());
         let mut gone = me.unwrap();
         gone.started += 1;
-        let held = |token: &str, owner, disabling| {
+        let asked_by = |client, token: &str, owner, disabling| {
             let state = MarkerState::Present(Marker {
                 token: "first".into(),
                 ips: vec![],
@@ -2410,8 +2497,9 @@ mod tests {
                 owner,
                 user: None,
             });
-            check_not_held(&state, token, Owner::gone).err()
+            check_not_held(&state, token, client, Owner::gone).err()
         };
+        let held = |token: &str, owner, disabling| asked_by(me, token, owner, disabling);
         for token in ["second", ""] {
             let refusal = held(token, me, false).unwrap();
             assert!(refusal.starts_with(HELD_BY_ANOTHER_APP), "{refusal}");
@@ -2422,7 +2510,77 @@ mod tests {
             assert_eq!(held(token, None, false), None);
         }
         assert_eq!(held("first", me, false), None);
-        assert_eq!(check_not_held(&MarkerState::Absent, "", |_| false), Ok(()));
+        assert_eq!(
+            check_not_held(&MarkerState::Absent, "", None, |_| false),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_program_that_knows_the_token_is_not_the_app_that_has_the_exam() {
+        let app = Owner::of(std::process::id() as libc::pid_t);
+        assert!(app.is_some());
+        let asks = |client, owner| {
+            let state = MarkerState::Present(Marker {
+                token: "token".into(),
+                ips: vec![],
+                resolvers: vec![],
+                disabling: false,
+                owner,
+                user: None,
+            });
+            check_not_held(&state, "token", client, Owner::gone)
+        };
+        assert_eq!(asks(app, app), Ok(()));
+        let earlier = |owner: Option<Owner>| {
+            owner.map(|owner| Owner {
+                started: owner.started - 1,
+                ..owner
+            })
+        };
+        let parent = Owner::of(std::os::unix::process::parent_id() as libc::pid_t);
+        // Another program, and one that had the number of the app before it.
+        for client in [parent, earlier(app)] {
+            let refusal = asks(client, app).unwrap_err();
+            assert!(refusal.starts_with(HELD_BY_ANOTHER_APP), "{refusal}");
+        }
+        // Refused too, but the app that asks must not take this for a loss.
+        let refusal = asks(None, app).unwrap_err();
+        assert!(!refusal.starts_with(HELD_BY_ANOTHER_APP), "{refusal}");
+        // The app crashed and starts again, also under the number it had.
+        assert_eq!(asks(app, earlier(app)), Ok(()));
+        // The rules are by an older helper, which did not say whose they are.
+        assert_eq!(asks(app, None), Ok(()));
+    }
+
+    #[test]
+    fn lists_are_the_same_only_when_they_open_the_same() {
+        let list = |ips: &[&str]| -> Vec<String> { ips.iter().map(|ip| (*ip).into()).collect() };
+        let same = |ips: &[&str], resolvers: &[&str]| {
+            let (up_ips, up_dns) = (
+                list(&["192.0.2.10", "2001:db8::10", "9.9.9.9"]),
+                list(&["9.9.9.9"]),
+            );
+            same_destinations((&up_ips, &up_dns), (&list(ips), &list(resolvers)))
+        };
+        let dns = &["9.9.9.9"][..];
+        assert_eq!(
+            same(&["9.9.9.9", "2001:db8::10", "192.0.2.10"], dns),
+            Ok(true)
+        );
+        assert_eq!(same(&["2001:db8:0::10", "192.0.2.10"], dns), Ok(true));
+        assert_eq!(same(&["192.0.2.10"], dns), Ok(false));
+        let more = ["192.0.2.10", "2001:db8::10", "203.0.113.66"];
+        assert_eq!(same(&more, dns), Ok(false));
+        // One more DNS server.
+        let more = ["192.0.2.10", "2001:db8::10", "9.9.9.9", "1.1.1.1"];
+        assert_eq!(same(&more, &["9.9.9.9", "1.1.1.1"]), Ok(false));
+        // The same address, but open on every port.
+        assert_eq!(
+            same(&["192.0.2.10", "2001:db8::10", "9.9.9.9"], &[]),
+            Ok(false)
+        );
+        assert!(same(&["no address"], dns).is_err());
     }
 
     #[test]
@@ -2627,6 +2785,22 @@ mod transport_tests {
         ));
         writer.join().unwrap();
     }
+    /// Requests that keep coming must not keep a connection open for good.
+    #[test]
+    fn a_connection_ends_after_its_time_however_busy_it_is() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let began = Instant::now();
+        let worker = std::thread::spawn(move || {
+            serve_client(server, REQUEST_TIMEOUT, |_| Ok(()), |_| json_ok())
+        });
+        while client.write_all(b"{}\n").is_ok() {
+            assert!(began.elapsed() < CONNECTION_LIFETIME + Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        worker.join().unwrap();
+        assert!(began.elapsed() >= CONNECTION_LIFETIME);
+    }
+
     #[test]
     fn rejected_peer_never_reads_or_dispatches_request() {
         let (mut client, server) = UnixStream::pair().unwrap();
@@ -2677,8 +2851,8 @@ mod bounded_firewall_tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn linux_v2_probe_is_explicit_and_unknown_capabilities_fail_closed() {
-        assert_eq!(dispatch(r#"{"cmd":"ping_v2"}"#), json_ok());
-        let unknown = dispatch(r#"{"cmd":"ping_v3"}"#);
+        assert_eq!(dispatch(r#"{"cmd":"ping_v2"}"#, None), json_ok());
+        let unknown = dispatch(r#"{"cmd":"ping_v3"}"#, None);
         assert!(unknown.contains("invalid request"));
         assert!(unknown.contains("unknown variant"));
     }
@@ -2687,9 +2861,8 @@ mod bounded_firewall_tests {
     #[cfg(target_os = "linux")]
     fn the_app_can_ask_whether_this_helper_is_older_than_it_needs() {
         let ask = |protocol: u32| {
-            dispatch(&format!(
-                r#"{{"cmd":"ping_protocol","protocol":{protocol}}}"#
-            ))
+            let request = format!(r#"{{"cmd":"ping_protocol","protocol":{protocol}}}"#);
+            dispatch(&request, None)
         };
         assert_eq!(ask(PROTOCOL), json_ok());
         assert_eq!(ask(0), json_ok(), "an older app keeps this helper");
@@ -2867,10 +3040,14 @@ mod bounded_firewall_tests {
     #[test]
     fn contention_is_busy_before_any_firewall_mutation() {
         let _held = FIREWALL_LOCK.lock().unwrap();
+        assert!(dispatch(
+            r#"{"cmd":"enable","ips":["127.0.0.1"],"token":"t"}"#,
+            Caller::default()
+        )
+        .contains("helper_busy"));
         assert!(
-            dispatch(r#"{"cmd":"enable","ips":["127.0.0.1"],"token":"t"}"#).contains("helper_busy")
+            dispatch(r#"{"cmd":"disable","token":"t"}"#, Caller::default()).contains("helper_busy")
         );
-        assert!(dispatch(r#"{"cmd":"disable","token":"t"}"#).contains("helper_busy"));
     }
 
     #[test]

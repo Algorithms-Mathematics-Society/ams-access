@@ -58,6 +58,7 @@ pub const TAIL_FIELDS: &[&str] = &[
     "publisher",
     "signature",
     "category",
+    "made_to_hide",
     "place",
     "phase",
     "action",

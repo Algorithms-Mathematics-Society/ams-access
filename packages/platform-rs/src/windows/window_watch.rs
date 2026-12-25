@@ -1,11 +1,11 @@
 //! Looks at the windows around the exam about every 1.5 seconds, from the thread
 //! that watches the focus.
 
+use super::front_watch::Left;
 use super::overlay_rules::{Above, OnTop, Order, Place, Signature, Standing, Window};
 use super::program_identity::{self as identity, FileIdentity};
 use super::{program_scan, window_list};
-use crate::leavings::Left;
-use crate::program_watch::{Check, Look, Place as InExam, Reason};
+use crate::program_watch::{Check, Look, Reason};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -42,11 +42,9 @@ impl WindowWatch {
         }
     }
 
-    /// `leaving_open`: the exam was left and staff do not know it yet, so an entry about
-    /// the window it was left for stands in for that. See `leaving`.
     /// `left`: a window that had the keyboard since the last look. By now the exam is back
     /// and the window minimised; for the record it counts as it was.
-    pub fn look(&mut self, now_ms: u64, leaving_open: bool, left: Option<&Left>) -> Seen {
+    pub fn look(&mut self, now_ms: u64, left: Option<&Left>) -> Seen {
         let until = Instant::now() + READING;
         let (processes, windows) = (
             super::running_programs(),
@@ -76,9 +74,6 @@ impl WindowWatch {
         }
         let running = program_scan::running(&processes, &windows, until);
         programs.found = program_scan::sightings(&running, signature_of);
-        for one in &mut programs.found {
-            one.instead_of_leaving = leaving_open && one.place == InExam::Front;
-        }
         Seen {
             order,
             programs,

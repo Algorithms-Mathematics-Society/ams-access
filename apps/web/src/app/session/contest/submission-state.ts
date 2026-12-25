@@ -405,6 +405,8 @@ export function submitRefusal(
     if (error.code !== "submission_storage_unavailable")
       return { retireKey: false, probe: true, message: SUBMIT_UNKNOWN_MESSAGE };
   }
+  // No answer, or one that does not say what became of the request.
+  const unanswered = !error.status || error.status === 408 || error.status >= 500;
   const refusal =
     error.status === 503
       ? { retireKey: true, probe: false, message: SUBMIT_NOT_STORED_MESSAGE }
@@ -419,7 +421,9 @@ export function submitRefusal(
           message:
             error.status === 429
               ? `${rateLimitWait(error)} Your code is still in the editor.`
-              : error.message || "The submission was not accepted.",
+              : unanswered
+                ? SUBMIT_UNKNOWN_MESSAGE
+                : error.message || "The submission was not accepted.",
         };
   return refusal.retireKey && earlierUnknown
     ? { retireKey: false, probe: false, message: SUBMIT_UNKNOWN_MESSAGE, resolve: true }

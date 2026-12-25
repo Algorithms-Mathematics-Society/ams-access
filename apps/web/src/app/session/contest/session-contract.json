@@ -1,0 +1,31 @@
+{
+  "about": "What the exam server does with a session of a contest that is running, and the contest room relies on. Read by session-reopen.test.mjs here; the exam server's own tests should read the same examples. A change of the server that breaks one of them needs a change of the room first.",
+  "heartbeat": [
+    { "before": "pending", "after": "active" },
+    { "before": "active", "after": "active" },
+    { "before": "abandoned", "after": "abandoned" },
+    { "before": "submitted", "after": "submitted" },
+    { "before": "terminated", "after": "terminated" }
+  ],
+  "entry_again_with_the_same_attempt_and_device": [
+    { "before": "pending", "after": "active" },
+    { "before": "active", "after": "active" },
+    { "before": "abandoned", "after": "active" },
+    { "before": "submitted", "refused": 409, "code": "REENTRY_APPROVAL_REQUIRED" },
+    { "before": "terminated", "refused": 409, "code": "REENTRY_APPROVAL_REQUIRED" }
+  ],
+  "work_for_a_session_that_is_not_active": [
+    {
+      "status": "abandoned",
+      "work": "submissions",
+      "refused": 409,
+      "detail": "session is abandoned, not accepting submissions"
+    },
+    {
+      "status": "abandoned",
+      "work": "drafts",
+      "refused": 409,
+      "detail": "session is abandoned, not accepting drafts"
+    }
+  ]
+}

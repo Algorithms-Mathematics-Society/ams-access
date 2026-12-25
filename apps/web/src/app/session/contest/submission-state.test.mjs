@@ -352,12 +352,16 @@ test("submitRefusal retires a key only on an answer that is final for that key",
       message: "contest is not running",
     });
   // Anything else is uncertain: the key stays and nothing is replayed unasked.
-  for (const status of [0, 401, 408, 426, 500, 502, 504, undefined]) {
-    const refusal = submitRefusal({ status, message: "Something went wrong on the server." });
-    assert.equal(refusal.retireKey, false);
-    assert.equal(refusal.probe, false);
-    assert.equal(refusal.message, "Something went wrong on the server.");
-  }
+  // Without an answer the candidate reads that pressing again is safe.
+  for (const [status, message] of [
+    ...[0, 408, 500, 502, 504, undefined].map((status) => [status, SUBMIT_UNKNOWN_MESSAGE]),
+    ...[401, 426].map((status) => [status, "The server's own words."]),
+  ])
+    assert.deepEqual(submitRefusal({ status, message: "The server's own words." }), {
+      retireKey: false,
+      probe: false,
+      message,
+    });
 });
 
 // B-09, and the cost at 10,000 candidates: quick while a verdict is likely,

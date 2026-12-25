@@ -17,6 +17,7 @@ import * as settled from "./settled-drafts.ts";
 import { isCompilationUnit } from "./source-workspace.ts";
 import * as language from "./components/language.ts";
 import { hasOwnUnsentWork } from "../../../lib/participant-exit.ts";
+import { DraftSync } from "./draft-sync.ts";
 
 const { clearSettledDrafts, isStarterCopy, finalDraftText } = settled;
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -104,7 +105,7 @@ function open(
     createLastSave,
     lastDraftSaveRef: { current: async () => {} },
     screenDraftRef: { current: () => null },
-    serverRevisionsRef: { current: {} },
+    draftSync: Object.assign(new DraftSync(), { listRead: true }),
     resumeCountRef: { current: 0 },
     sessionStartedAtRef: { current: null },
     finishReceiptView,
@@ -121,8 +122,6 @@ function open(
     unsavedOnDeviceRef: { current: [] },
     heldDraftsRef: { current: new Set() },
     settledDraftsRef: { current: new Set() },
-    draftRevisionsRef: { current: {} },
-    serverDraftRef: { current: {} },
     exitInFlightRef: { current: false },
     leavingWorkspaceRef: { current: false },
     submitInFlightRef: { current: false },
@@ -171,7 +170,7 @@ function open(
 test("a problem opened and never edited is not work once the session is finished", async () => {
   const r = open([question("A"), question("B")]);
   r.type("int main() { return 1; }");
-  r.s.serverDraftRef.current.A = "cpp\nint main() { return 1; }";
+  r.s.draftSync.server.A = "cpp\nint main() { return 1; }";
   r.show(1);
   assert.notEqual(r.copy("B").files[0].content, CUSTOM, "the room indents the starter");
   assert.equal(r.asks(), true);
@@ -307,7 +306,7 @@ test("closed by the server or an invigilator: the same rule as a confirmed finis
       answer: async () => ({ ok: true, json: async () => ({ resume_count: 0, ...body }) }),
     });
     r.type("my work");
-    r.s.serverDraftRef.current.A = "cpp\nmy work";
+    r.s.draftSync.server.A = "cpp\nmy work";
     r.show(1);
     await r.finish();
     assert.equal(r.copy("A"), null, "the server holds it");
@@ -318,7 +317,7 @@ test("closed by the server or an invigilator: the same rule as a confirmed finis
       answer: async () => ({ ok: true, json: async () => ({ resume_count: 0, ...body }) }),
     });
     s.type("my work!");
-    s.s.serverDraftRef.current.A = "cpp\nmy work";
+    s.s.draftSync.server.A = "cpp\nmy work";
     await s.finish();
     assert.equal(s.copy("A").files[0].content, "my work!");
     assert.equal(s.asks(), true);
@@ -331,7 +330,7 @@ test("a session that went on elsewhere since the last reply keeps the copy", asy
       answer: async () => ({ ok: true, json: async () => ({ status, resume_count: 1 }) }),
     });
     r.type("my work");
-    r.s.serverDraftRef.current.A = "cpp\nmy work";
+    r.s.draftSync.server.A = "cpp\nmy work";
     await r.finish();
     assert.equal(r.asks(), true, status);
   }
@@ -340,9 +339,9 @@ test("a session that went on elsewhere since the last reply keeps the copy", asy
 test("a later save without an answer keeps the copy, even when its record could not be stored", async () => {
   const r = open([question("A")]);
   r.type("my work");
-  r.s.serverDraftRef.current.A = "cpp\nmy work";
-  r.s.serverRevisionsRef.current.A = 3;
-  r.s.draftRevisionsRef.current.A = 4;
+  r.s.draftSync.server.A = "cpp\nmy work";
+  r.s.draftSync.serverRevisions.A = 3;
+  r.s.draftSync.revisions.A = 4;
   await r.finish();
   assert.equal(r.asks(), true);
 });
@@ -383,7 +382,7 @@ test("an entry that cannot be read is kept, and asked about", async () => {
 test("a store that stops answering costs neither the copy nor the finish", async () => {
   const r = open([question("A"), question("B")]);
   r.type("my work");
-  r.s.serverDraftRef.current.A = "cpp\nmy work";
+  r.s.draftSync.server.A = "cpp\nmy work";
   const { getItem } = r.store;
   r.store.getItem = () => {
     throw new Error("SecurityError");
@@ -460,7 +459,7 @@ test("code of a Submit without an answer is kept findable", async () => {
   // The same code the server holds as the draft: nothing is only here.
   const r = open([question("A")]);
   r.type("my work");
-  r.s.serverDraftRef.current.A = "cpp\nmy work";
+  r.s.draftSync.server.A = "cpp\nmy work";
   r.store.setItem("ams_pending_submission:s1:A", pending("my work"));
   await r.finish();
   assert.equal(r.asks(), false);
@@ -537,12 +536,12 @@ function withBackup(r, saveDraft) {
     ProctorApiError,
     saveDraft,
     draftBackupFlightRef: { current: false },
-    draftBackupOffRef: { current: false },
+    MISSED_LIST_MS: 10_000,
+    clearTimeout: () => {},
+    mainFileName: () => "main.cpp",
+    offerKeptDraft: () => {},
     draftBackupPassRef: { current: Promise.resolve() },
     readAnswerBuffer: buffer.read,
-    readDraftRecords: buffer.readRecords,
-    noteDraftSend: buffer.noteSend,
-    noteDraftConfirmed: buffer.noteConfirmed,
     useEffect: (effect) => void effect(),
     repeatInSlot: (_session, _period, tick) => {
       r.tick = tick;
@@ -680,7 +679,7 @@ test("the receipt says where the code is", async () => {
         activeFileId: "A:main",
       },
     });
-    r.s.serverDraftRef.current.A = server;
+    r.s.draftSync.server.A = server;
     r.s.warning = null;
     await r.finish();
     assert.equal(Boolean(r.s.warning), warned);
@@ -693,7 +692,7 @@ test("an answer that does not say who last held the session keeps the copy", asy
     answer: async () => ({ ok: true, json: async () => ({ status: "submitted" }) }),
   });
   r.type("my work");
-  r.s.serverDraftRef.current.A = "cpp\nmy work";
+  r.s.draftSync.server.A = "cpp\nmy work";
   await r.finish();
   assert.equal(r.copy("A").files[0].content, "my work");
   assert.equal(r.asks(), true);

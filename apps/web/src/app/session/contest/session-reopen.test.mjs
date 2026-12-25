@@ -6,9 +6,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { createSessionReopener, reopenNotice } from "./session-reopen.ts";
+import { submitRefusal } from "./submission-state.ts";
 
 const ts = createRequire(import.meta.url)("typescript");
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -33,29 +33,47 @@ const settle = async () => {
   for (let i = 0; i < 8; i++) await Promise.resolve();
 };
 
-test("the server contract this fix depends on (ams-api origin/main)", (t) => {
-  const show = (path) =>
-    execFileSync("git", ["-C", "/home/user/ams-api", "show", `origin/main:${path}`], {
-      encoding: "utf8",
-      maxBuffer: 16 * 1024 * 1024,
-    });
-  let sessions, routes;
-  try {
-    sessions = show("src/ams_api/services/sessions.py");
-    routes = show("src/ams_api/api/routes/participant.py");
-  } catch {
-    t.skip("ams-api clone not available");
-    return;
+// The server's side of it, as examples: a missing file fails the test.
+const contract = JSON.parse(
+  readFileSync(new URL("./session-contract.json", import.meta.url), "utf8")
+);
+
+test("the room reopens exactly the sessions that the server leaves closed and lets in again", async () => {
+  const entries = new Map(
+    contract.entry_again_with_the_same_attempt_and_device.map((entry) => [entry.before, entry])
+  );
+  const reopened = [];
+  for (const { before, after } of contract.heartbeat) {
+    const states = [];
+    createSessionReopener((state) => states.push(state))(
+      { status: after, phase: "running" },
+      async () => {
+        reopened.push(before);
+        return { status: entries.get(after).after };
+      }
+    );
+    await settle();
+    if (reopened.includes(before)) assert.deepEqual(states, ["reopening", "idle"], before);
+    else assert.deepEqual(states, [], before);
   }
-  // The heartbeat's write revives a pending session only, never an abandoned one.
-  const touch = /def touch\([\s\S]*?\n\n\ndef /.exec(sessions)[0];
-  assert.match(touch, /reconcile_pending\(db, session, now\)/);
-  assert.doesNotMatch(touch, /ABANDONED|status\s*=/);
-  // Submissions and drafts are refused for any session that is not active.
-  assert.match(routes, /session is \{session\.status\}, not accepting submissions/);
-  assert.match(routes, /session is \{session\.status\}, not accepting drafts/);
-  // Opening the session again treats abandoned as live and makes it active.
-  assert.match(sessions, /live = session\.status in \{[^}]*SessionStatus\.ABANDONED\.value/);
+  assert.deepEqual(reopened, ["abandoned"]);
+});
+
+test("work that the server refuses for a closed session is kept and not shown as its raw answer", () => {
+  assert.deepEqual(
+    contract.work_for_a_session_that_is_not_active.map(({ work }) => work),
+    ["submissions", "drafts"]
+  );
+  for (const { status, refused, detail } of contract.work_for_a_session_that_is_not_active) {
+    assert.equal(status, "abandoned");
+    // After a send whose end is unknown, only the list of the server can settle it.
+    const { retireKey, resolve, message } = submitRefusal(
+      { status: refused, message: detail },
+      true
+    );
+    assert.deepEqual({ retireKey, resolve }, { retireKey: false, resolve: true });
+    assert.doesNotMatch(message, /session is/);
+  }
 });
 
 test("the heartbeat hands every reply to the reopener, which the room locks on", () => {
@@ -77,7 +95,7 @@ test("the heartbeat hands every reply to the reopener, which the room locks on",
     replay,
     /startSession\(\{\s*contestUid: contestId,\s*entryAttemptId: handoff\.entryAttemptId,/
   );
-  assert.match(replay, /draftBackupOffRef\.current = false/);
+  assert.match(replay, /draftSync\.closed = false/);
 });
 
 test("an abandoned session in a running contest is reopened once, and the room unlocks when it is active", async () => {

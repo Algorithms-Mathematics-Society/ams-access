@@ -6,7 +6,8 @@ import ts from "typescript";
 import * as draftWorkspace from "./draft-workspace.ts";
 import * as answerBuffer from "./answer-buffer.ts";
 import { clearSettledDrafts } from "./settled-drafts.ts";
-const { stopsDraftBackup, draftBackup } = draftWorkspace;
+import { DraftSync } from "./draft-sync.ts";
+const { stopsDraftBackup } = draftWorkspace;
 // Records keep a hash of the fingerprint (see `recordFingerprint`).
 const fp = (fingerprint) => answerBuffer.recordFingerprint(fingerprint);
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
@@ -22,8 +23,8 @@ const flush = async () => {
   for (let i = 0; i < 8; i++) await Promise.resolve();
 };
 class ApiError extends Error {
-  constructor(status) {
-    super();
+  constructor(status, message) {
+    super(message);
     this.status = status;
   }
 }
@@ -41,15 +42,21 @@ function harness() {
     draftBackupPassRef: { current: Promise.resolve() },
     lastDraftSaveRef: { current: null },
     exitInFlightRef: { current: false },
-    draftBackupOffRef: { current: false },
+    draftSync: Object.assign(new DraftSync(), { listRead: true }),
+    MISSED_LIST_MS: 10_000,
+    jittered: (ms) => ms,
+    clearTimeout: () => {},
+    mainFileName: (question) => `${question.id}.cpp`,
+    offerKeptDraft: () => {},
     heldDraftsRef: { current: new Set() },
     unsavedOnDeviceRef: { current: [] },
-    serverRevisionsRef: { current: {} },
-    serverDraftRef: { current: {} },
-    draftRevisionsRef: { current: {} },
-    localStorage: {},
-    readAnswerBuffer: () => ({}),
-    draftBackup: () => ({ source: "draft", language: "cpp", fingerprint: "cpp\ndraft" }),
+    localStorage: { getItem: () => null, setItem: () => {} },
+    readAnswerBuffer: () => ({
+      language: "cpp",
+      files: [{ id: "p1:main", name: "p1.cpp", content: "draft" }],
+      activeFileId: "p1:main",
+      revision: 9,
+    }),
     saveDraft: () => {
       calls++;
       return new Promise((a, b) => {
@@ -60,9 +67,6 @@ function harness() {
     ProctorApiError: ApiError,
     stopsDraftBackup,
     skipsDraftBackup: draftWorkspace.skipsDraftBackup,
-    noteDraftSend: (_store, _session, _question, copy) => copy.revision,
-    noteDraftConfirmed: () => {},
-    readDraftRecords: () => ({}),
     useEffect: (f) => {
       cleanup = f();
     },
@@ -96,14 +100,14 @@ test("slow backups stay single-flight across ticks and effect replacement", asyn
   await flush();
   // The old effect's reply is not applied; the room keeps only the revision
   // it raised when the PUT went out (B-13).
-  assert.deepEqual(h.context.serverDraftRef.current, {});
-  assert.deepEqual(h.context.draftRevisionsRef.current, { p1: 1 });
+  assert.deepEqual(h.context.draftSync.server, {});
+  assert.deepEqual(h.context.draftSync.revisions, { p1: 1 });
   h.tick();
   assert.equal(h.calls(), 2);
   h.resolve();
   await flush();
-  assert.equal(h.context.serverDraftRef.current.p1, "cpp\ndraft");
-  assert.equal(h.context.draftRevisionsRef.current.p1, 2);
+  assert.equal(h.context.draftSync.server.p1, "cpp\ndraft");
+  assert.equal(h.context.draftSync.revisions.p1, 2);
 });
 test("a failed old backup cannot disable the new session's backups", async () => {
   const h = harness();
@@ -111,7 +115,7 @@ test("a failed old backup cannot disable the new session's backups", async () =>
   h.stop();
   h.reject();
   await flush();
-  assert.equal(h.context.draftBackupOffRef.current, false);
+  assert.equal(h.context.draftSync.closed, false);
   assert.equal(h.context.draftBackupFlightRef.current, false);
 });
 test("a current permanent failure still stops backups", async () => {
@@ -119,7 +123,7 @@ test("a current permanent failure still stops backups", async () => {
   h.tick();
   h.reject();
   await flush();
-  assert.equal(h.context.draftBackupOffRef.current, true);
+  assert.equal(h.context.draftSync.closed, true);
   h.tick();
   assert.equal(h.calls(), 1);
 });
@@ -128,12 +132,12 @@ test("the next backup sends the draft after a transient network failure", async 
   h.tick();
   h.reject(0);
   await flush();
-  assert.equal(h.context.draftBackupOffRef.current, false);
+  assert.equal(h.context.draftSync.closed, false);
   h.tick();
   assert.equal(h.calls(), 2);
   h.resolve();
   await flush();
-  assert.equal(h.context.serverDraftRef.current.p1, "cpp\ndraft");
+  assert.equal(h.context.draftSync.server.p1, "cpp\ndraft");
 });
 
 // B-13: the real effect with the real buffer and backup modules, several
@@ -149,27 +153,25 @@ function room(labels, store = new Map()) {
     draftBackupPassRef: { current: Promise.resolve() },
     lastDraftSaveRef: { current: null },
     exitInFlightRef: { current: false },
-    draftBackupOffRef: { current: false },
+    draftSync: Object.assign(new DraftSync(), { listRead: true }),
+    MISSED_LIST_MS: 10_000,
+    jittered: (ms) => ms,
+    clearTimeout: () => {},
+    mainFileName: (question) => `${question.id}.cpp`,
+    offerKeptDraft: () => {},
     heldDraftsRef: { current: new Set() },
     unsavedOnDeviceRef: { current: [] },
-    serverRevisionsRef: { current: {} },
-    serverDraftRef: { current: {} },
-    draftRevisionsRef: { current: {} },
     localStorage: {
       getItem: (key) => store.get(key) ?? null,
       setItem: (key, value) => store.set(key, String(value)),
       removeItem: (key) => store.delete(key),
     },
     readAnswerBuffer: answerBuffer.read,
-    draftBackup,
     saveDraft: (_session, label, body) =>
       new Promise((resolve, reject) => puts.push({ label, body, resolve, reject })),
     ProctorApiError: ApiError,
     stopsDraftBackup,
     skipsDraftBackup: draftWorkspace.skipsDraftBackup,
-    noteDraftSend: answerBuffer.noteSend,
-    noteDraftConfirmed: answerBuffer.noteConfirmed,
-    readDraftRecords: answerBuffer.readRecords,
     useEffect: (f) => void f(),
     repeatInSlot: (_session, _period, f) => {
       tick = f;
@@ -185,7 +187,7 @@ function room(labels, store = new Map()) {
       files: [{ id: `${label}:main`, name: `${label}.cpp`, content: text }],
       activeFileId: `${label}:main`,
       savedAtMs: 0,
-      revision: context.draftRevisionsRef.current[label] ?? 0,
+      revision: context.draftSync.revisions[label] ?? 0,
     });
   // The room's restore (client.tsx): the real per-problem function, for every
   // problem on the paper, with the fingerprints the room computes.
@@ -193,15 +195,11 @@ function room(labels, store = new Map()) {
     const opened = {};
     for (const label of labels) {
       const server = servers[label] ?? null;
-      const fingerprint = server ? `${server.language}\n${server.source}` : undefined;
-      if (fingerprint) context.serverDraftRef.current[label] = fingerprint;
-      const buffered = answerBuffer.read(context.localStorage, "s1", label);
-      context.draftRevisionsRef.current[label] = Math.max(
-        buffered?.revision ?? 0,
-        server?.client_revision ?? 0,
-        answerBuffer.recordedRevision?.(
-          answerBuffer.readRecords(context.localStorage, "s1", label)
-        ) ?? 0
+      const { buffered, fingerprint } = context.draftSync.opening(
+        context.localStorage,
+        "s1",
+        { id: label },
+        server
       );
       const result = draftWorkspace.restoreProblem(
         context.localStorage,
@@ -229,7 +227,7 @@ function room(labels, store = new Map()) {
 
 test("text typed while a backup is in flight still wins the restore after a crash", async () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   r.type("A", "int main(){ret");
   r.tick();
   await flush();
@@ -248,7 +246,7 @@ test("text typed while a backup is in flight still wins the restore after a cras
 
 test("a backup answered with another device's newer copy leaves the buffer's revision alone", async () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   r.type("A", "mine");
   r.tick();
   await flush();
@@ -282,7 +280,27 @@ test("a draft the server refuses does not stop the other problems being backed u
   r.puts[2].reject(new ApiError(0));
   await flush();
   assert.equal(r.context.draftBackupFlightRef.current, false);
-  assert.equal(r.context.draftBackupOffRef.current, false);
+  assert.equal(r.context.draftSync.closed, false);
+});
+
+test("a 409 about one problem's files leaves the other backups running, a closed session does not", async () => {
+  const r = room(["A", "B", "C"]);
+  for (const label of ["A", "B", "C"]) r.type(label, `code for ${label}`);
+  r.tick();
+  await flush();
+  r.puts[0].reject(
+    new ApiError(
+      409,
+      "this draft contains multiple files; use an app that preserves the complete workspace"
+    )
+  );
+  await flush();
+  assert.equal(r.puts[1]?.label, "B");
+  assert.equal(r.context.draftSync.closed, false);
+  r.puts[1].reject(new ApiError(409, "session is no longer accepting drafts"));
+  await flush();
+  assert.equal(r.puts.length, 2);
+  assert.equal(r.context.draftSync.closed, true);
 });
 
 // B-13 follow-up: the room's revision is raised to the sent one before the
@@ -307,7 +325,7 @@ function restoredText(r, label, server) {
 
 test("a backup whose reply is lost still restores the text typed after it", async () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   r.type("A", "v1");
   r.tick();
   await flush();
@@ -327,7 +345,7 @@ test("a backup whose reply is lost still restores the text typed after it", asyn
 
 test("a backup whose reply is an error still restores the text typed after it", async () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   // As the room's restore records it: it opened the server's v0 at 4. Without
   // that record the server's 4 is a revision this device knows nothing of.
   answerBuffer.noteConfirmed(r.context.localStorage, "s1", "A", {
@@ -347,7 +365,7 @@ test("a backup whose reply is an error still restores the text typed after it", 
 
 test("a slow backup reply with typing in between still restores the newest text", async () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   r.type("A", "v1");
   r.tick();
   await flush();
@@ -361,14 +379,14 @@ test("a slow backup reply with typing in between still restores the newest text"
 
 test("a plain successful backup restores the newest text before and after the next keystroke", async () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   r.type("A", "v1");
   r.tick();
   await flush();
   const server = { source: "v1", language: "cpp", client_revision: 5 };
   r.puts[0].resolve(server);
   await flush();
-  assert.equal(r.context.draftRevisionsRef.current.A, 5);
+  assert.equal(r.context.draftSync.revisions.A, 5);
   assert.equal(restoredText(r, "A", server), "v1");
   r.type("A", "v2");
   assert.equal(restoredText(r, "A", server), "v2");
@@ -405,7 +423,7 @@ test("only a refusal of that one draft is skipped", () => {
 // server's 5 is B's copy, not A's, so it must win.
 test("a backup from another device at the same revision wins over this device's failed one", async () => {
   const a = room(["A"]);
-  a.context.draftRevisionsRef.current.A = 4;
+  a.context.draftSync.revisions.A = 4;
   a.type("A", "A old");
   a.tick();
   await flush();
@@ -414,7 +432,7 @@ test("a backup from another device at the same revision wins over this device's 
   await flush();
   a.type("A", "A typed before the move");
   const b = room(["A"]);
-  b.context.draftRevisionsRef.current.A = 4;
+  b.context.draftSync.revisions.A = 4;
   b.type("A", "B newer code");
   b.tick();
   await flush();
@@ -440,13 +458,13 @@ for (const [name, failure] of [
 ])
   test(`one device: a failed backup and a restart keep the newer buffer (${name})`, async () => {
     const r = room(["A"]);
-    r.context.draftRevisionsRef.current.A = 4;
+    r.context.draftSync.revisions.A = 4;
     // As the room's restore records it: it opened the server's C4 at 4.
     answerBuffer.noteConfirmed(r.context.localStorage, "s1", "A", {
       revision: 4,
       fingerprint: "cpp\nC4",
     });
-    r.context.serverDraftRef.current.A = "cpp\nC4";
+    r.context.draftSync.server.A = "cpp\nC4";
     r.type("A", "C5 newest typed text");
     r.tick();
     await flush();
@@ -460,7 +478,7 @@ for (const [name, failure] of [
 
 test("A typed more after a failed backup and B also wrote: B's copy opens, A's text is kept aside", async () => {
   const a = room(["A"]);
-  a.context.draftRevisionsRef.current.A = 4;
+  a.context.draftSync.revisions.A = 4;
   answerBuffer.noteConfirmed(a.context.localStorage, "s1", "A", {
     revision: 4,
     fingerprint: "cpp\nS4",
@@ -484,7 +502,7 @@ test("A typed more after a failed backup and B also wrote: B's copy opens, A's t
 // and the room offers the buffer back as kept code (see the D1 tests below).
 test("an older app's buffer with no record: a differing tie opens the server's copy", async () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   r.type("A", "typed on the old version");
   const server = { source: "server copy", language: "cpp", client_revision: 4 };
   assert.equal(serverIsOurs(r, "A", server), null);
@@ -493,7 +511,7 @@ test("an older app's buffer with no record: a differing tie opens the server's c
 
 test("a successful backup becomes the confirmed copy and clears the one in flight", async () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   r.type("A", "v1");
   r.tick();
   await flush();
@@ -512,7 +530,7 @@ test("a successful backup becomes the confirmed copy and clears the one in fligh
 // a problem not on screen. A's stale buffer for B must not be backed up over it.
 test("a newer server copy opened for a problem not on screen is not overwritten by the stale buffer", async () => {
   const a = room(["A", "B"]);
-  a.context.draftRevisionsRef.current.B = 2;
+  a.context.draftSync.revisions.B = 2;
   a.type("B", "B old from device A");
   a.tick();
   await flush();
@@ -540,13 +558,13 @@ test("a newer server copy opened for a problem not on screen is not overwritten 
 
 test("the backup never sends a buffer older than the copy the server is known to hold", async () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 2;
+  r.context.draftSync.revisions.A = 2;
   r.type("A", "stale text at 2");
   answerBuffer.noteConfirmed(r.context.localStorage, "s1", "A", {
     revision: 5,
     fingerprint: "cpp\nnewer",
   });
-  r.context.serverDraftRef.current.A = "cpp\nnewer";
+  r.context.draftSync.server.A = "cpp\nnewer";
   r.tick();
   await flush();
   assert.equal(r.puts.length, 0);
@@ -558,7 +576,7 @@ test("a restore of five problems rewrites every opened buffer and backs up only 
   // This device's buffers: A ahead of the server, B behind, C equal and the
   // same, D tied with another device's copy, E with no server copy.
   const at = (label, revision, text) => {
-    r.context.draftRevisionsRef.current[label] = revision;
+    r.context.draftSync.revisions[label] = revision;
     r.type(label, text);
   };
   at("A", 6, "A device newer");
@@ -641,7 +659,7 @@ test("a restore of five problems rewrites every opened buffer and backs up only 
 // typing after it is this device's own work on the next start.
 test("typing after a restore that opened another device's copy survives a crash", async () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   r.type("A", "A5");
   r.tick();
   await flush();
@@ -669,7 +687,7 @@ test("a restore whose kept copy cannot be stored holds the problem untouched", a
     delete: (key) => store.delete(key),
   };
   const r = room(["A", "B"], blocked);
-  r.context.draftRevisionsRef.current.B = 2;
+  r.context.draftSync.revisions.B = 2;
   r.type("B", "device text");
   const records = JSON.stringify(answerBuffer.readRecords(r.context.localStorage, "s1", "B"));
   const opened = r.restore({ B: { source: "server newer", language: "cpp", client_revision: 5 } });
@@ -753,12 +771,12 @@ async function failedSend(r) {
 }
 function deviceAt4() {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   answerBuffer.noteConfirmed(r.context.localStorage, "s1", "A", {
     revision: 4,
     fingerprint: "cpp\nS4",
   });
-  r.context.serverDraftRef.current.A = "cpp\nS4";
+  r.context.draftSync.server.A = "cpp\nS4";
   return r;
 }
 
@@ -806,7 +824,7 @@ test("a send that landed with its reply lost, then a failed one, still opens thi
 // buffer is kept and offered back.
 test("an older app's buffer above the server opens the server's copy and is kept", () => {
   const a = room(["A"]);
-  a.context.draftRevisionsRef.current.A = 6;
+  a.context.draftSync.revisions.A = 6;
   a.type("A", "old app text");
   const opened = a.restore({ A: { source: "server", language: "cpp", client_revision: 5 } });
   assert.equal(opened.A.workspace.files[0].content, "server");
@@ -815,7 +833,7 @@ test("an older app's buffer above the server opens the server's copy and is kept
 
 test("records of another session do not change the choice", async () => {
   const a = room(["A"]);
-  a.context.draftRevisionsRef.current.A = 6;
+  a.context.draftSync.revisions.A = 6;
   a.type("A", "this session's text");
   answerBuffer.noteConfirmed(a.context.localStorage, "other", "A", {
     revision: 5,
@@ -833,7 +851,7 @@ test("records of another session do not change the choice", async () => {
 // overwrite the only kept slot. Every kept copy now stays, newest first.
 test("a second superseding restore keeps both device texts", () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 2;
+  r.context.draftSync.revisions.A = 2;
   r.type("A", "K1 first attempt");
   r.restore({ A: { source: "S1 other device", language: "cpp", client_revision: 4 } });
   assert.equal(
@@ -903,7 +921,7 @@ test("a restore whose buffer write fails writes no confirmed record", () => {
     delete: (key) => store.delete(key),
   };
   const r = room(["A"], blocked);
-  r.context.draftRevisionsRef.current.A = 2;
+  r.context.draftSync.revisions.A = 2;
   r.type("A", "device text");
   const opened = r.restore({ A: { source: "server newer", language: "cpp", client_revision: 5 } });
   assert.equal(opened.A.held, true);
@@ -1044,14 +1062,14 @@ test("D1: when the device's code cannot be set aside it is held in memory", asyn
 
 test("a sitting begun before the records existed shows its differing tie as kept code", () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   r.type("A", "typed on the old version");
   const opened = r.restore({ A: { source: "server copy", language: "cpp", client_revision: 4 } });
   assert.equal(text(opened, "A"), "server copy");
   assert.equal(opened.A.kept.files[0].content, "typed on the old version", "nothing is lost");
   // Identical code at the same revision is the clean case: no notice.
   const same = room(["A"]);
-  same.context.draftRevisionsRef.current.A = 4;
+  same.context.draftSync.revisions.A = 4;
   same.type("A", "clean");
   const clean = same.restore({ A: { source: "clean", language: "cpp", client_revision: 4 } });
   assert.equal(text(clean, "A"), "clean");
@@ -1065,8 +1083,8 @@ test("a sitting begun before the records existed shows its differing tie as kept
 // so the server's copy opens and the newest local code is offered, never hidden.
 test("one device without records: a failed send and more typing is offered back", async () => {
   const r = room(["A"], failing(RECORDS));
-  r.context.draftRevisionsRef.current.A = 4;
-  r.context.serverDraftRef.current.A = "cpp\nS4";
+  r.context.draftSync.revisions.A = 4;
+  r.context.draftSync.server.A = "cpp\nS4";
   r.type("A", "C5");
   r.tick();
   await flush();
@@ -1105,7 +1123,7 @@ test("a restore of several problems with unknown and known origins", async () =>
   const store = new Map();
   const r = room(labels, store);
   const at = (label, revision, code) => {
-    r.context.draftRevisionsRef.current[label] = revision;
+    r.context.draftSync.revisions[label] = revision;
     r.type(label, code);
   };
   at("T", 3, "T device"); // tie, no record, different code
@@ -1160,12 +1178,12 @@ test("a restore of several problems with unknown and known origins", async () =>
 // server's copy opens and the device's code is offered, never hidden.
 function at4(store = new Map()) {
   const r = room(["A"], store);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   answerBuffer.noteConfirmed(r.context.localStorage, "s1", "A", {
     revision: 4,
     fingerprint: "cpp\nS4",
   });
-  r.context.serverDraftRef.current.A = "cpp\nS4";
+  r.context.draftSync.server.A = "cpp\nS4";
   return r;
 }
 // `count` backups that never land, with typing before each, then more typing.
@@ -1257,7 +1275,7 @@ test("a confirmed record that failed to write: the newest code is offered, not h
     delete: (key) => map.delete(key),
   };
   const r = room(["A"], store);
-  r.context.draftRevisionsRef.current.A = 2;
+  r.context.draftSync.revisions.A = 2;
   r.type("A", "old");
   const server = { source: "S4", language: "cpp", client_revision: 4 };
   r.restore({ A: server }); // opens S4; its confirmed record is not written
@@ -1280,7 +1298,7 @@ test("a revision between the confirmed copy and the first send is not this devic
   await offline(a, 2);
   const restored = room(["A"], store);
   restored.restore({ A: { source: "B at 5", language: "cpp", client_revision: 5 } });
-  assert.equal(restored.context.draftRevisionsRef.current.A, 6);
+  assert.equal(restored.context.draftSync.revisions.A, 6);
   restored.type("A", "A after the move");
   await failedSend(restored);
   assert.deepEqual(answerBuffer.readRecords(restored.context.localStorage, "s1", "A"), {
@@ -1300,7 +1318,7 @@ test("a revision between the confirmed copy and the first send is not this devic
 
 test("identical code ahead of the server with nothing known is the same copy", () => {
   const r = room(["A"]);
-  r.context.draftRevisionsRef.current.A = 6;
+  r.context.draftSync.revisions.A = 6;
   r.type("A", "same text");
   const opened = r.restore({ A: { source: "same text", language: "cpp", client_revision: 5 } });
   assert.equal(opened.A.workspace.files[0].content, "same text");
@@ -1347,7 +1365,7 @@ for (const idle of [8, 20])
       "an unchanged buffer is sent again at the same revision"
     );
     assert.deepEqual(sentRevisions(r), [2], "no new send record per tick");
-    assert.equal(r.context.draftRevisionsRef.current.A, 2);
+    assert.equal(r.context.draftSync.revisions.A, 2);
     r.type("A", "t3");
     const opened = room(["A"], store).restore({
       A: { source: "t2", language: "cpp", client_revision: 2 },
@@ -1399,12 +1417,9 @@ function serverTakes(held, body) {
 test("the room's revision after a restore covers every send this device recorded", () => {
   const seeding = source.slice(
     source.indexOf("for (const question of questions) {", source.indexOf("const restoreItems")),
-    source.indexOf("if (server)", source.indexOf("const restoreItems"))
+    source.indexOf("draftSync.listRead = true", source.indexOf("const restoreItems"))
   );
-  assert.match(
-    seeding,
-    /recordedRevision\(readDraftRecords\(localStorage, live\.uid, question\.id\)\)/
-  );
+  assert.match(seeding, /draftSync\.opening\(localStorage, live\.uid, question, server\)/);
   assert.equal(
     answerBuffer.recordedRevision({
       confirmed: { revision: 3, fingerprint: "a" },
@@ -1478,7 +1493,7 @@ test("records in the old full-source form still match the server's copy", () => 
     JSON.stringify({ confirmed: { revision: 4, fingerprint: "cpp\nS4" } })
   );
   const r = room(["A"], store);
-  r.context.draftRevisionsRef.current.A = 4;
+  r.context.draftSync.revisions.A = 4;
   r.type("A", "S4 and typing after it");
   const opened = room(["A"], store).restore({
     A: { source: "S4", language: "cpp", client_revision: 4 },

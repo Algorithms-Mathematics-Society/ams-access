@@ -36,11 +36,14 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: 1.101.0
           components: clippy, rustfmt
 
       # Before anything builds: a later cargo command would quietly rewrite a
@@ -51,7 +54,7 @@ jobs:
         run: cargo metadata --locked --format-version 1 >/dev/null
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
         continue-on-error: true
         with:
           version: v0.19.0
@@ -67,7 +70,7 @@ jobs:
           fi
 
       - name: Cache Cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -156,6 +159,13 @@ jobs:
           # And the settings of the lockdown as a new user without administrator rights.
           AMS_TEST_NORMAL_USER: "1"
 
+      # They change the firewall and the desktop settings, or end programs, so each
+      # runs in a container of its own. The file says which, and where the rest runs.
+      - name: Tests that need a computer of their own
+        if: matrix.platform == 'ubuntu-22.04'
+        timeout-minutes: 20
+        run: node scripts/system-tests/linux/ignored-tests.mjs
+
   web-tests:
     runs-on: ubuntu-latest
     name: Web tests
@@ -163,13 +173,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: pnpm
@@ -204,20 +216,25 @@ jobs:
           # Without this the tests that need the tool would skip themselves.
           REQUIRE_UPDATER_SIGNER: "1"
         run: |
-          node --test scripts/updater-manifest.test.mjs scripts/updater-release-state.test.mjs \
+          node --test --test-timeout=120000 --test-force-exit scripts/updater-manifest.test.mjs scripts/updater-release-state.test.mjs \
             scripts/check-windows-packages.test.mjs scripts/release-workflow.test.mjs
           python3 scripts/pack-macos-update.test.py
 
+      - name: Rules for the workflows and the release gate
+        run: >-
+          node --test --test-timeout=120000 --test-force-exit scripts/workflow-rules.test.mjs scripts/release-gate.test.mjs
+          scripts/ci-workflow.test.mjs
+
       - name: TURN DNS gate regression tests
-        run: node --test scripts/check-turn-dns.test.mjs
+        run: node --test --test-timeout=120000 --test-force-exit scripts/check-turn-dns.test.mjs
 
       - name: Version check regression tests
-        run: node --test scripts/check-versions.test.mjs
+        run: node --test --test-timeout=120000 --test-force-exit scripts/check-versions.test.mjs
 
       - name: System test tooling regression tests
         # The system tests themselves need a Mac or Windows machine (see the
         # system-* jobs). Their parsers, reports and safety net do not.
-        run: node --test "scripts/system-tests/**/*.test.mjs"
+        run: node --test --test-timeout=120000 --test-force-exit "scripts/system-tests/**/*.test.mjs"
 
       - name: Versions agree
         run: pnpm check:versions
@@ -232,18 +249,19 @@ jobs:
     name: Team round UI harness
     timeout-minutes: 25
     env:
-      PLAYWRIGHT_VERSION: 1.64.1
       TEAM_UI_PORT: 3210
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: pnpm
@@ -252,16 +270,16 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Cache Playwright browsers
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('scripts/browser-tests/package-lock.json') }}
 
-      # Pinned and kept outside the workspace so the lockfile is untouched.
+      # With a lock file of its own: the app does not need it.
       - name: Install Playwright and Chromium
         run: |
-          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
-          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/browser-tests
+          scripts/browser-tests/node_modules/.bin/playwright install --with-deps chromium
 
       - name: Build the static export
         run: pnpm --filter @ams/web build
@@ -281,12 +299,29 @@ jobs:
           cat "$RUNNER_TEMP/team-ui-server.log" >&2
           exit 1
 
+      # The one place that says where the browser tests find Playwright.
+      - name: Say where Playwright is
+        run: |
+          chromium="$(cd scripts/browser-tests && node -e 'console.log(require("playwright").chromium.executablePath())')"
+          {
+            echo "PLAYWRIGHT_MODULE=$PWD/scripts/browser-tests/node_modules/playwright/index.mjs"
+            echo "CHROMIUM_PATH=$chromium"
+          } >> "$GITHUB_ENV"
+
       - name: Run every team-round scene
         run: |
-          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs"
-          export CHROMIUM_PATH="$(cd "$RUNNER_TEMP/pw" && node -e 'console.log(require("playwright").chromium.executablePath())')"
           export TEAM_UI_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui"
           node scripts/team-round-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT" --all
+
+      # Needs no export: the statement code as it is, with its real libraries.
+      - name: Check what a problem statement may put into the page
+        run: node scripts/statement-html-verify.mjs
+
+      # The same export, with a server that stops answering at a bad moment.
+      - name: Run the exam room with a failing server
+        run: |
+          export EXAM_ROOM_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/exam-room"
+          node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
 
       - name: Stop the static server
         if: always()
@@ -299,7 +334,7 @@ jobs:
       # retention keeps it cheap. On failure this is the evidence to read.
       - name: Upload screenshots and report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: team-round-ui-evidence
           path: ${{ runner.temp }}/team-round-ui
@@ -336,26 +371,36 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Verify release gate against native Apple lipo
         if: runner.os == 'macOS'
         run: python3 scripts/verify-macos-release.test.py
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: pnpm
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: 1.101.0
+
+      # Before anything builds: a later cargo command would quietly bring a stale
+      # Cargo.lock up to date, with other versions than the ones that were tested.
+      - name: Cargo.lock is current
+        shell: bash
+        run: cargo metadata --locked --format-version 1 >/dev/null
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
         continue-on-error: true
         with:
           version: v0.19.0
@@ -371,7 +416,7 @@ jobs:
           fi
 
       - name: Cache Cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -435,7 +480,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Turbo cache restore
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .turbo
           key: ${{ matrix.platform }}-turbo-${{ hashFiles('**/package.json') }}
@@ -482,7 +527,7 @@ jobs:
       # installable.
       - name: Upload the Windows installers
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-installers
           path: |
@@ -505,7 +550,7 @@ jobs:
 
       - name: Upload the Windows test program
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-test-program
           path: target/release/ams-access.exe
@@ -522,7 +567,7 @@ jobs:
 
       - name: Upload the macOS apps
         if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-apps
           path: system-test-apps/*
@@ -562,7 +607,7 @@ jobs:
 
       - name: Retain Linux package validation evidence
         if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-package-validation
           path: artifact-validation/*.json
@@ -570,7 +615,7 @@ jobs:
 
       - name: Retain failed Linux packages for diagnosis
         if: failure() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-package-debug
           path: |
@@ -596,7 +641,7 @@ jobs:
       # asserting a file exists is not the same as asserting it works.
       - name: Upload the .deb for the install smoke
         if: matrix.platform == 'ubuntu-22.04'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: deb-for-smoke
           path: target/release/bundle/deb/*.deb
@@ -604,7 +649,7 @@ jobs:
 
       - name: Upload the RPM for the install smoke
         if: matrix.platform == 'ubuntu-22.04'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rpm-for-smoke
           path: target/release/bundle/rpm/*.rpm
@@ -634,9 +679,11 @@ jobs:
     name: Deb install smoke
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Download the built package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: deb-for-smoke
           path: deb
@@ -689,8 +736,10 @@ jobs:
     timeout-minutes: 20
     name: RPM install smoke (Fedora 43)
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: rpm-for-smoke
           path: rpm
@@ -725,22 +774,49 @@ jobs:
     # Container package lifecycle only: no camera, compositor, polkit agent,
     # SELinux desktop session or privileged helper enforcement is certified.
 
+  macos-app-built:
+    # Often GitHub has no free Mac. Then "Bundle smoke (macos-latest)" is cancelled
+    # after a quarter of an hour, and there is no app to test. The two tests below
+    # must not start then: they would take the next rare Mac and end with "Artifact
+    # not found", which looks like a broken test. This job says what really happened.
+    # It asks for the app itself, because the result of bundle-smoke is one for all
+    # systems, and a failed Windows bundle is no reason to leave the Mac untested.
+    needs: bundle-smoke
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-22.04
+    name: macOS app was built
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Look for the app of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=macos-apps" \
+            --jq '[.artifacts[] | select(.expired | not)] | length')
+          if [ "$apps" -eq 0 ]; then
+            echo "::error::There is no macOS app to test. Look at the job 'Bundle smoke (macos-latest)': when it was cancelled, GitHub had no free Mac. Nothing is broken then. Choose 'Re-run failed jobs'. After more than a day choose 'Re-run all jobs'."
+            exit 1
+          fi
+
   system-macos-app:
     # Starts the real app on a real Mac. Until this job existed the macOS code
     # was compiled and unit tested, and first ran on a candidate's computer.
-    needs: bundle-smoke
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    needs: macos-app-built
     runs-on: macos-latest
     name: System test (macOS app)
     timeout-minutes: 24
     env:
       SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: macos-apps
           path: build
@@ -776,7 +852,7 @@ jobs:
 
       - name: Keep the evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: system-macos-app-evidence
           path: system-test-evidence
@@ -787,19 +863,20 @@ jobs:
     # The network lockdown with the real root helper and the real packet filter.
     # Its own job, because it takes the network away: an independent root process
     # gives it back after eight minutes, and the step below does so in any case.
-    needs: bundle-smoke
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    needs: macos-app-built
     runs-on: macos-latest
     name: System test (macOS network lockdown)
     timeout-minutes: 20
     env:
       SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: macos-apps
           path: build
@@ -818,7 +895,7 @@ jobs:
 
       - name: Keep the evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: system-macos-network-evidence
           path: system-test-evidence
@@ -835,15 +912,17 @@ jobs:
     env:
       SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-installers
           path: build
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-test-program
           path: test-program
@@ -855,7 +934,7 @@ jobs:
 
       - name: Keep the evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: system-windows-app-evidence
           path: system-test-evidence
@@ -872,15 +951,17 @@ jobs:
     env:
       SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-installers
           path: build
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-test-program
           path: test-program
@@ -892,7 +973,7 @@ jobs:
 
       - name: Keep the evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: system-windows-installers-evidence
           path: system-test-evidence
@@ -913,22 +994,32 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: pnpm
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: 1.101.0
+
+      # Before anything builds: a later cargo command would quietly bring a stale
+      # Cargo.lock up to date, with other versions than the ones that were tested.
+      - name: Cargo.lock is current
+        shell: bash
+        run: cargo metadata --locked --format-version 1 >/dev/null
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
         continue-on-error: true
         with:
           version: v0.19.0
@@ -944,7 +1035,7 @@ jobs:
           fi
 
       - name: Cache Cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -1102,7 +1193,7 @@ jobs:
 
       - name: Upload for inspection
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: msix-package
           path: |

@@ -34,6 +34,9 @@ def wait_for_shell():
         except GLib.Error:
             time.sleep(0.3)
     time.sleep(3)
+    # A shell that has just started may begin with the overview open.
+    run("Main.overview.hide(); null")
+    time.sleep(1)
 
 
 def fingers(what):

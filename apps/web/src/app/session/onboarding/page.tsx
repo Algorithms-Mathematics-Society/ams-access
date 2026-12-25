@@ -76,6 +76,7 @@ import { Stage2_MonitorDetection } from "./components/stages/Stage2_MonitorDetec
 import { Stage3_KeyboardLockdown } from "./components/stages/Stage3_KeyboardLockdown";
 import { Stage4_EnvironmentValidation } from "./components/stages/Stage4_EnvironmentValidation";
 import { DISPLAY_NOTE_ONLY, rememberAllowances } from "@/lib/contest-allowances";
+import { jitteredDelayMs } from "@/lib/retry-jitter";
 import { Stage5_RestrictedApps } from "./components/stages/Stage5_RestrictedApps";
 import { Stage7_CameraInit } from "./components/stages/Stage7_CameraInit";
 import { Stage8_FaceCalibration } from "./components/stages/Stage8_FaceCalibration";
@@ -565,8 +566,9 @@ export default function OnboardingPage() {
   const [platform, setPlatform] = useState<string | null>(null);
   // Organizer overrides for this device, fetched early so the Windows display
   // hard-block (Stage 3) can be relaxed for a pre-approved candidate. They are
-  // also re-fetched and applied to the policy in finalizeSecureStart.
-  const [overrides, setOverrides] = useState<OrganizerOverride[]>([]);
+  // also re-fetched and applied to the policy in finalizeSecureStart. Null
+  // until the server has answered.
+  const [overrides, setOverrides] = useState<OrganizerOverride[] | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   // Keep review pending until it is acknowledged by the session-bound native spool.
   const faceReviewRef = useRef(createFaceReviewRequest());
@@ -604,19 +606,37 @@ export default function OnboardingPage() {
   }, [contextRetry, setupAccessReady]);
 
   // Fetch organizer overrides early so the Windows display hard-block can be
-  // relaxed for a pre-approved candidate before they reach Stage 3. A fetch
-  // failure (offline / endpoint absent) yields no overrides, the candidate is
-  // never hard-failed on the fetch itself; enforcement just stays at baseline.
+  // relaxed for a pre-approved candidate before they reach Stage 3. Asked until
+  // there is an answer; enforcement stays at baseline meanwhile.
   useEffect(() => {
     if (!contestId || !setupAccessReady) return;
     let cancelled = false;
-    fetchOrganizerOverrides(API_URL, contestId, getOrCreateDeviceId(), participantToken() ?? "")
-      .then((list) => {
-        if (!cancelled) setOverrides(list);
-      })
-      .catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = async (tries: number) => {
+      const list = await fetchOrganizerOverrides(
+        API_URL,
+        contestId,
+        getOrCreateDeviceId(),
+        participantToken() ?? ""
+      );
+      if (cancelled) return;
+      // A check that waited for staff may have had an answer since.
+      if (list) return setOverrides((known) => known ?? list);
+      timer = setTimeout(
+        () => void ask(tries + 1),
+        jitteredDelayMs(tries, {
+          baseMs: 4_000,
+          // A route that refuses everybody must not be asked by all of them at once.
+          capMs: 120_000,
+          floorMs: 2_000,
+          random: Math.random,
+        })
+      );
+    };
+    void ask(0);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [contestId, setupAccessReady]);
 
@@ -628,17 +648,11 @@ export default function OnboardingPage() {
     }
   }, [currentStage, dryRunComplete, isTestAccount, setupAccessReady]);
 
-  const externalDisplayOverride = overrides.some(
-    (o) => o.check_kind === "external_display" && o.expires_at_ms > serverNow()
-  );
-  const cameraOverride = overrides.some(
-    (o) => o.check_kind === "camera" && o.expires_at_ms > serverNow()
-  );
-  const programsOverride = overrides.some(
-    (o) =>
-      (o.check_kind === "restricted_apps" || o.check_kind === "remote_server") &&
-      o.expires_at_ms > serverNow()
-  );
+  const permitted = (...checks: OrganizerOverride["check_kind"][]) =>
+    overrides?.some((o) => checks.includes(o.check_kind) && o.expires_at_ms > serverNow()) ?? false;
+  const externalDisplayOverride = permitted("external_display");
+  const cameraOverride = permitted("camera");
+  const programsOverride = permitted("restricted_apps", "remote_server");
   const effectivePolicy = useMemo(
     () =>
       effectiveReadinessPolicy({
@@ -647,7 +661,7 @@ export default function OnboardingPage() {
         platform,
         hasContest: Boolean(contestIndex),
         lockdown: contestIndex?.lockdown ?? null,
-        overrides,
+        overrides: overrides ?? [],
         nowMs: serverNow(),
       }),
     [dryRun, platform, contestIndex, overrides]
@@ -1233,7 +1247,7 @@ export default function OnboardingPage() {
 
       const deviceId = getOrCreateDeviceId();
       // Re-fetch overrides at the gate so a freshly issued waiver is honored.
-      // A fetch failure retains the overrides already loaded for this device, so a
+      // No answer retains the overrides already loaded for this device, so a
       // transient final refresh cannot discard an organizer waiver.
       const liveOverrides = await refreshEntryValue(overrides, () =>
         attempts.runAdvisory(
@@ -1250,13 +1264,19 @@ export default function OnboardingPage() {
       // waiver below still wins over them.
       setEntryProgress("Applying contest protection requirements");
       const lockdownConfig = freshIndex?.lockdown ?? null;
-      const policy = contestPolicy(devicePlatform, lockdownConfig, liveOverrides, serverNow());
+      const policy = contestPolicy(
+        devicePlatform,
+        lockdownConfig,
+        liveOverrides ?? [],
+        serverNow()
+      );
       // The exam page must not hold against anybody what staff permitted here.
-      const liveGrants = liveOverrides.filter((grant) => grant.expires_at_ms > serverNow());
+      const liveGrants =
+        liveOverrides?.filter((grant) => grant.expires_at_ms > serverNow()) ?? null;
       rememberAllowances(
         localStorage,
         contestId,
-        liveGrants
+        (liveGrants ?? [])
           .map((grant): string => grant.check_kind)
           .concat(lockdownConfig?.display_policy === "log_only" ? [DISPLAY_NOTE_ONLY] : []),
         liveGrants
@@ -2290,6 +2310,7 @@ export default function OnboardingPage() {
                               policy={effectivePolicy}
                               overrideActive={cameraOverride}
                               platform={platform}
+                              onOverridesChanged={setOverrides}
                               onQuitAndReopen={
                                 platform === "macos" ? () => void quitAndReopen() : undefined
                               }

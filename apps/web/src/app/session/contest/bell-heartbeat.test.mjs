@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { write as writeAnswerBuffer, read as readAnswerBuffer } from "./answer-buffer.ts";
+import { DraftSync } from "./draft-sync.ts";
 
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
@@ -144,7 +145,7 @@ test("the heartbeat's final save writes the current draft, not the one from an o
     },
     localStorage: store,
     writeAnswerBuffer,
-    draftRevisionsRef: { current: { A: 7, B: 3 } },
+    draftSync: Object.assign(new DraftSync(), { listRead: true, revisions: { A: 7, B: 3 } }),
     unsavedOnDeviceRef: { current: [] },
     // Read by writeLocalAnswerBuffer once #535 lands; harmless before.
     settledDraftsRef: { current: new Set() },

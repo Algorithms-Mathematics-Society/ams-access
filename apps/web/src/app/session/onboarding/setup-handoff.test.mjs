@@ -1045,6 +1045,9 @@ function paperFixture(overrides) {
     leavingWorkspaceRef: { current: false },
     autoLoadRetriesRef: { current: 0 },
     MAX_AUTO_LOAD_RETRIES: 0,
+    patiently: (read) => read(),
+    PAPER_OUTDATED: -1,
+    statementRevisionRef: { current: null },
     readStoredSession: () => ({ id: "session", contest_id: "contest" }),
     getSession: async () => {
       reads.push("session");

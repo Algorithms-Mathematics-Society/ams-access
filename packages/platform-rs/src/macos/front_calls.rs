@@ -91,9 +91,15 @@ impl Calls {
     }
 
     fn one_return(&self, exam: &impl Exam) {
-        let first = lock(&self.pace).wait(Instant::now());
+        let (first, rival) = {
+            let (pace, now) = (lock(&self.pace), Instant::now());
+            (pace.wait(now), pace.has_a_rival(now))
+        };
         std::thread::sleep(first);
-        let mut going_back = Return::default();
+        let mut going_back = match rival {
+            true => Return::from_a_rival(),
+            false => Return::default(),
+        };
         let mut busy = 0;
         let mut left_again = false;
         loop {

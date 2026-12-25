@@ -531,16 +531,21 @@ const NON_OVERRIDABLE_CHECKS: CheckKind[] = ["contest_id", "device_id"];
 
 const KNOWN_CHECK_KINDS = new Set<string>(POLICY_CHECKS);
 
+/**
+ * What staff permit on this device now, or null when the server gave no answer.
+ * An empty list means that staff permit nothing; null means that nobody knows,
+ * so a caller keeps what it was told before and asks again.
+ */
 export async function fetchOrganizerOverrides(
   apiUrl: string,
   contestId: string,
   deviceId: string,
   token: string
-): Promise<OrganizerOverride[]> {
+): Promise<OrganizerOverride[] | null> {
   // Under `/participant` because the staff routers own `/contests/{uid}`,
   // the two collided, and the collision surfaced as a 403 from staff auth,
   // which is a confusing way to discover a routing bug.
-  if (!token) return [];
+  if (!token) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
   try {
@@ -548,14 +553,11 @@ export async function fetchOrganizerOverrides(
       `${apiUrl}/participant/contests/${encodeURIComponent(contestId)}/overrides?device_id=${encodeURIComponent(deviceId)}`,
       { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal }
     );
-    if (!res.ok) return [];
+    if (!res.ok) return null;
     const body: unknown = await res.json();
-    if (controller.signal.aborted) return [];
-    const list = Array.isArray(body)
-      ? body
-      : Array.isArray((body as { overrides?: unknown[] })?.overrides)
-        ? (body as { overrides: unknown[] }).overrides
-        : [];
+    if (controller.signal.aborted) return null;
+    const list = Array.isArray(body) ? body : (body as { overrides?: unknown[] } | null)?.overrides;
+    if (!Array.isArray(list)) return null;
     // No expiry check here. The server returns only the grants live by its own
     // clock, and the device clock is the one this product does not trust: a
     // device running ahead dropped a live waiver, clock_integrity included.
@@ -573,8 +575,7 @@ export async function fetchOrganizerOverrides(
       );
     });
   } catch {
-    // Offline, or no overrides endpoint, readiness proceeds on base policy.
-    return [];
+    return null; // Offline, too late, or not JSON.
   } finally {
     clearTimeout(timer); // Includes reading the body, not just receiving headers.
   }

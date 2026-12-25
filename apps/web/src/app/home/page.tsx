@@ -643,11 +643,17 @@ export default function HomePage() {
       const deviceId = getOrCreateDeviceId();
 
       // Live proctor "resolve" channel: organizer-issued override grants
-      // loosen specific checks for this device. Fetch is best-effort: no
-      // endpoint / offline simply means the base policy applies.
-      const overrides = contestId
-        ? await fetchOrganizerOverrides(API_URL, contestId, deviceId, participantToken() ?? "")
-        : [];
+      // loosen specific checks for this device. Without an answer the base
+      // policy applies: this report only informs, and setup asks again.
+      const overrides =
+        (contestId &&
+          (await fetchOrganizerOverrides(
+            API_URL,
+            contestId,
+            deviceId,
+            participantToken() ?? ""
+          ))) ||
+        [];
       if (isCancelled()) return;
       // Pass the OS so platform-conditioned policy applies, without it the gate
       // used the platform-less defaults and hard-blocked macOS keyboard lockdown

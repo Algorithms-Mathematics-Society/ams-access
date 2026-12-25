@@ -80,7 +80,8 @@ pub(super) fn look(exam: Option<isize>) -> Option<Vec<Window>> {
     Some(found)
 }
 
-pub(super) fn exam_has_keyboard(exam: isize) -> bool {
+/// Also when it is another window of the exam itself.
+pub fn exam_has_keyboard(exam: isize) -> bool {
     let front = unsafe { GetForegroundWindow() };
     let exam = HWND(exam as *mut _);
     front == exam || is_ours(front, exam)

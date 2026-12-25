@@ -14,8 +14,10 @@ use std::ffi::c_void;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 mod allowlist;
+use crate::leaving::Feed;
 use crate::network_record;
 mod app_setup;
 mod boot_session;
@@ -29,7 +31,6 @@ pub mod instance;
 mod keyboard_policy;
 mod kiosk_rules;
 mod kiosk_window;
-mod leaving;
 mod nat64;
 mod network_path;
 mod overlay_rules;
@@ -343,27 +344,25 @@ fn emit_lockdown_record(kind: &str, detail: &str, evidence: serde_json::Value) {
     }
 }
 
-type LookCallback = Box<dyn Fn(Look, bool) -> bool + Send + Sync>;
+type LookCallback = Box<dyn Fn(Look, bool, Instant) -> Option<Duration> + Send + Sync>;
 static LOOK_CALLBACK: OnceLock<LookCallback> = OnceLock::new();
 
 /// Takes what each look at the programs and windows found during the lockdown, and
-/// whether a second account is signed in, which is said once. The app decides what is
-/// worth telling staff, and says whether they are told what the exam was just left for.
+/// whether a second account is signed in, which is said once, and when the look began. The
+/// app decides what is worth telling staff, and says how soon it needs another look.
 pub fn set_look_callback<F>(callback: F)
 where
-    F: Fn(Look, bool) -> bool + Send + Sync + 'static,
+    F: Fn(Look, bool, Instant) -> Option<Duration> + Send + Sync + 'static,
 {
     let _ = LOOK_CALLBACK.set(Box::new(callback));
 }
 
-fn emit_look(look: Look, other_account: bool) -> bool {
-    let Some(callback) = LOOK_CALLBACK.get() else {
-        return false;
-    };
+fn emit_look(look: Look, other_account: bool, began: Instant) -> Option<Duration> {
+    let callback = LOOK_CALLBACK.get()?;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        callback(look, other_account)
+        callback(look, other_account, began)
     }))
-    .unwrap_or(false)
+    .unwrap_or_default()
 }
 
 /// Whether somebody else is signed in at the screen of this Mac as well.
@@ -1585,30 +1584,31 @@ fn spawn_space_watchdog() {
 }
 
 const WATCH_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
+/// The exam was left: whoever looks at the programs does so now.
+static JUST_LEFT: Feed<()> = Feed::new();
 
 /// Looks at the programs and windows, on a thread of its own: it asks other programs and
 /// reads their signatures, and one that hangs must hold up nothing but this look.
 fn spawn_program_watch() {
     let generation = desktop_generation();
-    let (asks, mut asked) = leaving::questions();
-    kiosk_window::ask_when_left(asks);
+    JUST_LEFT.take();
     std::thread::spawn(move || {
         let mut scanner = overlay_scan::Scanner::default();
         let mut other_account = second_account_signed_in();
-        let mut until = std::time::Instant::now() + WATCH_PAUSE;
+        let mut pause = WATCH_PAUSE;
         loop {
-            let regular = !asked.wait(until);
+            JUST_LEFT.wait(pause);
+            JUST_LEFT.take();
             if !owns_desktop(generation) {
                 break;
             }
-            let began = std::time::Instant::now();
+            let began = Instant::now();
             let look = scanner.look();
-            let told =
-                owns_desktop(generation) && emit_look(look, std::mem::take(&mut other_account));
-            asked.answer(began, told);
-            if regular {
-                until = std::time::Instant::now() + WATCH_PAUSE;
+            if !owns_desktop(generation) {
+                break;
             }
+            let wanted = emit_look(look, std::mem::take(&mut other_account), began);
+            pause = wanted.unwrap_or(WATCH_PAUSE).min(WATCH_PAUSE);
         }
     });
 }
