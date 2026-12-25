@@ -301,7 +301,7 @@ export function ResultsPanel({
   return (
     <VStack gap={4} padding={4} style={{ minWidth: 0 }}>
       {stale && (
-        <Text type="supporting" style={{ color: "var(--color-text-warning)" }}>
+        <Text type="supporting" style={{ color: "var(--color-text-yellow)" }}>
           Code changed since this ran. These results belong to the earlier file.
         </Text>
       )}
@@ -369,7 +369,7 @@ export function ResultsPanel({
           style={{
             borderRadius: "var(--radius-element)",
             border: "var(--border-width) solid var(--color-border-error)",
-            background: "var(--color-background-error-subtle)",
+            background: "var(--color-error-muted)",
           }}
         >
           <Text weight="semibold" style={{ color: "var(--color-error)" }}>
@@ -542,7 +542,7 @@ function codeBlock(color: string): React.CSSProperties {
     border: "var(--border-width) solid var(--color-border)",
     background: "var(--color-background-body)",
     color,
-    fontFamily: "var(--font-family-mono)",
+    fontFamily: "var(--font-family-code)",
     fontSize: "var(--font-size-sm)",
     whiteSpace: "pre",
     overflowX: "auto",
@@ -590,7 +590,7 @@ function CaseChip({
   // Colour carries the outcome, so a candidate can read the strip at a
   // glance without opening anything. The previous version put a 0.5rem dot
   // beside grey text, which at a glance is just grey text.
-  const tint = notChecked ? "secondary" : ok ? "success" : "error";
+  const tint = notChecked ? "secondary" : ok ? "green" : "red";
 
   return (
     <button
@@ -808,14 +808,13 @@ function Block({
   value: unknown;
   tone?: "success" | "error";
 }) {
+  const ink = tone === "success" ? "green" : tone === "error" ? "red" : "primary";
   return (
     <VStack gap={2} style={{ minWidth: 0 }}>
       <Text type="supporting" weight="medium">
         {label}
       </Text>
-      <pre style={codeBlock(tone ? `var(--color-text-${tone})` : "var(--color-text-primary)")}>
-        {outputText(value)}
-      </pre>
+      <pre style={codeBlock(`var(--color-text-${ink})`)}>{outputText(value)}</pre>
     </VStack>
   );
 }

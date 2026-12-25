@@ -825,10 +825,7 @@ export const ReferencePanel = memo(function ReferencePanel({
                       gap: "var(--spacing-3)",
                       textAlign: "left",
                       padding: "var(--spacing-2) var(--spacing-3)",
-                      background:
-                        at === cursor
-                          ? "var(--color-background-subtle, var(--color-border))"
-                          : "none",
+                      background: at === cursor ? "var(--color-border)" : "none",
                       border: "none",
                       cursor: "pointer",
                       font: "inherit",
@@ -869,7 +866,7 @@ export const ReferencePanel = memo(function ReferencePanel({
           align="center"
           style={{
             padding: "var(--spacing-2) var(--spacing-3)",
-            background: "var(--color-background-subtle)",
+            background: "var(--color-background-muted)",
             flexShrink: 0,
           }}
         >

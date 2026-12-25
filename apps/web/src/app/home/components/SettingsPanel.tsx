@@ -605,7 +605,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                             : cameraListing.status === "unavailable"
                               ? cameraListing.error
                               : cameras.every((camera) => !camera.deviceId)
-                                ? "Camera identities are hidden. Start the camera to allow access, then refresh."
+                                ? "Camera names appear after you allow access."
                                 : "Camera list refreshed. Unnamed cameras appear as Camera 1, Camera 2, and so on."}
                       </Text>
                       {selectedCam &&

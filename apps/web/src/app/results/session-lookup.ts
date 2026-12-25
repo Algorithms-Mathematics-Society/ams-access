@@ -52,13 +52,16 @@ export async function loadForSession<T>(deps: {
   return sessionId ? deps.load(sessionId) : null;
 }
 
-/** Only a request that never reached the server is a connection problem. */
-export function resultsErrorMessage(error: unknown): string {
+/**
+ * Only a request that never reached the server is a connection problem.
+ * `resultsShown`: an earlier load is still on screen below the message.
+ */
+export function resultsErrorMessage(error: unknown, resultsShown = false): string {
   const status = (error as { status?: number } | null)?.status;
   return (
     (status
       ? "Could not load your submissions just now. Press Refresh to try again; if this keeps happening, ask an invigilator."
       : "Could not update your submissions. Check your connection and try again.") +
-    " Any results below are from the last successful update."
+    (resultsShown ? " Any results below are from the last successful update." : "")
   );
 }

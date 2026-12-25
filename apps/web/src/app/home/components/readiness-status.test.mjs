@@ -22,7 +22,7 @@ test("a blocking failure is fail", () => {
 });
 
 test("an advisory warning is not reported as a failure", () => {
-  // It used to be. An advisory check reading "Needs action" tells a candidate
+  // It used to be. An advisory check reading "Must fix" tells a candidate
   // to fix something that was never going to stop them entering.
   assert.equal(readinessStatusForOutcome("warn"), "warn");
 });

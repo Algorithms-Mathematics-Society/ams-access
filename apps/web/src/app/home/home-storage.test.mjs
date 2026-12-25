@@ -249,6 +249,9 @@ function validationHarness({ error, approvalError, live, writeDenied = false } =
     setResumeVerification: (value) => {
       state.verification = value;
     },
+    setSessionWindow: (value) => {
+      state.window = value;
+    },
     setResumeStatus: (value) => {
       state.status = value;
     },
@@ -397,6 +400,23 @@ test("unknown approval state keeps saved pending request and blocks entry", asyn
   assert.equal(h.state.stored, before);
   assert.equal(h.state.session.resume_request_status, "PENDING");
   assert.equal(h.state.verification, "retryable");
+});
+test("verifying a session keeps its window for Home and leaves the words to the panel", async () => {
+  const live = {
+    uid: "saved",
+    contest_uid: "contest",
+    status: "active",
+    phase: "running",
+    ends_at: "2026-10-24T12:00:00Z",
+  };
+  const h = validationHarness({ live });
+  h.context.latestResumeRequest = async () => null;
+  await h.validate();
+  assert.equal(h.state.status, null);
+  assert.equal(h.state.window.phase, "running");
+  assert.equal(h.state.window.ends_at, live.ends_at);
+  // What is stored on the device stays as it was.
+  assert.doesNotMatch(h.state.stored, /phase|ends_at/);
 });
 test("a full device keeps its recovery record and still lets a confirmed session resume", async () => {
   const h = validationHarness({ writeDenied: true });

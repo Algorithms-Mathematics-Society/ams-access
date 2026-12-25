@@ -260,6 +260,52 @@ async function workSurvives(room) {
   assert(places.editor || places.device, `the work is gone: ${JSON.stringify(places)}`);
 }
 
+/** How an element really looks: its colour, the contrast to what is behind it,
+ * whether its font gives every letter the same width, and the colours of the
+ * theme to compare with. */
+const look = (locator) =>
+  locator.evaluate((element) => {
+    const channels = (color) => {
+      const [r, g, b, alpha = 1] = color.match(/[\d.]+/g).map(Number);
+      return { rgb: [r, g, b], alpha };
+    };
+    const layers = [];
+    for (let at = element; at; at = at.parentElement)
+      layers.unshift(channels(getComputedStyle(at).backgroundColor));
+    const behind = layers.reduce(
+      (below, { rgb, alpha }) => below.map((value, i) => value * (1 - alpha) + rgb[i] * alpha),
+      [255, 255, 255]
+    );
+    const luminance = (rgb) =>
+      rgb
+        .map((value) => value / 255)
+        .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+    const style = getComputedStyle(element);
+    const [light, dark] = [luminance(channels(style.color).rgb), luminance(behind)].sort(
+      (a, b) => b - a
+    );
+    const theme = (name) => {
+      const probe = document.createElement("span");
+      probe.style.color = `var(${name})`;
+      element.append(probe);
+      const { color } = getComputedStyle(probe);
+      probe.remove();
+      return color;
+    };
+    const pen = document.createElement("canvas").getContext("2d");
+    pen.font = `${style.fontSize} ${style.fontFamily}`;
+    return {
+      color: style.color,
+      contrast: Number(((light + 0.05) / (dark + 0.05)).toFixed(2)),
+      font: style.fontFamily,
+      columnsLineUp: pen.measureText("iiii").width === pen.measureText("MMMM").width,
+      green: theme("--color-text-green"),
+      red: theme("--color-text-red"),
+      yellow: theme("--color-text-yellow"),
+    };
+  });
+
 const SCENES = [
   {
     name: "drafts cannot be read on a spare computer",
@@ -504,6 +550,79 @@ const SCENES = [
       await room.until(says("Samples passed. A run is not a submission."), MINUTE, "no word");
     },
   },
+  // The colours and the code font came from style names that did not exist, so
+  // a passed and a failed case were both plain text.
+  ...["dark", "light"].map((theme) => ({
+    name: `a passed and a failed case of a Run (${theme})`,
+    async run(open) {
+      const server = new ExamServer();
+      const test = { kind: "io", runtime_ms: 12, memory_kb: 4096 };
+      server.runResult = {
+        verdict: "WA",
+        score: 50,
+        passed_count: 1,
+        total_count: 2,
+        testcases: [
+          { ...test, testcase_no: 1, verdict: "AC", stdout_text: "3\n" },
+          {
+            ...test,
+            testcase_no: 2,
+            verdict: "WA",
+            input: "  1  10\n100 200",
+            expected: " 11\n300",
+            stdout_text: " 11\n301",
+          },
+        ],
+      };
+      const room = await open(server, { storage: { ams_theme: theme } });
+      // High enough to see the cases and the output together.
+      await room.page.setViewportSize({ width: 1366, height: 1500 });
+      const seen = {};
+      const coloured = async (what, locator, color) => {
+        const it = (seen[what] = await look(locator));
+        assert.equal(it.color, it[color], `${what} is not ${color}`);
+        assert(it.contrast >= 4.5, `${what} is hard to read: ${it.contrast}`);
+        return it;
+      };
+      const block = (label) =>
+        room.page.locator("pre").and(room.page.getByText(label, { exact: true }).locator("~ pre"));
+      await room.page.getByRole("button", { name: "Run main.cpp on sample tests" }).click();
+      const tab = (name) => room.page.getByRole("tab", { name });
+      await room.until(() => tab(/Case 2/).isVisible(), MINUTE, "no cases");
+
+      for (const [name, sign, color] of [
+        [/Case 1/, "✓", "green"],
+        [/Case 2/, "✕", "red"],
+      ]) {
+        await tab(name).click();
+        // The grey behind the open case fades in.
+        await delay(300);
+        for (const each of [/Case 1/, /Case 2/])
+          await coloured(
+            `${each.source} while ${name.source} is open`,
+            tab(each),
+            each.source === "Case 1" ? "green" : "red"
+          );
+        assert((await tab(name).innerText()).includes(sign), "only the colour tells the outcome");
+        const output = await coloured(`output of ${name.source}`, block("Your output"), color);
+        assert(output.columnsLineUp, `not a code font: ${output.font}`);
+        for (const label of ["Input", "Expected"]) {
+          const { columnsLineUp, font, contrast } = await look(block(label));
+          assert(columnsLineUp, `${label} is not in a code font: ${font}`);
+          assert(contrast >= 4.5, `${label} is hard to read: ${contrast}`);
+        }
+        await room.picture(`${name.source.replace(" ", "-").toLowerCase()}-${theme}`);
+      }
+      await room.type("// changed since");
+      const old = room.page.getByText("Code changed since this ran.");
+      await old.waitFor({ timeout: 5_000 });
+      await coloured("the warning about old results", old, "yellow");
+      await room.picture(`old-results-${theme}`);
+      if (process.env.EXAM_ROOM_EVIDENCE_DIR)
+        for (const [what, { color, contrast }] of Object.entries(seen))
+          console.log(`       ${what}: ${color}, contrast ${contrast}`);
+    },
+  })),
   {
     name: "the connection returns",
     async run(open) {

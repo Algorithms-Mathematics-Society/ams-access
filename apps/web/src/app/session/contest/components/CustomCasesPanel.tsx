@@ -177,7 +177,7 @@ const BOX: React.CSSProperties = {
   borderRadius: "var(--radius-element)",
   background: "var(--color-background-body)",
   color: "var(--color-text-primary)",
-  fontFamily: "var(--font-family-mono, monospace)",
+  fontFamily: "var(--font-family-code)",
   fontSize: "var(--font-size-sm)",
   // Native resize grips can render a white corner in the desktop webview.
   // Keep these compact fields fixed; longer input remains scrollable.

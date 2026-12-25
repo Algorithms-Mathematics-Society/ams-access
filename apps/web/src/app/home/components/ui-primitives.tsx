@@ -165,7 +165,7 @@ export function InlineAlert({ children, tone, theme, style }: {
 export function ChecklistItem({ label, status, theme: _theme, action }: {
   label: string; status: "ok" | "fail" | "checking"; theme: ThemeName; action?: ReactNode;
 }) {
-  const statusLabel = status === "ok" ? "Ready" : status === "fail" ? "Needs action" : "Checking";
+  const statusLabel = status === "ok" ? "Ready" : status === "fail" ? "Must fix" : "Checking";
   return (
     <Grid gap={3} align="center" style={{
       gridTemplateColumns: "1fr auto auto",

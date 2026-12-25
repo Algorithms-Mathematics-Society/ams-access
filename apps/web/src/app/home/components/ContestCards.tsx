@@ -253,6 +253,7 @@ export const ActiveContestCard = memo(
     col,
     readinessContext,
     isHighlighted = false,
+    isResumable = false,
   }: {
     c: InvitedContest;
     onPreflight: (contestId: string, type: "new" | "resume") => Promise<HomeEntryOutcome>;
@@ -260,6 +261,8 @@ export const ActiveContestCard = memo(
     col: { dot: string; bg: string; border: string };
     readinessContext?: ContestantReadinessContext;
     isHighlighted?: boolean;
+    /** Resume is the main button for this contest, so this one steps back. */
+    isResumable?: boolean;
   }) {
     const router = useRouter();
     const [now, setNow] = useState(() => serverNow());
@@ -497,7 +500,7 @@ export const ActiveContestCard = memo(
             }
             isDisabled={(!canEnter && !resultsReady) || entering}
             isLoading={entering}
-            variant={canEnter || resultsReady ? "primary" : "secondary"}
+            variant={(canEnter || resultsReady) && !isResumable ? "primary" : "secondary"}
             tooltip={
               !canEnter && !resultsReady
                 ? entryState.phase === "ended"
@@ -516,6 +519,7 @@ export const ActiveContestCard = memo(
     prev.c === next.c &&
     prev.theme === next.theme &&
     prev.isHighlighted === next.isHighlighted &&
+    prev.isResumable === next.isResumable &&
     prev.col.dot === next.col.dot &&
     prev.col.bg === next.col.bg &&
     prev.col.border === next.col.border &&

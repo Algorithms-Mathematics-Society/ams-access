@@ -234,7 +234,7 @@ test("readiness rows expose actual outcome visibly, not only in aria labels", ()
   const { ReadinessItem } = component("./ReadinessPanel.tsx");
   for (const [status, label] of [
     ["ok", "Passed"],
-    ["fail", "Needs action"],
+    ["fail", "Must fix"],
     ["warn", "Warning"],
     ["unavailable", "Not verified"],
     ["checking", "Checking"],
@@ -303,6 +303,115 @@ test("declined and expired decisions retain help independently of message wordin
       );
     }
   }
+});
+
+function sessionPanel(props) {
+  const { SessionActionsPanel } = component("./SessionActionsPanel.tsx");
+  return SessionActionsPanel({
+    activeSession: { id: "s", contest_id: "contest" },
+    onResume() {},
+    resumeBusy: false,
+    resumeStatus: null,
+    resumeVerification: "verified",
+    sessionsError: null,
+    theme: "light",
+    ...props,
+  });
+}
+
+test("Resume and its sentence follow one answer: does it lead back in", () => {
+  const SAVED = "Your contest is saved. You can go back in.";
+  const show = (props) => {
+    const all = nodes(sessionPanel(props));
+    return {
+      resume: all.find((node) => node.type === "Button").props,
+      says: all.some((node) => node.props?.children === SAVED),
+    };
+  };
+  const yes = show({ goesBackIn: true });
+  assert.equal(yes.resume.variant, "primary");
+  assert.equal(yes.says, true);
+  // Contest over: the button stays and works, without the promise.
+  const no = show({ goesBackIn: false });
+  assert.equal(no.resume.label, "Resume Active Session");
+  assert.equal(no.resume.isDisabled, false);
+  assert.equal(no.resume.variant, "secondary");
+  assert.equal(no.says, false);
+  // Another message takes the place of the sentence, it does not join it.
+  assert.equal(show({ goesBackIn: true, resumeStatus: "Re-entry approved." }).says, false);
+});
+
+test("the card of the contest that Resume leads to is not a second main button", () => {
+  const card = component("./ContestCards.tsx", {
+    react: {
+      memo: (fn, same) => Object.assign(fn, { same }),
+      useState: (value) => [typeof value === "function" ? value() : value, () => {}],
+      useMemo: (compute) => compute(),
+      useRef: (value) => ({ current: value }),
+      useEffect() {},
+    },
+    "next/navigation": { useRouter: () => ({ push() {} }) },
+    "@/lib/proctor-api": { serverNow: () => 0 },
+    "@/lib/date-time-format": { dateTimeFormatter: () => ({ format: () => "1 June" }) },
+    "./utils": {
+      getContestEntryState: () => ({ phase: "live", canEnter: true, ctaLabel: "Enter Contest" }),
+      formatDurationUntil: () => "1 hour",
+    },
+  }).ActiveContestCard;
+  for (const session_finished of [false, true]) {
+    const button = (isResumable) => {
+      const c = { id: "a", title: "A", session_finished };
+      return nodes(card({ c, isResumable })).find((node) => node.type === "Button").props;
+    };
+    const [alone, beside] = [button(false), button(true)];
+    assert.equal(alone.variant, "primary");
+    assert.equal(beside.variant, "secondary");
+    assert.equal(beside.label, alone.label);
+    assert.equal(beside.isDisabled, alone.isDisabled);
+  }
+  // The card is memoized: a changed answer has to reach it.
+  const props = { c: {}, col: {}, isResumable: false };
+  assert.equal(card.same(props, { ...props }), true);
+  assert.equal(card.same(props, { ...props, isResumable: true }), false);
+});
+
+test("Home shows no recovery section when there is nothing to resume", () => {
+  const nothing = { activeSession: null, resumeVerification: "none" };
+  assert.equal(sessionPanel(nothing), null);
+  // Anything there is to say still has its section.
+  for (const props of [
+    { sessionsError: "Could not refresh sessions." },
+    { resumeStatus: "Stored active session has expired.", resumeVerification: "invalid" },
+  ])
+    assert.equal(sessionPanel({ ...nothing, ...props }).props["aria-label"], "Session recovery");
+});
+
+test("the app check says must fix only when the open apps block entry", () => {
+  const { ResolveModal } = component("./ResolveModal.tsx", {
+    react: {
+      useState: (value) => [value, () => {}],
+      useEffect() {},
+      useMemo: (compute) => compute(),
+      useRef: (value) => ({ current: value }),
+      useCallback: (fn) => fn,
+    },
+    "./utils": { getThemeColors: () => ({}) },
+    "@/app/session/contest/restricted-apps": { appList: String, trayHint: () => null },
+  });
+  const text = (advisory) =>
+    JSON.stringify(
+      ResolveModal({
+        isOpen: true,
+        onClose() {},
+        checkKey: "restrictedApps",
+        advisory,
+        theme: "light",
+        telemetry: { processes: { clean: false, found: ["obs"] } },
+      })
+    );
+  assert.match(text(false), /"Must fix"/);
+  assert.doesNotMatch(text(true), /Must fix/);
+  assert.match(text(true), /"Warning"/);
 });
 
 function entryFeedbackHarness(onPreflight) {
