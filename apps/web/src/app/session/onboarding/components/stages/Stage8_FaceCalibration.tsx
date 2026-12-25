@@ -27,6 +27,15 @@ import {
 // Tauri global typing for the direct window.__TAURI__ uses in this file.
 declare const window: Window & TauriGlobals;
 
+/** What the student reads when the scan stopped, by the reason that is logged.
+ * Every other reason means that the detection itself did not run. */
+const WHY_STOPPED: Record<string, string> = {
+  camera_unavailable: "The camera is not working. Try again",
+  camera_acquisition_failed: "The camera is not working. Try again",
+  preview_failed: "The camera is not working. Try again",
+  scan_deadline: "No clear picture of your face was taken. Move into better light and try again",
+};
+
 type FaceCalibrationProps = {
   stream: MediaStream | null;
   onPass(): void;
@@ -170,7 +179,7 @@ function FaceCalibrationAttempt({
   const [runtimeNote, setRuntimeNote] = useState<string | null>(null);
   const [lostTracking, setLostTracking] = useState(false);
   const [stageBlocked, setStageBlocked] = useState(false);
-  const [cameraFailed, setCameraFailed] = useState(false);
+  const [stopReason, setStopReason] = useState("");
   const [scanState, setScanState] = useState<FaceScanState>("acquiring");
   // Count of rejected captures; after a few we surface the proctor-review fallback.
   const [captureRejections, setCaptureRejections] = useState(0);
@@ -477,9 +486,7 @@ function FaceCalibrationAttempt({
     setReviewAvailable(true);
     setScanState("blocked");
     setStageBlocked(true);
-    setCameraFailed(
-      ["camera_unavailable", "camera_acquisition_failed", "preview_failed"].includes(reason)
-    );
+    setStopReason(reason);
     // The scan is over: nothing on the preview may look tracked any more.
     setFacePresent(false);
     setQualityOk(false);
@@ -1050,10 +1057,9 @@ function FaceCalibrationAttempt({
       {stopped && (
         <VStack ref={stoppedRef} role="alert" gap={3} hAlign="start">
           <Text style={{ color: "var(--color-error)" }}>
-            {cameraFailed ? "The camera is not working." : "Face detection is not working."}{" "}
-            {onFaceFallback
-              ? "Try again, or continue and ask for an invigilator review."
-              : "Try again."}
+            {`${WHY_STOPPED[stopReason] ?? "Face detection is not working. Try again"}${
+              onFaceFallback ? ", or continue and ask for an invigilator review." : "."
+            }`}
           </Text>
           <HStack gap={3} align="center" wrap="wrap">
             {retryOrReview}

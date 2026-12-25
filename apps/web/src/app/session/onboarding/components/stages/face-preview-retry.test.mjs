@@ -211,75 +211,82 @@ test("rendered camera stays unobscured while detector loads or needs review", ()
   }
 });
 
-test("a face scan that stopped says so once, above the preview, with the two ways on", () => {
+/** What the step's own stop does for a reason: the state it sets, what it logs. */
+function stopFor(reason) {
+  const from = source.indexOf("function makeReviewAvailable(");
+  const body = source.slice(from, source.indexOf("\n  }\n", from) + 4);
+  const state = {};
+  const logged = [];
+  const scope = {
+    owns: () => true,
+    fallbackStartedRef: { current: false },
+    clearAttemptTimers() {},
+    reviewReasonRef: {},
+    invoke: async (_command, event) => logged.push([event.kind, event.detail]),
+    reviewContext: () => ({}),
+  };
+  for (const [setter] of body.matchAll(/\bset[A-Z]\w+/g))
+    scope[setter] = (value) => (state[setter[3].toLowerCase() + setter.slice(4)] = value);
+  const compiled = ts.transpileModule(body, {}).outputText;
+  new Function(...Object.keys(scope), `${compiled}; return makeReviewAvailable;`)(
+    ...Object.values(scope)
+  )(1, reason);
+  return { state, logged };
+}
+function stoppedSays(reason, why) {
   // What was on the screen when it stopped must not stay beside the message.
   const leftover = {
-    ...STOPPED,
     guidance: "Please come back into frame",
     runtimeNote: "Detector inference failed: fixture",
     captureRejections: 5,
-    lostTracking: true,
   };
-  for (const [cameraFailed, reason] of [
-    [false, "Face detection is not working."],
-    [true, "The camera is not working."],
-  ]) {
-    const parts = step({ ...leftover, cameraFailed });
-    const alert = parts.findIndex((part) => part.props?.role === "alert");
-    assert.ok(alert >= 0 && alert < parts.findIndex((part) => part.type === "CameraVideo"));
-    const inside = parts.filter((part) => part.within.includes(parts[alert]));
-    assert.equal(
-      said(inside).trim(),
-      `${reason} Try again, or continue and ask for an invigilator review. ` +
-        "Retry face scan Continue and ask for an invigilator review"
-    );
-    assert.doesNotMatch(
-      said(parts),
-      /SCANNING|\d ?%|Tracking|Progress|Preparing|needs review|come back|inference|not been verified/
-    );
-    assert.equal(said(parts).match(/Retry face scan/g).length, 1);
+  const { state, logged } = stopFor(reason);
+  assert.deepEqual(logged, [["face_detection_fallback", reason]]);
+  const parts = step({ ...leftover, ...state });
+  const alert = parts.findIndex((part) => part.props?.role === "alert");
+  assert.ok(alert >= 0 && alert < parts.findIndex((part) => part.type === "CameraVideo"));
+  assert.equal(
+    said(parts.filter((part) => part.within.includes(parts[alert]))).trim(),
+    `${why}, or continue and ask for an invigilator review. ` +
+      "Retry face scan Continue and ask for an invigilator review",
+    reason
+  );
+  assert.doesNotMatch(
+    said(parts),
+    /SCANNING|\d ?%|Tracking|Progress|Preparing|needs review|come back|inference|not been verified/
+  );
+  assert.equal(said(parts).match(/Retry face scan/g).length, 1);
 
-    const alone = said(step({ ...leftover, cameraFailed }, {}));
-    assert.ok(alone.includes(`${reason} Try again.`));
-    assert.doesNotMatch(alone, /continue|invigilator/i, "no offer that nobody would take up");
-  }
+  const alone = said(step({ ...leftover, ...state }, {}));
+  assert.ok(alone.includes(`${why}. Retry face scan`), `${reason}: ${alone}`);
+  assert.doesNotMatch(alone, /continue|invigilator/i, "no offer that nobody would take up");
+}
+const CAMERA_REASONS = ["camera_unavailable", "camera_acquisition_failed", "preview_failed"];
+const DETECTION_REASONS = ["startup_timeout", "detector_unavailable", "inference_failed"];
+
+test("a face scan that stopped says so once, above the preview, with the two ways on", () => {
+  for (const reason of CAMERA_REASONS) stoppedSays(reason, "The camera is not working. Try again");
+  for (const reason of DETECTION_REASONS)
+    stoppedSays(reason, "Face detection is not working. Try again");
 });
 
-test("only a reason of the camera blames the camera", () => {
-  const from = source.indexOf("function makeReviewAvailable(");
-  const body = source.slice(from, source.indexOf("\n  }\n", from) + 4);
-  const camera = [...source.matchAll(/makeReviewAvailable\(\s*generation,\s*[`"]([^`"]+)[`"]/g)]
-    .flatMap(([, reason]) =>
-      reason.startsWith("${") ? ["camera_acquisition_failed", "preview_failed"] : [reason]
-    )
-    .filter((reason) => {
-      let blamed;
-      const logged = [];
-      const scope = {
-        owns: () => true,
-        fallbackStartedRef: { current: false },
-        clearAttemptTimers() {},
-        reviewReasonRef: {},
-        invoke: async (_command, event) => logged.push(event),
-        reviewContext: () => ({}),
-        setCameraFailed: (value) => (blamed = value),
-      };
-      for (const [setter] of body.matchAll(/\bset[A-Z]\w+/g)) scope[setter] ??= () => {};
-      const compiled = ts.transpileModule(body, {}).outputText;
-      new Function(...Object.keys(scope), `${compiled}; return makeReviewAvailable;`)(
-        ...Object.values(scope)
-      )(1, reason);
-      assert.deepEqual(
-        [logged.length, logged[0].kind, logged[0].detail],
-        [1, "face_detection_fallback", reason]
-      );
-      return blamed;
-    });
-  assert.deepEqual([...new Set(camera)].sort(), [
-    "camera_acquisition_failed",
-    "camera_unavailable",
-    "preview_failed",
-  ]);
+test("a scan that ran its time without a clear picture does not blame the detection", () => {
+  stoppedSays(
+    "scan_deadline",
+    "No clear picture of your face was taken. Move into better light and try again"
+  );
+});
+
+test("these are all the reasons a scan stops for", () => {
+  const reasons = [
+    ...source.matchAll(/makeReviewAvailable\(\s*generation,\s*[`"]([^`"]+)[`"]/g),
+  ].flatMap(([, reason]) =>
+    reason.startsWith("${") ? ["camera_acquisition_failed", "preview_failed"] : [reason]
+  );
+  assert.deepEqual(
+    [...new Set(reasons)].sort(),
+    [...CAMERA_REASONS, ...DETECTION_REASONS, "scan_deadline"].sort()
+  );
 });
 
 test("a scan that still runs after rejected captures keeps its display and offers a review", () => {
