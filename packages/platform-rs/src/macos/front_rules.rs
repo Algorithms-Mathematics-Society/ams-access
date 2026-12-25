@@ -76,6 +76,10 @@ pub(super) enum Next {
 
 impl Return {
     pub fn next(&mut self, front: InFront) -> Next {
+        if front != InFront::ExamOutOfSight {
+            // The change was given up with that, so the next one is asked for at once.
+            self.looked_for_home = self.looked_for_home.next_multiple_of(LOOKS);
+        }
         let may_be_hidden = match front {
             InFront::Exam | InFront::System => return Next::Rest,
             InFront::ExamOutOfSight => return self.go_home(),
@@ -269,6 +273,27 @@ mod tests {
         while going_back.next(APP) != Next::GiveUp {}
         let home = going_back.next(InFront::ExamOutOfSight);
         assert!(matches!(home, Next::Do(Act::GoHome, _)), "{home:?}");
+    }
+
+    #[test]
+    fn a_change_of_the_desktop_that_was_broken_off_is_asked_for_again_at_once() {
+        let mut going_back = Return::default();
+        let mut sees = |front| match going_back.next(front) {
+            Next::Do(act, _) => Some(act),
+            _ => None,
+        };
+        // For one look macOS names nobody, and that look switches the Dock off again.
+        assert_eq!(sees(InFront::ExamOutOfSight), Some(Act::GoHome));
+        assert_eq!(sees(InFront::ExamOutOfSight), Some(Act::Wait));
+        assert_eq!(sees(InFront::Nobody), Some(Act::Ask));
+        assert_eq!(sees(InFront::ExamOutOfSight), Some(Act::GoHome));
+        for _ in 1..LOOKS {
+            assert_eq!(sees(InFront::ExamOutOfSight), Some(Act::Wait));
+        }
+        // Not more often than before.
+        assert_eq!(sees(InFront::ExamOutOfSight), None);
+        assert_eq!(sees(APP), Some(Act::Ask));
+        assert_eq!(sees(InFront::ExamOutOfSight), None);
     }
 
     #[test]

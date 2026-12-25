@@ -1,9 +1,25 @@
 //! Pure decisions behind the exam window, free of AppKit so they are tested
 //! on every host.
 
-// NSApplicationPresentationOptions: any of these means something still hides
-// the Dock or the menu bar.
-const HIDES_DOCK_OR_MENU_BAR: usize = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3);
+// NSApplicationPresentationOptions
+pub(super) const AUTO_HIDE_DOCK: usize = 1 << 0;
+pub(super) const HIDE_DOCK: usize = 1 << 1;
+pub(super) const AUTO_HIDE_MENU_BAR: usize = 1 << 2;
+pub(super) const HIDE_MENU_BAR: usize = 1 << 3;
+pub(super) const FULL_SCREEN: usize = 1 << 10;
+// Any of these means something still hides the Dock or the menu bar.
+const HIDES_DOCK_OR_MENU_BAR: usize =
+    AUTO_HIDE_DOCK | HIDE_DOCK | AUTO_HIDE_MENU_BAR | HIDE_MENU_BAR;
+
+/// What the exam wants, as the app may set it while `current` is set. An app in native
+/// full screen must keep that bit, and AppKit only accepts the Dock and the menu bar that
+/// hide themselves alongside it.
+pub(super) fn fitting(wanted: usize, current: usize) -> usize {
+    if current & FULL_SCREEN == 0 {
+        return wanted & !FULL_SCREEN;
+    }
+    (wanted & !(HIDE_DOCK | HIDE_MENU_BAR)) | AUTO_HIDE_DOCK | AUTO_HIDE_MENU_BAR | FULL_SCREEN
+}
 
 /// The presentation options to leave behind when the lockdown ends.
 ///
@@ -121,6 +137,28 @@ mod tests {
             }
         }
         assert_eq!(options_after_kiosk(None, None, KIOSK_ONLY), None);
+    }
+
+    #[test]
+    fn what_the_exam_wants_fits_the_window_also_in_native_full_screen() {
+        assert_eq!(fitting(KIOSK, 0), KIOSK);
+        assert_eq!(fitting(KIOSK, KIOSK), KIOSK);
+        let full = fitting(KIOSK, FULL_SCREEN | SIMPLE_FULLSCREEN);
+        assert_eq!(full & (HIDE_DOCK | HIDE_MENU_BAR), 0);
+        let hidden = FULL_SCREEN | AUTO_HIDE_DOCK | AUTO_HIDE_MENU_BAR;
+        assert_eq!(full & hidden, hidden);
+        assert_eq!(full & KIOSK_ONLY, KIOSK & KIOSK_ONLY);
+        // Full screen has ended since.
+        assert_eq!(fitting(full, 0) & FULL_SCREEN, 0);
+    }
+
+    #[test]
+    fn a_release_while_the_dock_may_work_gives_full_screen_its_options_back() {
+        // The app has set 0 itself, so that says nothing.
+        assert_eq!(
+            options_after_kiosk(Some(SIMPLE_FULLSCREEN), None, KIOSK_ONLY),
+            Some(SIMPLE_FULLSCREEN)
+        );
     }
 
     #[test]

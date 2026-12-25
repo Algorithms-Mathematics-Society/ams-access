@@ -10,7 +10,9 @@
 //! guard: AppKit raises for option combinations it dislikes, and an exception
 //! unwinding into Rust aborts the process.
 
-use super::kiosk_rules;
+use super::kiosk_rules::{
+    self, AUTO_HIDE_DOCK, AUTO_HIDE_MENU_BAR, FULL_SCREEN, HIDE_DOCK, HIDE_MENU_BAR,
+};
 use crate::leaving;
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -23,16 +25,11 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 // NSApplicationPresentationOptions
-const AUTO_HIDE_DOCK: usize = 1 << 0;
-const HIDE_DOCK: usize = 1 << 1;
-const AUTO_HIDE_MENU_BAR: usize = 1 << 2;
-const HIDE_MENU_BAR: usize = 1 << 3;
 const DISABLE_APPLE_MENU: usize = 1 << 4;
 const DISABLE_PROCESS_SWITCHING: usize = 1 << 5;
 const DISABLE_FORCE_QUIT: usize = 1 << 6;
 const DISABLE_SESSION_TERMINATION: usize = 1 << 7;
 const DISABLE_HIDE_APPLICATION: usize = 1 << 8;
-const FULL_SCREEN: usize = 1 << 10;
 
 // Session termination stays enabled: with it disabled the power key, Restart
 // and Shut Down did nothing, so a candidate stuck on an exam that could not
@@ -99,9 +96,13 @@ static WINDOW_SHAPE: Mutex<Option<(usize, usize, Rect)>> = Mutex::new(None);
 // (notification center, +1 observer token) as raw addresses.
 static OBSERVERS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
-/// The presentation options and the collection behaviour of the exam window from before
-/// `loosen`.
-static FASTENED: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+/// The presentation options the exam wants, see `kiosk_rules::fitting`. What the app has
+/// set at a moment may be something else.
+static WANTED: Mutex<Option<usize>> = Mutex::new(None);
+/// The app has set those of `loosen`.
+static LOOSE: AtomicBool = AtomicBool::new(false);
+/// The collection behaviour of the exam window from before `loosen`.
+static FASTENED: Mutex<Option<usize>> = Mutex::new(None);
 
 /// The exam window as the window server counts it; 0 while there is none.
 static WINDOW_NUMBER: AtomicU32 = AtomicU32::new(0);
@@ -265,26 +266,24 @@ fn apply_on_main(ns_window: usize) -> Result<(), String> {
     let current: usize = guarded(|| unsafe { msg_send![app, presentationOptions] })
         .ok_or("Could not read the current presentation options")?;
     lock(&PRESENTATION).get_or_insert(current);
-
-    // A window in native fullscreen must keep the FullScreen bit, and AppKit
-    // only accepts the auto-hide Dock and menu bar options alongside it.
     let native_fullscreen = current & FULL_SCREEN != 0;
-    let adapt = |options: usize| {
-        if native_fullscreen {
-            (options & !(HIDE_DOCK | HIDE_MENU_BAR))
-                | AUTO_HIDE_DOCK
-                | AUTO_HIDE_MENU_BAR
-                | FULL_SCREEN
-        } else {
-            options
-        }
-    };
 
     let mut problems = Vec::new();
-    match [KIOSK_OPTIONS, REDUCED_OPTIONS, MINIMAL_OPTIONS]
+    let accepted = [KIOSK_OPTIONS, REDUCED_OPTIONS, MINIMAL_OPTIONS]
         .into_iter()
-        .find(|options| set_presentation(app, adapt(*options)))
-    {
+        .find(|options| set_presentation(app, kiosk_rules::fitting(*options, current)));
+    match accepted {
+        Some(options) => {
+            *lock(&WANTED) = Some(options);
+            LOOSE.store(false, Ordering::SeqCst);
+        }
+        None => {
+            lock(&WANTED).get_or_insert(current);
+        }
+    }
+    // This sets everything itself, also if it comes while the exam is loose.
+    *lock(&FASTENED) = None;
+    match accepted {
         Some(KIOSK_OPTIONS) => {}
         Some(_) => problems.push("only part of the kiosk presentation was accepted"),
         None => problems.push("the kiosk presentation options were rejected"),
@@ -758,11 +757,16 @@ pub(super) fn restore_kiosk_presentation() {
     let _ = on_main(Duration::from_secs(2), move || {
         // Taken here for the same reason as in `restore_kiosk_window`.
         *lock(&FASTENED) = None;
+        *lock(&WANTED) = None;
+        let loose = LOOSE.swap(false, Ordering::SeqCst);
         let saved = lock(&PRESENTATION).take();
         let Some(app) = shared_app() else {
             return;
         };
         let current: Option<usize> = guarded(|| unsafe { msg_send![app, presentationOptions] });
+        // Those of `loosen` look like the end of full screen. Only the window tells then.
+        let is_ours = loose && simple_fullscreen_engaged(MAIN_WINDOW.load(Ordering::SeqCst));
+        let current = current.filter(|_| !is_ours);
         let Some(options) = kiosk_rules::options_after_kiosk(saved, current, KIOSK_ONLY) else {
             return;
         };
@@ -781,16 +785,13 @@ pub(super) fn restore_kiosk_presentation() {
 /// after they came back. AppKit may pass over a value it has already, so the options that
 /// can go without anything appearing on the screen are taken out and put back.
 pub(super) fn keep_presentation() {
-    if lock(&PRESENTATION).is_none() {
-        return;
-    }
-    let Some(app) = shared_app() else {
+    let (Some(wanted), Some(app)) = (*lock(&WANTED), shared_app()) else {
         return;
     };
     let options = guarded(|| unsafe {
-        let wanted: usize = msg_send![app, presentationOptions];
+        let current: usize = msg_send![app, presentationOptions];
         let in_force: usize = msg_send![app, currentSystemPresentationOptions];
-        (wanted, in_force)
+        (kiosk_rules::fitting(wanted, current), in_force)
     });
     if let Some(wanted) = options.and_then(kiosk_rules::options_not_in_force) {
         let _ = set_presentation(app, wanted & !KIOSK_ONLY);
@@ -806,22 +807,18 @@ pub(super) fn keep_presentation() {
 /// screen stayed black, also after that program had ended. The exam has the keys all the
 /// while, and `fasten` follows within moments.
 pub(super) fn loosen() {
-    let mut fastened = lock(&FASTENED);
-    if fastened.is_some() || lock(&PRESENTATION).is_none() {
+    if LOOSE.load(Ordering::SeqCst) || lock(&WANTED).is_none() {
         return;
     }
     let (Some(app), Some(window)) = (shared_app(), main_window()) else {
         return;
     };
-    let before = guarded(|| unsafe {
-        let options: usize = msg_send![app, presentationOptions];
-        let behavior: usize = msg_send![window, collectionBehavior];
-        (options, behavior)
-    });
-    let Some((_, behavior)) = before else {
+    let before: Option<usize> = guarded(|| unsafe { msg_send![window, collectionBehavior] });
+    let Some(behavior) = before else {
         return;
     };
-    *fastened = before;
+    *lock(&FASTENED) = before;
+    LOOSE.store(true, Ordering::SeqCst);
     let _ = set_presentation(app, ON_THE_WAY_HOME);
     let one_desktop = behavior & !(SPACE_BITS | EXPOSE_BITS | CYCLE_BITS) | MANAGED;
     guarded(|| unsafe {
@@ -831,17 +828,21 @@ pub(super) fn loosen() {
 
 /// Main thread only: everything as it was before `loosen`.
 pub(super) fn fasten() {
-    let Some((options, behavior)) = lock(&FASTENED).take() else {
+    if !LOOSE.load(Ordering::SeqCst) {
         return;
-    };
-    if let Some(window) = main_window() {
+    }
+    if let (Some(behavior), Some(window)) = (lock(&FASTENED).take(), main_window()) {
         guarded(|| unsafe {
             let _: () = msg_send![window, setCollectionBehavior: behavior];
         });
     }
-    if let Some(app) = shared_app() {
-        let _ = set_presentation(app, options);
-    }
+    let (Some(wanted), Some(app)) = (*lock(&WANTED), shared_app()) else {
+        return;
+    };
+    let current: Option<usize> = guarded(|| unsafe { msg_send![app, presentationOptions] });
+    let options = kiosk_rules::fitting(wanted, current.unwrap_or(0));
+    // If macOS refuses, the exam is still loose, and the next look does this again.
+    LOOSE.store(!set_presentation(app, options), Ordering::SeqCst);
 }
 
 // ── Display changes ───────────────────────────────────────────────────────────
