@@ -231,12 +231,7 @@ pub fn judge(own: u32, programs: &[Program], windows: Windows) -> Look {
         let owner = window
             .pid
             .and_then(|pid| programs.iter().find(|program| program.pid == pid));
-        let mut found = judge_window(window, owner, exam);
-        if let Some(found) = &mut found {
-            // Only where all windows are seen does somebody notice the leaving here.
-            found.instead_of_leaving = all && found.place == Place::Front;
-        }
-        look.found.extend(found);
+        look.found.extend(judge_window(window, owner, exam));
     }
     look
 }

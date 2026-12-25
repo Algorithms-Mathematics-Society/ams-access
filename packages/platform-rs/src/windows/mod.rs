@@ -31,11 +31,12 @@ mod window_list;
 mod window_real_tests;
 mod window_watch;
 pub use edge_gestures::block_edge_swipes;
-pub use front_watch::spawn_front_watch;
+pub use front_watch::{spawn_front_watch, Left};
 pub use hook_delivery::{DeliverySnapshot, DeliveryStatus};
 pub use program_scan::ask_program_to_close;
 pub use registry_status::{RegistryLockdown, RegistryLockdownStatus};
 pub use webview_policy::{debugging_policy, other_policies};
+pub use window_list::exam_has_keyboard;
 pub use window_watch::{is_on_top, put_on_top, Seen, WindowWatch};
 
 thread_local! {

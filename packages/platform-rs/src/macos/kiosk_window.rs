@@ -11,7 +11,7 @@
 //! unwinding into Rust aborts the process.
 
 use super::kiosk_rules;
-use super::leaving::{self, Asks, Away};
+use crate::leaving;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
@@ -1145,21 +1145,9 @@ extern "C" {
 
 type Handler = RcBlock<dyn Fn(*mut AnyObject)>;
 
-/// Who can say what the exam was left for, while an exam is locked down.
-static ASKS: Mutex<Option<Asks>> = Mutex::new(None);
-/// When this app became the active one.
-static ACTIVE_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
-
-/// Whether the exam is away from the front, and staff have heard of it.
-static AWAY: Mutex<Away> = Mutex::new(Away::new());
-
 /// The exam is in front.
 pub(super) fn is_back() {
-    lock(&AWAY).back(Instant::now());
-}
-
-pub(super) fn ask_when_left(asks: Asks) {
-    *lock(&ASKS) = Some(asks);
+    leaving::back(Instant::now());
 }
 
 /// macOS says that a program came to the front. Main queue.
@@ -1187,17 +1175,11 @@ fn app_left(taken_by: Option<i32>) {
             return;
         }
         super::front::remember_who_took_it(taken_by);
-        if !lock(&AWAY).left(Instant::now()) {
-            return super::refocus_our_app();
-        }
-        let asks = lock(&ASKS).clone();
-        let since = lock(&ACTIVE_SINCE).unwrap_or_else(Instant::now);
-        leaving::left(asks, since, || {
-            super::emit_lockdown_event(
-                "focus_loss",
-                "AMS Access lost focus to another app or system window during the exam",
-            );
-        });
+        // macOS says it in two ways, and leaves one of them out when the exam is back
+        // within a moment. So both count; `leaving` knows what belongs together.
+        let now = Instant::now();
+        leaving::left(now, now, None);
+        super::JUST_LEFT.push(());
         super::refocus_our_app();
     });
 }
@@ -1227,17 +1209,13 @@ pub(super) fn install_focus_observers() {
     if !observers.is_empty() {
         return;
     }
-    *lock(&ACTIVE_SINCE) = Some(Instant::now());
-    *lock(&AWAY) = Away::new();
+    is_back();
     let registrations = [
         (
             false,
             unsafe { NSApplicationDidBecomeActiveNotification },
             RcBlock::new(|_notification: *mut AnyObject| {
-                let _ = catch_unwind(|| {
-                    *lock(&ACTIVE_SINCE) = Some(Instant::now());
-                    is_back();
-                });
+                let _ = catch_unwind(is_back);
             }) as Handler,
         ),
         (

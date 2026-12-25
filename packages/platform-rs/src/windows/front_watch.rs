@@ -5,8 +5,8 @@
 //! costs next to nothing and cannot be missed. Nothing in the exam waits for this
 //! thread, and it waits for no other program. No setting of Windows is changed.
 //!
-//! The leaving is over before the watch over the focus looks again. So each one is kept in
-//! `crate::leavings` until that watch has taken it for the record.
+//! The leaving is over before the watch over the focus looks again. So this one tells
+//! `crate::leaving` itself, and leaves the window for the other one to look up.
 
 use super::overlay_rules::{is_windows_helper, Standing};
 use super::program_identity::{self as identity, in_system_folder};
@@ -14,8 +14,9 @@ use super::window_watch::{put_on_top, standing_of};
 use super::{cover_display, observe_foreground, process_of, set_exam_foreground, window_list};
 use super::{EXAM_BROWSER, SHIELD_ACTIVE, VIRTUAL_DESKTOP_GUARD_EPOCH};
 use crate::front::{Front, Holder, Step, LOOK_MS};
-use crate::leavings::{Leavings, Left};
+use crate::leaving::{changes, steady_ms, Change, Feed, Why};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -25,30 +26,50 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, PM_NOREMOVE, SW_MINIMIZE, WS_MINIMIZEBOX,
 };
 
+/// A window that had the keyboard instead of the exam.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    /// As in `Change::Left`.
+    pub at: u64,
+    /// The window in the list of windows, and how much of the exam it covered.
+    pub(super) window: isize,
+    pub(super) covers: Option<u8>,
+}
+
 pub(super) struct FrontWatch {
     exam: isize,
     front: Front,
-    leavings: Leavings,
-    /// The window with the keyboard at the look before, to keep each leaving once.
+    changes: &'static Feed<Change>,
+    to_look_up: Arc<Feed<Left>>,
+    /// The window with the keyboard at the look before, to tell each change once.
     before: isize,
+    /// When the exam had it the last time.
+    had_it: u64,
     /// The question to Windows. A test puts one here that Windows refuses.
     pub(super) ask: fn(isize),
 }
 
 impl FrontWatch {
-    pub(super) fn new(exam: isize, leavings: Leavings) -> Self {
+    pub(super) fn new(
+        exam: isize,
+        changes: &'static Feed<Change>,
+        to_look_up: Arc<Feed<Left>>,
+    ) -> Self {
         Self {
             exam,
             front: Front::default(),
-            leavings,
+            changes,
+            to_look_up,
             before: 0,
+            had_it: steady_ms(Instant::now()),
             ask: set_exam_foreground,
         }
     }
 
     pub(super) fn look(&mut self, now_ms: u64) -> Step {
+        let at = steady_ms(Instant::now());
         let window = unsafe { GetForegroundWindow() };
-        let holder = self.holder(window);
+        let holder = self.holder(window, at);
         let step = self.front.look(now_ms, holder);
         if step == Step::Wait {
             return step;
@@ -73,13 +94,16 @@ impl FrontWatch {
         step
     }
 
-    fn holder(&mut self, window: HWND) -> Holder {
+    fn holder(&mut self, window: HWND, at: u64) -> Holder {
         if window.0.is_null() {
             return Holder::Nobody;
         }
         let before = std::mem::replace(&mut self.before, window.0 as isize);
         if window_list::exam_has_keyboard(self.exam) {
-            self.leavings.back(Instant::now());
+            self.had_it = at;
+            if before != window.0 as isize {
+                self.changes.push(Change::Back { at });
+            }
             return Holder::Exam;
         }
         let pid = process_of(window);
@@ -87,7 +111,7 @@ impl FrontWatch {
             return Holder::LeftAlone;
         }
         if before != window.0 as isize {
-            self.keep(window);
+            self.tell(window, at);
         }
         // Minimising a dialog would leave its program behind it.
         let whole = unsafe { GetAncestor(window, GA_ROOTOWNER) };
@@ -114,19 +138,21 @@ impl FrontWatch {
         (question && in_system_folder(&path)) || identity::may_be_a_helper(&path)
     }
 
-    fn keep(&self, window: HWND) {
-        let observed = observe_foreground(self.exam);
-        // Another window came meanwhile. The next look sees that one.
-        if observed.2 != window.0 as isize {
-            return;
-        }
+    fn tell(&self, window: HWND, at: u64) {
+        let (.., now, _, name) = observe_foreground(self.exam);
+        self.changes.push(Change::Left {
+            since: self.had_it,
+            at,
+            why: Why::Program,
+            // Another window came meanwhile. The next look sees that one.
+            name: name.filter(|_| now == window.0 as isize),
+        });
         let root = root_of(window);
-        let left = Left {
-            observed,
+        self.to_look_up.push(Left {
+            at,
             window: root.0 as isize,
             covers: window_list::covers(self.exam, root),
-        };
-        self.leavings.left(Instant::now(), left);
+        });
     }
 }
 
@@ -189,11 +215,11 @@ fn can_be_put_away(window: HWND, pid: u32) -> bool {
         )
 }
 
-/// Watches until the exam is over. Gives what the exam was left for.
-pub fn spawn_front_watch(exam: isize) -> Leavings {
-    let leavings = Leavings::default();
+/// Watches until the exam is over. Gives the windows it was left for, to look them up.
+pub fn spawn_front_watch(exam: isize) -> Arc<Feed<Left>> {
+    let to_look_up = Arc::<Feed<Left>>::default();
     let epoch = VIRTUAL_DESKTOP_GUARD_EPOCH.load(Ordering::SeqCst);
-    let mut watch = FrontWatch::new(exam, leavings.clone());
+    let mut watch = FrontWatch::new(exam, changes(), to_look_up.clone());
     let started = std::thread::Builder::new()
         .name("ams-front".into())
         .spawn(move || {
@@ -212,5 +238,5 @@ pub fn spawn_front_watch(exam: isize) -> Leavings {
         // The watch over the focus still asks, only later.
         eprintln!("AMS Access: the quick watch over the front window did not start: {error}");
     }
-    leavings
+    to_look_up
 }

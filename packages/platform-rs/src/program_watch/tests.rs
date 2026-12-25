@@ -849,47 +849,6 @@ fn a_browser_under_the_name_of_a_screen_reader_is_a_browser() {
     assert_eq!(field(&events[0], "key"), "chrome");
 }
 
-#[test]
-fn the_page_hears_at_once_that_the_exam_was_left_for_something_staff_are_told_about() {
-    let mut exam = Exam::new();
-    let front = found([program("chrome", Place::Front)]);
-    // At the first look, long before the entry is written.
-    assert!(exam.look(&front).is_empty());
-    assert_eq!(exam.watch.left_for(), Some("program_in_front"));
-    assert_eq!(exam.watch.left_for(), None);
-    exam.looks(10, &front);
-    assert_eq!(exam.watch.left_for(), None);
-    // Away for a moment and left again.
-    exam.look(&nothing());
-    exam.look(&front);
-    assert_eq!(exam.watch.left_for(), Some("program_in_front"));
-
-    // Nothing is said about an unknown window until staff are told of it, and never about
-    // one that does not have the keyboard.
-    for (place, said) in [
-        (Place::Front, Some("unknown_window_over_exam")),
-        (Place::OnTop, None),
-    ] {
-        let mut exam = Exam::new();
-        let window = found([Sighting {
-            instead_of_leaving: true,
-            ..Sighting::unlisted("/x", "x", place)
-        }]);
-        for _ in 0..2 {
-            assert!(exam.look(&window).is_empty());
-            assert_eq!(exam.watch.left_for(), None);
-        }
-        assert_eq!(exam.look(&window).len(), 1);
-        assert_eq!(exam.watch.left_for(), said);
-        // Away and there again: the same entry goes on.
-        exam.look(&window);
-        assert_eq!(exam.watch.left_for(), None);
-        exam.look(&nothing());
-        assert!(exam.look(&window).is_empty());
-        assert_eq!(exam.watch.left_for(), said);
-    }
-}
-
 /// The entry staff read instead of the one about the leaving, and what it weighs.
 #[test]
 fn leaving_the_exam_never_weighs_less_because_the_window_is_known_to_us() {
@@ -899,65 +858,63 @@ fn leaving_the_exam_never_weighs_less_because_the_window_is_known_to_us() {
         let weight = events
             .first()
             .map(|event| field(event, "severity").to_string());
-        (exam.watch.left_for(), weight)
+        (exam.watch.stands_in(), weight)
     };
     let left_for = |window: Sighting| Sighting {
-        instead_of_leaving: true,
+        left_at: Some(0),
         covers: Some(80),
         over_exam: Answer::Yes,
         ..window
     };
-    let kind = Some("unknown_window_over_exam");
     let (warning, info) = (Some("warning".to_string()), Some("info".to_string()));
     let front = Place::Front;
     let unknown = || Sighting::unlisted("/x", "x", front);
-    assert_eq!(looks(left_for(unknown())), (kind, warning.clone()));
-    // Where the system has an entry of its own for the leaving, that one stays.
-    assert_eq!(looks(unknown()), (None, info.clone()));
+    let does = StandsIn::Does;
+    assert_eq!(looks(left_for(unknown())), (does, warning.clone()));
+    // Where nobody says that the exam was left it is a note.
+    assert_eq!(looks(unknown()), (StandsIn::No, info.clone()));
     for window in [
         Sighting::part_of_the_system("/x", front),
         Sighting::perhaps_helper("/x", front),
     ] {
-        assert_eq!(looks(left_for(window)), (kind, warning.clone()));
+        assert_eq!(looks(left_for(window)), (does, warning.clone()));
     }
     // What helps people is a note, never more.
     let helper = left_for(Sighting::helper("/x", front));
-    assert_eq!(looks(helper), (kind, info.clone()));
+    assert_eq!(looks(helper), (does, info.clone()));
     // In its normal size nobody hears of it, and the leaving is told.
     let small = Sighting {
         covers: Some(20),
         ..left_for(Sighting::part_of_the_system("/x", front))
     };
-    assert_eq!(looks(small), (None, None));
-    // A name that is only a guess weighs nothing, so the leaving is told as well.
+    assert_eq!(looks(small), (StandsIn::No, None));
+    // A name that is only a guess weighs nothing.
     let guess = list::PROGRAMS.iter().find(|listed| !listed.confirmed);
     let guess = Sighting::listed(guess.expect("a guess"), front);
-    assert_eq!(looks(left_for(guess)), (None, info));
+    assert_eq!(looks(left_for(guess)), (StandsIn::No, info));
 
     // A note was there before the window took the keyboard: it does not replace anything.
     let mut exam = Exam::new();
     let on_top = Sighting::unlisted("/x", "x", Place::OnTop);
     assert_eq!(exam.looks(10, &found([on_top])).len(), 1);
     assert!(exam.look(&found([left_for(unknown())])).is_empty());
-    assert_eq!(exam.watch.left_for(), None);
-    // The keyboard was back in the exam before staff were told.
-    let mut exam = Exam::new();
-    exam.look(&found([left_for(unknown())]));
-    exam.look(&nothing());
-    assert_eq!(exam.watch.left_for(), None);
+    assert_eq!(exam.watch.stands_in(), StandsIn::No);
 }
 
+/// Of a program we know it is clear at the first look that it will have an entry.
 #[test]
-fn over_the_limit_the_page_is_told_nothing_and_notes_it_itself() {
+fn a_known_program_stands_in_for_the_leaving_from_the_first_look_on() {
     let mut exam = Exam::new();
-    let front = found([program("chrome", Place::Front)]);
-    let mut said = 0;
-    for _ in 0..8 {
-        exam.looks(10, &front);
-        said += u32::from(exam.watch.left_for().is_some());
-        exam.looks(80, &nothing());
-    }
-    assert_eq!(said, EPISODES);
+    let front = found([Sighting {
+        left_at: Some(exam.ms + 1_900),
+        ..program("chrome", Place::Front)
+    }]);
+    assert!(exam.look(&front).is_empty());
+    assert_eq!(exam.watch.stands_in(), StandsIn::Will);
+    exam.looks(10, &front);
+    assert_eq!(exam.watch.stands_in(), StandsIn::Does);
+    exam.look(&nothing());
+    assert_eq!(exam.watch.stands_in(), StandsIn::No);
 }
 
 #[test]

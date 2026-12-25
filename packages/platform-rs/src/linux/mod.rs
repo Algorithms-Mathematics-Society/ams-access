@@ -1,6 +1,7 @@
 pub mod instance;
 mod settings;
 
+use crate::leaving;
 use crate::network_record::Found;
 use crate::process_runner::{Budget, CommandDeadlineExt};
 use core_rs::exam::{CloseAppsResult, KeyboardInterceptResult, ProcessScanResult};
@@ -1582,42 +1583,19 @@ fn spawn_workspace_watchdog(generation: u64) {
         .ok();
 }
 
-// ── Native lockdown-event sink + focus-loss watchdog (X11 only) ───────────────
+// ── What only staff read, and the focus-loss watchdog (X11 only) ───────────────
 //
-// platform-rs must not depend on tauri, so the desktop shell registers a sink
-// closure here; the focus watchdog raises a `focus_loss` violation through it.
-// This complements the webview blur/visibilitychange signal with an independent,
-// harder-to-suppress native check. X11 only, Wayland does not expose the active
-// window to ordinary clients, so there is no equivalent (the watchdog no-ops).
-
-type LockdownEventCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
-static LOCKDOWN_EVENT_CALLBACK: OnceLock<LockdownEventCallback> = OnceLock::new();
-
-/// Register the host-application sink for lockdown security events. Invoked from
-/// background threads; must be cheap/non-blocking. First registration wins.
-pub fn set_lockdown_event_callback<F>(callback: F)
-where
-    F: Fn(&str, &str) + Send + Sync + 'static,
-{
-    let _ = LOCKDOWN_EVENT_CALLBACK.set(Box::new(callback));
-}
-
-/// Raise a security event to the host app (+ a stderr trail). The host callback
-/// reaches Tauri's emit machinery, which can panic if the webview is gone; a
-/// panic unwinding out of a spawned thread can escalate to process abort(), so
-/// it is contained here (mirrors the macOS guard).
-fn emit_lockdown_event(kind: &str, detail: &str) {
-    eprintln!("AMS Access: {kind}: {detail}");
-    if let Some(callback) = LOCKDOWN_EVENT_CALLBACK.get() {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(kind, detail)));
-    }
-}
+// The watchdog complements the webview blur/visibilitychange signal with an independent,
+// harder-to-suppress native check. X11 only, Wayland does not expose the active window to
+// ordinary clients, so there is no equivalent (the watchdog no-ops).
 
 type RecordCallback = Box<dyn Fn(&str, &str, serde_json::Value) + Send + Sync>;
 static RECORD_CALLBACK: OnceLock<RecordCallback> = OnceLock::new();
 
 /// Sink for what only staff read: written down with its evidence, never sent to
-/// the page. Same rules as the event callback.
+/// the page. Invoked from background threads; must be cheap/non-blocking. First
+/// registration wins. platform-rs must not depend on tauri, so the desktop shell
+/// registers a closure here.
 pub fn set_lockdown_record_callback<F>(callback: F)
 where
     F: Fn(&str, &str, serde_json::Value) + Send + Sync + 'static,
@@ -1653,12 +1631,11 @@ fn our_window_ids(pid: &str) -> std::collections::HashSet<u64> {
 }
 
 /// Spawn a native focus-loss watchdog (X11 only; no-op on Wayland or if xdotool
-/// is absent). Emits a `focus_loss` violation once per episode when the active
-/// window is none of the app's own windows, unless the overlay watch tells staff
-/// which program it was. Detection only, the workspace
+/// is absent). Says when the active window is none of the app's own windows;
+/// `crate::leaving` decides what staff read of it. Detection only, the workspace
 /// watchdog handles desktop-switch correction; this never steals focus back, so
 /// it can't fight a legitimate system modal.
-fn spawn_focus_watchdog(generation: u64, asks: overlay_scan::Asks) {
+fn spawn_focus_watchdog(generation: u64) {
     let session = detect_display_server();
     if !watchdogs_supported(&session) {
         // On Wayland this leaves the webview's own blur/visibilitychange
@@ -1686,10 +1663,9 @@ fn spawn_focus_watchdog(generation: u64, asks: overlay_scan::Asks) {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
 
-            // Debounce: emit only on the transition into "not focused", so a
-            // sustained focus loss is one violation, not one per poll.
             let mut lost = false;
             let mut had_it = std::time::Instant::now();
+            leaving::back(had_it);
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 let asked_at = std::time::Instant::now();
@@ -1711,18 +1687,13 @@ fn spawn_focus_watchdog(generation: u64, asks: overlay_scan::Asks) {
                     continue;
                 };
                 if !ours.contains(&active) {
-                    if !lost {
-                        lost = true;
-                        // One leaving is one entry: the one with the program, if staff
-                        // are told which it was.
-                        if !asks.left(had_it) {
-                            emit_lockdown_event("focus_loss", "native_focus_lost");
-                        }
+                    if !std::mem::replace(&mut lost, true) {
+                        leaving::left(had_it, asked_at, None);
+                        overlay_scan::JUST_LEFT.push(());
                     }
                 } else {
-                    if std::mem::take(&mut lost) {
-                        asks.back();
-                    }
+                    lost = false;
+                    leaving::back(asked_at);
                     had_it = asked_at;
                 }
             }
@@ -1744,7 +1715,8 @@ pub fn lock_desktop() -> bool {
         spawn_kill_shield(generation);
         spawn_workspace_watchdog(generation);
         gnome_overview::spawn_overview_guard(generation);
-        spawn_focus_watchdog(generation, overlay_scan::spawn_overlay_watch(generation));
+        overlay_scan::spawn_overlay_watch(generation);
+        spawn_focus_watchdog(generation);
     }
     active
 }
@@ -3293,26 +3265,26 @@ mod tests {
     }
 
     #[test]
-    fn lockdown_callback_delivers_and_contains_panics() {
-        use super::{emit_lockdown_event, set_lockdown_event_callback};
+    fn the_record_callback_delivers_and_contains_panics() {
+        use super::{emit_lockdown_record, set_lockdown_record_callback};
         use std::sync::atomic::{AtomicUsize, Ordering};
         static HITS: AtomicUsize = AtomicUsize::new(0);
 
         // First registration wins, so this single callback handles both cases.
-        set_lockdown_event_callback(|kind, _detail| {
+        set_lockdown_record_callback(|kind, _detail, _evidence| {
             HITS.fetch_add(1, Ordering::SeqCst);
             if kind == "boom" {
-                panic!("a panicking callback must be contained by emit_lockdown_event");
+                panic!("a panicking callback must be contained by emit_lockdown_record");
             }
         });
 
         // Suppress the expected panic's backtrace noise from the contained call.
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
-        emit_lockdown_event("focus_loss", "native_focus_lost");
+        emit_lockdown_record("something", "x", serde_json::Value::Null);
         // A panic here must NOT unwind out (on a real spawned thread it would
         // escalate to process abort()).
-        emit_lockdown_event("boom", "x");
+        emit_lockdown_record("boom", "x", serde_json::Value::Null);
         std::panic::set_hook(prev);
 
         assert_eq!(HITS.load(Ordering::SeqCst), 2);

@@ -2,6 +2,7 @@ use super::*;
 use crate::program_watch::{Answer, Place};
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::channel;
 use x11rb::connection::Connection;
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xproto::*;
@@ -18,27 +19,24 @@ fn a_look_takes_at_most_a_hundredth_of_the_time() {
 }
 
 #[test]
-fn a_question_is_answered_at_once_and_the_end_of_the_exam_too() {
-    let (ask, asked) = channel();
+fn a_leaving_is_looked_at_at_once_and_the_end_of_the_exam_is_noticed_too() {
+    static LEFT: Feed<()> = Feed::new();
     let soon = |millis| Instant::now() + Duration::from_millis(millis);
     // Nothing happens: the next look comes when it is due.
     let began = Instant::now();
-    assert!(matches!(wait(soon(60), &asked, || true), Ok(None)));
+    assert!(wait(soon(60), &LEFT, || true).is_ok());
     assert!(began.elapsed() >= Duration::from_millis(60));
-    let asks = Asks(ask);
-    let answer = std::thread::spawn(move || (asks.left(Instant::now()), asks));
+    let left = std::thread::spawn(|| (0..3).for_each(|_| LEFT.push(())));
     let began = Instant::now();
-    let Ok(Some(Ask::Left { told, .. })) = wait(soon(10_000), &asked, || true) else {
-        panic!("no question");
-    };
+    assert!(wait(soon(10_000), &LEFT, || true).is_ok());
     assert!(began.elapsed() < Duration::from_secs(2));
-    told.send(true).expect("somebody waits");
-    let (told, asks) = answer.join().expect("an answer");
-    assert!(told);
-    assert!(wait(soon(10_000), &asked, || false).is_err());
-    // Nobody looks any more: the leaving is told by who noticed it.
-    drop(asked);
-    assert!(!asks.left(Instant::now()));
+    left.join().expect("left");
+    // Three at once need no three looks.
+    let _ = LEFT.take();
+    let began = Instant::now();
+    assert!(wait(soon(60), &LEFT, || true).is_ok());
+    assert!(began.elapsed() >= Duration::from_millis(60));
+    assert!(wait(soon(10_000), &LEFT, || false).is_err());
 }
 
 #[test]
@@ -419,7 +417,7 @@ fn an_exam_looks_at_the_desktop_and_tells_what_it_closed() {
     use super::super::{spawn_kill_shield, SHIELD_ACTIVE, SHIELD_GENERATION};
     static LOOKS: AtomicUsize = AtomicUsize::new(0);
     static CLOSED: std::sync::Mutex<Vec<Sighting>> = std::sync::Mutex::new(Vec::new());
-    set_look_callback(|look, _| {
+    set_look_callback(|look, _, _| {
         assert!(look
             .failed
             .contains(&(Check::CaptureMark, Reason::NotSupported)));
@@ -428,7 +426,7 @@ fn an_exam_looks_at_the_desktop_and_tells_what_it_closed() {
             .iter()
             .any(|(check, _)| *check == Check::Programs));
         LOOKS.fetch_add(1, Ordering::SeqCst);
-        false
+        None
     });
     set_closed_program_callback(|program| CLOSED.lock().expect("the list").push(program));
     SHIELD_ACTIVE.store(true, Ordering::SeqCst);
@@ -455,101 +453,105 @@ fn an_exam_looks_at_the_desktop_and_tells_what_it_closed() {
     assert_eq!(LOOKS.load(Ordering::SeqCst), looks);
 }
 
-/// The page hears about it in time, and staff read one entry and not two.
+/// The page hears about it in time, and staff read one entry of each leaving.
 #[test]
 #[ignore = "needs an X11 desktop with a window manager, xdotool and no other windows"]
-fn leaving_the_exam_for_a_program_is_told_once_and_soon() {
-    use super::super::{
-        set_lockdown_event_callback, spawn_focus_watchdog, SHIELD_ACTIVE, SHIELD_GENERATION,
-    };
-    use crate::program_watch::{event::Now, Watch};
-    use std::sync::{atomic::AtomicBool, Mutex};
-    static SILENT: AtomicBool = AtomicBool::new(false);
-    static TOLD: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());
-    static WATCH: OnceLock<Mutex<Watch>> = OnceLock::new();
-    let tell = |what: &str| {
-        TOLD.lock()
-            .expect("told")
-            .push((Instant::now(), what.into()))
-    };
-    set_lockdown_event_callback(move |kind, _| tell(kind));
-    let start = Instant::now();
-    set_look_callback(move |look, _| {
-        if SILENT.load(Ordering::SeqCst) {
-            return false;
-        }
-        let now = Now {
+fn leaving_the_exam_for_a_program_is_one_entry_and_told_soon() {
+    use super::super::{spawn_focus_watchdog, SHIELD_ACTIVE, SHIELD_GENERATION};
+    use crate::leaving::{changes, steady_ms, Looked, Record, Word};
+    use crate::program_watch::{event::Now, Event};
+    use std::sync::Mutex;
+    static RECORD: OnceLock<Mutex<Record>> = OnceLock::new();
+    static TOLD: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+    static HEARD: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+    fn now() -> Now {
+        Now {
             unix_ms: 1_798_000_000_000,
             from_server: false,
-            steady_ms: start.elapsed().as_millis() as u64,
-        };
-        let mut watch = WATCH.get_or_init(Mutex::default).lock().expect("the watch");
-        for event in watch.look(look, now) {
-            if event.kind == "unknown_window_over_exam" {
-                let first = event.evidence["state"] == "start";
-                let weight = if first { "warning" } else { "info" };
-                assert_eq!(event.evidence["severity"], weight);
-            }
-            if event.kind == "program_in_front" {
-                tell("start of program_in_front");
+            steady_ms: steady_ms(Instant::now()),
+        }
+    }
+    // As the app does it.
+    fn with_record<T>(work: impl FnOnce(&mut Record) -> (Vec<Event>, T)) -> T {
+        let mut record = RECORD.get_or_init(Mutex::default).lock().expect("it");
+        let (events, more) = work(&mut record);
+        TOLD.lock().expect("told").extend(events);
+        for word in record.words() {
+            if matches!(word, Word::Left { .. }) {
+                HEARD.lock().expect("heard").push(Instant::now());
             }
         }
-        let left_for = watch.left_for();
-        left_for.into_iter().for_each(tell);
-        left_for.is_some()
+        more
+    }
+    set_look_callback(|look, _, began| {
+        let looked = Looked {
+            look,
+            began: steady_ms(began),
+            about: None,
+        };
+        with_record(|record| record.look(changes(), looked, now()))
+    });
+    std::thread::spawn(|| loop {
+        let next = with_record(|record| (record.catch_up(changes(), now()), record.next()));
+        let pause = next.map_or(1_000, |next| next.saturating_sub(now().steady_ms));
+        changes().wait(Duration::from_millis(pause));
     });
     SHIELD_ACTIVE.store(true, Ordering::SeqCst);
     let generation = SHIELD_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let _exam = open_window("exam active");
     std::thread::sleep(Duration::from_secs(1));
-    spawn_focus_watchdog(generation, spawn_overlay_watch(generation));
+    spawn_overlay_watch(generation);
+    spawn_focus_watchdog(generation);
     std::thread::sleep(Duration::from_secs(3));
-    assert!(TOLD.lock().expect("told").is_empty());
+    TOLD.lock().expect("told").clear();
+    HEARD.lock().expect("heard").clear();
 
+    // The entries since the last time, each once however many events it has.
     let hear = |what: &str| {
         let told = std::mem::take(&mut *TOLD.lock().expect("told"));
-        println!("{what}: {told:?}");
-        told.into_iter()
-            .map(|(_, kind)| kind)
-            .collect::<Vec<String>>()
+        let mut entries: Vec<(serde_json::Value, &str)> = Vec::new();
+        for event in told {
+            println!("{what}: {} {}", event.kind, event.detail);
+            let episode = event.evidence["episode"].clone();
+            if !entries.iter().any(|(known, _)| *known == episode) {
+                entries.push((episode, event.kind));
+            }
+        }
+        let kinds = entries.into_iter().map(|(_, kind)| kind);
+        kinds.collect::<Vec<&str>>()
     };
-    for (name, kind) in [
-        ("chrome", "program_in_front"),
-        ("helper-thing", "unknown_window_over_exam"),
+    for (name, short, long) in [
+        ("chrome", "program_in_front", "program_in_front"),
+        (
+            "helper-thing",
+            "unknown_window_over_exam",
+            "unknown_window_over_exam",
+        ),
     ] {
         let mut programs = Programs::new();
         // It takes the keyboard after this.
         let left = Instant::now();
         programs.start_apart(name, "above active");
-        let heard = TOLD.lock().expect("told").first().map(|(at, _)| *at);
+        let heard = HEARD.lock().expect("heard").first().copied();
         let heard = heard.expect("a word").saturating_duration_since(left);
         println!("{name}: heard after {heard:?}");
         assert!(heard < Duration::from_millis(1_500));
         std::thread::sleep(Duration::from_millis(3_600));
-        let told = hear(name);
-        assert_eq!(told.first().map(String::as_str), Some(kind));
-        assert!(!told.contains(&"focus_loss".to_string()), "{told:?}");
-        // Back in the exam, and to the same program again.
-        for _ in 0..2 {
-            give_keyboard_to(true);
-            std::thread::sleep(Duration::from_millis(1_300));
-            assert!(hear("back").is_empty());
-            give_keyboard_to(false);
-            std::thread::sleep(Duration::from_millis(1_300));
-            assert_eq!(hear("again"), [kind]);
-        }
         give_keyboard_to(true);
         std::thread::sleep(Duration::from_millis(1_300));
+        assert_eq!(hear(name), [long]);
+        // Back in the exam, and to the same program again.
+        for _ in 0..2 {
+            give_keyboard_to(false);
+            std::thread::sleep(Duration::from_millis(1_300));
+            give_keyboard_to(true);
+            std::thread::sleep(Duration::from_millis(1_300));
+            assert_eq!(hear("again"), [short]);
+        }
         drop(programs);
         std::thread::sleep(Duration::from_secs(1));
         assert!(hear("closed").is_empty());
     }
-    // Nothing that staff would hear about: then the leaving itself is told.
-    SILENT.store(true, Ordering::SeqCst);
-    let mut programs = Programs::new();
-    programs.start_apart("helper-thing", "above active");
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(hear("nothing to tell"), ["focus_loss"]);
     SHIELD_ACTIVE.store(false, Ordering::SeqCst);
 }
 

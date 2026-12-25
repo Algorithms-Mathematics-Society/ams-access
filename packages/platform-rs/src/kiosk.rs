@@ -1,5 +1,7 @@
 // ── Fullscreen kiosk: pure decision core (platform-neutral, unit-tested, no Win32) ──
 
+use crate::leaving::Why;
+
 /// Only observed window state counts as success; a queued setter is not an acknowledgement.
 pub fn retry_until_verified(
     mut engage_and_verify: impl FnMut() -> bool,
@@ -16,9 +18,10 @@ pub fn retry_until_verified(
     false
 }
 
-const KIOSK_TICK_MS: u64 = 750;
+pub const KIOSK_TICK_MS: u64 = 750;
 const NULL_LOCK_TICKS: u32 = 2;
-const PERSISTENT_REPORT_ATTEMPTS: u32 = 4;
+/// Attempts after which the pause between two nudges stays as it is.
+const MOST_ATTEMPTS: u32 = 4;
 /// Re-assert audit events are throttled to at most one per this window, per kind,
 /// so a sustained fullscreen/always-on-top fight cannot flood the proctor log,
 /// while a single drift (e.g. one F11 press) is always reported. The window op
@@ -43,31 +46,23 @@ fn reassert_report_due(last_ms: Option<u64>, now_ms: u64) -> bool {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LossCause {
-    ForeignApp,
-    Locked,
-    SystemDialog,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Severity {
-    Info,
-    Low,
-    Medium,
-    High,
-}
-
 #[derive(Clone, Debug)]
 struct Episode {
-    opened_cause: LossCause,
-    phase: LossCause,
-    started_ms: u64,
-    ever_locked: bool,
+    phase: Why,
     sticky_hwnd: isize,
     attempts: u32,
     next_attempt_ms: u64,
-    persistent_reported: bool,
+}
+
+impl Episode {
+    const fn new(phase: Why, sticky_hwnd: isize, now_ms: u64) -> Self {
+        Self {
+            phase,
+            sticky_hwnd,
+            attempts: 0,
+            next_attempt_ms: now_ms,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -81,6 +76,8 @@ pub struct KioskState {
 pub struct TickInput {
     pub now_ms: u64,
     pub exam_is_foreground: bool,
+    /// The keyboard is in the exam window or in another one of the exam itself.
+    pub exam_has_keyboard: bool,
     pub foreground_is_null: bool,
     pub foreground_hwnd: isize,
     pub foreground_is_secure_system: bool,
@@ -94,15 +91,17 @@ pub enum Action {
     ReassertFullscreen,
     ReassertAlwaysOnTop,
     NudgeForeground,
+    /// Only for the record: the exam window was put right.
     Report {
         event: &'static str,
-        severity: Severity,
-        detail: String,
+        detail: &'static str,
     },
-    ResumeBannerAndReport {
-        ever_locked: bool,
-        duration_ms: u64,
+    /// What `leaving` has to hear: who has the keyboard.
+    Left {
+        why: Why,
+        name: Option<String>,
     },
+    Back,
 }
 
 fn reassert_window_state(state: &mut KioskState, input: &TickInput, actions: &mut Vec<Action>) {
@@ -112,8 +111,7 @@ fn reassert_window_state(state: &mut KioskState, input: &TickInput, actions: &mu
             state.last_fs_reassert_ms = Some(input.now_ms);
             actions.push(Action::Report {
                 event: "fullscreen_reasserted",
-                severity: Severity::Info,
-                detail: "exam lost fullscreen, re-asserted".into(),
+                detail: "exam lost fullscreen, re-asserted",
             });
         }
     }
@@ -123,26 +121,24 @@ fn reassert_window_state(state: &mut KioskState, input: &TickInput, actions: &mu
             state.last_aot_reassert_ms = Some(input.now_ms);
             actions.push(Action::Report {
                 event: "always_on_top_reasserted",
-                severity: Severity::Info,
-                detail: "exam lost always-on-top, re-asserted".into(),
+                detail: "exam lost always-on-top, re-asserted",
             });
         }
     }
 }
 
 /// Decide what the watchdog must do this tick. Pure: mutates `state`, returns actions.
+/// Who has the keyboard is said at every tick; `leaving` knows what is new in it.
 pub fn decide(state: &mut KioskState, input: TickInput) -> Vec<Action> {
     let mut actions = Vec::new();
+    if input.exam_has_keyboard {
+        actions.push(Action::Back);
+    }
 
     // CASE A, exam is foreground: close any episode and restore window state.
     if input.exam_is_foreground {
         state.null_streak = 0;
-        if let Some(ep) = state.episode.take() {
-            actions.push(Action::ResumeBannerAndReport {
-                ever_locked: ep.ever_locked,
-                duration_ms: input.now_ms.saturating_sub(ep.started_ms),
-            });
-        }
+        state.episode = None;
         reassert_window_state(state, &input, &mut actions);
         return actions;
     }
@@ -150,152 +146,53 @@ pub fn decide(state: &mut KioskState, input: TickInput) -> Vec<Action> {
     // CASE B, NULL foreground: transient stays fail-safe; sustained = workstation locked.
     if input.foreground_is_null {
         state.null_streak = state.null_streak.saturating_add(1);
-        if state.null_streak < NULL_LOCK_TICKS {
-            return actions;
-        }
-        match &mut state.episode {
-            None => {
-                state.episode = Some(Episode {
-                    opened_cause: LossCause::Locked,
-                    phase: LossCause::Locked,
-                    started_ms: input.now_ms,
-                    ever_locked: true,
-                    sticky_hwnd: 0,
-                    attempts: 0,
-                    next_attempt_ms: 0,
-                    persistent_reported: false,
-                });
-                actions.push(Action::Report {
-                    event: "workstation_locked",
-                    severity: Severity::Medium,
-                    detail: "sustained null foreground, Win+L/CAD; cannot re-assert".into(),
-                });
-            }
-            Some(ep) => {
-                ep.ever_locked = true;
-                ep.phase = LossCause::Locked;
-            }
+        if state.null_streak >= NULL_LOCK_TICKS {
+            let locked = || Episode::new(Why::Locked, 0, input.now_ms);
+            state.episode.get_or_insert_with(locked).phase = Why::Locked;
+            actions.push(Action::Left {
+                why: Why::Locked,
+                name: None,
+            });
         }
         return actions;
     }
 
     // CASE C, a foreign window holds foreground.
     state.null_streak = 0;
-    let pname = input
-        .foreground_process
-        .clone()
-        .unwrap_or_else(|| "unknown".into());
-
     if input.foreground_is_secure_system {
-        if state.episode.is_none() {
-            state.episode = Some(Episode {
-                opened_cause: LossCause::SystemDialog,
-                phase: LossCause::SystemDialog,
-                started_ms: input.now_ms,
-                ever_locked: false,
-                sticky_hwnd: 0,
-                attempts: 0,
-                next_attempt_ms: 0,
-                persistent_reported: false,
-            });
-            actions.push(Action::Report {
-                event: "system_dialog_foreground",
-                severity: Severity::Low,
-                detail: pname,
-            });
-        }
+        let question = || Episode::new(Why::SystemDialog, 0, input.now_ms);
+        state.episode.get_or_insert_with(question);
+        actions.push(Action::Left {
+            why: Why::SystemDialog,
+            name: input.foreground_process,
+        });
         return actions; // legit OS dialog, never fight
     }
 
     // normal foreign app: open/transition episode, then gentle nudge with backoff.
-    let now = input.now_ms;
-    let fg = input.foreground_hwnd;
-    let mut need_edge = false;
-    match &mut state.episode {
-        None => need_edge = true,
-        Some(ep) if ep.phase != LossCause::ForeignApp => {
-            need_edge = true;
-            ep.phase = LossCause::ForeignApp;
-            ep.sticky_hwnd = fg;
-            ep.attempts = 0;
-            ep.next_attempt_ms = now;
-            ep.persistent_reported = false;
-        }
-        Some(ep) if ep.sticky_hwnd != fg => {
-            ep.sticky_hwnd = fg;
-            ep.attempts = 0;
-            ep.next_attempt_ms = now;
-            ep.persistent_reported = false;
-        }
-        Some(_) => {}
-    }
-    if state.episode.is_none() {
-        state.episode = Some(Episode {
-            opened_cause: LossCause::ForeignApp,
-            phase: LossCause::ForeignApp,
-            started_ms: now,
-            ever_locked: false,
-            sticky_hwnd: fg,
-            attempts: 0,
-            next_attempt_ms: now,
-            persistent_reported: false,
+    if !input.exam_has_keyboard {
+        actions.push(Action::Left {
+            why: Why::Program,
+            name: input.foreground_process.clone(),
         });
     }
-    if need_edge {
-        actions.push(Action::Report {
-            event: "focus_loss",
-            severity: Severity::Medium,
-            detail: pname.clone(),
-        });
+    let (now, window) = (input.now_ms, input.foreground_hwnd);
+    let same = |ep: &Episode| ep.phase == Why::Program && ep.sticky_hwnd == window;
+    let mut episode = state
+        .episode
+        .take()
+        .filter(same)
+        .unwrap_or_else(|| Episode::new(Why::Program, window, now));
+    if now >= episode.next_attempt_ms {
+        episode.attempts = (episode.attempts + 1).min(MOST_ATTEMPTS);
+        episode.next_attempt_ms = now.saturating_add(backoff_ms(episode.attempts));
+        actions.push(Action::NudgeForeground);
     }
-    if let Some(ep) = &mut state.episode {
-        if ep.phase == LossCause::ForeignApp && now >= ep.next_attempt_ms {
-            if ep.attempts < PERSISTENT_REPORT_ATTEMPTS {
-                ep.attempts += 1;
-            } else if !ep.persistent_reported {
-                ep.persistent_reported = true;
-                actions.push(Action::Report {
-                    event: "focus_loss_persistent",
-                    severity: Severity::High,
-                    detail: format!(
-                        "{}, away {}s",
-                        pname,
-                        now.saturating_sub(ep.started_ms) / 1000
-                    ),
-                });
-            }
-            ep.next_attempt_ms = now.saturating_add(backoff_ms(ep.attempts));
-            actions.push(Action::NudgeForeground);
-        }
-    }
+    state.episode = Some(episode);
     // Window-state drift must not wait for foreground recovery. A virtual
     // desktop move can leave another ordinary app focused for several ticks.
     reassert_window_state(state, &input, &mut actions);
     actions
-}
-
-/// Drain an open episode when the watchdog loop exits (lockdown disengage /
-/// session end). Closes the episode with a terminal record (no banner, the UI
-/// is tearing down). Guarantees no dangling open episode (spec §4.1).
-pub fn on_teardown(state: &mut KioskState, now_ms: u64) -> Vec<Action> {
-    if let Some(ep) = state.episode.take() {
-        let severity = if ep.ever_locked || ep.persistent_reported {
-            Severity::High
-        } else {
-            Severity::Medium
-        };
-        vec![Action::Report {
-            event: "focus_episode_unresolved_at_session_end",
-            severity,
-            detail: format!(
-                "away {}s, cause={:?}",
-                now_ms.saturating_sub(ep.started_ms) / 1000,
-                ep.opened_cause
-            ),
-        }]
-    } else {
-        Vec::new()
-    }
 }
 
 #[cfg(test)]
@@ -336,6 +233,7 @@ mod tests {
         TickInput {
             now_ms: 0,
             exam_is_foreground: false,
+            exam_has_keyboard: false,
             foreground_is_null: false,
             foreground_hwnd: 0,
             foreground_is_secure_system: false,
@@ -348,6 +246,7 @@ mod tests {
         TickInput {
             now_ms: now,
             exam_is_foreground: true,
+            exam_has_keyboard: true,
             is_fullscreen: fs,
             is_always_on_top: aot,
             ..base()
@@ -381,6 +280,10 @@ mod tests {
         a.iter()
             .any(|x| matches!(x, Action::Report { event, .. } if *event == e))
     }
+    fn left(a: &[Action], reason: Why) -> bool {
+        a.iter()
+            .any(|x| matches!(x, Action::Left { why, .. } if *why == reason))
+    }
     fn nudges(a: &[Action]) -> usize {
         a.iter()
             .filter(|x| matches!(x, Action::NudgeForeground))
@@ -391,7 +294,7 @@ mod tests {
     fn case_a_reasserts_only_on_drift() {
         let mut s = KioskState::default();
         // no drift → nothing
-        assert!(decide(&mut s, exam_fg(0, true, true)).is_empty());
+        assert_eq!(decide(&mut s, exam_fg(0, true, true)), [Action::Back]);
         // fullscreen drift (first) → window op + throttled Info report, no aot op
         let a = decide(&mut s, exam_fg(0, false, true));
         assert!(a.contains(&Action::ReassertFullscreen));
@@ -404,18 +307,17 @@ mod tests {
     }
 
     #[test]
-    fn transient_null_silent_sustained_locks_once() {
+    fn transient_null_is_silent_and_a_sustained_one_is_a_lock() {
         let mut s = KioskState::default();
         assert!(decide(&mut s, null_fg(0)).is_empty());
-        assert!(has(&decide(&mut s, null_fg(750)), "workstation_locked"));
-        assert!(decide(&mut s, null_fg(1500)).is_empty());
+        assert!(left(&decide(&mut s, null_fg(750)), Why::Locked));
     }
 
     #[test]
-    fn foreign_edge_reports_and_nudges() {
+    fn a_foreign_window_is_said_and_nudged() {
         let mut s = KioskState::default();
         let a = decide(&mut s, foreign(0, 111, "chrome.exe"));
-        assert!(has(&a, "focus_loss"));
+        assert!(left(&a, Why::Program));
         assert_eq!(nudges(&a), 1);
     }
 
@@ -432,7 +334,7 @@ mod tests {
         );
         assert!(a.contains(&Action::ReassertFullscreen));
         assert!(a.contains(&Action::ReassertAlwaysOnTop));
-        assert!(has(&a, "focus_loss"));
+        assert!(left(&a, Why::Program));
         assert_eq!(nudges(&a), 1);
 
         let b = decide(
@@ -486,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn persistent_focus_loss_reports_once_and_keeps_capped_retries() {
+    fn a_window_that_stays_is_nudged_without_end_at_the_capped_pace() {
         let mut s = KioskState::default();
         for t in [0u64, 750, 2250, 5250] {
             assert_eq!(nudges(&decide(&mut s, foreign(t, 111, "x.exe"))), 1);
@@ -494,10 +396,8 @@ mod tests {
         assert_eq!(nudges(&decide(&mut s, foreign(11249, 111, "x.exe"))), 0); // final 6s gap
         let a = decide(&mut s, foreign(11250, 111, "x.exe"));
         assert_eq!(nudges(&a), 1);
-        assert!(has(&a, "focus_loss_persistent"));
         let b = decide(&mut s, foreign(17250, 111, "x.exe"));
         assert_eq!(nudges(&b), 1);
-        assert!(!has(&b, "focus_loss_persistent"));
         assert_eq!(nudges(&decide(&mut s, foreign(20000, 111, "x.exe"))), 0);
     }
 
@@ -513,40 +413,22 @@ mod tests {
     fn secure_foreground_never_nudged() {
         let mut s = KioskState::default();
         let a = decide(&mut s, secure(0, 999, "consent.exe"));
-        assert!(has(&a, "system_dialog_foreground"));
+        assert!(left(&a, Why::SystemDialog));
         assert_eq!(nudges(&a), 0);
-        assert!(decide(&mut s, secure(750, 999, "consent.exe")).is_empty()); // no spam
     }
 
+    /// A dialog of the exam has the keyboard: nobody has left.
     #[test]
-    fn lock_then_resume_is_one_record() {
+    fn a_window_of_the_exam_itself_is_no_leaving() {
         let mut s = KioskState::default();
-        decide(&mut s, null_fg(0));
-        decide(&mut s, null_fg(750)); // opens Locked at started_ms = 750
-        let a = decide(&mut s, exam_fg(5000, true, true));
-        assert_eq!(
-            a,
-            vec![Action::ResumeBannerAndReport {
-                ever_locked: true,
-                duration_ms: 4250
-            }]
-        );
-    }
-
-    #[test]
-    fn lock_then_foreign_then_resume_keeps_locked_and_total_duration() {
-        let mut s = KioskState::default();
-        decide(&mut s, null_fg(0));
-        decide(&mut s, null_fg(750)); // Locked, started_ms = 750
-        decide(&mut s, foreign(1000, 111, "x.exe")); // transition; started_ms preserved
-        let a = decide(&mut s, exam_fg(4000, true, true));
-        assert_eq!(
-            a,
-            vec![Action::ResumeBannerAndReport {
-                ever_locked: true,
-                duration_ms: 3250
-            }]
-        );
+        let own = TickInput {
+            exam_has_keyboard: true,
+            ..foreign(0, 111, "ams-access.exe")
+        };
+        let a = decide(&mut s, own);
+        assert!(a.contains(&Action::Back));
+        assert!(!left(&a, Why::Program));
+        assert_eq!(nudges(&a), 1);
     }
 
     #[test]
@@ -557,16 +439,6 @@ mod tests {
         decide(&mut s, exam_fg(1000, true, true));
         assert!(s.episode.is_none());
         assert_eq!(s.null_streak, 0);
-    }
-
-    #[test]
-    fn teardown_closes_open_episode() {
-        let mut s = KioskState::default();
-        decide(&mut s, foreign(0, 111, "x.exe"));
-        let a = on_teardown(&mut s, 3000);
-        assert!(has(&a, "focus_episode_unresolved_at_session_end"));
-        assert!(s.episode.is_none());
-        assert!(on_teardown(&mut s, 4000).is_empty());
     }
 
     fn count_event(a: &[Action], e: &str) -> usize {
