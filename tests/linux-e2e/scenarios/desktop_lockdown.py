@@ -153,4 +153,10 @@ def scenario_focus_loss_is_reported(bench):
         bench.desktop.spawn("other-window", "xmessage", "-title", "Notes", "notes")
         until(lambda: "Notes" in desktop.read("wmctrl", "-l"), "the other window")
         desktop.read("wmctrl", "-a", "Notes")
-        until(lambda: "focus_loss" in json.dumps(page.invoke("get_proctoring_log")), "the report")
+        until(lambda: is_told(page), "the report")
+
+
+def is_told(page):
+    log = json.dumps(page.invoke("get_proctoring_log"))
+    assert "unknown_window_over_exam" in log, log[-1500:]
+    return True
