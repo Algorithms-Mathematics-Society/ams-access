@@ -558,6 +558,32 @@ const SCENES = [
     },
   },
   {
+    name: "photos taken without a connection arrive later",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      await room.pass(3 * MINUTE);
+      const numbers = () =>
+        server.photos.filter(({ kind }) => kind === "interval").map(({ sequence }) => sequence);
+      const before = numbers().length;
+      server.fail("photo", "lost");
+      await room.pass(6 * MINUTE);
+      assert.equal(numbers().length, before, "the server took no photo meanwhile");
+      server.heal("photo");
+      await room.pass(9 * MINUTE);
+      const all = numbers().sort((a, b) => a - b);
+      const first = all[0];
+      const expected = Array.from({ length: all.at(-1) - first + 1 }, (_, i) => first + i);
+      assert.deepEqual(all, expected, "a photo is missing or came twice");
+      const late = server.photos.filter(({ sequence }, i, list) =>
+        list.slice(0, i).some((earlier) => earlier.sequence > sequence)
+      );
+      assert(late.length >= 2, `${late.length} photos came later`);
+      for (const [i, photo] of late.entries())
+        if (i > 0) assert(photo.at - late[i - 1].at >= MINUTE, "all of them at once");
+    },
+  },
+  {
     name: "the camera hangs and comes back",
     async run(open) {
       const server = new ExamServer();
