@@ -10,9 +10,9 @@ export function statusPresentation(status: StageStatus | "unknown") {
     case "pass":
       return { label: "Ready", variant: "success" as const };
     case "warn":
-      return { label: "Check needed", variant: "warning" as const };
+      return { label: "Warning", variant: "warning" as const };
     case "fail":
-      return { label: "Needs action", variant: "error" as const };
+      return { label: "Must fix", variant: "error" as const };
     case "checking":
       return { label: "Checking", variant: "accent" as const };
     default:
@@ -94,4 +94,14 @@ export function StatusBadge({ status, label }: { status: StageStatus; label: str
       <Text color="secondary">{label}</Text>
     </HStack>
   );
+}
+
+/** Why a step failed stands at its top, and the student may have scrolled down
+ * to the preview. The focus stays where they put it. */
+export function revealFailure(block: HTMLElement | null) {
+  if (!block) return;
+  const { top, bottom } = block.getBoundingClientRect();
+  if (top >= 0 && bottom <= window.innerHeight) return;
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  block.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
 }

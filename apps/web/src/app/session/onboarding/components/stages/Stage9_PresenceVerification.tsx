@@ -207,7 +207,7 @@ export function Stage9_PresenceVerification({
             ? "Checking live presence"
             : passing
               ? "Presence confirmed"
-              : "Recorded for your proctor"
+              : "Recorded for your invigilator"
         }
       />
     </VStack>

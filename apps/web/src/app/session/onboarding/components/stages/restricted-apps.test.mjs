@@ -147,6 +147,10 @@ async function step({ native, platform = "Win32", ...props }) {
       nodes(tree)
         .filter((it) => it.type === "Banner")
         .map((it) => it.props.description),
+    titles: () =>
+      nodes(tree)
+        .filter((it) => it.type === "Banner")
+        .map((it) => it.props.title),
     async click(label) {
       const button = nodes(tree).find((it) => it.type === "Button" && it.props.label === label);
       assert.ok(button, label);
@@ -305,4 +309,50 @@ test("on a Mac a click asks the program to close, and only a click", async () =>
   await older.click(close);
   assert.deepEqual(older.buttons(), ["Check apps again"]);
   assert.deepEqual(older.went, []);
+});
+
+test("only the first group has to be closed, and the second is called a second one only then", async () => {
+  const titles = async (found, open, props) =>
+    (
+      await step({
+        ...props,
+        native: { scan_processes: scan({ clean: found.length === 0, found, open }) },
+      })
+    ).titles();
+  assert.deepEqual(await titles(["anydesk"], [CHROME]), [
+    "You must close these",
+    "Close these too, if you can",
+  ]);
+  assert.deepEqual(await titles(["anydesk"], []), ["You must close these"]);
+  assert.deepEqual(await titles([], [CHROME]), ["Close these if you can"]);
+  // Staff permitted the first group: nothing there has to be closed.
+  assert.deepEqual(await titles(["anydesk"], [CHROME], { allowed: true }), [
+    "Your organizer permitted these apps",
+    "Close these if you can",
+  ]);
+  assert.equal(
+    (await titles(["anydesk"], [], { allowed: true }))[0],
+    "Your organizer permitted these apps"
+  );
+});
+
+test("beside apps that must be closed, nobody is told that they can continue", async () => {
+  const found = ["anydesk"];
+  for (const practice of [false, true]) {
+    const both = await step({
+      practice,
+      native: { scan_processes: scan({ clean: false, found, open: [CHROME] }) },
+    });
+    const alone = await step({ practice, native: { scan_processes: scan({ open: [CHROME] }) } });
+    for (const it of [both, alone]) {
+      await it.click("Check apps again");
+      await it.click("Check apps again");
+    }
+    assert.deepEqual(both.buttons(), ["Check apps again"]);
+    assert.doesNotMatch(both.says()[1], /You can continue/);
+    assert.match(both.says()[1], /These do not stop you/);
+    assert.match(alone.says()[0], /You can continue/);
+    for (const it of [both, alone])
+      assert.equal(/invigilator will see/.test(it.says().at(-1)), !practice);
+  }
 });

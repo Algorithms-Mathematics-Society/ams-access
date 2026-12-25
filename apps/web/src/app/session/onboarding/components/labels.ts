@@ -105,7 +105,7 @@ export const PHASE_FRIENDLY_NAME: Record<string, string> = {
   "Workspace Lockdown": "Setting up your workspace",
   "System Checks": "Checking your device",
   "Media Setup": "Camera & microphone",
-  "Identity Scan": "Quick identity check",
+  "Identity Scan": "Face and presence check",
   Finalizing: "Finishing up",
 };
 
