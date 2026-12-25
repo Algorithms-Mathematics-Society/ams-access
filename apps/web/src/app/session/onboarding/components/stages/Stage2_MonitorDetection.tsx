@@ -121,11 +121,6 @@ export function Stage2_MonitorDetection({
           {monitors?.[0]?.name ??
             (done ? (monitors === null ? "Not verified" : "Primary Display") : "Checking display")}
         </MetadataListItem>
-        <MetadataListItem label="Resolution">
-          {monitors?.[0]?.size.width ?? (monitors === null ? "-" : window.screen.width)} ×{" "}
-          {monitors?.[0]?.size.height ?? (monitors === null ? "-" : window.screen.height)}
-        </MetadataListItem>
-        <MetadataListItem label="Color depth">{window.screen.colorDepth}-bit</MetadataListItem>
       </MetadataList>
       {!done && <CheckLine label="Checking connected displays..." status="checking" />}
       {done && (
@@ -162,7 +157,7 @@ export function Stage2_MonitorDetection({
                 <Banner
                   status="error"
                   title="One screen is required"
-                  description="Disconnect the extra display, then check again. Contact your proctor if you need help."
+                  description="Disconnect the extra display, then check again. Contact your invigilator if you need help."
                 />
               )}
               {overrideActive && (
@@ -210,7 +205,7 @@ export function Stage2_MonitorDetection({
               <Banner
                 status="error"
                 title="Could not verify your display setup"
-                description="Run the check again. If it keeps failing, ask your proctor to review your setup."
+                description="Run the check again. If it keeps failing, ask your invigilator to review your setup."
               />
               <Button
                 variant="secondary"

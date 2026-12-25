@@ -171,7 +171,8 @@ export function Stage11_NetworkValidation({
     <VStack gap={5} style={{ width: "100%", minWidth: 0 }}>
       <StageHeader label="Connection check" />
       <Text color="secondary">
-        We’re checking the connection and preparing any network controls required by your device.
+        Make sure your internet connection is stable. We’re checking it and preparing any network
+        controls required by your device.
       </Text>
       {phase === "checking" ? (
         <HStack gap={3} align="center">

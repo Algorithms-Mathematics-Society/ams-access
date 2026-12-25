@@ -367,9 +367,7 @@ export function Stage7_CameraInit({
       )}
       {cameraIdentitiesHidden && (
         <VStack gap={2} hAlign="start">
-          <Text color="secondary">
-            Camera identities are hidden. Start the camera to allow access, then refresh the list.
-          </Text>
+          <Text color="secondary">Camera names appear after you allow access.</Text>
           <Button theme={theme} variant="secondary" size="small" onClick={refreshCameras}>
             Refresh cameras
           </Button>

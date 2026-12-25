@@ -10,9 +10,9 @@ export function statusPresentation(status: StageStatus | "unknown") {
     case "pass":
       return { label: "Ready", variant: "success" as const };
     case "warn":
-      return { label: "Check needed", variant: "warning" as const };
+      return { label: "Warning", variant: "warning" as const };
     case "fail":
-      return { label: "Needs action", variant: "error" as const };
+      return { label: "Must fix", variant: "error" as const };
     case "checking":
       return { label: "Checking", variant: "accent" as const };
     default:

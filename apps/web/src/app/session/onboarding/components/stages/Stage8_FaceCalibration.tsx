@@ -1048,7 +1048,7 @@ function FaceCalibrationAttempt({
         <StageHeader label="Position your face" />
         <Text color="secondary">
           Face the camera in good light. Hold still when the guide is centered to capture a clear
-          reference image.
+          reference image. Your face position is checked on this device.
         </Text>
       </VStack>
 

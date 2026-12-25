@@ -451,6 +451,11 @@ try {
     await setFixtureState({ currentStage: number, results, ...extra });
     await delay(number === REVIEW ? 1500 : 180);
   }
+  const CONTEST = "/session/onboarding/?contestId=p0-contest";
+  const rail = "document.querySelector('[aria-label=\"Setup progress\"]').innerText";
+  const bar =
+    "document.querySelector('[aria-label=\"Setup progress\"] [role=progressbar]').getAttribute('aria-valuenow')";
+  const WAITING = "All checks done. Waiting for the start.";
   const viewports = [
     { width: 1280, height: 800 },
     { width: 1440, height: 1000 },
@@ -482,6 +487,11 @@ try {
     for (let i = 2; i <= FINAL; i++) {
       await stage(i);
       await bounds("Stage " + i);
+      if (i < REVIEW)
+        await recordCheck(
+          `Stage ${i} begins with its own heading, nothing is said before it`,
+          "(()=>{const step=document.querySelector('[data-onboarding-stage]');return step.innerText.trim().startsWith(step.querySelector('h2').innerText.trim())})()"
+        );
       await capture("stage-" + String(i).padStart(2, "0"));
       if (viewport.width === 1280) await contrastAudit("main *,[role=main] *", 8);
     }
@@ -508,14 +518,21 @@ try {
       "Missing rehearsal results do not imply success",
       "document.body.innerText.includes('Not checked')||document.body.innerText.includes('Not completed')||document.body.innerText.includes('Incomplete')||document.body.innerText.includes('Pending')"
     );
-    const entry = "/session/onboarding/?contestId=p0-contest";
-    await stage(FINAL, { readyForStart: false }, entry);
+    await stage(FINAL, { readyForStart: false }, CONTEST);
     await until("document.body.innerText.includes('Preparing your contest')");
     await bounds("Final preparing");
+    await recordCheck(
+      "Still preparing: the last step is not counted",
+      `${rail}.includes('${REVIEW} of ${FINAL} steps completed')&&${bar}==='${REVIEW}'`
+    );
     await capture("final-preparing");
-    await stage(FINAL, { readyForStart: true }, entry);
+    await stage(FINAL, { readyForStart: true }, CONTEST);
     await until("document.body.innerText.includes('Ready for the start')");
     await bounds("Final waiting");
+    await recordCheck(
+      "Waiting for the start: all checks are done and nothing is in progress",
+      `${rail}.includes(${JSON.stringify(WAITING)})&&${bar}==='${FINAL}'&&!/\\d steps completed|In progress/.test(${rail})`
+    );
     await capture("final-waiting");
   }
   viewport = { width: Number(process.env.AMS_ONBOARDING_ERROR_WIDTH || 1280), height: 800 };
@@ -665,6 +682,128 @@ try {
           );
         await contrastAudit("[data-onboarding-stage] [role=alert] *", 2);
       }
+  }
+  // Review: every check is listed, and Continue is in the first screen.
+  const continueInScreen =
+    "(()=>{const b=[...document.querySelectorAll('[data-onboarding-stage] button')].filter(b=>b.textContent.trim()==='Continue');if(b.length!==1)return false;const r=b[0].getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&b[0].contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()";
+  const checkNames = [...steps.matchAll(/\{ id: (\d+), label: "([^"]+)"/g)]
+    .filter(([, id]) => id < REVIEW)
+    .map(([, , label]) => label);
+  // How a row ends: its state stands right behind its name.
+  const rowSays = (label, state) =>
+    `document.querySelector('[data-onboarding-stage]').innerText.replace(/\\s+/g,' ').includes(${JSON.stringify(`${label} ${state}`)})`;
+  // A Mac also shows its two notices, the battery one only when it is low.
+  const lowBattery =
+    "window.__TAURI__.core.invoke=(command)=>command==='get_battery_status'?Promise.resolve({percentage:20,charging:false}):new Promise(()=>{})";
+  for (const [width, height, platform] of [
+    [1280, 800, "linux"],
+    [1366, 768, "linux"],
+    [1440, 900, "macos"],
+  ]) {
+    viewport = { width, height };
+    await send("Emulation.setDeviceMetricsOverride", {
+      ...viewport,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    for (const theme of ["light", "dark"]) {
+      const label = `review-ready-${platform}-${theme}`;
+      await stage(REVIEW, { platform }, CONTEST, {
+        theme,
+        before: platform === "macos" ? lowBattery : "",
+      });
+      if (platform === "macos") {
+        await until("document.body.innerText.includes('Battery at 20%')");
+        await recordCheck(
+          `${label}: both notices are there`,
+          "document.body.innerText.includes('Do not leave this screen')"
+        );
+      }
+      await capture(label);
+      await recordCheck(`${label}: nothing was scrolled`, `!${SCROLLED}.length`);
+      for (const name of checkNames)
+        await recordCheck(`${label}: ${name} is listed`, rowSays(name, "Ready"));
+      await recordCheck(`${label}: Continue is in the first screen`, continueInScreen);
+      await contrastAudit("main *,[role=main] *", 8);
+    }
+  }
+  viewport = { width: 1280, height: 800 };
+  await send("Emulation.setDeviceMetricsOverride", {
+    ...viewport,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const allPass = Object.fromEntries(checkNames.map((_, i) => [i + 1, "pass"]));
+  const BLOCKED = "Restricted applications: OBS Studio is running.";
+  const times = (text) => `document.body.innerText.split(${JSON.stringify(text)}).length-1`;
+  for (const theme of ["light", "dark"]) {
+    await stage(REVIEW, { results: { ...allPass, 9: "warn", 10: undefined } }, CONTEST, { theme });
+    await capture(`review-warning-${theme}`);
+    await recordCheck("A check with a warning says so", rowSays("Microphone Check", "Warning"));
+    await recordCheck(
+      "A check that did not run says so",
+      rowSays("Connection Check", "Not checked")
+    );
+    await recordCheck(
+      "What needs attention comes first, with its explanation",
+      "(()=>{const t=document.querySelector('[data-onboarding-stage]').innerText,at=(s)=>t.indexOf(s);return at('Microphone Check')>0&&at('Microphone Check')<at('Microphone access was unavailable')&&at('Microphone access was unavailable')<at('Secure Full-Screen')&&at('Connection Check')<at('Secure Full-Screen')})()"
+    );
+    await contrastAudit("main *,[role=main] *", 8);
+
+    // Entry is refused: the reason stands once, wherever the student is.
+    const blocked = {
+      policyBlock: BLOCKED,
+      entryRetryAvailable: true,
+      blockReport: [BLOCKED, ["restricted_apps"]],
+    };
+    await stage(REVIEW, blocked, CONTEST, { theme });
+    await capture(`review-blocked-${theme}`);
+    await recordCheck("Blocked at the review: the reason stands once", `${times(BLOCKED)}===1`);
+    await recordCheck(
+      "Blocked at the review: it is told, with its way on in the focus",
+      `(()=>{const a=[...document.querySelectorAll('[data-onboarding-stage] [role=alert]')].filter(a=>a.textContent.includes(${JSON.stringify(BLOCKED)}));return a.length===1&&a[0].contains(document.activeElement)&&document.activeElement.textContent.trim()==='Retry contest entry'})()`
+    );
+    await recordCheck(
+      "Blocked at the review: the check that blocks says so",
+      rowSays("Application Check", "Must fix")
+    );
+    await contrastAudit("main *,[role=main] *", 8);
+    await stage(FINAL, { ...blocked, readyForStart: true }, CONTEST, { theme });
+    await capture(`final-blocked-${theme}`);
+    await recordCheck(
+      "Blocked at another step: the reason stands once, in the page's banner",
+      `${times(BLOCKED)}===1&&document.body.innerText.includes('Setup needs your attention')`
+    );
+    await recordCheck(
+      "Blocked at another step: nothing says that all is done",
+      `!${rail}.includes(${JSON.stringify(WAITING)})&&${rail}.includes('Must fix')&&${bar}==='${REVIEW}'`
+    );
+
+    await stage(
+      FINAL,
+      { readyForStart: true, results: { ...allPass, 9: "warn", 10: "warn" } },
+      CONTEST,
+      {
+        theme,
+      }
+    );
+    await until("document.body.innerText.includes('Ready for the start')");
+    await capture(`waiting-with-warnings-${theme}`);
+    await recordCheck(
+      "Waiting with warnings: done, and each phase keeps its warning",
+      `${rail}.includes(${JSON.stringify(WAITING)})&&${rail}.includes('Complete with warnings')&&${rail}.includes('Waiting for the start · warning recorded')`
+    );
+    await contrastAudit("main *,[role=main] *", 8);
+  }
+  for (const [what, extra, route] of [
+    ["a check that did not run", { results: { ...allPass, 4: undefined } }, CONTEST],
+    ["a practice run", {}, undefined],
+  ]) {
+    await stage(FINAL, { readyForStart: true, ...extra }, route);
+    await recordCheck(
+      `Waiting after ${what}: not everything is said to be done`,
+      `!${rail}.includes('All checks done')&&/\\d steps completed/.test(${rail})&&${bar}!=='${FINAL}'`
+    );
   }
   // The student has gone down to the preview when the failure arrives. In a
   // short window, where the top of the step is then out of sight.

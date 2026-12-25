@@ -10,6 +10,6 @@ export function SetupPermissionInfo({ kind }: { kind: "camera" | "microphone" })
         ? "Camera access lets setup show a live preview, position your face, and check your presence. The next steps guide you through those checks."
         : "Microphone access lets setup check that audio input is available and show its activity. The meter does not grade your voice or measure sound quality."}
     </Text>
-    <Text type="supporting" color="secondary">Your organizer’s proctoring and privacy terms also apply. Ask your invigilator if you need clarification before continuing.</Text>
+    <Text type="supporting" color="secondary">Your organizer’s invigilation and privacy terms also apply. Ask your invigilator if you need clarification before continuing.</Text>
   </VStack>;
 }

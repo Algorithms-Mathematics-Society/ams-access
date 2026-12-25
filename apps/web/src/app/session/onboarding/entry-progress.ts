@@ -8,7 +8,7 @@ export function entryProgressLabel(operation: string): string {
     case "session creation":
       return "Confirming your contest session";
     case "review recording":
-      return "Saving your proctor review request";
+      return "Saving your invigilator review request";
     case "desktop protection verification":
       return "Verifying device protection";
     default:

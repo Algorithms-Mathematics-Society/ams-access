@@ -329,3 +329,10 @@ test("a failure comes into view when the student has scrolled away from it, with
     assert.deepEqual(shown, ["block"], file);
   }
 });
+
+test("while the names of the cameras are hidden, the list says when they appear", () => {
+  const text = readFileSync(new URL("./Stage7_CameraInit.tsx", import.meta.url), "utf8");
+  const hidden = text.split("{cameraIdentitiesHidden && (")[1].split("Refresh cameras")[0];
+  assert.match(hidden, />\s*Camera names appear after you allow access\.\s*</);
+  assert.doesNotMatch(text, /identities are hidden/);
+});

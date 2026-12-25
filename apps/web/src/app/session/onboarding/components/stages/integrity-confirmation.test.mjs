@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -293,27 +293,22 @@ test("Mac advisory review preserves the exact warning without claiming entry is 
   );
 });
 
+const transpileUi = () =>
+  ts.transpileModule(readFileSync(new URL("../ui.tsx", import.meta.url), "utf8"), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.React,
+      jsxFactory: "element",
+    },
+  }).outputText;
 function checkLineHarness(delay) {
   let state;
   let initialized = false;
   let effect;
   const timers = new Map();
   const output = {};
-  new Function(
-    "require",
-    "exports",
-    "element",
-    "setTimeout",
-    "clearTimeout",
-    ts.transpileModule(readFileSync(new URL("../ui.tsx", import.meta.url), "utf8"), {
-      compilerOptions: {
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2022,
-        jsx: ts.JsxEmit.React,
-        jsxFactory: "element",
-      },
-    }).outputText
-  )(
+  new Function("require", "exports", "element", "setTimeout", "clearTimeout", transpileUi())(
     (name) =>
       name === "react"
         ? {
@@ -504,4 +499,222 @@ test("a report naming the same kind twice still gives every extra row its own ke
     .map((n) => n.props.key);
   assert.equal(keys.length, 2);
   assert.equal(new Set(keys).size, 2);
+});
+
+/** What a review shows as full rows, and what as the short list of ready checks. */
+function rows(props) {
+  const tree = render(props);
+  const lines = (list) =>
+    list.filter((n) => n.type === "CheckLine").map((n) => [n.props.label, n.props.status]);
+  const short = tree.find((n) => n.type === "Grid");
+  const inShort = lines(nodes(short));
+  return { full: lines(tree).slice(0, lines(tree).length - inShort.length), short: inShort };
+}
+test("ready checks are a short list, what needs attention stays a full row above it", () => {
+  support.STAGES.push({ id: 9, label: "Microphone Check" }, { id: 10, label: "Connection Check" });
+  try {
+    assert.deepEqual(rows({ results: { 1: "pass", 5: "pass", 9: "pass", 10: "pass" } }), {
+      full: [],
+      short: [
+        ["Secure Full-Screen", "pass"],
+        ["Application Check", "pass"],
+        ["Microphone Check", "pass"],
+        ["Connection Check", "pass"],
+      ],
+    });
+    // A check without a result is not ready, and is never shown as that.
+    assert.deepEqual(rows({ results: { 1: "pass", 9: "pass", 10: "warn" } }), {
+      full: [
+        ["Connection Check", "warn"],
+        ["Application Check", "unknown"],
+      ],
+      short: [
+        ["Secure Full-Screen", "pass"],
+        ["Microphone Check", "pass"],
+      ],
+    });
+    const blocked = rows({
+      results: { 1: "pass", 5: "pass", 9: "pass", 10: "pass" },
+      blocked: true,
+      blockReason: "x",
+      blockedKinds: ["restricted_apps", "clock_integrity"],
+    });
+    assert.deepEqual(blocked.full, [
+      ["Device clock", "fail"],
+      ["Application Check", "fail"],
+    ]);
+    assert.equal(blocked.short.length, 3);
+  } finally {
+    support.STAGES.length = 2;
+  }
+});
+
+/** The conditions under which page.tsx shows an element, from its source. */
+function shownWhen(tag, title) {
+  const ast = ts.createSourceFile(
+    "page.tsx",
+    pageSource,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX
+  );
+  const found = [];
+  const values = new Map();
+  (function visit(node) {
+    if (ts.isVariableDeclaration(node) && node.initializer)
+      values.set(node.name.getText(ast), node.initializer.getText(ast));
+    if (
+      ts.isJsxSelfClosingElement(node) &&
+      node.tagName.getText(ast) === tag &&
+      (!title || node.getText(ast).includes(title))
+    )
+      found.push(node);
+    ts.forEachChild(node, visit);
+  })(ast);
+  assert.equal(found.length, 1, `${tag} is in the page once`);
+  const conditions = [];
+  for (let node = found[0]; node.parent; node = node.parent)
+    if (
+      ts.isBinaryExpression(node.parent) &&
+      node.parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+      node.parent.right === node
+    )
+      conditions.push(node.parent.left.getText(ast));
+  assert.ok(conditions.length);
+  const own = values.has("reviewOnScreen")
+    ? `const reviewOnScreen = ${values.get("reviewOnScreen")};`
+    : "";
+  return (state) => {
+    const all = { REVIEW_STAGE: 11, setupAccessReady: true, dryRunComplete: false, ...state };
+    return Boolean(
+      new Function(
+        ...Object.keys(all),
+        `${own} return ${conditions.map((c) => `(${c})`).join("&&")}`
+      )(...Object.values(all))
+    );
+  };
+}
+test("the reason of a blocked entry stands once: in the review, or else in the page's banner", () => {
+  const banner = shownWhen("Banner", "Setup needs your attention");
+  const review = shownWhen("Stage12_IntegrityConfirmation");
+  for (let currentStage = 1; currentStage <= 12; currentStage++)
+    // Without the checks the review is not on screen, for example before check-in opens.
+    for (const canRunChecks of [true, false]) {
+      const state = { currentStage, canRunChecks, policyBlock: "OBS Studio is running" };
+      const where = `step ${currentStage}, checks ${canRunChecks}`;
+      assert.equal(review(state), currentStage === 11 && canRunChecks, where);
+      assert.equal(banner(state), !review(state), where);
+      assert.equal(banner({ ...state, policyBlock: null }), false, where);
+    }
+});
+
+test("a block that arrives at the review is a new alert, so it is read out", () => {
+  const key = (props) => render(props).find((n) => n.type === "Banner").props;
+  const [open, blocked] = [key({}), key({ blocked: true, blockReason: "x" })];
+  assert.equal(blocked.status, "error"); // An error banner has the role alert.
+  assert.notEqual(open.key, blocked.key);
+});
+
+const setupFile = (name) => readFileSync(new URL(`../../${name}`, import.meta.url), "utf8");
+/** Every text of a file, without its comments, imports and code. */
+function textsOf(name) {
+  const texts = [];
+  const ast = ts.createSourceFile(name, setupFile(name), ts.ScriptTarget.Latest, true);
+  (function visit(node) {
+    if (ts.isImportDeclaration(node)) return;
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddleOrTemplateTail(node) ||
+      ts.isJsxText(node)
+    )
+      texts.push(node.text.replace(/\s+/g, " ").trim());
+    ts.forEachChild(node, visit);
+  })(ast);
+  return texts.filter(Boolean);
+}
+test("setup speaks of an invigilator, and keeps the names of what is recorded", () => {
+  const files = ["", "components/", "components/stages/"].flatMap((folder) =>
+    readdirSync(new URL(`../../${folder}`, import.meta.url))
+      .filter((file) => /\.tsx?$/.test(file))
+      .map((file) => folder + file)
+  );
+  assert.ok(files.length > 30);
+  const old = files.flatMap((file) =>
+    textsOf(file)
+      .filter((text) => /proctor/i.test(text))
+      .map((text) => `${file}: ${text}`)
+  );
+  const recorded = [
+    "page.tsx: log_proctoring_event",
+    "components/stages/Stage8_FaceCalibration.tsx: log_proctoring_event",
+    "face-review.ts: Candidate requested manual proctor review after the face calibration check.",
+  ];
+  assert.deepEqual([...new Set(old)].sort(), recorded.sort());
+});
+
+test("the words for the state of a check, and the name of the face step", () => {
+  const ui = {};
+  new Function("require", "exports", "element", transpileUi())(
+    () => new Proxy({}, { get: (_, key) => key }),
+    ui,
+    element
+  );
+  assert.deepEqual(
+    ["pass", "warn", "fail", "checking", "unknown"].map((s) => ui.statusPresentation(s).label),
+    ["Ready", "Warning", "Must fix", "Checking", "Not checked"]
+  );
+  assert.equal(labelsExports.PHASE_FRIENDLY_NAME["Identity Scan"], "Face and presence check");
+});
+
+test("each step gives its instruction itself, the page adds none", () => {
+  assert.doesNotMatch(pageSource + setupFile("support.ts"), /STAGE_META/);
+  // What only the page said is now said by the step.
+  const says = (file) => textsOf(`components/stages/${file}.tsx`).join(" ");
+  assert.match(says("Stage8_FaceCalibration"), /Your face position is checked on this device\./);
+  assert.match(says("Stage10_AudioVerification"), /Allow it when prompted/);
+  assert.match(says("Stage11_NetworkValidation"), /Make sure your internet connection is stable\./);
+});
+
+test("the display check shows the screen, not its technical data", () => {
+  const output = {};
+  const source = setupFile("components/stages/Stage2_MonitorDetection.tsx");
+  new Function(
+    "require",
+    "exports",
+    "element",
+    "window",
+    ts.transpileModule(source, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+        jsxFactory: "element",
+        jsxFragmentFactory: "'Fragment'",
+      },
+    }).outputText
+  )(
+    (name) =>
+      name === "react"
+        ? {
+            useState: (value) => [value, () => {}],
+            useRef: (current) => ({ current }),
+            useCallback: (callback) => callback,
+            useEffect() {},
+          }
+        : name === "../../readiness-action"
+          ? { readinessAction: () => ({ decision: "pending" }) }
+          : name === "../../use-waiver-watch"
+            ? { useWaiverWatch() {} }
+            : new Proxy({}, { get: (_, key) => key }),
+    output,
+    element,
+    { screen: { width: 1280, height: 800, colorDepth: 24 } }
+  );
+  const shown = nodes(output.Stage2_MonitorDetection({ policy: null }));
+  assert.deepEqual(
+    shown.filter((n) => n.type === "MetadataListItem").map((n) => n.props.label),
+    ["Primary display"]
+  );
 });

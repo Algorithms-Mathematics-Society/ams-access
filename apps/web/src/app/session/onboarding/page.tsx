@@ -123,6 +123,7 @@ import {
   type FaceReviewContext,
 } from "./face-review";
 import { ProgressBar } from "./components/ProgressBar";
+import { waitsForStart } from "./components/progress-state";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { AccessLogo } from "@/components/AccessLogo";
 
@@ -131,7 +132,6 @@ import {
   FINAL_STAGE,
   REVIEW_STAGE,
   STAGES,
-  STAGE_META,
   delay,
   getNetworkLockdownAllowlistHost,
   getNetworkProbeHost,
@@ -1102,7 +1102,7 @@ export default function OnboardingPage() {
           if (error instanceof EntryCancelledError) throw error;
           setFaceReviewSaveFailed(true);
           throw new Error(
-            "Your proctor review request has not been saved yet. Please retry before entering the contest."
+            "Your invigilator review request has not been saved yet. Please retry before entering the contest."
           );
         }
       }
@@ -1550,8 +1550,8 @@ export default function OnboardingPage() {
       setWarningDetails((previous) => ({
         ...previous,
         [stageRun.stage]: dryRun
-          ? "Face capture was not verified. A real contest would request proctor review."
-          : "Face capture was not verified. Proctor review requested; it will be queued when your session starts.",
+          ? "Face capture was not verified. A real contest would request an invigilator review."
+          : "Face capture was not verified. Invigilator review requested; it will be queued when your session starts.",
       }));
     },
     [advanceController, stageRun, dryRun]
@@ -1778,7 +1778,16 @@ export default function OnboardingPage() {
     }
   }, [canRunChecks, transitioning, policyBlock, finalizeSecureStart]);
   const entryBlockedMessage = isTestAccount ? null : blockedMessage(entry);
-  const showWaitLock = currentStage === FINAL_STAGE && readyForStart;
+  const blocked = Boolean(policyBlock) || Boolean(entryBlockedMessage);
+  const reviewOnScreen = canRunChecks && currentStage === REVIEW_STAGE && !dryRunComplete;
+  const waiting = waitsForStart({
+    ready: currentStage === FINAL_STAGE && readyForStart,
+    practice: dryRun,
+    blocked,
+    waitMs,
+    results,
+    checks: REVIEW_STAGE - 1,
+  });
   // The review card shows it beside the reason, where the candidate is looking (D-06).
   const retryEntry = entryRetryAvailable ? (
     <Button
@@ -1935,7 +1944,8 @@ export default function OnboardingPage() {
                 <Text color="secondary">{setupGateFooter(setupGate.kind)}</Text>
               </VStack>
             )}
-            {setupAccessReady && policyBlock && (
+            {/* The review step shows the reason itself. */}
+            {setupAccessReady && policyBlock && !reviewOnScreen && (
               <Banner
                 status="error"
                 title="Setup needs your attention"
@@ -2096,7 +2106,8 @@ export default function OnboardingPage() {
                     current={currentStage}
                     results={results}
                     compact={!wideLayout}
-                    blocked={Boolean(policyBlock) || Boolean(entryBlockedMessage)}
+                    blocked={blocked}
+                    waiting={waiting}
                   />
                 </VStack>
                 <VStack gap={5} style={{ flex: 1, width: "100%", minWidth: 0, minHeight: 0 }}>
@@ -2163,22 +2174,6 @@ export default function OnboardingPage() {
                       )}
                       {canRunChecks && (
                         <>
-                          {STAGE_META[currentStage] && (
-                            <VStack
-                              gap={2}
-                              style={{
-                                paddingBottom: "var(--spacing-4)",
-                                borderBottom: "var(--border-width) solid var(--color-border)",
-                              }}
-                            >
-                              <Text type="supporting" color="secondary">
-                                {STAGE_META[currentStage].checking}
-                              </Text>
-                              {STAGE_META[currentStage].todo && (
-                                <Text weight="medium">{STAGE_META[currentStage].todo}</Text>
-                              )}
-                            </VStack>
-                          )}
                           {currentStage === FINAL_STAGE && dryRun && (
                             <VStack gap={4} role="status">
                               <Heading level={2}>Finishing your practice setup.</Heading>
@@ -2355,12 +2350,12 @@ export default function OnboardingPage() {
                           {currentStage === 10 && (
                             <Stage11_NetworkValidation onPass={advancePass} onWarn={advanceWarn} />
                           )}
-                          {currentStage === REVIEW_STAGE && (
+                          {reviewOnScreen && (
                             <Stage12_IntegrityConfirmation
                               results={results}
                               warningDetails={warningDetails}
                               onPass={advancePass}
-                              blocked={Boolean(policyBlock) || Boolean(entryBlockedMessage)}
+                              blocked={blocked}
                               blockReason={policyBlock || entryBlockedMessage}
                               platform={platform}
                               action={retryEntry}

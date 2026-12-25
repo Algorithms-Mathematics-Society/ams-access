@@ -501,8 +501,8 @@ try {
   await delay(450);
   await verifyBar(11);
   await recordCheck(
-    "Blocked current phase shows needs action",
-    "document.querySelector('[aria-current=step]').innerText.includes('Needs action')"
+    "Blocked current phase shows must fix",
+    "document.querySelector('[aria-current=step]').innerText.includes('Must fix')"
   );
   await capture("blocked-review");
   await click("Run checks again");
