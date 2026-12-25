@@ -22,9 +22,13 @@ export function setupProgress(
 /** "contest": it ended or moved, and the student has nothing to fix. */
 export type BlockedBy = "contest" | "device" | null;
 
-/** What stops the entry, and the one place that says so. `policyBlock` is the
+/** What stops the entry, and where the student reads it. `policyBlock` is the
  * refusal of an entry, `entryBlockedMessage` what the contest's times say now;
- * a contest that ended or moved can arrive as either or as both. */
+ * a contest that ended or moved can arrive as either or as both.
+ *
+ * It is said in one place, with one exception: when check-in is not open yet,
+ * the step's card counts down, and the page's banner stays beside it, because
+ * only the banner says that the screen lets the student in by itself. */
 export function entryBlock({
   policyBlock,
   entryBlockedMessage,
@@ -38,8 +42,11 @@ export function entryBlock({
   let by: BlockedBy = null;
   if (entryBlockedMessage || reason === ENDED_MESSAGE || reason === TOO_EARLY_MESSAGE) by = "contest";
   else if (reason) by = "device";
-  // Without a refused entry the step's own card says it, with its countdown or way home.
-  const shownIn = !reason ? null : reviewOnScreen ? "review" as const : policyBlock ? "banner" as const : "card" as const;
+  // The step's card says that the contest ended, with the way home, as soon as the
+  // contest's times say it, so a refused entry does not repeat it above. Without a
+  // refused entry the card is the only place anyway.
+  const inBanner = policyBlock && entryBlockedMessage !== ENDED_MESSAGE;
+  const shownIn = !reason ? null : reviewOnScreen ? "review" as const : inBanner ? "banner" as const : "card" as const;
   return {
     by,
     reason,

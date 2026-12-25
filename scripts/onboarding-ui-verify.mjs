@@ -849,7 +849,15 @@ try {
       await until(`document.body.innerText.includes(${JSON.stringify(card)})`);
       await delay(400);
       await capture(label);
-      await recordCheck(`${label}: the reason stands once`, `${times(text)}===1`);
+      if (phase === "ended")
+        // The step's card has the way home. The page's banner would say it again.
+        await recordCheck(
+          `${label}: it is said once, with the way back in the screen`,
+          `${times(card)}===1&&${times(text)}===0&&!document.body.innerText.includes('Setup needs your attention')&&[...document.querySelectorAll('[data-onboarding-stage] button')].filter(b=>b.textContent.trim()==='Back to contests'&&b.checkVisibility()&&!b.disabled).length===1&&${inScreen("Back to contests")}`
+        );
+      else
+        // Only the page's banner says that the screen lets the student in by itself.
+        await recordCheck(`${label}: the reason stands once`, `${times(text)}===1`);
       await recordCheck(
         `${label}: the student cannot continue, and has nothing to fix`,
         `document.querySelector('[data-onboarding-stage="${REVIEW}"]')&&${rail}.includes('Cannot continue')&&!${rail}.includes('Must fix')`

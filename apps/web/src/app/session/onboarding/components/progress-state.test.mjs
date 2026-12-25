@@ -113,7 +113,7 @@ test("anything else is for the student to fix, and nothing blocks without a reas
   assert.deepEqual(block(null), { by: null, reason: null, shownIn: null, retryInBanner: false });
   assert.equal(setupPhase({ start: 10, end: 12 }, 11, passed(10), block(DEVICE).by).label, "Must fix");
 });
-test("the reason stands in one place, with a retry only where it can help", () => {
+test("a reason is said once, except that check-in is not open yet, with a retry only where it can help", () => {
   const at = (...given) => {
     const { shownIn, retryInBanner } = block(...given);
     return [shownIn, retryInBanner];
@@ -121,7 +121,13 @@ test("the reason stands in one place, with a retry only where it can help", () =
   // The review has a retry of its own, so the page's banner is not there as well.
   assert.deepEqual(at(DEVICE, null, true), ["review", false]);
   assert.deepEqual(at(DEVICE), ["banner", true]);
-  assert.deepEqual(at(ENDED, ENDED), ["banner", false]);
+  // The clock at the start: no card shows yet, so the banner has to say it.
+  assert.deepEqual(at(ENDED, null), ["banner", false]);
+  // The step's card says that it ended, with the way home. The banner does not repeat it.
+  assert.deepEqual(at(ENDED, ENDED), ["card", false]);
+  assert.deepEqual(at(DEVICE, ENDED), ["card", false]);
+  // Here the card has the countdown, and only the banner says that the screen
+  // lets the student in by itself.
   assert.deepEqual(at(TOO_EARLY, TOO_EARLY), ["banner", false]);
   // Without a block from entry the step's card tells it, with its countdown or way home.
   assert.deepEqual(at(null, ENDED), ["card", false]);
