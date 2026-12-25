@@ -1,4 +1,4 @@
-# AMS Access 6.2.0
+# AMS Access 6.2.1
 
 Windows, Linux and macOS. Check the SHA-256 of your installer against the
 `SHA256SUMS-*.txt` file for your platform before running it.
@@ -6,8 +6,27 @@ Windows, Linux and macOS. Check the SHA-256 of your installer against the
 On Windows the installer is unsigned, so SmartScreen may show "Windows
 protected your PC". Choose **More info**, then **Run anyway**.
 
-6.2.0 says more clearly whether your code was submitted, and brings the new Access
-logo. Install it by hand, as before. The app does not announce it by itself.
+6.2.1 says each thing once while you set up, and Home says "Must fix" only for what
+keeps you out of a contest. 6.2.0 was not published on its own, so its changes are
+part of this release. Install it by hand, as before. The app does not announce it by
+itself.
+
+## New in 6.2.1
+
+- When the camera or the face check fails, setup says so once, at the top, with the
+  reason and what you can do next.
+- The last step of setup lists what is ready and what is left. "Must fix" stands only
+  where you have something to fix. When a contest has ended or moved, it says "Cannot
+  continue".
+- Home says "Must fix" for a check that setup would refuse, and "Warning" for the rest.
+  It says that your device can enter only when nothing is left to fix.
+- When you can go back into a contest, "Resume" is the main button on Home.
+- An exam password that you paste as a whole, or that a password manager fills in, is
+  kept as it is.
+- The results page shows its colours and its code font again.
+- Setup says "invigilator" for the person who can help you.
+
+# Also in this release: 6.2.0
 
 ## New in 6.2.0
 

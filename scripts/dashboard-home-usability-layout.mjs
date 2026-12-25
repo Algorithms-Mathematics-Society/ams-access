@@ -171,10 +171,9 @@ try {
   }
   for (viewport of [{width:1280,height:800},{width:390,height:844},{width:320,height:700}]) {
     await send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:1,mobile:false});
-    await navigate('/home/', {mode:'empty',ready:"document.body.innerText.includes('No active session to resume.')"});
+    await navigate('/home/', {mode:'empty',ready:"document.body.innerText.includes('No contests yet')"});
     await capture('quiet-empty');
-    await recordCheck('Quiet recovery is one line without disabled controls or card inset', `(()=>{const s=document.querySelector('[aria-label="Session recovery"]');return s.innerText.trim()==='No active session to resume.'&&s.querySelectorAll('button').length===0&&getComputedStyle(s).paddingTop==='0px'&&s.getBoundingClientRect().height<=24})()`);
-    await recordCheck('Quiet recovery follows the contest area with a 24px gap', `(()=>{const c=document.querySelector('[aria-label=Contests]').getBoundingClientRect(),r=document.querySelector('[aria-label="Session recovery"]').getBoundingClientRect();return Math.abs(r.y-c.bottom-24)<1})()`);
+    await recordCheck('Nothing to resume leaves no recovery section and no gap', `(()=>{const c=document.querySelector('[aria-label=Contests]');return !document.querySelector('[aria-label="Session recovery"]')&&!document.body.innerText.includes('No active session')&&!c.nextElementSibling&&Math.abs(c.parentElement.getBoundingClientRect().bottom-c.getBoundingClientRect().bottom)<1})()`);
     await recordCheck('Empty home keeps horizontal content inside the viewport', `(()=>{const e=document.getElementById('astryx-app-shell-main');return e.scrollWidth<=e.clientWidth&&document.body.scrollWidth<=innerWidth})()`);
   }
 } catch (err) { manifest.failures.push(err.stack); console.error(err); if(ws?.readyState===WebSocket.OPEN){ console.error('DOM',await evaluate('({url:location.href,state:document.readyState,body:document.body?.innerText,html:document.documentElement.outerHTML.slice(0,3000)})').catch(String)); } process.exitCode = 1; }

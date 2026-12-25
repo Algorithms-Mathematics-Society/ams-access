@@ -101,7 +101,7 @@ export function Stage1_Fullscreen({ onPass, onWarn }: { onPass(): void; onWarn()
             ? "Switching to full-screen..."
             : engaged
               ? "Full-screen mode active"
-              : "Could not confirm full-screen. This is recorded for your proctor"
+              : "Could not confirm full-screen. This is recorded for your invigilator"
         }
         status={!done ? "checking" : engaged ? "pass" : "warn"}
       />

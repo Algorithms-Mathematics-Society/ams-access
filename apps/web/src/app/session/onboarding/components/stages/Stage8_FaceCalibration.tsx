@@ -2,6 +2,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { useCameraDevices } from "@/lib/use-camera-devices";
 import { Selector } from "@astryxdesign/core/Selector";
 import { ProgressBar } from "@astryxdesign/core/ProgressBar";
+import { HStack } from "@astryxdesign/core/HStack";
 import { VStack } from "@astryxdesign/core/VStack";
 import { Text } from "@astryxdesign/core/Text";
 import { useEffect, useRef, useState } from "react";
@@ -9,7 +10,7 @@ import type { FaceReviewContext } from "../../face-review";
 import { lumaStats, decideCapture, settlingMessage } from "../../face-frame";
 import { cameraSession } from "@/lib/camera-session";
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
-import { StageHeader } from "../ui";
+import { revealFailure, StageHeader } from "../ui";
 import { type TauriGlobals } from "../tauri-globals";
 import { invoke, invokeStrict } from "../../support";
 import { loadPresenceDetector, type PresenceDetector } from "@/lib/presence-monitor";
@@ -25,6 +26,15 @@ import {
 
 // Tauri global typing for the direct window.__TAURI__ uses in this file.
 declare const window: Window & TauriGlobals;
+
+/** What the student reads when the scan stopped, by the reason that is logged.
+ * Every other reason means that the detection itself did not run. */
+const WHY_STOPPED: Record<string, string> = {
+  camera_unavailable: "The camera is not working. Try again",
+  camera_acquisition_failed: "The camera is not working. Try again",
+  preview_failed: "The camera is not working. Try again",
+  scan_deadline: "No clear picture of your face was taken. Move into better light and try again",
+};
 
 type FaceCalibrationProps = {
   stream: MediaStream | null;
@@ -169,6 +179,7 @@ function FaceCalibrationAttempt({
   const [runtimeNote, setRuntimeNote] = useState<string | null>(null);
   const [lostTracking, setLostTracking] = useState(false);
   const [stageBlocked, setStageBlocked] = useState(false);
+  const [stopReason, setStopReason] = useState("");
   const [scanState, setScanState] = useState<FaceScanState>("acquiring");
   // Count of rejected captures; after a few we surface the proctor-review fallback.
   const [captureRejections, setCaptureRejections] = useState(0);
@@ -467,7 +478,7 @@ function FaceCalibrationAttempt({
     };
   }
 
-  function makeReviewAvailable(generation: number, reason: string, note?: string) {
+  function makeReviewAvailable(generation: number, reason: string) {
     if (!owns(generation) || fallbackStartedRef.current) return;
     fallbackStartedRef.current = true;
     clearAttemptTimers();
@@ -475,10 +486,11 @@ function FaceCalibrationAttempt({
     setReviewAvailable(true);
     setScanState("blocked");
     setStageBlocked(true);
-    setGuidance("Face check needs review");
-    setRuntimeNote(
-      note ?? "No usable face capture was completed. Retry the scan or request a proctor review."
-    );
+    setStopReason(reason);
+    // The scan is over: nothing on the preview may look tracked any more.
+    setFacePresent(false);
+    setQualityOk(false);
+    setTrackingLost(false);
     void invoke("log_proctoring_event", {
       kind: "face_detection_fallback",
       detail: reason,
@@ -497,11 +509,7 @@ function FaceCalibrationAttempt({
     const remaining = remainingFaceScanMs(attemptRef.current, performance.now());
     if (remaining === null) {
       if (performance.now() - startupStartedAtRef.current >= STARTUP_WATCHDOG_MS) {
-        makeReviewAvailable(
-          generation,
-          "startup_timeout",
-          "Face scanner setup timed out. Retry or request a proctor review."
-        );
+        makeReviewAvailable(generation, "startup_timeout");
       }
       return;
     }
@@ -569,11 +577,7 @@ function FaceCalibrationAttempt({
 
     async function init() {
       if (cameraUnavailable) {
-        makeReviewAvailable(
-          generation,
-          "camera_unavailable",
-          "Camera setup continued with a warning. Retry the camera or request a proctor review."
-        );
+        makeReviewAvailable(generation, "camera_unavailable");
         return;
       }
       let activeStream: MediaStream | null = null;
@@ -607,20 +611,11 @@ function FaceCalibrationAttempt({
           if (cancelled || !owns(generation) || fallbackStartedRef.current) return;
           if (activeStream !== stream) onCameraReady?.(activeStream);
         } else {
-          makeReviewAvailable(
-            generation,
-            "camera_unavailable",
-            "Camera is unavailable. Retry or request a proctor review."
-          );
+          makeReviewAvailable(generation, "camera_unavailable");
           return;
         }
-      } catch (error) {
-        if (!cancelled)
-          makeReviewAvailable(
-            generation,
-            `${startupPhase}_failed`,
-            error instanceof Error ? error.message : "Camera preview failed."
-          );
+      } catch {
+        if (!cancelled) makeReviewAvailable(generation, `${startupPhase}_failed`);
         return;
       }
 
@@ -655,15 +650,9 @@ function FaceCalibrationAttempt({
         setRuntimeNote(null);
         setGuidance(PHASES[0].instruction);
         speak(PHASES[0].instruction);
-      } catch (error) {
+      } catch {
         if (cancelled) return;
-        makeReviewAvailable(
-          generation,
-          "detector_unavailable",
-          error instanceof Error
-            ? `Detector init failed: ${error.message}`
-            : "Detector init failed in this runtime."
-        );
+        makeReviewAvailable(generation, "detector_unavailable");
       }
     }
 
@@ -863,11 +852,7 @@ function FaceCalibrationAttempt({
             facePresentRef.current = false;
             qualityOkRef.current = false;
             holdMsRef.current = 0;
-            makeReviewAvailable(
-              generation,
-              "inference_failed",
-              error instanceof Error ? error.message : "Face detector inference failed."
-            );
+            makeReviewAvailable(generation, "inference_failed");
             return;
           }
           if (detectionErrorsRef.current >= 4) {
@@ -878,11 +863,7 @@ function FaceCalibrationAttempt({
             );
           }
           if (detectionErrorsRef.current >= 15) {
-            makeReviewAvailable(
-              generation,
-              "inference_failed",
-              error instanceof Error ? error.message : "Face detector inference failed."
-            );
+            makeReviewAvailable(generation, "inference_failed");
           }
         } finally {
           detectionBusyRef.current = false;
@@ -1016,6 +997,57 @@ function FaceCalibrationAttempt({
     blocked: "Detection blocked",
   };
   const displayedLockPct = scanState === "validating" ? 100 : lockPct;
+  const stopped = !done && (stageBlocked || reviewAvailable);
+  const stoppedRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!stopped) return;
+    // The last frame would stay painted, and even a green one, beside the message.
+    const overlay = overlayCanvasRef.current;
+    overlay?.getContext("2d")?.clearRect(0, 0, overlay.width, overlay.height);
+    revealFailure(stoppedRef.current);
+  }, [stopped]);
+
+  // One height for both, and the long one may take two lines.
+  const wayOnStyle = {
+    height: "auto",
+    whiteSpace: "normal",
+    minHeight: "var(--spacing-10)",
+    paddingBlock: "var(--spacing-2)",
+  } as const;
+  const retryOrReview = (
+    <>
+      <Button
+        type="button"
+        variant="secondary"
+        label="Retry face scan"
+        onClick={() => {
+          if (!owns(attemptRef.current.generation)) return;
+          invalidateAttempt();
+          // A live handle can still have no decodable preview. Retrying
+          // that same handle repeats the timeout instead of reopening it.
+          if (reviewReasonRef.current === "preview_failed") {
+            cameraSession.releaseVideo(localStreamRef.current ?? stream ?? undefined);
+          }
+          onRetry();
+        }}
+        style={wayOnStyle}
+      />
+      {onFaceFallback && (
+        <Button
+          type="button"
+          variant="secondary"
+          label="Continue and ask for an invigilator review"
+          onClick={() => {
+            if (!owns(attemptRef.current.generation)) return;
+            outcomeRef.current = "review";
+            invalidateAttempt();
+            onFaceFallback(reviewContext(reviewReasonRef.current));
+          }}
+          style={wayOnStyle}
+        />
+      )}
+    </>
+  );
 
   return (
     <VStack gap={4} width="100%">
@@ -1023,9 +1055,24 @@ function FaceCalibrationAttempt({
         <StageHeader label="Position your face" />
         <Text color="secondary">
           Face the camera in good light. Hold still when the guide is centered to capture a clear
-          reference image.
+          reference image. Your face position is checked on this device.
         </Text>
       </VStack>
+
+      {/* A scan that stopped says so once, in place of everything that reports a
+          running one. */}
+      {stopped && (
+        <VStack ref={stoppedRef} role="alert" gap={3} hAlign="start">
+          <Text style={{ color: "var(--color-error)" }}>
+            {`${WHY_STOPPED[stopReason] ?? "Face detection is not working. Try again"}${
+              onFaceFallback ? ", or continue and ask for an invigilator review." : "."
+            }`}
+          </Text>
+          <HStack gap={3} align="center" wrap="wrap">
+            {retryOrReview}
+          </HStack>
+        </VStack>
+      )}
 
       {/* Above the preview, not under it.
           Below the video it needs a scroll to reach, and a candidate looking
@@ -1142,112 +1189,106 @@ function FaceCalibrationAttempt({
 
       {/* Keep face-check status outside the live preview. A model failure
           must not hide a camera that is already delivering frames. */}
-      {!detectorReady && !reviewAvailable && (
+      {!detectorReady && !stopped && (
         <VStack role="status" aria-live="polite">
           <Text color="secondary" justify="center">
             Preparing face check
           </Text>
         </VStack>
       )}
-      {stageBlocked && (
-        <VStack gap={2} role="status" aria-live="polite">
-          <Text justify="center" style={{ color: "var(--color-error)" }}>
-            Face check needs review
-          </Text>
-          <Text color="secondary" justify="center">
-            Retry the scan or use the option below to request a proctor review.
-          </Text>
-        </VStack>
-      )}
+      {!stopped && (
+        <>
+          {/* Two-up tracking/progress grid */}
+          <VStack
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: "var(--spacing-3) var(--spacing-4)",
+              width: "100%",
 
-      {/* Two-up tracking/progress grid */}
-      <VStack
-        style={{
-          display: "grid",
-          gridTemplateColumns: "1fr 1fr",
-          gap: "var(--spacing-3) var(--spacing-4)",
-          width: "100%",
+              fontFamily: "var(--font-family-body)",
+            }}
+          >
+            <Text style={{ fontSize: "var(--text-base)", color: "var(--color-text-secondary)" }}>
+              Tracking
+            </Text>
+            <Text
+              style={{
+                fontSize: "var(--font-size-base)",
+                fontWeight: 700,
+                color: qualityOk
+                  ? "var(--color-success)"
+                  : lostTracking
+                    ? "var(--color-error)"
+                    : facePresent
+                      ? "var(--color-indicator-warn)"
+                      : "var(--color-text-secondary)",
+              }}
+            >
+              {scanState === "validating"
+                ? "Capture ready"
+                : lostTracking
+                  ? "Face not centered"
+                  : poseLabel}
+            </Text>
+            <Text style={{ fontSize: "var(--text-base)", color: "var(--color-text-secondary)" }}>
+              Progress
+            </Text>
+            <Text
+              style={{
+                fontSize: "var(--font-size-base)",
+                fontWeight: 700,
+                color:
+                  displayedLockPct >= 100 ? "var(--color-success)" : "var(--color-text-secondary)",
+              }}
+            >
+              {displayedLockPct}%
+            </Text>
+          </VStack>
 
-          fontFamily: "var(--font-family-body)",
-        }}
-      >
-        <Text style={{ fontSize: "var(--text-base)", color: "var(--color-text-secondary)" }}>
-          Tracking
-        </Text>
-        <Text
-          style={{
-            fontSize: "var(--font-size-base)",
-            fontWeight: 700,
-            color: qualityOk
-              ? "var(--color-success)"
-              : lostTracking
-                ? "var(--color-error)"
-                : facePresent
-                  ? "var(--color-indicator-warn)"
-                  : "var(--color-text-secondary)",
-          }}
-        >
-          {scanState === "validating"
-            ? "Capture ready"
-            : lostTracking
-              ? "Face not centered"
-              : poseLabel}
-        </Text>
-        <Text style={{ fontSize: "var(--text-base)", color: "var(--color-text-secondary)" }}>
-          Progress
-        </Text>
-        <Text
-          style={{
-            fontSize: "var(--font-size-base)",
-            fontWeight: 700,
-            color: displayedLockPct >= 100 ? "var(--color-success)" : "var(--color-text-secondary)",
-          }}
-        >
-          {displayedLockPct}%
-        </Text>
-      </VStack>
-
-      {/* Guidance text */}
-      <Text
-        style={{
-          fontSize: "var(--font-size-base)",
-          fontFamily: "var(--font-family-body)",
-          color: qualityOk
-            ? "var(--color-text-primary)"
-            : lostTracking
-              ? "var(--color-error)"
-              : facePresent
+          {/* Guidance text */}
+          <Text
+            style={{
+              fontSize: "var(--font-size-base)",
+              fontFamily: "var(--font-family-body)",
+              color: qualityOk
                 ? "var(--color-text-primary)"
-                : "var(--color-text-secondary)",
+                : lostTracking
+                  ? "var(--color-error)"
+                  : facePresent
+                    ? "var(--color-text-primary)"
+                    : "var(--color-text-secondary)",
 
-          textAlign: "center",
-          minHeight: "var(--spacing-5)",
-          transition: "color var(--transition-standard)",
-          lineHeight: 1.5,
-        }}
-      >
-        {guidance}
-      </Text>
+              textAlign: "center",
+              minHeight: "var(--spacing-5)",
+              transition: "color var(--transition-standard)",
+              lineHeight: 1.5,
+            }}
+          >
+            {guidance}
+          </Text>
 
-      {runtimeNote && (
-        <Text
-          style={{
-            fontSize: "var(--font-size-sm)",
-            fontFamily: "var(--font-family-body)",
-            color: "var(--color-warning)",
+          {runtimeNote && (
+            <Text
+              style={{
+                fontSize: "var(--font-size-sm)",
+                fontFamily: "var(--font-family-body)",
+                color: "var(--color-warning)",
 
-            textAlign: "center",
-            maxWidth: "100%",
-            lineHeight: 1.6,
-          }}
-        >
-          {runtimeNote}
-        </Text>
+                textAlign: "center",
+                maxWidth: "100%",
+                lineHeight: 1.6,
+              }}
+            >
+              {runtimeNote}
+            </Text>
+          )}
+        </>
       )}
 
-      {/* Equity fallback: repeated rejections, or a detector that can't load at
-          all, shouldn't trap a real candidate. */}
-      {!done && (captureRejections >= FACE_FALLBACK_AFTER || reviewAvailable) && (
+      {/* Equity fallback: repeated rejections shouldn't trap a real candidate. A
+          detector that can't load at all has the same way on, at the top. */}
+      {!done && !stopped && captureRejections >= FACE_FALLBACK_AFTER && (
         <VStack
           style={{
             maxWidth: "100%",
@@ -1266,43 +1307,10 @@ function FaceCalibrationAttempt({
               fontFamily: "var(--font-family-body)",
             }}
           >
-            Your face capture has not been verified. Retry the scan or request a manual proctor
+            Your face capture has not been verified. Retry the scan or request a manual invigilator
             review. The remaining contest entry checks still apply.
           </Text>
-          <Button
-            type="button"
-            variant="secondary"
-            label="Retry face scan"
-            onClick={() => {
-              if (!owns(attemptRef.current.generation)) return;
-              invalidateAttempt();
-              // A live handle can still have no decodable preview. Retrying
-              // that same handle repeats the timeout instead of reopening it.
-              if (reviewReasonRef.current === "preview_failed") {
-                cameraSession.releaseVideo(localStreamRef.current ?? stream ?? undefined);
-              }
-              onRetry();
-            }}
-          />
-          {onFaceFallback && (
-            <Button
-              type="button"
-              variant="secondary"
-              label="Continue and request a proctor review"
-              onClick={() => {
-                if (!owns(attemptRef.current.generation)) return;
-                outcomeRef.current = "review";
-                invalidateAttempt();
-                onFaceFallback(reviewContext(reviewReasonRef.current));
-              }}
-              style={{
-                height: "auto",
-                whiteSpace: "normal",
-                minHeight: "var(--spacing-10)",
-                paddingBlock: "var(--spacing-2)",
-              }}
-            />
-          )}
+          {retryOrReview}
         </VStack>
       )}
 

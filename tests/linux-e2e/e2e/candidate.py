@@ -11,7 +11,7 @@ EDITOR = "//*[contains(@class,'cm-content')]"
 ONWARD = (
     "Begin setup",
     "Continue",
-    "Continue and request a proctor review",
+    "Continue and ask for an invigilator review",
     "Continue with warning",
 )
 

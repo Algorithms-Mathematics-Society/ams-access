@@ -31,6 +31,20 @@ export function formatHandle(raw: string): string {
     .trim();
 }
 
+/** `XXXX-XXXX-XXXX`, hyphens included. */
+export const PASSWORD_LENGTH = 14;
+
+const ISSUED_PASSWORD = /(?:^|[^A-Z0-9-])([A-Z0-9]{4}(?:-[A-Z0-9]{4}){2})(?![A-Z0-9-])/;
+const LABELLED_PASSWORD = /^\s*PASSWORD\s*:\s*([A-Z0-9]{12})(?![A-Z0-9-])/m;
+
+/** The whole password in a text such as `Password: XXXX-XXXX-XXXX`, or null.
+ * Mail and word processors swap the hyphens for other dashes. */
+export function issuedPassword(text: string): string | null {
+  const plain = text.toUpperCase().replace(/[\u2010-\u2015\u2212]/g, "-");
+  const found = ISSUED_PASSWORD.exec(plain) ?? LABELLED_PASSWORD.exec(plain);
+  return found && inGroups(found[1]);
+}
+
 /** `XXXX-XXXX-XXXX`. Unchanged: the server still issues this format, and a
  * field that reshaped it into something else would reject every real password.
  *
@@ -38,6 +52,10 @@ export function formatHandle(raw: string): string {
  * sent for the server to reject with a message that would not say which
  * character was extra. */
 export function formatPassword(raw: string): string {
+  return issuedPassword(raw) ?? inGroups(raw);
+}
+
+function inGroups(raw: string): string {
   const body = raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
   const groups: string[] = [];
   for (let index = 0; index < body.length && groups.length < 3; index += 4) {

@@ -15,6 +15,9 @@ import { stuckScreenStyle } from "./not-found";
 // developer tools, console or crash log, so until this screen said it, a
 // candidate's crash was unknowable: "Something went wrong" was the whole of
 // the evidence. An invigilator can now read the detail down a phone line.
+//
+// The colours have a fallback because this screen can also show without the
+// theme. The system colours always go together.
 export default function AppError({ error, reset }: { error: Error; reset: () => void }) {
   const router = useRouter();
   const [copied, setCopied] = useState(false);
@@ -27,7 +30,7 @@ export default function AppError({ error, reset }: { error: Error; reset: () => 
   return (
     <main style={stuckScreenStyle}>
       <h1 style={{ fontSize: 20, margin: 0 }}>Something went wrong</h1>
-      <p style={{ margin: 0, color: "var(--text-soft)" }}>
+      <p style={{ margin: 0, color: "var(--text-soft, CanvasText)" }}>
         Try again, or go back home. Going home puts your settings back first.
       </p>
       <pre
@@ -43,9 +46,9 @@ export default function AppError({ error, reset }: { error: Error; reset: () => 
           wordBreak: "break-word",
           fontSize: 12,
           lineHeight: 1.5,
-          color: "var(--text-soft)",
-          background: "var(--surface-1)",
-          border: "1px solid var(--border-subtle)",
+          color: "var(--text-soft, CanvasText)",
+          background: "var(--surface-1, Canvas)",
+          border: "1px solid var(--color-border, GrayText)",
           borderRadius: 8,
           userSelect: "text",
         }}

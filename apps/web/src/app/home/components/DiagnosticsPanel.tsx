@@ -12,15 +12,21 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import { useAppVersion } from "@/lib/use-app-version";
+import type { CheckKind } from "@ams/api-client";
+import type { ReadinessFix } from "./readiness-advisories";
 import type { ReadinessState, ReadinessStatus, TelemetryQueryState } from "./types";
+import { readinessCheckCopy } from "./utils";
 
 export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   readiness,
+  fixes,
   telemetry,
   refreshTelemetry,
   onOpenSettings,
 }: {
   readiness: ReadinessState;
+  /** What Home says must be fixed: each is counted and has a row here. */
+  fixes: readonly ReadinessFix[];
   telemetry: TelemetryQueryState;
   refreshTelemetry: (force?: boolean, source?: string) => Promise<void>;
   onOpenSettings?: () => void;
@@ -63,8 +69,14 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   // `unknown` here means "no native result reached this panel at all", which
   // is distinct from the report's own `unavailable` ("this machine cannot run
   // the probe"). Both render the same way; only the first is this panel's.
-  const rows: { label: string; status: ReadinessStatus | "unknown"; detail: string }[] = [
+  const measured: {
+    kind: CheckKind | "startup_integrity";
+    label: string;
+    status: ReadinessStatus | "unknown";
+    detail: string;
+  }[] = [
     {
+      kind: "camera",
       label: "Camera access",
       status: readiness.camera,
       detail:
@@ -73,6 +85,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
           : "Test camera access and framing in Settings.",
     },
     {
+      kind: "microphone",
       label: "Microphone access",
       status: readiness.mic,
       detail:
@@ -81,11 +94,13 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
           : "Test your microphone in Settings.",
     },
     {
+      kind: "keyboard_lockdown",
       label: "Keyboard support",
       status: platformInfo ? readiness.keyboard : "unknown",
       detail: "Current readiness result; contest entry checks lockdown separately.",
     },
     {
+      kind: "platform",
       label: "Platform support",
       status: platformInfo ? readiness.platform : "unknown",
       detail: platformInfo
@@ -93,6 +108,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
         : "No native platform result is available.",
     },
     {
+      kind: "restricted_apps",
       label: "Restricted apps",
       status: telemetry.processes ? (telemetry.processes.clean ? "ok" : "fail") : "unknown",
       detail: telemetry.processes
@@ -102,6 +118,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
         : "No app scan result is available.",
     },
     {
+      kind: "startup_integrity",
       label: "Startup integrity",
       status: securityEnv ? (securityEnv.ld_preload_injection ? "fail" : "ok") : "unknown",
       detail: securityEnv
@@ -110,6 +127,20 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
           : "No startup injection detected in the latest scan."
         : "No startup integrity result is available.",
     },
+  ];
+  // On screen as Home says it. The exported file keeps what was measured.
+  const rows: typeof measured = [
+    ...fixes
+      .filter((fix) => !measured.some((row) => row.kind === fix.kind))
+      .map(({ kind, detail }) => ({
+        kind,
+        label: readinessCheckCopy(kind).label,
+        status: "fail" as const,
+        detail: detail ? `Must fix. ${detail}` : "Must fix",
+      })),
+    ...measured.map((row) =>
+      fixes.some((fix) => fix.kind === row.kind) ? { ...row, status: "fail" as const } : row
+    ),
   ];
 
   const copySupportSummary = useCallback(() => {
@@ -178,7 +209,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
       last_scanned_at: telemetry.lastScannedAt
         ? new Date(telemetry.lastScannedAt).toISOString()
         : null,
-      setup_checks: rows.map(({ label, status, detail }) => ({ label, status, detail })),
+      setup_checks: measured.map(({ label, status, detail }) => ({ label, status, detail })),
       os: platformInfo ? `${platformInfo.os} ${platformInfo.arch}` : "unknown",
       display_server: securityEnv?.display_server ?? "unknown",
       proctoring_telemetry: {
@@ -295,7 +326,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
           <List hasDividers density="spacious" aria-label="Device setup checks">
             {rows.map((row) => (
               <ListItem
-                key={row.label}
+                key={row.kind}
                 style={{ paddingInline: 0 }}
                 label={
                   <HStack as="span" gap={3} justify="between" align="center" wrap="wrap">

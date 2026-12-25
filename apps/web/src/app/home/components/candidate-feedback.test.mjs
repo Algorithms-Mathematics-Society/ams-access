@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { approvalMessage, approvalLabel, acceptedRequestTime } from "./approval-feedback.ts";
 import { deriveContestantReadiness } from "./readiness-context.ts";
+import { readinessFindings } from "./readiness-advisories.ts";
 import { mergeResumeRequestIntoSession } from "./resume-polling.ts";
 
 function extract(path, names, bindings) {
@@ -234,7 +235,7 @@ test("readiness rows expose actual outcome visibly, not only in aria labels", ()
   const { ReadinessItem } = component("./ReadinessPanel.tsx");
   for (const [status, label] of [
     ["ok", "Passed"],
-    ["fail", "Needs action"],
+    ["fail", "Must fix"],
     ["warn", "Warning"],
     ["unavailable", "Not verified"],
     ["checking", "Checking"],
@@ -244,6 +245,68 @@ test("readiness rows expose actual outcome visibly, not only in aria labels", ()
     assert.doesNotMatch(row.props.description.props.children, /you can still enter/);
   }
 });
+test("a failed check that does not keep the student out is a warning, and only that one", () => {
+  const { ReadinessItem, ReadinessWidget } = component("./ReadinessPanel.tsx", {
+    "./readiness-advisories": { readinessFindings },
+  });
+  const says = (props) => {
+    const row = ReadinessItem({ label: "Microphone", status: "fail", onResolve() {}, ...props });
+    // The words on the screen and the words a screen reader hears are the same.
+    assert.ok(row.props["aria-label"].endsWith(row.props.description.props.children));
+    assert.equal(typeof row.props.onClick, "function");
+    return row.props.description.props.children;
+  };
+  assert.match(says({ blocks: false }), /^Warning/);
+  assert.equal(says({ blocks: true }), "Must fix");
+  // Nobody said: then it is not played down.
+  assert.equal(says({}), "Must fix");
+  const rows = nodes(
+    ReadinessWidget({
+      readiness: { mic: "fail", restrictedApps: "fail" },
+      blocks: (key) => key === "restrictedApps",
+      theme: "light",
+      onSettingsRedirect() {},
+    })
+  ).filter((node) => node.type === ReadinessItem);
+  assert.deepEqual(
+    rows.map(({ props }) => [props.label, props.blocks]),
+    [
+      ["Restricted apps", undefined],
+      ["Microphone", false],
+    ]
+  );
+});
+
+test("Settings calls open restricted apps what Home calls them", () => {
+  const { SettingsSecurity } = component("./SettingsDetails.tsx");
+  const token = (restrictedAppsBlock, clean = false) =>
+    nodes(
+      SettingsSecurity({
+        telemetry: {
+          processes: { clean, found: clean ? [] : ["obs"] },
+          scanErrors: [],
+          lastScannedAt: 1,
+        },
+        lastScannedLabel: "now",
+        onScan() {},
+        restrictedAppsBlock,
+      })
+    ).find((node) => node.type === "Token").props.label;
+  assert.equal(token(true), "Must fix");
+  assert.equal(token(false), "Warning");
+  assert.equal(token(true, true), "No restricted apps found");
+});
+
+test("Home, its guide and Settings get the same answer about a check", () => {
+  const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
+  const panel = readFileSync(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
+  assert.match(page, /checkBlocksEntry\(key, readinessReport, devicePlatform \?\?/);
+  assert.match(page, /<ReadinessWidget[^>]*?\sblocks=\{blocks\}/);
+  assert.match(page, /advisory=\{!blocks\(activeResolveModal\)\}/);
+  assert.match(page, /<SettingsPanel[^>]*?\srestrictedAppsBlock=\{blocks\("restrictedApps"\)\}/);
+  assert.match(panel, /<SettingsSecurity[^>]*?\srestrictedAppsBlock=\{restrictedAppsBlock\}/);
+});
+
 test("pending approval has help and neutral status; unavailable cannot look approved", () => {
   const { SessionActionsPanel } = component("./SessionActionsPanel.tsx");
   for (const unavailable of [false, true]) {
@@ -303,6 +366,150 @@ test("declined and expired decisions retain help independently of message wordin
       );
     }
   }
+});
+
+function sessionPanel(props) {
+  const { SessionActionsPanel } = component("./SessionActionsPanel.tsx");
+  return SessionActionsPanel({
+    activeSession: { id: "s", contest_id: "contest" },
+    onResume() {},
+    resumeBusy: false,
+    resumeStatus: null,
+    resumeVerification: "verified",
+    sessionsError: null,
+    theme: "light",
+    ...props,
+  });
+}
+
+test("Resume and its sentence follow one answer: does it lead back in", () => {
+  const SAVED = "Your contest is saved. You can go back in.";
+  const show = (props) => {
+    const all = nodes(sessionPanel(props));
+    return {
+      resume: all.find((node) => node.type === "Button").props,
+      says: all.some((node) => node.props?.children === SAVED),
+    };
+  };
+  const yes = show({ goesBackIn: true });
+  assert.equal(yes.resume.variant, "primary");
+  assert.equal(yes.says, true);
+  // Contest over: the button stays and works, without the promise.
+  const no = show({ goesBackIn: false });
+  assert.equal(no.resume.label, "Resume Active Session");
+  assert.equal(no.resume.isDisabled, false);
+  assert.equal(no.resume.variant, "secondary");
+  assert.equal(no.says, false);
+  // Another message takes the place of the sentence, it does not join it.
+  assert.equal(show({ goesBackIn: true, resumeStatus: "Re-entry approved." }).says, false);
+});
+
+test("the session check and its good news share one status that stays in place", () => {
+  const region = (props) => {
+    const panel = sessionPanel(props);
+    const all = nodes(panel);
+    const regions = all.filter((node) => node.props?.role === "status");
+    assert.equal(regions.length, 1, "one status");
+    const inside = nodes(regions[0]);
+    return {
+      place: [panel.props.children].flat().indexOf(regions[0]),
+      text: inside.map((node) => node.props?.children).filter((text) => typeof text === "string"),
+      alert: inside.some((node) => node.type === "InlineAlert"),
+      style: regions[0].props.style,
+    };
+  };
+  const checking = region({
+    goesBackIn: true,
+    resumeStatus: "Validating stored session...",
+    resumeVerification: "checking",
+  });
+  const saved = region({ goesBackIn: true });
+  assert.deepEqual(checking.text, ["Validating stored session..."]);
+  assert.deepEqual(saved.text, ["Your contest is saved. You can go back in."]);
+  // A failure is said in the same place, with its frame.
+  const failed = region({ resumeStatus: "Session not found." });
+  assert.deepEqual(failed.text, ["Session not found."]);
+  assert.equal(failed.alert, true);
+  assert.equal(saved.alert, false);
+  // With nothing to say it is still there, and takes no room: no gap in the column.
+  const quiet = region({ goesBackIn: false });
+  assert.deepEqual(quiet.text, []);
+  assert.equal(quiet.style.position, "absolute");
+  assert.equal(saved.style, undefined);
+  for (const other of [saved, failed, quiet]) assert.equal(other.place, checking.place);
+});
+
+test("the card of the contest that Resume leads to is not a second main button", () => {
+  const card = component("./ContestCards.tsx", {
+    react: {
+      memo: (fn, same) => Object.assign(fn, { same }),
+      useState: (value) => [typeof value === "function" ? value() : value, () => {}],
+      useMemo: (compute) => compute(),
+      useRef: (value) => ({ current: value }),
+      useEffect() {},
+    },
+    "next/navigation": { useRouter: () => ({ push() {} }) },
+    "@/lib/proctor-api": { serverNow: () => 0 },
+    "@/lib/date-time-format": { dateTimeFormatter: () => ({ format: () => "1 June" }) },
+    "./utils": {
+      getContestEntryState: () => ({ phase: "live", canEnter: true, ctaLabel: "Enter Contest" }),
+      formatDurationUntil: () => "1 hour",
+    },
+  }).ActiveContestCard;
+  for (const session_finished of [false, true]) {
+    const button = (isResumable) => {
+      const c = { id: "a", title: "A", session_finished };
+      return nodes(card({ c, isResumable })).find((node) => node.type === "Button").props;
+    };
+    const [alone, beside] = [button(false), button(true)];
+    assert.equal(alone.variant, "primary");
+    assert.equal(beside.variant, "secondary");
+    assert.equal(beside.label, alone.label);
+    assert.equal(beside.isDisabled, alone.isDisabled);
+  }
+  // The card is memoized: a changed answer has to reach it.
+  const props = { c: {}, col: {}, isResumable: false };
+  assert.equal(card.same(props, { ...props }), true);
+  assert.equal(card.same(props, { ...props, isResumable: true }), false);
+});
+
+test("Home shows no recovery section when there is nothing to resume", () => {
+  const nothing = { activeSession: null, resumeVerification: "none" };
+  assert.equal(sessionPanel(nothing), null);
+  // Anything there is to say still has its section.
+  for (const props of [
+    { sessionsError: "Could not refresh sessions." },
+    { resumeStatus: "Stored active session has expired.", resumeVerification: "invalid" },
+  ])
+    assert.equal(sessionPanel({ ...nothing, ...props }).props["aria-label"], "Session recovery");
+});
+
+test("the app check says must fix only when the open apps block entry", () => {
+  const { ResolveModal } = component("./ResolveModal.tsx", {
+    react: {
+      useState: (value) => [value, () => {}],
+      useEffect() {},
+      useMemo: (compute) => compute(),
+      useRef: (value) => ({ current: value }),
+      useCallback: (fn) => fn,
+    },
+    "./utils": { getThemeColors: () => ({}) },
+    "@/app/session/contest/restricted-apps": { appList: String, trayHint: () => null },
+  });
+  const text = (advisory) =>
+    JSON.stringify(
+      ResolveModal({
+        isOpen: true,
+        onClose() {},
+        checkKey: "restrictedApps",
+        advisory,
+        theme: "light",
+        telemetry: { processes: { clean: false, found: ["obs"] } },
+      })
+    );
+  assert.match(text(false), /"Must fix"/);
+  assert.doesNotMatch(text(true), /Must fix/);
+  assert.match(text(true), /"Warning"/);
 });
 
 function entryFeedbackHarness(onPreflight) {

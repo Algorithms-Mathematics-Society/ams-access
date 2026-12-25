@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { ENDED_MESSAGE } from "./entry-gate.ts";
 import { assertSetupAuthorization } from "./setup-authorization.ts";
 import { entryProgressLabel } from "./entry-progress.ts";
 import { supportsNativeTeamPlatform } from "../../../lib/team-platform.ts";
@@ -98,6 +99,7 @@ function fixture({ enumerateDevices, collectDeviceState, overrides = {} }) {
     preparedEntryRef: { current: null },
     contestWindow: null,
     contestId: "contest",
+    ENDED_MESSAGE,
     setPolicyBlock: (value) => state.blocks.push(value),
     setFaceReviewSaveFailed() {},
     setEntryRetryAvailable: (value) => state.retries.push(value),

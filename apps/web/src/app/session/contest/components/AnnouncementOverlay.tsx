@@ -40,7 +40,7 @@ export function AnnouncementOverlay({
         <HStack gap={3} align="center">
           <AlertTriangle
             aria-hidden
-            style={{ width: 20, height: 20, color: "var(--color-text-warning)", flexShrink: 0 }}
+            style={{ width: 20, height: 20, color: "var(--color-text-yellow)", flexShrink: 0 }}
           />
           <Text type="supporting" color="secondary">
             Announcement from the organizers

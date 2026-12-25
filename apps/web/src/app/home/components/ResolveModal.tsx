@@ -18,6 +18,10 @@ interface ResolveModalProps {
   isOpen: boolean;
   onClose: () => void;
   checkKey: string | null;
+  /** The check is a warning here: it does not keep the candidate out. */
+  advisory?: boolean;
+  /** What Home's scan found, for as long as no later scan has looked. */
+  reported?: { detail: string | null; at: number } | null;
   theme: "dark" | "light";
   telemetry?: TelemetryQueryState;
   onOpenSettings?: () => void;
@@ -39,17 +43,27 @@ function formatValue(value: unknown, fallback = "Not available") {
   return String(value);
 }
 
-function buildFlow(checkKey: string, telemetry?: TelemetryQueryState): ResolveFlow {
+function buildFlow(
+  checkKey: string,
+  telemetry?: TelemetryQueryState,
+  advisory = false,
+  reported: ResolveModalProps["reported"] = null
+): ResolveFlow {
   const processes = telemetry?.processes;
   const network = telemetry?.network;
   const platform = telemetry?.platform;
   const env = telemetry?.env;
-  const lastScanned = telemetry?.lastScannedAt
-    ? new Date(telemetry.lastScannedAt).toLocaleTimeString([], { hour12: false })
+  const scannedAt = telemetry?.lastScannedAt ?? reported?.at;
+  const lastScanned = scannedAt
+    ? new Date(scannedAt).toLocaleTimeString([], { hour12: false })
     : "Not scanned yet";
 
   switch (checkKey) {
-    case "restrictedApps":
+    case "restrictedApps": {
+      // core-rs names them in the detail: "restricted applications: a, b".
+      const found =
+        processes?.found ??
+        reported?.detail?.match(/^restricted applications: (.+)$/)?.[1].split(", ");
       return {
         title: "Close restricted apps",
         problem: "One or more apps on this device can interfere with contest monitoring.",
@@ -63,9 +77,7 @@ function buildFlow(checkKey: string, telemetry?: TelemetryQueryState): ResolveFl
         details: [
           {
             label: "Flagged apps",
-            value: processes?.found?.length
-              ? appList(processes.found)
-              : "No process details available",
+            value: found?.length ? appList(found) : "No process details available",
           },
           // Only when a chat app is involved, and worded so a candidate who
           // has already closed the window knows what is left to do.
@@ -75,14 +87,17 @@ function buildFlow(checkKey: string, telemetry?: TelemetryQueryState): ResolveFl
           { label: "Latest scan", value: lastScanned },
           {
             label: "Status",
-            value: processes
-              ? processes.clean
-                ? "No restricted apps found"
-                : "Needs action"
-              : "Unknown",
+            value: processes?.clean
+              ? "No restricted apps found"
+              : !processes && !reported
+                ? "Unknown"
+                : advisory
+                  ? "Warning"
+                  : "Must fix",
           },
         ],
       };
+    }
     case "camera": {
       // On Windows the usual cause is the OS privacy toggle, deep-link
       // straight to it so fixing it is one click, not a Settings scavenger hunt.
@@ -260,6 +275,8 @@ export function ResolveModal({
   isOpen,
   onClose,
   checkKey,
+  advisory,
+  reported,
   theme,
   telemetry,
   onOpenSettings,
@@ -271,8 +288,8 @@ export function ResolveModal({
   const [helpOpen, setHelpOpen] = useState(false);
   const c = getThemeColors(theme);
   const flow = useMemo(
-    () => (checkKey ? buildFlow(checkKey, telemetry) : null),
-    [checkKey, telemetry]
+    () => (checkKey ? buildFlow(checkKey, telemetry, advisory, reported) : null),
+    [checkKey, telemetry, advisory, reported]
   );
 
   if (!isOpen || !checkKey || !flow) return null;

@@ -86,6 +86,7 @@ import { useHomeContestNavigation } from "./components/use-home-contest-navigati
 import { ContestCalendar } from "./components/ContestCalendar";
 import { ContestsPanel } from "./components/ContestsPanel";
 import { SessionActionsPanel } from "./components/SessionActionsPanel";
+import { useCanGoBackIn, type SessionWindow } from "./components/use-can-go-back-in";
 import { ReadinessWidget } from "./components/ReadinessPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
@@ -101,6 +102,8 @@ import {
   setupAttemptId,
 } from "@/app/session/onboarding/setup-authorization";
 import { deriveContestantReadiness } from "./components/readiness-context";
+import { CHECK_KINDS, checkBlocksEntry } from "./components/readiness-blocking";
+import { readinessFindings } from "./components/readiness-advisories";
 import { flushNativeEvents } from "@/lib/native-events";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 import type { HomeUpdateOffer as HomeOffer } from "@/components/AppUpdate";
@@ -236,6 +239,15 @@ export default function HomePage() {
   const [resumeBusy, setResumeBusy] = useState(false);
   const [approvalUnavailable, setApprovalUnavailable] = useState(false);
   const [resumeVerification, setResumeVerification] = useState<ResumeVerificationState>("none");
+  const [sessionWindow, setSessionWindow] = useState<SessionWindow | null>(null);
+  const goesBackIn = useCanGoBackIn({
+    session: activeSession,
+    verification: resumeVerification,
+    approvalUnavailable,
+    busy: resumeBusy,
+    window: sessionWindow,
+    contest: contests.find((contest) => contest.id === activeSession?.contest_id),
+  });
   // Who is signed in, for display. There is no email: candidates sign in with
   // a printed slip and the platform has no address for them.
   const [displayName, setDisplayName] = useState("");
@@ -259,6 +271,8 @@ export default function HomePage() {
   const [readinessReport, setReadinessReport] = useState<
     import("@ams/api-client").ReadinessReport | null
   >(null);
+  // As the policy knows it: "windows_no_firewall", not only "windows".
+  const [devicePlatform, setDevicePlatform] = useState<string>();
   const [securityLogs, setSecurityLogs] = useState<SecurityLogEntry[]>([]);
   const [telemetryQuery, setTelemetryQuery] = useState<TelemetryQueryState>(EMPTY_TELEMETRY);
   const telemetryInFlightRef = useRef<Promise<TelemetrySnapshot | null> | null>(null);
@@ -345,12 +359,12 @@ export default function HomePage() {
           isLoading: false,
           error: null,
         });
-        // The readiness report is the verdict: it knows the contest policy
-        // (restricted apps are advisory on macOS) and the real keyboard
-        // permission. This scan only fills checks the report has not reached
-        // yet and refreshes what it measured, without changing severity,
-        // overwriting it made a row flip between "needs action" and advisory,
-        // and reported keyboard lockdown as passed without Accessibility.
+        // The readiness report is the verdict: it knows the policy it was made
+        // with and the real keyboard permission. This scan only fills checks the
+        // report has not reached yet and refreshes what it measured, without
+        // changing severity, and overwriting the report said that keyboard
+        // lockdown had passed without Accessibility. Whether a finding keeps the
+        // candidate out is `checkBlocksEntry`, not the status stored here.
         const supported =
           snapshot.platform &&
           (snapshot.platform.os === "linux" ||
@@ -387,6 +401,24 @@ export default function HomePage() {
     [appendSecurityEvent]
   );
 
+  // One answer for the readiness panel, its guide and Settings.
+  const blocks = useCallback(
+    (key: string) =>
+      checkBlocksEntry(key, readinessReport, devicePlatform ?? telemetryQuery.platform?.os),
+    [readinessReport, devicePlatform, telemetryQuery.platform?.os]
+  );
+  const { fixes } = useMemo(
+    () => readinessFindings(readiness, readinessReport, blocks),
+    [readiness, readinessReport, blocks]
+  );
+  // For the guide, until a later scan has looked.
+  const reported = useMemo(() => {
+    const kind = CHECK_KINDS[activeResolveModal as keyof ReadinessState];
+    const check = readinessReport?.checks.find((item) => item.kind === kind);
+    return readinessReport && check && check.outcome !== "pass"
+      ? { detail: check.detail, at: readinessReport.generated_at_ms }
+      : null;
+  }, [activeResolveModal, readinessReport]);
   const contestantReadiness = useMemo(
     () =>
       deriveContestantReadiness({
@@ -394,8 +426,9 @@ export default function HomePage() {
         report: readinessReport,
         entryWindowStatus: null,
         activeSession,
+        blocks,
       }),
-    [readiness, readinessReport, activeSession]
+    [readiness, readinessReport, activeSession, blocks]
   );
 
   const contestsQueryKey = identityHydrated ? "contests:invited" : null;
@@ -668,6 +701,7 @@ export default function HomePage() {
         .then((p) => p?.label ?? p?.os)
         .catch(() => undefined);
       if (isCancelled()) return;
+      setDevicePlatform(devicePlatform);
       const basePolicy = sessionPolicy(
         strict ? "strict_contest" : "internal_pilot",
         devicePlatform
@@ -982,8 +1016,6 @@ export default function HomePage() {
           "Organizer rejected the previous resume request.";
       } else if (resumeRequestStatus === "EXPIRED") {
         statusText = "Previous resume request expired. Submit again to rejoin.";
-      } else if (mode === "hydrate") {
-        statusText = "Stored session verified.";
       }
       try {
         localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(withResume));
@@ -996,6 +1028,7 @@ export default function HomePage() {
       }
       setResumeStatus(statusText);
       setActiveSession(withResume);
+      setSessionWindow({ phase: live.phase, ends_at: live.ends_at });
       setResumeVerification("verified");
       appendSecurityEvent("SESSION: Active session verified for contest " + contestId);
       return withResume;
@@ -1185,7 +1218,8 @@ export default function HomePage() {
   // Match the existing resume guards; keep position stable while the action runs.
   const prioritizeRecovery = Boolean(
     activeSession &&
-    (resumeVerification === "retryable" ||
+    (goesBackIn ||
+      resumeVerification === "retryable" ||
       (resumeVerification === "verified" &&
         String(activeSession.resume_request_status ?? "").toUpperCase() !== "PENDING"))
   );
@@ -1228,6 +1262,7 @@ export default function HomePage() {
       onRefresh={refreshContests}
       refreshing={sessionsRefreshing}
       highlightedContestId={highlightedContestId}
+      resumeContestId={goesBackIn ? activeSession?.contest_id : null}
       contests={contestsWithFinishStatus}
       loading={contestsLoading}
       theme={theme}
@@ -1243,6 +1278,7 @@ export default function HomePage() {
       key="recovery"
       activeSession={activeSession}
       onResume={handleResumeActiveSession}
+      goesBackIn={goesBackIn}
       resumeBusy={resumeBusy}
       resumeStatus={resumeStatus}
       approvalUnavailable={approvalUnavailable}
@@ -1295,6 +1331,7 @@ export default function HomePage() {
               <ReadinessWidget
                 platformNotice={unsupportedTeamDevice ? TEAM_PLATFORM_MESSAGE : undefined}
                 report={readinessReport}
+                blocks={blocks}
                 readiness={readiness}
                 onSettingsRedirect={() => setActiveNav("settings")}
                 theme={theme}
@@ -1333,6 +1370,7 @@ export default function HomePage() {
           <SettingsPanel
             readiness={readiness}
             setReadiness={setReadiness}
+            restrictedAppsBlock={blocks("restrictedApps")}
             theme={theme}
             onSecurityEvent={appendSecurityEvent}
             telemetry={telemetryQuery}
@@ -1344,6 +1382,7 @@ export default function HomePage() {
             <DiagnosticsPanel
               onOpenSettings={() => setActiveNav("settings")}
               readiness={readiness}
+              fixes={fixes}
               telemetry={telemetryQuery}
               refreshTelemetry={refreshTelemetry}
             />
@@ -1390,6 +1429,8 @@ export default function HomePage() {
           isOpen={true}
           onClose={() => setActiveResolveModal(null)}
           checkKey={activeResolveModal}
+          advisory={!blocks(activeResolveModal)}
+          reported={reported}
           theme={theme}
           telemetry={telemetryQuery}
           onOpenSettings={() => {

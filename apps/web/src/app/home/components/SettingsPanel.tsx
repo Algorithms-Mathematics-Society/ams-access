@@ -38,6 +38,7 @@ const settingsCardStyle = { border: 0, borderRadius: "var(--radius-container)", 
 export const SettingsPanel = memo(function SettingsPanel({
   readiness,
   setReadiness,
+  restrictedAppsBlock,
   theme,
   onSecurityEvent,
   telemetry,
@@ -45,6 +46,8 @@ export const SettingsPanel = memo(function SettingsPanel({
 }: {
   readiness: ReadinessState;
   setReadiness: Dispatch<SetStateAction<ReadinessState>>;
+  /** From `checkBlocksEntry`, as on Home. */
+  restrictedAppsBlock: boolean;
   theme: "dark" | "light";
   onSecurityEvent: (event: string, level?: SecurityLogLevel) => void;
   telemetry: TelemetryQueryState;
@@ -605,7 +608,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                             : cameraListing.status === "unavailable"
                               ? cameraListing.error
                               : cameras.every((camera) => !camera.deviceId)
-                                ? "Camera identities are hidden. Start the camera to allow access, then refresh."
+                                ? "Camera names appear after you allow access."
                                 : "Camera list refreshed. Unnamed cameras appear as Camera 1, Camera 2, and so on."}
                       </Text>
                       {selectedCam &&
@@ -791,6 +794,7 @@ export const SettingsPanel = memo(function SettingsPanel({
             <SettingsSecurity
               telemetry={telemetry}
               lastScannedLabel={lastScannedLabel}
+              restrictedAppsBlock={restrictedAppsBlock}
               onScan={() => void runSecurityScan(true)}
             />
           )}

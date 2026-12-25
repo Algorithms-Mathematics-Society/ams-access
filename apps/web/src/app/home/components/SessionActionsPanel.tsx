@@ -15,6 +15,7 @@ import type { ActiveSession, ResumeVerificationState } from "./types";
 export function SessionActionsPanel({
   activeSession,
   onResume,
+  goesBackIn,
   resumeBusy,
   resumeStatus,
   approvalUnavailable = false,
@@ -24,6 +25,8 @@ export function SessionActionsPanel({
 }: {
   activeSession: ActiveSession | null;
   onResume: () => void;
+  /** From `useCanGoBackIn`: Resume leads back into the contest now. */
+  goesBackIn: boolean;
   resumeBusy: boolean;
   resumeStatus: string | null;
   approvalUnavailable?: boolean;
@@ -54,14 +57,11 @@ export function SessionActionsPanel({
 
   const hasQuietEmptyState =
     !activeSession && !resumeBusy && !resumeChecking && !sessionsError && !resumeStatus;
+  if (hasQuietEmptyState) return null;
 
-  if (hasQuietEmptyState) {
-    return (
-      <VStack as="section" aria-label="Session recovery" gap={0}>
-        <Text type="supporting">No active session to resume.</Text>
-      </VStack>
-    );
-  }
+  const statusText =
+    resumeStatus || (goesBackIn ? "Your contest is saved. You can go back in." : null);
+  const helpOffered = resumeFailed || resumeRequestPending || approvalUnavailable;
 
   return (
     <VStack
@@ -135,7 +135,7 @@ export function SessionActionsPanel({
             onClick={onResume}
             isDisabled={resumeButtonDisabled}
             isLoading={resumeBusy || resumeChecking}
-            variant="secondary"
+            variant={goesBackIn ? "primary" : "secondary"}
             icon={<Icon icon={Play} size="sm" />}
             tooltip={
               !activeSession
@@ -145,9 +145,7 @@ export function SessionActionsPanel({
                   : undefined
             }
           />
-          {(resumeFailed || resumeRequestPending || approvalUnavailable) && (
-            <Button label="Get help rejoining" onClick={() => setHelpOpen(true)} />
-          )}
+          {helpOffered && <Button label="Get help rejoining" onClick={() => setHelpOpen(true)} />}
         </HStack>
       </HStack>
       {requestTime && activeSession?.resume_request_id && (
@@ -159,16 +157,18 @@ export function SessionActionsPanel({
           invigilator. Approval timing is not guaranteed.
         </Text>
       )}
-      {resumeStatus &&
-        (resumeFailed || approvalUnavailable ? (
+      {/* Always here, and only its text changes: a screen reader does not read out
+          a status that arrives together with its text. Out of the flow while it is
+          empty, so that it adds no gap. */}
+      <VStack role="status" style={statusText ? undefined : { position: "absolute" }}>
+        {resumeStatus && (resumeFailed || approvalUnavailable) ? (
           <InlineAlert theme={theme} tone="danger">
             {resumeStatus}
           </InlineAlert>
         ) : (
-          <Text type="supporting" role="status">
-            {resumeStatus}
-          </Text>
-        ))}
+          statusText && <Text type="supporting">{statusText}</Text>
+        )}
+      </VStack>
 
       <HelpRequestModal
         open={helpOpen}

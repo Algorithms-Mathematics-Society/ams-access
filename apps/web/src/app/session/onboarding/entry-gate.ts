@@ -77,13 +77,17 @@ export function shouldRunChecks(decision: EntryDecision): boolean {
   return decision.kind === "open" || decision.kind === "live";
 }
 
+export const ENDED_MESSAGE = "This contest has ended.";
+export const TOO_EARLY_MESSAGE =
+  "Check-in has not opened yet. This screen will let you in automatically.";
+
 /** What to tell a candidate who cannot proceed, or null when they can. */
 export function blockedMessage(decision: EntryDecision): string | null {
   switch (decision.kind) {
     case "ended":
-      return "This contest has ended.";
+      return ENDED_MESSAGE;
     case "too_early":
-      return "Check-in has not opened yet. This screen will let you in automatically.";
+      return TOO_EARLY_MESSAGE;
     default:
       return null;
   }

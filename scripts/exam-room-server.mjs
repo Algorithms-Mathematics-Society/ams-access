@@ -48,6 +48,8 @@ export class ExamServer {
   events = [];
   /** Every submission, newest first. All code here is right. */
   submissions = [];
+  /** What the judge says about the next Runs instead of "every test passes". */
+  runResult = null;
   #runs = [];
   /** Every photo, and the server time it came at. */
   photos = [];
@@ -205,7 +207,11 @@ export class ExamServer {
       case "submissions":
         return method === "POST" ? this.submit(body) : this.submissions;
       case "runs":
-        if (method === "POST") this.#runs.push(this.#judged(body, `run-${this.#runs.length + 1}`));
+        if (method === "POST")
+          this.#runs.push({
+            ...this.#judged(body, `run-${this.#runs.length + 1}`),
+            ...this.runResult,
+          });
         return this.#runs.at(-1);
       case "waivers":
         return this.waivers;

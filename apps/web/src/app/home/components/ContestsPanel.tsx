@@ -33,6 +33,7 @@ export const ContestsPanel = memo(function ContestsPanel({
   onRefresh,
   refreshing = false,
   highlightedContestId,
+  resumeContestId,
 }: {
   contests: InvitedContest[];
   loading: boolean;
@@ -45,6 +46,8 @@ export const ContestsPanel = memo(function ContestsPanel({
   onRefresh?: () => void;
   refreshing?: boolean;
   highlightedContestId?: string | null;
+  /** The contest that the Resume button above leads back into. */
+  resumeContestId?: string | null;
 }) {
   const [now, setNow] = useState(() => serverNow());
 
@@ -154,6 +157,7 @@ export const ContestsPanel = memo(function ContestsPanel({
               onPreflight={onPreflight}
               readinessContext={readinessContext}
               isHighlighted={highlightedContestId === c.id}
+              isResumable={resumeContestId === c.id}
             />
           ))}
         </List>

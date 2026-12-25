@@ -1,5 +1,6 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { Grid } from "@astryxdesign/core/Grid";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/Stack";
 import { CheckLine, StageHeader } from "../ui";
@@ -75,6 +76,10 @@ export function Stage12_IntegrityConfirmation({
     ({ stage }) => results[stage] === undefined || results[stage] === "pending"
   ).length;
 
+  // A ready check needs one short line; the others stay full rows above them.
+  const attention = items.filter(({ stage }) => results[stage] !== "pass");
+  const ready = items.filter(({ stage }) => results[stage] === "pass");
+
   const hasFailures = items.some(({ stage }) => results[stage] === "fail");
   const hasPending = items.some(({ stage }) => results[stage] === "checking");
 
@@ -82,6 +87,8 @@ export function Stage12_IntegrityConfirmation({
     <VStack gap={5} style={{ width: "100%", minWidth: 0, minHeight: 0, flex: 1 }}>
       <StageHeader label="Review your setup" />
       <Banner
+        // A block that arrives here is a new alert, which a screen reader reads out.
+        key={blocked ? "blocked" : "review"}
         endContent={
           blocked ? (
             // Keyed so a Retry that arrives later remounts it and takes focus once.
@@ -122,17 +129,17 @@ export function Stage12_IntegrityConfirmation({
         }
       />
       {blocked && recovery}
-      {/* Eleven check rows plus a button is taller than a laptop viewport,
-          and Continue was the part that fell off the bottom. The list scrolls
-          on its own; the action below it does not move. */}
-      <VStack gap={0} style={{ minHeight: 0, overflowY: "auto", flex: "1 1 auto" }}>
+      {/* Ten full rows plus a button are taller than a laptop viewport, and
+          Continue was the part that fell off the bottom. The page scrolls, not
+          this list, so the ready checks are kept short instead. */}
+      <VStack gap={0}>
         {/* Blocked checks no setup row re-tests (clock, platform, remote desktop). */}
         {kinds
           .filter((kind) => !BLOCKED_ROW[kind])
           .map((kind, index) => (
             <CheckLine key={`${index}-${kind}`} label={checkKindLabel(kind)} status="fail" />
           ))}
-        {items.map(({ label, stage }) => (
+        {attention.map(({ label, stage }) => (
           <VStack
             key={label}
             style={{
@@ -161,6 +168,11 @@ export function Stage12_IntegrityConfirmation({
             )}
           </VStack>
         ))}
+        <Grid columns={{ minWidth: 220, max: 2 }} columnGap={8}>
+          {ready.map(({ label, stage }) => (
+            <CheckLine key={stage} label={label} status="pass" />
+          ))}
+        </Grid>
       </VStack>
       {/* On macOS, switching apps, Spaces or desktops while the secure
           workspace loads can leave AMS Access frozen. */}

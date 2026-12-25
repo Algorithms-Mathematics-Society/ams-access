@@ -262,7 +262,7 @@ try {
   }
   viewport={width:1280,height:800};
   await send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:1,mobile:false});
-  for(const [mode,expected] of [['empty','No contests yet'],['loading','Loading your contests'],['error','Contests unavailable'],['states','Upcoming contest'],['long','Contest-'],['resume-pending','Awaiting Approval'],['resume-rejected','Organizer rejected'],['home-no-session','No active session to resume.'],['home-draft','Unpublished contest'],['home-unverified','Validating...']]) {
+  for(const [mode,expected] of [['empty','No contests yet'],['loading','Loading your contests'],['error','Contests unavailable'],['states','Upcoming contest'],['long','Contest-'],['resume-pending','Awaiting Approval'],['resume-rejected','Organizer rejected'],['home-no-session','Enter Contest'],['home-draft','Unpublished contest'],['home-unverified','Validating...']]) {
     await navigate('/home/',{mode,ready:`document.body.innerText.includes(${JSON.stringify(expected)})`});
     await delay(300);await capture(mode);
     await recordCheck(mode+' does not overflow', 'document.body.scrollWidth<=innerWidth && [...document.querySelectorAll(".astryx-layout-content")].every(e=>e.scrollWidth<=e.clientWidth)' );
@@ -272,7 +272,7 @@ try {
     }
     if(['resume-pending','home-unverified'].includes(mode)) await recordCheck('Non-actionable recovery remains below assigned contests', "Boolean(document.querySelector('[aria-label=Contests]').compareDocumentPosition(document.querySelector('[aria-label=\"Session recovery\"]'))&Node.DOCUMENT_POSITION_FOLLOWING)");
     if(mode==='home-unverified') await recordCheck('Unverified resume remains disabled', "(()=>{const b=[...document.querySelector('[aria-label=\"Session recovery\"]').querySelectorAll('button')].find(b=>b.textContent.includes('Validating'));return b&&(b.disabled||b.getAttribute('aria-disabled')==='true')})()");
-    if(mode==='home-no-session') await recordCheck('Quiet empty recovery has no disabled action or padded card', "(()=>{const s=document.querySelector('[aria-label=\"Session recovery\"]');return s.querySelectorAll('button').length===0&&parseFloat(getComputedStyle(s).paddingTop)===0&&s.getBoundingClientRect().height<50})()");
+    if(mode==='home-no-session') await recordCheck('Nothing to resume leaves no recovery section', "!document.querySelector('[aria-label=\"Session recovery\"]')");
     if(mode==='home-draft') await recordCheck('Unpublished copy replaces Draft while keeping entry disabled', "(()=>{const s=document.querySelector('[data-dashboard-contest]');const b=s.querySelector('button');return s.textContent.includes('Not published yet')&&!/draft/i.test(s.textContent)&&b&&(b.disabled||b.getAttribute('aria-disabled')==='true')})()");
     if(mode==='states') await recordCheck('Live and nearest scheduled contests precede untimed practice', "JSON.stringify([...document.querySelectorAll('[data-dashboard-contest]')].map(e=>e.id).slice(0,4))===JSON.stringify(['home-contest-p0-contest','home-contest-verification','home-contest-scheduled','home-contest-p0-practice'])");
     if(mode==='resume-pending')await recordCheck('Pending approval disables resume', "[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Awaiting Approval')).disabled");

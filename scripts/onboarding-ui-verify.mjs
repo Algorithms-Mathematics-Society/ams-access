@@ -80,13 +80,14 @@ function onboardingFixtures() {
         ...(await answer.json()),
         starts_at: new Date(Date.now() + 600_000).toISOString(),
         ends_at: new Date(Date.now() + 7_200_000).toISOString(),
-        phase: "verification",
+        phase: window.__contestPhase ?? "verification",
       });
     return answer;
   };
 }
 /** The names of a component's states, in their order, from its source: a list
- * written here went out of date with every new state. */
+ * written here went out of date with every new state. And its longer texts, by
+ * which it is known in a finished build. */
 async function statesOf(file, component) {
   const source = await readFile("apps/web/src/app/session/onboarding/" + file, "utf8");
   const [, from] = source.split(new RegExp(`function ${component}\\b`));
@@ -95,7 +96,10 @@ async function statesOf(file, component) {
   // `useCameraDevices` keeps one state of its own.
   const states =
     /const (?:\[(\w+)(?:,\s*\w+)?\]\s*=\s*useState|\{ state: (\w+)[^}]*\} = useCameraDevices)/g;
-  return [...body.matchAll(states)].map((m) => m[1] ?? m[2]);
+  return {
+    names: [...body.matchAll(states)].map((m) => m[1] ?? m[2]),
+    texts: [...body.matchAll(/"([\w ,.]{12,})"/g)].map((m) => m[1]),
+  };
 }
 // The steps are counted there: they were renumbered once and this file was not.
 const steps = await readFile("apps/web/src/app/session/onboarding/support.ts", "utf8");
@@ -104,14 +108,22 @@ const FINAL = steps
   .split("];")[0]
   .match(/\{ id: \d+,/g).length;
 const REVIEW = FINAL - 1;
-const stateNames = await statesOf("page.tsx", "OnboardingPage");
-async function setFixtureState(values, component = "OnboardingPage", names = stateNames) {
+const pageStates = await statesOf("page.tsx", "OnboardingPage");
+async function setFixtureState(
+  values,
+  component = "OnboardingPage",
+  { names, texts } = pageStates
+) {
   return evaluate(`(()=>{
     let fiber=null;
-    for(const e of document.querySelectorAll('*')){const k=Object.keys(e).find(k=>k.startsWith('__reactFiber$'));if(!k)continue;let f=e[k];while(f){if(f.type?.name===${JSON.stringify(component)}||f.type?.displayName===${JSON.stringify(component)}){fiber=f;break}f=f.return}if(fiber)break}
+    const names=${JSON.stringify(names)},texts=${JSON.stringify(texts)},values=${JSON.stringify(values)};
+    const hooksOf=(f)=>{const hooks=[];if(typeof f.type==='function')for(let h=f.memoizedState;h;h=h.next)if(h.queue?.dispatch)hooks.push(h);return hooks};
+    const all=(is)=>{const found=new Set();for(const e of document.querySelectorAll('*')){const k=Object.keys(e).find(k=>k.startsWith('__reactFiber$'));for(let f=k&&e[k];f;f=f.return)if(is(f)&&!found.has(f.alternate))found.add(f)}return [...found]};
+    // A finished build shortens the names: there the number of states and the texts tell which one it is.
+    [fiber]=all(f=>f.type?.name===${JSON.stringify(component)}||f.type?.displayName===${JSON.stringify(component)});
+    if(!fiber){const same=all(f=>hooksOf(f).length===names.length&&texts.some(t=>String(f.type).includes(t)));if(same.length>1)throw Error(same.length+' components look like '+${JSON.stringify(component)});[fiber]=same}
     if(!fiber)throw Error('Missing React fixture component '+${JSON.stringify(component)});
-    const hooks=[];for(let h=fiber.memoizedState;h;h=h.next)if(h.queue?.dispatch)hooks.push(h);
-    const names=${JSON.stringify(names)},values=${JSON.stringify(values)};
+    const hooks=hooksOf(fiber);
     if(hooks.length!==names.length)throw Error('Fixture hook count mismatch '+hooks.length+' vs '+names.length);
     for(const [name,value] of Object.entries(values)){const i=names.indexOf(name);if(i<0)throw Error('Unknown state '+name);hooks[i].queue.dispatch(value)}
     return hooks.map((h,i)=>({name:names[i],type:typeof h.memoizedState}));
@@ -434,14 +446,25 @@ try {
       "[...document.querySelectorAll('button,input,video,canvas')].filter(e=>e.getClientRects().length).every(e=>{const r=e.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1})"
     );
   }
-  async function stage(number, extra = {}, route = "/session/onboarding/?mode=dry-run") {
-    await navigate(route, { ready: "document.body.innerText.includes('Begin setup')" });
+  async function stage(
+    number,
+    extra = {},
+    route = "/session/onboarding/?mode=dry-run",
+    { theme, before } = {}
+  ) {
+    await navigate(route, { theme, ready: "document.body.innerText.includes('Begin setup')" });
+    if (before) await evaluate(`void (()=>{${before}})()`);
     const results = Object.fromEntries(
       Array.from({ length: number - 1 }, (_, i) => [i + 1, "pass"])
     );
     await setFixtureState({ currentStage: number, results, ...extra });
     await delay(number === REVIEW ? 1500 : 180);
   }
+  const CONTEST = "/session/onboarding/?contestId=p0-contest";
+  const rail = "document.querySelector('[aria-label=\"Setup progress\"]').innerText";
+  const bar =
+    "document.querySelector('[aria-label=\"Setup progress\"] [role=progressbar]').getAttribute('aria-valuenow')";
+  const WAITING = "All checks done. Waiting for the start.";
   const viewports = [
     { width: 1280, height: 800 },
     { width: 1440, height: 1000 },
@@ -473,6 +496,11 @@ try {
     for (let i = 2; i <= FINAL; i++) {
       await stage(i);
       await bounds("Stage " + i);
+      if (i < REVIEW)
+        await recordCheck(
+          `Stage ${i} begins with its own heading, nothing is said before it`,
+          "(()=>{const step=document.querySelector('[data-onboarding-stage]');return step.innerText.trim().startsWith(step.querySelector('h2').innerText.trim())})()"
+        );
       await capture("stage-" + String(i).padStart(2, "0"));
       if (viewport.width === 1280) await contrastAudit("main *,[role=main] *", 8);
     }
@@ -499,14 +527,21 @@ try {
       "Missing rehearsal results do not imply success",
       "document.body.innerText.includes('Not checked')||document.body.innerText.includes('Not completed')||document.body.innerText.includes('Incomplete')||document.body.innerText.includes('Pending')"
     );
-    const entry = "/session/onboarding/?contestId=p0-contest";
-    await stage(FINAL, { readyForStart: false }, entry);
+    await stage(FINAL, { readyForStart: false }, CONTEST);
     await until("document.body.innerText.includes('Preparing your contest')");
     await bounds("Final preparing");
+    await recordCheck(
+      "Still preparing: the last step is not counted",
+      `${rail}.includes('${REVIEW} of ${FINAL} steps completed')&&${bar}==='${REVIEW}'`
+    );
     await capture("final-preparing");
-    await stage(FINAL, { readyForStart: true }, entry);
+    await stage(FINAL, { readyForStart: true }, CONTEST);
     await until("document.body.innerText.includes('Ready for the start')");
     await bounds("Final waiting");
+    await recordCheck(
+      "Waiting for the start: all checks are done and nothing is in progress",
+      `${rail}.includes(${JSON.stringify(WAITING)})&&${bar}==='${FINAL}'&&!/\\d steps completed|In progress/.test(${rail})`
+    );
     await capture("final-waiting");
   }
   viewport = { width: Number(process.env.AMS_ONBOARDING_ERROR_WIDTH || 1280), height: 800 };
@@ -583,6 +618,342 @@ try {
     await capture(label);
     await contrastAudit("main *,[role=main] *", 8);
   }
+  // The camera and the face scan really fail here, through the browser's own
+  // calls. Why, and the way on, must stand in the first screen of a laptop.
+  const SCROLLED = "[...document.querySelectorAll('*')].filter(e=>e.scrollTop>0)";
+  const inScreen = (text) =>
+    `(()=>{const all=[...document.querySelectorAll('[data-onboarding-stage] *')].filter(e=>e.getClientRects().length&&e.textContent.includes(${JSON.stringify(text)})&&[...e.childNodes].some(n=>n.nodeType===3));if(all.length!==1)return false;const e=all[0].closest('button')??all[0],r=e.getBoundingClientRect();return r.top>=0&&r.left>=0&&r.bottom<=innerHeight&&r.right<=innerWidth&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`;
+  const refuse = (name) =>
+    `navigator.mediaDevices.getUserMedia=()=>Promise.reject(new DOMException('Fixture',${JSON.stringify(name)}))`;
+  // The model check answers only when it is told to, so that the scan has painted by then.
+  const picture =
+    "navigator.mediaDevices.getUserMedia=async()=>{const c=document.createElement('canvas');c.width=640;c.height=480;const x=c.getContext('2d');setInterval(()=>{x.fillStyle='#456';x.fillRect(0,0,640,480)},50);return c.captureStream(20)};window.__TAURI__.core.invoke=(command)=>command==='verify_face_model_assets'?new Promise(answer=>{window.__failModel=()=>answer({ok:false,error:'fixture'})}):new Promise(()=>{})";
+  // The first canvas is the drawing over the preview.
+  const painted =
+    "(()=>{const c=document.querySelector('[data-onboarding-stage] canvas');return c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(Boolean)})()";
+  const twoButtons = (are) =>
+    `(()=>{const all=[...document.querySelectorAll('[data-onboarding-stage] [role=alert] button')];const [a,b]=all.map(e=>e.getBoundingClientRect());return all.length===2&&${are}})()`;
+  const CAMERA = 6;
+  const FACE = 7;
+  const REVIEW_TEXT = "Try again, or continue and ask for an invigilator review.";
+  const failures = [
+    ["camera-denied", CAMERA, refuse("NotAllowedError"), "Camera access was denied.", "Try again"],
+    [
+      "camera-denied-macos", // the longest way on
+      CAMERA,
+      refuse("NotAllowedError"),
+      "Camera access was denied.",
+      "Try again",
+      "Open System Settings",
+      "Quit & reopen AMS Access",
+    ],
+    ["camera-missing", CAMERA, refuse("NotFoundError"), "No camera was found.", "Try again"],
+    [
+      "face-detection-unavailable",
+      FACE,
+      picture,
+      `Face detection is not working. ${REVIEW_TEXT}`,
+      "Retry face scan",
+      "Continue and ask for an invigilator review",
+    ],
+    [
+      "face-camera-denied",
+      FACE,
+      refuse("NotAllowedError"),
+      `The camera is not working. ${REVIEW_TEXT}`,
+      "Retry face scan",
+      "Continue and ask for an invigilator review",
+    ],
+  ];
+  for (viewport of [
+    { width: 1280, height: 800 },
+    { width: 1366, height: 768 },
+  ]) {
+    await send("Emulation.setDeviceMetricsOverride", {
+      ...viewport,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    for (const theme of ["light", "dark"])
+      for (const [label, number, media, reason, retry, ...others] of failures) {
+        const platform = label.endsWith("macos") ? "macos" : "linux";
+        await stage(number, { platform }, undefined, { theme, before: media });
+        if (media === picture) {
+          await until("window.__failModel");
+          await until(painted);
+          await evaluate("window.__failModel()");
+        }
+        await until(
+          `[...document.querySelectorAll('[data-onboarding-stage] button')].some(b=>b.textContent.trim()===${JSON.stringify(retry)})`
+        );
+        await delay(700); // A smooth scroll would have ended.
+        await recordCheck(`${label}: nothing was scrolled`, `!${SCROLLED}.length`);
+        await capture(`${label}-${theme}`);
+        for (const text of [retry, reason, ...others])
+          await recordCheck(`${label}: "${text}" once, in the first screen`, inScreen(text));
+        await recordCheck(
+          `${label}: one alert holds them`,
+          `(()=>{const a=document.querySelectorAll('[data-onboarding-stage] [role=alert]');return a.length===1&&[${JSON.stringify(reason)},${JSON.stringify(retry)}].every(t=>a[0].textContent.includes(t))})()`
+        );
+        if (number === FACE) {
+          await recordCheck(`${label}: nothing stays painted over the preview`, `!${painted}`);
+          await recordCheck(
+            `${label}: the two buttons stand on one line with one height`,
+            twoButtons("a.top===b.top&&a.height===b.height")
+          );
+          await recordCheck(
+            `${label}: nothing says that the scan still runs`,
+            "!/SCANNING|\\d%|Tracking|Preparing|needs review|proctor/i.test(document.querySelector('[data-onboarding-stage]').innerText)"
+          );
+        }
+        await contrastAudit("[data-onboarding-stage] [role=alert] *", 2);
+      }
+  }
+  // Review: every check is listed, and Continue is in the first screen.
+  const continueInScreen =
+    "(()=>{const b=[...document.querySelectorAll('[data-onboarding-stage] button')].filter(b=>b.textContent.trim()==='Continue');if(b.length!==1)return false;const r=b[0].getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&b[0].contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()";
+  const checkNames = [...steps.matchAll(/\{ id: (\d+), label: "([^"]+)"/g)]
+    .filter(([, id]) => id < REVIEW)
+    .map(([, , label]) => label);
+  // How a row ends: its state stands right behind its name.
+  const rowSays = (label, state) =>
+    `document.querySelector('[data-onboarding-stage]').innerText.replace(/\\s+/g,' ').includes(${JSON.stringify(`${label} ${state}`)})`;
+  // A Mac also shows its two notices, the battery one only when it is low.
+  const lowBattery =
+    "window.__TAURI__.core.invoke=(command)=>command==='get_battery_status'?Promise.resolve({percentage:20,charging:false}):new Promise(()=>{})";
+  for (const [width, height, platform] of [
+    [1280, 800, "linux"],
+    [1366, 768, "linux"],
+    [1440, 900, "macos"],
+  ]) {
+    viewport = { width, height };
+    await send("Emulation.setDeviceMetricsOverride", {
+      ...viewport,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    for (const theme of ["light", "dark"]) {
+      const label = `review-ready-${platform}-${theme}`;
+      await stage(REVIEW, { platform }, CONTEST, {
+        theme,
+        before: platform === "macos" ? lowBattery : "",
+      });
+      if (platform === "macos") {
+        await until("document.body.innerText.includes('Battery at 20%')");
+        await recordCheck(
+          `${label}: both notices are there`,
+          "document.body.innerText.includes('Do not leave this screen')"
+        );
+      }
+      await capture(label);
+      await recordCheck(`${label}: nothing was scrolled`, `!${SCROLLED}.length`);
+      for (const name of checkNames)
+        await recordCheck(`${label}: ${name} is listed`, rowSays(name, "Ready"));
+      await recordCheck(`${label}: Continue is in the first screen`, continueInScreen);
+      await contrastAudit("main *,[role=main] *", 8);
+    }
+  }
+  viewport = { width: 1280, height: 800 };
+  await send("Emulation.setDeviceMetricsOverride", {
+    ...viewport,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const allPass = Object.fromEntries(checkNames.map((_, i) => [i + 1, "pass"]));
+  const BLOCKED = "Restricted applications: OBS Studio is running.";
+  const times = (text) => `document.body.innerText.split(${JSON.stringify(text)}).length-1`;
+  const retries =
+    "[...document.querySelectorAll('button')].filter(b=>/^Retry/.test(b.textContent.trim())).length";
+  for (const theme of ["light", "dark"]) {
+    await stage(REVIEW, { results: { ...allPass, 9: "warn", 10: undefined } }, CONTEST, { theme });
+    await capture(`review-warning-${theme}`);
+    await recordCheck("A check with a warning says so", rowSays("Microphone Check", "Warning"));
+    await recordCheck(
+      "A check that did not run says so",
+      rowSays("Connection Check", "Not checked")
+    );
+    await recordCheck(
+      "What needs attention comes first, with its explanation",
+      "(()=>{const t=document.querySelector('[data-onboarding-stage]').innerText,at=(s)=>t.indexOf(s);return at('Microphone Check')>0&&at('Microphone Check')<at('Microphone access was unavailable')&&at('Microphone access was unavailable')<at('Secure Full-Screen')&&at('Connection Check')<at('Secure Full-Screen')})()"
+    );
+    await contrastAudit("main *,[role=main] *", 8);
+
+    // Entry is refused: the reason stands once, wherever the student is.
+    const blocked = {
+      policyBlock: BLOCKED,
+      entryRetryAvailable: true,
+      blockReport: [BLOCKED, ["restricted_apps"]],
+    };
+    await stage(REVIEW, blocked, CONTEST, { theme });
+    await capture(`review-blocked-${theme}`);
+    await recordCheck("Blocked at the review: the reason stands once", `${times(BLOCKED)}===1`);
+    await recordCheck("Blocked at the review: one retry", `${retries}===1`);
+    await recordCheck(
+      "Blocked at the review: it is told, with its way on in the focus",
+      `(()=>{const a=[...document.querySelectorAll('[data-onboarding-stage] [role=alert]')].filter(a=>a.textContent.includes(${JSON.stringify(BLOCKED)}));return a.length===1&&a[0].contains(document.activeElement)&&document.activeElement.textContent.trim()==='Retry contest entry'})()`
+    );
+    await recordCheck(
+      "Blocked at the review: the check that blocks says so",
+      rowSays("Application Check", "Must fix")
+    );
+    await contrastAudit("main *,[role=main] *", 8);
+    await stage(FINAL, { ...blocked, readyForStart: true }, CONTEST, { theme });
+    await capture(`final-blocked-${theme}`);
+    await recordCheck(
+      "Blocked at another step: the reason stands once, in the page's banner",
+      `${times(BLOCKED)}===1&&document.body.innerText.includes('Setup needs your attention')`
+    );
+    await recordCheck("Blocked at another step: one retry", `${retries}===1`);
+    await recordCheck(
+      "Blocked at another step: nothing says that all is done",
+      `!${rail}.includes(${JSON.stringify(WAITING)})&&${rail}.includes('Must fix')&&${bar}==='${REVIEW}'`
+    );
+
+    await stage(
+      FINAL,
+      { readyForStart: true, results: { ...allPass, 9: "warn", 10: "warn" } },
+      CONTEST,
+      {
+        theme,
+      }
+    );
+    await until("document.body.innerText.includes('Ready for the start')");
+    await capture(`waiting-with-warnings-${theme}`);
+    await recordCheck(
+      "Waiting with warnings: done, and each phase keeps its warning",
+      `${rail}.includes(${JSON.stringify(WAITING)})&&${rail}.includes('Complete with warnings')&&${rail}.includes('Waiting for the start · warning recorded')`
+    );
+    await contrastAudit("main *,[role=main] *", 8);
+  }
+  for (const [what, extra, route] of [
+    ["a check that did not run", { results: { ...allPass, 4: undefined } }, CONTEST],
+    ["a practice run", {}, undefined],
+  ]) {
+    await stage(FINAL, { readyForStart: true, ...extra }, route);
+    await recordCheck(
+      `Waiting after ${what}: not everything is said to be done`,
+      `!${rail}.includes('All checks done')&&/\\d steps completed/.test(${rail})&&${bar}!=='${FINAL}'`
+    );
+  }
+  // The contest ended, or was moved, while the student looked at the review: the
+  // server says so when they continue.
+  for (const [phase, text, card] of [
+    ["ended", "This contest has ended.", "Contest has ended"],
+    ["before_window", "Check-in has not opened yet.", "Verification not open yet"],
+  ])
+    for (const theme of ["light", "dark"]) {
+      const label = `review-contest-${phase}-${theme}`;
+      await stage(REVIEW, {}, CONTEST, { theme });
+      await evaluate(`void (window.__contestPhase=${JSON.stringify(phase)})`);
+      await click("Continue");
+      await until(`document.body.innerText.includes(${JSON.stringify(card)})`);
+      await delay(400);
+      await capture(label);
+      if (phase === "ended")
+        // The step's card has the way home. The page's banner would say it again.
+        await recordCheck(
+          `${label}: it is said once, with the way back in the screen`,
+          `${times(card)}===1&&${times(text)}===0&&!document.body.innerText.includes('Setup needs your attention')&&[...document.querySelectorAll('[data-onboarding-stage] button')].filter(b=>b.textContent.trim()==='Back to contests'&&b.checkVisibility()&&!b.disabled).length===1&&${inScreen("Back to contests")}`
+        );
+      else
+        // Only the page's banner says that the screen lets the student in by itself.
+        await recordCheck(`${label}: the reason stands once`, `${times(text)}===1`);
+      await recordCheck(
+        `${label}: the student cannot continue, and has nothing to fix`,
+        `document.querySelector('[data-onboarding-stage="${REVIEW}"]')&&${rail}.includes('Cannot continue')&&!${rail}.includes('Must fix')`
+      );
+      await recordCheck(`${label}: no retry that cannot help`, `${retries}===0`);
+      await contrastAudit("main *,[role=main] *", 8);
+    }
+  // The student has gone down to the preview when the failure arrives. In a
+  // short window, where the top of the step is then out of sight.
+  viewport = { width: 1280, height: 500 };
+  await send("Emulation.setDeviceMetricsOverride", {
+    ...viewport,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await stage(CAMERA, {}, undefined, {
+    before:
+      "navigator.mediaDevices.getUserMedia=()=>new Promise((_,reject)=>{window.__refuseCamera=()=>reject(new DOMException('Fixture','NotAllowedError'))})",
+  });
+  await until("window.__refuseCamera");
+  await evaluate(
+    "document.querySelector('[data-onboarding-stage] [role=combobox],[data-onboarding-stage] button').focus();window.__focused=document.activeElement;true"
+  );
+  await send("Input.dispatchMouseEvent", {
+    type: "mouseWheel",
+    x: viewport.width * 0.7,
+    y: viewport.height / 2,
+    deltaX: 0,
+    deltaY: 5000,
+  });
+  await delay(400);
+  await recordCheck("Student has scrolled down to the preview", `${SCROLLED}.length`);
+  await evaluate("window.__refuseCamera()");
+  await delay(1200);
+  for (const text of ["Camera access was denied.", "Try again"])
+    await recordCheck(`"${text}" comes into view after scrolling`, inScreen(text));
+  await recordCheck(
+    "The failure leaves the focus where it was",
+    "window.__focused!==document.body&&document.activeElement===window.__focused"
+  );
+  await capture("camera-denied-after-scrolling");
+  // Staff permit it while the student waits further down, at a camera that blocks.
+  await stage(CAMERA, { platform: "windows", overrides: [] }, CONTEST, {
+    before: refuse("NotAllowedError"),
+  });
+  await until("document.body.innerText.includes('Camera access was denied.')");
+  await recordCheck(
+    "A blocked camera offers no way past it",
+    "!document.body.innerText.includes('Continue with')"
+  );
+  await evaluate(
+    "document.querySelector('[data-onboarding-stage] [role=combobox]').focus();window.__focused=document.activeElement;true"
+  );
+  await send("Input.dispatchMouseEvent", {
+    type: "mouseWheel",
+    x: viewport.width * 0.7,
+    y: viewport.height / 2,
+    deltaX: 0,
+    deltaY: 5000,
+  });
+  await delay(400);
+  await recordCheck("Student waits below the reason", `!${inScreen("Try again")}`);
+  await setFixtureState({
+    overrides: [{ check_kind: "camera", expires_at_ms: Date.now() + 3_600_000 }],
+  });
+  await delay(1200);
+  await recordCheck(
+    "The way on that staff permitted comes into view",
+    inScreen("Continue with organizer approval")
+  );
+  await recordCheck(
+    "The permission leaves the focus where it was",
+    "window.__focused!==document.body&&document.activeElement===window.__focused"
+  );
+  await capture("camera-permitted-after-scrolling");
+  // The two ways on after a stopped face scan, in the narrowest window.
+  viewport = { width: 320, height: 640 };
+  await send("Emulation.setDeviceMetricsOverride", {
+    ...viewport,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await stage(FACE, {}, undefined, { before: refuse("NotAllowedError") });
+  await until("document.body.innerText.includes('Retry face scan')");
+  await recordCheck(
+    "Narrow window: the two buttons stand below each other, with their whole text",
+    `${twoButtons("b.top>=a.bottom&&[a,b].every(r=>r.left>=0&&r.right<=innerWidth)")}&&[...document.querySelectorAll('[data-onboarding-stage] [role=alert] button')].every(e=>e.scrollWidth<=e.clientWidth&&e.scrollHeight<=e.clientHeight)`
+  );
+  await delay(700);
+  await capture("face-stopped-narrow");
+  viewport = { width: 1280, height: 800 };
+  await send("Emulation.setDeviceMetricsOverride", {
+    ...viewport,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
   await stage(REVIEW, { results: {} });
   await recordCheck(
     "Missing final-review scans show a warning",

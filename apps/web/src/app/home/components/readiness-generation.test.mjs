@@ -50,6 +50,7 @@ function harness() {
     setReadiness: (value) => {
       readiness = value;
     },
+    setDevicePlatform() {},
     appendSecurityEvent: (event) => logs.push(event),
     getBrowserMediaAvailability: async () => ({ cameraAvailable: true, microphoneAvailable: true }),
     getOrCreateDeviceId: () => "device",

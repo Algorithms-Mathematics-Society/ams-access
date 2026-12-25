@@ -342,8 +342,10 @@ export function SettingsPermissions({
           <List hasDividers density="spacious" aria-label="Device access checks">
             <PermissionLine
               label="Camera"
-              status={readiness.camera}
-              description="Used for identity and camera checks during a proctored contest."
+              // Home's scan opens the camera, so its warning is a result. It
+              // does not open the microphone.
+              status={readiness.camera === "warn" ? "fail" : readiness.camera}
+              description="Used for the camera checks during a proctored contest."
             />
             <PermissionLine
               label="Microphone"
@@ -414,10 +416,13 @@ function SecurityInfoRow({
 export function SettingsSecurity({
   telemetry,
   lastScannedLabel,
+  restrictedAppsBlock,
   onScan,
 }: {
   telemetry: TelemetryQueryState;
   lastScannedLabel: string;
+  /** Open restricted apps keep the candidate out, as Home says it. */
+  restrictedAppsBlock: boolean;
   onScan: () => void;
 }) {
   const {
@@ -567,7 +572,9 @@ export function SettingsSecurity({
                       : "Not available"
                     : processScan.clean
                       ? "No restricted apps found"
-                      : "Action needed"
+                      : restrictedAppsBlock
+                        ? "Must fix"
+                        : "Warning"
                 }
                 color={!processScan ? "gray" : processScan.clean ? "green" : "yellow"}
                 size="sm"
@@ -617,8 +624,8 @@ export function SettingsAbout() {
             About AMS Access
           </Heading>
           <Text type="supporting">
-            AMS Access helps verify your identity, check your device, and keep the contest
-            environment ready before and during your contests.
+            AMS Access checks your device and camera, and keeps the contest environment ready before
+            and during your contests.
           </Text>
         </VStack>
         <MetadataList>

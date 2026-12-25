@@ -4,21 +4,27 @@ import { ProgressBar as AstryxProgressBar } from "@astryxdesign/core/ProgressBar
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { PHASE_FRIENDLY_NAME, computePhases } from "./labels";
 import { STAGES, type StageStatus } from "../support";
-import { setupProgress, setupPhase } from "./progress-state";
+import { setupProgress, setupPhase, type BlockedBy } from "./progress-state";
 
 export function ProgressBar({
   current,
   results,
   compact = false,
-  blocked = false,
+  blocked = null,
+  waiting = false,
 }: {
   current: number;
   results: Record<number, StageStatus>;
   compact?: boolean;
-  blocked?: boolean;
+  blocked?: BlockedBy;
+  /** All checks are done and the contest has not started. */
+  waiting?: boolean;
 }) {
   const phases = computePhases();
-  const { step, completed } = setupProgress(current, results, STAGES.length);
+  const { step, completed } = setupProgress(current, results, STAGES.length, waiting);
+  const summary = waiting
+    ? "All checks done. Waiting for the start."
+    : `${completed} of ${STAGES.length} steps completed`;
   return (
     <VStack as="section" aria-label="Setup progress" gap={5} style={{ width: "100%", minWidth: 0 }}>
       <VStack gap={3}>
@@ -34,16 +40,16 @@ export function ProgressBar({
           max={STAGES.length}
           variant="accent"
           isLabelHidden
-          formatValueLabel={(value, max) => `${value} of ${max} steps completed`}
+          formatValueLabel={() => summary}
         />
         <Text type="supporting" color="secondary">
-          {completed} of {STAGES.length} steps completed
+          {summary}
         </Text>
       </VStack>
       {!compact && (
         <VStack as="ol" gap={1} style={{ margin: 0, padding: 0, listStyle: "none" }}>
           {phases.map((phase) => {
-            const phaseState = setupPhase(phase, step, results, blocked);
+            const phaseState = setupPhase(phase, step, results, blocked, waiting);
             const { active } = phaseState;
             const label =
               phase.start === 6

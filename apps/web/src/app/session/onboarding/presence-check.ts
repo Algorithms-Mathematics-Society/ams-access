@@ -50,7 +50,7 @@ export function presenceMessage(verdict: PresenceVerdict): string {
     case "absent":
       return "We could not see you clearly. This is recorded, and you may continue";
     case "multiple":
-      return "More than one person was visible. This is recorded for your proctor";
+      return "More than one person was visible. This is recorded for your invigilator";
     case "unknown":
       return "The presence check could not run on this device. This is recorded, and you may continue";
   }

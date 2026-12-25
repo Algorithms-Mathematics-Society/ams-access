@@ -122,9 +122,10 @@ export function Stage5_RestrictedApps({
     };
   }, [clearAdvance, doScan]);
 
+  const mustClose = programs.must.length > 0 && !allowed;
   // Staff may permit it while the person waits here.
   useWaiverWatch(
-    outcome === "found" && programs.must.length > 0 && !allowed,
+    outcome === "found" && mustClose,
     ["restricted_apps", "remote_server"],
     onOverridesChanged
   );
@@ -171,7 +172,7 @@ export function Stage5_RestrictedApps({
           <Banner
             status="warning"
             title="The application check could not run"
-            description="We couldn’t read the running applications on this device. This does not stop entry. Your proctor is told if it still does not work during the exam. Close anything you aren’t using."
+            description="We couldn’t read the running applications on this device. This does not stop entry. Your invigilator is told if it still does not work during the exam. Close anything you aren’t using."
           />
           <Button variant="secondary" label="Try the check again" onClick={() => void doScan()} />
           <CheckLine label="Restricted applications: not checked" status="unknown" />
@@ -182,9 +183,7 @@ export function Stage5_RestrictedApps({
             <>
               <Banner
                 status="warning"
-                title={
-                  allowed ? "Your organizer permitted these apps" : "Close these apps to continue"
-                }
+                title={allowed ? "Your organizer permitted these apps" : "You must close these"}
                 description={
                   allowed
                     ? /^Linux/i.test(navigator.platform)
@@ -206,10 +205,12 @@ export function Stage5_RestrictedApps({
             <>
               <Banner
                 status="warning"
-                title="Please close these apps"
+                title={mustClose ? "Close these too, if you can" : "Close these if you can"}
                 description={
                   tries >= HONEST_TRIES
-                    ? `They are still open. You can continue${practice ? "." : ", and your invigilator will see that they were open."}`
+                    ? mustClose
+                      ? `They are still open. These do not stop you${practice ? "." : ", but your invigilator will see if they stay open."}`
+                      : `They are still open. You can continue${practice ? "." : ", and your invigilator will see that they were open."}`
                     : "Save your work first. Then close them and run the check again."
                 }
               />
