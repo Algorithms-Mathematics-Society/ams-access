@@ -77,7 +77,7 @@ test("the heartbeat hands every reply to the reopener, which the room locks on",
     replay,
     /startSession\(\{\s*contestUid: contestId,\s*entryAttemptId: handoff\.entryAttemptId,/
   );
-  assert.match(replay, /draftBackupOffRef\.current = false/);
+  assert.match(replay, /draftSync\.closed = false/);
 });
 
 test("an abandoned session in a running contest is reopened once, and the room unlocks when it is active", async () => {

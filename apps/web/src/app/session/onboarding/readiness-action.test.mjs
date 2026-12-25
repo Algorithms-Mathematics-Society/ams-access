@@ -182,6 +182,6 @@ test("the final gate honours only grants live by server time at the gate", async
   const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
   assert.match(
     page,
-    /contestPolicy\(devicePlatform, lockdownConfig, liveOverrides, serverNow\(\)\)/
+    /contestPolicy\(\s*devicePlatform,\s*lockdownConfig,\s*liveOverrides \?\? \[\],\s*serverNow\(\)\s*\)/
   );
 });

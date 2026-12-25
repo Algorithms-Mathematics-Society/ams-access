@@ -74,13 +74,13 @@ function harness(random = 0.5) {
   const seenRevisionRef = { current: 0 };
   const lastReplyRef = { current: null };
   const referenceDueRef = { current: false };
-  const statementRevisionRef = { current: 0 };
+  const statementRevisionRef = { current: null };
   const announcementFetchInFlightRef = { current: false };
   const announcementRequests = [];
   const activeContestIdRef = { current: "contest-A" };
   const unauthorizedAtRef = { current: null };
   const resumeCountRef = { current: undefined };
-  const draftBackupOffRef = { current: true };
+  const draftSync = { closed: true };
   const clock = { now: Date.now() };
   const opened = clock.now;
   const wall = { jump: 0 };
@@ -149,7 +149,7 @@ function harness(random = 0.5) {
     lastReplyRef,
     referenceDueRef,
     statementRevisionRef,
-    lastStatementRevisionRef: { current: 0 },
+    lastStatementRevisionRef: { current: null },
     setLoadAttempt: (update) => (state.reloads = update(state.reloads ?? 0)),
     setTimeout: (callback, delay) => {
       const timer = { callback, delay, cancelled: false };
@@ -165,7 +165,7 @@ function harness(random = 0.5) {
     unauthorizedAtRef,
     resumeCountRef,
     sessionStartedAtRef: { current: null },
-    draftBackupOffRef,
+    draftSync,
     onUnauthorized,
     AUTH_RECHECK_MS,
   };
@@ -182,7 +182,7 @@ function harness(random = 0.5) {
     lastReplyRef,
     resumeCountRef,
     sessionStartedAtRef: { current: null },
-    draftBackupOffRef,
+    draftSync,
     referenceDueRef,
     statementRevisionRef,
     announcementFetchInFlightRef,
@@ -257,7 +257,7 @@ test("a contest that goes on accepts backups again; a session that is over does 
     const stop = h.start(true);
     h.requests[0].resolve({ ...live(status), resume_count: 2 });
     await flush();
-    assert.equal(h.draftBackupOffRef.current, off, status);
+    assert.equal(h.draftSync.closed, off, status);
     assert.equal(h.resumeCountRef.current, 2);
     stop();
   }
@@ -844,6 +844,18 @@ test("a correction made while the paper loaded survives the effect starting agai
   h.runTimers();
   assert.equal(h.state.reloads, 1);
   again();
+});
+
+test("the first correction of a contest is noticed by the first heartbeat", async () => {
+  const h = harness();
+  // The paper was read when nothing had been corrected yet.
+  h.statementRevisionRef.current = 0;
+  const stop = h.start(true);
+  h.requests[0].resolve({ ...live(), uid: "session-A", statement_revision: 6 });
+  await flush();
+  h.runTimers();
+  assert.equal(h.state.reloads, 1);
+  stop();
 });
 
 test("the reference sheet a one-request paper left out is read once, afterwards", async () => {

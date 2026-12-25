@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import * as answerBuffer from "./answer-buffer.ts";
+import { DraftSync } from "./draft-sync.ts";
 
 // Review F5 (M4): the room's own restore and dismiss handlers, and the
 // notice's wiring into the editor, not only the notice component.
@@ -67,7 +68,7 @@ function room({ locked = false, held = false } = {}) {
       fileId: "A:main",
       source: state.questionFiles.A[0].content,
     }),
-    draftRevisionsRef: { current: { A: 5 } },
+    draftSync: Object.assign(new DraftSync(), { listRead: true, revisions: { A: 5 } }),
     heldDraftsRef: { current: new Set(held ? ["A"] : []) },
     questions: [{ id: "A" }],
     activeQ: 0,

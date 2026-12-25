@@ -137,6 +137,7 @@ const screens = (c, sittingOverRef, { told = [], store = memory(), grants = [] }
   serverNow: () => 0,
   staffEvents: staffFor(c),
   setMonitorCount: (count) => told.push(count),
+  setCameraWaived() {},
   setInterval: () => 1,
   clearInterval() {},
   window: { __TAURI__: c.bridge },

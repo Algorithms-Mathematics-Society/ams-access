@@ -4,7 +4,7 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { CheckLine, StageHeader } from "../ui";
-import { API_URL, getOrCreateDeviceId, invoke, withNullableTimeout } from "../../support";
+import { invoke, withNullableTimeout } from "../../support";
 import {
   HONEST_TRIES,
   mayContinue,
@@ -13,10 +13,10 @@ import {
   type Asked,
   type EntryScan,
 } from "../../program-check";
-import { fetchOrganizerOverrides, type OrganizerOverride } from "@ams/api-client";
-import { participantToken } from "@/lib/candidate-auth";
+import type { OrganizerOverride } from "@ams/api-client";
 import { permitPrograms } from "@/lib/contest-allowances";
 import { couldNotLook } from "@/lib/program-scan";
+import { useWaiverWatch } from "../../use-waiver-watch";
 
 /**
  * Restricted-application scan.
@@ -123,25 +123,11 @@ export function Stage5_RestrictedApps({
   }, [clearAdvance, doScan]);
 
   // Staff may permit it while the person waits here.
-  const waiting = outcome === "found" && programs.must.length > 0 && !allowed;
-  useEffect(() => {
-    const contestId = waiting ? new URLSearchParams(window.location.search).get("contestId") : null;
-    if (!contestId) return;
-    let cancelled = false;
-    const id = setInterval(async () => {
-      const grants = await fetchOrganizerOverrides(
-        API_URL,
-        contestId,
-        getOrCreateDeviceId(),
-        participantToken() ?? ""
-      ).catch(() => []);
-      if (!cancelled && grants.length > 0) onOverridesChanged(grants);
-    }, 10_000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [waiting, onOverridesChanged]);
+  useWaiverWatch(
+    outcome === "found" && programs.must.length > 0 && !allowed,
+    ["restricted_apps", "remote_server"],
+    onOverridesChanged
+  );
 
   // Only after a click here, and the program itself still asks about unsaved work.
   const askToClose = async (key: string) => {

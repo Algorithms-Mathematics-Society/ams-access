@@ -143,3 +143,8 @@ test("voice does not loosen release frames, objects, or media sources", () => {
   assert.deepEqual(directives.get("object-src"), ["'none'"]);
   assert.deepEqual(directives.get("media-src"), ["'self'", "blob:", "mediastream:"]);
 });
+
+test("Tauri adds the hashes of the page's own scripts, which switch 'unsafe-inline' off", () => {
+  // Without them a script that got into a problem statement would run.
+  assert.equal(config.app.security.dangerousDisableAssetCspModification, undefined);
+});

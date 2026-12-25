@@ -259,12 +259,14 @@ export function createEntryAttemptController(
   };
 }
 
+/** The newest value there is: null from the refresh means no answer, as a
+ * failure does, and leaves what is known. */
 export async function refreshEntryValue<T>(
   cached: T,
-  refresh: () => Promise<EntryAdvisoryResult<T>>
+  refresh: () => Promise<EntryAdvisoryResult<T | null>>
 ): Promise<T> {
   const result = await refresh();
-  return result.status === "completed" ? result.value : cached;
+  return (result.status === "completed" ? result.value : null) ?? cached;
 }
 
 /** Device enumeration describes hardware, not permission or decoded frames. */
