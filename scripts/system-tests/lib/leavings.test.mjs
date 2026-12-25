@@ -21,6 +21,20 @@ test("one leaving is one episode, whatever it is written as", () => {
   assert.equal(leavingsRecorded(entries), 4);
 });
 
+test("a window that lies on top of the exam is no leaving, and is told once", () => {
+  const onTop = (state) => ({
+    kind: "unknown_window_over_exam",
+    detail: "",
+    payload: { episode: "w", state, place: "on_top" },
+  });
+  assert.equal(leavingsRecorded([short("a"), onTop("start")]), 1);
+  assert.equal(leavingsRecorded([short("a"), onTop("start"), onTop("end")]), 1);
+  assert.throws(() => leavingsRecorded([onTop("start"), onTop("start")]), /begun 2/);
+  const front = { episode: "f", state: "start", place: "front" };
+  const left = { kind: "unknown_window_over_exam", detail: "", payload: front };
+  assert.equal(leavingsRecorded([left, onTop("start")]), 1);
+});
+
 test("an entry that was begun twice, never, or without an episode is a failure", () => {
   assert.throws(() => leavingsRecorded([short("a"), short("a")]), /begun 2/);
   assert.throws(() => leavingsRecorded([entry("focus_resumed", "a", "end")]), /begun 0/);
