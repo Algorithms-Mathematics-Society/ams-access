@@ -196,7 +196,7 @@ import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay"
 import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip } from "./components/FooterTrustStrip";
 import { footerCameraStatus } from "./camera-status";
-import { createFocusLeave } from "./focus-leave";
+import { createFocusLeave, type NativeWord } from "./focus-leave";
 import {
   closeSignals,
   currentRun,
@@ -5565,8 +5565,8 @@ export default function ContestPageClient() {
     };
     const onFocus = () => leave.back();
     const unlisten = window.__TAURI__
-      ? listen<{ kind?: string }>("lockdown-event", (event) => {
-          if (nativeStreamArmed(sessionId)) leave.native(event?.kind);
+      ? listen<NativeWord>("lockdown-event", (event) => {
+          if (nativeStreamArmed(sessionId)) leave.native(event);
         })
       : null;
 
