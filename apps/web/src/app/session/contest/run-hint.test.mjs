@@ -58,3 +58,14 @@ test("the room passes the problem's sample test count to the results panel", () 
   const panel = readFileSync(new URL("./components/TerminalPanel.tsx", import.meta.url), "utf8");
   assert.match(panel, /emptyRunHint\(\{/);
 });
+
+test("an unconfirmed submission is not called nothing", () => {
+  const hint = emptyRunHint({
+    custom: false,
+    showRun: false,
+    noExamples: false,
+    sampleTests: 1,
+    attemptsKnown: false,
+  });
+  assert.equal(hint, "No submission of this problem is confirmed yet.");
+});

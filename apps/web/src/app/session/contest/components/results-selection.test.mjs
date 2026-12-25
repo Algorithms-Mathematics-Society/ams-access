@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { candidateCheckFailed, pointsLabel, resultSummary } from "../result-summary.ts";
+import {
+  candidateCheckFailed,
+  pointsLabel,
+  resultSummary,
+  runPassedTitle,
+} from "../result-summary.ts";
 import * as scoring from "../classic-scoring.ts";
 import { mergeAttemptTestResults } from "../attempt-adapter.ts";
 
@@ -41,7 +46,8 @@ function harness() {
           },
         };
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
-      if (name === "../result-summary") return { candidateCheckFailed, pointsLabel, resultSummary };
+      if (name === "../result-summary")
+        return { candidateCheckFailed, pointsLabel, resultSummary, runPassedTitle };
       if (name === "../classic-scoring") return scoring;
       if (name === "../sample-join")
         return { sampleOrdinals: () => [], exampleFor: () => undefined };

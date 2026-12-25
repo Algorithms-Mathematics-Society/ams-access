@@ -86,6 +86,8 @@ export interface EditorPanelProps {
   isEditorEmpty: boolean;
   handleSubmitSolution: () => Promise<void>;
   submissionError: string | null;
+  /** Red only when the press failed, not when its code was received. */
+  submissionErrorStatus: "error" | "warning" | "info";
   activeQ: number;
   activeFile: EditorFile | null;
   currentCode: string;
@@ -126,6 +128,7 @@ export function EditorPanel({
   isEditorEmpty,
   handleSubmitSolution,
   submissionError,
+  submissionErrorStatus,
   activeQ,
   activeFile,
   currentCode,
@@ -644,7 +647,12 @@ export function EditorPanel({
         />
       )}
       {submissionError && (
-        <Banner status="error" container="section" title={submissionError} role="status" />
+        <Banner
+          status={submissionErrorStatus}
+          container="section"
+          title={submissionError}
+          role="status"
+        />
       )}
 
       {/* Keep the lazy editor at a stable position and pass through its original

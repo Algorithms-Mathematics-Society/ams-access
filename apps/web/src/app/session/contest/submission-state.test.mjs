@@ -10,6 +10,7 @@ import {
   normalizeSubmissionVerdict,
   resolveRunResultRefresh,
   shouldAutoExpandAttempt,
+  shownOutcome,
 } from "./submission-state.ts";
 
 function makeAttempt(overrides = {}) {
@@ -252,7 +253,7 @@ test("the Judging lock is measured on the server clock, whatever the device cloc
   const ts = (await import("typescript")).default;
   const { deriveSubmitButton } = await import("./submit-button.ts");
   const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
-  const from = client.indexOf("  const submitButton = deriveSubmitButton({");
+  const from = client.indexOf("  const codeInEditor = () =>");
   const to = client.indexOf("\n  });", from) + "\n  });".length;
   assert.ok(from >= 0 && to > from);
   const { outputText } = ts.transpileModule(`${client.slice(from, to)}\nsubmitButton;`, {
@@ -270,6 +271,8 @@ test("the Judging lock is measured on the server clock, whatever the device cloc
     serverNow: () => serverNow,
     isSubmitting: false,
     submissionError: null,
+    submissionFailure: null,
+    shownOutcome,
     sessionId: "s1",
     isEditorEmpty: false,
     submissionsList: [makeAttempt({ status: "QUEUED", created_at: createdAt })],
@@ -471,7 +474,7 @@ test("the armed label shows only while an announced kept key differs from the ed
   const { keptRetryRecord, replayArmed, sendableDraft } = await import("./submission-state.ts");
   const { workspaceFromFiles } = await import("./source-workspace.ts");
   const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
-  const from = client.indexOf("  const submitButton = deriveSubmitButton({");
+  const from = client.indexOf("  const codeInEditor = () =>");
   const to = client.indexOf("\n  });", from) + "\n  });".length;
   const { outputText } = ts.transpileModule(`${client.slice(from, to)}\nsubmitButton;`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -483,6 +486,8 @@ test("the armed label shows only while an announced kept key differs from the ed
       serverNow: () => 0,
       isSubmitting: false,
       submissionError: null,
+      submissionFailure: null,
+      shownOutcome,
       sessionId: "s1",
       isEditorEmpty: false,
       submissionsList: [],

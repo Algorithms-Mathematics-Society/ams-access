@@ -239,6 +239,9 @@ class Room {
   text() {
     return this.page.evaluate(() => document.body.innerText);
   }
+  picture(name) {
+    return this.page.screenshot({ path: path.join(out, `${name}.png`) });
+  }
 }
 
 const HOURS_OF_WORK = "// three hours of work\nint main() { return 42; }\n";
@@ -454,6 +457,51 @@ const SCENES = [
       await room.page.reload();
       await room.editor.waitFor({ timeout: 30_000 });
       assert((await room.code()).includes("// just typed"), "gone after a reload");
+    },
+  },
+  {
+    // Under a Run the room said "Accepted", and after a lost reply the button
+    // said "Submit Failed" although the server had the code.
+    name: "a Run is not taken for a submission, nor a received one for a failure",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      const button = (name) => room.page.getByRole("button", { name, exact: true });
+      const submit = (label) => button(`${label} main.cpp for scoring`);
+      const says = (text) => async () => (await room.text()).includes(text);
+      await room.pass(5_000);
+      await button("Run main.cpp on sample tests").click();
+      await room.until(says("Samples passed. Not submitted yet."), MINUTE, "no word about the Run");
+      assert(!(await room.text()).includes("Accepted"), "a Run is called accepted");
+      await room.picture("run");
+      assert.equal(server.submissions.length, 0);
+
+      // The server takes the code, and its answer gets lost.
+      server.fail("submissions", ({ method, body }) => {
+        if (method !== "POST") return null;
+        server.submit(body);
+        return "lost";
+      });
+      await submit("Submit").click();
+      await room.until(() => submit("Submit again").isVisible(), MINUTE, "no way to ask again");
+      assert.equal(server.submissions.length, 1);
+      assert(!(await room.text()).includes("Nothing submitted"), "the panel knows better");
+      await button("Run main.cpp on sample tests").click();
+      await room.until(says("A run is not a submission."), MINUTE, "no word about the Run");
+      assert(!(await room.text()).includes("Not submitted yet"), "that is not known");
+      await room.picture("submit-again");
+      server.heal("submissions");
+      await submit("Submit again").click();
+      await room.until(() => submit("Submitted").isVisible(), MINUTE, "nothing says it arrived");
+      assert.equal(server.submissions.length, 1, "counted twice");
+      assert((await room.text()).includes("Accepted"), "the submission itself is accepted");
+      await room.picture("submitted");
+
+      // Other code has not been submitted, and a Run does not say otherwise.
+      await room.type("// another idea");
+      await room.until(() => submit("Submit").isVisible(), 5_000, "new code looks submitted");
+      await button("Run main.cpp on sample tests").click();
+      await room.until(says("Samples passed. A run is not a submission."), MINUTE, "no word");
     },
   },
   {

@@ -15,6 +15,23 @@ const WORDS: Record<string, string> = {
 export const RUN_FAILED_NOTE =
   "The judge could not finish this run. Nothing was submitted and nothing counts against you. Run your code again.";
 
+/** The headline of a Run that passed. "Accepted" is the word for a submission,
+ * and a candidate who reads it under a Run may never press Submit.
+ * `neverSubmitted` is only true once the list of attempts was read: telling
+ * someone who did submit otherwise could cost a needless second attempt. */
+export function runPassedTitle(run: {
+  customRun: boolean;
+  noSamples: boolean;
+  neverSubmitted: boolean;
+}) {
+  const passed = run.customRun
+    ? "Your tests passed."
+    : run.noSamples
+      ? "This run passed."
+      : "Samples passed.";
+  return `${passed} ${run.neverSubmitted ? "Not submitted yet." : "A run is not a submission."}`;
+}
+
 /**
  * `failureNote` is what to say when judging never completed: the server's own
  * sentence for a FAILED submission (`error_message`: it was not counted, submit

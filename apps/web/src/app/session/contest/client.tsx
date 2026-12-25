@@ -151,6 +151,9 @@ import {
   readRetryRecord,
   keptRetryRecord,
   replayDiffers,
+  shownOutcome,
+  submitMessageStatus,
+  type SubmitMessageOutcome,
   replayArmed,
   sendableDraft,
   SUBMIT_SWITCHED_MESSAGE,
@@ -1298,15 +1301,23 @@ export default function ContestPageClient() {
     if (isSubmitting && !prevSubmittingRef.current) setTerminalCollapsed(false);
     prevSubmittingRef.current = isSubmitting;
   }, [isSubmitting]);
-  type SubmissionFailure = { message: string; clearOnRun: boolean };
+  type SubmissionFailure = {
+    message: string;
+    clearOnRun: boolean;
+    outcome: SubmitMessageOutcome;
+  };
   const [submissionErrors, setSubmissionErrors] = useState<
     Record<string, SubmissionFailure | null>
   >({});
   const submissionFailure = submissionErrors[runQuestionKey] ?? null;
   const submissionError = submissionFailure?.message ?? null;
   // Async Submit handlers retain their original session/question key.
-  const setSubmissionError = (message: string | null, clearOnRun = false) => {
-    const error = message === null ? null : { message, clearOnRun };
+  const setSubmissionError = (
+    message: string | null,
+    clearOnRun = false,
+    outcome: SubmitMessageOutcome = "failed"
+  ) => {
+    const error = message === null ? null : { message, clearOnRun, outcome };
     setSubmissionErrors((previous) => ({ ...previous, [runQuestionKey]: error }));
   };
   // Timer expiry auto-submit overlay state.
@@ -3531,7 +3542,7 @@ export default function ContestPageClient() {
         // and that problem says so.
         if (!owned()) return;
         if (activeProblemRef.current !== qId) {
-          setSubmissionError(SUBMIT_SWITCHED_MESSAGE);
+          setSubmissionError(SUBMIT_SWITCHED_MESSAGE, false, "again");
           return;
         }
         // A full page may simply not reach back to the row: only a page with
@@ -3550,7 +3561,7 @@ export default function ContestPageClient() {
             }
             staleReplayConfirmedRef.current = null;
             setArmedReplay(null);
-            setSubmissionError(SUBMIT_EARLIER_SETTLED_MESSAGE);
+            setSubmissionError(SUBMIT_EARLIER_SETTLED_MESSAGE, false, "notice");
             return;
           }
           previousRequest = mint();
@@ -3577,11 +3588,11 @@ export default function ContestPageClient() {
           retryStore.removeItem(retryKey);
           if (!owned()) return;
           if (activeProblemRef.current !== qId) {
-            setSubmissionError(SUBMIT_SWITCHED_MESSAGE);
+            setSubmissionError(SUBMIT_SWITCHED_MESSAGE, false, "again");
             return;
           }
           earlierRowsShownRef.current[retryKey] = performance.now();
-          setSubmissionError(notice);
+          setSubmissionError(notice, false, "notice");
           return;
         }
         // Looked at: later presses of this problem are this page's own.
@@ -3598,12 +3609,12 @@ export default function ContestPageClient() {
       if (stale && (armed?.key !== request.idempotencyKey || armedReplay !== qId)) {
         staleReplayConfirmedRef.current = { key: request.idempotencyKey, at: performance.now() };
         setArmedReplay(qId);
-        setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
+        setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE, false, "again");
         return;
       }
       // Within a second of the announcement: a double click, not a decision.
       if (stale && armed && performance.now() - armed.at < 1000) {
-        setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE);
+        setSubmissionError(SUBMIT_STALE_CONFIRM_MESSAGE, false, "again");
         return;
       }
       // Any press past this point settles the announcement for this problem,
@@ -3670,7 +3681,11 @@ export default function ContestPageClient() {
           await new Promise((resume) => setTimeout(resume, submitRetryDelayMs(refused)));
           if (!owned()) return;
           if (activeProblemRef.current !== qId) {
-            setSubmissionError(submitRefusal(refused).message + (stale ? editorNote(true) : ""));
+            setSubmissionError(
+              submitRefusal(refused).message + (stale ? editorNote(true) : ""),
+              false,
+              "again"
+            );
             return;
           }
           try {
@@ -3720,14 +3735,23 @@ export default function ContestPageClient() {
               retryStore.setItem(retryKey, JSON.stringify({ acknowledged: true }));
             }
           }
-          setSubmissionError(refusal.message + (stale ? editorNote(!refusal.retireKey) : ""));
+          // A kept key is an open question that the next press settles.
+          setSubmissionError(
+            refusal.message + (stale ? editorNote(!refusal.retireKey) : ""),
+            false,
+            refusal.retireKey ? "failed" : "again"
+          );
           return;
         }
       }
       if (!owned()) return;
       // A success reply that names no row may still have created one (V-02).
       if (!isSubmitReceipt(created)) {
-        setSubmissionError(SUBMIT_UNKNOWN_MESSAGE + (stale ? editorNote(true) : ""));
+        setSubmissionError(
+          SUBMIT_UNKNOWN_MESSAGE + (stale ? editorNote(true) : ""),
+          false,
+          "again"
+        );
         return;
       }
 
@@ -3746,12 +3770,16 @@ export default function ContestPageClient() {
       }
       if (cleanupFailed)
         setSubmissionError(
-          "Submission accepted, but this device could not clear its retry record. A retry after restart may return this attempt; ask an invigilator if you need another."
+          "Submission accepted, but this device could not clear its retry record. A retry after restart may return this attempt; ask an invigilator if you need another.",
+          false,
+          { received: request }
         );
       else if (recoveredRetry || stale)
         setSubmissionError(
           "Confirmed an earlier submission request. Check the attempt list before submitting again." +
-            (stale ? editorNote(false) : "")
+            (stale ? editorNote(false) : ""),
+          false,
+          { received: request }
         );
       setSubmittedSources((prev) => ({
         ...prev,
@@ -3782,7 +3810,9 @@ export default function ContestPageClient() {
       }
     } catch (err: any) {
       setSubmissionError(
-        (err.message || "An unexpected error occurred.") + (stale ? editorNote(true) : "")
+        (err.message || "An unexpected error occurred.") + (stale ? editorNote(true) : ""),
+        false,
+        "again"
       );
       return;
     } finally {
@@ -6011,9 +6041,18 @@ export default function ContestPageClient() {
     hasUnsavedChanges: false,
   });
   // Submit button state = SUBMIT only (never autosave), see submit-button.ts.
+  const codeInEditor = () =>
+    sendableDraft(
+      toLanguageId(selectedLanguage),
+      currentCode,
+      currentQuestion?.multi_file_enabled
+        ? workspaceFromFiles(editorFiles, questionEntrypoints[currentQId] ?? "")
+        : null
+    );
   const submitButton = deriveSubmitButton({
     isSubmitting,
     submissionError,
+    outcome: shownOutcome(submissionFailure?.outcome, codeInEditor),
     hasSession: Boolean(sessionId),
     editorEmpty: isEditorEmpty,
     // No `submissionsListQId === currentQId` guard any more: the list is
@@ -6035,19 +6074,14 @@ export default function ContestPageClient() {
           acknowledgedSubmitKeysRef.current,
           submitKeyRef.current
         ),
-        sendableDraft(
-          toLanguageId(selectedLanguage),
-          currentCode,
-          currentQuestion?.multi_file_enabled
-            ? workspaceFromFiles(editorFiles, questionEntrypoints[currentQId] ?? "")
-            : null
-        )
+        codeInEditor()
       ),
   });
   const runStatusLabelMap: Record<RunVerdict, string> = {
     QUEUED: "Queued",
     RUNNING: "Running…",
-    AC: "Accepted",
+    // Never "Accepted": a Run is not a submission (see `runPassedTitle`).
+    AC: "Run finished",
     WA: "Wrong answer",
     TLE: "Too slow (time limit)",
     MLE: "Out of memory",
@@ -6064,6 +6098,8 @@ export default function ContestPageClient() {
     slice.attemptId && slice.result && !isPendingSubmissionStatus(slice.result.status)
       ? (testResults[slice.attemptId] ?? null)
       : null;
+  // A Run that passed is grey, not green: green reads as finished work.
+  const runTone = (status: RunVerdict) => (status === "AC" ? "RUN_FINISHED" : status);
   const runStatusFor = (slice: RunSlice) =>
     slice.error
       ? {
@@ -6087,12 +6123,12 @@ export default function ContestPageClient() {
         : slice.result
           ? {
               label: runStatusLabelMap[slice.result.status] ?? slice.result.status,
-              color: VERDICT_COLORS[slice.result.status] ?? "var(--color-text-secondary)",
+              color: VERDICT_COLORS[runTone(slice.result.status)] ?? "var(--color-text-secondary)",
               bg:
-                VERDICT_BG[slice.result.status] ??
+                VERDICT_BG[runTone(slice.result.status)] ??
                 "color-mix(in srgb, var(--color-text-secondary) 12%, transparent)",
               border:
-                VERDICT_BORDER[slice.result.status] ??
+                VERDICT_BORDER[runTone(slice.result.status)] ??
                 "color-mix(in srgb, var(--color-text-secondary) 30%, transparent)",
               icon:
                 slice.result.status === "QUEUED" || slice.result.status === "RUNNING"
@@ -6310,6 +6346,17 @@ export default function ContestPageClient() {
   );
   const historyKnown =
     submissionHistoryStatus === "available" || submissionHistoryStatus === "stale";
+  // A kept key means that a submission was sent and nobody confirmed it.
+  const attemptsKnown =
+    historyKnown &&
+    submissionFailure?.outcome !== "again" &&
+    !keptRetryRecord(
+      retryStore,
+      sessionId,
+      currentQId,
+      acknowledgedSubmitKeysRef.current,
+      submitKeyRef.current
+    );
   const showScores = classic.mode === "ioi" && historyKnown;
   const bestScores = useMemo(
     () =>
@@ -7225,6 +7272,7 @@ export default function ContestPageClient() {
                     isEditorEmpty={isEditorEmpty}
                     handleSubmitSolution={handleSubmitSolution}
                     submissionError={submissionError}
+                    submissionErrorStatus={submitMessageStatus(submissionFailure?.outcome)}
                     activeQ={activeQ}
                     activeFile={activeFile}
                     currentCode={currentCode}
@@ -7309,6 +7357,7 @@ export default function ContestPageClient() {
                     testResultFilter={testResultFilter}
                     setTestResultFilter={setTestResultFilter}
                     latestAttempt={latestAttempt}
+                    attemptsKnown={attemptsKnown}
                     latestAttemptTests={latestAttemptTests}
                     latestAttemptPending={latestAttemptPending}
                     latestAttemptPassed={latestAttemptPassed}

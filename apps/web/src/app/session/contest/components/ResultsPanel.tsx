@@ -8,6 +8,7 @@ import {
   candidateCheckFailed,
   pointsLabel,
   RUN_FAILED_NOTE,
+  runPassedTitle,
 } from "../result-summary";
 import { memoryLabel } from "../memory-label";
 import { outputText } from "../execution-output";
@@ -144,6 +145,7 @@ export function ResultsPanel({
   onJumpToCompilerError,
   stale,
   submitted = false,
+  neverSubmitted = false,
   outputOnly = false,
   customRun = false,
   examples,
@@ -174,6 +176,8 @@ export function ResultsPanel({
   /** A submission rather than a sample run. Only a submission is worth
    *  celebrating, a passing Run means two sample cases agreed. */
   submitted?: boolean;
+  /** Known to have no submission of this problem yet. */
+  neverSubmitted?: boolean;
   outputOnly?: boolean;
   customRun?: boolean;
   /** The problem's worked examples, as printed in the statement. The judge
@@ -274,11 +278,17 @@ export function ResultsPanel({
   const judgedCount = customRun ? rows.filter((row) => row.verdict).length : rows.length;
   // A Run with no sample tests: the hidden tests' verdict and nothing else.
   const hiddenRun = noSamples && !submitted && !customRun && judgedCount === 0;
-  const headline =
-    cpScoring && submitted && summary.tone === "failure"
-      ? withFailedTest(summary.title, rows)
-      : summary.title;
   const good = summary.tone === "success";
+  const headline =
+    good && !submitted
+      ? runPassedTitle({
+          customRun,
+          noSamples,
+          neverSubmitted,
+        })
+      : cpScoring && submitted && summary.tone === "failure"
+        ? withFailedTest(summary.title, rows)
+        : summary.title;
 
   // A broken rule is reported first and loudest, because partial credit is
   // already gone by the time a candidate reads anything else.
@@ -302,8 +312,11 @@ export function ResultsPanel({
           size="xl"
           weight="semibold"
           style={{
+            // Green is for an accepted submission; a Run is not finished work.
             color: good
-              ? "var(--color-success)"
+              ? submitted
+                ? "var(--color-success)"
+                : "var(--color-text-primary)"
               : summary.tone === "failure"
                 ? "var(--color-error)"
                 : "var(--color-text-secondary)",
