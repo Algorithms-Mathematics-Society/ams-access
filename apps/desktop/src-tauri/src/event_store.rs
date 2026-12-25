@@ -2074,6 +2074,41 @@ mod tests {
         assert!(text.contains("face_missing"), "the event itself survives");
     }
 
+    /// The hash of an event is made before it is written. Read back with another
+    /// last digit, an event that nobody touched would not fit its own hash.
+    #[test]
+    fn decimals_come_back_from_the_file_as_they_were() {
+        let fixture = Fixture::new();
+        let store = fixture.store("run");
+        let binding = binding("session");
+        // The same numbers at every run, most with 16 or 17 digits.
+        let mut state = 7_u64;
+        let numbers: Vec<f64> = (0..2000)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                (state >> 11) as f64 / (1_u64 << 53) as f64 * 1000.0
+            })
+            .collect();
+        let payload = json!({ "numbers": numbers });
+        let event = json!({"kind":"face","detail":"","ts":1,"payload":payload});
+        store
+            .append(Some(&binding), EventStream::Proctoring, &event)
+            .unwrap();
+        let body: Value = serde_json::from_slice(&pending(&store, &binding).body).unwrap();
+        let changed = body["events"][0]["evidence"]["numbers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(&numbers)
+            .filter(|(sent, number)| **sent != json!(number))
+            .count();
+        assert_eq!(changed, 0, "of {}", numbers.len());
+        let sent = &pending(&store, &binding).events[0]["evidence"];
+        assert_eq!(crate::payload_digest(sent), crate::payload_digest(&payload));
+    }
+
     /// The computer can lose power at any moment, so no event may be missing from
     /// the file even for an instant. Another reader watches it meanwhile.
     #[test]
