@@ -8,6 +8,7 @@ import { decideEntry, shouldRunChecks, blockedMessage } from "@/app/session/onbo
 import { invoke } from "@ams/api-client";
 import { getThemeColors, toPreflightPolicyItem } from "./utils";
 import { deriveContestantReadiness } from "./readiness-context";
+import { checkBlocksEntry } from "./readiness-blocking";
 import { Button } from "./ui-primitives";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Spinner } from "@astryxdesign/core/Spinner";
@@ -175,6 +176,7 @@ export function SessionReadinessModal({
               ? "allowed"
               : "blocked",
         entryWindowReason: entryWindow.reason,
+        blocks: (key) => checkBlocksEntry(key, activeReport, null),
       }),
     [readiness, activeReport, entryWindow.status, entryWindow.reason]
   );

@@ -10,9 +10,9 @@ import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Icon } from "@astryxdesign/core/Icon";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
-import type { ReadinessReport } from "@ams/api-client";
+import type { CheckKind, ReadinessReport } from "@ams/api-client";
 import { readinessCheckCopy } from "./utils";
-import { advisoryReportChecks } from "./readiness-advisories";
+import { readinessFindings } from "./readiness-advisories";
 import type { ReadinessState, ReadinessStatus, ContestantReadinessContext } from "./types";
 
 const checks = [
@@ -38,7 +38,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
   readiness: ReadinessState;
   report?: ReadinessReport | null;
   /** From `checkBlocksEntry`: a failed check keeps the candidate out. */
-  blocks?: (key: string) => boolean;
+  blocks: (key: string) => boolean;
   onSettingsRedirect: () => void;
   theme: "dark" | "light";
   onResolve?: (key: string) => void;
@@ -46,13 +46,17 @@ export const ReadinessWidget = memo(function ReadinessWidget({
   onPracticeRun?: () => void;
   platformNotice?: string;
 }) {
-  const failedChecks = checks.filter(([key]) => readiness[key] === "fail");
+  const { fixes, warnings } = readinessFindings(readiness, report, blocks);
+  const mustFix = new Set(fixes.map(({ key }) => key));
+  const failedChecks = checks.filter(([key]) => readiness[key] === "fail" && !mustFix.has(key));
+  const attentionCount = fixes.length + failedChecks.length;
   // Advisory: real results that do not stop the candidate entering. Without a
   // bucket of their own these matched nothing and disappeared from the panel
   // entirely, while the log underneath still reported them.
   const advisoryChecks = report ? [] : checks.filter(([key]) => readiness[key] === "warn");
-  const reportedAdvisories = advisoryReportChecks(report);
-  const unavailableChecks = checks.filter(([key]) => readiness[key] === "unavailable");
+  const unavailableChecks = checks.filter(
+    ([key]) => readiness[key] === "unavailable" && !mustFix.has(key)
+  );
   const pendingChecks = checks.filter(([key]) => readiness[key] === "checking");
   const passedChecks = checks.filter(([key]) => readiness[key] === "ok");
   const policyNeedsReview =
@@ -60,8 +64,8 @@ export const ReadinessWidget = memo(function ReadinessWidget({
     context?.status === "needs_action" ||
     context?.status === "advisory_warning";
   const summary =
-    failedChecks.length > 0
-      ? `${failedChecks.length} ${failedChecks.length === 1 ? "check needs" : "checks need"} attention`
+    attentionCount > 0
+      ? `${attentionCount} ${attentionCount === 1 ? "check needs" : "checks need"} attention`
       : pendingChecks.length > 0 || context?.status === "checking"
         ? "Checking your setup"
         : policyNeedsReview
@@ -93,15 +97,28 @@ export const ReadinessWidget = memo(function ReadinessWidget({
 
         {platformNotice && <Text role="status">{platformNotice}</Text>}
 
-        {failedChecks.length > 0 && (
+        {attentionCount > 0 && (
           <VStack as="section" gap={2} aria-label="Checks needing attention">
             <List density="compact" aria-label="Checks needing attention">
+              {fixes.map(({ key, kind, detail }) => (
+                <ReadinessItem
+                  key={kind}
+                  label={
+                    checks.find(([row]) => row === key)?.[1] ??
+                    readinessCheckCopy(kind as CheckKind).label
+                  }
+                  status="fail"
+                  detail={detail}
+                  theme={theme}
+                  onResolve={onResolve && key ? () => onResolve(key) : undefined}
+                />
+              ))}
               {failedChecks.map(([key, label]) => (
                 <ReadinessItem
                   key={key}
                   label={label}
                   status={readiness[key]}
-                  blocks={blocks?.(key)}
+                  blocks={false}
                   theme={theme}
                   onResolve={onResolve ? () => onResolve(key) : undefined}
                 />
@@ -110,11 +127,11 @@ export const ReadinessWidget = memo(function ReadinessWidget({
           </VStack>
         )}
 
-        {reportedAdvisories.length > 0 && (
+        {warnings.length > 0 && (
           <VStack as="section" gap={2} aria-label="Policy warnings">
             <Text type="supporting">Warnings to review</Text>
             <List density="compact" aria-label="Policy warnings">
-              {reportedAdvisories.map((check) => (
+              {warnings.map((check) => (
                 <ListItem
                   key={check.kind}
                   label={readinessCheckCopy(check.kind).label}
@@ -229,17 +246,20 @@ export const ReadinessItem = memo(function ReadinessItem({
   label,
   status,
   blocks = true,
+  detail,
   onResolve,
 }: {
   label: string;
   status: ReadinessStatus;
   /** A failed check only: false when it does not keep the candidate out. */
   blocks?: boolean;
+  /** What was found, for a check that has no guide to say it. */
+  detail?: string | null;
   theme: "dark" | "light";
   onResolve?: () => void;
 }) {
-  // Advisory rows open the same guide: a flagged app does not block entry,
-  // but the candidate still needs a way to see it and close it.
+  // Advisory rows open the same guide: they do not block entry, but the
+  // candidate still needs a way to see what was found and to fix it.
   // "Checking..." is only for a scan still running. A check this machine
   // cannot run says so instead of sitting at "Checking..." for ever with the
   // real failure visible in the log underneath it.
@@ -264,9 +284,13 @@ export const ReadinessItem = memo(function ReadinessItem({
           <Text>{label}</Text>
         </>
       }
-      description={<Text type="supporting">{statusLabel}</Text>}
+      description={
+        <Text type="supporting">{detail ? `${statusLabel}. ${detail}` : statusLabel}</Text>
+      }
       aria-label={
-        canResolve ? `Resolve ${label.toLowerCase()}: ${statusLabel}` : `${label}: ${statusLabel}`
+        canResolve
+          ? `Resolve ${label.toLowerCase()}: ${statusLabel}`
+          : `${label}: ${statusLabel}${detail ? `. ${detail}` : ""}`
       }
       onClick={canResolve ? onResolve : undefined}
       endContent={canResolve ? <Icon icon="chevronRight" size="sm" /> : undefined}

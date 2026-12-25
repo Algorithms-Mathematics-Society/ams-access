@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { approvalMessage, approvalLabel, acceptedRequestTime } from "./approval-feedback.ts";
 import { deriveContestantReadiness } from "./readiness-context.ts";
+import { readinessFindings } from "./readiness-advisories.ts";
 import { mergeResumeRequestIntoSession } from "./resume-polling.ts";
 
 function extract(path, names, bindings) {
@@ -246,7 +247,7 @@ test("readiness rows expose actual outcome visibly, not only in aria labels", ()
 });
 test("a failed check that does not keep the student out is a warning, and only that one", () => {
   const { ReadinessItem, ReadinessWidget } = component("./ReadinessPanel.tsx", {
-    "./readiness-advisories": { advisoryReportChecks: () => [] },
+    "./readiness-advisories": { readinessFindings },
   });
   const says = (props) => {
     const row = ReadinessItem({ label: "Microphone", status: "fail", onResolve() {}, ...props });
@@ -270,8 +271,8 @@ test("a failed check that does not keep the student out is a warning, and only t
   assert.deepEqual(
     rows.map(({ props }) => [props.label, props.blocks]),
     [
+      ["Restricted apps", undefined],
       ["Microphone", false],
-      ["Restricted apps", true],
     ]
   );
 });

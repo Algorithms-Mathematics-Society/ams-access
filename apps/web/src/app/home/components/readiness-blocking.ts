@@ -1,7 +1,7 @@
 import { sessionPolicy, type CheckKind, type ReadinessReport } from "@ams/api-client";
 import type { ReadinessState } from "./types";
 
-const KINDS: Record<keyof ReadinessState, CheckKind> = {
+export const CHECK_KINDS: Record<keyof ReadinessState, CheckKind> = {
   camera: "camera",
   mic: "microphone",
   network: "network",
@@ -27,19 +27,18 @@ const KINDS: Record<keyof ReadinessState, CheckKind> = {
  * what may block is not called a warning.
  */
 export function checkBlocksEntry(
+  /** A row on Home, or a check as the report names it. */
   key: string,
   report: Pick<ReadinessReport, "checks" | "policy_profile"> | null | undefined,
   platform: string | null | undefined
 ): boolean {
-  const kind = KINDS[key as keyof ReadinessState];
-  if (!kind) return true;
+  const kind = CHECK_KINDS[key as keyof ReadinessState] ?? key;
   const reported = report?.checks.find((check) => check.kind === kind);
   if (reported?.blocking || (reported?.required && reported.severity === "block")) return true;
   if (reported && report?.policy_profile === "strict_contest") return false;
   const known = platform && /^(windows|macos|linux)/i.test(platform);
-  return (known ? [platform] : ["windows", "macos", "linux"]).some((name) =>
-    sessionPolicy("strict_contest", name).checks.some(
-      (check) => check.kind === kind && check.required && check.severity === "block"
-    )
-  );
+  return (known ? [platform] : ["windows", "macos", "linux"]).some((name) => {
+    const rule = sessionPolicy("strict_contest", name).checks.find((check) => check.kind === kind);
+    return !rule || (rule.required && rule.severity === "block");
+  });
 }

@@ -24,8 +24,12 @@ import type {
   ActiveSession,
 } from "./types";
 import type { ReadinessReport } from "@ams/api-client";
+import { readinessFindings } from "./readiness-advisories.ts";
 
 export type EntryWindowStatus = "checking" | "allowed" | "blocked" | null;
+
+const NOT_ALL_VERIFIED =
+  "Some device checks have warnings or are not verified. The contest’s required checks still determine entry.";
 
 function pluralChecks(n: number) {
   return n === 1 ? "1 required check" : `${n} required checks`;
@@ -84,14 +88,10 @@ export function deriveContestantReadiness({
   entryWindowReason?: string | null;
   contest?: InvitedContest | null;
   activeSession?: Pick<ActiveSession, "contest_id" | "updated_at"> | null;
-  /** Whether a failed check keeps the candidate out. A report says so itself. */
+  /** From `checkBlocksEntry`: whether a failed check keeps the candidate out. */
   blocks?: (key: string) => boolean;
   now?: number;
 }): ContestantReadinessContext {
-  // Network is a real gating input again (the aa8f474 relaxation now lives in a
-  // flag-gated input mock, not a filter here). Count every required check.
-  const reportRequiredChecks = report?.required_checks ?? [];
-
   // ── 1. Still scanning ──────────────────────────────────────────
   const anyChecking = Object.values(readiness).some((s) => s === "checking");
   if (anyChecking || entryWindowStatus === "checking") {
@@ -105,25 +105,26 @@ export function deriveContestantReadiness({
 
   // ── 3. Derive from policy report when available ────────────────
   if (report) {
-    // The native decision is the gate. A required check that warned, or could
-    // not conclude, without blocking is what the report calls
-    // allowed_with_warnings: advisory, not something to fix in Settings.
-    const blocked = report.decision === "blocked";
-    const failedRequired = blocked
-      ? reportRequiredChecks.filter((c) => c.outcome !== "pass").length
-      : 0;
-    const failedOptional = (blocked ? report.optional_checks : report.checks).filter(
-      (c) => c.outcome !== "pass"
-    ).length;
+    // Not the report's decision alone: Home's own report has a baseline policy,
+    // which allows what setup refuses. A required check that warned, or could
+    // not conclude, without blocking stays advisory, not something to fix.
+    const { fixes, warningCount, undecided } = readinessFindings(readiness, report, blocks);
+    const failedRequired = fixes.length;
+    const failedOptional = warningCount;
 
     // Honor a hard policy block regardless of the per-check tally (a Blocked
     // decision must never be overridden by a passing check count). When the block
     // has no failing per-check (a server-side eligibility/window block), say so
-    // instead of a nonsensical "Fix 0 required checks".
-    if (report.decision === "blocked" && failedRequired === 0) {
+    // instead of a nonsensical "Fix 0 required checks". One whose check has passed
+    // since is not such a block.
+    if (
+      report.decision === "blocked" &&
+      failedRequired === 0 &&
+      report.required_checks.every((check) => check.outcome === "pass")
+    ) {
       return make("blocked_by_policy", "Entry is blocked by the contest policy.");
     }
-    if (report.decision === "blocked" || failedRequired > 0) {
+    if (failedRequired > 0) {
       return make(
         "needs_action",
         `Fix ${pluralChecks(failedRequired)} before entering.`,
@@ -132,6 +133,7 @@ export function deriveContestantReadiness({
       );
     }
 
+    if (undecided) return make("advisory_warning", NOT_ALL_VERIFIED, 0, failedOptional);
     if (failedOptional > 0) {
       const noun = failedOptional === 1 ? "advisory warning" : "advisory warnings";
       return make(
@@ -172,12 +174,7 @@ export function deriveContestantReadiness({
   const unverified = Object.values(readiness).filter((status) => status === "unavailable").length;
   const warnings = Object.values(readiness).filter((status) => status === "warn").length;
   if (unverified || warnings || advisory) {
-    return make(
-      "advisory_warning",
-      "Some device checks have warnings or are not verified. The contest’s required checks still determine entry.",
-      0,
-      warnings + unverified + advisory
-    );
+    return make("advisory_warning", NOT_ALL_VERIFIED, 0, warnings + unverified + advisory);
   }
 
   // All statuses ok, no report.

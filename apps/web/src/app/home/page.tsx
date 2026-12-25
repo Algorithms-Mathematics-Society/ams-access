@@ -102,7 +102,8 @@ import {
   setupAttemptId,
 } from "@/app/session/onboarding/setup-authorization";
 import { deriveContestantReadiness } from "./components/readiness-context";
-import { checkBlocksEntry } from "./components/readiness-blocking";
+import { CHECK_KINDS, checkBlocksEntry } from "./components/readiness-blocking";
+import { readinessFindings } from "./components/readiness-advisories";
 import { flushNativeEvents } from "@/lib/native-events";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 import type { HomeUpdateOffer as HomeOffer } from "@/components/AppUpdate";
@@ -358,12 +359,12 @@ export default function HomePage() {
           isLoading: false,
           error: null,
         });
-        // The readiness report is the verdict: it knows the contest policy
-        // (restricted apps are advisory on macOS) and the real keyboard
-        // permission. This scan only fills checks the report has not reached
-        // yet and refreshes what it measured, without changing severity,
-        // overwriting it made a row flip between "must fix" and advisory,
-        // and reported keyboard lockdown as passed without Accessibility.
+        // The readiness report is the verdict: it knows the policy it was made
+        // with and the real keyboard permission. This scan only fills checks the
+        // report has not reached yet and refreshes what it measured, without
+        // changing severity, and overwriting the report said that keyboard
+        // lockdown had passed without Accessibility. Whether a finding keeps the
+        // candidate out is `checkBlocksEntry`, not the status stored here.
         const supported =
           snapshot.platform &&
           (snapshot.platform.os === "linux" ||
@@ -406,6 +407,19 @@ export default function HomePage() {
       checkBlocksEntry(key, readinessReport, devicePlatform ?? telemetryQuery.platform?.os),
     [readinessReport, devicePlatform, telemetryQuery.platform?.os]
   );
+  const mustFix = useMemo(
+    () =>
+      new Set(readinessFindings(readiness, readinessReport, blocks).fixes.map(({ key }) => key)),
+    [readiness, readinessReport, blocks]
+  );
+  // For the guide, until a later scan has looked.
+  const reported = useMemo(() => {
+    const kind = CHECK_KINDS[activeResolveModal as keyof ReadinessState];
+    const check = readinessReport?.checks.find((item) => item.kind === kind);
+    return readinessReport && check && check.outcome !== "pass"
+      ? { detail: check.detail, at: readinessReport.generated_at_ms }
+      : null;
+  }, [activeResolveModal, readinessReport]);
   const contestantReadiness = useMemo(
     () =>
       deriveContestantReadiness({
@@ -1369,6 +1383,7 @@ export default function HomePage() {
             <DiagnosticsPanel
               onOpenSettings={() => setActiveNav("settings")}
               readiness={readiness}
+              mustFix={mustFix}
               telemetry={telemetryQuery}
               refreshTelemetry={refreshTelemetry}
             />
@@ -1416,6 +1431,7 @@ export default function HomePage() {
           onClose={() => setActiveResolveModal(null)}
           checkKey={activeResolveModal}
           advisory={!blocks(activeResolveModal)}
+          reported={reported}
           theme={theme}
           telemetry={telemetryQuery}
           onOpenSettings={() => {

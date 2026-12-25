@@ -16,11 +16,14 @@ import type { ReadinessState, ReadinessStatus, TelemetryQueryState } from "./typ
 
 export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   readiness,
+  mustFix,
   telemetry,
   refreshTelemetry,
   onOpenSettings,
 }: {
   readiness: ReadinessState;
+  /** The checks that Home says must be fixed. */
+  mustFix: ReadonlySet<string | undefined>;
   telemetry: TelemetryQueryState;
   refreshTelemetry: (force?: boolean, source?: string) => Promise<void>;
   onOpenSettings?: () => void;
@@ -63,10 +66,11 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   // `unknown` here means "no native result reached this panel at all", which
   // is distinct from the report's own `unavailable` ("this machine cannot run
   // the probe"). Both render the same way; only the first is this panel's.
+  const shown = (key: keyof ReadinessState) => (mustFix.has(key) ? "fail" : readiness[key]);
   const rows: { label: string; status: ReadinessStatus | "unknown"; detail: string }[] = [
     {
       label: "Camera access",
-      status: readiness.camera,
+      status: shown("camera"),
       detail:
         readiness.camera === "ok"
           ? "Camera access was available at the last check."
@@ -74,7 +78,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
     },
     {
       label: "Microphone access",
-      status: readiness.mic,
+      status: shown("mic"),
       detail:
         readiness.mic === "ok"
           ? "Microphone access was available at the last check."
@@ -82,12 +86,12 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
     },
     {
       label: "Keyboard support",
-      status: platformInfo ? readiness.keyboard : "unknown",
+      status: platformInfo ? shown("keyboard") : "unknown",
       detail: "Current readiness result; contest entry checks lockdown separately.",
     },
     {
       label: "Platform support",
-      status: platformInfo ? readiness.platform : "unknown",
+      status: platformInfo ? shown("platform") : "unknown",
       detail: platformInfo
         ? `${platformInfo.os} · ${platformInfo.arch}`
         : "No native platform result is available.",

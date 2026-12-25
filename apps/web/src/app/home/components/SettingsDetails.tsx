@@ -342,7 +342,9 @@ export function SettingsPermissions({
           <List hasDividers density="spacious" aria-label="Device access checks">
             <PermissionLine
               label="Camera"
-              status={readiness.camera}
+              // Home's scan opens the camera, so its warning is a result. It
+              // does not open the microphone.
+              status={readiness.camera === "warn" ? "fail" : readiness.camera}
               description="Used for the camera checks during a proctored contest."
             />
             <PermissionLine
