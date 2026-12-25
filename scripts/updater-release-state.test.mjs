@@ -105,8 +105,23 @@ test("the command tells the workflow what to do", () => {
   assert.deepEqual(command("before-build", [release(true, "latest.json")]), {
     status: 0,
     output: "update_manifest=true\n",
+    calls: [list],
+  });
+});
+
+test("before the files are replaced, the latest.json that names the old ones goes", () => {
+  const list = "api --paginate --slurp repos/owner/name/releases?per_page=100";
+  assert.deepEqual(command("before-files", [release(true, "latest.json")]), {
+    status: 0,
+    output: "",
     calls: [list, "api --method DELETE repos/owner/name/releases/assets/1"],
   });
+  for (const releases of [[], [release(true, "a.exe")], [release(false, "a.exe")]]) {
+    assert.deepEqual(command("before-files", releases), { status: 0, output: "", calls: [list] });
+  }
+  const published = command("before-files", [release(false, "latest.json")]);
+  assert.equal(published.status, 1);
+  assert.deepEqual(published.calls, [list]);
 });
 
 test("the command changes nothing when it refuses or GitHub does not answer", () => {

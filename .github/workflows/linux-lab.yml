@@ -1,0 +1,90 @@
+name: Linux lab
+
+# Starts the packaged Linux app, takes exams in it with a made-up exam server, and
+# checks that the computer is closed during the exam and as before after it, also after
+# a crash. ci.yml only builds the package. Too slow for every pull request, so it runs
+# at night and by hand, on the commit of a release before it is tagged.
+
+on:
+  schedule:
+    - cron: "17 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-lab-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    name: Linux app in the lab
+    timeout-minutes: 300
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Make room for the images and the build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      # Memory that the lab's camera hands over like a real one. Not a camera. Without
+      # it the camera scenario fails and says so, and the others run all the same.
+      - name: Load udmabuf
+        continue-on-error: true
+        run: |
+          sudo modprobe udmabuf || {
+            sudo sh scripts/ci-apt-update.sh
+            sudo timeout 600 apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe udmabuf
+          }
+          sudo chmod g+rw /dev/udmabuf
+
+      - name: Ubuntu 22.04
+        env:
+          UBUNTU: "22.04"
+        run: tests/linux-e2e/run.sh
+
+      # The same packages on the newer system, also when the older one has failed.
+      - name: Ubuntu 24.04
+        if: ${{ !cancelled() }}
+        env:
+          UBUNTU: "24.04"
+        run: |
+          mv tests/linux-e2e/results/evidence tests/linux-e2e/results/evidence-22.04 || true
+          tests/linux-e2e/run.sh
+
+      - name: Upload what was seen
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-lab
+          path: |
+            tests/linux-e2e/results/evidence*
+            tests/linux-e2e/results/packages/build.log
+          retention-days: 7
+
+  gnome:
+    runs-on: ubuntu-24.04
+    name: Exam on a GNOME desktop
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Make room for the images and the build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: The overview is closed and the exam comes back to the front
+        run: scripts/system-tests/gnome-overview/lab.sh
