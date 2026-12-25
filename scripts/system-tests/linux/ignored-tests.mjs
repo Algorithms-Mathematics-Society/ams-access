@@ -61,7 +61,11 @@ export const TESTS = [
   ["platform-rs", `${desktop}::the_topmost_window_is_seen_however_many_there_are`, OWN_DESKTOP],
   ["platform-rs", `${desktop}::the_window_a_desktop_draws_through_is_nothing`, OWN_DESKTOP],
   ["platform-rs", `${desktop}::an_exam_looks_at_the_desktop_and_tells_what_it_closed`, OWN_DESKTOP],
-  ["platform-rs", `${desktop}::leaving_the_exam_for_a_program_is_told_once_and_soon`, OWN_DESKTOP],
+  [
+    "platform-rs",
+    `${desktop}::leaving_the_exam_for_a_program_is_one_entry_and_told_soon`,
+    OWN_DESKTOP,
+  ],
   ["ams-access", "event_store::tests::a_disk_without_a_free_byte", SMALL_DISK],
 ];
 
