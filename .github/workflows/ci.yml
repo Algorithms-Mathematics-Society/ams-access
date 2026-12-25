@@ -299,24 +299,27 @@ jobs:
           cat "$RUNNER_TEMP/team-ui-server.log" >&2
           exit 1
 
+      # The one place that says where the browser tests find Playwright.
+      - name: Say where Playwright is
+        run: |
+          chromium="$(cd scripts/browser-tests && node -e 'console.log(require("playwright").chromium.executablePath())')"
+          {
+            echo "PLAYWRIGHT_MODULE=$PWD/scripts/browser-tests/node_modules/playwright/index.mjs"
+            echo "CHROMIUM_PATH=$chromium"
+          } >> "$GITHUB_ENV"
+
       - name: Run every team-round scene
         run: |
-          export PLAYWRIGHT_MODULE="$PWD/scripts/browser-tests/node_modules/playwright/index.mjs"
-          export CHROMIUM_PATH="$(cd scripts/browser-tests && node -e 'console.log(require("playwright").chromium.executablePath())')"
           export TEAM_UI_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui"
           node scripts/team-round-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT" --all
 
       # Needs no export: the statement code as it is, with its real libraries.
       - name: Check what a problem statement may put into the page
-        run: |
-          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs"
-          node scripts/statement-html-verify.mjs
+        run: node scripts/statement-html-verify.mjs
 
       # The same export, with a server that stops answering at a bad moment.
       - name: Run the exam room with a failing server
         run: |
-          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs"
-          export CHROMIUM_PATH="$(cd "$RUNNER_TEMP/pw" && node -e 'console.log(require("playwright").chromium.executablePath())')"
           export EXAM_ROOM_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/exam-room"
           node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
 

@@ -65,3 +65,21 @@ test("every test run ends by itself and names the test that hangs", () => {
     }
   }
 });
+
+test("the browser tests find Playwright where their job installs it", () => {
+  const steps = [...stepsOf(ci.get("team-round-ui"))];
+  const at = (text) => steps.findIndex(([, step]) => step.includes(text));
+  const names = steps.filter(([, step]) => /PLAYWRIGHT_MODULE|CHROMIUM_PATH/.test(step));
+  assert.deepEqual(
+    names.map(([name]) => name),
+    ["Say where Playwright is"],
+    "one place names it"
+  );
+  const folder = /PLAYWRIGHT_MODULE=\$PWD\/(.+)\/node_modules\//.exec(names[0][1])?.[1];
+  const installed = at(`${folder}/node_modules/.bin/playwright install`);
+  const said = at("PLAYWRIGHT_MODULE");
+  assert.ok(installed >= 0 && installed < said, "installed there, and before");
+  const users = steps.filter(([, step]) => /node scripts\/\S+-verify\.mjs/.test(step));
+  assert.equal(users.length, 3);
+  for (const [name] of users) assert.ok(steps.findIndex(([n]) => n === name) > said, name);
+});
