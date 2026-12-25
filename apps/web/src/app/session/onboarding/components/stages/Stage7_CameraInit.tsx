@@ -1,10 +1,11 @@
+import { HStack } from "@astryxdesign/core/HStack";
 import { VStack } from "@astryxdesign/core/VStack";
 import { Text } from "@astryxdesign/core/Text";
 import { Selector } from "@astryxdesign/core/Selector";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/app/home/components/ui-primitives";
 import { useTheme } from "@/lib/theme";
-import { Spinner, StageHeader, StatusBadge } from "../ui";
+import { revealFailure, Spinner, StageHeader, StatusBadge } from "../ui";
 import { SetupPermissionInfo } from "../SetupPermissionInfo";
 import { cameraSession } from "@/lib/camera-session";
 import { invoke } from "../../support";
@@ -59,6 +60,7 @@ export function Stage7_CameraInit({
     passTimerRef.current = null;
   };
   const videoRef = useRef<HTMLVideoElement>(null);
+  const failureRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -138,6 +140,10 @@ export function Stage7_CameraInit({
     return cancelPass;
   }, [phase, policy, onPass]);
 
+  useEffect(() => {
+    if (phase === "fail") revealFailure(failureRef.current);
+  }, [phase]);
+
   const selectCamera = async (deviceId: string) => {
     const generation = ++generationRef.current;
     completedRef.current = true;
@@ -196,11 +202,128 @@ export function Stage7_CameraInit({
 
   return (
     <VStack gap={5} width="100%">
-      <VStack gap={2}>
+      <VStack gap={phase === "fail" ? 4 : 2}>
         <StageHeader label="Set up your camera" />
-        <Text color="secondary">
-          Allow camera access when prompted. Use the preview to find a clear, well-lit position.
-        </Text>
+        {phase === "fail" && (
+          <VStack ref={failureRef} role="alert" gap={3} hAlign="start">
+            <Text
+              style={{
+                fontSize: "var(--font-size-base)",
+                fontFamily: "var(--font-family-body)",
+                color: "var(--color-error)",
+                lineHeight: 1.65,
+              }}
+            >
+              {error}
+              {stopped &&
+                " If no camera works, ask your invigilator. They can permit it, and you continue here."}
+            </Text>
+            {isWindows && permissionIssue && (
+              <Button
+                theme={theme}
+                variant="primary"
+                size="small"
+                onClick={() => {
+                  // One-click deep link into Windows Settings → Privacy → Camera,
+                  // the candidate never has to find the page themselves.
+                  void invoke("open_privacy_settings", { section: "camera" }).catch(() => {});
+                }}
+              >
+                Open Windows camera settings
+              </Button>
+            )}
+            {isMac && permissionIssue && (
+              <>
+                <HStack gap={3} wrap="wrap">
+                  <Button
+                    theme={theme}
+                    variant="primary"
+                    size="small"
+                    onClick={() => {
+                      void invoke("open_privacy_settings", { section: "camera" }).catch(() => {});
+                    }}
+                  >
+                    Open System Settings
+                  </Button>
+                  {onQuitAndReopen && (
+                    <Button
+                      theme={theme}
+                      variant="secondary"
+                      size="small"
+                      onClick={onQuitAndReopen}
+                    >
+                      Quit &amp; reopen AMS Access
+                    </Button>
+                  )}
+                </HStack>
+                <Text
+                  style={{
+                    fontSize: "var(--font-size-sm)",
+                    fontFamily: "var(--font-family-body)",
+                    color: "var(--color-text-secondary)",
+                    lineHeight: 1.6,
+                  }}
+                >
+                  After allowing camera access, macOS requires AMS Access to be quit and reopened
+                  before the change takes effect. Relaunch the app, then continue setup.
+                </Text>
+              </>
+            )}
+            <HStack gap={3} wrap="wrap">
+              {failureAction.decision === "warn" && (
+                <Button
+                  theme={theme}
+                  variant="secondary"
+                  size="small"
+                  onClick={() => {
+                    if (
+                      completedRef.current ||
+                      readinessAction(policyRef.current, "camera", "failure").decision !== "warn"
+                    )
+                      return;
+                    completedRef.current = true;
+                    generationRef.current += 1;
+                    cancelPass();
+                    onCameraReady(null);
+                    onWarn("Camera unavailable (" + errorCode + "): " + error);
+                  }}
+                >
+                  {overrideActive ? "Continue with organizer approval" : "Continue with warning"}
+                </Button>
+              )}
+              <Button
+                theme={theme}
+                variant="secondary"
+                size="small"
+                onClick={() => {
+                  generationRef.current += 1;
+                  completedRef.current = true;
+                  cancelPass();
+                  // A live-but-muted handle is reusable to ensure(), yet cannot deliver frames.
+                  // An explicit retry releases it so the next attempt opens the repaired camera.
+                  cameraSession.releaseVideo();
+                  setPhase("checking");
+                  setError(null);
+                  setPermissionIssue(false);
+                  setRetryKey((k) => k + 1);
+                }}
+              >
+                Try again
+              </Button>
+              {!isMac && process.env.NODE_ENV === "development" && (
+                <Button theme={theme} variant="secondary" size="small" onClick={onPass}>
+                  Skip (dev only)
+                </Button>
+              )}
+            </HStack>
+          </VStack>
+        )}
+        {/* When access was denied, the reason already says to allow it. */}
+        {!(phase === "fail" && permissionIssue) && (
+          <Text color="secondary">
+            Allow camera access when prompted. Use the preview to find a clear, well-lit position.
+          </Text>
+        )}
       </VStack>
 
       <SetupPermissionInfo kind="camera" />
@@ -254,9 +377,12 @@ export function Stage7_CameraInit({
       )}
       {cameraDevices.status === "empty" && (
         <VStack gap={2} hAlign="start">
-          <Text color="secondary">
-            No cameras were found. Connect a camera, then refresh the list.
-          </Text>
+          {/* The reason above says the same, unless a saved camera is the one missing. */}
+          {!(phase === "fail" && errorCode === "missing" && !preferredCamera) && (
+            <Text color="secondary">
+              No cameras were found. Connect a camera, then refresh the list.
+            </Text>
+          )}
           <Button theme={theme} variant="secondary" size="small" onClick={refreshCameras}>
             Refresh cameras
           </Button>
@@ -282,7 +408,7 @@ export function Stage7_CameraInit({
           alignSelf: "center",
           borderRadius: "var(--radius-sm)",
           background: "var(--color-background-surface)",
-          border: `var(--border-width) solid ${phase === "pass" ? "var(--color-border-green)" : phase === "fail" ? "var(--color-border-red)" : "var(--color-border)"}`,
+          border: `var(--border-width) solid ${phase === "pass" ? "var(--color-border-green)" : "var(--color-border)"}`,
           transition: "border-color var(--transition-slow)",
         }}
       >
@@ -311,16 +437,8 @@ export function Stage7_CameraInit({
               padding: "var(--spacing-4)",
             }}
           >
-            <Text
-              style={{
-                fontSize: "var(--font-size-sm)",
-                fontFamily: "var(--font-family-body)",
-                color: "var(--color-error)",
-                textAlign: "center",
-                lineHeight: 1.6,
-              }}
-            >
-              Camera needs attention
+            <Text type="supporting" color="secondary">
+              No camera picture
             </Text>
           </VStack>
         )}
@@ -330,121 +448,6 @@ export function Stage7_CameraInit({
         <StatusBadge status="checking" label="Requesting camera access..." />
       )}
       {phase === "pass" && <StatusBadge status="pass" label="Camera ready" />}
-      {phase === "fail" && (
-        <VStack
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            gap: "var(--spacing-4)",
-            maxWidth: "100%",
-          }}
-        >
-          <Text
-            style={{
-              fontSize: "var(--font-size-base)",
-              fontFamily: "var(--font-family-body)",
-              color: "var(--color-error)",
-              textAlign: "center",
-              lineHeight: 1.65,
-            }}
-          >
-            {error}
-            {stopped &&
-              " If no camera works, ask your invigilator. They can permit it, and you continue here."}
-          </Text>
-          {isWindows && permissionIssue && (
-            <Button
-              theme={theme}
-              variant="primary"
-              size="small"
-              onClick={() => {
-                // One-click deep link into Windows Settings → Privacy → Camera,
-                // the candidate never has to find the page themselves.
-                void invoke("open_privacy_settings", { section: "camera" }).catch(() => {});
-              }}
-            >
-              Open Windows camera settings
-            </Button>
-          )}
-          {isMac && permissionIssue && (
-            <>
-              <Button
-                theme={theme}
-                variant="primary"
-                size="small"
-                onClick={() => {
-                  void invoke("open_privacy_settings", { section: "camera" }).catch(() => {});
-                }}
-              >
-                Open System Settings
-              </Button>
-              {onQuitAndReopen && (
-                <Button theme={theme} variant="secondary" size="small" onClick={onQuitAndReopen}>
-                  Quit &amp; reopen AMS Access
-                </Button>
-              )}
-              <Text
-                style={{
-                  fontSize: "var(--font-size-sm)",
-                  fontFamily: "var(--font-family-body)",
-                  color: "var(--color-text-secondary)",
-                  textAlign: "center",
-                  lineHeight: 1.6,
-                }}
-              >
-                After allowing camera access, macOS requires AMS Access to be quit and reopened
-                before the change takes effect. Relaunch the app, then continue setup.
-              </Text>
-            </>
-          )}
-          {failureAction.decision === "warn" && (
-            <Button
-              theme={theme}
-              variant="secondary"
-              size="small"
-              onClick={() => {
-                if (
-                  completedRef.current ||
-                  readinessAction(policyRef.current, "camera", "failure").decision !== "warn"
-                )
-                  return;
-                completedRef.current = true;
-                generationRef.current += 1;
-                cancelPass();
-                onCameraReady(null);
-                onWarn("Camera unavailable (" + errorCode + "): " + error);
-              }}
-            >
-              {overrideActive ? "Continue with organizer approval" : "Continue with warning"}
-            </Button>
-          )}
-          <Button
-            theme={theme}
-            variant="secondary"
-            size="small"
-            onClick={() => {
-              generationRef.current += 1;
-              completedRef.current = true;
-              cancelPass();
-              // A live-but-muted handle is reusable to ensure(), yet cannot deliver frames.
-              // An explicit retry releases it so the next attempt opens the repaired camera.
-              cameraSession.releaseVideo();
-              setPhase("checking");
-              setError(null);
-              setPermissionIssue(false);
-              setRetryKey((k) => k + 1);
-            }}
-          >
-            Try again
-          </Button>
-          {!isMac && process.env.NODE_ENV === "development" && (
-            <Button theme={theme} variant="secondary" size="small" onClick={onPass}>
-              Skip (dev only)
-            </Button>
-          )}
-        </VStack>
-      )}
     </VStack>
   );
 }

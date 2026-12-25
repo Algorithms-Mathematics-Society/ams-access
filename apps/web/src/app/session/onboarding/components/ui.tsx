@@ -95,3 +95,13 @@ export function StatusBadge({ status, label }: { status: StageStatus; label: str
     </HStack>
   );
 }
+
+/** Why a step failed stands at its top, and the student may have scrolled down
+ * to the preview. The focus stays where they put it. */
+export function revealFailure(block: HTMLElement | null) {
+  if (!block) return;
+  const { top, bottom } = block.getBoundingClientRect();
+  if (top >= 0 && bottom <= window.innerHeight) return;
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  block.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
+}

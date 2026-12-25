@@ -122,90 +122,177 @@ test("retry stops the failed shared handle and the next scan opens a fresh camer
   session.release();
 });
 
-test("rendered camera stays unobscured while detector loads or needs review", () => {
-  let preview;
-  const statuses = [];
-  function find(node) {
-    if (
-      ts.isJsxElement(node) &&
-      node.openingElement.tagName.getText(ast) === "VStack" &&
-      node.children.some(
-        (child) => ts.isJsxSelfClosingElement(child) && child.tagName.getText(ast) === "CameraVideo"
-      )
-    )
-      preview = node;
-    if (
-      ts.isJsxExpression(node) &&
-      node.expression &&
-      ["!detectorReady && !reviewAvailable", "stageBlocked &&"].some((text) =>
-        node.expression.getText(ast).startsWith(text)
-      )
-    )
-      statuses.push(node.expression);
-    ts.forEachChild(node, find);
-  }
-  find(ast);
-  assert.ok(preview);
-  assert.equal(statuses.length, 2);
-  const jsx = `[${[preview, ...statuses].map((node) => node.getText(ast)).join(",")} ]`;
-  const rendered = ts.transpileModule(`const render = () => (${jsx});`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
-  }).outputText;
-  const React = {
-    createElement: (type, props, ...children) => ({
-      type,
-      props: props ?? {},
-      children: children.flat().filter(Boolean),
-    }),
+/** The real step with its state given, from top to bottom. */
+function step(state, props = { onFaceFallback() {} }) {
+  const attempt = source.slice(source.indexOf("function FaceCalibrationAttempt"));
+  const states = [...attempt.matchAll(/const \[(\w+), \w+\] =\s*useState/g)].map((m) => m[1]);
+  let index = null;
+  const jsx = (type, props) => ({ type, props });
+  const bindings = {
+    react: {
+      useState: (initial) => {
+        const name = index === null ? null : states[index++];
+        const start = typeof initial === "function" ? initial() : initial;
+        return [name in state ? state[name] : start, () => {}];
+      },
+      useRef: (current) => ({ current }),
+      useEffect() {},
+    },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "@/lib/camera-session": { cameraSession: { preferredVideoDevice: () => null } },
+    "@/lib/use-camera-devices": { useCameraDevices: () => ({ state: { devices: [] } }) },
+    "../../face-scan-attempt": { createFaceScanAttempt: () => ({ generation: 0 }) },
   };
-  for (const [detectorReady, reviewAvailable, stageBlocked, message] of [
-    [false, false, false, "Preparing face check"],
-    [false, true, true, "Face check needs review"],
-    [true, false, false, null],
+  const output = {};
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  }).outputText;
+  new Function("require", "exports", compiled)(
+    (name) => bindings[name] ?? new Proxy({}, { get: (_, key) => key }),
+    output
+  );
+  const inner = output.Stage8_FaceCalibration({ stream: null, ...props });
+  index = 0;
+  const tree = inner.type(inner.props);
+  assert.equal(index, states.length, "every state has its name");
+  const parts = [];
+  const walk = (node, within) => {
+    if (Array.isArray(node)) return node.forEach((child) => walk(child, within));
+    if (typeof node === "string" || typeof node === "number")
+      return parts.push({ text: String(node), within });
+    if (!node || typeof node !== "object") return;
+    const part = { ...node, within, text: node.props.label };
+    parts.push(part);
+    walk(node.props.children, [...within, part]);
+  };
+  walk(tree, []);
+  return parts;
+}
+const said = (parts) =>
+  parts
+    .map((part) => part.text ?? "")
+    .join(" ")
+    .replace(/\s+/g, " ");
+const STOPPED = { stageBlocked: true, reviewAvailable: true, scanState: "blocked" };
+
+test("rendered camera stays unobscured while detector loads or needs review", () => {
+  for (const [detectorReady, stopped, message, role] of [
+    [false, false, "Preparing face check", "status"],
+    [false, true, "Face detection is not working.", "alert"],
+    [true, false, null],
   ]) {
-    const scope = {
-      React,
-      VStack: "stack",
-      Text: "text",
-      CameraVideo: "video",
-      detectorReady,
-      reviewAvailable,
-      stageBlocked,
-      flash: false,
-      facePresent: false,
-      done: false,
-      qualityOk: false,
-      lostTracking: false,
-      videoRef: {},
-      overlayCanvasRef: {},
-      captureCanvasRef: {},
-    };
-    const render = new Function(...Object.keys(scope), `${rendered}; return render;`)(
-      ...Object.values(scope)
-    );
-    const [tile, ...status] = render();
-    const walk = (node) => (typeof node === "object" ? [node, ...node.children.flatMap(walk)] : []);
-    const previewElements = walk(tile);
-    assert.ok(previewElements.some((node) => node.type === "video"));
+    const parts = step({ detectorReady, ...(stopped && STOPPED) });
+    const video = parts.find((part) => part.type === "CameraVideo");
+    assert.ok(video);
+    const tile = video.within.at(-1);
     assert.equal(
-      previewElements.some(
-        (node) => node.props.style?.position === "absolute" && node.props.style?.background
+      parts.some(
+        (part) =>
+          part.within.includes(tile) &&
+          part.props?.style?.position === "absolute" &&
+          part.props.style.background
       ),
       false,
       "loading/review must never paint an opaque layer over the video"
     );
+    const live = parts.filter((part) => ["status", "alert"].includes(part.props?.role));
     if (message) {
-      const text = status
-        .flatMap(walk)
-        .flatMap((node) => node.children)
-        .filter((child) => typeof child === "string")
-        .join(" ");
-      assert.ok(text.includes(message));
-      assert.ok(
-        status
-          .flatMap(walk)
-          .some((node) => node.props.role === "status" && node.props["aria-live"] === "polite")
+      assert.deepEqual(
+        live.map((part) => part.props.role),
+        [role]
       );
-    } else assert.ok(status.every((node) => !node));
+      if (role === "status") assert.equal(live[0].props["aria-live"], "polite");
+      assert.ok(said(parts.filter((part) => part.within.includes(live[0]))).includes(message));
+    } else assert.equal(live.length, 0);
   }
+});
+
+test("a face scan that stopped says so once, above the preview, with the two ways on", () => {
+  // What was on the screen when it stopped must not stay beside the message.
+  const leftover = {
+    ...STOPPED,
+    guidance: "Please come back into frame",
+    runtimeNote: "Detector inference failed: fixture",
+    captureRejections: 5,
+    lostTracking: true,
+  };
+  for (const [cameraFailed, reason] of [
+    [false, "Face detection is not working."],
+    [true, "The camera is not working."],
+  ]) {
+    const parts = step({ ...leftover, cameraFailed });
+    const alert = parts.findIndex((part) => part.props?.role === "alert");
+    assert.ok(alert >= 0 && alert < parts.findIndex((part) => part.type === "CameraVideo"));
+    const inside = parts.filter((part) => part.within.includes(parts[alert]));
+    assert.equal(
+      said(inside).trim(),
+      `${reason} Try again, or continue and ask for an invigilator review. ` +
+        "Retry face scan Continue and ask for an invigilator review"
+    );
+    assert.doesNotMatch(
+      said(parts),
+      /SCANNING|\d ?%|Tracking|Progress|Preparing|needs review|come back|inference|not been verified/
+    );
+    assert.equal(said(parts).match(/Retry face scan/g).length, 1);
+
+    const alone = said(step({ ...leftover, cameraFailed }, {}));
+    assert.ok(alone.includes(`${reason} Try again.`));
+    assert.doesNotMatch(alone, /continue|invigilator/i, "no offer that nobody would take up");
+  }
+});
+
+test("only a reason of the camera blames the camera", () => {
+  const from = source.indexOf("function makeReviewAvailable(");
+  const body = source.slice(from, source.indexOf("\n  }\n", from) + 4);
+  const camera = [...source.matchAll(/makeReviewAvailable\(\s*generation,\s*[`"]([^`"]+)[`"]/g)]
+    .flatMap(([, reason]) =>
+      reason.startsWith("${") ? ["camera_acquisition_failed", "preview_failed"] : [reason]
+    )
+    .filter((reason) => {
+      let blamed;
+      const logged = [];
+      const scope = {
+        owns: () => true,
+        fallbackStartedRef: { current: false },
+        clearAttemptTimers() {},
+        reviewReasonRef: {},
+        invoke: async (_command, event) => logged.push(event),
+        reviewContext: () => ({}),
+        setCameraFailed: (value) => (blamed = value),
+      };
+      for (const [setter] of body.matchAll(/\bset[A-Z]\w+/g)) scope[setter] ??= () => {};
+      const compiled = ts.transpileModule(body, {}).outputText;
+      new Function(...Object.keys(scope), `${compiled}; return makeReviewAvailable;`)(
+        ...Object.values(scope)
+      )(1, reason);
+      assert.deepEqual(
+        [logged.length, logged[0].kind, logged[0].detail],
+        [1, "face_detection_fallback", reason]
+      );
+      return blamed;
+    });
+  assert.deepEqual([...new Set(camera)].sort(), [
+    "camera_acquisition_failed",
+    "camera_unavailable",
+    "preview_failed",
+  ]);
+});
+
+test("a scan that still runs after rejected captures keeps its display and offers a review", () => {
+  const running = {
+    detectorReady: true,
+    scanState: "ready",
+    runtimeNote: "Capture rejected: dark",
+  };
+  const text = said(step({ ...running, captureRejections: 3 }));
+  for (const part of ["SCANNING", "Progress", "Capture rejected: dark", "Retry face scan"])
+    assert.ok(text.includes(part), part);
+  assert.match(text, /Retry the scan or request a manual invigilator review\. The remaining/);
+  assert.match(text, /Continue and ask for an invigilator review/);
+  assert.doesNotMatch(text, /not working|proctor/);
+  assert.doesNotMatch(said(step({ ...running, captureRejections: 2 })), /Retry face scan/);
 });

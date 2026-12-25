@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { createCameraSession } from "../../../../../lib/camera-session.ts";
+import { missingCameraGuidance } from "../../../../../lib/camera-selection.ts";
+import { readinessAction } from "../../readiness-action.ts";
 
 const source = readFileSync(new URL("./Stage7_CameraInit.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
@@ -161,5 +163,169 @@ test("camera-stage automatic advance needs camera readiness, not Location access
     run();
     timer?.();
     assert.equal(passed, expected);
+  }
+});
+
+const compile = (text) =>
+  ts.transpileModule(text, {
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  }).outputText;
+const jsx = (type, props) => ({ type, props });
+const runtime = { jsx, jsxs: jsx, Fragment: "Fragment" };
+const names = (_, key) => key;
+
+/** The real step with its state given: everything on it, from top to bottom. */
+function step(state, props = {}, cameras = "empty") {
+  const states = [...source.matchAll(/const \[(\w+), \w+\] = useState/g)].map((m) => m[1]);
+  let index = 0;
+  const bindings = {
+    react: {
+      useState: (initial) => {
+        const name = states[index++];
+        const start = typeof initial === "function" ? initial() : initial;
+        return [name in state ? state[name] : start, () => {}];
+      },
+      useRef: (current) => ({ current }),
+      useEffect() {},
+    },
+    "react/jsx-runtime": runtime,
+    "@/lib/theme": { useTheme: () => ({ theme: "light" }) },
+    "@/lib/camera-session": { cameraSession: { preferredVideoDevice: () => null } },
+    "@/lib/use-camera-devices": {
+      useCameraDevices: () => ({ state: { devices: [], status: cameras }, refresh() {} }),
+    },
+    "@/lib/camera-selection": { isSavedCameraUnavailable: () => false },
+    "../../readiness-action": { readinessAction },
+    "../../use-waiver-watch": { useWaiverWatch() {} },
+  };
+  const output = {};
+  new Function("require", "exports", compile(source))(
+    (name) => bindings[name] ?? new Proxy({}, { get: names }),
+    output
+  );
+  const parts = [];
+  const walk = (node, alert) => {
+    if (Array.isArray(node)) return node.forEach((child) => walk(child, alert));
+    if (typeof node === "string") return parts.push({ text: node, alert });
+    if (!node || typeof node !== "object") return;
+    const inside = alert || node.props.role === "alert";
+    const part = { type: node.type, props: node.props, alert: inside };
+    parts.push(part);
+    if (node.type === "Button")
+      part.text = [node.props.children].flat().join("").replace("&amp;", "&");
+    else walk(node.props.children, inside);
+  };
+  walk(output.Stage7_CameraInit({ policy: null, platform: "linux", ...props }), false);
+  return parts;
+}
+const camera = (severity) => ({
+  checks: [{ kind: "camera", required: severity === "block", severity }],
+});
+const DENIED = "Camera access was denied. Allow camera access for AMS Access, then try again.";
+const denied = { phase: "fail", error: DENIED, errorCode: "denied", permissionIssue: true };
+const INTRO = /Allow camera access when prompted/;
+const has = (parts, text) => parts.filter((part) => part.text?.match(text)).length;
+
+test("a camera failure stands once, under the heading and above the camera list", () => {
+  const parts = step(denied);
+  const at = (is) => parts.findIndex(is);
+  const heading = at((part) => part.type === "StageHeader");
+  const alert = at((part) => part.props?.role === "alert");
+  const list = at((part) => part.type === "Selector");
+  assert.ok(heading >= 0 && heading < alert && alert < list, `${heading} ${alert} ${list}`);
+  assert.equal(parts.filter((part) => part.props?.role === "alert").length, 1);
+  assert.equal(has(parts, DENIED), 1);
+  assert.ok(parts.find((part) => part.text === DENIED).alert);
+  assert.equal(has(parts, /needs attention/), 0, "the empty preview says nothing about the reason");
+  assert.equal(
+    step({ phase: "checking" }).some((part) => part.props?.role === "alert"),
+    false
+  );
+});
+
+test("every way on after a camera failure is in that block, the most important first", () => {
+  const ways = (state, props) => {
+    const buttons = step({ ...denied, ...state }, props, "available").filter(
+      (part) => part.type === "Button"
+    );
+    assert.ok(buttons.every((part) => part.alert && typeof part.props.onClick === "function"));
+    return buttons.map((part) => part.text);
+  };
+  assert.deepEqual(ways(), ["Try again"]);
+  assert.deepEqual(ways({}, { platform: "windows", policy: camera("warning") }), [
+    "Open Windows camera settings",
+    "Continue with warning",
+    "Try again",
+  ]);
+  const mac = { platform: "macos", onQuitAndReopen() {}, overrideActive: true };
+  assert.deepEqual(ways({}, { ...mac, policy: camera("warning") }), [
+    "Open System Settings",
+    "Quit & reopen AMS Access",
+    "Continue with organizer approval",
+    "Try again",
+  ]);
+  assert.deepEqual(ways({}, { ...mac, policy: camera("block") }).slice(2), ["Try again"]);
+  assert.deepEqual(ways({ permissionIssue: false }, mac), ["Try again"]);
+  const relaunch = step(denied, mac).find((part) => part.text?.startsWith("After allowing camera"));
+  assert.ok(relaunch.alert);
+});
+
+test("a camera failure is not said a second time in other words", () => {
+  assert.equal(has(step({ phase: "checking" }), INTRO), 1);
+  assert.equal(has(step(denied), INTRO), 0, "the reason says to allow access");
+  const missing = { phase: "fail", errorCode: "missing", error: missingCameraGuidance(false) };
+  assert.equal(has(step(missing), /No cameras? (was|were) found/), 1);
+  assert.equal(has(step(missing), /^Refresh cameras$/), 1, "the list can still be refreshed");
+  const saved = { ...missing, error: missingCameraGuidance(true), preferredCamera: "usb" };
+  assert.equal(has(step(saved), /No cameras were found/), 1, "why there is no other to choose");
+});
+
+test("a failure comes into view when the student has scrolled away from it, without the focus", () => {
+  const ui = {};
+  new Function(
+    "require",
+    "exports",
+    compile(readFileSync(new URL("../ui.tsx", import.meta.url), "utf8"))
+  )((name) => (name === "react/jsx-runtime" ? runtime : new Proxy({}, { get: names })), ui);
+  const moved = (top, bottom, still = false) => {
+    const calls = [];
+    const window = globalThis.window;
+    globalThis.window = { innerHeight: 800, matchMedia: () => ({ matches: still }) };
+    try {
+      ui.revealFailure({
+        getBoundingClientRect: () => ({ top, bottom }),
+        scrollIntoView: (options) => calls.push(options),
+        focus: () => assert.fail("the focus must stay where the student put it"),
+      });
+    } finally {
+      globalThis.window = window;
+    }
+    return calls;
+  };
+  assert.deepEqual(moved(300, 420), [], "already in view");
+  assert.deepEqual(moved(-200, -80), [{ block: "start", behavior: "smooth" }]);
+  assert.deepEqual(moved(760, 880), [{ block: "start", behavior: "smooth" }]);
+  assert.deepEqual(moved(-200, -80, true), [{ block: "start", behavior: "auto" }]);
+  ui.revealFailure(null);
+
+  for (const [file, state, stopped] of [
+    ["./Stage7_CameraInit.tsx", "phase", ["fail"]],
+    ["./Stage8_FaceCalibration.tsx", "stopped", [true]],
+  ]) {
+    const text = readFileSync(new URL(file, import.meta.url), "utf8");
+    const [, effect, watched] = text.match(
+      /useEffect\((\(\) => \{\s*if \([^\n]*revealFailure[\s\S]*?\n  \}), \[(\w+)\]\)/
+    );
+    assert.equal(watched, state, `${file}: once for each failure`);
+    const shown = [];
+    const run = new Function(state, "revealFailure", "failureRef", "stoppedRef", `(${effect})()`);
+    for (const value of ["checking", "pass", false, ...stopped])
+      if (typeof value === typeof stopped[0])
+        run(value, (block) => shown.push(block), { current: "block" }, { current: "block" });
+    assert.deepEqual(shown, ["block"], file);
   }
 });

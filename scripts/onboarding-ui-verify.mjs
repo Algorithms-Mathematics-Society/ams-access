@@ -108,10 +108,13 @@ const stateNames = await statesOf("page.tsx", "OnboardingPage");
 async function setFixtureState(values, component = "OnboardingPage", names = stateNames) {
   return evaluate(`(()=>{
     let fiber=null;
-    for(const e of document.querySelectorAll('*')){const k=Object.keys(e).find(k=>k.startsWith('__reactFiber$'));if(!k)continue;let f=e[k];while(f){if(f.type?.name===${JSON.stringify(component)}||f.type?.displayName===${JSON.stringify(component)}){fiber=f;break}f=f.return}if(fiber)break}
-    if(!fiber)throw Error('Missing React fixture component '+${JSON.stringify(component)});
-    const hooks=[];for(let h=fiber.memoizedState;h;h=h.next)if(h.queue?.dispatch)hooks.push(h);
     const names=${JSON.stringify(names)},values=${JSON.stringify(values)};
+    const hooksOf=(f)=>{const hooks=[];if(typeof f.type==='function')for(let h=f.memoizedState;h;h=h.next)if(h.queue?.dispatch)hooks.push(h);return hooks};
+    const find=(is)=>{for(const e of document.querySelectorAll('*')){const k=Object.keys(e).find(k=>k.startsWith('__reactFiber$'));for(let f=k&&e[k];f;f=f.return)if(is(f))return f}return null};
+    // A finished build shortens the names: there the number of states tells which one it is.
+    fiber=find(f=>f.type?.name===${JSON.stringify(component)}||f.type?.displayName===${JSON.stringify(component)})??find(f=>hooksOf(f).length===names.length);
+    if(!fiber)throw Error('Missing React fixture component '+${JSON.stringify(component)});
+    const hooks=hooksOf(fiber);
     if(hooks.length!==names.length)throw Error('Fixture hook count mismatch '+hooks.length+' vs '+names.length);
     for(const [name,value] of Object.entries(values)){const i=names.indexOf(name);if(i<0)throw Error('Unknown state '+name);hooks[i].queue.dispatch(value)}
     return hooks.map((h,i)=>({name:names[i],type:typeof h.memoizedState}));
@@ -434,8 +437,14 @@ try {
       "[...document.querySelectorAll('button,input,video,canvas')].filter(e=>e.getClientRects().length).every(e=>{const r=e.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1})"
     );
   }
-  async function stage(number, extra = {}, route = "/session/onboarding/?mode=dry-run") {
-    await navigate(route, { ready: "document.body.innerText.includes('Begin setup')" });
+  async function stage(
+    number,
+    extra = {},
+    route = "/session/onboarding/?mode=dry-run",
+    { theme, before } = {}
+  ) {
+    await navigate(route, { theme, ready: "document.body.innerText.includes('Begin setup')" });
+    if (before) await evaluate(`void (()=>{${before}})()`);
     const results = Object.fromEntries(
       Array.from({ length: number - 1 }, (_, i) => [i + 1, "pass"])
     );
@@ -583,6 +592,120 @@ try {
     await capture(label);
     await contrastAudit("main *,[role=main] *", 8);
   }
+  // The camera and the face scan really fail here, through the browser's own
+  // calls. Why, and the way on, must stand in the first screen of a laptop.
+  const SCROLLED = "[...document.querySelectorAll('*')].filter(e=>e.scrollTop>0)";
+  const inScreen = (text) =>
+    `(()=>{const all=[...document.querySelectorAll('[data-onboarding-stage] *')].filter(e=>e.getClientRects().length&&e.textContent.includes(${JSON.stringify(text)})&&[...e.childNodes].some(n=>n.nodeType===3));if(all.length!==1)return false;const e=all[0].closest('button')??all[0],r=e.getBoundingClientRect();return r.top>=0&&r.left>=0&&r.bottom<=innerHeight&&r.right<=innerWidth&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`;
+  const refuse = (name) =>
+    `navigator.mediaDevices.getUserMedia=()=>Promise.reject(new DOMException('Fixture',${JSON.stringify(name)}))`;
+  const picture =
+    "navigator.mediaDevices.getUserMedia=async()=>{const c=document.createElement('canvas');c.width=640;c.height=480;const x=c.getContext('2d');setInterval(()=>{x.fillStyle='#456';x.fillRect(0,0,640,480)},50);return c.captureStream(20)};window.__TAURI__.core.invoke=(command)=>command==='verify_face_model_assets'?Promise.resolve({ok:false,error:'fixture'}):new Promise(()=>{})";
+  const CAMERA = 6;
+  const FACE = 7;
+  const REVIEW_TEXT = "Try again, or continue and ask for an invigilator review.";
+  const failures = [
+    ["camera-denied", CAMERA, refuse("NotAllowedError"), "Camera access was denied.", "Try again"],
+    [
+      "camera-denied-macos", // the longest way on
+      CAMERA,
+      refuse("NotAllowedError"),
+      "Camera access was denied.",
+      "Try again",
+      "Open System Settings",
+      "Quit & reopen AMS Access",
+    ],
+    ["camera-missing", CAMERA, refuse("NotFoundError"), "No camera was found.", "Try again"],
+    [
+      "face-detection-unavailable",
+      FACE,
+      picture,
+      `Face detection is not working. ${REVIEW_TEXT}`,
+      "Retry face scan",
+      "Continue and ask for an invigilator review",
+    ],
+    [
+      "face-camera-denied",
+      FACE,
+      refuse("NotAllowedError"),
+      `The camera is not working. ${REVIEW_TEXT}`,
+      "Retry face scan",
+      "Continue and ask for an invigilator review",
+    ],
+  ];
+  for (viewport of [
+    { width: 1280, height: 800 },
+    { width: 1366, height: 768 },
+  ]) {
+    await send("Emulation.setDeviceMetricsOverride", {
+      ...viewport,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    for (const theme of ["light", "dark"])
+      for (const [label, number, media, reason, retry, ...others] of failures) {
+        const platform = label.endsWith("macos") ? "macos" : "linux";
+        await stage(number, { platform }, undefined, { theme, before: media });
+        await until(
+          `[...document.querySelectorAll('[data-onboarding-stage] button')].some(b=>b.textContent.trim()===${JSON.stringify(retry)})`
+        );
+        await delay(700); // A smooth scroll would have ended.
+        await recordCheck(`${label}: nothing was scrolled`, `!${SCROLLED}.length`);
+        await capture(`${label}-${theme}`);
+        for (const text of [retry, reason, ...others])
+          await recordCheck(`${label}: "${text}" once, in the first screen`, inScreen(text));
+        await recordCheck(
+          `${label}: one alert holds them`,
+          `(()=>{const a=document.querySelectorAll('[data-onboarding-stage] [role=alert]');return a.length===1&&[${JSON.stringify(reason)},${JSON.stringify(retry)}].every(t=>a[0].textContent.includes(t))})()`
+        );
+        if (number === FACE)
+          await recordCheck(
+            `${label}: nothing says that the scan still runs`,
+            "!/SCANNING|\\d%|Tracking|Preparing|needs review|proctor/i.test(document.querySelector('[data-onboarding-stage]').innerText)"
+          );
+        await contrastAudit("[data-onboarding-stage] [role=alert] *", 2);
+      }
+  }
+  // The student has gone down to the preview when the failure arrives. In a
+  // short window, where the top of the step is then out of sight.
+  viewport = { width: 1280, height: 500 };
+  await send("Emulation.setDeviceMetricsOverride", {
+    ...viewport,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await stage(CAMERA, {}, undefined, {
+    before:
+      "navigator.mediaDevices.getUserMedia=()=>new Promise((_,reject)=>{window.__refuseCamera=()=>reject(new DOMException('Fixture','NotAllowedError'))})",
+  });
+  await until("window.__refuseCamera");
+  await evaluate(
+    "document.querySelector('[data-onboarding-stage] [role=combobox],[data-onboarding-stage] button').focus();window.__focused=document.activeElement;true"
+  );
+  await send("Input.dispatchMouseEvent", {
+    type: "mouseWheel",
+    x: viewport.width * 0.7,
+    y: viewport.height / 2,
+    deltaX: 0,
+    deltaY: 5000,
+  });
+  await delay(400);
+  await recordCheck("Student has scrolled down to the preview", `${SCROLLED}.length`);
+  await evaluate("window.__refuseCamera()");
+  await delay(1200);
+  for (const text of ["Camera access was denied.", "Try again"])
+    await recordCheck(`"${text}" comes into view after scrolling`, inScreen(text));
+  await recordCheck(
+    "The failure leaves the focus where it was",
+    "window.__focused!==document.body&&document.activeElement===window.__focused"
+  );
+  await capture("camera-denied-after-scrolling");
+  viewport = { width: 1280, height: 800 };
+  await send("Emulation.setDeviceMetricsOverride", {
+    ...viewport,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
   await stage(REVIEW, { results: {} });
   await recordCheck(
     "Missing final-review scans show a warning",
