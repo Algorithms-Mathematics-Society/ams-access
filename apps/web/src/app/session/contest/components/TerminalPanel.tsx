@@ -95,6 +95,8 @@ export interface TerminalPanelProps {
   testResultFilter: "all" | "failed" | "passed";
   setTestResultFilter: Dispatch<SetStateAction<"all" | "failed" | "passed">>;
   latestAttempt: SubmissionAttemptRecord | null;
+  /** The attempts were read and none is unconfirmed: a missing one means none. */
+  attemptsKnown: boolean;
   latestAttemptTests: any[] | null | undefined;
   latestAttemptPending: boolean;
   latestAttemptPassed: number;
@@ -170,6 +172,7 @@ export function TerminalPanel({
   testResultFilter,
   setTestResultFilter,
   latestAttempt,
+  attemptsKnown,
   latestAttemptTests,
   latestAttemptPending,
   latestAttemptPassed,
@@ -465,6 +468,7 @@ export function TerminalPanel({
                 memoryKb={showRun ? view.result?.memory_kb : latestAttempt?.memory_kb}
                 isRunning={showRun ? paneLive : submissionPending || latestAttemptPending}
                 submitted={!showRun}
+                neverSubmitted={attemptsKnown && !latestAttempt}
                 outputOnly={outputOnly}
                 customRun={custom}
                 progressLabel={
@@ -504,6 +508,7 @@ export function TerminalPanel({
                   noExamples: noSamples,
                   sampleTests: sampleTestCount,
                   cp: cpScoring !== null,
+                  attemptsKnown,
                 })}
                 onRunAsCustom={custom ? undefined : onRunSampleAsCustom}
               />

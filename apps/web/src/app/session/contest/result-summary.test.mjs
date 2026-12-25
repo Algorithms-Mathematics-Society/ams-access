@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   RUN_FAILED_NOTE,
+  runPassedTitle,
   resultSummary,
   candidateCheckFailed,
   pointsLabel,
@@ -70,7 +71,7 @@ const panelJs = ts.transpileModule(
     },
   }
 ).outputText;
-function renderedPanel(props) {
+function panelTree(props) {
   const jsx = (type, props) => ({ type, props });
   const context = {
     exports: {},
@@ -83,7 +84,13 @@ function renderedPanel(props) {
         };
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "../result-summary")
-        return { resultSummary, candidateCheckFailed, pointsLabel, RUN_FAILED_NOTE };
+        return {
+          resultSummary,
+          runPassedTitle,
+          candidateCheckFailed,
+          pointsLabel,
+          RUN_FAILED_NOTE,
+        };
       if (name === "../classic-scoring") return classicScoring;
       if (name === "../sample-join") return { sampleOrdinals: () => [], exampleFor: () => null };
       if (name === "../memory-label")
@@ -93,18 +100,20 @@ function renderedPanel(props) {
     },
   };
   vm.runInNewContext(panelJs, context);
-  const tree = context.exports.ResultsPanel({
+  return context.exports.ResultsPanel({
     tests: [],
     emptyHint: "Nothing submitted",
     ...props,
   });
+}
+function renderedPanel(props) {
   function text(node) {
     if (node == null || typeof node === "boolean") return "";
     if (Array.isArray(node)) return node.map(text).join(" ");
     if (typeof node === "object") return text(node.props?.children);
     return String(node);
   }
-  return text(tree);
+  return text(panelTree(props));
 }
 test("actual panel keeps zero-row judge failures visible", () => {
   const text = renderedPanel({ verdict: "FAILED" });
@@ -271,4 +280,34 @@ test("a no-sample Run says it was checked against the hidden tests and is not a 
   // A submission is never described as a Run.
   const submitted = renderedPanel({ verdict: "AC", submitted: true, tests: [], noSamples: true });
   assert.doesNotMatch(submitted, /not a submission/);
+});
+
+// "Accepted" under a Run: a candidate stopped there and never pressed Submit.
+test("a Run that passed is never called accepted, nor shown in green", () => {
+  const says = (props) => renderedPanel({ verdict: "AC", tests: [], ...props });
+  const cases = [
+    [{ neverSubmitted: true }, "Samples passed. Not submitted yet."],
+    [{ neverSubmitted: true, customRun: true }, "Your tests passed. Not submitted yet."],
+    [{ neverSubmitted: true, noSamples: true }, "This run passed. Not submitted yet."],
+    // Submitted before, or the attempts could not be read: no claim about it.
+    [{}, "Samples passed. A run is not a submission."],
+  ];
+  for (const [props, headline] of cases) {
+    const text = says(props);
+    assert.ok(text.includes(headline), `${headline} in ${text}`);
+    assert.doesNotMatch(text, /Accepted/);
+    const drawn = JSON.stringify(panelTree({ verdict: "AC", ...props }));
+    assert.doesNotMatch(drawn, /color-success/);
+  }
+  const submitted = says({ submitted: true });
+  assert.match(submitted, /Accepted/);
+  assert.match(JSON.stringify(panelTree({ verdict: "AC", submitted: true })), /color-success/);
+  assert.doesNotMatch(submitted, /Not submitted|not a submission/);
+});
+
+test("the room words a passed Run without a verdict and in grey", () => {
+  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  assert.match(client, /runStatusLabelMap[^}]*AC: "Run finished"/);
+  assert.equal(client.match(/VERDICT_(COLORS|BG|BORDER)\[runTone\(/g)?.length, 3);
+  assert.doesNotMatch(client, /VERDICT_(COLORS|BG|BORDER)\[slice/);
 });

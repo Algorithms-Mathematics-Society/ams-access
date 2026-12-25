@@ -21,16 +21,26 @@ const allStates = () => {
       for (const hasSession of BOOLS)
         for (const editorEmpty of BOOLS)
           for (const judgingPending of BOOLS)
-            out.push({ isSubmitting, submissionError, hasSession, editorEmpty, judgingPending });
+            for (const outcome of [undefined, "failed", "again", "notice", "received"])
+              out.push({
+                isSubmitting,
+                submissionError,
+                outcome,
+                hasSession,
+                editorEmpty,
+                judgingPending,
+              });
   return out;
 };
 
-test("label set is exactly {Submit, Submitting, Judging…, Submit Failed, Send earlier code again}, never a save label", () => {
+test("the label set is fixed and never a save label", () => {
   const allowed = new Set([
     "Submit",
     "Submitting",
     "Judging…",
     "Submit Failed",
+    "Submit again",
+    "Submitted",
     "Send earlier code again",
   ]);
   for (const s of allStates()) {
@@ -48,6 +58,21 @@ test("precedence: isSubmitting wins over submissionError; error shows Submit Fai
   assert.equal(deriveSubmitButton(S({ submissionError: "x" })).label, "Submit Failed");
 });
 
+test("only a failed press is called failed", () => {
+  const label = (outcome) => deriveSubmitButton(S({ submissionError: "x", outcome })).label;
+  assert.equal(label("failed"), "Submit Failed");
+  assert.equal(label("again"), "Submit again");
+  assert.equal(label("notice"), "Submit");
+  assert.equal(label("received"), "Submitted");
+  // Without a message there is no outcome to show.
+  assert.equal(deriveSubmitButton(S({ outcome: "received" })).label, "Submit");
+  assert.equal(
+    deriveSubmitButton(S({ submissionError: "x", outcome: "received", judgingPending: true }))
+      .label,
+    "Judging…"
+  );
+});
+
 test("precedence: isSubmitting wins over judgingPending", () => {
   assert.equal(
     deriveSubmitButton(S({ isSubmitting: true, judgingPending: true })).label,
@@ -62,7 +87,7 @@ test("precedence: judgingPending wins over submissionError", () => {
   );
 });
 
-test("disabled ⇔ isSubmitting || judgingPending || !hasSession || editorEmpty (all 32 combos)", () => {
+test("disabled ⇔ isSubmitting || judgingPending || !hasSession || editorEmpty (every combination)", () => {
   for (const s of allStates()) {
     const expected = s.isSubmitting || s.judgingPending || !s.hasSession || s.editorEmpty;
     assert.equal(deriveSubmitButton(s).disabled, expected, JSON.stringify(s));

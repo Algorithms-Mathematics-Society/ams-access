@@ -23,6 +23,8 @@ import {
   keptRetryRecord,
   replayArmed,
   sendableDraft,
+  shownOutcome,
+  submitMessageStatus,
   SUBMIT_SWITCHED_MESSAGE,
   SUBMIT_EARLIER_SETTLED_MESSAGE,
   isUiBlockingPending,
@@ -142,8 +144,9 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
       removeItem: (key) => shared.store.delete(key),
     },
     setIsSubmitting: () => {},
-    setSubmissionError: (error) => {
+    setSubmissionError: (error, _clearOnRun, outcome = "failed") => {
       state.error = error;
+      state.outcome = outcome;
     },
     setSubmittedSources: (update) => {
       state.sources = update(state.sources ?? {});
@@ -2020,7 +2023,7 @@ test("a late reply for A records A's result and leaves other presses' state alon
 
 // The Submit button as the room renders it, from the same state the handler
 // reads. Extracted from client.tsx so the label tested is the label shown.
-const buttonFrom = client.indexOf("  const submitButton = deriveSubmitButton({");
+const buttonFrom = client.indexOf("  const codeInEditor = () =>");
 const buttonTo = client.indexOf("\n  });", buttonFrom) + "\n  });".length;
 assert.ok(buttonFrom >= 0 && buttonTo > buttonFrom);
 const buttonSource = ts.transpileModule(`${client.slice(buttonFrom, buttonTo)}\nsubmitButton;`, {
@@ -2039,6 +2042,8 @@ function shownLabel(f) {
     serverNow: () => 0,
     isSubmitting: false,
     submissionError: s.error ?? null,
+    submissionFailure: s.error ? { outcome: s.outcome } : null,
+    shownOutcome,
     sessionId: s.sessionId,
     isEditorEmpty: false,
     submissionsList: [],
@@ -2057,6 +2062,49 @@ function shownLabel(f) {
   }).label;
 }
 const ARMED = "Send earlier code again";
+
+// The button said "Submit Failed" for every message, also when the server had
+// the code. A candidate who reads that submits again, or gives the problem up.
+test("the button tells a lost reply from a received submission", async () => {
+  const f = fixture();
+  await f.submit();
+  assert.equal(f.accepted.size, 1, "the server has it, the reply was lost");
+  assert.equal(shownLabel(f), "Submit again");
+  assert.equal(submitMessageStatus(f.state.outcome), "warning");
+
+  f.state.loseResponse = false;
+  await f.submit();
+  assert.equal(f.accepted.size, 1, "not counted twice");
+  assert.match(f.state.error, /Confirmed an earlier submission request/);
+  assert.equal(shownLabel(f), "Submitted");
+  assert.equal(submitMessageStatus(f.state.outcome), "info");
+
+  // Other code in the editor has not been submitted by anyone.
+  f.state.editorFiles = [{ id: "main", content: "a better answer" }];
+  assert.equal(shownLabel(f), "Submit");
+});
+
+test("earlier code that arrived does not make the editor's code look submitted", async () => {
+  const f = fixture();
+  await f.submit();
+  f.state.editorFiles = [{ id: "main", content: "a better answer" }];
+  await f.submit();
+  assert.equal(shownLabel(f), ARMED);
+  f.state.loseResponse = false;
+  await f.submit();
+  assert.match(f.state.error, /The code now in the editor was not submitted\. Press Submit/);
+  assert.equal(shownLabel(f), "Submit");
+});
+
+test("a submission the server turned down still says that it failed", async () => {
+  const f = fixture();
+  f.state.submitSolution = async () => {
+    throw Object.assign(new f.state.ProctorApiError("Too large"), { status: 413 });
+  };
+  await f.submit();
+  assert.equal(shownLabel(f), "Submit Failed");
+  assert.equal(submitMessageStatus(f.state.outcome), "error");
+});
 
 // Review of 39743e4, PROBE D5: A's reply is lost and its key kept; the
 // candidate edits A and is told the earlier code will be sent again; submits

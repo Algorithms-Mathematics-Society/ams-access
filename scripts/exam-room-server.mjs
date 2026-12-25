@@ -31,6 +31,7 @@ function nameOf(method, path) {
   if (path === `/sessions/${SESSION}/drafts`) return "drafts";
   if (path.startsWith(`/sessions/${SESSION}/drafts/`)) return "draft";
   if (path.startsWith(`/sessions/${SESSION}/submissions`)) return "submissions";
+  if (path.startsWith(`/sessions/${SESSION}/runs`)) return "runs";
   if (path === `/sessions/${SESSION}/identity-photo`) return "photo";
   return `${method} ${path}`;
 }
@@ -45,6 +46,9 @@ export class ExamServer {
   waivers = [];
   /** Every event that reached staff. */
   events = [];
+  /** Every submission, newest first. All code here is right. */
+  submissions = [];
+  #runs = [];
   /** Every photo, and the server time it came at. */
   photos = [];
   /** Requests this server does not know: a gap in this fixture. */
@@ -76,7 +80,7 @@ export class ExamServer {
     // Only solo rounds here.
     if (name === "team")
       return { status: 404, body: { detail: "this contest is not a team round" } };
-    const reply = this.#reply(name, path, body);
+    const reply = this.#reply(name, path, body, method);
     if (reply) return { status: 200, body: reply };
     this.unknown.add(name);
     return { status: 503, body: { detail: "No fixture for this request" } };
@@ -158,7 +162,33 @@ export class ExamServer {
     }));
   }
 
-  #reply(name, path, body) {
+  /** What the judge says about this code: every test passes. */
+  #judged(body, uid) {
+    return {
+      uid,
+      problem_label: body.problem_label,
+      language: body.language,
+      status: "completed",
+      created_at: iso(this.now),
+      verdict: "AC",
+      score: 100,
+      passed_count: 1,
+      total_count: 1,
+      max_runtime_ms: 12,
+      max_memory_kb: 4096,
+      compile_output: "",
+      testcases: [{ testcase_no: 1, kind: "io", verdict: "AC", runtime_ms: 12, memory_kb: 4096 }],
+    };
+  }
+  /** As in ams-api: one key makes one submission, however often it is sent. */
+  submit(body) {
+    const uid = `submission-${body.idempotency_key}`;
+    const known = this.submissions.find((row) => row.uid === uid);
+    if (!known) this.submissions.unshift(this.#judged(body, uid));
+    return known ?? this.submissions[0];
+  }
+
+  #reply(name, path, body, method) {
     switch (name) {
       case "paper":
         return {
@@ -171,8 +201,12 @@ export class ExamServer {
         return { problem: this.#problem(path.split("/").at(-1)) };
       case "contests":
       case "announcements":
-      case "submissions":
         return [];
+      case "submissions":
+        return method === "POST" ? this.submit(body) : this.submissions;
+      case "runs":
+        if (method === "POST") this.#runs.push(this.#judged(body, `run-${this.#runs.length + 1}`));
+        return this.#runs.at(-1);
       case "waivers":
         return this.waivers;
       case "reference":

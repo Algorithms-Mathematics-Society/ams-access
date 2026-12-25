@@ -1,5 +1,6 @@
 import { jitteredDelayMs } from "../../../lib/retry-jitter.ts";
 import { sourceWorkspaceError, type SourceWorkspace } from "./source-workspace.ts";
+import type { SubmitOutcome } from "./submit-button.ts";
 
 export type RunVerdict =
   | "QUEUED"
@@ -336,6 +337,27 @@ export function replayDiffers(kept: SendableDraft, draft: SendableDraft): boolea
     JSON.stringify(kept.sourceFiles ?? null) !== JSON.stringify(draft.sourceFiles ?? null) ||
     kept.entrypoint !== draft.entrypoint
   );
+}
+
+/** What a Submit message says about the code: `received` carries the code the
+ * exam server has, which may not be the code in the editor. */
+export type SubmitMessageOutcome = Exclude<SubmitOutcome, "received"> | { received: SendableDraft };
+
+/** The outcome for the button. "Submitted" is only true of the code that was
+ * received: with other code in the editor there is something left to submit. */
+export function shownOutcome(
+  outcome: SubmitMessageOutcome | undefined,
+  editorDraft: () => SendableDraft
+): SubmitOutcome {
+  if (!outcome) return "failed";
+  if (typeof outcome === "string") return outcome;
+  return replayDiffers(outcome.received, editorDraft()) ? "notice" : "received";
+}
+
+/** The colour of the message above the editor. */
+export function submitMessageStatus(outcome: SubmitMessageOutcome | undefined) {
+  if (!outcome || outcome === "failed") return "error";
+  return outcome === "again" ? "warning" : "info";
 }
 
 /** Whether the next press replays `kept` once its announcement is on screen:

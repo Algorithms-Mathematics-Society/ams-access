@@ -11,6 +11,7 @@ export function emptyRunHint({
   noExamples,
   sampleTests,
   cp = false,
+  attemptsKnown = true,
 }: {
   custom: boolean;
   showRun: boolean;
@@ -20,9 +21,14 @@ export function emptyRunHint({
   sampleTests: number;
   /** A Polygon problem: with no sample tests, cp-judge runs test 1 only. */
   cp?: boolean;
+  /** False while a submission may exist that this list does not show. */
+  attemptsKnown?: boolean;
 }): string {
   if (custom) return "Run your custom cases to see their output.";
-  if (!showRun) return "Nothing submitted for this problem yet.";
+  if (!showRun)
+    return attemptsKnown
+      ? "Nothing submitted for this problem yet."
+      : "No submission of this problem is confirmed yet.";
   if (!noExamples) return "Run your code to check it against the sample cases.";
   if (sampleTests > 0)
     return "This problem shows no examples. Run checks your code against its sample tests and is not a submission; Submit to score.";
