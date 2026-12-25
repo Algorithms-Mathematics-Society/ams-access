@@ -135,6 +135,10 @@ change them. In the workflows, checked by `scripts/workflow-rules.test.mjs` in C
 - Release builds use no cache. What an earlier run left behind cannot get into an
   installer. A build therefore takes some minutes longer than in CI.
 
+The settings of the repository and the organization belong to this as well. They are
+the owner's, and the owner has the list. A new job in `ci.yml` has to become a
+required check there.
+
 ## In-app updates
 
 **The candidate starts every update, and none is possible between the start of

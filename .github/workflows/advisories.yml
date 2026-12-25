@@ -13,6 +13,7 @@ on:
       - "**/Cargo.lock"
       - pnpm-lock.yaml
       - scripts/updater-signer/package-lock.json
+      - scripts/browser-tests/package-lock.json
       - scripts/check-advisories*.mjs
       - scripts/accepted-advisories.json
       - .github/workflows/advisories.yml
@@ -67,7 +68,9 @@ jobs:
           out="$RUNNER_TEMP/advisories"
           mkdir "$out"
           pnpm audit --json > "$out/pnpm.json" || true
-          npm audit --package-lock-only --json --prefix scripts/updater-signer > "$out/npm.json" || true
+          for tool in updater-signer browser-tests; do
+            npm audit --package-lock-only --json --prefix "scripts/$tool" > "$out/$tool.json" || true
+          done
           "$RUNNER_TEMP/cargo-audit" audit --json --file Cargo.lock > "$out/cargo.json" || true
           "$RUNNER_TEMP/cargo-audit" audit --json \
             --file packages/linux-voice-worker/Cargo.lock > "$out/voice-worker.json" || true
