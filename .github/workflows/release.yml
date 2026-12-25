@@ -208,6 +208,12 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
+      # Before anything builds: a later cargo command would quietly bring a stale
+      # Cargo.lock up to date, with other versions than the ones that were tested.
+      - name: Cargo.lock is current
+        shell: bash
+        run: cargo metadata --locked --format-version 1 >/dev/null
+
       - name: Install Linux system deps
         if: matrix.platform == 'ubuntu-22.04'
         run: |

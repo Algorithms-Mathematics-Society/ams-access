@@ -53,6 +53,24 @@ test("one action is the same commit everywhere", () => {
   }
 });
 
+test("nothing is built before Cargo.lock is known to be current", () => {
+  let builders = 0;
+  for (const file of workflows.keys()) {
+    for (const [name, job] of jobsOf(workflows.get(file))) {
+      const steps = stepTextsOf(job);
+      const setup = steps.findIndex((step) => step.includes("uses: dtolnay/rust-toolchain@"));
+      if (setup < 0) {
+        assert.doesNotMatch(job, /\bcargo (build|test)\b|tauri build/, `${file} ${name}`);
+        continue;
+      }
+      builders++;
+      // Cargo keeps to a current file. Only with a stale one it takes other versions.
+      assert.match(steps[setup + 1], /^ {8}run: cargo metadata --locked /m, `${file} ${name}`);
+    }
+  }
+  assert.ok(builders >= 5, "the jobs that build were not found");
+});
+
 test("a workflow may only read, except the jobs named here", () => {
   for (const file of workflows.keys()) {
     const [top] = text(file).split(/^jobs:\n/m);

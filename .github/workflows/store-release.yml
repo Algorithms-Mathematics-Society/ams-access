@@ -34,6 +34,12 @@ jobs:
         with:
           toolchain: stable
 
+      # Before anything builds: a later cargo command would quietly bring a stale
+      # Cargo.lock up to date, with other versions than the ones that were tested.
+      - name: Cargo.lock is current
+        shell: bash
+        run: cargo metadata --locked --format-version 1 >/dev/null
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
