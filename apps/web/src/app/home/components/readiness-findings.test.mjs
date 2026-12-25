@@ -334,10 +334,25 @@ test("the Device page and Settings do not say less than Home about the camera", 
     nodes(tree.find((node) => node.type === "ListItem").props.label).find(
       (node) => node.type === "Token"
     ).props.label;
-  const refused = all(["camera"]);
+  // A finding without a row of its own, such as an extra display, has no key.
+  const refused = all(["camera", undefined]);
   assert.equal(title(refused), "1 item needs attention");
   assert.equal(camera(refused), "Needs attention");
   assert.equal(camera(all([])), "Not available");
+  // The exported file keeps what was measured.
+  let file;
+  const real = [globalThis.Blob, globalThis.document, URL.createObjectURL];
+  globalThis.Blob = function (parts) {
+    file = JSON.parse(parts[0]);
+  };
+  globalThis.document = { createElement: () => ({ click() {} }) };
+  URL.createObjectURL = () => "blob:x";
+  try {
+    refused.find((node) => node.props?.onClick?.name === "exportReport").props.onClick();
+  } finally {
+    [globalThis.Blob, globalThis.document, URL.createObjectURL] = real;
+  }
+  assert.equal(file.setup_checks[0].status, "warn");
 
   const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
   assert.match(page, /<DiagnosticsPanel\s(?:(?!\/>)[^])*?\smustFix=\{mustFix\}/);

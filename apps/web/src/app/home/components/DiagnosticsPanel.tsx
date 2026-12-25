@@ -66,32 +66,40 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   // `unknown` here means "no native result reached this panel at all", which
   // is distinct from the report's own `unavailable` ("this machine cannot run
   // the probe"). Both render the same way; only the first is this panel's.
-  const shown = (key: keyof ReadinessState) => (mustFix.has(key) ? "fail" : readiness[key]);
-  const rows: { label: string; status: ReadinessStatus | "unknown"; detail: string }[] = [
+  const measured: {
+    key?: keyof ReadinessState;
+    label: string;
+    status: ReadinessStatus | "unknown";
+    detail: string;
+  }[] = [
     {
+      key: "camera",
       label: "Camera access",
-      status: shown("camera"),
+      status: readiness.camera,
       detail:
         readiness.camera === "ok"
           ? "Camera access was available at the last check."
           : "Test camera access and framing in Settings.",
     },
     {
+      key: "mic",
       label: "Microphone access",
-      status: shown("mic"),
+      status: readiness.mic,
       detail:
         readiness.mic === "ok"
           ? "Microphone access was available at the last check."
           : "Test your microphone in Settings.",
     },
     {
+      key: "keyboard",
       label: "Keyboard support",
-      status: platformInfo ? shown("keyboard") : "unknown",
+      status: platformInfo ? readiness.keyboard : "unknown",
       detail: "Current readiness result; contest entry checks lockdown separately.",
     },
     {
+      key: "platform",
       label: "Platform support",
-      status: platformInfo ? shown("platform") : "unknown",
+      status: platformInfo ? readiness.platform : "unknown",
       detail: platformInfo
         ? `${platformInfo.os} · ${platformInfo.arch}`
         : "No native platform result is available.",
@@ -115,6 +123,12 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
         : "No startup integrity result is available.",
     },
   ];
+  // On screen as Home says it. The exported file keeps what was measured.
+  const rows = measured.map((row) =>
+    row.key && row.status !== "unknown" && mustFix.has(row.key)
+      ? { ...row, status: "fail" as const }
+      : row
+  );
 
   const copySupportSummary = useCallback(() => {
     setCopyError(null);
@@ -182,7 +196,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
       last_scanned_at: telemetry.lastScannedAt
         ? new Date(telemetry.lastScannedAt).toISOString()
         : null,
-      setup_checks: rows.map(({ label, status, detail }) => ({ label, status, detail })),
+      setup_checks: measured.map(({ label, status, detail }) => ({ label, status, detail })),
       os: platformInfo ? `${platformInfo.os} ${platformInfo.arch}` : "unknown",
       display_server: securityEnv?.display_server ?? "unknown",
       proctoring_telemetry: {
