@@ -272,6 +272,10 @@ the release otherwise. A green pull request is not enough: the run on `main` cou
   a new tag with a higher version.
 - **The commit is not on main:** delete the tag and tag the commit on `main`.
 
+The Linux app is started and takes whole exams only in the workflow **Linux lab**. It
+runs every night on `main`. If something was merged since, start it by hand before you
+tag: Actions, Linux lab, "Run workflow". It takes a few hours.
+
 CI runs these on every non-draft PR and on `main`:
 
 - `pnpm test`: guard tests across every package, including the Rust/TypeScript

@@ -12,7 +12,8 @@ const shipped = JSON.parse(read(`${DESKTOP}/tauri.conf.json`));
 
 test("no release workflow and no shipped configuration knows the test page", () => {
   const workflows = readdirSync(path.join(repository, ".github/workflows"));
-  const releases = workflows.filter((name) => name !== "ci.yml");
+  // These two test and may only read, see scripts/workflow-rules.test.mjs.
+  const releases = workflows.filter((name) => !["ci.yml", "linux-lab.yml"].includes(name));
   assert.ok(releases.includes("release.yml") && releases.includes("store-release.yml"));
   const configurations = readdirSync(path.join(repository, DESKTOP))
     .filter((name) => /^tauri\..*json$/.test(name))

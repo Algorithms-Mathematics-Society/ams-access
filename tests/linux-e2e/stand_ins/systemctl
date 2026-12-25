@@ -1,0 +1,118 @@
+#!/usr/bin/python3
+"""systemctl for a container without systemd as process 1.
+
+Reads the real unit file and honours the parts the app's helper depends on:
+ExecStart, Restart=on-failure, RestartSec and, because the unit's own comment
+says every entry is required, CapabilityBoundingSet. Any verb or unit setting
+it does not know is an error, so the stand-in cannot quietly do less than asked.
+"""
+
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+UNITS, STATE = Path("/etc/systemd/system"), Path("/run/lab-systemd")
+IGNORED = {"Type", "User", "NoNewPrivileges", "ProtectHome", "ProtectSystem", "ExecStartPre"}
+KNOWN = IGNORED | {"ExecStart", "Restart", "RestartSec", "CapabilityBoundingSet"}
+
+
+def service_settings(unit):
+    settings, section = {}, ""
+    for line in (UNITS / unit).read_text().splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line
+        elif section == "[Service]" and line and not line.startswith("#"):
+            key, _, value = line.partition("=")
+            settings[key] = value
+    unknown = set(settings) - KNOWN
+    if unknown:
+        sys.exit(f"lab systemctl does not model: {', '.join(sorted(unknown))}")
+    return settings
+
+
+def supervise(unit):
+    settings = service_settings(unit)
+    capabilities = [c.lower().removeprefix("cap_") for c in settings["CapabilityBoundingSet"].split()]
+    bounding = ",".join(["-all", *(f"+{name}" for name in capabilities)])
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    with open(f"/var/log/{unit}.log", "ab", buffering=0) as log:
+        while True:
+            child = subprocess.Popen(
+                ["setpriv", f"--bounding-set={bounding}", settings["ExecStart"]],
+                stdout=log,
+                stderr=log,
+                env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
+            )
+            try:
+                ended_well = child.wait() == 0
+            finally:  # Asked to stop: the service goes first.
+                if child.poll() is None:
+                    child.terminate()
+                    child.wait()
+            if ended_well or settings.get("Restart") != "on-failure":
+                return
+            time.sleep(float(settings.get("RestartSec", "0.1")))
+
+
+def supervisor_pid(unit):
+    try:
+        pid = int((STATE / unit).read_text())
+        os.kill(pid, 0)
+        return pid
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
+def stop(unit):
+    pid = supervisor_pid(unit)
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        while supervisor_pid(unit):
+            time.sleep(0.02)
+
+
+def start(unit):
+    if supervisor_pid(unit):
+        return
+    if os.fork():
+        return
+    os.setsid()
+    if os.fork():
+        os._exit(0)
+    for stream in (0, 1, 2):
+        os.dup2(os.open(os.devnull, os.O_RDWR), stream)
+    STATE.mkdir(exist_ok=True)
+    (STATE / unit).write_text(str(os.getpid()))
+    supervise(unit)
+
+
+def main(arguments):
+    verb, *rest = [a for a in arguments if not a.startswith("-")]
+    if verb in ("daemon-reload", "enable", "disable"):
+        return
+    unit = rest[0]
+    if verb == "show" and "--property=LoadState" in arguments:
+        print("loaded" if (UNITS / unit).exists() else "not-found")
+    elif verb == "is-active":
+        sys.exit(0 if supervisor_pid(unit) else 3)
+    elif verb == "try-restart":
+        if supervisor_pid(unit):
+            stop(unit)
+            service_settings(unit)
+            start(unit)
+    elif verb in ("start", "stop", "restart"):
+        if verb != "start":
+            stop(unit)
+        if verb != "stop":
+            service_settings(unit)
+            start(unit)
+    else:
+        sys.exit(f"lab systemctl does not model: {' '.join(arguments)}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
