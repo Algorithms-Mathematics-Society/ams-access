@@ -8,13 +8,14 @@
 //! The leaving is over before the watch over the focus looks again. So this one tells
 //! `crate::leaving` itself, and leaves the window for the other one to look up.
 
-use super::overlay_rules::{is_windows_helper, Standing};
+use super::overlay_rules::{is_windows_helper, Signature, Standing};
 use super::program_identity::{self as identity, in_system_folder};
-use super::window_watch::{put_on_top, standing_of};
+use super::window_watch::{put_on_top, signature_of, standing_of};
 use super::{cover_display, observe_foreground, process_of, set_exam_foreground, window_list};
 use super::{EXAM_BROWSER, SHIELD_ACTIVE, VIRTUAL_DESKTOP_GUARD_EPOCH};
 use crate::front::{Front, Holder, Step, LOOK_MS};
 use crate::leaving::{changes, steady_ms, Change, Feed, Why};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -108,6 +109,8 @@ impl FrontWatch {
         }
         let pid = process_of(window);
         if pid == 0 || self.is_left_alone(pid) {
+            // If it is none of those after all, its leaving still has to be told.
+            self.before = 0;
             return Holder::LeftAlone;
         }
         if before != window.0 as isize {
@@ -135,7 +138,7 @@ impl FrontWatch {
         let question = super::is_secure_or_system_process(name.as_deref())
             || name.is_some_and(|name| is_windows_helper(&name) || name == "lockapp.exe");
         // A name is nothing: only Windows itself writes there.
-        (question && in_system_folder(&path)) || identity::may_be_a_helper(&path)
+        (question && in_system_folder(&path)) || may_help(&path)
     }
 
     fn tell(&self, window: HWND, at: u64) {
@@ -153,6 +156,25 @@ impl FrontWatch {
             window: root.0 as isize,
             covers: window_list::covers(self.exam, root),
         });
+    }
+}
+
+/// Whether it may help a person to see, hear, read, type or point. In doubt it does, and
+/// keeps the keyboard. A name alone is nothing, but only a clear no of its signature speaks
+/// against it: there is none, or somebody else signed. That is read meanwhile. One that
+/// does not hold is no clear no: a computer without a connection, or with a wrong clock,
+/// says so of a good one too.
+fn may_help(path: &Path) -> bool {
+    if !identity::may_be_a_helper(path) {
+        return false;
+    }
+    let until = Instant::now() + Duration::from_millis(LOOK_MS);
+    let Some(program) = identity::identity(path, until) else {
+        return true;
+    };
+    match signature_of(&program) {
+        None | Some(Signature::Unknown | Signature::Broken) => true,
+        Some(signature) => program.standing(signature) == Standing::Helper,
     }
 }
 

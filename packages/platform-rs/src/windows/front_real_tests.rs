@@ -206,6 +206,39 @@ fn where_the_question_is_enough_the_other_window_stays_as_it_was() {
     }
 }
 
+/// The name of a screen reader that is always signed, and no signature.
+#[test]
+fn a_borrowed_name_keeps_the_keyboard_only_until_its_signature_is_read() {
+    let exam = Exam::open(WS_EX_TOPMOST);
+    let raw = exam.0 .0 as isize;
+    let copied = Copied::named("nvda.exe");
+    let other = Other::of(&copied.0, WS_EX_APPWINDOW, 0);
+    let (mut watch, changes, to_look_up) = front_watch(raw);
+    watch.ask = REFUSED;
+    if !goes_in_front(&other) {
+        return;
+    }
+    // In doubt it is one.
+    assert_eq!(watch.look(0), Step::Wait);
+    assert!(changes.take().is_empty());
+    let start = Instant::now();
+    let mut step = Step::Wait;
+    while step == Step::Wait && start.elapsed() < Duration::from_secs(5) {
+        pump();
+        std::thread::sleep(Duration::from_millis(LOOK_MS));
+        step = watch.look(start.elapsed().as_millis() as u64);
+    }
+    assert_eq!(step, Step::Ask, "it is answered");
+    // And told, though it was there before.
+    assert!(matches!(changes.take().front(), Some(Change::Left { .. })));
+    assert_eq!(to_look_up.take().len(), 1);
+    let (took, steps) = back_after(&mut watch, raw, start);
+    println!("back after {took:?}, {steps:?}");
+    assert!(soon(
+        || unsafe { IsIconic(HWND(other.window as *mut _)) }.as_bool()
+    ));
+}
+
 /// The name of a screen reader whose signature nobody knows: in doubt it is one.
 #[test]
 fn a_program_that_may_help_a_person_is_not_touched() {
