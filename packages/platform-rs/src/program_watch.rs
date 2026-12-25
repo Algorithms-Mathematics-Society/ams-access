@@ -162,9 +162,12 @@ pub struct Sighting {
     /// It was asked whether it has a window and did not answer. If nothing else shows
     /// one, what is known about its windows stays as it was, for this program only.
     pub no_answer: bool,
-    /// The exam was left for it, and this system then says so with the entry about the
-    /// window and not with one of its own. Such an entry weighs as much.
-    pub instead_of_leaving: bool,
+    /// Since when the exam is left for it, while no other entry says that it was left. The
+    /// one about this program then weighs as much and ends with the leaving. Here and
+    /// below `leaving` decides.
+    pub(crate) left_at: Option<u64>,
+    /// The leaving has an entry that covers what is seen here.
+    pub(crate) told_as_leaving: bool,
 }
 
 impl Sighting {
@@ -249,7 +252,40 @@ impl Sighting {
             covers: None,
             false_name: None,
             no_answer: false,
-            instead_of_leaving: false,
+            left_at: None,
+            told_as_leaving: false,
+        }
+    }
+
+    /// We know what it is, by more than its name.
+    pub(crate) fn is_known(&self) -> bool {
+        self.listed.is_some_and(|listed| listed.confirmed)
+    }
+
+    pub(crate) fn is_a_guess(&self) -> bool {
+        self.listed.is_some_and(|listed| !listed.confirmed)
+    }
+
+    /// Staff do not learn what it was.
+    pub(crate) fn may_help(&self) -> bool {
+        self.helper.is_some()
+    }
+
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        self.identity == other.identity
+    }
+
+    pub(crate) fn in_a_sentence(&self) -> String {
+        match self.listed {
+            Some(_) => self.in_words(),
+            None => format!("The program \"{}\"", self.name),
+        }
+    }
+
+    /// What an entry about the leaving itself keeps about it.
+    pub(crate) fn add_to(&self, evidence: &mut Evidence) {
+        if !self.may_help() {
+            evidence.extend(facts(&Episode::new(Kind::InFront, self.clone(), 0)));
         }
     }
 
@@ -275,7 +311,8 @@ impl Sighting {
         self.publisher = self.publisher.take().or(other.publisher);
         self.false_name = self.false_name.take().or(other.false_name);
         self.no_answer |= other.no_answer;
-        self.instead_of_leaving |= other.instead_of_leaving;
+        self.left_at = self.left_at.or(other.left_at);
+        self.told_as_leaving |= other.told_as_leaving;
         if self.signature == Signature::Unknown {
             self.signature = other.signature;
         }
@@ -401,6 +438,14 @@ pub struct Look {
     pub failed: Vec<(Check, Reason)>,
 }
 
+impl Look {
+    /// This time, not for good.
+    pub(crate) fn failed_now(&self, check: Check) -> bool {
+        let failed = |(one, reason): &(Check, Reason)| *one == check && !reason.for_good();
+        self.failed.iter().any(failed)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Event {
     pub kind: &'static str,
@@ -499,6 +544,8 @@ struct Episode {
     weight: &'static str,
     /// Over a limit: followed, but nothing is sent.
     silent: bool,
+    /// It stands in for the leaving, and ends with it.
+    of_leaving: bool,
 }
 
 impl Episode {
@@ -518,6 +565,7 @@ impl Episode {
             told: false,
             weight: "info",
             silent: false,
+            of_leaving: false,
         }
     }
 
@@ -554,7 +602,7 @@ impl Episode {
             return "info";
         }
         match self.kind {
-            Kind::OverExam if self.latest.instead_of_leaving => "warning",
+            Kind::OverExam if self.latest.left_at.is_some() => "warning",
             _ if self.latest.helper.is_some() => "info",
             Kind::InFront if self.latest.category().works_unseen() => "critical",
             Kind::InFront | Kind::FalseName => "warning",
@@ -622,8 +670,6 @@ pub struct Watch {
     looked: HashMap<Check, Looked>,
     /// Listed programs told with weight, for as long as they are there.
     told_with_weight: HashSet<String>,
-    /// The kind of the entry about what has just taken the keyboard.
-    left_for: Option<&'static str>,
     /// The first and the last look of the exam since it was entered.
     since: Option<(u64, u64)>,
     /// How long it was open before that, if it was left and entered again.
@@ -695,7 +741,12 @@ impl Watch {
         };
         for kind in Kind::ALL {
             for program in found.iter().filter(|program| program.is(kind)) {
-                if !blind(kind, program) {
+                // Lay over the exam before that, and has an entry which goes on.
+                let key = (program.identity.clone(), kind);
+                let goes_on = || self.episodes.get(&key).is_some_and(|it| it.told);
+                let new = matches!(kind, Kind::InFront | Kind::OverExam) && !goes_on();
+                let covered = program.told_as_leaving && new;
+                if !covered && !blind(kind, program) {
                     self.see(kind, program, now, &mut events);
                 }
             }
@@ -719,10 +770,80 @@ impl Watch {
         events
     }
 
-    /// Whether the last look saw something take the keyboard from the exam that staff are
-    /// told about, and the kind of that entry. Says it once.
-    pub fn left_for(&mut self) -> Option<&'static str> {
-        self.left_for.take()
+    /// Whether an entry about what has the keyboard stands in for the leaving. It weighs
+    /// as much then. Only what helps people is never more than a note.
+    pub(crate) fn stands_in(&self) -> StandsIn {
+        let all = self.episodes.values().filter(|episode| {
+            episode.of_leaving && episode.missed.is_none() && episode.latest.place == Place::Front
+        });
+        let one = |episode: &Episode| {
+            let latest = &episode.latest;
+            let weighs = match episode.kind {
+                Kind::InFront => latest.is_known(),
+                _ => episode.weight != "info" || latest.helper == Some(Helper::Known),
+            };
+            match episode.told {
+                _ if !weighs => StandsIn::No,
+                true if !episode.silent => StandsIn::Does,
+                false if self.has_room(episode, 2) => StandsIn::Will,
+                _ => StandsIn::No,
+            }
+        };
+        all.map(one).max().unwrap_or(StandsIn::No)
+    }
+
+    /// The leaving is over, and so is what stood in for it. What had no entry yet has one
+    /// as the leaving.
+    pub(crate) fn exam_is_back(
+        &mut self,
+        at: u64,
+        ended_by: &str,
+        now: Now,
+        events: &mut Vec<Event>,
+    ) {
+        let over = self.episodes.iter().filter(|(_, it)| it.of_leaving);
+        let mut over: Vec<_> = over.map(|(key, _)| key.clone()).collect();
+        over.sort_by(|a, b| (&a.0, a.1.as_str()).cmp(&(&b.0, b.1.as_str())));
+        for key in over {
+            let Some(mut episode) = self.episodes.remove(&key).filter(|it| it.told) else {
+                continue;
+            };
+            if episode.missed.is_none() {
+                episode.seen = at.max(episode.stretch);
+            }
+            self.end(episode, ended_by, now, events);
+        }
+    }
+
+    /// The whole entry about a leaving that was over before the program had one. None if
+    /// we do not know it well enough or have told enough about it.
+    pub(crate) fn short_leaving(
+        &mut self,
+        program: &Sighting,
+        short: Short,
+        now: Now,
+        events: &mut Vec<Event>,
+    ) -> Option<Event> {
+        let mut episode = Episode::new(Kind::InFront, program.clone(), short.began);
+        if !program.is_known() || !self.room(&episode, 1, now, events) {
+            return None;
+        }
+        episode.times = short.times;
+        self.told_with_weight.insert(program.identity.clone());
+        let mut evidence = facts(&episode);
+        evidence.insert("seconds".into(), short.secs.into());
+        evidence.insert("times".into(), short.times.into());
+        if let Some(ended_by) = short.ended_by {
+            evidence.insert("ended_by".into(), ended_by.into());
+        }
+        let sentence = end_sentence(&episode, "closed", short.secs);
+        let mark = Mark {
+            at: short.began,
+            ..Mark::single(&episode.id, now)
+        };
+        // As much as the leaving, whatever the program is.
+        let kind = episode.kind.as_str();
+        Some(event(kind, "warning", &sentence, evidence, mark))
     }
 
     /// Those of these names of programs that have to be closed about which staff have
@@ -750,29 +871,15 @@ impl Watch {
             .episodes
             .remove(&key)
             .unwrap_or_else(|| Episode::new(kind, program.clone(), now.steady_ms));
-        // Of a program we know every time is told, also a short one.
-        // Without the look before this one, or in it not with the keyboard, it takes it now.
-        let there = episode.looks > 0 && episode.missed.is_none();
-        let had_it = there && episode.latest.place == Place::Front;
-        let entry = kind == Kind::InFront || (kind == Kind::OverExam && episode.told);
-        let mut left = entry && !had_it;
+        if let Some(left_at) = program.left_at.filter(|_| !episode.told) {
+            episode.of_leaving = true;
+            if episode.looks == 0 {
+                (episode.began, episode.stretch) = (left_at, left_at);
+            }
+        }
         episode.see(program.clone(), now.steady_ms);
         if episode.has_to_be_told() {
             self.start(&mut episode, now, events);
-            left |= kind == Kind::OverExam;
-        }
-        // Staff read it instead of the entry about the leaving, so it may not weigh less.
-        // Only what helps people is never more than a note.
-        let weighs = match kind {
-            Kind::InFront => program.listed.is_some_and(|listed| listed.confirmed),
-            _ => episode.weight != "info" || program.helper == Some(Helper::Known),
-        };
-        let will_be_told = match episode.told {
-            true => !episode.silent,
-            false => self.has_room(&episode, 2),
-        };
-        if left && weighs && program.place == Place::Front && will_be_told {
-            self.left_for = Some(kind.as_str());
         }
         self.episodes.insert(key, episode);
     }
@@ -1125,6 +1232,12 @@ fn facts(episode: &Episode) -> Evidence {
         add("signature", program.signature.as_str());
     }
     add("category", program.category().as_str());
+    // Staff look at such a tool also when it only runs. Not because of a guessed name.
+    if program.helper.is_none() && program.is_known() {
+        if let Some(true) = program.listed.map(|listed| listed.made_to_hide) {
+            add("made_to_hide", "yes");
+        }
+    }
     add("place", program.place.as_str());
     add(
         "phase",
@@ -1263,17 +1376,34 @@ fn in_words(secs: u64) -> String {
     }
 }
 
+/// Whether an entry about a program stands in for the leaving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum StandsIn {
+    No,
+    /// Once the program has been there for long enough.
+    Will,
+    Does,
+}
+
+/// A leaving that was over before the program in front had an entry.
+pub(crate) struct Short<'a> {
+    pub began: u64,
+    pub secs: u64,
+    pub times: u32,
+    pub ended_by: Option<&'a str>,
+}
+
 /// Which moment of which episode an event is about.
-struct Mark<'a> {
-    episode: &'a str,
-    state: State,
-    now: Now,
+pub(crate) struct Mark<'a> {
+    pub episode: &'a str,
+    pub state: State,
+    pub now: Now,
     /// When it happened, on the steady clock.
-    at: u64,
+    pub at: u64,
 }
 
 impl<'a> Mark<'a> {
-    fn single(episode: &'a str, now: Now) -> Self {
+    pub fn single(episode: &'a str, now: Now) -> Self {
         Self {
             episode,
             state: State::Single,
@@ -1283,7 +1413,7 @@ impl<'a> Mark<'a> {
     }
 }
 
-fn event(
+pub(crate) fn event(
     kind: &'static str,
     severity: &str,
     sentence: &str,

@@ -13,10 +13,10 @@ use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
 };
 use windows::Win32::System::Registry::{
-    RegCreateKeyExW, RegDeleteValueW, RegEnumKeyW, RegGetValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_CREATE_SUB_KEY,
-    KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
-    REG_VALUE_TYPE, RRF_RT_REG_SZ,
+    RegCreateKeyExW, RegDeleteValueW, RegEnumKeyW, RegFlushKey, RegGetValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS,
+    KEY_CREATE_SUB_KEY, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE,
+    REG_OPTION_NON_VOLATILE, REG_VALUE_TYPE, RRF_RT_REG_SZ,
 };
 
 const MAX_JOURNAL: u64 = 64 * 1024;
@@ -112,6 +112,8 @@ pub(super) trait Registry {
     fn write(&mut self, key: &str, name: &str, value: Option<&RawValue>) -> Result<(), String>;
     /// Whether Windows lets this process write values of `key`, or make it.
     fn may_write(&mut self, key: &str) -> bool;
+    /// Waits until what was written is on the disk. Windows does that later by itself.
+    fn flush(&mut self) -> Result<(), String>;
 }
 
 pub(super) trait Storage {
@@ -237,6 +239,11 @@ pub(super) fn restore_with(
             "Registry restore incomplete: {}",
             errors.join("; ")
         ));
+    }
+    // The journal must not be gone first: after a power cut nobody would know that the
+    // values are still ours. Where it cannot be done it is as good as it was.
+    if let Err(error) = registry.flush() {
+        eprintln!("AMS Access: the settings reach the disk later: {error}");
     }
     storage.remove()?;
     if kept.is_empty() {
@@ -528,6 +535,23 @@ impl Registry for WindowsRegistry {
             access = KEY_CREATE_SUB_KEY;
         }
     }
+
+    fn flush(&mut self) -> Result<(), String> {
+        // Any key stands for all settings of the account.
+        let mut handle = HKEY::default();
+        let start = HSTRING::from(self.start.trim_end_matches('\\'));
+        let status =
+            unsafe { RegOpenKeyExW(self.root, &start, None, KEY_QUERY_VALUE, &mut handle) };
+        if status != ERROR_SUCCESS {
+            return Err(format!("Open the settings: {status:?}"));
+        }
+        let _guard = Key(handle);
+        let status = unsafe { RegFlushKey(handle) };
+        if status != ERROR_SUCCESS {
+            return Err(format!("Flush the settings: {status:?}"));
+        }
+        Ok(())
+    }
 }
 
 struct Key(windows::Win32::System::Registry::HKEY);
@@ -746,6 +770,10 @@ pub(super) mod tests {
         pub silent_write: bool,
         /// Keys below this one are closed to this process.
         pub closed: Option<&'static str>,
+        /// The values on the disk, and how often they were put there.
+        pub on_disk: HashMap<(String, String), RawValue>,
+        pub flushes: usize,
+        pub fail_flush: bool,
     }
     impl Registry for Fake {
         fn read(&mut self, key: &str, name: &str) -> Result<Option<RawValue>, String> {
@@ -775,6 +803,14 @@ pub(super) mod tests {
         }
         fn may_write(&mut self, key: &str) -> bool {
             !self.closed.is_some_and(|closed| key.starts_with(closed))
+        }
+        fn flush(&mut self) -> Result<(), String> {
+            if self.fail_flush {
+                return Err("injected flush failure".into());
+            }
+            self.on_disk = self.values.clone();
+            self.flushes += 1;
+            Ok(())
         }
     }
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -860,6 +896,55 @@ pub(super) mod tests {
         assert!(engage_with(&mut reg, &mut store.storage).is_err());
         assert_eq!(reg.writes, 0);
         assert_eq!(fs::read(&store.storage.0).unwrap(), b"broken");
+    }
+
+    /// A journal that looks at the disk in the moment it goes.
+    struct Watched<'a> {
+        files: &'a mut FileStorage,
+        registry: Rc<RefCell<Fake>>,
+        on_disk_then: Option<HashMap<(String, String), RawValue>>,
+    }
+    impl Storage for Watched<'_> {
+        fn load(&mut self) -> Result<Option<Journal>, String> {
+            self.files.load()
+        }
+        fn publish(&mut self, journal: &Journal) -> Result<(), String> {
+            self.files.publish(journal)
+        }
+        fn remove(&mut self) -> Result<(), String> {
+            self.on_disk_then = Some(self.registry.borrow().on_disk.clone());
+            self.files.remove()
+        }
+    }
+
+    #[test]
+    fn the_values_are_on_the_disk_before_the_journal_is_gone() {
+        let mut store = TestStore::new();
+        let mut registry = Rc::new(RefCell::new(Fake::default()));
+        let (key, name, _) = SETTINGS[0];
+        let original = RawValue {
+            kind: 4,
+            bytes: vec![0; 4],
+        };
+        let place = (key.to_string(), name.to_string());
+        registry.borrow_mut().values.insert(place, original);
+        let before = registry.borrow().values.clone();
+        let mut storage = Watched {
+            files: &mut store.storage,
+            registry: registry.clone(),
+            on_disk_then: None,
+        };
+        engage_with(&mut registry, &mut storage).unwrap();
+        restore_with(&mut registry, &mut storage).unwrap();
+        assert_eq!(storage.on_disk_then, Some(before));
+        // Without a journal there is nothing to wait for.
+        restore_with(&mut registry, &mut storage).unwrap();
+        assert_eq!(registry.borrow().flushes, 1);
+        // Where Windows cannot do it, everybody still gets out and in again.
+        registry.borrow_mut().fail_flush = true;
+        engage_with(&mut registry, &mut storage).unwrap();
+        restore_with(&mut registry, &mut storage).unwrap();
+        assert!(storage.load().unwrap().is_none());
     }
 
     #[test]
@@ -1013,6 +1098,9 @@ pub(super) mod tests {
         }
         fn may_write(&mut self, key: &str) -> bool {
             self.borrow_mut().may_write(key)
+        }
+        fn flush(&mut self) -> Result<(), String> {
+            self.borrow_mut().flush()
         }
     }
     impl TwoAccounts {

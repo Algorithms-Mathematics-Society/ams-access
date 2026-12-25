@@ -12,6 +12,7 @@
  */
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { expectOneEntryEach } from "../lib/leavings.mjs";
 import { replaceLiveApi } from "../lib/live-host.mjs";
 import { countColours } from "../lib/png.mjs";
 import { usePointer } from "../lib/pointer-checks.mjs";
@@ -19,7 +20,7 @@ import { openProbeChannel } from "../lib/probe-channel.mjs";
 import { alive, expect, run, sleep, until } from "../lib/process.mjs";
 import { runSuite } from "../lib/suite.mjs";
 import { workspaceVersion } from "../lib/version.mjs";
-import { expectBackEachTime, expectRecorded, TIMES } from "./front-checks.mjs";
+import { expectBackEachTime, TIMES } from "./front-checks.mjs";
 import {
   closeApp,
   crashEvents,
@@ -243,6 +244,14 @@ await runSuite({
       return { own, other };
     });
 
+    // Nothing is told about leavings before there is a session.
+    const session = (sessionId) =>
+      channel.invoke("configure_event_stream", {
+        apiUrl: "https://exam.invalid",
+        sessionId,
+        token: "system-test",
+      });
+    await session("system-test");
     // The pointer and the copies above may have left the exam as well.
     const log = () => channel.invoke("get_proctoring_log");
     const already = new Set((await log()).map(({ seq }) => seq));
@@ -253,13 +262,11 @@ await runSuite({
       expectBackEachTime(await takeFront("on-top", app.pid, TIMES))
     );
     await checks.run("lock.leaving-recorded", () =>
-      until("every leaving is recorded", async () =>
-        expectRecorded(
-          (await log()).filter(({ seq }) => !already.has(seq)),
-          2 * TIMES
-        )
-      )
+      expectOneEntryEach(async () => (await log()).filter(({ seq }) => !already.has(seq)), {
+        least: 2 * TIMES,
+      })
     );
+    await session(null);
 
     await checks.run("unlock.leaves", async () => {
       await channel.invoke("unlock_desktop");

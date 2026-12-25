@@ -6,24 +6,25 @@ use super::program_list::{running, Program};
 use super::screens::{on_any_desktop, on_x11, Change, ScreenWatch};
 use super::window_list::Desktop;
 use super::{detect_display_server, emit_lockdown_record, shield_generation_active};
+use crate::leaving::Feed;
 use crate::program_watch::list::Listed;
 use crate::program_watch::{ask_to_close, Check, Look, Place, Reason, Sighting};
 use core_rs::exam::OpenProgram;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-type LookCallback = Box<dyn Fn(Look, bool) -> bool + Send + Sync>;
+type LookCallback = Box<dyn Fn(Look, bool, Instant) -> Option<Duration> + Send + Sync>;
 static LOOK_CALLBACK: OnceLock<LookCallback> = OnceLock::new();
 type ClosedCallback = Box<dyn Fn(Sighting) + Send + Sync>;
 static CLOSED_CALLBACK: OnceLock<ClosedCallback> = OnceLock::new();
 
-/// Takes each look of an exam, and whether somebody else is signed in as well.
-/// It says whether staff are told what the exam has just been left for. Called on a
-/// thread of its own.
-pub fn set_look_callback(callback: impl Fn(Look, bool) -> bool + Send + Sync + 'static) {
+/// Takes each look of an exam, whether somebody else is signed in as well, and when the
+/// look began. It says how soon it needs another one. Called on a thread of its own.
+pub fn set_look_callback(
+    callback: impl Fn(Look, bool, Instant) -> Option<Duration> + Send + Sync + 'static,
+) {
     let _ = LOOK_CALLBACK.set(Box::new(callback));
 }
 
@@ -43,63 +44,19 @@ const PAUSE: Duration = Duration::from_secs(5);
 /// `Watch` counts a look for three pauses at most.
 const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 
-/// After the exam was left for a program: when that has lasted long enough for staff.
-const LEFT_PAUSE: Duration = Duration::from_millis(3_200);
-/// The page waits a second and a half for a word about the leaving. Half a second of
-/// it is gone before it is noticed here.
-const ANSWER: Duration = Duration::from_millis(700);
-
-/// Staff are told about an unknown window after three looks. Where it took the keyboard
-/// they follow each other this fast, so that it is known in time what the exam was left for.
-const LOOKS: usize = 3;
-const BETWEEN: Duration = Duration::from_millis(120);
-
-enum Ask {
-    /// The exam window does not have the keyboard any more.
-    Left {
-        /// When it still had it.
-        since: Instant,
-        told: Sender<bool>,
-    },
-    /// It has it again. Seen by a look, the next leaving is a new one, also for the same
-    /// program.
-    Back,
-}
-
-/// Asks the watch for a look out of turn.
-pub(super) struct Asks(Sender<Ask>);
-
-impl Asks {
-    /// Whether staff are told what the exam was left for. If not, or if there is no
-    /// answer in time, the leaving itself has to be told.
-    pub(super) fn left(&self, since: Instant) -> bool {
-        let (told, answer) = channel();
-        self.0.send(Ask::Left { since, told }).is_ok()
-            && answer.recv_timeout(ANSWER).unwrap_or(false)
-    }
-
-    pub(super) fn back(&self) {
-        let _ = self.0.send(Ask::Back);
-    }
-}
+/// The exam was left: look at once.
+pub(super) static JUST_LEFT: Feed<()> = Feed::new();
 
 /// Waits for the next look, or for one out of turn. `Err`: the exam is over.
-fn wait(
-    until: Instant,
-    asked: &Receiver<Ask>,
-    goes_on: impl Fn() -> bool,
-) -> Result<Option<Ask>, ()> {
+fn wait(until: Instant, asked: &Feed<()>, goes_on: impl Fn() -> bool) -> Result<(), ()> {
     loop {
         let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(None);
-        }
-        let question = asked.recv_timeout(left.min(Duration::from_millis(500)));
+        let asked = asked.wait(left.min(Duration::from_millis(500))) && !asked.take().is_empty();
         if !goes_on() {
             return Err(());
         }
-        if let Ok(question) = question {
-            return Ok(Some(question));
+        if asked || left.is_zero() {
+            return Ok(());
         }
     }
 }
@@ -258,59 +215,31 @@ fn record(change: Change) {
 
 /// Looks until the exam ends. Nothing here closes a program, takes the keyboard or
 /// shows anything.
-pub(super) fn spawn_overlay_watch(generation: u64) -> Asks {
-    let (asks, asked) = channel();
-    // Kept here as well: without anybody who could ask, waiting would not wait.
-    let kept = asks.clone();
+pub(super) fn spawn_overlay_watch(generation: u64) {
+    JUST_LEFT.take();
     let watch = move || {
-        let _kept = kept;
         let start = Instant::now();
         let mut eyes = Eyes::default();
         let mut screens = ScreenWatch::default();
         let mut pause = Duration::from_secs(1);
-        // The last look that told staff what the exam was left for.
-        let mut told: Option<Instant> = None;
         loop {
             let goes_on = || shield_generation_active(generation);
-            let Ok(ask) = wait(Instant::now() + pause, &asked, goes_on) else {
+            if wait(Instant::now() + pause, &JUST_LEFT, goes_on).is_err() {
                 return;
-            };
-            let asked_at = Instant::now();
-            let mut looks = 0;
-            let mut left_for = false;
-            loop {
-                let began = Instant::now();
-                let look = eyes.look();
-                if !goes_on() {
-                    return;
-                }
-                let other_account = super::own_uid().is_ok_and(|own| {
-                    other_account_signed_in(std::path::Path::new("/run/systemd/sessions"), own)
-                });
-                let took = began.elapsed();
-                pause = pause_after(took);
-                let callback = LOOK_CALLBACK.get();
-                let answer = callback.and_then(|call| contain(|| call(look, other_account)));
-                if answer == Some(true) {
-                    told = Some(began);
-                    left_for = true;
-                }
-                looks += 1;
-                // The answer is due before the next one would be over.
-                let late = asked_at.elapsed() + BETWEEN + took * 2 > ANSWER;
-                // The look before this leaving was noticed may have come first.
-                let open = |since: &Instant| told.is_none_or(|told| told < *since);
-                let wants_more = matches!(&ask, Some(Ask::Left { since, .. }) if open(since));
-                if !wants_more || looks == LOOKS || late {
-                    break;
-                }
-                std::thread::sleep(BETWEEN);
             }
-            if left_for {
-                pause = LEFT_PAUSE;
+            let began = Instant::now();
+            let look = eyes.look();
+            if !goes_on() {
+                return;
             }
-            if let Some(Ask::Left { since, told: say }) = ask {
-                let _ = say.send(told.is_some_and(|told| told >= since));
+            let other_account = super::own_uid().is_ok_and(|own| {
+                other_account_signed_in(std::path::Path::new("/run/systemd/sessions"), own)
+            });
+            pause = pause_after(began.elapsed());
+            let callback = LOOK_CALLBACK.get();
+            let wanted = callback.and_then(|call| contain(|| call(look, other_account, began)));
+            if let Some(wanted) = wanted.flatten() {
+                pause = pause.min(wanted);
             }
             let change = screens.look(
                 eyes.screens(),
@@ -326,7 +255,6 @@ pub(super) fn spawn_overlay_watch(generation: u64) -> Asks {
     if let Err(error) = std::thread::Builder::new().name(name).spawn(watch) {
         eprintln!("AMS Access: the look at the windows did not start: {error}");
     }
-    Asks(asks)
 }
 
 /// The app's side can panic when its window is gone. That must not end the app.

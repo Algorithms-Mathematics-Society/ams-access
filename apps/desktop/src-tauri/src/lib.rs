@@ -1327,17 +1327,6 @@ fn write_proctoring_event(
 }
 
 #[cfg(target_os = "windows")]
-fn severity_str(s: platform_rs::kiosk::Severity) -> &'static str {
-    use platform_rs::kiosk::Severity::{High, Info, Low, Medium};
-    match s {
-        Info => "info",
-        Low => "low",
-        Medium => "medium",
-        High => "high",
-    }
-}
-
-#[cfg(target_os = "windows")]
 fn execute_kiosk_action(
     app: &tauri::AppHandle,
     exam_hwnd: isize,
@@ -1346,6 +1335,8 @@ fn execute_kiosk_action(
     use platform_rs::kiosk::Action;
     use tauri::{Emitter, Manager};
     match action {
+        // `FocusWatch` has told those to the record.
+        Action::Left { .. } | Action::Back => {}
         Action::ReassertFullscreen => {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_fullscreen(true);
@@ -1360,75 +1351,20 @@ fn execute_kiosk_action(
             platform_rs::windows::put_on_top(exam_hwnd);
         }
         Action::NudgeForeground => platform_rs::windows::set_exam_foreground(exam_hwnd),
-        Action::Report {
-            event,
-            severity,
-            detail,
-        } => {
+        Action::Report { event, detail } => {
             // One record per incident. Both streams upload to the same
             // route, so writing to both sent every report twice.
             record_watcher_event(
                 Some(app),
                 event,
-                &detail,
-                serde_json::json!({ "severity": severity_str(severity), "source": "kiosk" }),
-            );
-            tell_page_about_lockdown(app, event, &detail);
-        }
-        Action::ResumeBannerAndReport {
-            ever_locked,
-            duration_ms,
-        } => {
-            let detail = format!("away {}s", duration_ms / 1000);
-            record_watcher_event(
-                Some(app),
-                "focus_resumed",
-                &detail,
-                serde_json::json!({
-                    "severity": "info",
-                    "duration_ms": duration_ms,
-                    "ever_locked": ever_locked,
-                    "source": "kiosk"
-                }),
+                detail,
+                serde_json::json!({ "severity": "info", "source": "kiosk" }),
             );
             let _ = app.emit(
                 "lockdown-event",
-                serde_json::json!({
-                    "kind": "focus_resumed",
-                    "detail": detail,
-                    "duration_ms": duration_ms,
-                    "ever_locked": ever_locked,
-                }),
+                serde_json::json!({ "kind": event, "detail": detail }),
             );
         }
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn tell_page_about_lockdown(app: &tauri::AppHandle, event: &str, detail: &str) {
-    use tauri::Emitter;
-    let _ = app.emit(
-        "lockdown-event",
-        serde_json::json!({ "kind": event, "detail": detail }),
-    );
-}
-
-/// Does what the focus watch decided. What staff already read in another entry is only
-/// told to the page.
-#[cfg(target_os = "windows")]
-fn run_kiosk_action(
-    app: &tauri::AppHandle,
-    exam_hwnd: isize,
-    action: platform_rs::kiosk::Action,
-    leaving: &mut platform_rs::leaving::Leaving,
-) {
-    match &action {
-        platform_rs::kiosk::Action::Report { event, detail, .. }
-            if !leaving.has_to_be_recorded(event) =>
-        {
-            tell_page_about_lockdown(app, event, detail);
-        }
-        _ => execute_kiosk_action(app, exam_hwnd, action),
     }
 }
 
@@ -3405,8 +3341,9 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
         if let Ok(hwnd) = win.hwnd() {
             platform_rs::windows::spawn_virtual_desktop_guard(hwnd.0 as isize);
             platform_rs::windows::block_edge_swipes(hwnd.0 as isize);
-            // Brings the exam back within moments. The watch below records why.
-            let leavings = platform_rs::windows::spawn_front_watch(hwnd.0 as isize);
+            // Brings the exam back within moments. The watch below looks up what was
+            // in front of it.
+            let left_for = platform_rs::windows::spawn_front_watch(hwnd.0 as isize);
 
             // F6: native clipboard monitor. Subscribes to WM_CLIPBOARDUPDATE and
             // emits classified clipboard events (image capture / external write /
@@ -3444,109 +3381,94 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
             });
 
             // F1 + kiosk: native focus watchdog. Re-asserts fullscreen/foreground
-            // (drift-checked, flicker-safe) and reports lock/loss with severity.
+            // (drift-checked, flicker-safe) and says who has the keyboard.
             // Posture is DETECT-AND-REPORT: CAD/Win+L are unblockable from user
             // mode (see windows-fullscreen-kiosk spec §1); we never claim to block
-            // them and never auto-end a contest. All decision logic is the pure,
-            // unit-tested platform_rs::kiosk::decide(); this thread only observes
-            // and executes. Drains any open episode via on_teardown() on exit.
+            // them and never auto-end a contest. What is due and what has to be
+            // done is decided in platform_rs::focus_watch, what is recorded in
+            // platform_rs::leaving; this thread only observes and executes.
             // Each watchdog belongs to exactly one lifecycle generation.
             let app_handle = app.clone();
             let hwnd_raw = hwnd.0 as isize;
             std::thread::spawn(move || {
+                use platform_rs::focus_watch::{FocusWatch, BETWEEN_LOOKS};
+                use platform_rs::leaving::{changes, steady_ms, Change};
                 use tauri::Manager;
-                let start = std::time::Instant::now();
-                let mut state = platform_rs::kiosk::KioskState::default();
+                let clock = || steady_ms(Instant::now());
+                let mut focus = FocusWatch::new(clock());
                 let mut hook_health = platform_rs::windows::KeyboardHookHealth::Ready;
                 let mut windows = platform_rs::windows::WindowWatch::new(hwnd_raw);
-                let mut leaving = platform_rs::leaving::Leaving::default();
-                let mut looks = 0u32;
-                let mut away = false;
-                // When what is looked at happened. It never goes back.
-                let mut happened_ms = 0u64;
                 let mut around = platform_rs::surroundings::Surroundings::new(
                     platform_rs::windows::surroundings(),
                 );
                 loop {
                     let paused_at = platform_rs::windows::surroundings().up_ms;
-                    std::thread::sleep(Duration::from_millis(750));
-                    let moment = platform_rs::windows::surroundings();
-                    let changes = around.look(moment, moment.up_ms.saturating_sub(paused_at));
-                    let now_ms = start.elapsed().as_millis() as u64;
+                    left_for.wait(focus.pause(clock()));
+                    let due = focus.due(clock());
+                    let changed = due.focus.then(|| {
+                        let moment = platform_rs::windows::surroundings();
+                        around.look(moment, moment.up_ms.saturating_sub(paused_at))
+                    });
                     if !LOCKDOWN_ENGAGED.load(Ordering::SeqCst)
                         || LOCKDOWN_GENERATION.load(Ordering::SeqCst) != generation
                     {
-                        for action in platform_rs::kiosk::on_teardown(&mut state, now_ms) {
-                            execute_kiosk_action(&app_handle, hwnd_raw, action);
-                        }
                         break;
                     }
-                    // A leaving since the last look comes first, also when the exam is
-                    // back already.
-                    let change = leavings.take();
-                    let left_for = change.as_ref().and_then(|change| change.left.as_ref());
-                    let (exam_fg, fg_null, fg_hwnd, fg_secure, fg_proc) = match (&change, left_for)
-                    {
-                        (_, Some(left)) => left.observed.clone(),
-                        (Some(_back), None) => (true, false, hwnd_raw, false, None),
-                        (None, None) => platform_rs::windows::observe_foreground(hwnd_raw),
-                    };
-                    let happened = change
-                        .as_ref()
-                        .map_or_else(std::time::Instant::now, |it| it.at);
-                    happened_ms =
-                        happened_ms.max(happened.duration_since(start).as_millis() as u64);
-                    let is_fs = app_handle
-                        .get_webview_window("main")
-                        .map(|w| w.is_fullscreen().unwrap_or(true))
-                        .unwrap_or(true)
-                        && platform_rs::windows::exam_covers_display(hwnd_raw);
-                    let input = platform_rs::kiosk::TickInput {
-                        now_ms: happened_ms,
-                        exam_is_foreground: exam_fg,
-                        foreground_is_null: fg_null,
-                        foreground_hwnd: fg_hwnd,
-                        foreground_is_secure_system: fg_secure,
-                        foreground_process: fg_proc,
-                        is_fullscreen: is_fs,
-                        is_always_on_top: platform_rs::windows::is_on_top(hwnd_raw),
-                    };
-                    let owed = leaving.observed(&input);
-                    looks += 1;
-                    let was_away = std::mem::replace(&mut away, !exam_fg && !fg_null && !fg_secure);
-                    let new = left_for.is_some() || (away && !was_away);
-                    let seen = (looks.is_multiple_of(2) || new)
-                        .then(|| windows.look(now_ms, leaving.is_open(), left_for));
+                    let input = due.focus.then(|| {
+                        let now_ms = clock();
+                        let (exam, null, window, secure, name) =
+                            platform_rs::windows::observe_foreground(hwnd_raw);
+                        let is_fullscreen = app_handle
+                            .get_webview_window("main")
+                            .map(|w| w.is_fullscreen().unwrap_or(true))
+                            .unwrap_or(true)
+                            && platform_rs::windows::exam_covers_display(hwnd_raw);
+                        platform_rs::kiosk::TickInput {
+                            now_ms,
+                            exam_is_foreground: exam,
+                            exam_has_keyboard: platform_rs::windows::exam_has_keyboard(hwnd_raw),
+                            foreground_is_null: null,
+                            foreground_hwnd: window,
+                            foreground_is_secure_system: secure,
+                            foreground_process: name,
+                            is_fullscreen,
+                            is_always_on_top: platform_rs::windows::is_on_top(hwnd_raw),
+                        }
+                    });
+                    // What the exam was left for since the last time, then what is there now.
+                    let left = FocusWatch::to_look_up(left_for.take());
+                    let was_left = !left.is_empty();
+                    let looks: Vec<_> = left
+                        .iter()
+                        .map(Some)
+                        .chain(due.windows.then_some(None))
+                        .map(|left| {
+                            let began = Instant::now();
+                            let seen = windows.look(clock(), left);
+                            (began, left.map(|left| left.at), seen)
+                        })
+                        .collect();
                     // Serialize the final ownership check and mutations with
                     // teardown. An earlier observation may outlive its session.
                     let owner = lockdown_lifecycle()
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if !owner.active || owner.generation != generation {
-                        for action in platform_rs::kiosk::on_teardown(&mut state, now_ms) {
-                            execute_kiosk_action(&app_handle, hwnd_raw, action);
-                        }
                         break;
                     }
-                    for change in changes {
+                    for change in changed.into_iter().flatten() {
                         record_surroundings_change(&app_handle, change);
                     }
-                    if let Some(detail) = owed {
-                        // The page was told when it happened.
-                        record_watcher_event(
-                            Some(&app_handle),
-                            "focus_loss",
-                            &detail,
-                            serde_json::json!({ "severity": "medium", "source": "kiosk" }),
-                        );
-                    }
-                    if let Some(seen) = seen {
+                    let to_do = input.map(|input| focus.focus(input, changes()));
+                    for (began, about, seen) in looks {
                         windows.put(seen.order);
-                        leaving.looked(exam_watch::look(
-                            Some(&app_handle),
-                            seen.programs,
-                            seen.other_account,
-                        ));
+                        let (programs, other) = (seen.programs, seen.other_account);
+                        let wants =
+                            exam_watch::look(Some(&app_handle), programs, other, began, about);
+                        focus.looked(clock(), wants);
+                    }
+                    for action in to_do.into_iter().flatten() {
+                        execute_kiosk_action(&app_handle, hwnd_raw, action);
                     }
                     let health = platform_rs::windows::keyboard_hook_health();
                     if health != hook_health {
@@ -3562,35 +3484,13 @@ fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
                         );
                         hook_health = health;
                     }
-                    let mut left = None;
-                    for action in platform_rs::kiosk::decide(&mut state, input) {
-                        match &action {
-                            platform_rs::kiosk::Action::Report { event, .. }
-                                if leaving.has_to_wait(event) =>
-                            {
-                                left = Some(action);
-                            }
-                            _ => run_kiosk_action(&app_handle, hwnd_raw, action, &mut leaving),
-                        }
-                    }
                     drop(owner);
-                    // The exam was asked to come back; what is still in front of it now?
-                    let Some(left) = left else { continue };
-                    leaving.look_again(|open| {
-                        std::thread::sleep(platform_rs::leaving::BETWEEN);
-                        if platform_rs::windows::observe_foreground(hwnd_raw).0 {
-                            return None;
-                        }
-                        let seen = windows.look(start.elapsed().as_millis() as u64, open, None);
-                        let owner = lockdown_lifecycle()
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        (owner.active && owner.generation == generation).then(|| {
-                            exam_watch::look(Some(&app_handle), seen.programs, seen.other_account)
-                        })
-                    });
-                    run_kiosk_action(&app_handle, hwnd_raw, left, &mut leaving);
+                    if was_left {
+                        // A program that fights for the front does not keep this busy.
+                        std::thread::sleep(BETWEEN_LOOKS);
+                    }
                 }
+                changes().push(Change::Over { at: clock() });
             });
         }
     }
@@ -5050,6 +4950,7 @@ pub fn run() {
             // Teardown cannot clear those, so startup does. See
             // purge_face_captures.
             purge_face_captures();
+            exam_watch::record_leavings(app.handle().clone());
 
             // Organizer event stream: tail the violation/proctoring spool and
             // upload once the frontend arms it with a session id.
@@ -5280,8 +5181,8 @@ pub fn run() {
                 });
 
                 let handle = app.handle().clone();
-                platform_rs::macos::set_look_callback(move |look, other_account| {
-                    exam_watch::look(Some(&handle), look, other_account)
+                platform_rs::macos::set_look_callback(move |look, other_account, began| {
+                    exam_watch::look(Some(&handle), look, other_account, began, None)
                 });
 
                 // Sleep during an exam (lid closed, power key, Apple menu) is a
@@ -5311,34 +5212,16 @@ pub fn run() {
                 });
                 platform_rs::macos::install_power_observers();
             }
-            // Linux: sink for native lockdown events (the X11 focus-loss
-            // watchdog). Mirrors the macOS registration, persist to the
-            // proctoring log (once) and notify the webview.
             #[cfg(target_os = "linux")]
             {
-                use tauri::Emitter;
-                let handle = app.handle().clone();
-                platform_rs::linux::set_lockdown_event_callback(move |kind, detail| {
-                    record_watcher_event(
-                        Some(&handle),
-                        kind,
-                        detail,
-                        serde_json::json!({ "source": "platform_lockdown" }),
-                    );
-                    let _ = handle.emit(
-                        "lockdown-event",
-                        serde_json::json!({ "kind": kind, "detail": detail }),
-                    );
-                });
-
                 // For staff only: the page is not told and shows nothing.
                 let handle = app.handle().clone();
                 platform_rs::linux::set_lockdown_record_callback(move |kind, detail, evidence| {
                     record_watcher_event(Some(&handle), kind, detail, evidence);
                 });
                 let handle = app.handle().clone();
-                platform_rs::linux::set_look_callback(move |look, other_account| {
-                    exam_watch::look(Some(&handle), look, other_account)
+                platform_rs::linux::set_look_callback(move |look, other_account, began| {
+                    exam_watch::look(Some(&handle), look, other_account, began, None)
                 });
                 platform_rs::linux::set_closed_program_callback(exam_watch::closed_by_app);
             }

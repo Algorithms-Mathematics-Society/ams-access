@@ -314,7 +314,7 @@ fn a_window_that_covers_the_exam_is_seen_whatever_it_is_called() {
 }
 
 #[test]
-fn an_unknown_window_the_exam_was_left_for_weighs_as_much_as_leaving_it() {
+fn an_unknown_window_with_the_keyboard_is_found_and_only_noted() {
     let over = |name: &str, area: Area| {
         let window = SeenWindow {
             area,
@@ -330,13 +330,12 @@ fn an_unknown_window_the_exam_was_left_for_weighs_as_much_as_leaving_it() {
     };
     let kind = "unknown_window_over_exam";
     let small = window(200, 6).area;
-    let x11 = one(kind, "warning", "helper-thing");
-    // On Wayland nobody notices the leaving here, and the page tells it.
-    let wayland = one(kind, "info", "helper-thing");
-    assert_eq!(over("helper-thing", small), [x11, wayland]);
+    // That the exam was left for it gives it its weight, in `leaving`.
+    let noted = || one(kind, "info", "helper-thing");
+    assert_eq!(over("helper-thing", small), [noted(), noted()]);
     assert_eq!(
         over("conky", SCREEN),
-        [one(kind, "warning", ""), one(kind, "info", "")]
+        [(); 2].map(|()| one(kind, "info", ""))
     );
     assert_eq!(
         over("kmag", SCREEN),

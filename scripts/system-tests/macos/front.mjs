@@ -49,14 +49,19 @@ export function timesAway(changes, exam) {
   return times;
 }
 
-/** As `Away::SAME` in leaving.rs: an app that asks twice gets the front for another blink. */
-const SAME_LEAVING_MS = 500;
+/** `SAME_MS` in leaving.rs: an app that asks twice gets the front for another blink. */
+const SAME_LEAVING_MS = 100;
+/** The other app and the exam see a change so much apart. */
+const APART_MS = 60;
 
-/** How many leavings these times are for staff. */
+/** How many leavings these times are for staff, as far as that can be said from here. */
 export function leavingsIn(times) {
-  const isNew = ({ from }, before) =>
-    !before || from - (before.from + before.ms) >= SAME_LEAVING_MS;
-  return times.filter((time, i) => isNew(time, times[i - 1])).length;
+  const between = times.slice(1).map(({ from }, i) => from - (times[i].from + times[i].ms));
+  const longer = (ms) => Math.min(times.length, 1) + between.filter((gap) => gap >= ms).length;
+  return {
+    least: longer(SAME_LEAVING_MS + APART_MS),
+    most: longer(SAME_LEAVING_MS - APART_MS),
+  };
 }
 
 /** Fails unless the exam was back in time after each of these, and is in charge now. */

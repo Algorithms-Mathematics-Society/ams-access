@@ -25,8 +25,8 @@ const KINDS = new Set(
 const COMMON_FIELDS = "id episode state at clock run seconds".split(" ");
 const ALL_FIELDS = COMMON_FIELDS.concat(
   (
-    "program key publisher signature category place phase action tries ended_by times shown_name " +
-    "over_exam hidden_from_capture click_through covers check reason checks final version os " +
+    "program key publisher signature category made_to_hide place phase action tries ended_by " +
+    "times shown_name over_exam hidden_from_capture click_through covers check reason checks final version os " +
     "os_version display previous away held"
   ).split(" ")
 );

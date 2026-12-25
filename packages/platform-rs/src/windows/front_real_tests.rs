@@ -5,12 +5,13 @@
 //! also leaves the keyboard with a window that was minimised. A real click on a real
 //! Windows is in `scripts/system-tests/windows`.
 
-use super::front_watch::{ask_as_other, FrontWatch};
+use super::front_watch::{ask_as_other, FrontWatch, Left};
 use super::window_real_tests::{is_wine, pump, Copied, Exam, Other, HANGS_AFTER_MS};
 use super::{is_on_top, window_list, WindowWatch};
 use crate::front::{Step, LOOK_MS};
-use crate::leavings::{Leavings, Left};
-use crate::program_watch::{event::Now, Watch};
+use crate::leaving::{steady_ms, Change, Feed, Looked, Record};
+use crate::program_watch::event::Now;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -72,17 +73,44 @@ fn back_after(watch: &mut FrontWatch, exam: isize, from: Instant) -> (Duration, 
     (took, steps)
 }
 
-/// What staff read instead of a bare leaving, from one look at the windows now.
-fn told(exam: isize, left: Option<&Left>) -> Option<&'static str> {
-    let seen = WindowWatch::new(exam).look(0, true, left);
-    let now = Now {
-        unix_ms: 0,
+type Changes = &'static Feed<Change>;
+
+fn front_watch(exam: isize) -> (FrontWatch, Changes, Arc<Feed<Left>>) {
+    let changes: Changes = Box::leak(Box::default());
+    let to_look_up = Arc::<Feed<Left>>::default();
+    let watch = FrontWatch::new(exam, changes, to_look_up.clone());
+    (watch, changes, to_look_up)
+}
+
+fn now() -> Now {
+    let steady_ms = steady_ms(Instant::now());
+    Now {
+        unix_ms: steady_ms,
         from_server: false,
-        steady_ms: 0,
+        steady_ms,
+    }
+}
+
+/// What staff read once the exam is back, with one look at the windows.
+fn told(exam: isize, changes: Changes, left: &Left) -> Vec<(String, String, String)> {
+    let mut record = Record::default();
+    let looked = Looked {
+        began: now().steady_ms,
+        look: WindowWatch::new(exam).look(0, Some(left)).programs,
+        about: Some(left.at),
     };
-    let mut watch = Watch::new();
-    watch.look(seen.programs, now);
-    watch.left_for()
+    let (mut events, _) = record.look(changes, looked, now());
+    std::thread::sleep(Duration::from_millis(150));
+    events.extend(record.catch_up(changes, now()));
+    let of_leaving = events
+        .iter()
+        .filter(|event| event.evidence["place"] == "front" || event.kind.starts_with("focus"));
+    of_leaving
+        .map(|event| {
+            let field = |name: &str| event.evidence[name].as_str().unwrap_or_default().into();
+            (event.kind.into(), field("state"), field("severity"))
+        })
+        .collect()
 }
 
 #[test]
@@ -92,8 +120,7 @@ fn the_exam_comes_back_also_when_windows_refuses_the_question() {
     let copied = Copied::named("chrome.exe");
     for style in [WS_EX_APPWINDOW, WS_EX_APPWINDOW | WS_EX_TOPMOST] {
         let other = Other::of(&copied.0, style, 0);
-        let leavings = Leavings::default();
-        let mut watch = FrontWatch::new(raw, leavings.clone());
+        let (mut watch, changes, to_look_up) = front_watch(raw);
         watch.ask = REFUSED;
         let from = Instant::now();
         for time in 0..5 {
@@ -109,19 +136,13 @@ fn the_exam_comes_back_also_when_windows_refuses_the_question() {
             assert!(unsafe { IsIconic(window) }.as_bool(), "{steps:?}");
             assert!(is_on_top(raw));
 
-            // It is over, and the record still has it as it was.
-            let mut changes: Vec<_> = std::iter::from_fn(|| leavings.take()).collect();
-            let back = changes.pop().expect("the return is kept");
-            assert_eq!(back.left, None);
+            // It is over, and staff still read what it was: one entry.
+            let left = to_look_up.take();
             // On a real desktop a window behind the first one may come next.
-            assert!(changes.len() == 1 || !is_wine(), "once");
-            let left = changes.swap_remove(0);
-            assert!(left.at <= back.at);
-            let left = left.left.expect("every leaving is kept");
-            assert_eq!(left.observed.4.as_deref(), Some("chrome.exe"));
-            assert!(!left.observed.0 && left.window == other.window);
-            assert_eq!(told(raw, Some(&left)), Some("program_in_front"));
-            assert_eq!(told(raw, None), None);
+            assert!(left.len() == 1 || (!is_wine() && !left.is_empty()));
+            assert_eq!(left[0].window, other.window);
+            let entry = ["program_in_front", "single", "warning"].map(String::from);
+            assert_eq!(told(raw, changes, &left[0]), [entry.into()]);
         }
     }
 }
@@ -150,7 +171,7 @@ fn a_program_that_hangs_holds_nobody_up() {
     let exam = Exam::open(WS_EX_TOPMOST);
     let raw = exam.0 .0 as isize;
     let other = Other::hanging(WS_EX_APPWINDOW);
-    let mut watch = FrontWatch::new(raw, Leavings::default());
+    let (mut watch, ..) = front_watch(raw);
     watch.ask = REFUSED;
     if !goes_in_front(&other) {
         return;
@@ -170,7 +191,7 @@ fn where_the_question_is_enough_the_other_window_stays_as_it_was() {
     let exam = Exam::open(WS_EX_TOPMOST);
     let raw = exam.0 .0 as isize;
     let other = Other::with(WS_EX_APPWINDOW | WS_EX_TOPMOST, 0);
-    let mut watch = FrontWatch::new(raw, Leavings::default());
+    let (mut watch, ..) = front_watch(raw);
     if !goes_in_front(&other) {
         return;
     }
@@ -185,14 +206,46 @@ fn where_the_question_is_enough_the_other_window_stays_as_it_was() {
     }
 }
 
+/// The name of a screen reader that is always signed, and no signature.
+#[test]
+fn a_borrowed_name_keeps_the_keyboard_only_until_its_signature_is_read() {
+    let exam = Exam::open(WS_EX_TOPMOST);
+    let raw = exam.0 .0 as isize;
+    let copied = Copied::named("nvda.exe");
+    let other = Other::of(&copied.0, WS_EX_APPWINDOW, 0);
+    let (mut watch, changes, to_look_up) = front_watch(raw);
+    watch.ask = REFUSED;
+    if !goes_in_front(&other) {
+        return;
+    }
+    // In doubt it is one.
+    assert_eq!(watch.look(0), Step::Wait);
+    assert!(changes.take().is_empty());
+    let start = Instant::now();
+    let mut step = Step::Wait;
+    while step == Step::Wait && start.elapsed() < Duration::from_secs(5) {
+        pump();
+        std::thread::sleep(Duration::from_millis(LOOK_MS));
+        step = watch.look(start.elapsed().as_millis() as u64);
+    }
+    assert_eq!(step, Step::Ask, "it is answered");
+    // And told, though it was there before.
+    assert!(matches!(changes.take().front(), Some(Change::Left { .. })));
+    assert_eq!(to_look_up.take().len(), 1);
+    let (took, steps) = back_after(&mut watch, raw, start);
+    println!("back after {took:?}, {steps:?}");
+    assert!(soon(
+        || unsafe { IsIconic(HWND(other.window as *mut _)) }.as_bool()
+    ));
+}
+
 /// The name of a screen reader whose signature nobody knows: in doubt it is one.
 #[test]
 fn a_program_that_may_help_a_person_is_not_touched() {
     let exam = Exam::open(WS_EX_TOPMOST);
     let copied = Copied::named("jaws.exe");
     let helper = Other::of(&copied.0, WS_EX_APPWINDOW, 0);
-    let leavings = Leavings::default();
-    let mut watch = FrontWatch::new(exam.0 .0 as isize, leavings.clone());
+    let (mut watch, changes, _) = front_watch(exam.0 .0 as isize);
     if !goes_in_front(&helper) {
         return;
     }
@@ -202,5 +255,5 @@ fn a_program_that_may_help_a_person_is_not_touched() {
     }
     assert_eq!(in_front(), helper.window);
     // The slower watch sees it for itself, as it always did.
-    assert_eq!(leavings.take(), None);
+    assert!(changes.take().is_empty());
 }
