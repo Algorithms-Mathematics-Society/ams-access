@@ -380,7 +380,11 @@ export function TeamLobbyMembers({
                     value={peer.volume * 100}
                     min={0}
                     max={100}
-                    style={{ width: "var(--spacing-16)" }}
+                    // The thumb reaches past both ends of the track.
+                    style={{
+                      width: "calc(var(--spacing-8) * 2)",
+                      marginInline: "var(--spacing-1)",
+                    }}
                     onChange={(value: number) => onVolume(peer.memberUid, value / 100)}
                   />
                 )}

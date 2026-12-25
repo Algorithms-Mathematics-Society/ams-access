@@ -120,7 +120,7 @@ export const CONTEST_STYLES = `
 [data-contest-page] .pb-body h2 { font-size:var(--font-size-lg); }
 [data-contest-page] .pb-body h3,[data-contest-page] .pb-body h4 { font-size:var(--font-size-base); }
 [data-contest-page] .pb-body strong { color:var(--color-text-primary); font-weight:var(--font-weight-semibold); }
-[data-contest-page] .pb-body code { font-family:var(--font-family-mono); font-size:var(--font-size-sm); background:var(--color-background-muted); color:var(--color-text-primary); padding:var(--spacing-0-5) var(--spacing-1); border-radius:var(--radius-element); }
+[data-contest-page] .pb-body code { font-family:var(--font-family-code); font-size:var(--font-size-sm); background:var(--color-background-muted); color:var(--color-text-primary); padding:var(--spacing-0-5) var(--spacing-1); border-radius:var(--radius-element); }
 [data-contest-page] .pb-body pre { background:var(--color-background-card); border:var(--border-width) solid var(--color-border); border-radius:var(--radius-container); padding:var(--spacing-4); overflow:auto; margin:var(--spacing-3) 0; }
 [data-contest-page] .pb-body pre code { background:none; border:none; padding:0; color:var(--color-text-primary); }
 [data-contest-page] .contest-assistant-panel .pb-body pre { white-space:pre-wrap; overflow-wrap:anywhere; }

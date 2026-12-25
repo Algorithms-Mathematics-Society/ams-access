@@ -670,7 +670,9 @@ export function HelpRequestModal({
                   padding: "var(--spacing-3)",
                   borderRadius: "var(--radius-element)",
                   background:
-                    message.sender === "staff" ? "var(--color-surface)" : "var(--color-body)",
+                    message.sender === "staff"
+                      ? "var(--color-background-surface)"
+                      : "var(--color-background-body)",
                 }}
               >
                 <Text type="supporting">

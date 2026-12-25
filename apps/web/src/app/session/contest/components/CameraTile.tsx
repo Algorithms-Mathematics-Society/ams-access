@@ -40,7 +40,7 @@ export interface CameraTileProps {
 // rather than accuses. Neither blocks anything.
 const PRESENCE_BORDER: Record<string, string> = {
   face_missing: "var(--color-border-error)",
-  multiple_faces: "var(--color-border-warning)",
+  multiple_faces: "var(--color-border-yellow)",
 };
 
 // After a failed or lost microphone the control reads off, so a click can
