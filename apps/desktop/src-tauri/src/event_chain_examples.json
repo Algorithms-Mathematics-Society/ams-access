@@ -1,0 +1,590 @@
+{
+  "cases": [
+    {
+      "bodies": [
+        {
+          "events": [
+            {
+              "detail": "another window",
+              "evidence": {
+                "client_event_id": "fd848cc7cb03b71c9019caad32e9628c45a1f8581334224c4a5ad4cfa60a0582",
+                "client_seq": 0
+              },
+              "hash": "fd848cc7cb03b71c9019caad32e9628c45a1f8581334224c4a5ad4cfa60a0582",
+              "kind": "focus_lost",
+              "occurred_at": "2026-12-23T04:28:21.000Z",
+              "prev_hash": "0101010101010101010101010101010101010101010101010101010101010101",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798000101000
+            },
+            {
+              "detail": "2 displays",
+              "evidence": {
+                "app": "Café 😀 \"x\"/\\\u0000\u0001\n",
+                "client_event_id": "79a00c4f0cb22441f497e83febe0c3f7cbf1e8ef87f10f16ad06d151ba7eaeae",
+                "client_seq": 1,
+                "nested": {
+                  "a": -2,
+                  "b": [1, null, true]
+                },
+                "zoom": 1.5
+              },
+              "hash": "79a00c4f0cb22441f497e83febe0c3f7cbf1e8ef87f10f16ad06d151ba7eaeae",
+              "kind": "display_added",
+              "occurred_at": "2026-12-23T04:28:22.000Z",
+              "prev_hash": "fd848cc7cb03b71c9019caad32e9628c45a1f8581334224c4a5ad4cfa60a0582",
+              "seq": 1,
+              "stream": "proctoring",
+              "ts": 1798000102000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "e74ab12fd47d7f551155dad7a741751aa0fb218ff1d89b037929ac30f5c407e5",
+                "client_seq": 2
+              },
+              "hash": "e74ab12fd47d7f551155dad7a741751aa0fb218ff1d89b037929ac30f5c407e5",
+              "kind": "note",
+              "occurred_at": "2026-12-23T04:28:23.000Z",
+              "prev_hash": "79a00c4f0cb22441f497e83febe0c3f7cbf1e8ef87f10f16ad06d151ba7eaeae",
+              "seq": 2,
+              "stream": "proctoring",
+              "ts": 1798000103000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "eb63bbe40822803a22d7244fb162f1d711cad5e16224b0aef5aba68b1b9bbf30",
+                "client_seq": 3,
+                "payload": "only a text"
+              },
+              "hash": "eb63bbe40822803a22d7244fb162f1d711cad5e16224b0aef5aba68b1b9bbf30",
+              "kind": "note",
+              "occurred_at": "2026-12-23T04:28:24.000Z",
+              "prev_hash": "e74ab12fd47d7f551155dad7a741751aa0fb218ff1d89b037929ac30f5c407e5",
+              "seq": 3,
+              "stream": "proctoring",
+              "ts": 1798000104000
+            },
+            {
+              "detail": "zero\u0000byte",
+              "evidence": {
+                "client_event_id": "9b11221157f1f2e8cab446f64e13820cf81656b2c6f214d3d5162bb0079e2620",
+                "client_seq": 4
+              },
+              "hash": "9b11221157f1f2e8cab446f64e13820cf81656b2c6f214d3d5162bb0079e2620",
+              "kind": "focus_restored",
+              "occurred_at": "2026-12-23T04:28:25.000Z",
+              "prev_hash": "eb63bbe40822803a22d7244fb162f1d711cad5e16224b0aef5aba68b1b9bbf30",
+              "seq": 4,
+              "stream": "violation",
+              "ts": 1798000105000
+            }
+          ]
+        }
+      ],
+      "name": "valid",
+      "says": "every kind of event the app can send",
+      "verdict": "in order"
+    },
+    {
+      "bodies": [
+        {
+          "events": [
+            {
+              "detail": "another window",
+              "evidence": {
+                "client_event_id": "fd848cc7cb03b71c9019caad32e9628c45a1f8581334224c4a5ad4cfa60a0582",
+                "client_seq": 0
+              },
+              "hash": "fd848cc7cb03b71c9019caad32e9628c45a1f8581334224c4a5ad4cfa60a0582",
+              "kind": "focus_lost",
+              "occurred_at": "2026-12-23T04:28:21.000Z",
+              "prev_hash": "0101010101010101010101010101010101010101010101010101010101010101",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798000101000
+            },
+            {
+              "detail": "2 displays",
+              "evidence": {
+                "app": "Café 😀 \"x\"/\\\u0000\u0001\n",
+                "client_event_id": "79a00c4f0cb22441f497e83febe0c3f7cbf1e8ef87f10f16ad06d151ba7eaeae",
+                "client_seq": 1,
+                "nested": {
+                  "a": -2,
+                  "b": [1, null, true]
+                },
+                "zoom": 1.5
+              },
+              "hash": "79a00c4f0cb22441f497e83febe0c3f7cbf1e8ef87f10f16ad06d151ba7eaeae",
+              "kind": "display_added",
+              "occurred_at": "2026-12-23T04:28:22.000Z",
+              "prev_hash": "fd848cc7cb03b71c9019caad32e9628c45a1f8581334224c4a5ad4cfa60a0582",
+              "seq": 1,
+              "stream": "proctoring",
+              "ts": 1798000102000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "e74ab12fd47d7f551155dad7a741751aa0fb218ff1d89b037929ac30f5c407e5",
+                "client_seq": 2
+              },
+              "hash": "e74ab12fd47d7f551155dad7a741751aa0fb218ff1d89b037929ac30f5c407e5",
+              "kind": "note",
+              "occurred_at": "2026-12-23T04:28:23.000Z",
+              "prev_hash": "79a00c4f0cb22441f497e83febe0c3f7cbf1e8ef87f10f16ad06d151ba7eaeae",
+              "seq": 2,
+              "stream": "proctoring",
+              "ts": 1798000103000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "eb63bbe40822803a22d7244fb162f1d711cad5e16224b0aef5aba68b1b9bbf30",
+                "client_seq": 3,
+                "payload": "only a text"
+              },
+              "hash": "eb63bbe40822803a22d7244fb162f1d711cad5e16224b0aef5aba68b1b9bbf30",
+              "kind": "note",
+              "occurred_at": "2026-12-23T04:28:24.000Z",
+              "prev_hash": "e74ab12fd47d7f551155dad7a741751aa0fb218ff1d89b037929ac30f5c407e5",
+              "seq": 3,
+              "stream": "proctoring",
+              "ts": 1798000104000
+            },
+            {
+              "detail": "zero\u0000byte",
+              "evidence": {
+                "client_event_id": "9b11221157f1f2e8cab446f64e13820cf81656b2c6f214d3d5162bb0079e2620",
+                "client_seq": 4
+              },
+              "hash": "9b11221157f1f2e8cab446f64e13820cf81656b2c6f214d3d5162bb0079e2620",
+              "kind": "focus_restored",
+              "occurred_at": "2026-12-23T04:28:25.000Z",
+              "prev_hash": "eb63bbe40822803a22d7244fb162f1d711cad5e16224b0aef5aba68b1b9bbf30",
+              "seq": 4,
+              "stream": "violation",
+              "ts": 1798000105000
+            }
+          ]
+        },
+        {
+          "events": [
+            {
+              "detail": "another window",
+              "evidence": {
+                "client_event_id": "fd848cc7cb03b71c9019caad32e9628c45a1f8581334224c4a5ad4cfa60a0582",
+                "client_seq": 0
+              },
+              "hash": "fd848cc7cb03b71c9019caad32e9628c45a1f8581334224c4a5ad4cfa60a0582",
+              "kind": "focus_lost",
+              "occurred_at": "2026-12-23T04:28:21.000Z",
+              "prev_hash": "0101010101010101010101010101010101010101010101010101010101010101",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798000101000
+            },
+            {
+              "detail": "2 displays",
+              "evidence": {
+                "app": "Café 😀 \"x\"/\\\u0000\u0001\n",
+                "client_event_id": "79a00c4f0cb22441f497e83febe0c3f7cbf1e8ef87f10f16ad06d151ba7eaeae",
+                "client_seq": 1,
+                "nested": {
+                  "a": -2,
+                  "b": [1, null, true]
+                },
+                "zoom": 1.5
+              },
+              "hash": "79a00c4f0cb22441f497e83febe0c3f7cbf1e8ef87f10f16ad06d151ba7eaeae",
+              "kind": "display_added",
+              "occurred_at": "2026-12-23T04:28:22.000Z",
+              "prev_hash": "fd848cc7cb03b71c9019caad32e9628c45a1f8581334224c4a5ad4cfa60a0582",
+              "seq": 1,
+              "stream": "proctoring",
+              "ts": 1798000102000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "e74ab12fd47d7f551155dad7a741751aa0fb218ff1d89b037929ac30f5c407e5",
+                "client_seq": 2
+              },
+              "hash": "e74ab12fd47d7f551155dad7a741751aa0fb218ff1d89b037929ac30f5c407e5",
+              "kind": "note",
+              "occurred_at": "2026-12-23T04:28:23.000Z",
+              "prev_hash": "79a00c4f0cb22441f497e83febe0c3f7cbf1e8ef87f10f16ad06d151ba7eaeae",
+              "seq": 2,
+              "stream": "proctoring",
+              "ts": 1798000103000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "eb63bbe40822803a22d7244fb162f1d711cad5e16224b0aef5aba68b1b9bbf30",
+                "client_seq": 3,
+                "payload": "only a text"
+              },
+              "hash": "eb63bbe40822803a22d7244fb162f1d711cad5e16224b0aef5aba68b1b9bbf30",
+              "kind": "note",
+              "occurred_at": "2026-12-23T04:28:24.000Z",
+              "prev_hash": "e74ab12fd47d7f551155dad7a741751aa0fb218ff1d89b037929ac30f5c407e5",
+              "seq": 3,
+              "stream": "proctoring",
+              "ts": 1798000104000
+            },
+            {
+              "detail": "zero\u0000byte",
+              "evidence": {
+                "client_event_id": "9b11221157f1f2e8cab446f64e13820cf81656b2c6f214d3d5162bb0079e2620",
+                "client_seq": 4
+              },
+              "hash": "9b11221157f1f2e8cab446f64e13820cf81656b2c6f214d3d5162bb0079e2620",
+              "kind": "focus_restored",
+              "occurred_at": "2026-12-23T04:28:25.000Z",
+              "prev_hash": "eb63bbe40822803a22d7244fb162f1d711cad5e16224b0aef5aba68b1b9bbf30",
+              "seq": 4,
+              "stream": "violation",
+              "ts": 1798000105000
+            }
+          ]
+        }
+      ],
+      "name": "sent twice",
+      "says": "the answer of the server was lost, so the same body came again",
+      "verdict": "in order"
+    },
+    {
+      "bodies": [
+        {
+          "events": [
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "b6455c6ea3fe98dba3ca61b222995d81bc8241e3ad36137405ad03b0fa558f39",
+                "client_seq": 1
+              },
+              "hash": "b6455c6ea3fe98dba3ca61b222995d81bc8241e3ad36137405ad03b0fa558f39",
+              "kind": "focus_restored",
+              "occurred_at": "2026-12-23T04:30:02.000Z",
+              "prev_hash": "3d76f2d4c38085fa3f426761490683041b1f3a32b187862e5e51db18e56f7d8b",
+              "seq": 1,
+              "stream": "violation",
+              "ts": 1798000202000
+            }
+          ]
+        },
+        {
+          "events": [
+            {
+              "detail": "another window",
+              "evidence": {
+                "client_event_id": "3d76f2d4c38085fa3f426761490683041b1f3a32b187862e5e51db18e56f7d8b",
+                "client_seq": 0
+              },
+              "hash": "3d76f2d4c38085fa3f426761490683041b1f3a32b187862e5e51db18e56f7d8b",
+              "kind": "focus_lost",
+              "occurred_at": "2026-12-23T04:30:01.000Z",
+              "prev_hash": "0202020202020202020202020202020202020202020202020202020202020202",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798000201000
+            }
+          ]
+        }
+      ],
+      "name": "out of order",
+      "says": "the second body was stored before the first",
+      "verdict": "in order"
+    },
+    {
+      "bodies": [
+        {
+          "events": [
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "45db3fc8128898125a4da67a7728456b59730a39d276b9ff13aa48a16c668f90",
+                "client_seq": 0
+              },
+              "hash": "45db3fc8128898125a4da67a7728456b59730a39d276b9ff13aa48a16c668f90",
+              "kind": "app_started",
+              "occurred_at": "2026-12-23T04:33:21.000Z",
+              "prev_hash": "0404040404040404040404040404040404040404040404040404040404040404",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798000401000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "f91eb041bee57356a9f9fd98d4ebed849a04e2037e6f28648f2d977e97b17118",
+                "client_seq": 1,
+                "displays": 2,
+                "names": ["b", "a"]
+              },
+              "hash": "f91eb041bee57356a9f9fd98d4ebed849a04e2037e6f28648f2d977e97b17118",
+              "kind": "display_added",
+              "occurred_at": "2026-12-23T04:33:22.000Z",
+              "prev_hash": "45db3fc8128898125a4da67a7728456b59730a39d276b9ff13aa48a16c668f90",
+              "seq": 1,
+              "stream": "proctoring",
+              "ts": 1798000402000
+            }
+          ]
+        },
+        {
+          "events": [
+            {
+              "detail": "another window",
+              "evidence": {
+                "client_event_id": "b344cfd824bb1a21566ae6ba9ba7d055c5ab3d30a07bd9341bf5519b2785ba10",
+                "client_seq": 0
+              },
+              "hash": "b344cfd824bb1a21566ae6ba9ba7d055c5ab3d30a07bd9341bf5519b2785ba10",
+              "kind": "focus_lost",
+              "occurred_at": "2026-12-23T04:31:41.000Z",
+              "prev_hash": "0303030303030303030303030303030303030303030303030303030303030303",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798000301000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "ccda136ec9c2ee98583d51ebdb2cc74f1ebbea63596ef297b00f561eaa28d778",
+                "client_seq": 1,
+                "displays": 2,
+                "names": ["b", "a"]
+              },
+              "hash": "ccda136ec9c2ee98583d51ebdb2cc74f1ebbea63596ef297b00f561eaa28d778",
+              "kind": "display_added",
+              "occurred_at": "2026-12-23T04:31:42.000Z",
+              "prev_hash": "b344cfd824bb1a21566ae6ba9ba7d055c5ab3d30a07bd9341bf5519b2785ba10",
+              "seq": 1,
+              "stream": "proctoring",
+              "ts": 1798000302000
+            }
+          ]
+        }
+      ],
+      "name": "restarted",
+      "says": "the app ended before it sent anything and was started again: two chains",
+      "verdict": "in order"
+    },
+    {
+      "bodies": [
+        {
+          "events": [
+            {
+              "detail": "another window",
+              "evidence": {
+                "client_event_id": "523a71e0b7259e6ae66beaa272e6c0ef19833d529c12d11c3c3855f31f5b2a5c",
+                "client_seq": 0
+              },
+              "hash": "523a71e0b7259e6ae66beaa272e6c0ef19833d529c12d11c3c3855f31f5b2a5c",
+              "kind": "focus_lost",
+              "occurred_at": "2026-12-23T04:35:01.000Z",
+              "prev_hash": "0505050505050505050505050505050505050505050505050505050505050505",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798000501000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "473f9d99571ed95cad798041a47df59750e94e79b877443ff544719abdd05cbc",
+                "client_seq": 2
+              },
+              "hash": "473f9d99571ed95cad798041a47df59750e94e79b877443ff544719abdd05cbc",
+              "kind": "focus_restored",
+              "occurred_at": "2026-12-23T04:35:03.000Z",
+              "prev_hash": "8b8b5223b8ef29f03543eaa60a5ac06045269c49b702995a49b530415468cd7a",
+              "seq": 2,
+              "stream": "violation",
+              "ts": 1798000503000
+            }
+          ]
+        }
+      ],
+      "name": "missing",
+      "says": "number 1 could not be stored on the computer, as with a full disk",
+      "verdict": "cannot tell"
+    },
+    {
+      "bodies": [
+        {
+          "events": [
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "6e6173fe3e62ccfe8a577d659bf716d0f4f14cec6525ac60f4fe2085c8058a34",
+                "client_seq": 1
+              },
+              "hash": "6e6173fe3e62ccfe8a577d659bf716d0f4f14cec6525ac60f4fe2085c8058a34",
+              "kind": "focus_restored",
+              "occurred_at": "2026-12-23T04:36:42.000Z",
+              "prev_hash": "4781c49169c65d3dfb829ef85db9eb36402358efb8111d6c40f06f3dfec37e07",
+              "seq": 1,
+              "stream": "violation",
+              "ts": 1798000602000
+            }
+          ]
+        }
+      ],
+      "name": "missing at the start",
+      "says": "the server refused the body with number 0",
+      "verdict": "cannot tell"
+    },
+    {
+      "bodies": [
+        {
+          "events": [
+            {
+              "detail": "nothing",
+              "evidence": {
+                "client_event_id": "3bac73432f076ef8bc3cebb95a65a2c9ac67871d8bde70160d93068efaa83bd7",
+                "client_seq": 0
+              },
+              "hash": "3bac73432f076ef8bc3cebb95a65a2c9ac67871d8bde70160d93068efaa83bd7",
+              "kind": "focus_lost",
+              "occurred_at": "2026-12-23T04:38:21.000Z",
+              "prev_hash": "0707070707070707070707070707070707070707070707070707070707070707",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798000701000
+            }
+          ]
+        }
+      ],
+      "name": "changed",
+      "says": "the file on the computer was edited before it was sent",
+      "verdict": "broken"
+    },
+    {
+      "bodies": [
+        {
+          "events": [
+            {
+              "detail": "another window",
+              "evidence": {
+                "client_event_id": "1a44529dd666977560656ebf631c544a625d8f7850663907283a2ae179ec2d16",
+                "client_seq": 0
+              },
+              "hash": "1a44529dd666977560656ebf631c544a625d8f7850663907283a2ae179ec2d16",
+              "kind": "focus_lost",
+              "occurred_at": "2026-12-23T04:40:01.000Z",
+              "prev_hash": "0808080808080808080808080808080808080808080808080808080808080808",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798000801000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "ac6bf9387572ddaa49cc6ea5fd89479492ad776a9dca592cdcfa69654662195c",
+                "client_seq": 1,
+                "displays": 1,
+                "names": ["b", "a"]
+              },
+              "hash": "ac6bf9387572ddaa49cc6ea5fd89479492ad776a9dca592cdcfa69654662195c",
+              "kind": "display_added",
+              "occurred_at": "2026-12-23T04:40:02.000Z",
+              "prev_hash": "1a44529dd666977560656ebf631c544a625d8f7850663907283a2ae179ec2d16",
+              "seq": 1,
+              "stream": "proctoring",
+              "ts": 1798000802000
+            }
+          ]
+        }
+      ],
+      "name": "changed evidence",
+      "says": "the same, in the evidence",
+      "verdict": "broken"
+    },
+    {
+      "bodies": [
+        {
+          "events": [
+            {
+              "detail": "another window",
+              "evidence": {
+                "client_event_id": "fb9ac2cd1fa17707ffeb55e8a4912ae7d44b75bd686561d6b04ba1bac6b83b52",
+                "client_seq": 0
+              },
+              "hash": "fb9ac2cd1fa17707ffeb55e8a4912ae7d44b75bd686561d6b04ba1bac6b83b52",
+              "kind": "focus_lost",
+              "occurred_at": "2026-12-23T04:41:41.000Z",
+              "prev_hash": "0909090909090909090909090909090909090909090909090909090909090909",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798000901000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "447c02865dfaf654d337620309d4c3fa0604c45695853bef2dfc4c4578e10923",
+                "client_seq": 1,
+                "score": 0.123456789012346
+              },
+              "hash": "447c02865dfaf654d337620309d4c3fa0604c45695853bef2dfc4c4578e10923",
+              "kind": "face",
+              "occurred_at": "2026-12-23T04:41:42.000Z",
+              "prev_hash": "fb9ac2cd1fa17707ffeb55e8a4912ae7d44b75bd686561d6b04ba1bac6b83b52",
+              "seq": 1,
+              "stream": "proctoring",
+              "ts": 1798000902000
+            }
+          ]
+        }
+      ],
+      "name": "decimals",
+      "says": "a decimal number has another last digit",
+      "verdict": "cannot tell"
+    },
+    {
+      "bodies": [
+        {
+          "events": [
+            {
+              "detail": "another window",
+              "evidence": {
+                "client_event_id": "4c098eaf6bb90c6148abf22c71ff69db0a2fd4e7ce518b5304158974a176f599",
+                "client_seq": 0
+              },
+              "hash": "4c098eaf6bb90c6148abf22c71ff69db0a2fd4e7ce518b5304158974a176f599",
+              "kind": "focus_lost",
+              "occurred_at": "2026-12-23T04:43:21.000Z",
+              "prev_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+              "seq": 0,
+              "stream": "violation",
+              "ts": 1798001001000
+            },
+            {
+              "detail": "",
+              "evidence": {
+                "client_event_id": "41173346365759afd444aac0e290b3e61a7e5f81ead211fa511fd3244c296e96",
+                "client_seq": 1,
+                "thumbnail": "<redacted: thumbnail retention>                                                    "
+              },
+              "hash": "41173346365759afd444aac0e290b3e61a7e5f81ead211fa511fd3244c296e96",
+              "kind": "face_missing",
+              "occurred_at": "2026-12-23T04:43:22.000Z",
+              "prev_hash": "4c098eaf6bb90c6148abf22c71ff69db0a2fd4e7ce518b5304158974a176f599",
+              "seq": 1,
+              "stream": "proctoring",
+              "ts": 1798001002000
+            }
+          ]
+        }
+      ],
+      "name": "picture taken out",
+      "says": "sent so late that the app had already removed the picture",
+      "verdict": "cannot tell"
+    }
+  ],
+  "format": 1
+}

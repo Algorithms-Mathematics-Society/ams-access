@@ -2170,7 +2170,7 @@ pub fn network_helper_running() -> bool {
 
 /// What this app needs the helper to be; matches the Linux `PROTOCOL` in
 /// network-helper.
-const HELPER_PROTOCOL: u32 = 1;
+const HELPER_PROTOCOL: u32 = 2;
 
 /// Whether the installed helper works but is older than the one this app
 /// brings. The packages replace it themselves; an AppImage has to ask. Only a
@@ -2285,7 +2285,8 @@ pub fn enable_scoped_network_lockdown(
         session_token_path().map_err(|e| format!("cannot store network recovery token: {e}"))?;
     // Reuse a live token on retries. Replacing it before a failed helper call
     // could lose the only capability that can undo an already-applied firewall.
-    let token = slot
+    let before = slot.clone();
+    let token = before
         .clone()
         .or_else(|| load_session_token_at(&path))
         .unwrap_or_else(mint_token);
@@ -2293,29 +2294,14 @@ pub fn enable_scoped_network_lockdown(
         .map_err(|e| format!("cannot store network recovery token: {e}"))?;
     *slot = Some(token.clone());
 
-    // The resolvers go into `ips` as well: an older helper ignores `resolvers`,
-    // and without them it would be left with no DNS at all, failing the exam
-    // shut rather than merely leaving it as wide as before.
-    let mut ips = allowed_ips.to_vec();
-    ips.extend(
-        resolvers
-            .iter()
-            .filter(|ip| !allowed_ips.contains(ip))
-            .cloned(),
-    );
-
-    let request = serde_json::json!({
-        "cmd": "enable",
-        "ips": ips,
-        "resolvers": resolvers,
-        "token": token,
-    })
-    .to_string();
-    let result = helper_send(&request);
+    let result = helper_send(&rules_request("enable", allowed_ips, resolvers, &token));
     if result.as_ref().is_err_and(|error| held_by_another(error)) {
-        // Nothing of ours came into force, so there is nothing to undo later.
-        *slot = None;
-        let _ = clear_session_token_at(&path);
+        // Nothing of this came into force. With no lockdown of ours before it
+        // there is nothing to undo later either.
+        if before.is_none() {
+            *slot = None;
+            let _ = clear_session_token_at(&path);
+        }
         return Err(HELD_BY_ANOTHER_REASON.to_string());
     }
     result.map_err(|e| {
@@ -2329,15 +2315,46 @@ pub fn enable_scoped_network_lockdown(
     })
 }
 
-/// Whether the rules of this app are in the firewall as they were loaded. A
-/// helper from before the question cannot tell, and then nothing is wrong.
-pub fn look_at_network_lockdown() -> Found {
+/// `enable`, or a `check` for the same rules.
+fn rules_request(cmd: &str, allowed_ips: &[String], resolvers: &[String], token: &str) -> String {
+    // The resolvers go into `ips` as well: an older helper ignores `resolvers`,
+    // and without them it would be left with no DNS at all, failing the exam
+    // shut rather than merely leaving it as wide as before.
+    let mut ips = allowed_ips.to_vec();
+    ips.extend(
+        resolvers
+            .iter()
+            .filter(|ip| !allowed_ips.contains(ip))
+            .cloned(),
+    );
+    serde_json::json!({ "cmd": cmd, "ips": ips, "resolvers": resolvers, "token": token })
+        .to_string()
+}
+
+/// Whether the rules in the firewall are those of this app, for these addresses.
+/// An older helper only tells whether they are as they were loaded last. One from
+/// before the question cannot tell at all, and then nothing is wrong.
+pub fn look_at_network_lockdown(allowed_ips: &[String], resolvers: &[String]) -> Found {
     let slot = SESSION_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
     let Some(token) = slot.as_deref() else {
         return Found::Unknown;
     };
-    let request = serde_json::json!({ "cmd": "check", "token": token }).to_string();
-    Found::from_answer(helper_send(&request))
+    found_in(helper_send(&rules_request(
+        "check",
+        allowed_ips,
+        resolvers,
+        token,
+    )))
+}
+
+/// The answer to a `check` by an app that has a lockdown up.
+fn found_in(answer: Result<(), String>) -> Found {
+    if answer.as_ref().is_err_and(|error| held_by_another(error)) {
+        return Found::Gone(
+            "another program has put its own network rules in place of the exam rules".into(),
+        );
+    }
+    Found::from_answer(answer)
 }
 
 /// The helper's answer while another running app has its lockdown in force.
@@ -3004,6 +3021,38 @@ mod tests {
                     .contains(super::HELPER_RULES_MAY_PERSIST));
             }
         }
+    }
+
+    #[test]
+    fn the_app_asks_about_the_same_rules_that_it_asked_for() {
+        let list = |ips: &[&str]| -> Vec<String> { ips.iter().map(|ip| (*ip).into()).collect() };
+        let (ips, dns) = (
+            list(&["192.0.2.10", "9.9.9.9"]),
+            list(&["9.9.9.9", "1.1.1.1"]),
+        );
+        let request = |cmd| -> serde_json::Value {
+            serde_json::from_str(&super::rules_request(cmd, &ips, &dns, "token")).unwrap()
+        };
+        let (mut asked, check) = (request("enable"), request("check"));
+        assert_eq!(
+            asked["ips"],
+            serde_json::json!(["192.0.2.10", "9.9.9.9", "1.1.1.1"])
+        );
+        assert_eq!(
+            asked["resolvers"],
+            serde_json::json!(["9.9.9.9", "1.1.1.1"])
+        );
+        asked["cmd"] = "check".into();
+        assert_eq!(asked, check);
+    }
+
+    #[test]
+    fn rules_of_another_program_in_place_of_ours_are_a_loss() {
+        use super::{found_in, Found};
+        assert_eq!(found_in(Ok(())), Found::Fine);
+        let held = format!("{}: in force", super::HELD_BY_ANOTHER_APP);
+        assert!(matches!(found_in(Err(held)), Found::Gone(_)));
+        assert_eq!(found_in(Err("helper_busy".into())), Found::Unknown);
     }
 
     #[test]

@@ -78,7 +78,7 @@ pub(crate) fn verify<R: Runtime>(
     offer: &Offer,
     file: &[u8],
 ) -> Result<(), Reason> {
-    update(app, offer)?
+    update(app, offer, || {})?
         .verify(file)
         .map_err(|_| Reason::BadFile)
 }
@@ -100,7 +100,11 @@ pub(crate) fn install<R: Runtime>(
     file: &[u8],
 ) -> Result<(), Reason> {
     use tauri_plugin_updater::Error;
-    update(app, offer)?.install(file).map_err(|error| {
+    #[cfg(windows)]
+    let result = install_held(app, offer, file)?;
+    #[cfg(target_os = "macos")]
+    let result = update(app, offer, || {})?.install(file);
+    result.map_err(|error| {
         eprintln!("AMS Access update not installed: {error}");
         match &error {
             // What Windows answers when the person says no.
@@ -111,18 +115,60 @@ pub(crate) fn install<R: Runtime>(
     })
 }
 
-fn update<R: Runtime>(app: &AppHandle<R>, offer: &Offer) -> Result<Update, Reason> {
-    #[cfg(windows)]
-    let (name, new) = (app.package_info().name.clone(), offer.version);
+/// Starts the installer only if its file is still the one that was checked, and
+/// keeps it that way until Windows has started it. The plugin writes `file` to the
+/// temporary folder, where other programs of this person can reach it.
+#[cfg(windows)]
+fn install_held<R: Runtime>(
+    app: &AppHandle<R>,
+    offer: &Offer,
+    file: &[u8],
+) -> Result<tauri_plugin_updater::Result<()>, Reason> {
+    use super::leftovers::{hold, Installers};
+    use sha2::{Digest, Sha256};
+    use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    let name = &app.package_info().name;
+    let installers = Arc::new(Installers::new(std::env::temp_dir(), name, offer.version));
+    let checked = Sha256::digest(file).into();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let before_start = {
+        let (installers, held) = (installers.clone(), held.clone());
+        move || match hold(&installers, &checked, SCAN_LIMIT) {
+            Ok(files) => *held.lock().unwrap_or_else(PoisonError::into_inner) = files,
+            // The plugin has no other way to be told not to go on.
+            Err(error) => resume_unwind(Box::new(error)),
+        }
+    };
+    let update = update(app, offer, before_start)?;
+    // Ends the app when the installer starts, and only then.
+    let result = catch_unwind(AssertUnwindSafe(|| update.install(file)));
+    held.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    installers.remove();
+    result.map_err(|payload| {
+        let Ok(error) = payload.downcast::<std::io::Error>() else {
+            return Reason::InstallFailed;
+        };
+        eprintln!("AMS Access update not started: {error}");
+        match error.kind() {
+            std::io::ErrorKind::InvalidData => Reason::BadFile,
+            _ => Reason::from(&*error),
+        }
+    })
+}
+
+/// `before_start` runs between writing the installer and starting it.
+fn update<R: Runtime>(
+    app: &AppHandle<R>,
+    offer: &Offer,
+    before_start: impl Fn() + Send + Sync + 'static,
+) -> Result<Update, Reason> {
     let updater = app
         .updater_builder()
         // The plugin's own hook hides the windows, and it runs before Windows
         // asks for permission: after "No" the app would be gone from the screen.
-        // It runs between writing the installer and starting it.
-        .on_before_exit(move || {
-            #[cfg(windows)]
-            super::leftovers::wait_until_free(&std::env::temp_dir(), &name, new, SCAN_LIMIT);
-        })
+        .on_before_exit(before_start)
         .build()
         .map_err(|_| Reason::InstallFailed)?;
     updater

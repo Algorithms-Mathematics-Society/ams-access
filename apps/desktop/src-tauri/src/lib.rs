@@ -1,6 +1,8 @@
 mod blocking_probe;
 mod boost_reference;
 mod cppref;
+#[cfg(test)]
+mod event_chain_examples;
 mod event_recorder;
 mod event_store;
 mod exam_watch;
@@ -36,6 +38,7 @@ mod lockdown_lifecycle;
 static LINUX_NETWORK: linux_network::Coordinator = linux_network::Coordinator::new();
 mod network_allowlist;
 mod network_probe;
+mod old_face_pictures;
 mod reference_navigation;
 mod shutdown;
 mod updates;
@@ -81,13 +84,9 @@ const EXPECTED_BLAZEFACE_ASSETS: &[(&str, &str, u64)] = &[
 ];
 // ── Violation log ─────────────────────────────────────────────────────────────
 
-// SEC-4: every event carries a monotonic `seq` and a hash-chain link
-// (`prev_hash` → `hash`). Together they make the local spool tamper-EVIDENT:
-// the server (which already receives events in near-real-time and is the system
-// of record) can detect suppression (a gap in `seq` that never arrives),
-// reordering, or any edit (a broken chain link / mismatched `hash`). The new
-// fields default on deserialize so spool files written before this change still
-// load. See `next_chain_link` for the digest definition the server re-computes.
+// SEC-4: every event carries a number and a link to the one before it. See
+// "event chain" below for what that shows.
+// The fields default on deserialize so spool files written before them still load.
 #[derive(Serialize, Deserialize, Clone)]
 struct ViolationEntry {
     kind: String,
@@ -148,21 +147,21 @@ fn unix_ts_ms() -> u64 {
         .as_millis() as u64
 }
 
-// ── SEC-4: tamper-evident event chain ─────────────────────────────────────────
+// ── SEC-4: event chain ────────────────────────────────────────────────────────
 //
-// Within each origin/session, one monotonic hash chain spans BOTH violation
-// and proctoring streams. Pre-session events have their own separate chain. The chain is anchored by a
-// per-run nonce (the genesis `prev_hash`), so chains from different app runs are
-// distinguishable and cannot be spliced together. The server merges both
-// streams by `seq`, then verifies: `seq` is contiguous from 0 (a gap that never
-// arrives = suppression), each `prev_hash` equals the previous event's `hash`
-// (no reordering/insertion), and each `hash` re-computes (no edits).
+// Within each origin and session one chain spans BOTH the violation and the
+// proctoring stream. Pre-session events have a chain of their own. `seq` counts
+// from 0, `hash` covers the event and `prev_hash`, and `prev_hash` is the `hash`
+// of the event before it. The first one has a value of its own there, new for
+// each start of the app, so a session has as many chains as the app had starts.
 //
-// This is tamper-EVIDENCE, not prevention: a candidate who fully controls the
-// machine can rewrite the on-disk spool, but the server already holds what it
-// received, so any divergence is detectable. Unforgeable integrity additionally
-// needs a server-ISSUED per-session key (HMAC) held only in memory: that is the
-// backend half of this fix and is documented in fable-sec-june-12.md (SEC-4).
+// The checkpoint of the local file notices that the file was cut or replaced, on
+// this computer and for this computer. A server can check that nothing is missing
+// inside a chain, and that no event was changed or moved after it was written down.
+// `event_chain_examples.rs` does it, and has examples for a server. What they cannot
+// show: events missing at the end of a chain, and whether this app made it, for
+// which it would take a key from the server. And an event can also be missing
+// without anybody's fault: the disk was full, or the server refused it.
 struct EventChainState {
     seq: u64,
     prev_hash: String,
@@ -264,9 +263,8 @@ fn local_event_store(app: Option<&tauri::AppHandle>) -> &'static event_store::Ev
         .get_or_init(|| event_store::EventStore::new(proctoring_log_dir(app), &gen_run_nonce()))
 }
 
-/// Per-run anchor for the event chain. Unique per process run so the server can
-/// tell runs apart; not secret (integrity comes from the server already holding
-/// received events, not from this value being unpredictable).
+/// Per-run anchor for the event chain. Unique per process run so that runs can be
+/// told apart; not secret.
 fn gen_run_nonce() -> String {
     let pid = u64::from(std::process::id());
     let nanos = std::time::SystemTime::now()
@@ -286,7 +284,7 @@ fn event_chain() -> &'static Mutex<HashMap<Option<event_store::SessionBinding>, 
 
 /// Reserve the next `(seq, prev_hash, hash)` for an event and advance the chain.
 /// `payload_digest` is a hex SHA-256 of the proctoring payload (empty for
-/// violations); the server re-computes `hash` over exactly these inputs.
+/// violations).
 fn next_chain_link(
     ts: u64,
     kind: &str,
@@ -3107,7 +3105,6 @@ impl lockdown_lifecycle::Operations for DesktopOperations {
         #[cfg(target_os = "windows")]
         platform_rs::windows::stop_clipboard_monitor();
         let native = release_native_desktop();
-        purge_face_captures();
         let window = self.restore_window((false, false));
         lockdown_lifecycle::combine_cleanup(native, window)
     }
@@ -4008,47 +4005,9 @@ async fn disable_network_lockdown(keep_trying: Option<bool>) -> Result<bool, Str
     }
 }
 
-/// Where face captures land. One definition, because the purge below has to
-/// agree with the writer exactly, a purge pointed at the wrong directory
-/// silently does nothing, which is indistinguishable from working.
-fn face_capture_dir() -> String {
-    if cfg!(target_os = "windows") {
-        format!(
-            "{}\\ams_faces",
-            std::env::var("TEMP").unwrap_or_else(|_| "C:\\Windows\\Temp".into())
-        )
-    } else {
-        std::env::temp_dir().join("ams_faces").display().to_string()
-    }
-}
-
-/// Delete the face captures this machine has accumulated.
-///
-/// Nothing ever uploads these: there is no endpoint and no reviewer, so the
-/// only thing they can do after a session is sit on a contestant's disk. They
-/// were never cleaned up, so every rehearsal and every exam left another set
-/// behind indefinitely.
-///
-/// Called on teardown and again at startup. Startup is the one that matters:
-/// teardown does not run when the app is killed mid-exam, which is exactly the
-/// case that used to strand them for good.
-///
-/// Best-effort by design. A file held open by an antivirus scanner must not
-/// take down lockdown teardown, and failing to delete a temp file is not
-/// something to tell a candidate about mid-contest.
-fn purge_face_captures() {
-    let dir = face_capture_dir();
-    match std::fs::remove_dir_all(&dir) {
-        Ok(()) => eprintln!("[ams][faces] cleared {dir}"),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => eprintln!("[ams][faces] could not clear {dir}: {err}"),
-    }
-}
-
 /// Result returned by `save_face_image`, includes backend image validation outcome.
 #[derive(Serialize)]
 struct FaceSaveResult {
-    path: String,
     face_verified: bool,
     rejection_reason: Option<String>,
 }
@@ -4413,11 +4372,12 @@ fn validate_face_image_bytes(bytes: &[u8]) -> (bool, Option<String>) {
     (true, None)
 }
 
-/// Save a base64-encoded face image to the faces directory.
+/// Check a base64-encoded face image, and record the outcome.
 ///
-/// Validates the image content before writing: rejects corrupt, blank,
-/// near-uniform, or predominantly dark images so the frontend cannot advance
-/// the stage without a real face present in the capture.
+/// Rejects corrupt, blank, near-uniform, or predominantly dark images so the
+/// frontend cannot advance the stage without a real face present in the capture.
+/// The name is from the time when it also wrote the image to a file. Nothing
+/// read that file, so the image stays in memory now.
 #[tauri::command]
 async fn save_face_image(
     app: tauri::AppHandle,
@@ -4448,20 +4408,15 @@ async fn save_face_image(
         return Err(reason);
     }
 
-    let dir = face_capture_dir();
-
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = format!("{}/face_{}.png", dir, index);
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    // The console of the invigilators knows the event by this name.
     record_proctoring_event(
         Some(&app),
         "face_capture_saved",
         "backend_face_validation_passed",
-        serde_json::json!({ "index": index, "path": path.clone() }),
+        serde_json::json!({ "index": index }),
     );
 
     Ok(FaceSaveResult {
-        path,
         face_verified,
         rejection_reason,
     })
@@ -4945,11 +4900,7 @@ pub fn run() {
             local_event_store(Some(app.handle()));
             event_recorder().map_err(std::io::Error::other)?;
             drop(shutting_down);
-            // Anything left in the face-capture directory belongs to a run
-            // that did not shut down cleanly, a crash, a kill, a power cut.
-            // Teardown cannot clear those, so startup does. See
-            // purge_face_captures.
-            purge_face_captures();
+            old_face_pictures::remove();
             exam_watch::record_leavings(app.handle().clone());
 
             // Organizer event stream: tail the violation/proctoring spool and

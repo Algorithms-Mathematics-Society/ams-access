@@ -10,12 +10,11 @@ it is a loose end rather than a decision.
 
 ## Server-side identity capture
 
-Today the face snapshot taken during onboarding is written to
-`%TEMP%\ams_faces` (`/tmp/ams_faces` off Windows), used on-device to confirm
-the camera can see one correctly framed face, and deleted when the session
-ends — and again at the next launch, which covers the crash case. It is never
-uploaded. There is no endpoint that receives it and nobody reviews it, and the
-privacy page and onboarding copy both say so plainly.
+Today the face snapshot taken during onboarding is checked in memory, to
+confirm that the camera can see one correctly framed face, and is not kept.
+(Up to 6.1.1 it was also written to the temporary directory; the next launch
+removes what is left of that.) The photo at the start of the exam is a separate
+one, taken by the page and uploaded.
 
 That means **identity is only as strong as live presence monitoring**: the
 periodic BlazeFace checks during the exam do reach the server as proctoring

@@ -1,5 +1,5 @@
 //! The installers the plugin puts in the temporary folder of Windows. Removes
-//! those of earlier updates, and waits until the new one can be started.
+//! those of earlier updates, and holds the new one until it is started.
 //!
 //! The installer runs after this app has closed, so its file can only be
 //! removed at a later start. Only our own exact names are touched, and only
@@ -46,44 +46,128 @@ pub(crate) fn remove(temporary: &Path, app: &str, running: Release) {
     }
 }
 
-/// Waits until nobody holds the installer of `new` any more, at most `limit`.
+/// The installer of one version that is written after this was made. Folders that
+/// are there already are of an earlier try.
+#[cfg(windows)]
+pub(crate) struct Installers {
+    temporary: std::path::PathBuf,
+    app: String,
+    version: Release,
+    earlier: Vec<std::path::PathBuf>,
+}
+
+#[cfg(windows)]
+impl Installers {
+    pub(crate) fn new(temporary: std::path::PathBuf, app: &str, version: Release) -> Self {
+        let mut this = Self {
+            temporary,
+            app: app.to_owned(),
+            version,
+            earlier: Vec::new(),
+        };
+        this.earlier = this.folders();
+        this
+    }
+
+    /// Normally one.
+    fn folders(&self) -> Vec<std::path::PathBuf> {
+        let entries = fs::read_dir(&self.temporary)
+            .into_iter()
+            .flatten()
+            .flatten();
+        entries
+            .filter(|entry| {
+                let name = entry.file_name();
+                name.to_str().and_then(|name| version_in(name, &self.app)) == Some(self.version)
+            })
+            .map(|entry| entry.path())
+            .filter(|folder| !self.earlier.contains(folder))
+            .collect()
+    }
+
+    fn files(&self) -> Vec<std::path::PathBuf> {
+        let (app, version) = (&self.app, self.version);
+        self.folders()
+            .iter()
+            .flat_map(|folder| {
+                ["exe", "msi"].map(|kind| folder.join(format!("{app}-{version}-installer.{kind}")))
+            })
+            .filter(|file| file.exists())
+            .collect()
+    }
+
+    /// When they were not started after all.
+    pub(crate) fn remove(&self) {
+        for file in self.files() {
+            let _ = fs::remove_file(file);
+        }
+        for folder in self.folders() {
+            let _ = fs::remove_dir(folder);
+        }
+    }
+}
+
+/// Opens the installer so that nobody can change, replace or remove it while the
+/// result lives, and looks whether it is the file with the hash `checked`.
+/// Windows can start it all the same.
 ///
 /// Antivirus programs open a new program file to check it. While they do,
 /// Windows refuses to start it, and the whole update failed with a download
-/// that was in order.
+/// that was in order. So this waits for them, at most `limit`.
 #[cfg(windows)]
-pub(crate) fn wait_until_free(temporary: &Path, app: &str, new: Release, limit: Duration) {
+pub(crate) fn hold(
+    installers: &Installers,
+    checked: &[u8; 32],
+    limit: Duration,
+) -> std::io::Result<Vec<fs::File>> {
+    use sha2::{Digest, Sha256};
     use std::os::windows::fs::OpenOptionsExt;
-    // Others may read and delete, which is what Windows allows for a program it
-    // starts: FILE_SHARE_READ and FILE_SHARE_DELETE.
-    const LIKE_A_START: u32 = 1 | 4;
+    const OTHERS_MAY_READ: u32 = 1; // FILE_SHARE_READ
+    const OTHERS_MAY_WRITE: u32 = 2; // FILE_SHARE_WRITE
+    const ALSO_A_FOLDER: u32 = 0x0200_0000; // FILE_FLAG_BACKUP_SEMANTICS
     const HELD: [i32; 2] = [32, 33]; // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
 
-    let folders = fs::read_dir(temporary).into_iter().flatten().flatten();
-    let files: Vec<_> = folders
-        .filter(|entry| {
-            let name = entry.file_name();
-            name.to_str().and_then(|name| version_in(name, app)) == Some(new)
-        })
-        .flat_map(|entry| {
-            ["exe", "msi"].map(|kind| entry.path().join(format!("{app}-{new}-installer.{kind}")))
-        })
-        .collect();
-    let held = |file: &std::path::PathBuf| {
+    let deadline = std::time::Instant::now() + limit;
+    let open = |path: std::path::PathBuf, share: u32| loop {
         let opened = fs::OpenOptions::new()
             .read(true)
-            .share_mode(LIKE_A_START)
-            .open(file);
-        opened.is_err_and(|error| {
+            .share_mode(share)
+            .custom_flags(ALSO_A_FOLDER)
+            .open(&path);
+        let in_use = opened.as_ref().is_err_and(|error| {
             error
                 .raw_os_error()
                 .is_some_and(|code| HELD.contains(&code))
-        })
-    };
-    let deadline = std::time::Instant::now() + limit;
-    while files.iter().any(held) && std::time::Instant::now() < deadline {
+        });
+        if !in_use || std::time::Instant::now() >= deadline {
+            return opened;
+        }
         std::thread::sleep(Duration::from_millis(100));
+    };
+    // The folder too, or another one could take its place with another file.
+    let mut held = Vec::new();
+    for folder in installers.folders() {
+        held.push(open(folder, OTHERS_MAY_READ | OTHERS_MAY_WRITE)?);
     }
+    let mut files = Vec::new();
+    for file in installers.files() {
+        files.push(open(file, OTHERS_MAY_READ)?);
+    }
+    if files.is_empty() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    for file in &mut files {
+        let mut hash = Sha256::new();
+        std::io::copy(file, &mut hash)?;
+        if <[u8; 32]>::from(hash.finalize()) != *checked {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the installer was changed after it was checked",
+            ));
+        }
+    }
+    held.append(&mut files);
+    Ok(held)
 }
 
 /// The version in `<app>-<version>-updater-<six letters or digits>`.
@@ -173,41 +257,94 @@ mod tests {
         assert!(file.exists());
     }
 
+    #[cfg(windows)]
+    const NEW: Release = Release::new(6, 1, 0);
+
+    /// A temporary folder in which an installer was written after the first look.
+    #[cfg(windows)]
+    fn written(content: &str) -> (tempfile::TempDir, Installers, PathBuf) {
+        let temporary = tempfile::tempdir().unwrap();
+        let write = |folder: &str, content: &str| {
+            let folder = temporary.path().join(folder);
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join("AMS Access-6.1.0-installer.exe");
+            fs::write(&file, content).unwrap();
+            file
+        };
+        // Of a try that was cut off.
+        write("AMS Access-6.1.0-updater-before", "half");
+        let installers = Installers::new(temporary.path().to_owned(), APP, NEW);
+        let file = write("AMS Access-6.1.0-updater-aaaaaa", content);
+        (temporary, installers, file)
+    }
+
+    #[cfg(windows)]
+    fn hash(content: &str) -> [u8; 32] {
+        use sha2::Digest;
+        sha2::Sha256::digest(content).into()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_checked_installer_stays_as_it_is_until_it_is_started() {
+        let (temporary, installers, file) = written("checked");
+        let held = hold(&installers, &hash("checked"), Duration::ZERO).unwrap();
+        assert_eq!(held.len(), 2, "the folder and the file");
+        let folder = file.parent().unwrap();
+        assert!(fs::write(&file, "other").is_err());
+        assert!(fs::remove_file(&file).is_err());
+        assert!(fs::rename(&file, folder.join("away.exe")).is_err());
+        assert!(fs::rename(folder, folder.with_extension("away")).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"checked", "Windows can start it");
+        drop(held);
+        installers.remove();
+        assert!(!folder.exists());
+        assert_eq!(fs::read_dir(temporary.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_installer_that_was_changed_is_not_started() {
+        let refusal = |installers: &Installers| {
+            let held = hold(installers, &hash("checked"), Duration::ZERO);
+            held.map(|_| ()).unwrap_err().kind()
+        };
+        let (_temporary, installers, file) = written("exchanged");
+        assert_eq!(refusal(&installers), std::io::ErrorKind::InvalidData);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(refusal(&installers), std::io::ErrorKind::NotFound);
+    }
+
     /// Like an antivirus program that looks at the new file for a moment.
     #[cfg(windows)]
     #[test]
     fn the_installer_is_started_once_nobody_holds_it() {
         use std::os::windows::fs::OpenOptionsExt;
         use std::time::Instant;
-        let temporary = tempfile::tempdir().unwrap();
-        let folder = temporary.path().join("AMS Access-6.1.0-updater-aaaaaa");
-        fs::create_dir(&folder).unwrap();
-        let file = folder.join("AMS Access-6.1.0-installer.exe");
-        fs::write(&file, "x").unwrap();
-        let hold = || fs::OpenOptions::new().read(true).share_mode(0).open(&file);
-        let wait = |version, limit| {
+        let (_temporary, installers, file) = written("checked");
+        let in_use = || fs::OpenOptions::new().read(true).share_mode(0).open(&file);
+        let wait = |limit| {
             let started = Instant::now();
-            wait_until_free(temporary.path(), APP, version, limit);
-            started.elapsed()
+            let held = hold(&installers, &hash("checked"), limit);
+            (held.is_ok(), started.elapsed())
         };
-        let new = Release::new(6, 1, 0);
         let long = Duration::from_secs(20);
-        assert!(wait(new, long) < Duration::from_secs(5), "nobody holds it");
+        let (free, waited) = wait(long);
+        assert!(free && waited < Duration::from_secs(5), "nobody holds it");
 
-        let held = hold().unwrap();
+        let held = in_use().unwrap();
         assert!(fs::File::open(&file).is_err(), "Windows refuses it now");
         let limit = Duration::from_millis(300);
-        assert!(wait(new, limit) >= limit, "still held");
-        assert!(wait(Release::new(6, 2, 0), long) < Duration::from_secs(5));
+        let (free, waited) = wait(limit);
+        assert!(!free && waited >= limit, "still held");
 
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 std::thread::sleep(Duration::from_millis(500));
                 drop(held);
             });
-            let waited = wait(new, long);
-            assert!(waited < Duration::from_secs(10), "{waited:?}");
-            assert!(fs::File::open(&file).is_ok());
+            let (free, waited) = wait(long);
+            assert!(free && waited < Duration::from_secs(10), "{waited:?}");
         });
     }
 }

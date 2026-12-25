@@ -73,8 +73,8 @@ trait Computer {
     fn ready(&self) -> Result<(), String>;
     fn enable(&self, rules: &Live) -> Result<(), String>;
     fn lift(&self) -> Result<(), String>;
-    /// Whether the rules are in force. Changes nothing.
-    fn look(&self) -> Found;
+    /// Whether these rules are in force. Changes nothing.
+    fn look(&self, rules: &Live) -> Found;
     fn look_up(&self, domains: &[String]) -> Vec<String>;
     fn dns_servers(&self) -> Vec<String>;
 }
@@ -92,8 +92,8 @@ impl Computer for ThisComputer {
     fn lift(&self) -> Result<(), String> {
         platform_rs::linux::disable_network_lockdown()
     }
-    fn look(&self) -> Found {
-        platform_rs::linux::look_at_network_lockdown()
+    fn look(&self, rules: &Live) -> Found {
+        platform_rs::linux::look_at_network_lockdown(&rules.ips, &rules.resolvers)
     }
     fn look_up(&self, domains: &[String]) -> Vec<String> {
         look_up(domains)
@@ -115,6 +115,8 @@ struct Exam {
     tell: Tell,
     /// The rules in force, and what was said about them.
     record: Record<Live>,
+    /// A change without a good answer of the helper. It can be in force anyway.
+    unsure: Option<Live>,
 }
 
 struct Lockdown<C> {
@@ -183,10 +185,10 @@ impl<C: Computer> Lockdown<C> {
         {
             let mut exam = self.exam();
             // Asked again for the same exam: its rules may be up already.
-            let record = exam
+            let (record, unsure) = exam
                 .take()
                 .filter(|exam| exam.ticket == ticket && exam.domains == domains)
-                .map(|exam| exam.record)
+                .map(|exam| (exam.record, exam.unsure))
                 .unwrap_or_default();
             *exam = Some(Exam {
                 ticket,
@@ -194,6 +196,7 @@ impl<C: Computer> Lockdown<C> {
                 asked: Instant::now(),
                 tell,
                 record,
+                unsure,
             });
         }
         let result = self.raise(ticket);
@@ -225,11 +228,7 @@ impl<C: Computer> Lockdown<C> {
             ips,
             resolvers: self.computer.dns_servers(),
         };
-        let enable = || {
-            self.computer.enable(&next)?;
-            self.with(ticket, |exam| exam.record.live = Some(next.clone()));
-            Ok(())
-        };
+        let enable = || self.enable(ticket, &next);
         if known.is_some() {
             // The helper keeps the rules that are up when a change to them fails.
             return self
@@ -254,6 +253,20 @@ impl<C: Computer> Lockdown<C> {
             // follow them to another network.
             let _ = self.lift_what_is_not_in_force(ticket);
         }
+        result
+    }
+
+    /// Load `next`, and note whether it is in force.
+    fn enable(&self, ticket: u64, next: &Live) -> Result<(), String> {
+        let result = self.computer.enable(next);
+        self.with(ticket, |exam| {
+            if result.is_ok() {
+                exam.record.live = Some(next.clone());
+                exam.unsure = None;
+            } else {
+                exam.unsure = Some(next.clone());
+            }
+        });
         result
     }
 
@@ -318,15 +331,29 @@ impl<C: Computer> Lockdown<C> {
             let Some(live) = self.rules(ticket) else {
                 return Vec::new();
             };
-            let found = self.computer.look();
+            let found = self.computer.look(&live);
             if !matches!(found, Found::Gone(_) | Found::Odd(_)) {
                 return vec![found];
             }
-            if let Err(error) = self.computer.enable(&live) {
+            // Our own change, whose answer was lost, is no loss.
+            if let Some(ours) = self.with(ticket, |exam| exam.unsure.clone()).flatten() {
+                match self.computer.look(&ours) {
+                    Found::Gone(_) | Found::Bypassed(_) => {}
+                    Found::Unknown => return Vec::new(),
+                    in_force @ (Found::Fine | Found::Odd(_)) => {
+                        self.with(ticket, |exam| {
+                            exam.record.live = Some(ours);
+                            exam.unsure = None;
+                        });
+                        return vec![in_force];
+                    }
+                }
+            }
+            if let Err(error) = self.enable(ticket, &live) {
                 eprintln!("AMS network: could not put the rules back: {error}");
             }
             let after = match &found {
-                Found::Gone(_) => self.computer.look(),
+                Found::Gone(_) => self.computer.look(&live),
                 _ => Found::Unknown,
             };
             vec![found, after]
@@ -358,11 +385,10 @@ impl<C: Computer> Lockdown<C> {
             let Some(next) = self.rules(ticket).as_ref().and_then(next) else {
                 return false;
             };
-            if let Err(error) = self.computer.enable(&next) {
+            if let Err(error) = self.enable(ticket, &next) {
                 eprintln!("AMS network: could not follow a change of network: {error}");
                 return false;
             }
-            self.with(ticket, |exam| exam.record.live = Some(next));
             true
         });
         done.unwrap_or(false)
@@ -486,8 +512,13 @@ mod tests {
         refuses: AtomicBool,
         slow: AtomicBool,
         loading: AtomicBool,
+        /// It does what it is asked, and nobody hears of it.
+        mute: AtomicBool,
         lifts: AtomicUsize,
         loads: AtomicUsize,
+        rules: Mutex<Option<Live>>,
+        /// Where the network that the computer is in has its DNS server.
+        dns: Mutex<Option<String>>,
         /// Another program changed the firewall, and this is what a look finds.
         /// Loading the rules again puts an end to it.
         disturbed: Mutex<Option<Found>>,
@@ -497,7 +528,7 @@ mod tests {
         fn ready(&self) -> Result<(), String> {
             Ok(())
         }
-        fn enable(&self, _: &Live) -> Result<(), String> {
+        fn enable(&self, rules: &Live) -> Result<(), String> {
             self.loading.store(true, Ordering::SeqCst);
             wait_until(|| !self.slow.load(Ordering::SeqCst));
             if self.refuses.load(Ordering::SeqCst) {
@@ -506,10 +537,23 @@ mod tests {
             self.in_force.store(true, Ordering::SeqCst);
             self.loads.fetch_add(1, Ordering::SeqCst);
             *self.disturbed.lock().unwrap() = None;
+            *self.rules.lock().unwrap() = Some(rules.clone());
+            if self.mute.load(Ordering::SeqCst) {
+                return Err("no answer".into());
+            }
             Ok(())
         }
-        fn look(&self) -> Found {
-            (self.disturbed.lock().unwrap().clone()).unwrap_or(Found::Fine)
+        fn look(&self, rules: &Live) -> Found {
+            if self.mute.load(Ordering::SeqCst) {
+                return Found::Unknown;
+            }
+            if let Some(found) = self.disturbed.lock().unwrap().clone() {
+                return found;
+            }
+            if self.rules.lock().unwrap().as_ref() != Some(rules) {
+                return Found::Gone("other addresses".into());
+            }
+            Found::Fine
         }
         fn lift(&self) -> Result<(), String> {
             self.lifts.fetch_add(1, Ordering::SeqCst);
@@ -520,7 +564,8 @@ mod tests {
             list(&["192.0.2.10"])
         }
         fn dns_servers(&self) -> Vec<String> {
-            list(&["192.168.1.1"])
+            let dns = self.dns.lock().unwrap();
+            vec![dns.clone().unwrap_or_else(|| "192.168.1.1".into())]
         }
     }
 
@@ -602,6 +647,52 @@ mod tests {
             assert_eq!(scene.told(), [OPEN, HOLDS].repeat(lost));
         }
         assert_eq!(scene.helper.lifts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn rules_that_let_more_through_than_the_exam_asked_for_are_replaced_and_told() {
+        let scene = Scene::new();
+        scene.start().unwrap();
+        let asked = scene.helper.rules.lock().unwrap().clone().unwrap();
+        let wider = Live {
+            ips: merged(&asked.ips, &list(&["203.0.113.66"])),
+            ..asked.clone()
+        };
+        *scene.helper.rules.lock().unwrap() = Some(wider);
+        scene.some_turns();
+        assert_eq!(*scene.helper.rules.lock().unwrap(), Some(asked));
+        assert_eq!(scene.told(), [OPEN, HOLDS]);
+    }
+
+    /// The candidate moved to another network, and the helper was slow to say so.
+    #[test]
+    fn a_change_of_our_own_whose_answer_was_lost_is_no_loss() {
+        let scene = Scene::new();
+        scene.start().unwrap();
+        *scene.helper.dns.lock().unwrap() = Some("172.20.10.1".into());
+        scene.helper.mute.store(true, Ordering::SeqCst);
+        scene.lockdown.turn(&mut Instant::now(), true);
+        assert_eq!(scene.loads(), 2);
+        // Back in the first network, so that nothing changes the rules again.
+        *scene.helper.dns.lock().unwrap() = None;
+        scene.helper.mute.store(false, Ordering::SeqCst);
+        scene.lockdown.look(scene.lockdown.network.epoch());
+        assert!(scene.told().is_empty());
+        scene.some_turns();
+        assert!(scene.told().is_empty());
+        let resolvers = scene
+            .helper
+            .rules
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap()
+            .resolvers;
+        assert_eq!(
+            resolvers,
+            ["192.168.1.1"],
+            "and it follows the network again"
+        );
     }
 
     #[test]

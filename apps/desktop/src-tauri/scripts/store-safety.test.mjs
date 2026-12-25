@@ -553,6 +553,15 @@ test("macOS helper install creates its folder before it copies the helper", asyn
 });
 
 // The platform trust policy must never become an accept-invalid fallback.
+test("the picture of the face check stays in memory", async () => {
+  const native = await read("apps/desktop/src-tauri/src/lib.rs");
+  const start = native.indexOf("async fn save_face_image(");
+  assert.ok(start > 0);
+  const command = native.slice(start, native.indexOf("\n}\n", start));
+  assert.match(command, /face_capture_saved/);
+  assert.doesNotMatch(command, /fs::|File::|OpenOptions/);
+});
+
 test("native HTTPS shares platform trust and preserves certificate and hostname verification", async () => {
   const source = await read("apps/desktop/src-tauri/src/lib.rs");
   assert.doesNotMatch(source, /tls_certs_only|danger_accept_invalid|PINNED_ROOTS_PEM/);

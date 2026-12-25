@@ -1139,7 +1139,25 @@ fn emit_injected_input_event(kind: &str, detail: &str) {
     }
 }
 
+/// For what Windows calls. A panic there would end the app in the middle of an
+/// exam, so it is caught, and Windows gets `otherwise` for an answer.
+fn guarded<T>(work: impl FnOnce() -> T, otherwise: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| otherwise())
+}
+
 unsafe extern "system" fn kbproc(
+    code: i32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::CallNextHookEx;
+    guarded(
+        || key_event(code, wparam, lparam),
+        || CallNextHookEx(None, code, wparam, lparam),
+    )
+}
+
+unsafe fn key_event(
     code: i32,
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
@@ -1173,7 +1191,11 @@ unsafe extern "system" fn kbproc(
         // time; the violation emit is throttled below so a flood can't spam events.
         let injected = kb.flags.0 & LLKHF_INJECTED.0 != 0;
         if injected {
-            emit_injected_input_event("injected_input", "synthetic_keystroke_blocked");
+            // The key stays out whatever becomes of the report.
+            guarded(
+                || emit_injected_input_event("injected_input", "synthetic_keystroke_blocked"),
+                || {},
+            );
             return LRESULT(1);
         }
         let alt_down = kb.flags.0 & LLKHF_ALTDOWN.0 != 0;
@@ -1474,6 +1496,15 @@ pub fn spawn_virtual_desktop_guard(hwnd_raw: isize) {
 
             unsafe { CoUninitialize() };
         });
+}
+
+#[cfg(test)]
+mod guarded_tests {
+    #[test]
+    fn a_panic_does_not_get_back_to_windows() {
+        assert_eq!(super::guarded(|| 1, || 2), 1);
+        assert_eq!(super::guarded(|| panic!("on purpose"), || 2), 2);
+    }
 }
 
 #[cfg(test)]
@@ -2072,9 +2103,21 @@ pub fn stop_clipboard_monitor() {
 }
 
 /// Message-only window procedure for the clipboard monitor. Stateless (cannot
-/// capture), so it reads shared statics; the only path into Rust closure code
-/// is `emit_clipboard_event`, which is catch_unwind-guarded.
+/// capture), so it reads shared statics.
 unsafe extern "system" fn clipboard_wndproc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::DefWindowProcW;
+    guarded(
+        || clipboard_message(hwnd, msg, wparam, lparam),
+        || DefWindowProcW(hwnd, msg, wparam, lparam),
+    )
+}
+
+unsafe fn clipboard_message(
     hwnd: windows::Win32::Foundation::HWND,
     msg: u32,
     wparam: windows::Win32::Foundation::WPARAM,
