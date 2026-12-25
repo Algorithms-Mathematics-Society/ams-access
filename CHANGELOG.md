@@ -1,4 +1,4 @@
-# AMS Access 6.1.2
+# AMS Access 6.2.0
 
 Windows, Linux and macOS. Check the SHA-256 of your installer against the
 `SHA256SUMS-*.txt` file for your platform before running it.
@@ -6,8 +6,20 @@ Windows, Linux and macOS. Check the SHA-256 of your installer against the
 On Windows the installer is unsigned, so SmartScreen may show "Windows
 protected your PC". Choose **More info**, then **Run anyway**.
 
-6.1.2 makes the exam room steadier when the connection or the camera fails. Install
-it by hand, as before. The app does not announce it by itself.
+6.2.0 says more clearly whether your code was submitted, and brings the new Access
+logo. Install it by hand, as before. The app does not announce it by itself.
+
+## New in 6.2.0
+
+- A Run that passes no longer says "Accepted". It says that the samples or your own
+  tests passed, and that a run is not a submission.
+- The Submit button says what happened. "Submit again" means that nobody knows yet
+  whether your code arrived; pressing it again does not count twice. "Submitted" means
+  that it arrived, and stays until you change the code. "Submit Failed" is only shown
+  when the submission failed.
+- The new Access logo, in the app and as its icon.
+
+# Also in this release: 6.1.2
 
 ## New in 6.1.2
 
