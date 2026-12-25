@@ -4,11 +4,12 @@ import type { CSSProperties } from "react";
 import { useRouter } from "next/navigation";
 import { exitToHome } from "@/lib/exit-to-home";
 
-// Shared with error.tsx. Plain markup keeps both inside the screen size budget.
+// Shared with error.tsx and global-error.tsx, which can show without the theme:
+// hence the system colours. Plain markup keeps all inside the screen size budget.
 export const stuckScreenStyle: CSSProperties = {
   minHeight: "100vh",
-  background: "var(--surface-0)",
-  color: "var(--theme-text)",
+  background: "var(--surface-0, Canvas)",
+  color: "var(--theme-text, CanvasText)",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",

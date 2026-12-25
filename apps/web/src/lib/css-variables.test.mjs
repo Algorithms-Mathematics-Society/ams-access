@@ -10,6 +10,9 @@ import ts from "typescript";
 // A CSS variable that nothing defines is not an error anywhere: the browser
 // drops the declaration and the text is simply black, or in the wrong font.
 // So every name used in the app must be defined, or have a fallback value.
+//
+// Two limits: a definition anywhere counts everywhere, also on a screen that
+// never loads it, and a name that only one theme defines passes.
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const src = path.join(root, "src");
 const require = createRequire(import.meta.url);
@@ -25,6 +28,8 @@ const ACCEPTED = [
 
 const HOLE = "\u0000";
 const NAME = `(?:[\\w-]|${HOLE}\\d+${HOLE})`;
+const HOLES = new RegExp(`${HOLE}(\\d+)${HOLE}`, "g");
+const WHOLE_NAME = new RegExp(`^--(?=[a-z${HOLE}])${NAME}+$`);
 const USE = new RegExp(`var\\(\\s*(${NAME}+)\\s*([,)]?)`, "g");
 const DEFINITION = /(?<![\w-])(--[\w-]+)\s*:/g;
 const cssText = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -38,12 +43,29 @@ function readCss(css) {
   };
 }
 
+/** Whether `node` stands in the true branch of a test of the same expression,
+ * as in `hue(x) ? hue(x) : "grey"`. */
+function isTested(node) {
+  for (let child = node; child.parent; child = child.parent) {
+    const { parent } = child;
+    if (
+      ts.isConditionalExpression(parent) &&
+      parent.whenTrue === child &&
+      parent.condition.getText() === node.getText()
+    )
+      return true;
+  }
+  return false;
+}
+
 /** The strings an expression can be, or null when that is not a closed set. */
 function closedValues(checker, node) {
   const type = checker.getTypeAtLocation(node);
   const parts = type.isUnion() ? type.types : [type];
-  // The code around a name leaves out null and undefined before it is used.
-  const real = parts.filter((t) => !(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)));
+  // TypeScript does not remember what a call returned a moment ago.
+  const real = parts.filter(
+    (t) => !(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) || !isTested(node)
+  );
   if (!real.length || !real.every((t) => t.isStringLiteral() || t.isNumberLiteral())) return null;
   return real.map((t) => String(t.value));
 }
@@ -61,7 +83,21 @@ function readScript(checker, file) {
         node.head.text +
         node.templateSpans.map((s, i) => `${HOLE}${i}${HOLE}${s.literal.text}`).join("");
     }
-    if (text !== null && /^--[a-z][\w-]*$/.test(text)) {
+    // Each name with its holes filled in, or on the list of unread ones.
+    const resolve = (name, shown = (whole) => whole) => {
+      let names = [name];
+      for (const [hole, index] of name.matchAll(HOLES)) {
+        const values = closedValues(checker, holes[Number(index)]);
+        if (!values) {
+          const code = name.replace(HOLES, (_, i) => `\${${holes[i].getText(file)}}`);
+          found.unread.push(shown(code));
+          return [];
+        }
+        names = names.flatMap((n) => values.map((value) => n.replace(hole, value)));
+      }
+      return names;
+    };
+    if (text !== null && WHOLE_NAME.test(text)) {
       // A whole name: the key of a style object and setProperty define it, any
       // other place hands it on to be used.
       const { parent } = node;
@@ -71,23 +107,11 @@ function readScript(checker, file) {
         (ts.isCallExpression(parent) &&
           parent.arguments[0] === node &&
           /\.setProperty$/.test(parent.expression.getText(file)));
-      found[defines ? "defined" : "used"].push(text);
+      found[defines ? "defined" : "used"].push(...resolve(text));
     } else if (text !== null) {
       const { used, defined } = readCss(text);
       found.defined.push(...defined);
-      for (const name of used) {
-        let names = [name];
-        for (const [hole, index] of name.matchAll(new RegExp(`${HOLE}(\\d+)${HOLE}`, "g"))) {
-          const values = closedValues(checker, holes[Number(index)]);
-          names = values && names.flatMap((n) => values.map((value) => n.replace(hole, value)));
-          if (!names) break;
-        }
-        if (names) found.used.push(...names);
-        else
-          found.unread.push(
-            `var(${name.replace(new RegExp(`${HOLE}(\\d+)${HOLE}`, "g"), (_, i) => `\${${holes[i].getText(file)}}`)})`
-          );
-      }
+      for (const name of used) found.used.push(...resolve(name, (whole) => `var(${whole})`));
     }
     ts.forEachChild(node, visit);
   };
@@ -152,12 +176,35 @@ test("the reader sees names in CSS, templates, helpers and fallbacks", (t) => {
     const inner = "var(--lost, var(--inner))";
     const style = { "--key": 1, ["--computed"]: 2 };
     helper("--handed-on");
+    helper(\`--mark-\${tone}\`, 10);
+    const handOn = (word: string) => helper(\`--mark-\${word}\`);
+    declare function shade(): "dark" | null;
+    const maybe = \`var(--a-\${shade()})\`;
+    const ruledOut = shade() ? \`var(--b-\${shade()})\` : "none";
+    const wrongSide = shade() ? "none" : \`var(--c-\${shade()})\`;
+    const other = \`var(--d-\${shade() ?? "light"})\`;
     element.style.setProperty("--set", "1px");`
   );
   const [[, found]] = readScripts([file]);
-  assert.deepEqual(found.used, ["--plain", "--ink-green", "--ink-red", "--inner", "--handed-on"]);
+  assert.deepEqual(found.used, [
+    "--plain",
+    "--ink-green",
+    "--ink-red",
+    "--inner",
+    "--handed-on",
+    "--mark-green",
+    "--mark-red",
+    "--b-dark",
+    "--d-dark",
+    "--d-light",
+  ]);
   assert.deepEqual(found.defined, ["--made", "--key", "--computed", "--set"]);
-  assert.deepEqual(found.unread, ["var(--ink-${word})"]);
+  assert.deepEqual(found.unread, [
+    "var(--ink-${word})",
+    "--mark-${word}",
+    "var(--a-${shade()})",
+    "var(--c-${shade()})",
+  ]);
 });
 
 test("every CSS variable the app uses is defined or has a fallback value", () => {
@@ -197,7 +244,13 @@ test("every CSS variable the app uses is defined or has a fallback value", () =>
   );
 });
 
-test("the crash screen has its own value for when the theme did not load", () => {
-  const { used } = readScripts([path.join(src, "app/error.tsx")])[0][1];
-  assert.deepEqual(used, [], "these have no fallback value");
+test("the crash screens have their own values for when the theme did not load", () => {
+  const screens = ["app/error.tsx", "app/global-error.tsx"].map((file) => path.join(src, file));
+  for (const [file, { used }] of readScripts(screens))
+    assert.deepEqual(used, [], `${file}: these have no fallback value`);
+  // Both take their page style from here.
+  const source = readFileSync(path.join(src, "app/not-found.tsx"), "utf8");
+  const [style] = source.match(/export const stuckScreenStyle[\s\S]*?\n};/);
+  assert.match(style, /var\(--/);
+  assert.deepEqual(readCss(style).used, [], "stuckScreenStyle: these have no fallback value");
 });
