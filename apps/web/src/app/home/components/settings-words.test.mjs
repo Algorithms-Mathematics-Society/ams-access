@@ -22,3 +22,13 @@ test("unnamed cameras are explained in plain words", () => {
   assert.ok(panel.includes('"Camera names appear after you allow access."'));
   assert.doesNotMatch(panel, /identities/i);
 });
+
+test("the macOS camera prompt does not claim identity either", () => {
+  const plist = read("../../../../../desktop/src-tauri/Info.plist");
+  assert.ok(
+    plist.includes(
+      "<key>NSCameraUsageDescription</key> <string>AMS Access requires camera access for camera checks and proctoring during exam sessions.</string>"
+    )
+  );
+  assert.doesNotMatch(plist, /identity/i);
+});

@@ -319,43 +319,60 @@ function sessionPanel(props) {
   });
 }
 
-test("Resume is the main button only when pressing it goes back in", () => {
-  const session = (status) => ({
-    id: "s",
-    contest_id: "contest",
-    resume_request_status: status,
-  });
-  const resume = (props) => nodes(sessionPanel(props)).find((node) => node.type === "Button").props;
-  for (const activeSession of [session(), session("APPROVED"), session("CONSUMED")]) {
-    const button = resume({ activeSession });
-    assert.equal(button.label, "Resume Active Session");
-    assert.equal(button.isDisabled, false);
-    assert.equal(button.variant, "primary");
+test("Resume and its sentence follow one answer: does it lead back in", () => {
+  const SAVED = "Your contest is saved. You can go back in.";
+  const show = (props) => {
+    const all = nodes(sessionPanel(props));
+    return {
+      resume: all.find((node) => node.type === "Button").props,
+      says: all.some((node) => node.props?.children === SAVED),
+    };
+  };
+  const yes = show({ goesBackIn: true });
+  assert.equal(yes.resume.variant, "primary");
+  assert.equal(yes.says, true);
+  // Contest over: the button stays and works, without the promise.
+  const no = show({ goesBackIn: false });
+  assert.equal(no.resume.label, "Resume Active Session");
+  assert.equal(no.resume.isDisabled, false);
+  assert.equal(no.resume.variant, "secondary");
+  assert.equal(no.says, false);
+  // Another message takes the place of the sentence, it does not join it.
+  assert.equal(show({ goesBackIn: true, resumeStatus: "Re-entry approved." }).says, false);
+});
+
+test("the card of the contest that Resume leads to is not a second main button", () => {
+  const card = component("./ContestCards.tsx", {
+    react: {
+      memo: (fn, same) => Object.assign(fn, { same }),
+      useState: (value) => [typeof value === "function" ? value() : value, () => {}],
+      useMemo: (compute) => compute(),
+      useRef: (value) => ({ current: value }),
+      useEffect() {},
+    },
+    "next/navigation": { useRouter: () => ({ push() {} }) },
+    "@/lib/proctor-api": { serverNow: () => 0 },
+    "@/lib/date-time-format": { dateTimeFormatter: () => ({ format: () => "1 June" }) },
+    "./utils": {
+      getContestEntryState: () => ({ phase: "live", canEnter: true, ctaLabel: "Enter Contest" }),
+      formatDurationUntil: () => "1 hour",
+    },
+  }).ActiveContestCard;
+  for (const session_finished of [false, true]) {
+    const button = (isResumable) => {
+      const c = { id: "a", title: "A", session_finished };
+      return nodes(card({ c, isResumable })).find((node) => node.type === "Button").props;
+    };
+    const [alone, beside] = [button(false), button(true)];
+    assert.equal(alone.variant, "primary");
+    assert.equal(beside.variant, "secondary");
+    assert.equal(beside.label, alone.label);
+    assert.equal(beside.isDisabled, alone.isDisabled);
   }
-  for (const [name, props] of [
-    ["pending approval", { activeSession: session("PENDING") }],
-    ["declined", { activeSession: session("REJECTED") }],
-    ["expired", { activeSession: session("expired") }],
-    ["still checking", { resumeVerification: "checking" }],
-    ["busy", { resumeBusy: true }],
-    ["not confirmed", { resumeVerification: "invalid" }],
-    [
-      "retry, beside help",
-      {
-        resumeVerification: "retryable",
-        resumeStatus: "Your saved session could not be verified.",
-      },
-    ],
-  ])
-    assert.equal(resume(props).variant, "secondary", name);
-  // Retrying is the main button when there is nothing else to press.
-  const only = nodes(sessionPanel({ resumeVerification: "retryable" })).filter(
-    (node) => node.type === "Button"
-  );
-  assert.deepEqual(
-    only.map((node) => [node.props.label, node.props.variant]),
-    [["Retry verification", "primary"]]
-  );
+  // The card is memoized: a changed answer has to reach it.
+  const props = { c: {}, col: {}, isResumable: false };
+  assert.equal(card.same(props, { ...props }), true);
+  assert.equal(card.same(props, { ...props, isResumable: true }), false);
 });
 
 test("Home shows no recovery section when there is nothing to resume", () => {

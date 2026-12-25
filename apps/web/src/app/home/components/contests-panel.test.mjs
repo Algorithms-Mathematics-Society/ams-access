@@ -148,3 +148,12 @@ test("a list that failed to load neither shows nor announces a count (D-08)", ()
   // Stale contests after a failed refresh are real and still counted.
   assert.equal(status(render({ contests, error: "Refresh failed" })).props.children, "1 assigned");
 });
+test("only the card of the contest that Resume leads to is told so", () => {
+  const two = [...contests, { id: "two", title: "Practice" }];
+  const told = (resumeContestId) =>
+    render({ contests: two, resumeContestId })
+      .filter((n) => n.type === "ActiveContestCard")
+      .map((n) => n.props.isResumable);
+  assert.deepEqual(told("one"), [true, false]);
+  assert.deepEqual(told(null), [false, false]);
+});

@@ -2,7 +2,7 @@
 
 /** Credential-slip labels with existing handle and password normalization. */
 
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type SyntheticEvent } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
@@ -12,7 +12,13 @@ import { IconButton } from "@astryxdesign/core/IconButton";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 
-import { formatHandle, formatPassword, HANDLE_SUFFIX, PASSWORD_LENGTH } from "./slip-format";
+import {
+  formatHandle,
+  formatPassword,
+  HANDLE_SUFFIX,
+  issuedPassword,
+  PASSWORD_LENGTH,
+} from "./slip-format";
 import styles from "../login.module.css";
 
 export function SlipForm({
@@ -43,6 +49,17 @@ export function SlipForm({
   const errorDescription = error ? "login-error" : undefined;
   // Keep credentials private until the candidate chooses to reveal them.
   const [passwordVisible, setPasswordVisible] = useState(false);
+
+  /** A whole password replaces what is in the field. A full field takes
+   * nothing else, unless it goes over a selection. */
+  function receivePassword(event: SyntheticEvent<HTMLInputElement>, text: string) {
+    if (/^[\r\n]*$/.test(text)) return; // Enter still signs in.
+    const { value, selectionStart, selectionEnd } = event.currentTarget;
+    const whole = issuedPassword(text);
+    if (whole) setPassword(whole);
+    else if (value.length < PASSWORD_LENGTH || selectionStart !== selectionEnd) return;
+    event.preventDefault();
+  }
 
   return (
     <form onSubmit={onSubmit} data-login-form noValidate>
@@ -120,13 +137,9 @@ export function SlipForm({
               value={password}
               // No maxLength: it would cut a pasted password that has a space
               // in front before formatPassword can drop that space.
-              onChange={(event) => {
-                const { inputType } = event.nativeEvent as InputEvent;
-                const next = event.target.value;
-                // A key pressed inside a full password must not push its last letter out.
-                if (inputType === "insertText" && next.length > PASSWORD_LENGTH) return;
-                setPassword(formatPassword(next));
-              }}
+              onBeforeInput={(event) => receivePassword(event, event.data)}
+              onPaste={(event) => receivePassword(event, event.clipboardData.getData("text"))}
+              onChange={(event) => setPassword(formatPassword(event.target.value))}
               placeholder="Enter your password"
               autoComplete="off"
               autoCapitalize="characters"

@@ -15,6 +15,7 @@ import type { ActiveSession, ResumeVerificationState } from "./types";
 export function SessionActionsPanel({
   activeSession,
   onResume,
+  goesBackIn,
   resumeBusy,
   resumeStatus,
   approvalUnavailable = false,
@@ -24,6 +25,8 @@ export function SessionActionsPanel({
 }: {
   activeSession: ActiveSession | null;
   onResume: () => void;
+  /** From `useCanGoBackIn`: Resume leads back into the contest now. */
+  goesBackIn: boolean;
   resumeBusy: boolean;
   resumeStatus: string | null;
   approvalUnavailable?: boolean;
@@ -57,12 +60,6 @@ export function SessionActionsPanel({
   if (hasQuietEmptyState) return null;
 
   const helpOffered = resumeFailed || resumeRequestPending || approvalUnavailable;
-  // Declined and expired requests stay quieter: pressing only asks again.
-  const goesBackIn =
-    resumeVerified &&
-    !approvalUnavailable &&
-    !["PENDING", "REJECTED", "EXPIRED"].includes(requestStatus ?? "");
-  const resumeIsMain = !resumeButtonDisabled && (goesBackIn || !helpOffered);
 
   return (
     <VStack
@@ -136,7 +133,7 @@ export function SessionActionsPanel({
             onClick={onResume}
             isDisabled={resumeButtonDisabled}
             isLoading={resumeBusy || resumeChecking}
-            variant={resumeIsMain ? "primary" : "secondary"}
+            variant={goesBackIn ? "primary" : "secondary"}
             icon={<Icon icon={Play} size="sm" />}
             tooltip={
               !activeSession
@@ -156,6 +153,11 @@ export function SessionActionsPanel({
         <Text type="supporting">
           Waiting for approval does not pause the contest clock. If you need help, contact your
           invigilator. Approval timing is not guaranteed.
+        </Text>
+      )}
+      {goesBackIn && !resumeStatus && (
+        <Text type="supporting" role="status">
+          Your contest is saved. You can go back in.
         </Text>
       )}
       {resumeStatus &&

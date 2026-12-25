@@ -45,21 +45,39 @@ function form() {
       }),
       id
     );
-  /** Put `text` over the selection `[start, end)`, as typing or pasting does. */
+  /** Put `text` over the selection `[start, end)`, as a browser does: the
+   * field may refuse it first, then `maxLength` and the single line cut it.
+   * True when the field refused, so nothing moved, the caret included. */
   const enter = (id, text, inputType, start, end) => {
-    const { value, maxLength = Infinity, onChange } = input(id);
+    const { value, maxLength = Infinity, onChange, onPaste, onBeforeInput } = input(id);
+    let refused = false;
+    const event = {
+      currentTarget: { value, selectionStart: start, selectionEnd: end },
+      preventDefault: () => (refused = true),
+    };
+    if (inputType === "insertFromPaste")
+      onPaste?.({ ...event, clipboardData: { getData: () => text } });
+    if (!refused) onBeforeInput?.({ ...event, data: text });
+    if (refused) return true;
     const kept = value.slice(0, start) + value.slice(end);
-    // One line only, and nothing beyond `maxLength`.
     const added = text.replace(/[\r\n]/g, "").slice(0, Math.max(0, maxLength - kept.length));
-    if (!added && start === end) return;
+    if (!added && start === end) return false;
     onChange({
       target: { value: value.slice(0, start) + added + value.slice(end) },
       nativeEvent: { inputType },
     });
+    return false;
+  };
+  const put = (inputType) => (id, text, start, end) => {
+    const all = input(id).value.length;
+    return enter(id, text, inputType, start ?? 0, end ?? start ?? all);
   };
   return {
     values,
-    paste: (id, text) => enter(id, text, "insertFromPaste", 0, input(id).value.length),
+    /** Over everything in the field, or at `start`, or over `[start, end)`. */
+    paste: put("insertFromPaste"),
+    /** All in one piece, as a password manager or dictation does. */
+    insert: put("insertText"),
     type: (text, at) => {
       for (const letter of text) {
         const position = at ?? input("login-password").value.length;
@@ -68,6 +86,57 @@ function form() {
     },
   };
 }
+const FULL = "ABCD-EFGH-JKMN";
+function fullForm() {
+  const field = form();
+  field.type("ABCDEFGHJKMN");
+  return field;
+}
+
+test("a whole password that arrives in one piece is taken", () => {
+  for (const text of [FULL, `${FULL} `, ` ${FULL}`, "ABCD EFGH JKMN. "]) {
+    const field = form();
+    field.insert("login-password", text);
+    assert.equal(field.values.password, FULL, JSON.stringify(text));
+  }
+  for (const text of ["WXYZ-WXYZ-WXYZ ", "WXYZ WXYZ WXYZ. "]) {
+    const field = fullForm();
+    field.insert("login-password", text);
+    assert.equal(field.values.password, "WXYZ-WXYZ-WXYZ", `${text} over the old one`);
+  }
+});
+
+test("a new password pasted anywhere into a full field replaces it", () => {
+  for (const at of [0, 6, 14]) {
+    const field = fullForm();
+    field.paste("login-password", " WXYZ-WXYZ-WXYZ\n", at);
+    assert.equal(field.values.password, "WXYZ-WXYZ-WXYZ", `at ${at}`);
+  }
+});
+
+test("a full field refuses anything else, so the caret stays where it is", () => {
+  for (const at of [0, 3, 6, 14])
+    for (const [how, text] of [
+      ["insert", "x"],
+      ["insert", " "],
+      ["paste", "x"],
+      ["paste", "WXYZ"],
+      ["paste", "WXYZ WXYZ WXYZ"],
+    ]) {
+      const field = fullForm();
+      assert.equal(field[how]("login-password", text, at), true, `${how} ${text} at ${at}`);
+      assert.equal(field.values.password, FULL, `${how} ${text} at ${at}`);
+    }
+  // Over a selection it is a correction.
+  const field = fullForm();
+  assert.equal(field.insert("login-password", "x", 1, 2), false);
+  assert.equal(field.values.password, "AXCD-EFGH-JKMN");
+});
+
+test("Enter in a full field is left to the form", () => {
+  for (const text of ["\n", "\r"])
+    assert.equal(fullForm().insert("login-password", text, 14), false);
+});
 
 test("a pasted password keeps all twelve characters", () => {
   for (const [name, text] of [
@@ -83,13 +152,21 @@ test("a pasted password keeps all twelve characters", () => {
     ["more than twelve characters", " ABCD-EFGH-JKMN-PQRS"],
     ["a label in front", "Password: ABCD-EFGH-JKMN"],
     ["a label in front, lower case", "password abcd-efgh-jkmn\n"],
+    ["a label, no hyphens", "Password: ABCDEFGHJKMN"],
+    ["a label on its own line", "Login ID: test-student\nPassword : abcdefghjkmn\n"],
+    ...[0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212].map((code) => [
+      `a label, and U+${code.toString(16)} for hyphens`,
+      `Password: ${["ABCD", "EFGH", "JKMN"].join(String.fromCodePoint(code))}`,
+    ]),
   ]) {
     const field = form();
     field.paste("login-password", text);
     assert.equal(field.values.password, "ABCD-EFGH-JKMN", name);
-    // And again over the password already there.
-    field.paste("login-password", text);
-    assert.equal(field.values.password, "ABCD-EFGH-JKMN", `${name}, pasted over`);
+    // And over another password already there.
+    const old = form();
+    old.type("WXYZWXYZWXYZ");
+    old.paste("login-password", text);
+    assert.equal(old.values.password, "ABCD-EFGH-JKMN", `${name}, pasted over`);
   }
 });
 
