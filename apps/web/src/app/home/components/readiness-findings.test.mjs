@@ -128,6 +128,8 @@ function home(platform, made, later = {}) {
     .map(({ props }) => [props.label, ReadinessItem(props).props["aria-label"]]);
   const saying = (word) => rows.filter(([, says]) => says.includes(word)).map(([label]) => label);
   return {
+    readiness,
+    fixes: advisories.readinessFindings(readiness, made, blocks).fixes,
     context,
     message: context.message,
     summary: all.find((node) => node.props?.type === "large").props.children,
@@ -201,7 +203,12 @@ test("a finding without a row of its own gets one, with what to do", () => {
   const found = { external_display: { reason: "external_display_detected", detail } };
   const shown = home("windows", report("windows", found));
   assert.deepEqual(shown.mustFix, ["label of external_display"]);
-  assert.ok(shown.says["label of external_display"].includes(detail));
+  // Measured only when Home opens: the row stays after the display is unplugged.
+  assert.equal(
+    shown.says["label of external_display"],
+    `label of external_display: Must fix. ${detail} Setup checks this again.`
+  );
+  assert.doesNotMatch(home("linux", report("linux", OBS)).says["Restricted apps"], /again/);
   assert.doesNotMatch(shown.says["label of external_display"], /^Resolve/, "there is no guide");
   assert.deepEqual(shown.listed, []);
   assert.equal(shown.message, "Fix 1 required check before entering.");
@@ -311,34 +318,83 @@ test("the guide knows what the first scan found, before any scan of Settings", (
   assert.equal(guide({}).Status, "Unknown");
 });
 
-test("the Device page and Settings do not say less than Home about the camera", () => {
+/** The Device page beside what Home shows. */
+function device({ readiness, fixes }, telemetry = {}) {
   const { DiagnosticsPanel } = component("./DiagnosticsPanel.tsx");
-  const all = (mustFix) =>
-    nodes(
-      DiagnosticsPanel({
-        readiness: { camera: "warn", mic: "ok", keyboard: "ok", platform: "ok" },
-        mustFix: new Set(mustFix),
-        telemetry: {
-          platform: { os: "windows", arch: "x86_64" },
-          processes: { clean: true, found: [] },
-          env: {},
-          network: { reachable: true, quality: "good" },
-          lastScannedAt: 1,
-        },
-        async refreshTelemetry() {},
-      })
-    );
-  const title = (tree) =>
-    tree.find((node) => node.props?.id === "device-snapshot-heading").props.children;
-  const camera = (tree) =>
-    nodes(tree.find((node) => node.type === "ListItem").props.label).find(
-      (node) => node.type === "Token"
-    ).props.label;
-  // A finding without a row of its own, such as an extra display, has no key.
-  const refused = all(["camera", undefined]);
-  assert.equal(title(refused), "1 item needs attention");
-  assert.equal(camera(refused), "Needs attention");
-  assert.equal(camera(all([])), "Not available");
+  const all = nodes(
+    DiagnosticsPanel({
+      readiness,
+      fixes,
+      telemetry: {
+        platform: { os: "windows", arch: "x86_64" },
+        processes: { clean: true, found: [] },
+        env: {},
+        network: { reachable: true, quality: "good" },
+        lastScannedAt: 1,
+        ...telemetry,
+      },
+      async refreshTelemetry() {},
+    })
+  );
+  const rows = all
+    .filter((node) => node.type === "ListItem")
+    .map(({ props }) => {
+      const label = nodes(props.label);
+      return {
+        label: label.find((node) => node.type === "Text").props.children,
+        token: label.find((node) => node.type === "Token").props.label,
+        says: props.description.props.children,
+      };
+    });
+  return {
+    all,
+    rows,
+    title: all.find((node) => node.props?.id === "device-snapshot-heading").props.children,
+    open: rows.filter((row) => row.token === "Needs attention").map((row) => row.label),
+  };
+}
+const NO_ROW = {
+  external_display: { reason: "external_display_detected", detail: "2 displays detected" },
+  remote_server: { reason: "remote_server_detected", detail: "Close: AnyDesk" },
+  clock_integrity: { reason: "clock_skew_detected", detail: "device clock differs by 300 s" },
+};
+
+test("the Device page is well only when nothing must be fixed", () => {
+  const good = device(home("windows", report("windows", {})));
+  assert.deepEqual([good.title, good.open], ["Latest checks look good", []]);
+  for (const [kind, problem] of Object.entries(NO_ROW)) {
+    const shown = home("windows_no_firewall", report("windows_no_firewall", { [kind]: problem }));
+    const page = device(shown);
+    assert.equal(shown.message, "Fix 1 required check before entering.", kind);
+    assert.equal(page.title, "1 item needs attention", kind);
+    // Listed once, with the words of Home, and no other row is marked.
+    assert.deepEqual(page.open, [`label of ${kind}`]);
+    const { label, says } = page.rows.find((row) => row.token === "Needs attention");
+    assert.equal(`${label}: ${says}`, shown.says[label]);
+    assert.match(says, /^Must fix\. [A-Z0-9].*[^.]\. Setup checks this again\.$/);
+  }
+});
+
+test("the Device page counts findings with and without a row of its own", () => {
+  const found = { ...NO_CAMERA, ...NO_ROW };
+  const shown = home("windows_no_firewall", report("windows_no_firewall", found));
+  const page = device(shown);
+  assert.equal(shown.message, "Fix 4 required checks before entering.");
+  assert.equal(page.title, "4 items need attention");
+  assert.equal(page.open.length, 4);
+  assert.ok(page.open.includes("Camera access"));
+  // Restricted apps have a row there, which reads a scan of its own.
+  const apps = home("windows", report("windows", { ...OBS, ...NO_CAMERA }));
+  const found2 = { processes: { clean: false, found: ["obs"] } };
+  assert.equal(device(apps, found2).title, "2 items need attention");
+  assert.deepEqual(device(apps, { processes: null }).open, ["Camera access", "Restricted apps"]);
+});
+
+test("the Device page and Settings do not say less than Home about the camera", () => {
+  const { all, title, open } = device(home("windows", report("windows", NO_CAMERA)));
+  assert.deepEqual([title, open], ["1 item needs attention", ["Camera access"]]);
+  const linux = device(home("linux", report("linux", NO_CAMERA)));
+  assert.equal(linux.rows.find((row) => row.label === "Camera access").token, "Not available");
   // The exported file keeps what was measured.
   let file;
   const real = [globalThis.Blob, globalThis.document, URL.createObjectURL];
@@ -348,14 +404,15 @@ test("the Device page and Settings do not say less than Home about the camera", 
   globalThis.document = { createElement: () => ({ click() {} }) };
   URL.createObjectURL = () => "blob:x";
   try {
-    refused.find((node) => node.props?.onClick?.name === "exportReport").props.onClick();
+    all.find((node) => node.props?.onClick?.name === "exportReport").props.onClick();
   } finally {
     [globalThis.Blob, globalThis.document, URL.createObjectURL] = real;
   }
   assert.equal(file.setup_checks[0].status, "warn");
+  assert.equal(file.setup_checks.length, 6);
 
   const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
-  assert.match(page, /<DiagnosticsPanel\s(?:(?!\/>)[^])*?\smustFix=\{mustFix\}/);
+  assert.match(page, /<DiagnosticsPanel\s(?:(?!\/>)[^])*?\sfixes=\{fixes\}/);
   assert.match(page, /<ResolveModal\s(?:(?!\/>)[^])*?\sreported=\{reported\}/);
   const { SettingsPermissions } = component("./SettingsDetails.tsx");
   const line = nodes(

@@ -1,4 +1,4 @@
-import type { ReadinessCheck, ReadinessReport } from "@ams/api-client";
+import type { CheckKind, ReadinessCheck, ReadinessReport } from "@ams/api-client";
 import { CHECK_KINDS } from "./readiness-blocking.ts";
 import type { ReadinessState } from "./types";
 
@@ -12,15 +12,27 @@ export function advisoryReportChecks(report?: ReadinessReport | null) {
 
 /** A check that has to be fixed before setup lets the student in. */
 export type ReadinessFix = {
-  kind: string;
+  kind: CheckKind;
   /** Its row on Home, which opens the guide. Not every check has one. */
   key?: keyof ReadinessState;
+  /** What was found and what comes next, for a check without a guide. */
   detail: string | null;
 };
 
-const ROW_OF = new Map<string, keyof ReadinessState>(
+const ROW_OF = new Map(
   Object.entries(CHECK_KINDS).map(([key, kind]) => [kind, key as keyof ReadinessState])
 );
+
+/**
+ * Checks without a row are measured only when Home opens, so the finding stays
+ * after the student has dealt with it. The native text may be a bare phrase.
+ */
+function withoutGuide(found: string | null) {
+  const text = found?.trim() ?? "";
+  const sentence =
+    text && text[0].toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? " " : ". ");
+  return `${sentence}Setup checks this again.`;
+}
 
 /**
  * What the last checks found, each finding once: to fix, or a warning.
@@ -54,7 +66,7 @@ export function readinessFindings(
   }
   for (const check of report?.checks ?? [])
     if (!ROW_OF.has(check.kind) && refused(check))
-      fixes.push({ kind: check.kind, detail: check.detail });
+      fixes.push({ kind: check.kind, detail: withoutGuide(check.detail) });
 
   const open = advisoryReportChecks(report).filter((check) => {
     const key = ROW_OF.get(check.kind);

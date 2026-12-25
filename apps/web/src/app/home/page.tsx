@@ -407,9 +407,8 @@ export default function HomePage() {
       checkBlocksEntry(key, readinessReport, devicePlatform ?? telemetryQuery.platform?.os),
     [readinessReport, devicePlatform, telemetryQuery.platform?.os]
   );
-  const mustFix = useMemo(
-    () =>
-      new Set(readinessFindings(readiness, readinessReport, blocks).fixes.map(({ key }) => key)),
+  const { fixes } = useMemo(
+    () => readinessFindings(readiness, readinessReport, blocks),
     [readiness, readinessReport, blocks]
   );
   // For the guide, until a later scan has looked.
@@ -1383,7 +1382,7 @@ export default function HomePage() {
             <DiagnosticsPanel
               onOpenSettings={() => setActiveNav("settings")}
               readiness={readiness}
-              mustFix={mustFix}
+              fixes={fixes}
               telemetry={telemetryQuery}
               refreshTelemetry={refreshTelemetry}
             />

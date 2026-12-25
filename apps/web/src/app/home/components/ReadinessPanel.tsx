@@ -10,7 +10,7 @@ import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Icon } from "@astryxdesign/core/Icon";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
-import type { CheckKind, ReadinessReport } from "@ams/api-client";
+import type { ReadinessReport } from "@ams/api-client";
 import { readinessCheckCopy } from "./utils";
 import { readinessFindings } from "./readiness-advisories";
 import type { ReadinessState, ReadinessStatus, ContestantReadinessContext } from "./types";
@@ -47,15 +47,15 @@ export const ReadinessWidget = memo(function ReadinessWidget({
   platformNotice?: string;
 }) {
   const { fixes, warnings } = readinessFindings(readiness, report, blocks);
-  const mustFix = new Set(fixes.map(({ key }) => key));
-  const failedChecks = checks.filter(([key]) => readiness[key] === "fail" && !mustFix.has(key));
+  const mustFix = (key: keyof ReadinessState) => fixes.some((fix) => fix.key === key);
+  const failedChecks = checks.filter(([key]) => readiness[key] === "fail" && !mustFix(key));
   const attentionCount = fixes.length + failedChecks.length;
   // Advisory: real results that do not stop the candidate entering. Without a
   // bucket of their own these matched nothing and disappeared from the panel
   // entirely, while the log underneath still reported them.
   const advisoryChecks = report ? [] : checks.filter(([key]) => readiness[key] === "warn");
   const unavailableChecks = checks.filter(
-    ([key]) => readiness[key] === "unavailable" && !mustFix.has(key)
+    ([key]) => readiness[key] === "unavailable" && !mustFix(key)
   );
   const pendingChecks = checks.filter(([key]) => readiness[key] === "checking");
   const passedChecks = checks.filter(([key]) => readiness[key] === "ok");
@@ -103,10 +103,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
               {fixes.map(({ key, kind, detail }) => (
                 <ReadinessItem
                   key={kind}
-                  label={
-                    checks.find(([row]) => row === key)?.[1] ??
-                    readinessCheckCopy(kind as CheckKind).label
-                  }
+                  label={checks.find(([row]) => row === key)?.[1] ?? readinessCheckCopy(kind).label}
                   status="fail"
                   detail={detail}
                   theme={theme}
