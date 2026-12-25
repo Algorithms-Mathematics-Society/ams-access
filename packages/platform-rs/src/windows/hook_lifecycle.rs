@@ -4,6 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 // shortcut: renewal cannot prove delivery; qualify latency on supported Windows builds.
 pub(super) const RENEW_INTERVAL_MS: u64 = 5_000;
+/// How long the old hook stays beside a new one. Windows hands a key to a hook as
+/// a message to this thread and waits for the answer, at most one second. Without
+/// the old hook, a key that is on its way to it would pass unseen.
+const RETIRE_AFTER_MS: u64 = 1_000;
 /// Between two looks at the held keys. The wait in `pump` is the longest gap.
 const LOOK_INTERVAL_MS: u64 = 20;
 
@@ -63,6 +67,7 @@ pub(super) trait HookApi {
 pub(super) fn run(session: &Session, api: &mut impl HookApi) {
     session.alive.store(true, Ordering::SeqCst);
     let mut hook = None;
+    let mut old_hook: Option<(_, u64)> = None;
     let mut renew_at = 0;
     let mut look_at = 0;
     let mut witness = Witness::new(api.now_ms());
@@ -75,8 +80,15 @@ pub(super) fn run(session: &Session, api: &mut impl HookApi) {
                         api.retire(replacement);
                         break;
                     }
-                    if let Some(previous) = hook.replace(replacement) {
-                        api.retire(previous);
+                    let previous = hook.replace(replacement);
+                    let retire_at = api.now_ms().saturating_add(RETIRE_AFTER_MS);
+                    // An early renewal may find one that still waits.
+                    let older = std::mem::replace(
+                        &mut old_hook,
+                        previous.map(|previous| (previous, retire_at)),
+                    );
+                    if let Some((older, _)) = older {
+                        api.retire(older);
                     }
                     session.failed.store(false, Ordering::SeqCst);
                     session.has_installed.store(true, Ordering::SeqCst);
@@ -100,6 +112,9 @@ pub(super) fn run(session: &Session, api: &mut impl HookApi) {
             break;
         }
         let now = api.now_ms();
+        if let Some((old, _)) = old_hook.take_if(|(_, retire_at)| now >= *retire_at) {
+            api.retire(old);
+        }
         if now >= look_at {
             look_at = now.saturating_add(LOOK_INTERVAL_MS);
             match witness.look(now, api.look()) {
@@ -114,7 +129,7 @@ pub(super) fn run(session: &Session, api: &mut impl HookApi) {
         }
     }
     session.installed.store(false, Ordering::SeqCst);
-    if let Some(hook) = hook {
+    for hook in old_hook.map(|(old, _)| old).into_iter().chain(hook) {
         api.retire(hook);
     }
     session.starting.store(false, Ordering::SeqCst);
@@ -209,6 +224,32 @@ mod tests {
         assert_eq!(api.installs, 2);
         assert_eq!(api.retired, [1, 2]);
         assert!(api.live.is_empty());
+    }
+
+    /// Windows hands a key to the hook as a message to this thread. One that waits
+    /// for the old hook while the new one is installed is only seen if both live.
+    #[test]
+    fn a_key_on_its_way_to_the_old_hook_still_finds_it_after_the_renewal() {
+        let session = Session::new(1);
+        let mut api = Fake::new(&session, |api| {
+            let since_renewal = api.now.saturating_sub(RENEW_INTERVAL_MS);
+            if api.installs == 1 {
+                api.now = RENEW_INTERVAL_MS;
+            } else if since_renewal < RETIRE_AFTER_MS {
+                assert_eq!(api.live, HashSet::from([1, 2]), "{since_renewal} ms");
+                api.now += 50;
+            } else if api.live.contains(&1) {
+                assert_eq!(since_renewal, RETIRE_AFTER_MS, "retired at the next chance");
+                api.now += 50;
+            } else {
+                assert_eq!(api.live, HashSet::from([2]));
+                api.session.cancel();
+            }
+            true
+        });
+        run(&session, &mut api);
+        assert_eq!(api.installs, 2);
+        assert_eq!(api.retired, [1, 2]);
     }
 
     #[test]

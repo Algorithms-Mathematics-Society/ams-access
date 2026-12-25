@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_A, VK_MENU,
+    keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_A, VK_F24, VK_MENU,
 };
 use windows::Win32::UI::Input::{
     RegisterRawInputDevices, RAWINPUTDEVICE, RAWINPUTDEVICE_FLAGS, RIDEV_DEVNOTIFY, RIDEV_REMOVE,
@@ -49,6 +49,28 @@ fn press_until(expected: KeyboardHookHealth) {
         press(VK_A.0 as u8);
     }
     println!("{expected:?} after {:?}", started.elapsed());
+}
+
+/// F24 as fast as Windows takes it, over at least two renewals. No program uses it.
+fn no_key_is_missed_while_the_hook_is_renewed() {
+    let calls = || keyboard_hook_delivery_diagnostics().callback_count;
+    let before = calls();
+    let started = Instant::now();
+    let mut sent = 0;
+    while started.elapsed() < Duration::from_millis(2 * hook_lifecycle::RENEW_INTERVAL_MS + 500) {
+        for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+            unsafe { keybd_event(VK_F24.0 as u8, 0, flags, 0) };
+            sent += 1;
+        }
+        live(Duration::from_millis(1));
+    }
+    live(Duration::from_millis(1_000));
+    let seen = calls() - before;
+    println!("{sent} key movements, {seen} calls of the hook");
+    assert!(
+        seen >= sent,
+        "{sent} key movements, {seen} calls of the hook"
+    );
 }
 
 /// As the window library does by default. Windows then does not call hooks of
@@ -108,6 +130,7 @@ fn a_hook_windows_does_not_call_is_noticed_and_a_working_one_is_not_suspected() 
     }
     let seen = keyboard_hook_delivery_diagnostics();
     assert!(seen.callback_count >= 20, "{seen:?}");
+    no_key_is_missed_while_the_hook_is_renewed();
 
     ask_for_raw_keys(RIDEV_DEVNOTIFY, window);
     press_until(KeyboardHookHealth::KeysPassed);
