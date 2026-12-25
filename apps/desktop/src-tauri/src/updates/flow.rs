@@ -700,9 +700,11 @@ mod tests {
         for (reason, waits) in [(Reason::BusyContest, false), (Reason::BusyOther, true)] {
             let setting = setting("6.1.0");
             setting.trouble(Step::Look, Trouble::Fail(reason));
-            let started = Instant::now();
             assert_eq!(setting.check().reason, Some(reason));
-            assert_eq!(started.elapsed() >= BUSY_LIMIT, waits, "{reason:?}");
+            // Counted, not timed: a busy computer is slow without waiting for anything.
+            let steps = setting.flow.host.steps.lock().unwrap();
+            let asked = steps.iter().filter(|step| **step == Step::Look).count();
+            assert_eq!(asked > 1, waits, "{reason:?}: asked {asked} times");
         }
     }
 
