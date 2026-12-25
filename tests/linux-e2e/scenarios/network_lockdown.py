@@ -15,6 +15,8 @@ from e2e.waiting import until
 
 ALLOW = {"allowedDomains": [lab.API_HOST]}
 
+CLIENT_CONFIG = Path("/etc/ams-access/network-helper-client.conf")
+
 DNS_FOLLOWED = 20  # The app looks for new DNS servers every 10 s.
 
 
@@ -168,6 +170,53 @@ def scenario_desktop_session_lost_during_the_exam(bench):
     bench.check("everything is reachable", reachability(), OPEN)
     with bench.step("the next exam can lock and release"):
         lock(page)
+        page.must("disable_network_lockdown", True)
+    bench.check("the rules are exactly as before", network.rules(), before)
+
+
+def ask_as_another_program(request):
+    """One question to the helper from a second program of the same person. The helper
+    is told that this program is the app, so that only the owner rule can refuse it."""
+    program = os.path.realpath("/usr/bin/python3")
+    question = (
+        "import socket, sys\n"
+        "s = socket.socket(socket.AF_UNIX); s.settimeout(15)\n"
+        "s.connect(sys.argv[1]); s.sendall(sys.stdin.buffer.read())\n"
+        "print(s.makefile().readline())\n"
+    )
+    app = CLIENT_CONFIG.read_bytes()
+    try:
+        CLIENT_CONFIG.write_text(program)
+        done = subprocess.run(
+            desktop.as_candidate(program, "-c", question, str(network.HELPER_SOCKET)),
+            input=json.dumps(request) + "\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    finally:
+        CLIENT_CONFIG.write_bytes(app)
+    return json.loads(done.stdout)
+
+
+def scenario_second_program_of_the_same_person(bench):
+    """It can read the token. The lockdown of an app that runs is still not its own."""
+    before = network.rules()
+    with bench.step("the exam firewall is up"):
+        page = with_helper(bench)
+        lock(page)
+        during = network.rules()
+        token = Path(desktop.ENVIRONMENT["XDG_RUNTIME_DIR"]) / "ams-access/session-token"
+        known = {"token": token.read_text().strip()}
+    for request in (
+        {"cmd": "disable", **known},
+        {"cmd": "enable", "ips": [lab.OTHER_V4], "resolvers": [], **known},
+    ):
+        with bench.step(f"another program asks the helper to {request['cmd']}"):
+            answer = ask_as_another_program(request)
+            assert "held_by_another_app" in answer.get("error", ""), answer
+        bench.check("the rules are the same", network.rules(), during)
+    with bench.step("the app itself can release"):
         page.must("disable_network_lockdown", True)
     bench.check("the rules are exactly as before", network.rules(), before)
 

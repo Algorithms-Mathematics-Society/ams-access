@@ -275,6 +275,10 @@ the release otherwise. A green pull request is not enough: the run on `main` cou
 - **A test failed:** read it. If it is a fault, fix it with a pull request and make
   a new tag with a higher version.
 - **The commit is not on main:** delete the tag and tag the commit on `main`.
+- **A repair is needed during an exam and GitHub has no free Mac:** the gate has no
+  switch. The owner decides. First ask whether the last release can be used instead.
+  Otherwise the owner takes the missing job out of the gate in a pull request that says
+  why, releases, and puts it back the same day.
 
 The Linux app is started and takes whole exams only in the workflow **Linux lab**. It
 runs every night on `main`. If something was merged since, start it by hand before you

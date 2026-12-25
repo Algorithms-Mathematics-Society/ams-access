@@ -816,15 +816,33 @@ fn admit_client(
 }
 
 fn handle_client(stream: UnixStream) {
-    #[cfg(target_os = "macos")]
-    if let Ok(pid) = peer_pid(&stream) {
-        PEER_PID.with(|peer| peer.set(pid));
-    }
     // Before the check of its program, so that both speak of the same process.
-    #[cfg(target_os = "linux")]
-    PEER.with(|peer| peer.set(peer_pid(&stream).ok().and_then(Owner::of)));
-    serve_client(stream, REQUEST_TIMEOUT, authorize_client, dispatch);
+    let caller = caller_of(&stream);
+    serve_client(stream, REQUEST_TIMEOUT, authorize_client, |request| {
+        dispatch(request, caller)
+    });
 }
+
+/// The process that connected, by the socket and never by the request. Taken as
+/// soon as it connects: its number may belong to another program later.
+#[cfg(target_os = "linux")]
+type Caller = Option<Owner>;
+/// 0 when it is not known.
+#[cfg(target_os = "macos")]
+type Caller = libc::pid_t;
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+type Caller = ();
+
+#[cfg(target_os = "linux")]
+fn caller_of(stream: &UnixStream) -> Caller {
+    peer_pid(stream).ok().and_then(Owner::of)
+}
+#[cfg(target_os = "macos")]
+fn caller_of(stream: &UnixStream) -> Caller {
+    peer_pid(stream).unwrap_or(0)
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn caller_of(_stream: &UnixStream) -> Caller {}
 
 /// Authorization precedes request reads and dispatch. Callbacks allow tests to
 /// exercise framing/lifecycle without inspecting real peers or running firewall
@@ -1273,7 +1291,7 @@ fn pid_path(pid: libc::pid_t) -> Result<String, String> {
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
 
-fn dispatch(json: &str) -> String {
+fn dispatch(json: &str, caller: Caller) -> String {
     let _deadline = FirewallDeadline::begin();
     match serde_json::from_str::<Request>(json.trim()) {
         Ok(Request::Ping) => json_ok(),
@@ -1291,16 +1309,16 @@ fn dispatch(json: &str) -> String {
             token,
         }) => {
             #[cfg(target_os = "macos")]
-            let result = firewall_enable(&ips, &resolvers, &relays, &token);
+            let result = firewall_enable(&ips, &resolvers, &relays, &token, caller);
             #[cfg(not(target_os = "macos"))]
-            let result = firewall_enable(&ips, &resolvers, &token);
+            let result = firewall_enable(&ips, &resolvers, &token, caller);
             match result {
                 Ok(()) => json_ok(),
                 Err(e) => json_err(&e),
             }
         }
         Ok(Request::Disable { token }) => {
-            let result = firewall_disable(&token);
+            let result = firewall_disable(&token, caller);
             match result {
                 Ok(()) => json_ok(),
                 Err(e) => json_err(&e),
@@ -1316,7 +1334,7 @@ fn dispatch(json: &str) -> String {
             token,
             ips,
             resolvers,
-        }) => match firewall_check(&token, ips.as_deref(), &resolvers) {
+        }) => match firewall_check(&token, caller, ips.as_deref(), &resolvers) {
             Ok(()) => json_ok(),
             Err(e) => json_err(&e),
         },
@@ -1329,20 +1347,6 @@ fn dispatch(json: &str) -> String {
 /// neither does the claim.
 #[cfg(target_os = "macos")]
 const OWNER_PATH: &str = "/private/var/run/ams-proctor.owner";
-
-// The connected client's pid, taken from the socket (never from the request),
-// so an enable can record which process armed the rules.
-#[cfg(target_os = "macos")]
-thread_local! {
-    static PEER_PID: std::cell::Cell<libc::pid_t> = const { std::cell::Cell::new(0) };
-}
-
-// The connected client, taken from the socket (never from the request) as soon as
-// it connects: its number may belong to another program later.
-#[cfg(target_os = "linux")]
-thread_local! {
-    static PEER: std::cell::Cell<Option<Owner>> = const { std::cell::Cell::new(None) };
-}
 
 /// The token holding this boot's rules and the pid of the app that armed
 /// them; `None` when nothing claims them.
@@ -1367,7 +1371,7 @@ fn pid_alive(pid: libc::pid_t) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn write_pf_owner(token: &str) -> Result<(), String> {
+fn write_pf_owner(token: &str, pid: Caller) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = format!("{OWNER_PATH}.tmp");
@@ -1378,7 +1382,6 @@ fn write_pf_owner(token: &str) -> Result<(), String> {
         .mode(0o600)
         .open(&tmp)
         .map_err(|e| format!("write lockdown owner: {e}"))?;
-    let pid = PEER_PID.with(std::cell::Cell::get);
     file.write_all(format!("{}\n{token}\n{pid}", boot_session()).as_bytes())
         .and_then(|()| std::fs::rename(&tmp, OWNER_PATH))
         .map_err(|e| format!("write lockdown owner: {e}"))
@@ -1403,6 +1406,7 @@ fn firewall_enable(
     resolvers: &[String],
     relays: &[String],
     token: &str,
+    caller: Caller,
 ) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     check_pf_owner(token)?;
@@ -1414,13 +1418,13 @@ fn firewall_enable(
     // Claim first, so rules that land are never left unclaimed. An older
     // client sends no token and keeps the previous, unclaimed behaviour.
     if !token.is_empty() {
-        write_pf_owner(token)?;
+        write_pf_owner(token, caller)?;
     }
     pfctl_enable(&ips, &dns, &relays)
 }
 
 #[cfg(target_os = "macos")]
-fn firewall_disable(token: &str) -> Result<(), String> {
+fn firewall_disable(token: &str, _caller: Caller) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     check_pf_owner(token)?;
     pfctl_disable()?;
@@ -1508,15 +1512,19 @@ fn acquire_firewall(lock: &std::sync::Mutex<()>) -> Result<std::sync::MutexGuard
 /// goes back to the lockdown this client already had, if any; otherwise it
 /// persists cleanup intent and retains the recovery capability.
 #[cfg(target_os = "linux")]
-fn firewall_enable(ips: &[String], resolvers: &[String], token: &str) -> Result<(), String> {
+fn firewall_enable(
+    ips: &[String],
+    resolvers: &[String],
+    token: &str,
+    caller: Caller,
+) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     validate_linux_enable_input(ips, resolvers, token)?;
     let state = read_marker();
-    let client = PEER.with(std::cell::Cell::get);
-    check_not_held(&state, token, client, Owner::gone)?;
+    check_not_held(&state, token, caller, Owner::gone)?;
     // Rules that nobody answers for would stay after the exam.
-    let owner = client
-        .filter(|client| !client.gone())
+    let owner = caller
+        .filter(|caller| !caller.gone())
         .ok_or("the app that asked for the network lockdown is gone")?;
     let live = live_lockdown(state, token);
     let marker = Marker {
@@ -1567,12 +1575,17 @@ fn live_lockdown(state: MarkerState, token: &str) -> Option<Marker> {
 /// firewall without knowing of it. The app puts the rules back with an `enable`,
 /// which decides again who may.
 #[cfg(target_os = "linux")]
-fn firewall_check(token: &str, ips: Option<&[String]>, resolvers: &[String]) -> Result<(), String> {
+fn firewall_check(
+    token: &str,
+    caller: Caller,
+    ips: Option<&[String]>,
+    resolvers: &[String],
+) -> Result<(), String> {
     use crate::chain_check::{check, NOT_ENFORCED};
     // The rules must not change between two questions.
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     let state = read_marker();
-    check_not_held(&state, token, PEER.with(std::cell::Cell::get), Owner::gone)?;
+    check_not_held(&state, token, caller, Owner::gone)?;
     if state == MarkerState::Corrupt {
         return Err("lock state unreadable".into());
     }
@@ -1610,10 +1623,10 @@ fn firewall_check(token: &str, ips: Option<&[String]>, resolvers: &[String]) -> 
 /// Token-gated restore. Journal cleanup intent before mutation and clear the
 /// marker only after verified teardown. Restart retries cleanup, never reapply.
 #[cfg(target_os = "linux")]
-fn firewall_disable(token: &str) -> Result<(), String> {
+fn firewall_disable(token: &str, caller: Caller) -> Result<(), String> {
     let _guard = acquire_firewall(&FIREWALL_LOCK)?;
     let state = read_marker();
-    check_not_held(&state, token, PEER.with(std::cell::Cell::get), Owner::gone)?;
+    check_not_held(&state, token, caller, Owner::gone)?;
     let stored = match &state {
         MarkerState::Present(m) => Some(m),
         MarkerState::Absent => None,
@@ -1645,12 +1658,17 @@ fn finish_cleanup(
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn firewall_enable(_ips: &[String], _resolvers: &[String], _token: &str) -> Result<(), String> {
+fn firewall_enable(
+    _ips: &[String],
+    _resolvers: &[String],
+    _token: &str,
+    _caller: Caller,
+) -> Result<(), String> {
     Err("network lockdown not supported on this platform".to_string())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn firewall_disable(_token: &str) -> Result<(), String> {
+fn firewall_disable(_token: &str, _caller: Caller) -> Result<(), String> {
     Ok(())
 }
 
@@ -2833,8 +2851,8 @@ mod bounded_firewall_tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn linux_v2_probe_is_explicit_and_unknown_capabilities_fail_closed() {
-        assert_eq!(dispatch(r#"{"cmd":"ping_v2"}"#), json_ok());
-        let unknown = dispatch(r#"{"cmd":"ping_v3"}"#);
+        assert_eq!(dispatch(r#"{"cmd":"ping_v2"}"#, None), json_ok());
+        let unknown = dispatch(r#"{"cmd":"ping_v3"}"#, None);
         assert!(unknown.contains("invalid request"));
         assert!(unknown.contains("unknown variant"));
     }
@@ -2843,9 +2861,8 @@ mod bounded_firewall_tests {
     #[cfg(target_os = "linux")]
     fn the_app_can_ask_whether_this_helper_is_older_than_it_needs() {
         let ask = |protocol: u32| {
-            dispatch(&format!(
-                r#"{{"cmd":"ping_protocol","protocol":{protocol}}}"#
-            ))
+            let request = format!(r#"{{"cmd":"ping_protocol","protocol":{protocol}}}"#);
+            dispatch(&request, None)
         };
         assert_eq!(ask(PROTOCOL), json_ok());
         assert_eq!(ask(0), json_ok(), "an older app keeps this helper");
@@ -3023,10 +3040,14 @@ mod bounded_firewall_tests {
     #[test]
     fn contention_is_busy_before_any_firewall_mutation() {
         let _held = FIREWALL_LOCK.lock().unwrap();
+        assert!(dispatch(
+            r#"{"cmd":"enable","ips":["127.0.0.1"],"token":"t"}"#,
+            Caller::default()
+        )
+        .contains("helper_busy"));
         assert!(
-            dispatch(r#"{"cmd":"enable","ips":["127.0.0.1"],"token":"t"}"#).contains("helper_busy")
+            dispatch(r#"{"cmd":"disable","token":"t"}"#, Caller::default()).contains("helper_busy")
         );
-        assert!(dispatch(r#"{"cmd":"disable","token":"t"}"#).contains("helper_busy"));
     }
 
     #[test]

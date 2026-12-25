@@ -113,6 +113,8 @@ fn refuse_linker_folders(image: Option<&Path>) -> bool {
         None => std::env::remove_var(LINKER_FOLDERS),
     }
     if std::env::current_exe().is_ok_and(|program| finds_its_libraries(&program)) {
+        // For support: what loads later, a camera part for example, may miss it.
+        eprintln!("AMS Access starts without folders of {LINKER_FOLDERS} that others can change");
         return true;
     }
     // Somebody has libraries that the app needs in such a folder. It goes on with
