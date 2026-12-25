@@ -51,6 +51,9 @@ const WAYS: [(Act, u64); 7] = [
     (Act::Hide, 250),
 ];
 
+/// The first of them that hides the other program.
+const HIDE: usize = 3;
+
 /// While macOS changes the desktop, how long until the next look.
 const LOOK_FOR_HOME: Duration = Duration::from_millis(100);
 /// So many looks wait for one change of the desktop. It takes well under a second.
@@ -63,6 +66,8 @@ const TIMES_HOME: usize = 2;
 pub(super) struct Return {
     tried: usize,
     looked_for_home: usize,
+    /// The other program keeps coming back, so it is hidden first of all.
+    from_a_rival: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +80,13 @@ pub(super) enum Next {
 }
 
 impl Return {
+    pub fn from_a_rival() -> Self {
+        Self {
+            from_a_rival: true,
+            ..Self::default()
+        }
+    }
+
     pub fn next(&mut self, front: InFront) -> Next {
         if front != InFront::ExamOutOfSight {
             // The change was given up with that, so the next one is asked for at once.
@@ -86,7 +98,13 @@ impl Return {
             InFront::Program { may_be_hidden } => may_be_hidden,
             InFront::Nobody => false,
         };
-        let Some((act, pause)) = WAYS.get(self.tried).copied() else {
+        let way = match self.tried {
+            0 if self.from_a_rival => HIDE,
+            // The ways before it move back by one.
+            tried if self.from_a_rival && tried <= HIDE => tried - 1,
+            tried => tried,
+        };
+        let Some((act, pause)) = WAYS.get(way).copied() else {
             return Next::GiveUp;
         };
         self.tried += 1;
@@ -132,12 +150,16 @@ impl Pace {
         }
     }
 
+    /// Another program takes the front again and again.
+    pub fn has_a_rival(&self, now: Instant) -> bool {
+        let first = self.returns.front();
+        self.returns.len() >= Self::MANY && first.is_some_and(|at| now - *at < Self::SHORT_TIME)
+    }
+
     /// How long the next return has to wait.
     pub fn wait(&self, now: Instant) -> Duration {
-        match (self.returns.front(), self.returns.back()) {
-            (Some(first), Some(last))
-                if self.returns.len() >= Self::MANY && now - *first < Self::SHORT_TIME =>
-            {
+        match self.returns.back() {
+            Some(last) if self.has_a_rival(now) => {
                 (*last + Self::MOMENT).saturating_duration_since(now)
             }
             _ => Duration::ZERO,
@@ -297,6 +319,27 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_keeps_coming_back_is_hidden_first_and_nothing_is_left_out() {
+        let ways = |mut going_back: Return, front| {
+            let mut tried = Vec::new();
+            while let Next::Do(act, pause) = going_back.next(front) {
+                tried.push((act, pause));
+            }
+            tried
+        };
+        let (usual, rival) = (Return::default(), Return::from_a_rival());
+        let mut early = ways(rival, APP);
+        assert_eq!(early[0].0, Act::Hide);
+        let hide = early.remove(0);
+        early.insert(HIDE, hide);
+        assert_eq!(early, ways(usual, APP));
+        // Whatever may not be hidden is asked, as ever.
+        assert!(ways(rival, HELPER).iter().all(|(act, _)| *act != Act::Hide));
+        // The same time for a Mac on which only the question helps.
+        assert_eq!(ways(rival, HELPER).len(), ways(usual, HELPER).len());
+    }
+
+    #[test]
     fn helpers_and_unknown_programs_are_never_hidden() {
         for front in [HELPER, InFront::Nobody] {
             let (_, tried) = come_back(front, &[], 0);
@@ -361,6 +404,7 @@ mod tests {
         while now - start < Duration::from_secs(30) {
             let wait = pace.wait(now);
             assert!(wait < Duration::from_millis(300), "{wait:?}");
+            assert_eq!(pace.has_a_rival(now), returns >= Pace::MANY as u32);
             now += wait;
             pace.returned(now);
             returns += 1;
@@ -381,6 +425,7 @@ mod tests {
         for quick in 0..5 {
             let now = start + Duration::from_secs(600 + quick);
             assert_eq!(pace.wait(now), Duration::ZERO, "{quick}");
+            assert!(!pace.has_a_rival(now), "{quick}");
             pace.returned(now);
         }
     }
