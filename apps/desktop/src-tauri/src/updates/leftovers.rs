@@ -123,13 +123,16 @@ pub(crate) fn hold(
     use sha2::{Digest, Sha256};
     use std::os::windows::fs::OpenOptionsExt;
     const OTHERS_MAY_READ: u32 = 1; // FILE_SHARE_READ
+    const OTHERS_MAY_WRITE: u32 = 2; // FILE_SHARE_WRITE
+    const ALSO_A_FOLDER: u32 = 0x0200_0000; // FILE_FLAG_BACKUP_SEMANTICS
     const HELD: [i32; 2] = [32, 33]; // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
 
     let deadline = std::time::Instant::now() + limit;
-    let open = |path: std::path::PathBuf| loop {
+    let open = |path: std::path::PathBuf, share: u32| loop {
         let opened = fs::OpenOptions::new()
             .read(true)
-            .share_mode(OTHERS_MAY_READ)
+            .share_mode(share)
+            .custom_flags(ALSO_A_FOLDER)
             .open(&path);
         let in_use = opened.as_ref().is_err_and(|error| {
             error
@@ -141,11 +144,15 @@ pub(crate) fn hold(
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let mut files = installers
-        .files()
-        .into_iter()
-        .map(open)
-        .collect::<std::io::Result<Vec<_>>>()?;
+    // The folder too, or another one could take its place with another file.
+    let mut held = Vec::new();
+    for folder in installers.folders() {
+        held.push(open(folder, OTHERS_MAY_READ | OTHERS_MAY_WRITE)?);
+    }
+    let mut files = Vec::new();
+    for file in installers.files() {
+        files.push(open(file, OTHERS_MAY_READ)?);
+    }
     if files.is_empty() {
         return Err(std::io::ErrorKind::NotFound.into());
     }
@@ -159,7 +166,8 @@ pub(crate) fn hold(
             ));
         }
     }
-    Ok(files)
+    held.append(&mut files);
+    Ok(held)
 }
 
 /// The version in `<app>-<version>-updater-<six letters or digits>`.
@@ -281,7 +289,7 @@ mod tests {
     fn the_checked_installer_stays_as_it_is_until_it_is_started() {
         let (temporary, installers, file) = written("checked");
         let held = hold(&installers, &hash("checked"), Duration::ZERO).unwrap();
-        assert_eq!(held.len(), 1);
+        assert_eq!(held.len(), 2, "the folder and the file");
         let folder = file.parent().unwrap();
         assert!(fs::write(&file, "other").is_err());
         assert!(fs::remove_file(&file).is_err());
