@@ -1232,6 +1232,12 @@ fn facts(episode: &Episode) -> Evidence {
         add("signature", program.signature.as_str());
     }
     add("category", program.category().as_str());
+    // Staff look at such a tool also when it only runs. Not because of a guessed name.
+    if program.helper.is_none() && program.is_known() {
+        if let Some(true) = program.listed.map(|listed| listed.made_to_hide) {
+            add("made_to_hide", "yes");
+        }
+    }
     add("place", program.place.as_str());
     add(
         "phase",

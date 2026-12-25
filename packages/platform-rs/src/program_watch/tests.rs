@@ -585,6 +585,11 @@ fn only_a_confirmed_name_weighs_anything() {
             };
             let events = Exam::new().looks(20, &found([seen()]));
             let weight = events.iter().map(|event| field(event, "severity"));
+            // The website shows such a tool as one to look at, also when it only ran.
+            for event in &events {
+                let made_to_hide = event.detail.contains(" made_to_hide=yes ");
+                assert_eq!(made_to_hide, listed.has_to_be_closed(), "{}", event.detail);
+            }
             if listed.confirmed {
                 let weighs = weight.clone().any(|weight| weight != "info");
                 assert_eq!(

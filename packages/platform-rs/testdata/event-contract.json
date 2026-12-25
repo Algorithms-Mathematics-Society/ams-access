@@ -25,6 +25,7 @@
     "publisher",
     "signature",
     "category",
+    "made_to_hide",
     "place",
     "phase",
     "action",
@@ -306,6 +307,41 @@
         "program": "\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22\u6f22",
         "publisher": "\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd\ud83d\udcdd",
         "category": "other",
+        "severity": "info",
+        "v": 1
+      }
+    },
+    {
+      "name": "a tool that is made to stay unseen",
+      "kind": "program_open",
+      "sentence": "Cluely ran during the exam.",
+      "evidence": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "Cluely",
+        "key": "cluely",
+        "category": "ai_tool",
+        "made_to_hide": "yes",
+        "place": "background",
+        "severity": "info"
+      },
+      "detail": "Cluely ran during the exam. [ams1 id=3f9a01c2 episode=77ab12cd90ef state=start at=2026-12-24T09:41:07Z clock=server run=a81c02 program=Cluely key=cluely category=ai_tool made_to_hide=yes place=background]",
+      "cleaned": {
+        "id": "3f9a01c2",
+        "episode": "77ab12cd90ef",
+        "state": "start",
+        "at": "2026-12-24T09:41:07Z",
+        "clock": "server",
+        "run": "a81c02",
+        "program": "Cluely",
+        "key": "cluely",
+        "category": "ai_tool",
+        "made_to_hide": "yes",
+        "place": "background",
         "severity": "info",
         "v": 1
       }
