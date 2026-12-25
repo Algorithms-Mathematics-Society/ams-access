@@ -1,0 +1,8 @@
+{
+  "name": "ams-browser-tests",
+  "private": true,
+  "description": "The browser that ci.yml drives in the team round UI harness. Kept apart from the app, which does not need it.",
+  "dependencies": {
+    "playwright": "1.64.1"
+  }
+}

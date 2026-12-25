@@ -276,6 +276,10 @@ The Linux app is started and takes whole exams only in the workflow **Linux lab*
 runs every night on `main`. If something was merged since, start it by hand before you
 tag: Actions, Linux lab, "Run workflow". It takes a few hours.
 
+The Rust compiler has a fixed version, so that one tag always builds the same way. To
+take a newer one, change it in every workflow and in `tests/linux-e2e/docker/Dockerfile`
+in a pull request of its own. A test names the places that were forgotten.
+
 CI runs these on every non-draft PR and on `main`:
 
 - `pnpm test`: guard tests across every package, including the Rust/TypeScript

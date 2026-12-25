@@ -19,6 +19,11 @@ const MAY_WRITE = {
 const RELEASES = ["release.yml", "store-release.yml"];
 
 const text = (file) => workflows.get(file).replace(/^\s*#.*\n/gm, "");
+const everyUse = (action) =>
+  [...workflows.keys()].reduce(
+    (sum, file) => sum + text(file).split(`uses: ${action}@`).length - 1,
+    0
+  );
 
 test("the workflows are read correctly", () => {
   assert.ok(workflows.has("ci.yml") && RELEASES.every((file) => workflows.has(file)));
@@ -51,6 +56,24 @@ test("one action is the same commit everywhere", () => {
       seen.set(name, commit);
     }
   }
+});
+
+test("the Rust compiler is the same version everywhere, and not the newest of the day", () => {
+  const lab = readFileSync(
+    new URL("../tests/linux-e2e/docker/Dockerfile", import.meta.url),
+    "utf8"
+  );
+  const versions = [
+    lab.match(/^ARG RUST=(.*)$/m)[1],
+    ...[...workflows.keys()].flatMap((file) =>
+      [...text(file).matchAll(/uses: dtolnay\/rust-toolchain@.*\n +with:\n +toolchain: (.*)/g)].map(
+        (found) => found[1]
+      )
+    ),
+  ];
+  assert.equal(versions.length - 1, everyUse("dtolnay/rust-toolchain"), "each says its version");
+  assert.match(versions[0], /^\d+\.\d+\.\d+$/);
+  assert.deepEqual([...new Set(versions)], [versions[0]]);
 });
 
 test("nothing is built before Cargo.lock is known to be current", () => {

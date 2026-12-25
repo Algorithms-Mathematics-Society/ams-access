@@ -43,7 +43,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
-          toolchain: stable
+          toolchain: 1.101.0
           components: clippy, rustfmt
 
       # Before anything builds: a later cargo command would quietly rewrite a
@@ -249,7 +249,6 @@ jobs:
     name: Team round UI harness
     timeout-minutes: 25
     env:
-      PLAYWRIGHT_VERSION: 1.64.1
       TEAM_UI_PORT: 3210
 
     steps:
@@ -274,13 +273,13 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('scripts/browser-tests/package-lock.json') }}
 
-      # Pinned and kept outside the workspace so the lockfile is untouched.
+      # With a lock file of its own: the app does not need it.
       - name: Install Playwright and Chromium
         run: |
-          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
-          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/browser-tests
+          scripts/browser-tests/node_modules/.bin/playwright install --with-deps chromium
 
       - name: Build the static export
         run: pnpm --filter @ams/web build
@@ -302,8 +301,8 @@ jobs:
 
       - name: Run every team-round scene
         run: |
-          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs"
-          export CHROMIUM_PATH="$(cd "$RUNNER_TEMP/pw" && node -e 'console.log(require("playwright").chromium.executablePath())')"
+          export PLAYWRIGHT_MODULE="$PWD/scripts/browser-tests/node_modules/playwright/index.mjs"
+          export CHROMIUM_PATH="$(cd scripts/browser-tests && node -e 'console.log(require("playwright").chromium.executablePath())')"
           export TEAM_UI_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui"
           node scripts/team-round-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT" --all
 
@@ -375,7 +374,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
-          toolchain: stable
+          toolchain: 1.101.0
 
       # Before anything builds: a later cargo command would quietly bring a stale
       # Cargo.lock up to date, with other versions than the ones that were tested.
@@ -994,7 +993,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
-          toolchain: stable
+          toolchain: 1.101.0
 
       # Before anything builds: a later cargo command would quietly bring a stale
       # Cargo.lock up to date, with other versions than the ones that were tested.
