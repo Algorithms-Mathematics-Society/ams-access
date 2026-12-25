@@ -122,9 +122,10 @@ export function Stage5_RestrictedApps({
     };
   }, [clearAdvance, doScan]);
 
+  const mustClose = programs.must.length > 0 && !allowed;
   // Staff may permit it while the person waits here.
   useWaiverWatch(
-    outcome === "found" && programs.must.length > 0 && !allowed,
+    outcome === "found" && mustClose,
     ["restricted_apps", "remote_server"],
     onOverridesChanged
   );
@@ -204,14 +205,10 @@ export function Stage5_RestrictedApps({
             <>
               <Banner
                 status="warning"
-                title={
-                  programs.must.length > 0
-                    ? "Close these too, if you can"
-                    : "Close these if you can"
-                }
+                title={mustClose ? "Close these too, if you can" : "Close these if you can"}
                 description={
                   tries >= HONEST_TRIES
-                    ? programs.must.length > 0 && !allowed
+                    ? mustClose
                       ? `They are still open. These do not stop you${practice ? "." : ", but your invigilator will see if they stay open."}`
                       : `They are still open. You can continue${practice ? "." : ", and your invigilator will see that they were open."}`
                     : "Save your work first. Then close them and run the check again."

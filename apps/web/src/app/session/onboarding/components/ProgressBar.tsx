@@ -16,7 +16,8 @@ export function ProgressBar({
   current: number;
   results: Record<number, StageStatus>;
   compact?: boolean;
-  blocked?: boolean;
+  /** "contest" when the contest itself ended or moved. */
+  blocked?: boolean | "contest";
   /** All checks are done and the contest has not started. */
   waiting?: boolean;
 }) {

@@ -718,3 +718,71 @@ test("the display check shows the screen, not its technical data", () => {
     ["Primary display"]
   );
 });
+
+test("the rail knows whether the contest or the student's device is what blocks", () => {
+  const ast = ts.createSourceFile(
+    "page.tsx",
+    pageSource,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX
+  );
+  let given;
+  (function visit(node) {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(ast) === "ProgressBar")
+      given = node.attributes.properties.find((a) => a.name?.getText(ast) === "blocked");
+    ts.forEachChild(node, visit);
+  })(ast);
+  const blockedBy = (policyBlock, entryBlockedMessage) =>
+    new Function(
+      "policyBlock",
+      "entryBlockedMessage",
+      "blocked",
+      `return ${given.initializer.expression.getText(ast)}`
+    )(policyBlock, entryBlockedMessage, Boolean(policyBlock) || Boolean(entryBlockedMessage));
+  assert.equal(blockedBy(null, "This contest has ended."), "contest");
+  assert.equal(blockedBy("OBS Studio is running", null), true);
+  assert.equal(blockedBy("OBS Studio is running", "This contest has ended."), true);
+  assert.equal(blockedBy(null, null), false);
+});
+
+test("a practice without the network protection shows a warning, and help still hears of the failure", () => {
+  const output = {};
+  new Function(
+    "require",
+    "exports",
+    "element",
+    ts.transpileModule(setupFile("components/DryRunSummary.tsx"), {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.React,
+        jsxFactory: "element",
+      },
+    }).outputText
+  )(
+    (name) =>
+      name === "react"
+        ? { useState: (value) => [value, () => {}] }
+        : name === "../support"
+          ? support
+          : name === "./ui"
+            ? { statusPresentation: (status) => ({ label: status, variant: status }) }
+            : new Proxy({}, { get: (_, key) => key }),
+    output,
+    element
+  );
+  const summary = (networkOutcome, results = { 1: "pass", 5: "pass" }) => {
+    const tree = nodes(output.DryRunSummary({ results, networkOutcome, onDone() {} }));
+    const row = (label) => tree.find((n) => n.props.as === "li" && n.props.key === label);
+    const dot = (label) => nodes(row(label)).find((n) => n.type === "StatusDot").props.label;
+    return { tree, dot };
+  };
+  const failed = summary("failed");
+  assert.equal(failed.dot("Network Lockdown"), "warn");
+  assert.equal(summary("ok").dot("Network Lockdown"), "pass");
+  assert.equal(summary("ok", { 1: "pass", 5: "fail" }).dot("Application Check"), "fail");
+  const help = failed.tree.find((n) => n.type === "HelpRequestModal");
+  assert.equal(help.props.details.checks["Network Lockdown"], "fail");
+  assert.ok(failed.tree.some((n) => n.type === "Button" && n.props.label === "Get help"));
+});

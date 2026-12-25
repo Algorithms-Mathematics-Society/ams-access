@@ -41,7 +41,14 @@ export function DryRunSummary({
     status: results[s.id] ?? ("pending" as StageStatus),
     detail: results[s.id] === "warn" ? warningDetails[s.id] : undefined,
   }));
-  displayRows.push({ ...rows[rows.length - 1], detail: undefined });
+  // Without this protection a real entry goes on and only records it, so there is
+  // nothing the student must fix. The help request keeps the failure.
+  const network = rows[rows.length - 1];
+  displayRows.push({
+    label: network.label,
+    status: network.status === "fail" ? "warn" : network.status,
+    detail: undefined,
+  });
   const needsReview = displayRows.some((row) => row.status !== "pass");
 
   return (

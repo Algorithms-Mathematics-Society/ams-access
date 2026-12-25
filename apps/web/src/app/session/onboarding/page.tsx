@@ -2106,7 +2106,7 @@ export default function OnboardingPage() {
                     current={currentStage}
                     results={results}
                     compact={!wideLayout}
-                    blocked={blocked}
+                    blocked={blocked && !policyBlock ? "contest" : blocked}
                     waiting={waiting}
                   />
                 </VStack>

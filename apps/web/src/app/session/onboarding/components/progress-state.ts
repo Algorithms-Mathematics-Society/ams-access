@@ -46,7 +46,8 @@ export function setupPhase(
   phase: { start: number; end: number },
   current: number,
   results: Record<number, StageStatus>,
-  blocked = false,
+  /** "contest": it ended or moved, and the student has nothing to fix. */
+  blocked: boolean | "contest" = false,
   waiting = false,
 ) {
   const active = current >= phase.start && current <= phase.end;
@@ -57,6 +58,7 @@ export function setupPhase(
   const failed = statuses.some(status => status === "fail");
   const warned = statuses.some(status => status === "warn");
   const allResolved = statuses.every(status => status === "pass" || status === "warn");
+  if (active && blocked === "contest") return { active, label: "Cannot continue", variant: "error" as const };
   if ((active && blocked) || failed) return { active, label: "Must fix", variant: "error" as const };
   if (active) return {
     active,

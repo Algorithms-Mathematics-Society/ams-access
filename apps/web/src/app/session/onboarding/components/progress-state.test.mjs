@@ -80,3 +80,11 @@ test("nothing says that all is done before it is", () => {
   // The review is no check: some ways to the wait go past it.
   assert.equal(waitsForStart({ ...atTheStart, results: passed(10) }), true);
 });
+test("a contest that ended or moved is no task for the student", () => {
+  const last = { start: 10, end: 12 };
+  assert.deepEqual(setupPhase(last, 11, passed(10), "contest"), {
+    active: true, label: "Cannot continue", variant: "error",
+  });
+  assert.equal(setupPhase(last, 11, passed(10), true).label, "Must fix");
+  assert.equal(setupPhase({ start: 1, end: 3 }, 11, passed(10), "contest").label, "Complete");
+});

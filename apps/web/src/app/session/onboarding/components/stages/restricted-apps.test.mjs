@@ -325,6 +325,11 @@ test("only the first group has to be closed, and the second is called a second o
   ]);
   assert.deepEqual(await titles(["anydesk"], []), ["You must close these"]);
   assert.deepEqual(await titles([], [CHROME]), ["Close these if you can"]);
+  // Staff permitted the first group: nothing there has to be closed.
+  assert.deepEqual(await titles(["anydesk"], [CHROME], { allowed: true }), [
+    "Your organizer permitted these apps",
+    "Close these if you can",
+  ]);
   assert.equal(
     (await titles(["anydesk"], [], { allowed: true }))[0],
     "Your organizer permitted these apps"
