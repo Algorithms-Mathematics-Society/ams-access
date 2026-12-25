@@ -38,6 +38,7 @@ const settingsCardStyle = { border: 0, borderRadius: "var(--radius-container)", 
 export const SettingsPanel = memo(function SettingsPanel({
   readiness,
   setReadiness,
+  restrictedAppsBlock,
   theme,
   onSecurityEvent,
   telemetry,
@@ -45,6 +46,8 @@ export const SettingsPanel = memo(function SettingsPanel({
 }: {
   readiness: ReadinessState;
   setReadiness: Dispatch<SetStateAction<ReadinessState>>;
+  /** From `checkBlocksEntry`, as on Home. */
+  restrictedAppsBlock: boolean;
   theme: "dark" | "light";
   onSecurityEvent: (event: string, level?: SecurityLogLevel) => void;
   telemetry: TelemetryQueryState;
@@ -791,6 +794,7 @@ export const SettingsPanel = memo(function SettingsPanel({
             <SettingsSecurity
               telemetry={telemetry}
               lastScannedLabel={lastScannedLabel}
+              restrictedAppsBlock={restrictedAppsBlock}
               onScan={() => void runSecurityScan(true)}
             />
           )}

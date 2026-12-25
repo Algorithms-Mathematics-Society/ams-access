@@ -414,10 +414,13 @@ function SecurityInfoRow({
 export function SettingsSecurity({
   telemetry,
   lastScannedLabel,
+  restrictedAppsBlock,
   onScan,
 }: {
   telemetry: TelemetryQueryState;
   lastScannedLabel: string;
+  /** Open restricted apps keep the candidate out, as Home says it. */
+  restrictedAppsBlock: boolean;
   onScan: () => void;
 }) {
   const {
@@ -567,7 +570,9 @@ export function SettingsSecurity({
                       : "Not available"
                     : processScan.clean
                       ? "No restricted apps found"
-                      : "Action needed"
+                      : restrictedAppsBlock
+                        ? "Must fix"
+                        : "Warning"
                 }
                 color={!processScan ? "gray" : processScan.clean ? "green" : "yellow"}
                 size="sm"

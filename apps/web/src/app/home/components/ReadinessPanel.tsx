@@ -27,6 +27,7 @@ const checks = [
 export const ReadinessWidget = memo(function ReadinessWidget({
   readiness,
   report,
+  blocks,
   onSettingsRedirect,
   theme,
   onResolve,
@@ -36,6 +37,8 @@ export const ReadinessWidget = memo(function ReadinessWidget({
 }: {
   readiness: ReadinessState;
   report?: ReadinessReport | null;
+  /** From `checkBlocksEntry`: a failed check keeps the candidate out. */
+  blocks?: (key: string) => boolean;
   onSettingsRedirect: () => void;
   theme: "dark" | "light";
   onResolve?: (key: string) => void;
@@ -98,6 +101,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
                   key={key}
                   label={label}
                   status={readiness[key]}
+                  blocks={blocks?.(key)}
                   theme={theme}
                   onResolve={onResolve ? () => onResolve(key) : undefined}
                 />
@@ -224,10 +228,13 @@ export const ReadinessWidget = memo(function ReadinessWidget({
 export const ReadinessItem = memo(function ReadinessItem({
   label,
   status,
+  blocks = true,
   onResolve,
 }: {
   label: string;
   status: ReadinessStatus;
+  /** A failed check only: false when it does not keep the candidate out. */
+  blocks?: boolean;
   theme: "dark" | "light";
   onResolve?: () => void;
 }) {
@@ -239,9 +246,9 @@ export const ReadinessItem = memo(function ReadinessItem({
   const statusLabel =
     status === "ok"
       ? "Passed"
-      : status === "fail"
+      : status === "fail" && blocks
         ? "Must fix"
-        : status === "warn"
+        : status === "fail" || status === "warn"
           ? "Warning: review contest requirements"
           : status === "unavailable"
             ? "Not verified on this device"

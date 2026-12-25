@@ -102,6 +102,7 @@ import {
   setupAttemptId,
 } from "@/app/session/onboarding/setup-authorization";
 import { deriveContestantReadiness } from "./components/readiness-context";
+import { checkBlocksEntry } from "./components/readiness-blocking";
 import { flushNativeEvents } from "@/lib/native-events";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 import type { HomeUpdateOffer as HomeOffer } from "@/components/AppUpdate";
@@ -269,6 +270,8 @@ export default function HomePage() {
   const [readinessReport, setReadinessReport] = useState<
     import("@ams/api-client").ReadinessReport | null
   >(null);
+  // As the policy knows it: "windows_no_firewall", not only "windows".
+  const [devicePlatform, setDevicePlatform] = useState<string>();
   const [securityLogs, setSecurityLogs] = useState<SecurityLogEntry[]>([]);
   const [telemetryQuery, setTelemetryQuery] = useState<TelemetryQueryState>(EMPTY_TELEMETRY);
   const telemetryInFlightRef = useRef<Promise<TelemetrySnapshot | null> | null>(null);
@@ -397,6 +400,12 @@ export default function HomePage() {
     [appendSecurityEvent]
   );
 
+  // One answer for the readiness panel, its guide and Settings.
+  const blocks = useCallback(
+    (key: string) =>
+      checkBlocksEntry(key, readinessReport, devicePlatform ?? telemetryQuery.platform?.os),
+    [readinessReport, devicePlatform, telemetryQuery.platform?.os]
+  );
   const contestantReadiness = useMemo(
     () =>
       deriveContestantReadiness({
@@ -404,8 +413,9 @@ export default function HomePage() {
         report: readinessReport,
         entryWindowStatus: null,
         activeSession,
+        blocks,
       }),
-    [readiness, readinessReport, activeSession]
+    [readiness, readinessReport, activeSession, blocks]
   );
 
   const contestsQueryKey = identityHydrated ? "contests:invited" : null;
@@ -678,6 +688,7 @@ export default function HomePage() {
         .then((p) => p?.label ?? p?.os)
         .catch(() => undefined);
       if (isCancelled()) return;
+      setDevicePlatform(devicePlatform);
       const basePolicy = sessionPolicy(
         strict ? "strict_contest" : "internal_pilot",
         devicePlatform
@@ -1307,6 +1318,7 @@ export default function HomePage() {
               <ReadinessWidget
                 platformNotice={unsupportedTeamDevice ? TEAM_PLATFORM_MESSAGE : undefined}
                 report={readinessReport}
+                blocks={blocks}
                 readiness={readiness}
                 onSettingsRedirect={() => setActiveNav("settings")}
                 theme={theme}
@@ -1345,6 +1357,7 @@ export default function HomePage() {
           <SettingsPanel
             readiness={readiness}
             setReadiness={setReadiness}
+            restrictedAppsBlock={blocks("restrictedApps")}
             theme={theme}
             onSecurityEvent={appendSecurityEvent}
             telemetry={telemetryQuery}
@@ -1402,7 +1415,7 @@ export default function HomePage() {
           isOpen={true}
           onClose={() => setActiveResolveModal(null)}
           checkKey={activeResolveModal}
-          advisory={readiness[activeResolveModal as keyof ReadinessState] === "warn"}
+          advisory={!blocks(activeResolveModal)}
           theme={theme}
           telemetry={telemetryQuery}
           onOpenSettings={() => {

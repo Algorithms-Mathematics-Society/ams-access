@@ -74,6 +74,7 @@ export function deriveContestantReadiness({
   entryWindowReason,
   contest,
   activeSession,
+  blocks = () => true,
   now = Date.now(),
 }: {
   readiness: ReadinessState;
@@ -83,6 +84,8 @@ export function deriveContestantReadiness({
   entryWindowReason?: string | null;
   contest?: InvitedContest | null;
   activeSession?: Pick<ActiveSession, "contest_id" | "updated_at"> | null;
+  /** Whether a failed check keeps the candidate out. A report says so itself. */
+  blocks?: (key: string) => boolean;
   now?: number;
 }): ContestantReadinessContext {
   // Network is a real gating input again (the aa8f474 relaxation now lives in a
@@ -160,19 +163,20 @@ export function deriveContestantReadiness({
     (k) => readiness[k] === "fail"
   );
 
-  if (failedKeys.length > 0) {
-    const n = failedKeys.length;
-    return make("needs_action", `Fix ${pluralChecks(n)} before entering.`, n, 0);
+  const n = failedKeys.filter(blocks).length;
+  const advisory = failedKeys.length - n;
+  if (n > 0) {
+    return make("needs_action", `Fix ${pluralChecks(n)} before entering.`, n, advisory);
   }
 
   const unverified = Object.values(readiness).filter((status) => status === "unavailable").length;
   const warnings = Object.values(readiness).filter((status) => status === "warn").length;
-  if (unverified || warnings) {
+  if (unverified || warnings || advisory) {
     return make(
       "advisory_warning",
       "Some device checks have warnings or are not verified. The contest’s required checks still determine entry.",
       0,
-      warnings + unverified
+      warnings + unverified + advisory
     );
   }
 
