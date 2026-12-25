@@ -48,15 +48,14 @@ function form() {
   /** Put `text` over the selection `[start, end)`, as a browser does: the
    * field may refuse it first, then `maxLength` and the single line cut it.
    * True when the field refused, so nothing moved, the caret included. */
-  const enter = (id, text, inputType, start, end) => {
+  const enter = (id, text, inputType, start, end, clipboardData = { getData: () => text }) => {
     const { value, maxLength = Infinity, onChange, onPaste, onBeforeInput } = input(id);
     let refused = false;
     const event = {
       currentTarget: { value, selectionStart: start, selectionEnd: end },
       preventDefault: () => (refused = true),
     };
-    if (inputType === "insertFromPaste")
-      onPaste?.({ ...event, clipboardData: { getData: () => text } });
+    if (inputType === "insertFromPaste") onPaste?.({ ...event, clipboardData });
     if (!refused) onBeforeInput?.({ ...event, data: text });
     if (refused) return true;
     const kept = value.slice(0, start) + value.slice(end);
@@ -68,9 +67,9 @@ function form() {
     });
     return false;
   };
-  const put = (inputType) => (id, text, start, end) => {
+  const put = (inputType) => (id, text, start, end, clipboardData) => {
     const all = input(id).value.length;
-    return enter(id, text, inputType, start ?? 0, end ?? start ?? all);
+    return enter(id, text, inputType, start ?? 0, end ?? start ?? all, clipboardData);
   };
   return {
     values,
@@ -131,6 +130,12 @@ test("a full field refuses anything else, so the caret stays where it is", () =>
   const field = fullForm();
   assert.equal(field.insert("login-password", "x", 1, 2), false);
   assert.equal(field.values.password, "AXCD-EFGH-JKMN");
+});
+
+test("a paste event without clipboard data does not break the field", () => {
+  const field = form();
+  field.paste("login-password", ` ${FULL}`, 0, 0, null);
+  assert.equal(field.values.password, FULL);
 });
 
 test("Enter in a full field is left to the form", () => {

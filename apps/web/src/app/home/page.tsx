@@ -242,6 +242,7 @@ export default function HomePage() {
     session: activeSession,
     verification: resumeVerification,
     approvalUnavailable,
+    busy: resumeBusy,
     window: sessionWindow,
     contest: contests.find((contest) => contest.id === activeSession?.contest_id),
   });
@@ -1193,7 +1194,8 @@ export default function HomePage() {
   // Match the existing resume guards; keep position stable while the action runs.
   const prioritizeRecovery = Boolean(
     activeSession &&
-    (resumeVerification === "retryable" ||
+    (goesBackIn ||
+      resumeVerification === "retryable" ||
       (resumeVerification === "verified" &&
         String(activeSession.resume_request_status ?? "").toUpperCase() !== "PENDING"))
   );

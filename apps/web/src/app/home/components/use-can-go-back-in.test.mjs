@@ -43,6 +43,7 @@ const contest = (over) => ({
 /** The real hook on a clock the test moves. */
 function home(over = {}) {
   let now = NOW;
+  let ref;
   let effect;
   let deps;
   let cleanup;
@@ -50,6 +51,7 @@ function home(over = {}) {
   let refreshes = 0;
   const { useCanGoBackIn } = load("./use-can-go-back-in.ts", {
     react: {
+      useRef: (initial) => (ref ??= { current: initial }),
       useReducer: () => [0, () => refreshes++],
       useEffect: (fn, next) => {
         if (deps?.every((dep, i) => Object.is(dep, next[i]))) return;
@@ -65,6 +67,7 @@ function home(over = {}) {
     session: { id: "s", contest_id: "contest" },
     verification: "verified",
     approvalUnavailable: false,
+    busy: false,
     window: { phase: "running", ends_at: at(60) },
     contest: contest(),
     ...over,
@@ -79,7 +82,10 @@ function home(over = {}) {
     return answer;
   };
   return {
-    render,
+    render: (change) => {
+      Object.assign(facts, change);
+      return render();
+    },
     watching: () => tick !== null,
     /** Whether Home would draw again after `minutes` with nobody touching it. */
     wait: (minutes) => {
@@ -148,9 +154,52 @@ test("the answer changes by itself when the contest ends while Home is open", ()
   assert.equal(idle.watching(), false);
 });
 
+test("a pressed Resume keeps its look until the check ends, then the real answer counts", () => {
+  const pressed = { busy: true, verification: "checking" };
+  for (const [name, result, answer] of [
+    ["confirmed", { verification: "verified" }, true],
+    ["not reached", { verification: "retryable" }, false],
+    ["gone", { verification: "invalid", session: null }, false],
+    ["over by now", { verification: "verified", window: { phase: "ended", ends_at: null } }, false],
+    ["now waiting", { verification: "verified", session: session("PENDING") }, false],
+  ]) {
+    const page = home();
+    assert.equal(page.render(), true, name);
+    assert.equal(page.render(pressed), true, `${name}: while checking`);
+    assert.equal(page.render(), true, `${name}: drawn again while checking`);
+    assert.equal(page.render({ busy: false, ...result }), answer, name);
+  }
+  // A retry was not the main button, and does not become it while it runs.
+  const retry = home({ verification: "retryable" });
+  assert.equal(retry.render(), false);
+  assert.equal(retry.render(pressed), false);
+  assert.equal(retry.render({ busy: false, verification: "verified" }), true);
+  // The first check, on opening Home, is nobody's press.
+  assert.equal(home({ verification: "checking" }).render(), false);
+});
+
 test("Home gives the same answer to the panel and to the contest list", () => {
   const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
   assert.equal(page.match(/useCanGoBackIn\(/g).length, 1);
+  assert.match(page, /busy: resumeBusy,/);
   assert.match(page, /goesBackIn=\{goesBackIn\}/);
   assert.match(page, /resumeContestId=\{goesBackIn \? activeSession\?\.contest_id : null\}/);
+});
+
+test("the section of a pressed Resume does not move below the contests", () => {
+  const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
+  const [, rule] = page.match(/const prioritizeRecovery = Boolean\(([\s\S]*?)\n  \);/);
+  const first = new Function(
+    "goesBackIn",
+    "resumeVerification",
+    "activeSession",
+    `return Boolean(${rule})`
+  );
+  assert.equal(first(true, "verified", session()), true);
+  assert.equal(first(true, "checking", session()), true);
+  // As before for everything else.
+  assert.equal(first(false, "checking", session()), false);
+  assert.equal(first(false, "retryable", session()), true);
+  assert.equal(first(false, "verified", session("PENDING")), false);
+  assert.equal(first(false, "verified", session("REJECTED")), true);
 });

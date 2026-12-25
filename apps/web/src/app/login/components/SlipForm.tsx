@@ -138,7 +138,9 @@ export function SlipForm({
               // No maxLength: it would cut a pasted password that has a space
               // in front before formatPassword can drop that space.
               onBeforeInput={(event) => receivePassword(event, event.data)}
-              onPaste={(event) => receivePassword(event, event.clipboardData.getData("text"))}
+              onPaste={(event) =>
+                receivePassword(event, event.clipboardData?.getData("text") ?? "")
+              }
               onChange={(event) => setPassword(formatPassword(event.target.value))}
               placeholder="Enter your password"
               autoComplete="off"
