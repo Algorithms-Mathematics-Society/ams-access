@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 struct Current {
     session: Option<SessionBinding>,
+    /// The last exam that knows from which app it is. Never forgotten in this run.
+    announced: Option<SessionBinding>,
     record: Record,
     waiting: Waiting,
 }
@@ -32,6 +34,13 @@ struct Waiting {
 }
 
 impl Current {
+    /// Whether this run of the app has not been announced to this exam yet.
+    fn is_new_to(&mut self, exam: &SessionBinding) -> bool {
+        let new = self.announced.as_ref() != Some(exam);
+        self.announced = Some(exam.clone());
+        new
+    }
+
     /// The watch for this session, with what the setup before it noted. What another
     /// session has seen does not belong to it.
     fn of(&mut self, session: SessionBinding, now: Now) -> &mut Record {
@@ -133,6 +142,45 @@ fn say(app: Option<&tauri::AppHandle>, words: Vec<Word>) {
     }
 }
 
+/// Once per run of the app and exam, before anything else is told: whatever an earlier run
+/// has begun gets no end any more, and the server and the website count on hearing that.
+fn announce(app: Option<&tauri::AppHandle>, session: &SessionBinding) {
+    if !current().is_new_to(session) {
+        return;
+    }
+    let mut evidence = serde_json::json!({
+        "severity": "info",
+        "version": app.map(|app| app.package_info().version.to_string()),
+        "os": std::env::consts::OS,
+    });
+    #[cfg(target_os = "linux")]
+    {
+        let display = platform_rs::linux::detect_display_server();
+        let display = display.split('/').next().unwrap_or_default();
+        evidence["display"] = display.into();
+        evidence["os_version"] = std::fs::read_to_string("/etc/os-release")
+            .ok()
+            .and_then(|text| linux_name(&text))
+            .into();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        evidence["os_version"] = platform_rs::system::system_version().into();
+    }
+    let sentence = "The exam app was started for this exam.";
+    crate::record_proctoring_event(app, "exam_app_started", sentence, evidence);
+}
+
+/// "Ubuntu 24.04.3 LTS" from what `/etc/os-release` says.
+#[cfg(target_os = "linux")]
+fn linux_name(text: &str) -> Option<String> {
+    let value = text
+        .lines()
+        .find_map(|line| line.strip_prefix("PRETTY_NAME="))?;
+    let name = value.trim().trim_matches('"').trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 fn session_now() -> Option<SessionBinding> {
     crate::event_record_binding()
         .lock()
@@ -174,6 +222,9 @@ pub fn look(
     began: Instant,
     about: Option<u64>,
 ) -> Option<Duration> {
+    if let Some(session) = recording() {
+        announce(app, &session);
+    }
     let mut current = current();
     let session = recording();
     // Said once by the system, perhaps before the session is there.
@@ -510,6 +561,25 @@ mod tests {
         let events = finish(&mut current, "one", at(5));
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].evidence["state"], "end");
+    }
+
+    #[test]
+    fn an_exam_hears_once_from_which_app_it_is() {
+        let mut current = Current::default();
+        assert!(current.is_new_to(&session("one")));
+        assert!(!current.is_new_to(&session("one")));
+        current.waiting = Waiting::default();
+        assert!(!current.is_new_to(&session("one")), "also after signing in");
+        assert!(current.is_new_to(&session("two")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_name_of_a_linux_is_read() {
+        let text = "NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 24.04.3 LTS\"\nID=ubuntu\n";
+        assert_eq!(linux_name(text).as_deref(), Some("Ubuntu 24.04.3 LTS"));
+        assert_eq!(linux_name("PRETTY_NAME=\"\"\n"), None);
+        assert_eq!(linux_name("ID=arch\n"), None);
     }
 
     #[test]

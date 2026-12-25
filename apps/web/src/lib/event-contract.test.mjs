@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { finishEvent, hexId, isoSeconds } from "./event-contract.ts";
 
 /** As the staff site reads it: only a tail at the very end. */
@@ -99,4 +99,25 @@ test("the examples shared with the desktop side", { skip: !existsSync(shared) },
   }
   for (const { name, detail, fields } of examples.read)
     assert.deepEqual(readTail(detail), fields, name);
+});
+
+/** Server and website rely on them. A kind nobody sends is a promise nobody keeps. */
+test("every kind of the contract has a place that sends it", () => {
+  const root = new URL("../../../../", import.meta.url);
+  const lists = ["program_watch/event.rs", "lib/event-contract.ts"];
+  const sources = ["packages/platform-rs/src", "apps/desktop/src-tauri/src", "apps/web/src"]
+    .flatMap((folder) =>
+      readdirSync(new URL(folder, root), { recursive: true }).map((file) => `${folder}/${file}`)
+    )
+    .filter((file) => /\.(rs|tsx?)$/.test(file) && !/tests?\.rs$/.test(file))
+    .filter((file) => !lists.some((list) => file.replaceAll("\\", "/").endsWith(list)))
+    // Without the tests at the end of a Rust file.
+    .map((file) => readFileSync(new URL(file, root), "utf8").split("#[cfg(test)]\nmod tests")[0])
+    .join("\n");
+  const contract = new URL("packages/platform-rs/testdata/event-contract.json", root);
+  const { kinds } = JSON.parse(readFileSync(contract, "utf8"));
+  assert.deepEqual(
+    kinds.filter((kind) => !sources.includes(`"${kind}"`)),
+    []
+  );
 });
