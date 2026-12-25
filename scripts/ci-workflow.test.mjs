@@ -59,6 +59,9 @@ test("every test run ends by itself and names the test that hangs", () => {
   for (const file of files) {
     const runs = read(file).match(/node --test\b.*/g) ?? [];
     assert.ok(runs.length > 0, file);
-    for (const run of runs) assert.match(run, /^node --test --test-timeout=120000 /, file);
+    // The limit stops the test, the second one also ends a file with a timer left open.
+    for (const run of runs) {
+      assert.match(run, /^node --test --test-timeout=120000 --test-force-exit /, file);
+    }
   }
 });
