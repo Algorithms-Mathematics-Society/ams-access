@@ -29,9 +29,8 @@ still own entry decisions.
 ### Startup intro
 
 `src/components/StartupAnimation.tsx` wraps Welcome on `/` only. Its CSS sequence
-uses the supplied `Logo system/Startup_animation.mp4` as a reference, reversing
-the spire's growth anchor from its base to its apex. The original SVG artwork
-stays sharp; no video decoder, external media or new runtime dependency is needed.
+opens the symbol from the line on its left to its full width. The original SVG
+artwork stays sharp; no video decoder, external media or new runtime dependency is needed.
 The stacked wordmark retains the supplied Geist letter outlines, with the
 reference's “Let the work speak.” tagline.
 

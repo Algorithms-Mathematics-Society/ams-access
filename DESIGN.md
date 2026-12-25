@@ -57,15 +57,16 @@ retain permissions, consequences, recovery guidance and actionable errors.
 Success, warning and error describe actual state and must also have a text label.
 An unavailable readiness probe must not be presented as passed.
 
-The October 2026 spire brand is strictly black on light backgrounds and white on
-dark backgrounds. `AccessLogo` uses the original Geist letter outlines and
-spire artwork; `AccessMark` is the compact standalone spire. Both use CSS masks
-with fixed monochrome brand tokens. Never draw a substitute triangle, tint the
-mark purple, stretch it, outline it, rotate it or add gradients/glows/shadows.
-The native icon uses a black tile with the white spire.
+The December 2026 brand is strictly black on light backgrounds and white on
+dark backgrounds. `AccessLogo` is the name alone, in the original Geist letter
+outlines; `AccessMark` is the Opening symbol: a line that widens into the whole
+screen, three panels each twice as wide as the last. Both use CSS masks with
+fixed monochrome brand tokens. Do not put the symbol beside the name in a bar,
+tint it purple, stretch it, outline it, rotate it or add gradients/glows/shadows.
+The native icon uses a black tile with the white symbol.
 
-The startup intro is the one motion exception: the spire grows downward from
-its fixed apex, settles at its original proportions and appears above the
+The startup intro is the one motion exception: the symbol opens from
+the line on its left to its full width, and appears above the
 outlined Access wordmark and supplied tagline. It uses white on black in both
 themes, then reveals the saved-theme Welcome screen. This sequence belongs only
 to startup, never routine route changes or the assessment workspace.
@@ -129,7 +130,7 @@ dark surface, where the OS accent often does not.
 
 The theme derives a 3px inner radius, 6px element radius and 9px container radius.
 Use their semantic tokens. Preserve the supplied icon geometry; generic app
-container radii do not authorize changing the spire or its wordmark. Dense rows
+container radii do not authorize changing the symbol or the wordmark. Dense rows
 belong in lists/tables, not additional nested cards.
 
 ## Components
