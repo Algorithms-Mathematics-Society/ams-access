@@ -1,6 +1,7 @@
 """Keyboard shortcuts, full screen and recovery, as the desktop itself sees them."""
 
 import json
+import time
 
 from e2e import desktop
 from e2e.waiting import until
@@ -145,7 +146,9 @@ def until_still_running(process, seconds=3):
     raise AssertionError("the program was closed although the lockdown is over")
 
 
-def scenario_focus_loss_is_reported(bench):
+def scenario_leaving_without_an_exam_is_not_recorded(bench):
+    """Locked, but in no exam: there is nobody to tell. What staff read of a leaving
+    during the exam is in `surroundings`."""
     with bench.step("a locked desktop"):
         page = prepare(bench)
         lock(page)
@@ -153,10 +156,5 @@ def scenario_focus_loss_is_reported(bench):
         bench.desktop.spawn("other-window", "xmessage", "-title", "Notes", "notes")
         until(lambda: "Notes" in desktop.read("wmctrl", "-l"), "the other window")
         desktop.read("wmctrl", "-a", "Notes")
-        until(lambda: is_told(page), "the report")
-
-
-def is_told(page):
-    log = json.dumps(page.invoke("get_proctoring_log"))
-    assert "unknown_window_over_exam" in log, log[-1500:]
-    return True
+        time.sleep(10)
+    bench.check("nothing is written down", page.invoke("get_proctoring_log"), {"ok": []})
