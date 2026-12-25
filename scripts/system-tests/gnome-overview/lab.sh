@@ -10,6 +10,8 @@ built_on=22.04
 ubuntu=24.04
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
+# The candidate of the container reads it, and may have another number than this user.
+chmod 755 "$out"
 
 "$root/tests/linux-e2e/docker/image.sh" build "$built_on"
 "$root/tests/linux-e2e/docker/image.sh" gnome "$ubuntu"

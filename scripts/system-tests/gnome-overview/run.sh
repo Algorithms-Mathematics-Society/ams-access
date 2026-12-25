@@ -26,8 +26,8 @@ in_own_desktop() {
 }
 
 if [ "${1:-}" != inside ]; then
-  guard=$(realpath "${1:?the test binary of platform-rs}")
-  app=${2:+$(realpath "$2")}
+  guard=$(realpath -e "${1:?the test binary of platform-rs}") || exit 1
+  app=${2:+$(realpath -e "$2")} || exit 1
   tests=("swipe.py $guard")
   [ -n "$app" ] && tests+=("front.py $guard $app x11" "front.py $guard $app wayland")
   # Each in a desktop of its own, at the same time.
