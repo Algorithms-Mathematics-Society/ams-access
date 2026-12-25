@@ -134,7 +134,7 @@ fn in_front() -> InFront {
 }
 
 /// The exam window is on every desktop, but not on that of a program in full screen.
-fn on_another_space() -> bool {
+pub(super) fn on_another_space() -> bool {
     kiosk_window::main_window()
         .and_then(|window| guarded(|| unsafe { msg_send![window, isOnActiveSpace] }))
         .is_some_and(|here: Bool| !here.as_bool())

@@ -21,6 +21,13 @@ pub(super) fn fitting(wanted: usize, current: usize) -> usize {
     (wanted & !(HIDE_DOCK | HIDE_MENU_BAR)) | AUTO_HIDE_DOCK | AUTO_HIDE_MENU_BAR | FULL_SCREEN
 }
 
+/// Whether a change of the desktop is told. There and back is one entry: the exam goes
+/// home by itself, and that is nothing the candidate did.
+pub(super) fn change_is_told(was_out_of_sight: &mut bool, is_out_of_sight: bool) -> bool {
+    let is_the_way_back = std::mem::replace(was_out_of_sight, is_out_of_sight) && !is_out_of_sight;
+    !is_the_way_back
+}
+
 /// The presentation options to leave behind when the lockdown ends.
 ///
 /// `saved` was read inside simple fullscreen, where tao itself hides the Dock
@@ -150,6 +157,20 @@ mod tests {
         assert_eq!(full & KIOSK_ONLY, KIOSK & KIOSK_ONLY);
         // Full screen has ended since.
         assert_eq!(fitting(full, 0) & FULL_SCREEN, 0);
+    }
+
+    #[test]
+    fn a_desktop_there_and_back_is_one_entry() {
+        let mut was_out_of_sight = false;
+        // To a program in full screen and back, twice. From one such program to the next.
+        // Then between two ordinary desktops, where the exam is on both.
+        let told: Vec<bool> = [true, false, true, false, true, true, false, false, false]
+            .map(|out| change_is_told(&mut was_out_of_sight, out))
+            .to_vec();
+        assert_eq!(
+            told,
+            [true, false, true, false, true, true, false, true, true]
+        );
     }
 
     #[test]

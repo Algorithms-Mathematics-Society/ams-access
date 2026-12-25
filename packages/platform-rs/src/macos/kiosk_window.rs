@@ -103,6 +103,8 @@ static WANTED: Mutex<Option<usize>> = Mutex::new(None);
 static LOOSE: AtomicBool = AtomicBool::new(false);
 /// The collection behaviour of the exam window from before `loosen`.
 static FASTENED: Mutex<Option<usize>> = Mutex::new(None);
+/// The last change of the desktop went to one without the exam.
+static OUT_OF_SIGHT: Mutex<bool> = Mutex::new(false);
 
 /// The exam window as the window server counts it; 0 while there is none.
 static WINDOW_NUMBER: AtomicU32 = AtomicU32::new(0);
@@ -1185,20 +1187,33 @@ fn app_left(taken_by: Option<i32>) {
     });
 }
 
-/// A notification handler that records `kind` during lockdown. Runs on the
-/// main queue as an Objective-C block, so a panic is contained here.
-fn handler(kind: &'static str, detail: &'static str, refocus: bool) -> Handler {
-    RcBlock::new(move |_notification: *mut AnyObject| {
-        let _ = catch_unwind(|| {
-            if !super::lockdown_active() {
-                return;
-            }
-            super::emit_lockdown_event(kind, detail);
-            if refocus {
-                super::refocus_our_app();
-            }
-        });
-    })
+/// The screen shows another desktop. Main queue.
+fn desktop_changed() {
+    let _ = catch_unwind(|| {
+        if !super::lockdown_active() {
+            return;
+        }
+        let is_out_of_sight = super::front::on_another_space();
+        if kiosk_rules::change_is_told(&mut lock(&OUT_OF_SIGHT), is_out_of_sight) {
+            super::emit_lockdown_event(
+                "space_changed",
+                "The active desktop Space changed during the exam",
+            );
+        }
+        super::refocus_our_app();
+    });
+}
+
+/// The Mac was locked, or somebody else has the screen. Main queue.
+fn session_resigned() {
+    let _ = catch_unwind(|| {
+        if super::lockdown_active() {
+            super::emit_lockdown_event(
+                "session_switched",
+                "The Mac was locked or switched to another user during the exam",
+            );
+        }
+    });
 }
 
 /// Record focus loss, Space changes and session switches during lockdown,
@@ -1211,6 +1226,7 @@ pub(super) fn install_focus_observers() {
         return;
     }
     is_back();
+    *lock(&OUT_OF_SIGHT) = false;
     let registrations = [
         (
             false,
@@ -1227,20 +1243,12 @@ pub(super) fn install_focus_observers() {
         (
             true,
             unsafe { NSWorkspaceActiveSpaceDidChangeNotification },
-            handler(
-                "space_changed",
-                "The active desktop Space changed during the exam",
-                true,
-            ),
+            RcBlock::new(|_notification: *mut AnyObject| desktop_changed()) as Handler,
         ),
         (
             true,
             unsafe { NSWorkspaceSessionDidResignActiveNotification },
-            handler(
-                "session_switched",
-                "The Mac was locked or switched to another user during the exam",
-                false,
-            ),
+            RcBlock::new(|_notification: *mut AnyObject| session_resigned()) as Handler,
         ),
     ];
     for (workspace, name, block) in registrations {
