@@ -5,6 +5,9 @@
 //! keeps the last picture, full screen and locked, and nothing in it answers any more.
 //! The lockdown belongs to this process and goes on, so the page is loaded again where
 //! it was: the exam then finds its session and the code that was kept on this computer.
+//!
+//! A page can also stand still while its process lives on, for example in an endless
+//! loop of the web engine. For the student that is the same, so such a process is ended.
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -26,6 +29,49 @@ const WAITS: [Duration; 3] = [
     Duration::from_secs(2),
     Duration::from_secs(10),
 ];
+
+/// The page is asked again and again whether it still answers. The time until it is
+/// taken for dead has to be much longer than anything a slow computer needs: whoever
+/// ends a page that would have come back does the student harm.
+const ASK_EVERY: Duration = Duration::from_secs(5);
+const MOST_UNANSWERED: u32 = 12;
+
+/// What to do now with the question whether the page answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Ask,
+    Wait,
+    End,
+}
+
+/// Counted in ticks of this process and not by the clock, so that a computer that
+/// slept, or stood still as a whole, does not count against the page.
+#[derive(Default)]
+struct Silence {
+    asked: bool,
+    unanswered: u32,
+}
+
+impl Silence {
+    fn tick(&mut self) -> Step {
+        if !self.asked {
+            self.asked = true;
+            return Step::Ask;
+        }
+        self.unanswered += 1;
+        if self.unanswered < MOST_UNANSWERED {
+            return Step::Wait;
+        }
+        *self = Self::default();
+        Step::End
+    }
+
+    /// Returns about how long it took, when that was long.
+    fn answered(&mut self) -> Option<Duration> {
+        let unanswered = std::mem::take(self).unanswered;
+        (unanswered > 0).then(|| ASK_EVERY * unanswered)
+    }
+}
 
 /// What follows one ending.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,6 +187,47 @@ fn guarded(step: impl FnOnce()) {
     let _ = catch_unwind(AssertUnwindSafe(step));
 }
 
+/// Not eprintln!, which panics where nothing more can be written.
+fn note(line: std::fmt::Arguments) {
+    let _ = writeln!(std::io::stderr(), "AMS Access: {line}");
+}
+
+/// Ends the process of a page that has not answered for a long time. `still` is set
+/// before, and WebKit then says that the process has ended.
+fn end_a_page_that_stands_still(webview: &webkit2gtk::WebView, still: Rc<Cell<bool>>) {
+    let webview = glib::object::ObjectExt::downgrade(webview);
+    let silence = Rc::new(RefCell::new(Silence::default()));
+    glib::timeout_add_local(ASK_EVERY, move || {
+        let Some(webview) = webview.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        guarded(|| {
+            let step = silence.borrow_mut().tick();
+            match step {
+                Step::Wait => {}
+                Step::Ask => {
+                    let silence = silence.clone();
+                    // Any answer will do, an error too: something is there that answers.
+                    let given_up = gtk::gio::Cancellable::NONE;
+                    webview.evaluate_javascript("0", None, None, given_up, move |_| {
+                        guarded(|| {
+                            if let Some(time) = silence.borrow_mut().answered() {
+                                note(format_args!("the page answered after about {time:?}"));
+                            }
+                        });
+                    });
+                }
+                Step::End => {
+                    note(format_args!("the page stands still, its process is ended"));
+                    still.set(true);
+                    webview.terminate_web_process();
+                }
+            }
+        });
+        glib::ControlFlow::Continue
+    });
+}
+
 /// `ended` hears of each ending that is news: its reason, how many there were lately,
 /// and whether the page is loaded again by itself.
 pub(crate) fn load_again_when_the_page_ends(
@@ -154,16 +241,20 @@ pub(crate) fn load_again_when_the_page_ends(
             shown.set(shown.get().committed());
         }
     });
+    let still = Rc::new(Cell::new(false));
+    end_a_page_that_stands_still(webview, still.clone());
     let endings = RefCell::new(Endings::default());
     webview.connect_web_process_terminated(move |webview, reason| {
         guarded(|| {
             let (count, next) = endings.borrow_mut().add(Instant::now(), view.get());
-            let reason = reason_name(reason);
-            // Not eprintln!, which panics where nothing more can be written.
-            let _ = writeln!(
-                std::io::stderr(),
-                "AMS Access: the process of the page ended ({reason}), {count} lately: {next:?}"
-            );
+            let reason = if still.take() {
+                "stood_still"
+            } else {
+                reason_name(reason)
+            };
+            note(format_args!(
+                "the process of the page ended ({reason}), {count} lately: {next:?}"
+            ));
             if next.tell {
                 guarded(|| ended(reason, count, !next.notice));
             }
@@ -303,6 +394,52 @@ mod tests {
         assert_eq!(next[0].1.wait, WAITS[0]);
         assert!(!next[2].1.notice);
         assert!(next[3].1.notice && next[3].1.tell);
+    }
+
+    /// What each tick says, one every ASK_EVERY, of a page that answers after `slow` of them.
+    fn ticks(silence: &mut Silence, slow: u32, times: u32) -> Vec<Step> {
+        let mut since = 0;
+        (0..times)
+            .map(|_| {
+                let step = silence.tick();
+                since = if step == Step::Ask { 0 } else { since + 1 };
+                if since >= slow {
+                    silence.answered();
+                }
+                step
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_page_that_answers_is_asked_again_and_never_ended() {
+        let steps = ticks(&mut Silence::default(), 0, 1000);
+        assert!(steps.iter().all(|step| *step == Step::Ask));
+        // One that needs nearly all of the time for each answer, on a very slow computer.
+        let steps = ticks(&mut Silence::default(), MOST_UNANSWERED - 1, 1000);
+        assert!(!steps.contains(&Step::End));
+    }
+
+    #[test]
+    fn a_page_that_stands_still_is_ended_once_and_the_next_one_gets_the_whole_time() {
+        let steps = ticks(&mut Silence::default(), u32::MAX, 2 * (MOST_UNANSWERED + 1));
+        let ends: Vec<_> = (0..steps.len())
+            .filter(|n| steps[*n] == Step::End)
+            .collect();
+        let first = MOST_UNANSWERED as usize;
+        assert_eq!(ends, [first, 2 * first + 1]);
+        assert_eq!(ASK_EVERY * MOST_UNANSWERED, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_late_answer_tells_how_long_it_took() {
+        let mut silence = Silence::default();
+        silence.tick();
+        assert_eq!(silence.answered(), None);
+        ticks(&mut silence, u32::MAX, 4);
+        assert_eq!(silence.answered(), Some(3 * ASK_EVERY));
+        // An answer that belongs to a page that is gone.
+        assert_eq!(silence.answered(), None);
     }
 
     #[test]

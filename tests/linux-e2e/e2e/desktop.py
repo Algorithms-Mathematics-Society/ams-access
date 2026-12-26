@@ -9,6 +9,9 @@ import shutil
 import signal
 import socket
 import subprocess
+import threading
+import time
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from e2e.waiting import Hopeless, NeverHappened, until
@@ -222,6 +225,38 @@ def kill_page():
     for pid in before:
         os.kill(pid, signal.SIGKILL)
     until(lambda: not set(before) & set(page_pids()), "the page's process to end")
+
+
+def hold_page(seconds, app_too=False):
+    """A page that answers nothing for a while. With the app itself: a computer that sleeps."""
+    held = page_pids() + (app_pids() if app_too else [])
+    for pid in held:
+        os.kill(pid, signal.SIGSTOP)
+    time.sleep(seconds)
+    for pid in held:
+        os.kill(pid, signal.SIGCONT)
+
+
+@contextmanager
+def slow_page(share):
+    """The page's process gets this share of its time, also one that starts meanwhile."""
+    over = threading.Event()
+
+    def brake():
+        while not over.is_set():
+            for word, seconds in ((signal.SIGSTOP, 0.2 * (1 - share)), (signal.SIGCONT, 0.2 * share)):
+                for pid in page_pids():
+                    with suppress(ProcessLookupError):
+                        os.kill(pid, word)
+                time.sleep(seconds)
+
+    braking = threading.Thread(target=brake)
+    braking.start()
+    try:
+        yield
+    finally:
+        over.set()
+        braking.join()
 
 
 def terminate_app():

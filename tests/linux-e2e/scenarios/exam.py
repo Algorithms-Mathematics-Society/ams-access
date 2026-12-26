@@ -1,6 +1,7 @@
 """A whole round on the real app, and what survives when it is cut short."""
 
 import os
+import re
 import signal
 import subprocess
 import time
@@ -477,6 +478,80 @@ def scenario_page_process_ends_in_the_exam(bench):
     bench.check("the server hears of each end of the exam page", told, [("exam_page_restarted", "crashed", n) for n in (1, 2, 3, 4, 4)])
 
 
+def scenario_page_stands_still_in_the_exam(bench):
+    """An endless loop in the web engine: the process lives, and nothing in the window
+    answers. A page that is only slow is left alone."""
+    more = " // and it goes on"
+    with bench.step("the candidate is writing code in the exam"):
+        page = bench.open_app()
+        candidate.sign_in(page)
+        reach_contest(bench, page)
+        candidate.write_code(page, CODE)
+        until(lambda: saved_source() == CODE, "the draft on the exam server", AUTOSAVE)
+    with bench.step("a page that stands still for 45 seconds is not loaded again"):
+        loads, processes = page_loads(), desktop.page_pids()
+        desktop.hold_page(45)
+        time.sleep(20)
+        assert (page_loads(), desktop.page_pids()) == (loads, processes), "it was"
+    with bench.step("one that does not come back is"):
+        page.run("setTimeout(() => { for (;;); }, 200)")
+        started = time.monotonic()
+        until_loaded_after(loads, 90)
+        bench.observe("seconds until it was there again", round(time.monotonic() - started))
+    bench.check("the exam is still locked", network.reachability(), network.LOCKED)
+    with bench.step("the candidate goes on with the same code"):
+        time.sleep(10)
+        desktop.click(1200, 300)
+        desktop.press_keys("ctrl+End")
+        desktop.type_words(more)
+        until(lambda: saved_source() == CODE + more, "both parts on the exam server", AUTOSAVE)
+    report = network.exam_server()
+    bench.check("there is still one session", len(report["sessions"]), 1)
+    ends = [e["evidence"] for e in report["events"] if e["kind"] == "presence_monitor_unavailable"]
+    told = [(one.get("cause"), one.get("reason"), one.get("count")) for one in ends]
+    bench.check("the server hears of it", told, [("exam_page_restarted", "stood_still", 1)])
+
+
+def scenario_busy_page_is_not_taken_for_dead(bench):
+    """Whoever ends a page that would have come back does the student harm."""
+
+    def silences():
+        said = (bench.folder / "tauri-driver.log").read_text(errors="replace")
+        return re.findall("the page answered after about (\\S+)|(the page stands still)", said)
+
+    with bench.step("the candidate is writing code in the exam"):
+        page = bench.open_app()
+        candidate.sign_in(page)
+        reach_contest(bench, page)
+        candidate.write_code(page, CODE + "\n")
+    loads = page_loads()
+    with bench.step("a very large text from another program is pasted"):
+        desktop.set_clipboard("int a = 1;\n" * 500_000)
+        paste_into_editor(page)
+        until(pastes_blocked, "the event", 60)
+    bench.observe("silences with 5 MB from outside", silences())
+    with bench.step("and the largest text of the candidate's own"):
+        page.click(candidate.EDITOR)
+        for _ in range(13):  # 26 bytes, doubled to 213 kB. The limit is 256 kB.
+            desktop.press_keys("ctrl+a", "ctrl+c", "ctrl+End", "ctrl+v")
+        until(lambda: len(saved_source() or "") > 200_000, "the draft on the exam server", 2 * AUTOSAVE)
+    bench.observe("silences with 213 kB of code", silences())
+    with bench.step("the computer sleeps for 100 seconds"):
+        desktop.hold_page(100, app_too=True)
+        time.sleep(20)
+    bench.observe("silences after the sleep", silences())
+    assert page_loads() == loads, "the page was loaded again"
+    with bench.step("the exam loads its detectors with a tenth of a processor's time"):
+        with desktop.slow_page(0.1):
+            end_the_page()
+            until_loaded_after(loads, 240)
+            time.sleep(180)
+        time.sleep(20)
+    bench.observe("silences on the slow computer", silences())
+    bench.check("the page was never taken for dead", [s for _, s in silences() if s], [])
+    bench.check("and was loaded again only when it had ended", page_loads(), loads + 1)
+
+
 def scenario_page_process_ends_before_the_server_knows(bench):
     """What was on its way and never arrived is neither lost nor done twice."""
 
@@ -605,8 +680,8 @@ def end_the_page():
     return loads
 
 
-def until_loaded_after(loads):
-    until(lambda: page_loads() > loads, "the exam page to load again", 60)
+def until_loaded_after(loads, seconds=60):
+    until(lambda: page_loads() > loads, "the exam page to load again", seconds)
 
 
 def page_loads():
