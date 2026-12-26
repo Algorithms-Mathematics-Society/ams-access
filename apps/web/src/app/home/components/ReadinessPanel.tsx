@@ -130,16 +130,19 @@ export const ReadinessWidget = memo(function ReadinessWidget({
           </VStack>
         )}
 
-        {/* An extra display has no guide with a button of its own. */}
-        {onCheckAgain && fixes.some(({ key }) => !key) && (
-          <VStack gap={2}>
+        {/* An extra display has no guide with a button of its own. A check that finds
+            it gone leaves the button, which has the focus, and says when it ran. */}
+        {onCheckAgain && (fixes.some(({ key }) => !key) || checkingAgain || checkedAgain) && (
+          <VStack gap={checkedAgain ? 2 : 0}>
             <Button
               label="Check again"
               variant="secondary"
               width="100%"
               isLoading={checkingAgain}
-              isDisabled={checkingAgain}
+              // Not disabled meanwhile: that would drop the keyboard focus.
+              isInterruptible
               onClick={() => {
+                if (checkingAgain) return;
                 setCheckingAgain(true);
                 setCheckedAgain(null);
                 void onCheckAgain()
@@ -153,11 +156,9 @@ export const ReadinessWidget = memo(function ReadinessWidget({
                   .finally(() => setCheckingAgain(false));
               }}
             />
-            {checkedAgain && (
-              <Text type="supporting" role="status">
-                {checkedAgain}
-              </Text>
-            )}
+            <Text type="supporting" role="status">
+              {checkedAgain}
+            </Text>
           </VStack>
         )}
 

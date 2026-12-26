@@ -440,6 +440,53 @@ test("Check again says what came of it", async () => {
   }
 });
 
+test("a finding that is gone takes neither the button nor what came of it along", async () => {
+  const state = [];
+  let at = 0;
+  const { ReadinessWidget: Card } = component("./ReadinessPanel.tsx", (first) => {
+    const mine = at++;
+    state[mine] ??= { value: first };
+    return [state[mine].value, (next) => (state[mine].value = next)];
+  });
+  let found = { external_display: { reason: "external_display_detected", detail: "two" } };
+  let finish;
+  const shown = () => {
+    at = 0;
+    const made = report("windows", found);
+    const all = nodes(
+      Card({
+        readiness: {},
+        report: made,
+        blocks: (key) => blocking.checkBlocksEntry(key, made, "windows"),
+        theme: "light",
+        onSettingsRedirect() {},
+        onCheckAgain: () => new Promise((resolve) => (finish = resolve)),
+      })
+    );
+    const button = all.find((node) => node.props?.label === "Check again");
+    const block = all.find((node) => [node.props?.children].flat().includes(button));
+    const said = block?.props.children.find((node) => node?.props?.role === "status");
+    return { button, said };
+  };
+  // A live region that comes together with its words is often not read out.
+  assert.equal(shown().said.props.children, null);
+  shown().button.props.onClick();
+  const asked = finish;
+  // The focus stays on a button that is busy, but not on one that is disabled.
+  assert.ok(shown().button.props.isLoading && shown().button.props.isInterruptible);
+  assert.ok(!shown().button.props.isDisabled);
+  shown().button.props.onClick();
+  assert.equal(finish, asked, "one check at a time");
+  // The second display was unplugged.
+  found = {};
+  assert.ok(shown().button, "while the check runs");
+  finish({});
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.ok(shown().button);
+  assert.ok(!shown().button.props.isLoading);
+  assert.match(shown().said.props.children, /^Checked at \d\d:\d\d:\d\d\.$/);
+});
+
 test("all well", () => {
   for (const platform of ["windows", "macos", "linux"]) {
     const shown = home(platform, report(platform, {}));
