@@ -365,7 +365,10 @@ test("mute shortcut captures before editor, consumes repeats and respects lifecy
 test("media warning suspends voice controls and shortcut", () => {
   const controls = client.match(/<TeamVoiceControls[\s\S]*?suspended=\{([\s\S]*?)\}\s*\/>/);
   assert.ok(controls);
-  assert.match(controls[1], /showMediaToggleWarning/);
+  assert.equal(controls[1].trim(), "panelsSuspended");
+  const covered = client.match(/const roomCovered =([\s\S]*?);/)[1];
+  assert.match(covered, /showMediaToggleWarning/);
+  assert.match(client, /const panelsSuspended = roomCovered \|\| submitConfirm;/);
 });
 
 test("reopening the voice window updates rendered Join state without another poll", () => {

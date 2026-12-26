@@ -6598,6 +6598,17 @@ export default function ContestPageClient() {
         !showMediaToggleWarning &&
         !showSupportModal);
   const closeSupportChat = useCallback(() => setShowSupportChat(false), []);
+  /** Something lies over the room: its panels take no keys and no clicks. */
+  const roomCovered =
+    leaveConfirm ||
+    criticalOverlayActive ||
+    networkOverlayActive ||
+    showSupportModal ||
+    showSupportChat ||
+    showMediaToggleWarning ||
+    timeUpState !== "idle";
+  /** The same while the finish review is open; the review itself takes `roomCovered`. */
+  const panelsSuspended = roomCovered || submitConfirm;
   const supportChatDialogRef = useFocusTrap<HTMLDivElement>(supportChatActive, closeSupportChat);
   const supportDialogRef = useFocusTrap<HTMLDivElement>(
     showSupportModal &&
@@ -6856,19 +6867,7 @@ export default function ContestPageClient() {
       >
         <KioskBanner />
         {inTeamWorkspace && teamWorkspaceReady && (
-          <TeamActivityNotices
-            board={lobbyState.board}
-            suspended={
-              leaveConfirm ||
-              criticalOverlayActive ||
-              networkOverlayActive ||
-              submitConfirm ||
-              showSupportModal ||
-              showSupportChat ||
-              showMediaToggleWarning ||
-              timeUpState !== "idle"
-            }
-          />
+          <TeamActivityNotices board={lobbyState.board} suspended={panelsSuspended} />
         )}
 
         {lockGraceActive && lockGraceCountdown > 0 && (
@@ -6888,19 +6887,7 @@ export default function ContestPageClient() {
             workspaceControls={
               <>
                 {inJudgeWorkspace && (
-                  <JudgeWorkspacePanel
-                    contestUid={contestId}
-                    suspended={
-                      leaveConfirm ||
-                      criticalOverlayActive ||
-                      networkOverlayActive ||
-                      submitConfirm ||
-                      showSupportModal ||
-                      showSupportChat ||
-                      showMediaToggleWarning ||
-                      timeUpState !== "idle"
-                    }
-                  />
+                  <JudgeWorkspacePanel contestUid={contestId} suspended={panelsSuspended} />
                 )}
                 {inTeamWorkspace && teamWorkspaceReady && (
                   <TeamWorkspacePanel
@@ -6908,29 +6895,11 @@ export default function ContestPageClient() {
                     state={lobbyState}
                     onApprove={(revision) => lobbyController.current?.approve(revision)}
                     onWithdraw={(revision) => lobbyController.current?.withdraw(revision)}
-                    suspended={
-                      leaveConfirm ||
-                      criticalOverlayActive ||
-                      networkOverlayActive ||
-                      submitConfirm ||
-                      showSupportModal ||
-                      showSupportChat ||
-                      showMediaToggleWarning ||
-                      timeUpState !== "idle"
-                    }
+                    suspended={panelsSuspended}
                   />
                 )}
                 <WorkspaceControls
-                  suspended={
-                    leaveConfirm ||
-                    criticalOverlayActive ||
-                    networkOverlayActive ||
-                    submitConfirm ||
-                    showSupportModal ||
-                    showSupportChat ||
-                    showMediaToggleWarning ||
-                    timeUpState !== "idle"
-                  }
+                  suspended={panelsSuspended}
                   focused={editorFocused}
                   onFocus={toggleEditorFocus}
                   onReset={resetWorkspaceLayout}
@@ -6977,15 +6946,7 @@ export default function ContestPageClient() {
                 : "Drafts: Saved on this device."
             }
             finishDraftNeedsAttention={unsavedOnDevice.length > 0}
-            finishReviewSuspended={
-              leaveConfirm ||
-              criticalOverlayActive ||
-              networkOverlayActive ||
-              showSupportModal ||
-              showSupportChat ||
-              showMediaToggleWarning ||
-              timeUpState !== "idle"
-            }
+            finishReviewSuspended={roomCovered}
             onReviewQuestion={onSwitchQuestion}
           />
         )}
@@ -7016,16 +6977,7 @@ export default function ContestPageClient() {
                 !sessionEnded &&
                 contestPhase !== "ended"
               }
-              suspended={
-                criticalOverlayActive ||
-                networkOverlayActive ||
-                leaveConfirm ||
-                submitConfirm ||
-                showSupportModal ||
-                showSupportChat ||
-                showMediaToggleWarning ||
-                timeUpState !== "idle"
-              }
+              suspended={panelsSuspended}
             />
           )}
         <VStack
