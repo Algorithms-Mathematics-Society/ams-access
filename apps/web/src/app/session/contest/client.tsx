@@ -843,7 +843,6 @@ export default function ContestPageClient() {
       [runQuestionKey]: { ...previous[runQuestionKey], [mode]: snapshot },
     }));
   const [problemTab, setProblemTab] = useState<ProblemSectionKey>("statement");
-  const [copiedSampleKey, setCopiedSampleKey] = useState<string | null>(null);
   // A sample run and a custom run are two different questions, so they keep
   // two different answers. They used to share one set of slots with `runMode`
   // saying who wrote last, which meant running custom cases destroyed the
@@ -1969,16 +1968,15 @@ export default function ContestPageClient() {
     if (!button) return;
 
     const sample = (button.nextElementSibling?.textContent ?? "").replace(/\n$/, "");
-    const key = button.getAttribute("data-copy-key") ?? "sample";
     void navigator.clipboard?.writeText(sample).catch(() => {});
     // Mark this sample as an allowed clipboard source so pasting it back into the
     // editor is classified internal (F6), not flagged as an external code dump.
     registerAllowedClipboard(sample);
-    setCopiedSampleKey(key);
-    window.setTimeout(
-      () => setCopiedSampleKey((current) => (current === key ? null : current)),
-      1400
-    );
+    // On the button itself: as room state it would build the statement again.
+    button.textContent = "Copied";
+    window.setTimeout(() => {
+      button.textContent = "Copy";
+    }, 1400);
   }, []);
 
   // Monitor faceStatus to trigger face grace period countdown
@@ -5981,8 +5979,8 @@ export default function ContestPageClient() {
     [activeProblemTab, currentDescriptionMd, currentQuestion, problemSections, mathReady]
   );
   const problemBodyHtml = useMemo(
-    () => enhanceSampleBlocks(parsedProblemHtml, copiedSampleKey),
-    [parsedProblemHtml, copiedSampleKey]
+    () => enhanceSampleBlocks(parsedProblemHtml),
+    [parsedProblemHtml]
   );
   const editorContest = useMemo(
     () =>
@@ -6414,7 +6412,6 @@ export default function ContestPageClient() {
   const remainingQuestionCount = Math.max(questions.length - attemptedQuestionCount, 0);
   useEffect(() => {
     if (!availableProblemTabs.includes(problemTab)) setProblemTab("statement");
-    setCopiedSampleKey(null);
   }, [activeQ, availableProblemTabs, problemTab]);
 
   // A camera that hangs still has its stream and its last picture.

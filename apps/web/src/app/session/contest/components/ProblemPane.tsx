@@ -1,5 +1,6 @@
 import {
   memo,
+  useMemo,
   type Dispatch,
   type SetStateAction,
   type MouseEvent as ReactMouseEvent,
@@ -51,6 +52,8 @@ export const ProblemPane = memo(function ProblemPane({
   rulesConfirmed,
   penaltyMinutes,
 }: ProblemPaneProps) {
+  // One object for one text: React builds the statement again for a new object.
+  const statementHtml = useMemo(() => ({ __html: problemBodyHtml }), [problemBodyHtml]);
   const question = questions[activeQ];
   const marked = question ? markedQuestionIds.includes(question.id) : false;
   const hasPoints =
@@ -198,7 +201,7 @@ export const ProblemPane = memo(function ProblemPane({
           <div
             className="pb-body pb-body-editorial"
             onClick={handleProblemBodyClick}
-            dangerouslySetInnerHTML={{ __html: problemBodyHtml }}
+            dangerouslySetInnerHTML={statementHtml}
           />
           {activeProblemTab === "statement" &&
             questions[activeQ] &&
