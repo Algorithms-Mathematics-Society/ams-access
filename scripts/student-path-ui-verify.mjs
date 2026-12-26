@@ -2,7 +2,8 @@
  * The way of a student through every screen of the built app, in one browser:
  * start, sign-in, Home, the door of setup, the exam room, a crash and the way
  * back, finish, Home, own results, Home. A second student signs in with a code
- * from an email, on a server that offers it, and does not get in at once.
+ * from an email, on a server that offers it, and does not get in at once. A third
+ * has a network so slow that the login ID form is there first.
  *
  * Every screen has tests of its own. This one shows that they still lead to each
  * other. Setup itself (camera, face, network) is scripts/onboarding-ui-verify.mjs;
@@ -36,11 +37,12 @@ const { version: APP } = JSON.parse(
 );
 /** The code in the email. Any other is wrong. */
 const CODE = "12345678";
-/** Both walks: one server, one student and one window for each. */
+/** All walks: one server, one student and one window for each. */
 let server;
 let signIns;
 let refuseSignIn;
 let held;
+let heldVersion;
 let context;
 let page;
 let errors;
@@ -108,6 +110,7 @@ async function sitDown({ emailSignIn }) {
   signIns = [];
   refuseSignIn = null;
   held = null;
+  heldVersion = null;
   context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
   page = await context.newPage();
   errors = [];
@@ -160,7 +163,9 @@ async function sitDown({ emailSignIn }) {
     };
     if (emailSignIn && url.pathname === "/client/version") {
       const json = { minimum: "", latest: APP, download_url: "", email_sign_in: true };
-      return route.fulfill({ headers, json });
+      await heldVersion;
+      // The app may have stopped waiting for this one.
+      return route.fulfill({ headers, json }).catch(() => {});
     }
     const from = url.pathname.indexOf("/participant/");
     if (from < 0) return url.origin === base.origin ? route.continue() : route.abort();
@@ -297,6 +302,42 @@ const EMAIL_STEPS = {
     await arrive("/home");
   },
 };
+/** Opens the app on a server that says nothing yet, until the login ID form shows.
+ * Returns what lets the answer through. */
+const openTooEarly = async () => {
+  let answer;
+  heldVersion = new Promise((resolve) => (answer = resolve));
+  await page.goto(`${base.origin}/`);
+  await arrive("/login");
+  await page.locator("#login-id").waitFor(WAIT);
+  return answer;
+};
+const SLOW_STEPS = {
+  "an answer that comes late brings the email form to a screen nobody has used": async () => {
+    const answer = await openTooEarly();
+    answer();
+    await page.locator("#login-email:focus").waitFor(WAIT);
+    assert.equal(await page.locator("#login-id").count(), 0, "both forms at once");
+  },
+  "a login ID that is being typed stays, and the way by email is offered under it": async () => {
+    const answer = await openTooEarly();
+    await page.locator("#login-id").pressSequentially("ash");
+    answer();
+    await button("Use your email instead").waitFor(WAIT);
+    await page.keyboard.type("a");
+    assert.equal(await page.locator("#login-id:focus").inputValue(), "asha");
+  },
+  "an open help window keeps the focus": async () => {
+    const answer = await openTooEarly();
+    await button("Can't sign in? Get help").click(WAIT);
+    const email = page.getByRole("dialog").getByLabel(/^Email/);
+    await email.click(WAIT);
+    answer();
+    await page.getByText("Use your email instead").waitFor({ ...WAIT, state: "attached" });
+    await page.keyboard.type("a");
+    assert.equal(await email.inputValue(), "a");
+  },
+};
 const SLIP_STEPS = {
   "the start screen leads a signed-out student to sign-in": async () => {
     await page.goto(`${base.origin}/`);
@@ -361,9 +402,10 @@ const SLIP_STEPS = {
     await arrive("/home");
   },
 };
+const WALKS = Object.entries({ slip: SLIP_STEPS, email: EMAIL_STEPS, slow: SLOW_STEPS });
 try {
-  for (const [walk, steps] of Object.entries({ slip: SLIP_STEPS, email: EMAIL_STEPS })) {
-    await sitDown({ emailSignIn: walk === "email" });
+  for (const [walk, steps] of WALKS) {
+    await sitDown({ emailSignIn: walk !== "slip" });
     for (const [name, run] of Object.entries(steps)) {
       const started = Date.now();
       await run();
