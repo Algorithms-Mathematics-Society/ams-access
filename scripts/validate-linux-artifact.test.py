@@ -506,14 +506,25 @@ class ArtifactValidatorTests(unittest.TestCase):
         config = validator.json.loads((validator.TAURI / "tauri.conf.json").read_text())
         for kind in ("deb", "rpm"):
             declared = set(config["bundle"]["linux"][kind]["depends"])
-            # The Tauri tools add these to the rpm by themselves: the two system
-            # libraries and, since 2.13, the shell that runs its scripts.
+            # The Tauri tools add these by themselves. To the rpm the two system
+            # libraries and, since 2.13, the shell that runs its scripts; to the
+            # deb WebKitGTK once more, without a version.
             added = {
                 name
                 for name in full_dependencies(kind)
-                if name.endswith("()(64bit)") or name == "/bin/sh"
+                if name.endswith("()(64bit)") or name in ("/bin/sh", "libwebkit2gtk-4.1-0")
             }
             self.assertEqual(set(full_dependencies(kind)), declared | added)
+
+    def test_deb_asks_for_a_webkit_the_program_can_start_with(self):
+        # Ubuntu 22.04 came with 2.36.0. Without a version apt is content with it, and
+        # then the program ends at its start: "undefined symbol:
+        # webkit_uri_scheme_request_get_http_body", which came with 2.40.
+        config = validator.json.loads((validator.TAURI / "tauri.conf.json").read_text())
+        asked = "libwebkit2gtk-4.1-0 (>= 2.40)"
+        self.assertIn(asked, config["bundle"]["linux"]["deb"]["depends"])
+        self.assertIn(asked, full_dependencies("deb"))
+        self.assertTrue(validator.dependency_present(asked, "libwebkit2gtk-4.1-0"))
 
     def test_appimage_must_run_on_the_announced_glibc(self):
         for needed, accepted in ((b"GLIBC_2.35", True), (b"GLIBC_2.4", True), (b"GLIBC_2.38", False)):
