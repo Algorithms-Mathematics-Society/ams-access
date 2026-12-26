@@ -452,15 +452,28 @@ def scenario_page_process_ends_in_the_exam(bench):
         assert page_loads() == loads, "it was"
         bench.desktop.screenshot(bench.folder / "notice.png")
         assert network.reachability() == network.LOCKED, "the lockdown went"
+    with bench.step("when the notice ends too, it comes back, but not at once"):
+        for _ in range(2):
+            desktop.kill_page()
+            time.sleep(7)
+            assert not desktop.page_pids(), "it was opened again at once"
+            until(desktop.page_pids, "the notice")
+            time.sleep(3)
     with bench.step("the button of the notice opens the exam again"):
         desktop.press_keys("Return")
         until_loaded_after(loads)
+    with bench.step("and if that ends as well, the notice is there again"):
+        loads = end_the_page()
+        until(desktop.page_pids, "the notice")
+        time.sleep(3)
+        assert page_loads() == loads, "the exam was opened by itself"
+        bench.desktop.screenshot(bench.folder / "notice-again.png")
     report = network.exam_server()
     bench.check("there is still one session", len(report["sessions"]), 1)
     bench.check("the submission counts once", [len(sent) for sent in report["submissions"].values()], [1])
     ends = [e["evidence"] for e in report["events"] if e["kind"] == "presence_monitor_unavailable"]
     told = [(one.get("cause"), one.get("reason"), one.get("count")) for one in ends]
-    bench.check("staff can read about it", told, [("exam_page_restarted", "crashed", n) for n in (1, 2, 3, 4)])
+    bench.check("the server hears of four, not of each notice", told, [("exam_page_restarted", "crashed", n) for n in (1, 2, 3, 4)])
 
 
 def scenario_page_process_ends_before_the_server_knows(bench):
