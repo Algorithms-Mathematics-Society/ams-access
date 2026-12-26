@@ -82,11 +82,15 @@ export function createMediaRequestOwner() {
 }
 
 type MediaAvailability = { cameraAvailable: boolean; microphoneAvailable: boolean | null };
-let availabilityInFlight: Promise<MediaAvailability> | null = null;
+let availabilityInFlight: { deviceId: string | null; result: Promise<MediaAvailability> } | null =
+  null;
 
 /** Share overlapping baseline/preflight probes; never cache a finished hardware check. */
-export function getBrowserMediaAvailability(): Promise<MediaAvailability> {
-  if (availabilityInFlight) return availabilityInFlight;
+export function getBrowserMediaAvailability(
+  /** The camera chosen in Settings, which setup opens and no other. */
+  deviceId: string | null = null
+): Promise<MediaAvailability> {
+  if (availabilityInFlight?.deviceId === deviceId) return availabilityInFlight.result;
   // Only camera is checked here. Microphone permission belongs to its explicit
   // onboarding step (or the user-initiated Settings test). Allow
   // 30s for the candidate to answer. Release each successful stream immediately.
@@ -99,10 +103,14 @@ export function getBrowserMediaAvailability(): Promise<MediaAvailability> {
       return false;
     }
   };
-  availabilityInFlight = probe({ video: true })
-    .then((cameraAvailable) => ({ cameraAvailable, microphoneAvailable: null }))
-    .finally(() => {
-      availabilityInFlight = null;
-    });
-  return availabilityInFlight;
+  const request = {
+    deviceId,
+    result: probe({ video: deviceId ? { deviceId: { exact: deviceId } } : true })
+      .then((cameraAvailable) => ({ cameraAvailable, microphoneAvailable: null }))
+      .finally(() => {
+        if (availabilityInFlight === request) availabilityInFlight = null;
+      }),
+  };
+  availabilityInFlight = request;
+  return request.result;
 }

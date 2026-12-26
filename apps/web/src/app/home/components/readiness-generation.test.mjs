@@ -48,7 +48,8 @@ function harness({ label = "linux", camera } = {}) {
   const calls = [],
     applied = [],
     logs = [],
-    evaluated = [];
+    evaluated = [],
+    cameras = [];
   let readiness = CHECKING_ROWS;
   let policy;
   const lastScannedAtRef = { current: null };
@@ -72,8 +73,11 @@ function harness({ label = "linux", camera } = {}) {
     nativeCheckFallback: () => "fail",
     setDevicePlatform() {},
     appendSecurityEvent: (event) => logs.push(event),
-    getBrowserMediaAvailability: async () =>
-      (await camera) ?? { cameraAvailable: true, microphoneAvailable: true },
+    cameraSession: { preferredVideoDevice: () => "usb-camera" },
+    getBrowserMediaAvailability: async (deviceId) => {
+      cameras.push(deviceId);
+      return (await camera) ?? { cameraAvailable: true, microphoneAvailable: true };
+    },
     getOrCreateDeviceId: () => "device",
     fetchOrganizerOverrides: async () => [],
     API_URL: "https://example.invalid",
@@ -114,7 +118,7 @@ function harness({ label = "linux", camera } = {}) {
   const create = () => scopedCreate(...Object.values(context), readiness);
   const { start, scan: manual } = create();
   return {
-    ...{ start, manual, calls, applied, logs, evaluated, lastScannedAtRef },
+    ...{ start, manual, calls, applied, logs, evaluated, cameras, lastScannedAtRef },
     test: (rows) => {
       readiness = { ...readiness, ...rows };
     },
@@ -209,6 +213,14 @@ test("a camera that answered first is judged once, together with the rest", asyn
   h.calls[0].resolve({ id: "scan", decision: "allowed" });
   await settle();
   assert.equal(h.evaluated.length, 1);
+  cleanup();
+});
+
+test("Home tests the camera that was chosen in Settings", async () => {
+  const h = harness();
+  const cleanup = h.start(null);
+  await settle();
+  assert.deepEqual(h.cameras, ["usb-camera"]);
   cleanup();
 });
 

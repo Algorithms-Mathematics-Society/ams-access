@@ -22,6 +22,8 @@ interface ResolveModalProps {
   advisory?: boolean;
   /** What Home's scan found, for as long as no later scan has looked. */
   reported?: { detail: string | null; at: number } | null;
+  /** A camera was chosen in Settings: Home and setup open that one and no other. */
+  cameraChosen?: boolean;
   theme: "dark" | "light";
   telemetry?: TelemetryQueryState;
   onOpenSettings?: () => void;
@@ -48,7 +50,8 @@ function buildFlow(
   checkKey: string,
   telemetry?: TelemetryQueryState,
   advisory = false,
-  reported: ResolveModalProps["reported"] = null
+  reported: ResolveModalProps["reported"] = null,
+  cameraChosen = false
 ): ResolveFlow {
   const processes = telemetry?.processes;
   const network = telemetry?.network;
@@ -106,22 +109,32 @@ function buildFlow(
       return {
         title: "Camera needs attention",
         problem: "AMS Access cannot confirm a working camera for this session.",
-        steps: winCamera
-          ? [
-              "Turn on “Camera access” and “Let desktop apps access your camera”.",
-              "Close Zoom, Meet, OBS, or any other app that may be using the camera, then run the camera test again.",
-            ]
-          : [
-              "Allow camera permission in your browser or system privacy settings.",
-              "Close Zoom, Meet, OBS, or any other app that may be using the camera.",
-              "Open Settings and run the camera test again.",
-            ],
+        steps: [
+          ...(cameraChosen
+            ? ["Connect the camera that you chose in Settings, or choose another one there."]
+            : []),
+          ...(winCamera
+            ? [
+                "Turn on “Camera access” and “Let desktop apps access your camera”.",
+                "Close Zoom, Meet, OBS, or any other app that may be using the camera, then run the camera test again.",
+              ]
+            : [
+                "Allow camera permission in your browser or system privacy settings.",
+                "Close Zoom, Meet, OBS, or any other app that may be using the camera.",
+                "Open Settings and run the camera test again.",
+              ]),
+        ],
         primaryLabel: winCamera ? "Open Windows camera settings" : "Open Settings",
         primaryAction: winCamera ? "privacy-camera" : "settings",
         details: [
           { label: "Device check", value: "Camera failed readiness" },
           { label: "Latest scan", value: lastScanned },
-          { label: "Suggested fix", value: "Permission or camera busy" },
+          {
+            label: "Suggested fix",
+            value: cameraChosen
+              ? "Connection, permission, or camera busy"
+              : "Permission or camera busy",
+          },
         ],
       };
     }
@@ -283,6 +296,7 @@ export function ResolveModal({
   checkKey,
   advisory,
   reported,
+  cameraChosen,
   theme,
   telemetry,
   onOpenSettings,
@@ -295,8 +309,8 @@ export function ResolveModal({
   const [checked, setChecked] = useState<{ passed: boolean; text: string } | null>(null);
   const c = getThemeColors(theme);
   const flow = useMemo(
-    () => (checkKey ? buildFlow(checkKey, telemetry, advisory, reported) : null),
-    [checkKey, telemetry, advisory, reported]
+    () => (checkKey ? buildFlow(checkKey, telemetry, advisory, reported, cameraChosen) : null),
+    [checkKey, telemetry, advisory, reported, cameraChosen]
   );
 
   if (!isOpen || !checkKey || !flow) return null;

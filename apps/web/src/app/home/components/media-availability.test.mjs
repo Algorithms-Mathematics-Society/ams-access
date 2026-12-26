@@ -784,3 +784,29 @@ test("Settings shows green Listening only for an unmuted microphone", () => {
   assert.match(componentSource, /color=\{micActive && !micMuted \? "green" : "gray"\}/);
   assert.match(componentSource, /variant=\{micActive && !micMuted \? "success" : "neutral"\}/);
 });
+
+test("the chosen camera is asked for exactly, and only the same one is shared", async (t) => {
+  const asked = [];
+  const answers = [];
+  fakeCamera(t, (constraints) => {
+    asked.push(constraints.video);
+    return new Promise((resolve) => answers.push(resolve));
+  });
+  const any = getBrowserMediaAvailability();
+  const usb = getBrowserMediaAvailability("usb-camera");
+  const again = getBrowserMediaAvailability("usb-camera");
+  await Promise.resolve();
+  assert.deepEqual(asked, [true, { deviceId: { exact: "usb-camera" } }]);
+  assert.equal(usb, again);
+  answers.forEach((answer) => answer({ getTracks: () => [] }));
+  await Promise.all([any, usb]);
+});
+
+function fakeCamera(t, getUserMedia) {
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { mediaDevices: { getUserMedia } },
+  });
+  t.after(() => Object.defineProperty(globalThis, "navigator", old));
+}

@@ -361,6 +361,24 @@ for (const [system, label, key, title, button] of [
     );
   });
 
+test("the camera guide names the chosen camera only when there is one", () => {
+  const { ResolveModal } = component("./ResolveModal.tsx");
+  const steps = (os, cameraChosen) =>
+    nodes(
+      ResolveModal({
+        ...{ isOpen: true, onClose() {}, checkKey: "camera", theme: "light", cameraChosen },
+        telemetry: { platform: { os, arch: "x", family: "f" } },
+      })
+    )
+      .filter((node) => node.type === "ListItem")
+      .map((node) => node.props.label.props.children);
+  const chosen = "Connect the camera that you chose in Settings, or choose another one there.";
+  for (const os of ["windows", "macos", "linux"]) {
+    assert.deepEqual(steps(os, true), [chosen, ...steps(os, false)]);
+    assert.ok(!steps(os, false).includes(chosen));
+  }
+});
+
 test("while the camera is still opening, what must be fixed is not called a warning", () => {
   const made = report("windows", { ...OBS, ...NO_CAMERA });
   const shown = home("windows", made, { camera: "checking" });

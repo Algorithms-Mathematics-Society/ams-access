@@ -99,6 +99,7 @@ import { approvalMessage, STORAGE_FULL_NOTE } from "./components/approval-feedba
 import { mergeResumeRequestIntoSession, startResumePolling } from "./components/resume-polling";
 import { dateTimeFormatter } from "@/lib/date-time-format";
 import { exitToHome } from "@/lib/exit-to-home";
+import { cameraSession } from "@/lib/camera-session";
 import { clearSetupHandoff } from "@/app/session/onboarding/setup-handoff";
 import {
   releaseWindowSetupAttempt,
@@ -664,21 +665,23 @@ export default function HomePage() {
     // Not awaited here: a slow camera must not hold up the checks that have
     // nothing to do with it. Setup scans with the camera open as well. Never rejects.
     let cameraAnswered = false;
-    const mediaRequest = getBrowserMediaAvailability().then((media) => {
-      cameraAnswered = true;
-      if (!isCancelled())
-        appendSecurityEvent(
-          "HARDWARE: Media availability camera=" +
-            (media.cameraAvailable ? "available" : "missing") +
-            ", microphone=" +
-            (media.microphoneAvailable === null
-              ? "not checked"
-              : media.microphoneAvailable
-                ? "available"
-                : "missing")
-        );
-      return media;
-    });
+    const mediaRequest = getBrowserMediaAvailability(cameraSession.preferredVideoDevice()).then(
+      (media) => {
+        cameraAnswered = true;
+        if (!isCancelled())
+          appendSecurityEvent(
+            "HARDWARE: Media availability camera=" +
+              (media.cameraAvailable ? "available" : "missing") +
+              ", microphone=" +
+              (media.microphoneAvailable === null
+                ? "not checked"
+                : media.microphoneAvailable
+                  ? "available"
+                  : "missing")
+          );
+        return media;
+      }
+    );
 
     try {
       const strict = Boolean(contestId);
@@ -1525,6 +1528,7 @@ export default function HomePage() {
           checkKey={activeResolveModal}
           advisory={!blocks(activeResolveModal)}
           reported={reported}
+          cameraChosen={cameraSession.preferredVideoDevice() !== null}
           theme={theme}
           telemetry={telemetryQuery}
           onOpenSettings={() => {
