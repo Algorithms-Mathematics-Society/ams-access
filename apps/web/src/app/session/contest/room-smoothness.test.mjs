@@ -77,3 +77,33 @@ test("Copy says so on the button itself, and the sample may be pasted", (t) => {
   t.mock.timers.tick(1400);
   assert.equal(button.textContent, "Copy");
 });
+
+/** Names of the properties that are a new function or object at each render. */
+const madeDuringRender = (name) => {
+  const [tag] = all(
+    client,
+    (n) => ts.isJsxSelfClosingElement(n) && n.tagName.getText(client) === name
+  );
+  assert.ok(tag, `${name} must be on screen`);
+  return tag.attributes.properties
+    .filter(ts.isJsxAttribute)
+    .filter((prop) => {
+      const value = prop.initializer?.expression;
+      return (
+        value &&
+        (ts.isArrowFunction(value) ||
+          ts.isObjectLiteralExpression(value) ||
+          ts.isArrayLiteralExpression(value) ||
+          ts.isJsxFragment(value) ||
+          ts.isJsxElement(value) ||
+          (ts.isCallExpression(value) && /\.map$/.test(value.expression.getText(client))))
+      );
+    })
+    .map((prop) => prop.name.getText(client));
+};
+
+test("a key does not draw the problem list: it is handed nothing new", () => {
+  assert.deepEqual(madeDuringRender("QuestionRail"), []);
+  // In a team round this is an object too, so it must be kept between renders.
+  assert.match(named(client, "teamPartLabels").getText(client), /= useMemo\(/);
+});

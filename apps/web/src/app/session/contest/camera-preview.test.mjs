@@ -204,7 +204,8 @@ test("camera toggle sits at the foot of the collapsed rail; voice keeps the stat
   assert.match(tile, /\(inLobby \|\| !sidebarCollapsed \|\| !cameraCollapsed\)/);
   assert.match(source, /toolbarTarget=\{voiceFooterTarget\}/);
   assert.match(source, /voiceTargetRef=\{setVoiceFooterTarget\}/);
-  assert.match(source, /onToggleCameraPreview=\{\(\) => setCameraCollapsed/);
+  assert.match(source, /onToggleCameraPreview=\{toggleCameraPreview\}/);
+  assert.match(source, /const toggleCameraPreview = useCallback\(\s*\(\) => setCameraCollapsed/);
 });
 
 test("lobby camera occupies its own region even after the workspace preview was collapsed", () => {

@@ -1166,6 +1166,17 @@ export default function ContestPageClient() {
   const [lockGraceActive, setLockGraceActive] = useState(false);
   const [lockGraceCountdown, setLockGraceCountdown] = useState(3);
   const [cameraCollapsed, setCameraCollapsed] = useState(true);
+  // The same functions at every render: the problem list is drawn only for news.
+  const toggleCameraPreview = useCallback(() => setCameraCollapsed((collapsed) => !collapsed), []);
+  // The reference overlay covers the assistant, so only one is open.
+  const toggleReference = useCallback(() => {
+    setAssistantOpen(false);
+    setReferenceOpen((open) => !open);
+  }, []);
+  const toggleAssistant = useCallback(() => {
+    setReferenceOpen(false);
+    setAssistantOpen((open) => !open);
+  }, []);
   const [faceGraceCountdown, setFaceGraceCountdown] = useState(5);
   const [faceGraceActive, setFaceGraceActive] = useState(false);
 
@@ -5818,11 +5829,18 @@ export default function ContestPageClient() {
   const inJudgeWorkspace = judgeWorkspaceAllowed(lobbyState, contest?.benchmarked === true);
   const teamPartReadOnly = inTeamWorkspace && !teamPartAccess(lobbyState, currentQId).editable;
   const teamSubmitBlock = inTeamWorkspace ? teamSubmissionBlock(lobbyState, currentQId) : null;
-  const teamPartLabels = inTeamWorkspace
-    ? Object.fromEntries(
-        questions.map((question) => [question.id, teamPartAccess(lobbyState, question.id).label])
-      )
-    : undefined;
+  const teamPartLabels = useMemo(
+    () =>
+      inTeamWorkspace
+        ? Object.fromEntries(
+            questions.map((question) => [
+              question.id,
+              teamPartAccess(lobbyState, question.id).label,
+            ])
+          )
+        : undefined,
+    [inTeamWorkspace, questions, lobbyState]
+  );
   const showRecoveryBanner =
     restoredFromDevice.includes(currentQId) && !dismissedRecoveryQuestions.includes(currentQId);
 
@@ -7059,18 +7077,11 @@ export default function ContestPageClient() {
                   acceptedQuestionCount={acceptedQuestionCount}
                   cameraPreviewAvailable={Boolean(cameraStream ?? cameraError)}
                   cameraPreviewVisible={!cameraCollapsed && Boolean(cameraStream ?? cameraError)}
-                  onToggleCameraPreview={() => setCameraCollapsed((collapsed) => !collapsed)}
+                  onToggleCameraPreview={toggleCameraPreview}
                   referenceOpen={referenceOpen}
-                  onToggleReference={() => {
-                    // The reference overlay covers the assistant, so only one is open.
-                    setAssistantOpen(false);
-                    setReferenceOpen((open) => !open);
-                  }}
+                  onToggleReference={toggleReference}
                   assistantOpen={assistantOpen}
-                  onToggleAssistant={() => {
-                    setReferenceOpen(false);
-                    setAssistantOpen((open) => !open);
-                  }}
+                  onToggleAssistant={toggleAssistant}
                 />
                 {assistantMounted && (
                   <AssistantPanel
