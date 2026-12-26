@@ -114,6 +114,8 @@ await runSuite({
       await photograph(group);
       const seen = await system.look(app);
       keepScreen(group, seen);
+      const { events } = await server.order();
+      writeFileSync(path.join(artefacts, `events-${group}.json`), JSON.stringify(events, null, 1));
       const stayed = await checks.run(`${group}.page`, () => {
         expect(stays(seen), `on the screen now: ${describe(seen)}`);
         return { address: seen.address, headings: headings(seen) };
