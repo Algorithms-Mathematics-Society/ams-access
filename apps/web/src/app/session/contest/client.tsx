@@ -108,6 +108,7 @@ import {
   type ObjectDetector,
 } from "@/lib/object-watch";
 import { loadBackgroundObjectDetector, ObjectMonitorLost } from "@/lib/object-watch-client";
+import { createDetectorHold, type DetectorHold } from "@/lib/detector-hold";
 import {
   createCameraRules,
   faceHidden,
@@ -5230,6 +5231,15 @@ export default function ContestPageClient() {
     return () => clearInterval(id);
   }, [cameraError, cameraStream, contestId, sessionId]);
 
+  const faceHoldRef = useRef<DetectorHold<PresenceDetector> | null>(null);
+  faceHoldRef.current ??= createDetectorHold(loadPresenceDetector, (d) => d.dispose?.());
+  const phoneHoldRef = useRef<DetectorHold<ObjectDetector> | null>(null);
+  phoneHoldRef.current ??= createDetectorHold(loadBackgroundObjectDetector, (d) => d.close?.());
+  const dropDetectors = useCallback(() => {
+    faceHoldRef.current?.drop();
+    phoneHoldRef.current?.drop();
+  }, []);
+
   // ── Periodic presence verification (every 5 s) ──────────────────────
   // Samples the live camera with BlazeFace and logs presence_ok /
   // face_missing / multiple_faces proctoring events (thumbnails only on
@@ -5241,6 +5251,7 @@ export default function ContestPageClient() {
   // for the invigilation timeline and nothing else.
   useEffect(() => {
     if (!cameraStream) {
+      if (sittingOverRef.current) dropDetectors();
       return;
     }
     let cancelled = false;
@@ -5249,6 +5260,10 @@ export default function ContestPageClient() {
     let detector: PresenceDetector | null = null;
     let objectDetector: ObjectDetector | null = null;
     let objectDetectorFailed = false;
+    // Whether each detector may serve the next stream: not one that loads, looks
+    // or failed when this stream went. Such a one is freed, and loaded anew.
+    let faceWell = true;
+    let phoneWell = true;
     // The look that is running; it answers whether a person is in the picture.
     let objectLook: Promise<boolean | null> | null = null;
     let lookAgain: ReturnType<typeof setTimeout> | undefined;
@@ -5303,13 +5318,11 @@ export default function ContestPageClient() {
         staffEvents.bad("phone", reason, { error: objectMonitorFailure(error) }, true);
       };
       try {
+        phoneWell = false;
         if (!objectDetector) {
           try {
-            const loaded = await loadBackgroundObjectDetector();
-            if (cancelled) {
-              loaded.close?.();
-              return null;
-            }
+            const loaded = await phoneHoldRef.current!.get();
+            if (cancelled) return null;
             objectDetector = loaded;
           } catch (error) {
             if (!cancelled) unavailable(error, "start_failed");
@@ -5317,13 +5330,17 @@ export default function ContestPageClient() {
           }
         }
         // Switched off while the detector was loading.
-        if (!cameraEnabledRef.current) return null;
+        if (!cameraEnabledRef.current) {
+          phoneWell = true;
+          return null;
+        }
         // Drawn fresh at the detector's own resolution rather than
         // reusing the 128px presence canvas, which is what kept
         // this from ever detecting anything.
         const startedAt = eventClock().ms;
         const drawn = drawForObjects(video, objectCanvas);
         const frame = drawn ? await sampleObjects(objectCanvas, objectDetector) : null;
+        phoneWell = true;
         if (cancelled || sittingOverRef.current) return null;
         if (!frame) return null;
         staffEvents.good("phone");
@@ -5366,13 +5383,11 @@ export default function ContestPageClient() {
     const mayNotLook = () => cancelled || !cameraEnabledRef.current;
 
     async function lookForFaces(objects: Promise<boolean | null> | null) {
+      faceWell = false;
       if (!detector && !detectorFailed) {
         try {
-          const loaded = await loadPresenceDetector();
-          if (cancelled) {
-            loaded.dispose?.();
-            return;
-          }
+          const loaded = await faceHoldRef.current!.get();
+          if (cancelled) return;
           detector = loaded;
         } catch {
           if (cancelled || sittingOverRef.current) return;
@@ -5380,7 +5395,11 @@ export default function ContestPageClient() {
           staffEvents.bad("face", "start_failed", {}, true);
         }
       }
-      if (!detector || mayNotLook()) return;
+      if (!detector) return;
+      if (mayNotLook()) {
+        faceWell = true;
+        return;
+      }
       let sample: Awaited<ReturnType<typeof samplePresence>>;
       try {
         sample = await samplePresence(video, detector, canvas);
@@ -5388,6 +5407,7 @@ export default function ContestPageClient() {
         if (!cancelled && !sittingOverRef.current) staffEvents.bad("face", "timed_out");
         return;
       }
+      faceWell = true;
       // Null: there was no picture. The camera check says so.
       if (!sample || mayNotLook()) return;
       // Somebody bent over their paper has no face for the camera but is
@@ -5463,13 +5483,14 @@ export default function ContestPageClient() {
       if (timer) clearTimeout(timer);
       clearTimeout(lookAgain);
       returnCameraVideo(video);
-      detector?.dispose?.();
-      detector = null;
-      objectDetector?.close?.();
-      objectDetector = null;
+      if (!faceWell) faceHoldRef.current?.drop();
+      if (!phoneWell) phoneHoldRef.current?.drop();
       setObjectHint(null);
     };
   }, [cameraStream, contestId]);
+
+  // After the effect above, so that its loop has stopped first.
+  useEffect(() => dropDetectors, [dropDetectors]);
 
   /**
    * Take one identity frame and send it, swallowing every failure.
