@@ -23,6 +23,9 @@ SETTINGS = {
     "all compiled before": {"JSC_useWasmLLInt": "0", "JSC_useOMGJIT": "0"},
     "compiled in the main thread": {"JSC_useConcurrentJIT": "0"},
 }
+# What the page was doing when a signal came, in the order of pagewatch.c. The first three have the gap.
+PLACES = ("wasm in the interpreter", "wasm compiled", "JavaScript in the interpreter", "JavaScript compiled",
+          "elsewhere in the engine", "waiting", "outside the engine")
 # How long the page did nothing else since it was last asked.
 FREEZE = """
 if (!window.labTicks) {
@@ -51,6 +54,8 @@ def counts():
             name, times = struct.unpack("16sl", raw[304 + 24 * k : 328 + 24 * k])
             if times:
                 whole["from " + (name.split(b"\0")[0].decode(errors="replace") or "itself")] += times
+        for name, times in zip(PLACES, struct.unpack("7l", raw[1400:1456])):
+            whole["at " + name] += times
         for number, times in enumerate(struct.unpack("65l", raw[880:1400])):
             if times:
                 whole[f"signal {number}"] += times
@@ -143,6 +148,23 @@ def add_up(folder):
               f"{sum(m.get('signals', 0) for m in last) / len(mine):.0f} | {sum(m.get('in the gap', 0) for m in last)} "
               f"({sum(m.get('in the gap, interpreter', 0) for m in last)}) | {rate} | "
               f"{freeze[len(freeze) // 2]}, at most {freeze[-1]} | {max(e['memory MB'] for e in mine)} |")  # fmt: skip
+    print("\nWhat the page was doing when they came, all entries. Only the first three can be hurt. Each interruption"
+          " is two signals, and the second finds the page waiting for it.\n")
+    print("| setting | when | signals | " + " | ".join(PLACES) + " | in the gap |")
+    print("|---" * (len(PLACES) + 4) + "|")
+    for name in SETTINGS:
+        for when in ("setup", "first minute", "later"):
+            sums = defaultdict(int)
+            for e in entries:
+                before = {}
+                for m in e["marks"] if e["setting"] == name else ():
+                    minute = m["what"].startswith("minute ") or m["what"] == "finished"
+                    part = "first minute" if m["what"] == "minute 1" else "later" if minute else "setup"
+                    for key in ("signals", "in the gap", *("at " + p for p in PLACES)):
+                        sums[key] += (m.get(key, 0) - before.get(key, 0)) if part == when else 0
+                    before = m
+            print(f"| {name} | {when} | {sums['signals']} | " + " | ".join(str(sums["at " + p]) for p in PLACES)
+                  + f" | {sums['in the gap']} |")  # fmt: skip
     who = defaultdict(int)
     for e in entries:
         for key, times in (e["marks"][-1] if e["marks"] else {}).items():

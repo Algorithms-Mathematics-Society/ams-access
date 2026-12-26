@@ -1,10 +1,12 @@
-/* Loaded into the page's process. Five things, all without changing what WebKit does:
+/* Loaded into the page's process. Six things, all without changing what WebKit does:
    - each access fault is written down before WebKit makes "Out of bounds memory access" of it
    - the signals with which WebKit stops a thread are counted (they are what a compiler thread sends)
    - so are those of them that came inside the two instructions `mov rsp, rbp; sub rsp, X`, with
      which the interpreters of WebKitGTK before 2.52 take their stack back after a call. In
      between, the stack pointer is above the variables of the function that runs, and the kernel
      writes the frame of the signal over them (all but the 128 bytes next to rbp)
+   - for each of these signals is noted what the main thread was doing (enum place). Only code that
+     has the gap can be hurt: both interpreters and the first compiler's WebAssembly
    - PROD=<microseconds> sends the main thread a harmless signal of our own that often. Its handler
      fills what lies under the stack pointer, so whoever still reads there gets rubbish
    - a page that stands still says where, when it is asked with SIGRTMIN+8 */
@@ -25,7 +27,10 @@
 #include <ucontext.h>
 #include <unistd.h>
 
-struct counts { long stops, stops_of_main, prods, faults, inside, where[2 * 16], in_engine; struct sender { char name[16]; long times; } senders[24]; long others[65]; };
+struct counts { long stops, stops_of_main, prods, faults, inside, where[2 * 16], in_engine; struct sender { char name[16]; long times; } senders[24]; long others[65], at[7]; };
+/* In this order in signals.py too. */
+enum place { WASM_INTERPRETED, WASM_COMPILED, JS_INTERPRETED, JS_COMPILED, IN_THE_ENGINE, WAITING, ELSEWHERE };
+static unsigned long interpreter, interpreter_end, compiled, compiled_end, stack_top;
 static unsigned long engine, engine_end;
 static struct counts none, *counts = &none;
 static struct sigaction segv, bus, stop;
@@ -86,6 +91,54 @@ static int find(struct dl_phdr_info *i, size_t size, void *data) {
   return 1;
 }
 
+/* The interpreters are the only part of the library that has the gap, so its first and its last
+   place tell where they lie. */
+static void find_the_interpreters(void) {
+  for (const unsigned char *c = (const unsigned char *)engine; c && (unsigned long)c + 6 < engine_end; c++) {
+    c = memchr(c, 0x48, engine_end - 6 - (unsigned long)c);
+    if (!c) return;
+    if (c[1] != 0x89 || c[2] != 0xec || (c[3] != 0x48 && c[3] != 0x4c) || c[4] != 0x29) continue;
+    if (!interpreter) interpreter = (unsigned long)c - 4096;
+    interpreter_end = (unsigned long)c + 4096;
+  }
+}
+
+/* The engine keeps all compiled code in one part of the memory, the only one that can be both
+   written and executed. Only calls that a signal handler may make. */
+static void find_the_compiled_code(void) {
+  static char text[1 << 20];
+  static int tries;
+  if (compiled || tries++ > 200) return;
+  int file = open("/proc/self/maps", O_RDONLY), n = 0, got;
+  while (file >= 0 && n < (int)sizeof text - 1 && (got = read(file, text + n, sizeof text - 1 - n)) > 0) n += got;
+  close(file);
+  text[n] = 0;
+  for (char *line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : 0) {
+    char *end, *space = strchr(line, ' ');
+    if (!space || strncmp(space, " rwx", 4)) continue;
+    unsigned long from = strtoul(line, &end, 16), to = strtoul(end + 1, 0, 16);
+    if (!compiled) compiled = from;
+    compiled_end = to;
+  }
+}
+
+static enum place place(ucontext_t *u) {
+  unsigned long ip = u->uc_mcontext.gregs[REG_RIP], bp = u->uc_mcontext.gregs[REG_RBP];
+  int here = ip >= interpreter && ip < interpreter_end;
+  if (!here && !(ip >= compiled && ip < compiled_end))
+    /* At a syscall instruction or just behind it: it waits for the system. */
+    return ip >= engine && ip < engine_end                   ? IN_THE_ENGINE
+           : !memcmp((const char *)ip - 2, "\x0f\x05", 2) ||
+                   !memcmp((const char *)ip, "\x0f\x05", 2) ? WAITING
+                                                            : ELSEWHERE;
+  /* The fourth word of a frame says whose it is. WebAssembly's is a pointer with the mark 3
+     (JSValue::NativeCalleeTag). */
+  unsigned long top = u->uc_mcontext.gregs[REG_RSP] - 4096, whose = 0;
+  if (!(bp & 7) && bp > top && bp + 32 < stack_top) whose = ((unsigned long *)bp)[3];
+  int wasm = (whose & 0xfffe000000000007ul) == 3;
+  return here ? (wasm ? WASM_INTERPRETED : JS_INTERPRETED) : wasm ? WASM_COMPILED : JS_COMPILED;
+}
+
 static void look_inside(ucontext_t *u) {
   unsigned long ip = u->uc_mcontext.gregs[REG_RIP], bp = u->uc_mcontext.gregs[REG_RBP];
   if ((unsigned long)u->uc_mcontext.gregs[REG_RSP] != bp || bp - ip < 4096) return;
@@ -125,7 +178,11 @@ static void other(int s, siginfo_t *info, void *context) {
 
 static void stopped(int s, siginfo_t *info, void *context) {
   __sync_fetch_and_add(&counts->stops, 1);
-  if (syscall(SYS_gettid) == getpid()) __sync_fetch_and_add(&counts->stops_of_main, 1);
+  if (syscall(SYS_gettid) == getpid()) {
+    __sync_fetch_and_add(&counts->stops_of_main, 1);
+    find_the_compiled_code();
+    counts->at[place(context)]++;
+  }
   look_inside(context);
   hand_on(&stop, s, info, context);
 }
@@ -165,6 +222,8 @@ int sigaction(int s, const struct sigaction *new, struct sigaction *old) {
 __attribute__((constructor)) static void start(void) {
   if (!in_page()) return;
   dl_iterate_phdr(find, 0);
+  find_the_interpreters();
+  stack_top = (unsigned long)__builtin_frame_address(0) + (1 << 16);
   main_thread = pthread_self();
   if (!real) real = dlsym(RTLD_NEXT, "sigaction");
   char name[64];
