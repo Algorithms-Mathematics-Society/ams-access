@@ -8,6 +8,7 @@ import { assertSetupAuthorization } from "./setup-authorization.ts";
 import { entryProgressLabel } from "./entry-progress.ts";
 import { supportsNativeTeamPlatform } from "../../../lib/team-platform.ts";
 
+import { entrySteps } from "./setup-source.mjs";
 import {
   EntryCancelledError,
   EntryTimeoutError,
@@ -34,9 +35,13 @@ function visit(node) {
 visit(ast);
 assert.ok(callbackNode, "test must execute the real finalizeSecureStart callback");
 const callbackCode = ts
-  .transpileModule(`(${callbackNode.getText(ast)})`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  })
+  .transpileModule(
+    `(() => { ${entrySteps()}
+return ${callbackNode.getText(ast)}; })()`,
+    {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }
+  )
   .outputText.trim()
   .replace(/;$/, "");
 
@@ -347,24 +352,13 @@ test("real final entry awaits recorder binding before network lockdown can emit 
   const recorder = callbackCode.indexOf(
     'await attempts.runAdvisory(attempt, "event recorder setup"'
   );
-  const lockdown = callbackCode.indexOf('"enable_network_lockdown"', recorder);
+  const lockdown = callbackCode.indexOf("await engageNetworkProtection(", recorder);
   assert.ok(recorder >= 0, "event recorder setup must be awaited");
   assert.ok(lockdown > recorder, "network lockdown must start after the bounded recorder binding");
 });
 
-async function lockdownWithoutAnswer(devicePlatform) {
-  let step;
-  function find(node) {
-    if (
-      ts.isTryStatement(node) &&
-      node.tryBlock.getText(ast).includes('"enable_network_lockdown"') &&
-      node.tryBlock.getText(ast).includes("timed out after 8s")
-    )
-      step = node;
-    ts.forEachChild(node, find);
-  }
-  find(callbackNode);
-  assert.ok(step, "test must run the real network lockdown step");
+async function lockdownWithoutAnswer(platform) {
+  let result;
   const time = fakeClock();
   const attempts = createEntryAttemptController(time.clock);
   attempts.activate();
@@ -372,10 +366,13 @@ async function lockdownWithoutAnswer(devicePlatform) {
   const context = {
     attempts,
     attempt: attempts.begin(),
-    devicePlatform,
+    platform,
     EntryCancelledError,
     getNetworkLockdownAllowlistHost: () => "api.invalid",
-    tauriBridge: {
+    decideNetworkLockdown: (input) => (result = input) && { eventKind: "e", detail: "" },
+    isGatingRelaxed: () => false,
+    invoke: async () => {},
+    bridge: {
       core: {
         invoke(command, args) {
           calls.push([command, args?.keepTrying]);
@@ -384,18 +381,18 @@ async function lockdownWithoutAnswer(devicePlatform) {
       },
     },
   };
-  const code = ts.transpileModule(step.getText(ast), {
+  const code = ts.transpileModule(entrySteps(), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const done = new Function(
     ...Object.keys(context),
-    `return (async () => { let engaged = false, lockdownError = null; ${code} return { engaged, lockdownError }; })()`
+    `${code} return engageNetworkProtection(attempts, attempt, bridge, platform);`
   )(...Object.values(context));
   await flush();
   time.fire(8000);
-  const result = await done;
+  await done;
   assert.equal(result.engaged, false);
-  assert.match(result.lockdownError, /timed out/);
+  assert.match(result.error, /timed out/);
   return calls.slice(1);
 }
 

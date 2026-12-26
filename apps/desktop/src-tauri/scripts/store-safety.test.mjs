@@ -57,13 +57,16 @@ test("a Store package has no updater of its own", async () => {
 });
 
 test("release lockdown adds the native reviewed relay in every platform branch", async () => {
-  const [desktop, linux, allowlist, onboarding, macos] = await Promise.all([
+  const setup = "apps/web/src/app/session/onboarding";
+  const [desktop, linux, allowlist, macos, ...entry] = await Promise.all([
     read("apps/desktop/src-tauri/src/lib.rs"),
     read("apps/desktop/src-tauri/src/linux_allowlist.rs"),
     read("apps/desktop/src-tauri/src/network_allowlist.rs"),
-    read("apps/web/src/app/session/onboarding/page.tsx"),
     read("packages/platform-rs/src/macos/allowlist.rs"),
+    read(`${setup}/page.tsx`),
+    read(`${setup}/entry-network.ts`),
   ]);
+  const onboarding = entry.join("\n");
   assert.match(desktop, /^mod network_allowlist;/m);
   const enable = desktop.slice(
     desktop.indexOf("async fn enable_network_lockdown("),

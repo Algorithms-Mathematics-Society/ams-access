@@ -937,7 +937,7 @@ test("setup records each incident once, through the proctoring stream", () => {
     assert.doesNotMatch(text, /"log_violation"/, name);
   // The network gate's one record still says when it is a violation.
   assert.match(
-    page,
+    readFileSync(new URL("entry-network.ts", dir), "utf8"),
     /kind: gate\.eventKind,[\s\S]{0,300}\.\.\.\(gate\.violation && \{ severity: "warning" \}\)/
   );
   assert.equal(page.match(/kind: "lockdown_failed"/g)?.length, 1);
