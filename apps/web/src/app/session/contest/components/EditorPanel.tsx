@@ -511,8 +511,9 @@ export function EditorPanel({
             }
             isDisabled={submitDisabled}
             onClick={handleSubmitSolution}
-            // Room for "Submitting" and "Judging…", so that the buttons beside it stay in place.
-            style={{ minWidth: "calc(var(--spacing-10) * 3 + var(--spacing-1))" }}
+            // Room for "Submitting" and "Judging…", so that the buttons beside it stay in place:
+            // icon, gap and padding, and the word, which grows with the size of the text.
+            style={{ minWidth: "calc(var(--spacing-12) + 4.75rem)" }}
             // A held key repeats the click; a repeat is not a decision.
             onKeyDown={(event: { repeat: boolean; key: string; preventDefault: () => void }) => {
               if (event.repeat && (event.key === "Enter" || event.key === " "))

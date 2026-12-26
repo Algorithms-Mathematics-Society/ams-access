@@ -236,8 +236,8 @@ test("the submit button keeps its width through a submission", () => {
     h.render({ submitButton: deriveSubmitButton({ ...state, ...change }) });
     return [h.submit().props.label, h.submit().props.style?.minWidth];
   });
-  const [[, width]] = widths;
-  assert.ok(width, "no width is kept");
+  // 48 px of icon, gap and padding, and "Submitting" in the size of the text: 124 px at 100 %.
+  const width = "calc(var(--spacing-12) + 4.75rem)";
   assert.deepEqual(widths, [
     ["Submit", width],
     ["Submitting", width],

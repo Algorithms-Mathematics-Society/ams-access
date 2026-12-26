@@ -177,9 +177,19 @@ test("the list loads in the frame of a contest, and only its words are read out"
     ["Loading your contests", "Checking the latest schedule."]
   );
 
-  const shapes = (some) => some.filter((n) => n.type === "Skeleton").length;
+  const shapes = (some) => some.filter((n) => n.type === "Skeleton");
   const unread = inside.filter((n) => n.props?.["aria-hidden"] === "true").flatMap(all);
-  assert.ok(shapes(unread) > 0);
-  assert.equal(shapes(unread), shapes(nodes), "a gray shape is read out");
+  assert.equal(shapes(unread).length, shapes(nodes).length, "a gray shape is read out");
+  // Three columns, the line of the details, the button: together as high as the card.
+  assert.deepEqual(
+    shapes(unread).map((n) => [n.props.width, n.props.height]),
+    [
+      [undefined, "var(--spacing-10)"],
+      [undefined, "var(--spacing-10)"],
+      [undefined, "var(--spacing-10)"],
+      ["30%", "var(--spacing-4)"],
+      ["7rem", "var(--spacing-8)"],
+    ]
+  );
   assert.equal(unread.includes(words), false, "the words are not read out");
 });
