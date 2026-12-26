@@ -8,6 +8,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { useEffect, useRef, useState } from "react";
 import type { FaceReviewContext } from "../../face-review";
 import { lumaStats, decideCapture, settlingMessage } from "../../face-frame";
+import { faceQuality, insideGuide, moveIntoGuide } from "../../face-position";
 import { cameraSession } from "@/lib/camera-session";
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
 import { revealFailure, StageHeader } from "../ui";
@@ -120,6 +121,8 @@ function FaceCalibrationAttempt({
   const keypointsRef = useRef<FaceKeypointLike[] | null>(null);
   const smooth = useRef({ cx: 0.5, cy: 0.5, w: 0.0, h: 0.0 });
   const poseRef = useRef({ yaw: 0, pitch: 0, roll: 0 });
+  /** What a face outside the guide has to do; null when no face was found. */
+  const outsideRef = useRef<string | null>(null);
   const lastDetectMs = useRef(0);
   const holdMsRef = useRef(0);
   const facePresentRef = useRef(false);
@@ -447,19 +450,6 @@ function FaceCalibrationAttempt({
     return { yaw, pitch, roll };
   }
 
-  function isInsideGuide(box: { cx: number; cy: number; w: number; h: number }) {
-    const gx = 0.5;
-    const gy = 0.48;
-    const rx = 0.22;
-    const ry = 0.37;
-    const dx = 1 - box.cx - gx;
-    const dy = box.cy - gy;
-
-    const centerInside = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.8;
-    const sizeOk = box.w >= 0.1 && box.w <= 0.72 && box.h >= 0.12 && box.h <= 0.92;
-    return centerInside && sizeOk;
-  }
-
   function getPoseLabel(pose: { yaw: number }) {
     if (Math.abs(pose.yaw) <= 22) return "LOOKING FORWARD";
     return "LOOK STRAIGHT AT THE CAMERA";
@@ -694,22 +684,6 @@ function FaceCalibrationAttempt({
     let prevGuidance = "";
     let prevPoseLabel = "";
 
-    function getQuality(s: typeof smooth.current, pose: typeof poseRef.current) {
-      if (s.w < 0.1) return { ok: false, hint: "Move a bit closer" };
-      if (s.w > 0.72) return { ok: false, hint: "Step back a little" };
-      if (Math.abs(pose.roll) > 30) return { ok: false, hint: "Keep your head level" };
-      if (pose.pitch < -30) return { ok: false, hint: "Tilt your head down slightly" };
-      if (pose.pitch > 30) return { ok: false, hint: "Lift your chin slightly" };
-
-      const sx = 1 - s.cx;
-      if (sx < 0.18) return { ok: false, hint: "Move your face right" };
-      if (sx > 0.82) return { ok: false, hint: "Move your face left" };
-      if (s.cy < 0.12) return { ok: false, hint: "Move your face down" };
-      if (s.cy > 0.88) return { ok: false, hint: "Move your face up" };
-      if (Math.abs(pose.yaw) > 22) return { ok: false, hint: "Look straight at the camera" };
-      return { ok: true, hint: "Hold still..." };
-    }
-
     function processDetection(video: HTMLVideoElement) {
       const det = detectorRef.current;
       const dc = detectCanvasRef.current;
@@ -755,7 +729,8 @@ function FaceCalibrationAttempt({
               w: Math.abs(x2 - x1) / sourceWidth,
               h: Math.abs(y2 - y1) / sourceHeight,
             };
-            if (isInsideGuide(raw)) {
+            outsideRef.current = insideGuide(raw) ? null : moveIntoGuide(raw);
+            if (outsideRef.current === null) {
               const s = smooth.current;
               if (!facePresentRef.current) {
                 s.cx = raw.cx;
@@ -781,13 +756,18 @@ function FaceCalibrationAttempt({
               smooth.current.h *= 0.8;
             }
           } else {
+            outsideRef.current = null;
             facePresentRef.current = false;
             keypointsRef.current = null;
             smooth.current.w *= 0.92;
             smooth.current.h *= 0.92;
           }
 
-          const { ok, hint } = getQuality(smooth.current, poseRef.current);
+          const quality = faceQuality(smooth.current, poseRef.current);
+          const ok = quality.ok;
+          const hint = facePresentRef.current
+            ? quality.hint
+            : (outsideRef.current ?? "Please come back into frame");
           qualityOkRef.current = facePresentRef.current && ok;
           const nextPoseLabel = facePresentRef.current ? getPoseLabel(poseRef.current) : "SCANNING";
 
@@ -799,7 +779,8 @@ function FaceCalibrationAttempt({
           ) {
             prevFP = facePresentRef.current;
             prevQK = ok;
-            prevGuidance = hint;
+            // A face that left during a capture is told so when the capture ends.
+            prevGuidance = capturingRef.current && !facePresentRef.current ? "" : hint;
             prevPoseLabel = nextPoseLabel;
             setFacePresent(facePresentRef.current);
             setQualityOk(qualityOkRef.current);
@@ -810,7 +791,7 @@ function FaceCalibrationAttempt({
               setScanState("ready");
               setTrackingLost(true);
               setPoseLabel("SCANNING");
-              setGuidance("Please come back into frame");
+              setGuidance(hint);
             } else {
               setScanState(qualityOkRef.current ? "tracking" : "ready");
               setTrackingLost(false);
