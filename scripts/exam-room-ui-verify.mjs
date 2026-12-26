@@ -428,12 +428,12 @@ const sum = (numbers) => numbers.reduce((total, n) => total + n, 0);
  */
 const WORK = {
   commitsPerKey: 1.5,
-  componentsPerKey: 345,
+  componentsPerKey: 165,
   layoutsPerKey: 5,
-  roomDrawsPerQuietMinute: 13,
+  roomDrawsPerQuietMinute: 3,
 };
-/** A draw of this many components is one of the whole room (about 240 to 350). */
-const WHOLE_ROOM = 150;
+/** A draw of this many components is one of the whole room (about 150 to 200; the clock alone: 7). */
+const WHOLE_ROOM = 100;
 
 const SCENES = [
   {
