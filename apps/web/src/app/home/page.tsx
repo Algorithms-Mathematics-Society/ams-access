@@ -7,9 +7,10 @@ import { useRouter } from "next/navigation";
 
 import {
   applyOrganizerOverrides,
+  collectDeviceState,
+  evaluateSessionReadiness,
   fetchOrganizerOverrides,
   invoke,
-  runSessionReadiness,
   sessionPolicy,
 } from "@ams/api-client";
 import { clearQueryCache, useApiQuery } from "@/lib/api-client";
@@ -104,6 +105,7 @@ import {
 } from "@/app/session/onboarding/setup-authorization";
 import { deriveContestantReadiness } from "./components/readiness-context";
 import { CHECK_KINDS, checkBlocksEntry } from "./components/readiness-blocking";
+import { CHECKING_ROWS, mergeScanRows } from "./components/readiness-rows";
 import { readinessFindings } from "./components/readiness-advisories";
 import { flushNativeEvents } from "@/lib/native-events";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
@@ -260,15 +262,7 @@ export default function HomePage() {
   // Invalidate responses that started before sign-out or this Home visit ended.
   const recoveryEpochRef = useRef(0);
   const scanGenerationRef = useRef(0);
-  const [readiness, setReadiness] = useState<ReadinessState>({
-    camera: "checking",
-    mic: "checking",
-    network: "checking",
-    networkLockdown: "checking",
-    keyboard: "checking",
-    restrictedApps: "checking",
-    platform: "checking",
-  });
+  const [readiness, setReadiness] = useState<ReadinessState>(CHECKING_ROWS);
   const [readinessReport, setReadinessReport] = useState<
     import("@ams/api-client").ReadinessReport | null
   >(null);
@@ -649,30 +643,29 @@ export default function HomePage() {
 
     if (!isCancelled()) {
       setReadinessReport(null);
-      setReadiness({
-        camera: "checking",
-        mic: "checking",
-        network: "checking",
-        networkLockdown: "checking",
-        keyboard: "checking",
-        restrictedApps: "checking",
-        platform: "checking",
-      });
+      setReadiness(CHECKING_ROWS);
       appendSecurityEvent("READINESS: Local integrity scan started");
     }
 
-    const media = await getBrowserMediaAvailability();
-    if (isCancelled()) return;
-    appendSecurityEvent(
-      "HARDWARE: Media availability camera=" +
-        (media.cameraAvailable ? "available" : "missing") +
-        ", microphone=" +
-        (media.microphoneAvailable === null
-          ? "not checked"
-          : media.microphoneAvailable
-            ? "available"
-            : "missing")
-    );
+    const startedAt = performance.now();
+    // Not awaited here: a slow camera must not hold up the checks that have
+    // nothing to do with it. Setup scans with the camera open as well. Never rejects.
+    let cameraAnswered = false;
+    const mediaRequest = getBrowserMediaAvailability().then((media) => {
+      cameraAnswered = true;
+      if (!isCancelled())
+        appendSecurityEvent(
+          "HARDWARE: Media availability camera=" +
+            (media.cameraAvailable ? "available" : "missing") +
+            ", microphone=" +
+            (media.microphoneAvailable === null
+              ? "not checked"
+              : media.microphoneAvailable
+                ? "available"
+                : "missing")
+        );
+      return media;
+    });
 
     try {
       const strict = Boolean(contestId);
@@ -723,7 +716,12 @@ export default function HomePage() {
         }).catch(() => {});
       }
 
-      const report = await runSessionReadiness({
+      // macOS asks for the camera and for Accessibility in windows of its own:
+      // one after the other. The Store build of Windows may ask as well, and
+      // where the system is not known nobody can say.
+      if (!devicePlatform || /^(macos|windows_msix)/i.test(devicePlatform)) await mediaRequest;
+      if (isCancelled()) return;
+      const deviceState = await collectDeviceState({
         // Run it. Skipping the probe did not make network readiness advisory,
         // the policy already does that: it only meant the check had no result,
         // which the report then recorded as a failure and the log printed as
@@ -731,27 +729,56 @@ export default function HomePage() {
         // must not *block*, not that it must not be *measured*.
         networkHost: getNetworkProbeHost(),
         apiUrl: API_URL,
-        contestId: contestId ?? null,
-        deviceId,
-        cameraAvailable: media.cameraAvailable,
-        microphoneAvailable: media.microphoneAvailable,
         activateKeyboard: true,
-        policy,
       });
+      if (isCancelled()) return;
+      const measuredAt = lastScannedAtRef.current;
+      const evaluate = (camera: boolean | null, microphone: boolean | null) =>
+        evaluateSessionReadiness({
+          policy,
+          contestId: contestId ?? null,
+          deviceId,
+          deviceState: {
+            ...deviceState,
+            camera_available: camera,
+            microphone_available: microphone,
+          },
+        });
+      if (!cameraAnswered) {
+        const first = await evaluate(null, null);
+        if (isCancelled()) return;
+        // With its report: the rows alone would call "Must fix" a warning. The
+        // camera row keeps Home at "Checking" until the whole is judged.
+        setReadinessReport(first);
+        setReadiness((now) =>
+          mergeScanRows(CHECKING_ROWS, now, { ...readinessFromReport(first), camera: "checking" })
+        );
+      }
+      const media = await mediaRequest;
+      if (isCancelled()) return;
+      const report = await evaluate(media.cameraAvailable, media.microphoneAvailable);
       if (isCancelled()) return;
       setReadinessReport(report);
       // No network override any more. It was there because the probe above was
       // skipped, so the honest value would have been a red that meant nothing;
       // now the probe runs, the real result is the right thing to show, and
       // "advisory" is expressed by the status being `warn` rather than `fail`.
-      setReadiness({
-        ...readinessFromReport(report),
-      });
+      const rows = readinessFromReport(report);
+      // While the camera was opening, a guide or Settings may have looked again.
+      const newer = lastScannedAtRef.current !== measuredAt;
+      setReadiness((now) =>
+        mergeScanRows(
+          CHECKING_ROWS,
+          now,
+          newer ? { ...rows, network: now.network, restrictedApps: now.restrictedApps } : rows
+        )
+      );
       appendSecurityEvent(
         "READINESS: Policy report " +
           report.decision.toUpperCase() +
           " for " +
-          (strict ? "contest preflight" : "hub baseline")
+          (strict ? "contest preflight" : "hub baseline") +
+          ` (${Math.round(performance.now() - startedAt)} ms)`
       );
     } catch (error) {
       if (isCancelled()) return;
@@ -764,7 +791,9 @@ export default function HomePage() {
       // rather than fail, and saying "fix 4 required checks" about probes that
       // cannot run there is advice nobody can act on.
       const native = nativeCheckFallback(hasNativeBridge());
-      setReadiness({
+      const media = await mediaRequest;
+      if (isCancelled()) return;
+      const measured: ReadinessState = {
         camera: media.cameraAvailable ? "ok" : "fail",
         mic:
           media.microphoneAvailable === null
@@ -780,7 +809,8 @@ export default function HomePage() {
         keyboard: native,
         restrictedApps: native,
         platform: native,
-      });
+      };
+      setReadiness((now) => mergeScanRows(CHECKING_ROWS, now, measured));
       appendSecurityEvent("READINESS: Local integrity scan failed", "error");
     }
   }

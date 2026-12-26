@@ -360,6 +360,14 @@ for (const [system, label, key, title, button] of [
     );
   });
 
+test("while the camera is still opening, what must be fixed is not called a warning", () => {
+  const made = report("windows", { ...OBS, ...NO_CAMERA });
+  const shown = home("windows", made, { camera: "checking" });
+  assert.deepEqual([shown.mustFix, shown.warned], [["Restricted apps"], []]);
+  assert.equal(shown.message, "Checking your device...", "and nothing says ready");
+  assert.equal(shown.says.Camera, "Camera: Checking...");
+});
+
 test("all well", () => {
   for (const platform of ["windows", "macos", "linux"]) {
     const shown = home(platform, report(platform, {}));
