@@ -2,7 +2,7 @@
 
 import threading
 
-from e2e import desktop, network
+from e2e import candidate, desktop, network
 from e2e.waiting import until
 from e2e.webdriver import WebDriverError
 
@@ -45,6 +45,22 @@ def scenario_second_start_is_refused(bench):
         until(lambda: second.poll() is not None, "the second copy to end")
     bench.check("the first copy is untouched", desktop.app_pids(), first)
     bench.check("the first copy still answers", page.invoke("is_lockdown_engaged"), {"ok": False})
+
+
+def scenario_page_process_ends_on_home(bench):
+    """See scenario_page_process_ends_in_the_exam."""
+
+    def contests_asked():
+        asked = [request["path"] for request in network.exam_server()["requests"]]
+        return asked.count("/participant/contests")
+
+    with bench.step("the candidate is on Home"):
+        candidate.sign_in(bench.open_app())
+    with bench.step("the page's process ends, and Home is there again, signed in"):
+        before = contests_asked()
+        desktop.kill_page()
+        until(lambda: contests_asked() > before, "Home to ask for the contests")
+    bench.check("nothing is locked", desktop.app_window()["state"], [])
 
 
 # The face and phone checks call WebAssembly functions with many arguments while the

@@ -9,10 +9,12 @@ from contextlib import ExitStack
 from e2e import candidate, computer, desktop, lab, network
 from e2e.exam_api import PRINTED
 from e2e.waiting import until
+from e2e.webdriver import button_xpath
 
 CODE = "int main() { return 42; }"
 FORMULA = "//*[contains(@class,'katex-html')]"
 AUTOSAVE = 45  # The workspace sends its draft every 30 s.
+SUBMIT = "//button[starts-with(@aria-label, 'Submit') and contains(@aria-label, 'scoring')]"
 
 
 def only_session():
@@ -48,7 +50,7 @@ def scenario_whole_round(bench):
         candidate.write_code(page, CODE)
         until(lambda: saved_source() == CODE, "the draft on the exam server", AUTOSAVE)
     with bench.step("a submission gets its verdict"):
-        page.click("//button[starts-with(@aria-label, 'Submit') and contains(@aria-label, 'scoring')]")
+        page.click(SUBMIT)
         until(lambda: network.exam_server()["submissions"], "the submission")
         page.sees("Accepted")
     with bench.step("another problem opens"):
@@ -414,3 +416,122 @@ def scenario_crash_in_the_exam(bench):
         until(lambda: CODE in candidate.code_on_screen(page), "the code in the editor", 60)
     bench.check("there is still one session", len(network.exam_server()["sessions"]), 1)
     bench.check("only the exam is reachable", network.reachability(), network.LOCKED)
+
+
+def scenario_page_process_ends_in_the_exam(bench):
+    """The web engine has a fault. The app lives on, full screen and locked, and has to
+    load the page again: nobody could get out of a dead one. The driver loses its
+    session with the page, so the rest is done with the keyboard and the mouse."""
+    more = " // and it goes on"
+    with bench.step("the candidate is writing code in the exam"):
+        page = bench.open_app()
+        candidate.sign_in(page)
+        reach_contest(bench, page)
+        candidate.write_code(page, CODE)
+        until(lambda: saved_source() == CODE, "the draft on the exam server", AUTOSAVE)
+    with bench.step("the page's process ends with a submission on its way"):
+        network.exam_server(holds={"submissions": "answer"})
+        page.click(SUBMIT)
+        until(lambda: network.exam_server()["submissions"], "the submission")
+        desktop.kill_page()
+    with bench.step("and once more while the page loads"):
+        until(desktop.page_pids, "the new process", every=0.02)
+        time.sleep(0.5)
+        until_loaded_after(end_the_page())
+    bench.check("the exam is still locked", network.reachability(), network.LOCKED)
+    with bench.step("the candidate goes on with the same code"):
+        time.sleep(10)
+        desktop.click(1200, 300)
+        desktop.press_keys("ctrl+End")
+        desktop.type_words(more)
+        until(lambda: saved_source() == CODE + more, "both parts on the exam server", AUTOSAVE)
+    with bench.step("after the fourth time it is not loaded again by itself"):
+        until_loaded_after(end_the_page())
+        loads = end_the_page()
+        time.sleep(15)
+        assert page_loads() == loads, "it was"
+        bench.desktop.screenshot(bench.folder / "notice.png")
+        assert network.reachability() == network.LOCKED, "the lockdown went"
+    with bench.step("the button of the notice opens the exam again"):
+        desktop.press_keys("Return")
+        until_loaded_after(loads)
+    report = network.exam_server()
+    bench.check("there is still one session", len(report["sessions"]), 1)
+    bench.check("the submission counts once", [len(sent) for sent in report["submissions"].values()], [1])
+    ends = [e["evidence"] for e in report["events"] if e["kind"] == "presence_monitor_unavailable"]
+    told = [(one.get("cause"), one.get("reason"), one.get("count")) for one in ends]
+    bench.check("staff can read about it", told, [("exam_page_restarted", "crashed", n) for n in (1, 2, 3, 4)])
+
+
+def scenario_page_process_ends_before_the_server_knows(bench):
+    """What was on its way and never arrived is neither lost nor done twice."""
+
+    def submissions():
+        return [len(sent) for sent in network.exam_server()["submissions"].values()]
+
+    def ask_to_finish():
+        """Returns once the request is on its way, and held up."""
+        before = len(network.exam_server()["held"])
+        desktop.click(*review)
+        time.sleep(1.5)
+        desktop.click(*finish_and_exit)
+        until(lambda: len(network.exam_server()["held"]) > before, "the finish to be sent")
+
+    with bench.step("the candidate has code in the exam"):
+        page = bench.open_app()
+        candidate.sign_in(page)
+        reach_contest(bench, page)
+        candidate.write_code(page, CODE)
+        until(lambda: saved_source() == CODE, "the draft on the exam server", AUTOSAVE)
+        # Without the driver, which the first end takes away, only places are left.
+        submit, review = page.middle(SUBMIT), page.middle(button_xpath("Review and finish contest"))
+        page.press_button("Review and finish contest")
+        finish_and_exit = page.middle(button_xpath("Finish and exit"))
+        page.press("Escape")
+    with bench.step("the page's process ends with a submission that never arrives"):
+        network.exam_server(holds={"submissions": "request"})
+        page.click(SUBMIT)
+        until(lambda: network.exam_server()["held"], "the submission to be sent")
+        until_loaded_after(end_the_page())
+        time.sleep(8)
+        bench.desktop.screenshot(bench.folder / "after-the-submission.png")
+    bench.check("nothing was submitted", submissions(), [])
+    with bench.step("the candidate submits again"):
+        network.exam_server(holds={})
+        desktop.click(*submit)
+        until(submissions, "the submission")
+    with bench.step("the page's process ends with a finish that never arrives"):
+        network.exam_server(holds={"finish": "request"})
+        ask_to_finish()
+        until_loaded_after(end_the_page())
+        time.sleep(8)
+    bench.check("the exam goes on", only_session()["status"], "active")
+    with bench.step("the candidate finishes again, and the page's process ends before the answer"):
+        network.exam_server(holds={"finish": "answer"})
+        ask_to_finish()
+        until(lambda: only_session()["status"] == "submitted", "the finish")
+        desktop.kill_page()
+    with bench.step("the computer is given back"):
+        until(is_open, "the network of before", 60)
+        until(lambda: desktop.app_window()["state"] == [], "a normal window")
+        bench.desktop.screenshot(bench.folder / "after-the-finish.png")
+    bench.check("the submission counts once", submissions(), [1])
+
+
+def end_the_page():
+    """Returns how often the page had been loaded before."""
+    loads = page_loads()
+    desktop.kill_page()
+    assert network.reachability() == network.LOCKED, "the lockdown went with the page"
+    assert "FULLSCREEN" in desktop.app_window()["state"]
+    return loads
+
+
+def until_loaded_after(loads):
+    until(lambda: page_loads() > loads, "the exam page to load again", 60)
+
+
+def page_loads():
+    """The room asks for its session once each time it is loaded."""
+    asked = [(r["method"], shape(r["path"])) for r in network.exam_server()["requests"]]
+    return asked.count(("POST", "/participant/sessions"))

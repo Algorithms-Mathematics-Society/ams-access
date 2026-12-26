@@ -121,6 +121,11 @@ class Page:
 
         return until(standing_still, f"element {xpath}, at rest", seconds)
 
+    def middle(self, xpath, seconds=20):
+        """Where it is, for the mouse of the desktop: the exam fills the whole screen."""
+        place = self._send("GET", f"/element/{self._at_rest(xpath, seconds)}/rect")
+        return place["x"] + place["width"] / 2, place["y"] + place["height"] / 2
+
     def press_button(self, label, seconds=20):
         self.click(button_xpath(label), seconds)
 
