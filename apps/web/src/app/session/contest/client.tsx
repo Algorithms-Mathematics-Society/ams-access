@@ -6354,9 +6354,17 @@ export default function ContestPageClient() {
         (sub) => sub.status === "QUEUED" || sub.status === "RUNNING"
       );
       const hasAttempt = attempts.length > 0;
-      const isActiveUnsaved =
-        (q.id === currentQId && hasUnsavedChanges) || unsavedOnDevice.includes(q.id);
-      if (hasAccepted) {
+      // First of all: this code exists only in the open editor. Everything else is
+      // on this device already, written at each key.
+      if (unsavedOnDevice.includes(q.id)) {
+        map[q.id] = {
+          label: "Not saved",
+          shortLabel: "Not saved",
+          color: "var(--verdict-tle)",
+          bg: "color-mix(in srgb, var(--verdict-tle) 10%, transparent)",
+          border: "color-mix(in srgb, var(--verdict-tle) 24%, transparent)",
+        };
+      } else if (hasAccepted) {
         map[q.id] = {
           label: "Accepted submission",
           shortLabel: "AC",
@@ -6380,15 +6388,7 @@ export default function ContestPageClient() {
           bg: "color-mix(in srgb, var(--verdict-tle) 10%, transparent)",
           border: "color-mix(in srgb, var(--verdict-tle) 28%, transparent)",
         };
-      } else if (isActiveUnsaved) {
-        map[q.id] = {
-          label: "Unsaved",
-          shortLabel: "Unsaved",
-          color: "var(--verdict-tle)",
-          bg: "color-mix(in srgb, var(--verdict-tle) 10%, transparent)",
-          border: "color-mix(in srgb, var(--verdict-tle) 24%, transparent)",
-        };
-      } else if (savedAnswers[q.id]) {
+      } else if (savedAnswers[q.id] || (q.id === currentQId && hasUnsavedChanges)) {
         map[q.id] = {
           label: "Saved",
           shortLabel: "Saved",

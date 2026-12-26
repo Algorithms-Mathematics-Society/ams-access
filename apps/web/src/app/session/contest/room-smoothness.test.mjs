@@ -216,3 +216,36 @@ test("a blocked paste names the problem on screen, not the one the room opened o
   );
   assert.match(pane.text, /\{ problemId: \(\) => problemIdRef\.current \}/);
 });
+
+test("the list says Not saved for code this device does not hold, and only for that", () => {
+  const make = named(client, "questionStatusMap").initializer.arguments[0].getText(client);
+  const words = (over) => {
+    const map = run(`${js(`const make = ${make}`)}; return make();`, {
+      questions: [{ id: "A" }, { id: "B" }],
+      currentQId: "A",
+      submissionsByQuestion: {},
+      savedAnswers: {},
+      unsavedOnDevice: [],
+      hasUnsavedChanges: false,
+      ...over,
+    });
+    return [map.A.label, map.B.label];
+  };
+  assert.deepEqual(words({}), ["Not started", "Not started"]);
+  assert.deepEqual(words({ hasUnsavedChanges: true }), ["Saved", "Not started"]);
+  assert.deepEqual(words({ hasUnsavedChanges: true, unsavedOnDevice: ["A"] }), [
+    "Not saved",
+    "Not started",
+  ]);
+  assert.deepEqual(words({ savedAnswers: { A: {}, B: {} }, unsavedOnDevice: ["B"] }), [
+    "Saved",
+    "Not saved",
+  ]);
+  // Also over a verdict: the newest code is not in that submission.
+  const submissionsByQuestion = { A: [{ status: "AC" }], B: [{ status: "QUEUED" }] };
+  assert.deepEqual(words({ submissionsByQuestion }), ["Accepted submission", "Attempted"]);
+  assert.deepEqual(words({ submissionsByQuestion, unsavedOnDevice: ["A", "B"] }), [
+    "Not saved",
+    "Not saved",
+  ]);
+});
