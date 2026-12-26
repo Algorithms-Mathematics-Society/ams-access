@@ -22,7 +22,7 @@ on:
         description: Names and digests of the files in the draft, as JSON
         type: string
       lab:
-        description: "Run only this instead: side-buttons (needs ci_run alone) or installers-repeated"
+        description: "Run only this instead: side-buttons (needs ci_run alone), installers-repeated or lost-on-purpose"
         type: string
 
 permissions:
@@ -608,7 +608,7 @@ jobs:
 
   # What GitHub shows of a machine that ends in a known way, to compare the lost one with.
   lost-on-purpose:
-    if: ${{ inputs.lab == 'installers-repeated' }}
+    if: ${{ inputs.lab == 'lost-on-purpose' }}
     strategy:
       fail-fast: false
       matrix:
