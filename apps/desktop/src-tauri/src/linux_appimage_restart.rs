@@ -21,11 +21,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::linux_wasm_interpreter::SETTINGS as WASM_SETTINGS;
+
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Always replaced by the start program or by us (`linux_display_backend`,
-/// `linux_wasm_interpreter`), so the value is never one the person chose.
-const OURS: [&str; 9] = [
+/// Always replaced by the start program or by us (`linux_display_backend`, and
+/// `WASM_SETTINGS`), so the value is never one the person chose.
+const OURS: [&str; 8] = [
     "APPDIR",
     "APPIMAGE",
     "ARGV0",
@@ -33,7 +35,6 @@ const OURS: [&str; 9] = [
     "GDK_BACKEND",
     "GST_REGISTRY_REUSE_PLUGIN_SCANNER",
     "GTK_THEME",
-    crate::linux_wasm_interpreter::SETTING,
     "PYTHONDONTWRITEBYTECODE",
 ];
 
@@ -136,7 +137,7 @@ impl Image {
 
     /// What a variable was before the AppImage started. `None`: not set.
     fn before(&self, name: &OsStr, value: OsString) -> Option<OsString> {
-        if OURS.iter().any(|ours| name == *ours) {
+        if OURS.iter().chain(&WASM_SETTINGS).any(|ours| name == *ours) {
             return None;
         }
         let entries: Vec<_> = value.as_bytes().split(|byte| *byte == b':').collect();

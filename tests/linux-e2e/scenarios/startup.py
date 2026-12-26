@@ -118,8 +118,8 @@ CALLS_WHILE_COMPILING = """
 
 
 def scenario_page_survives_the_compiler(bench):
-    """WebKit bug 308691, see linux_wasm_interpreter.rs. Which numbers of parameters it
-    hits depends on the processor."""
+    """WebKit bugs 308691 and 299586, see linux_wasm_interpreter.rs. Which numbers of
+    parameters the first one hits depends on the processor."""
     page = bench.open_app()
     page.sees("Enter the email you registered with")
     for parameters in range(7, 13):

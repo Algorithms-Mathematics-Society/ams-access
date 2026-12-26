@@ -2,8 +2,10 @@
 
 import subprocess
 import time
+from pathlib import Path
 
 from e2e import candidate, desktop
+from e2e.waiting import until
 
 
 def beside(package):
@@ -23,6 +25,41 @@ def scenario_start_without_xwayland(bench):
         assert done.returncode == 1, done
         assert 'Install the package "xwayland"' in done.stderr, done.stderr
     bench.check("nothing is left running", desktop.app_pids(), [])
+
+
+def scenario_engine_settings_reach_the_page(bench):
+    """See linux_wasm_interpreter.rs. The library in use decides: the .deb uses the one of
+    the system, the AppImage brings the one of Ubuntu 22.04."""
+    installed = desktop.read("dpkg-query", "-W", "-f", "${Version}", "libwebkit2gtk-4.1-0")
+    faulty = (2, 48) <= tuple(int(part) for part in installed.split(".")[:2]) < (2, 52)
+    bench.observe("WebKitGTK of the system", installed)
+    with bench.step("the page of the .deb has them only with a faulty engine"):
+        bench.open_app().sees("Enter the email you registered with")
+        bench.check("as the page has them", settings_of_the_page(), ENGINE_SETTINGS if faulty else {})
+    with bench.step("a page that is loaded again has the same"):
+        desktop.kill_page()
+        until(desktop.page_pids, "the new page")
+        bench.check("as the new page has them", settings_of_the_page(), ENGINE_SETTINGS if faulty else {})
+        desktop.close_app()
+    with bench.step("the page of the AppImage has them, whatever the system has"):
+        bench.begin()
+        desktop.install_package(beside(bench.package))
+        bench.open_app().sees("Enter the email you registered with")
+        [page] = desktop.page_pids()
+        loaded = Path(f"/proc/{page}/maps").read_text().splitlines()
+        used = {line.split()[-1] for line in loaded if "libwebkit2gtk" in line}
+        bench.observe("WebKitGTK of the AppImage", used)
+        assert used and not any(path.startswith("/usr/") for path in used), used
+        bench.check("as the page has them", settings_of_the_page(), ENGINE_SETTINGS)
+
+
+ENGINE_SETTINGS = {"JSC_useWasmIPInt": "0", "JSC_useWasmLLInt": "0", "JSC_useOMGJIT": "0"}
+
+
+def settings_of_the_page():
+    [page] = desktop.page_pids()
+    given = Path(f"/proc/{page}/environ").read_text().split("\0")
+    return dict(line.split("=", 1) for line in given if line.startswith("JSC_"))
 
 
 def scenario_home_answers_after_sign_in(bench):
