@@ -13,13 +13,17 @@ import {
 } from "./utils";
 import { Button, ContestStatePill } from "./ui-primitives";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
-import { Heading, Text } from "@astryxdesign/core/Text";
+import { Text } from "@astryxdesign/core/Text";
 import { Button as AstryxButton } from "@astryxdesign/core/Button";
 import { Token } from "@astryxdesign/core/Token";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
+import { CutHeading, CutText } from "@/components/CutText";
 import type { InvitedContest, ContestantReadinessContext, HomeEntryOutcome } from "./types";
 import { ContestBriefing } from "./ContestBriefing";
 import { ContestSponsor } from "@/components/ContestSponsor";
+
+/** The same object at each draw, or CutText is drawn each time. */
+const ORGANIZER_STYLE = { minWidth: 0, maxWidth: "100%" };
 
 export const ScheduledContestCard = memo(
   function ScheduledContestCard({
@@ -425,18 +429,18 @@ export const ActiveContestCard = memo(
               size="sm"
             />
             {c.org_name && (
-              <Text type="supporting" maxLines={1} style={{ minWidth: 0, maxWidth: "100%" }}>
+              <CutText type="supporting" maxLines={1} style={ORGANIZER_STYLE}>
                 {c.org_name}
-              </Text>
+              </CutText>
             )}
           </HStack>
-          <Heading level={2} accessibilityLevel={3} maxLines={2} wordBreak="break-word">
+          <CutHeading level={2} accessibilityLevel={3} maxLines={2} wordBreak="break-word">
             {c.title}
-          </Heading>
+          </CutHeading>
           {c.description && (
-            <Text color="secondary" maxLines={2}>
+            <CutText color="secondary" maxLines={2}>
               {c.description}
-            </Text>
+            </CutText>
           )}
           <ContestSponsor contestId={c.id} placement="home" />
         </VStack>

@@ -7,6 +7,7 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Button } from "@astryxdesign/core/Button";
+import { CutText } from "@/components/CutText";
 import { InlineAlert } from "./ui-primitives";
 import { HelpRequestModal } from "@/components/HelpRequestModal";
 import { approvalLabel, acceptedRequestTime } from "./approval-feedback";
@@ -86,9 +87,9 @@ export function SessionActionsPanel({
         <VStack gap={2} style={{ flex: "1 1 calc(var(--spacing-10) * 5)", minWidth: 0 }}>
           {activeSession ? (
             <VStack gap={2}>
-              <Text weight="semibold" maxLines={2}>
+              <CutText weight="semibold" maxLines={2}>
                 {activeSession.contest_title ?? `Session ${activeSession.contest_id.slice(0, 8)}`}
-              </Text>
+              </CutText>
               <HStack gap={3} wrap="wrap" align="center">
                 <Token
                   size="sm"

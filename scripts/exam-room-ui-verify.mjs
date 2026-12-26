@@ -427,9 +427,9 @@ const sum = (numbers) => numbers.reduce((total, n) => total + n, 0);
  * that makes them cheaper lowers its number here, so that the gain cannot get lost.
  */
 const WORK = {
-  commitsPerKey: 2.5,
+  commitsPerKey: 1.5,
   componentsPerKey: 345,
-  layoutsPerKey: 11,
+  layoutsPerKey: 5,
   roomDrawsPerQuietMinute: 13,
 };
 /** A draw of this many components is one of the whole room (about 240 to 350). */

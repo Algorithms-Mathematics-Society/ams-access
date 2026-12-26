@@ -4,7 +4,7 @@ import { Mic, MicOff, ChevronDown } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import { Popover } from "@astryxdesign/core/Popover";
 import { HStack } from "@astryxdesign/core/Stack";
-import { Text } from "@astryxdesign/core/Text";
+import { CutText } from "@/components/CutText";
 import type { TeamVoiceSnapshot } from "@/lib/team-voice-engine";
 import { voiceErrorAdvice } from "@/lib/team-voice-presentation";
 import { acquireOrdinaryEscape } from "../escape-ownership";
@@ -105,9 +105,9 @@ export function TeamVoicePresentation({
       {cameraTarget &&
         toolbarTarget &&
         createPortal(
-          <Text role="status" aria-live="polite" maxLines={1}>
+          <CutText role="status" aria-live="polite" maxLines={1}>
             {speakers?.length ? `Speaking: ${speakers.join(", ")}` : ""}
-          </Text>,
+          </CutText>,
           toolbarTarget
         )}
       {createPortal(

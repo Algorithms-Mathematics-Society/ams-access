@@ -4,6 +4,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import { CutText } from "@/components/CutText";
 import { problemLetter, titleWithoutLabel } from "./problem-letter";
 import { type Question } from "./questions";
 
@@ -278,9 +279,9 @@ export const QuestionRail = memo(function QuestionRail({
                     </Text>
                   </HStack>
                   <VStack gap={0.5} style={{ flex: 1, minWidth: 0 }}>
-                    <Text type="label" maxLines={1} hasTruncateTooltip={false}>
+                    <CutText type="label" maxLines={1} hasTruncateTooltip={false}>
                       {displayTitle}
-                    </Text>
+                    </CutText>
                     {qStatus.points && (
                       <Text type="supporting" color="secondary" hasTabularNumbers>
                         {qStatus.points}
@@ -376,14 +377,14 @@ function RailToggle({
       ) : (
         <HStack gap={1} align="center" justify="center" style={{ minWidth: 0 }}>
           <Icon size={14} aria-hidden="true" style={{ flexShrink: 0 }} />
-          <Text
+          <CutText
             type="label"
             color={isOn ? "inherit" : undefined}
             maxLines={1}
             hasTruncateTooltip={false}
           >
             {text}
-          </Text>
+          </CutText>
         </HStack>
       )}
     </Button>
