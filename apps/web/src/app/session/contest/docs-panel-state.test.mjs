@@ -69,3 +69,8 @@ test("the reference panel keeps one state for every book, so boost and json pers
   assert.match(panel, /const \[query, setQuery\] = useState\(""\)/);
   assert.match(panel, /const \[hits, setHits\] = useState<Hit\[\]>\(\[\]\)/);
 });
+
+test("closing the assistant gives Escape back to the lock, opening it takes it again", () => {
+  const panel = read("./components/AssistantPanel.tsx");
+  assert.match(panel, /releaseEscape\(\);\s*\};\s*\}, \[hidden\]\);/);
+});

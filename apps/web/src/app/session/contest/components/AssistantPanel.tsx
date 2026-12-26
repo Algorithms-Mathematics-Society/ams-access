@@ -126,7 +126,7 @@ function ContestAssistantPanel({
       window.removeEventListener("keydown", key, true);
       releaseEscape();
     };
-  }, []);
+  }, [hidden]);
 
   // Keep the newest exchange in view; earlier ones are a scroll up.
   useEffect(() => {
