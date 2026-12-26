@@ -33,6 +33,7 @@ export function TeamVoicePresentation({
   notice,
   onToggleMute,
   onDismiss,
+  onShown,
   children,
 }: {
   compact: boolean;
@@ -45,6 +46,8 @@ export function TeamVoicePresentation({
   onToggleMute: () => void;
   onRequestJoin: () => void;
   onDismiss: () => void;
+  /** The settings are on screen, or no longer. */
+  onShown?: (shown: boolean) => void;
   canJoin: boolean;
   children: ReactNode;
 }) {
@@ -77,6 +80,10 @@ export function TeamVoicePresentation({
       releaseEscape();
     };
   }, [expanded, suspended, compact, toolbarTarget, cameraTarget]);
+  const shown = compact ? expanded && !suspended : Boolean(lobbyTarget);
+  useEffect(() => {
+    onShown?.(shown);
+  }, [shown, onShown]);
   if (!compact) return lobbyTarget ? createPortal(children, lobbyTarget) : null;
   const target = cameraTarget || toolbarTarget;
   if (!target) return null;

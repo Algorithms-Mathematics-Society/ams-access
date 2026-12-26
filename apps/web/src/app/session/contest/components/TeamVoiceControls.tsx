@@ -142,6 +142,7 @@ export function TeamVoiceControls({
   // Render-visible mirrors: ref writes alone never re-render Join/Leave.
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [resumePending, setResumePending] = useState(false);
+  const [settingsShown, setSettingsShown] = useState(false);
   const connectCurrent = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
@@ -470,6 +471,12 @@ export function TeamVoiceControls({
     };
   }, [connected, linuxNative]);
 
+  // The level moves four times a second: only the open settings need to hear it.
+  useEffect(() => {
+    if (!settingsShown || !connected) return;
+    return session.current?.watchInputLevel();
+  }, [settingsShown, connected]);
+
   const projectionMessage =
     projection.status === "error"
       ? team
@@ -515,6 +522,7 @@ export function TeamVoiceControls({
         notice={!supportsRtc ? capabilityNotice : projectionMessage || message}
         onRequestJoin={() => setConfirmJoin(true)}
         onDismiss={() => setConfirmJoin(false)}
+        onShown={setSettingsShown}
         canJoin={Boolean(team?.phase.voice_open && voiceOpen && supportsRtc)}
         onToggleMute={toggleMute}
       >
