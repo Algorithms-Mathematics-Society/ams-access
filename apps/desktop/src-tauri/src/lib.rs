@@ -33,6 +33,8 @@ mod linux_screen_edges;
 #[cfg(target_os = "linux")]
 mod linux_touchpad;
 mod linux_voice;
+#[cfg(target_os = "linux")]
+mod linux_wasm_interpreter;
 mod lockdown_lifecycle;
 #[cfg(target_os = "linux")]
 static LINUX_NETWORK: linux_network::Coordinator = linux_network::Coordinator::new();
@@ -2019,7 +2021,10 @@ async fn open_external_url(url: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let (program, args): (&str, Vec<&str>) = ("explorer.exe", vec![parsed.as_str()]);
 
-    std::process::Command::new(program)
+    let mut browser = std::process::Command::new(program);
+    #[cfg(target_os = "linux")]
+    linux_wasm_interpreter::not_for(&mut browser);
+    browser
         .args(args)
         .spawn()
         .map(|_| ())
@@ -4605,6 +4610,7 @@ pub fn run() {
         linux_display_backend::allow_x11_threads();
         linux_display_backend::require_x11();
         linux_media_scan::share_one_helper();
+        linux_wasm_interpreter::avoid();
     }
     // Hold ownership before any startup or shutdown recovery. A second GUI
     // must never undo a first instance's live desktop/firewall protections.
