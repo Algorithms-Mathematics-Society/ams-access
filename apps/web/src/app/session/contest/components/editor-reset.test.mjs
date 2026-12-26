@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { deriveSubmitButton } from "../submit-button.ts";
 
 const compiled = ts.transpileModule(
   readFileSync(new URL("./EditorPanel.tsx", import.meta.url), "utf8"),
@@ -218,4 +219,29 @@ test("a held key does not repeat Submit", () => {
   assert.equal(press({ key: " ", repeat: true }), true);
   assert.equal(press({ key: "Enter", repeat: false }), false);
   assert.equal(press({ key: "a", repeat: true }), false);
+});
+
+// The buttons left of Submit must not move while the student works beside them, and
+// the last change of words comes with the verdict, without a press.
+test("the submit button keeps its width through a submission", () => {
+  const h = harness();
+  const state = {
+    isSubmitting: false,
+    submissionError: null,
+    hasSession: true,
+    editorEmpty: false,
+    judgingPending: false,
+  };
+  const widths = [{}, { isSubmitting: true }, { judgingPending: true }, {}].map((change) => {
+    h.render({ submitButton: deriveSubmitButton({ ...state, ...change }) });
+    return [h.submit().props.label, h.submit().props.style?.minWidth];
+  });
+  const [[, width]] = widths;
+  assert.ok(width, "no width is kept");
+  assert.deepEqual(widths, [
+    ["Submit", width],
+    ["Submitting", width],
+    ["Judging…", width],
+    ["Submit", width],
+  ]);
 });
