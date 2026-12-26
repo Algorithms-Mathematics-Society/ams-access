@@ -47,6 +47,48 @@ def scenario_second_start_is_refused(bench):
     bench.check("the first copy still answers", page.invoke("is_lockdown_engaged"), {"ok": False})
 
 
+# The face and phone checks call WebAssembly functions with many arguments while the
+# engine still compiles them, which a faulty engine does not survive. Here is nothing
+# but such calls: a module of small functions with arguments[0] parameters, made anew
+# until the time is up. An engine with the fault fails in the first second.
+CALLS_WHILE_COMPILING = """
+    const [parameters, milliseconds] = arguments, callees = 40, callers = 60;
+    const number = (n) => n > 127 ? [n & 127 | 128, ...number(n >>> 7)] : [n];
+    const list = (items) => [...number(items.length), ...items.flat()];
+    const sized = (bytes) => [...number(bytes.length), ...bytes];
+    const range = (length, make) => Array.from({ length }, (_, i) => make(i));
+    const name = (i) => sized([...`call${i}`].map((letter) => letter.charCodeAt(0)));
+    // The numbers of locals differ, so that the stack ends at every alignment.
+    const code = (locals, body) => sized([...(locals ? [1, locals, 0x7f] : [0]), ...body, 0x0b]);
+    const calls = range(callees, (i) => [...range(parameters, () => [0x20, 0]).flat(), 0x10, i]).flat();
+    const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+      1, ...sized(list([[0x60, ...sized(range(parameters, () => 0x7f)), 0], [0x60, 1, 0x7f, 0]])),
+      3, ...sized(list([...range(callees, () => [0]), ...range(callers, () => [1])])),
+      7, ...sized(list(range(callers, (i) => [...name(i), 0, callees + i]))),
+      10, ...sized(list([...range(callees, () => code(0, [])), ...range(callers, (i) => code(i % 8, calls))])),
+    ]);
+    const end = performance.now() + milliseconds;
+    try {
+      while (performance.now() < end) {
+        const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+        for (let again = 0; again < 300; again++)
+          for (let i = 0; i < callers; i++) exports[`call${i}`](again);
+      }
+      return "fine";
+    } catch (error) { return String(error); }
+"""
+
+
+def scenario_page_survives_the_compiler(bench):
+    """WebKit bug 308691, see linux_wasm_interpreter.rs. Which numbers of parameters it
+    hits depends on the processor."""
+    page = bench.open_app()
+    page.sees("Enter the email you registered with")
+    for parameters in range(7, 13):
+        with bench.step(f"functions with {parameters} parameters are called while they are compiled"):
+            bench.check("they do nothing, and end", page.run(CALLS_WHILE_COMPILING, parameters, 4000), "fine")
+
+
 TOUCHPAD = ("org.gnome.desktop.peripherals.touchpad", "send-events")
 
 

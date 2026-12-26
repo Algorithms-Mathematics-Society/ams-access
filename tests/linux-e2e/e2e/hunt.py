@@ -8,6 +8,10 @@ has the log of the app with the fault (see stand_ins/fault.c), the threads of th
 process, and how much memory there was, second by second. LAB_MEMORY=1 also keeps the
 memory of the process: up to 1 GB, so not on a computer somebody works on.
 
+Before the first entry come short trials of what WebKit bug 308691 needs: calls with
+many arguments while the engine compiles. They say within minutes which numbers of
+arguments this processor dies of, and none with the repair.
+
 LAB_FAULT=SEGV (or KILL, TERM) sends that signal to the page in the second entry: the
 proof that a dead page is noticed and described.
 """
@@ -29,6 +33,7 @@ from e2e import candidate, computer, desktop
 from e2e.bench import EVIDENCE, Bench
 from e2e.suite import PACKAGE
 from scenarios.exam import finish, reach_contest
+from scenarios.startup import CALLS_WHILE_COMPILING
 
 FAULTS = Path("/run/lab-faults")
 IN_THE_EXAM = 15
@@ -45,6 +50,11 @@ LOOK = (
 def page_pids():
     listed = subprocess.run(["pgrep", "-u", desktop.USER, "WebKitWebProces"], capture_output=True, text=True)
     return [int(pid) for pid in listed.stdout.split()]
+
+
+def somebody_waits():
+    """A process with a fault, for the Coroner. The files it is done with stay."""
+    return any(file.name.isdigit() for file in FAULTS.glob("*"))
 
 
 def words(path):
@@ -128,7 +138,7 @@ class Coroner(threading.Thread):
 
     def __init__(self):
         super().__init__(daemon=True)
-        self.folder, self.looking = EVIDENCE, threading.Lock()
+        self.folder, self.looking, self.keeps_memory = EVIDENCE, threading.Lock(), False
 
     def run(self):
         while True:
@@ -147,7 +157,7 @@ class Coroner(threading.Thread):
             run = ["gdb", "--batch", "-nx", *orders, "-p", pid]
             subprocess.run(run, stdout=out, stderr=out, timeout=300, check=False)
         try:
-            if os.environ.get("LAB_MEMORY") == "1":
+            if self.keeps_memory:
                 keep_memory(pid, f"{name}.memory.gz")
         except Exception as error:  # noqa: BLE001 - the rest is worth more
             print(f"  the memory was not kept: {error}", flush=True)
@@ -181,22 +191,47 @@ def enter(bench, send=None):
                 send = None
             page.url()
             gone = not page_was or not set(page_was) <= set(page_pids())
-            if gone or any(FAULTS.glob("*")):
+            if gone or somebody_waits():
                 raise RuntimeError("the process of the page has ended")
             time.sleep(0.5)
         where = "the way out"
         finish(page)
     except Exception as error:  # noqa: BLE001 - every end is looked at below
         time.sleep(1)
-        died = any(FAULTS.glob("*")) or not page_was or not set(page_was) <= set(page_pids())
+        died = somebody_waits() or not page_was or not set(page_was) <= set(page_pids())
         app = "the app lives" if desktop.app_pids() else "the app is gone too"
         bench.desktop.screenshot(bench.folder / "screen.png")
         return f"{'THE PAGE DIED' if died else 'the lab failed'} in {where}, {app}: {error!r}"[:600]
     return None
 
 
+def trials(coroner):
+    """The detector for faces makes calls with 12 arguments. Returns what was hit."""
+    hit = []
+    for arguments in range(6, 17):
+        bench = Bench(f"calls-{arguments:02d}", PACKAGE)
+        coroner.folder = bench.folder
+        page_was = []
+        try:
+            bench.begin()
+            page = bench.open_app()
+            page.sees("Enter the email you registered with")
+            page_was = page_pids()
+            end = page.run(CALLS_WHILE_COMPILING, arguments, 8000)
+        except Exception as error:  # noqa: BLE001 - the lab's own trouble must not end the hunt
+            time.sleep(1)
+            died = somebody_waits() or not page_was or not set(page_was) <= set(page_pids())
+            end = "THE PAGE DIED" if died else f"the lab failed: {error!r}"[:300]
+            coroner.finished()
+        bench.clean_up()
+        print(f"calls with {arguments} arguments: {end}", flush=True)
+        if end != "fine":
+            hit.append(arguments)
+    print(f"numbers of arguments that failed: {hit or 'none'}", flush=True)
+    return hit
+
+
 def main(minutes):
-    began = time.monotonic()
     computer.set_up(EVIDENCE)
     FAULTS.mkdir(mode=0o777, exist_ok=True)
     FAULTS.chmod(0o777)
@@ -205,10 +240,14 @@ def main(minutes):
     (EVIDENCE / "processor.txt").write_text(read("/proc/cpuinfo").split("\n\n")[0] + "\n")
     print(f"{os.cpu_count()} processors, for the lab (microseconds of each period): {read(CGROUP / 'cpu.max')}")
     print(next(line for line in read("/proc/cpuinfo").splitlines() if line.startswith("model name")))
+    print(subprocess.run(["/opt/lab-fault/xsave"], capture_output=True, text=True, check=True).stdout, end="")
     print(*(line for line in versions.splitlines() if "webkit2gtk-4" in line or "gstreamer1.0-0" in line), sep="\n")
     sent = getattr(signal, f"SIG{os.environ['LAB_FAULT']}") if os.environ.get("LAB_FAULT") else None
     coroner = Coroner()
     coroner.start()
+    trials(coroner)
+    coroner.keeps_memory = os.environ.get("LAB_MEMORY") == "1"
+    began = time.monotonic()
     entries = failures = 0
     end = None
     while time.monotonic() - began < minutes * 60 and failures < 3 and not (end and "DIED" in end):

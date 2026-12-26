@@ -38,6 +38,7 @@ COPY stand_ins/*.c /tmp/
 # GLib 2.72: the AppImage from 22.04 has to load the camera in a newer container too.
 RUN mkdir /opt/lab-camera /opt/lab-gsettings /opt/lab-fault \
  && gcc -Wall -Werror -O2 -shared -fPIC -o /opt/lab-fault/libfault.so /tmp/fault.c \
+ && gcc -Wall -Werror -O2 -o /opt/lab-fault/xsave /tmp/xsave.c \
  && gcc -Wall -Werror -shared -fPIC -o /opt/lab-camera/libgstlabcamera.so \
       -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_72 -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_72 \
       /tmp/labcamera.c /tmp/labdmabuf.c \
