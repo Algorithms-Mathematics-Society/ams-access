@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { provenKeyboard, rememberKeyboard } from "./keyboard-proof.ts";
 import { CHECKING_ROWS, mergeScanRows } from "./readiness-rows.ts";
 
 const require = createRequire(import.meta.url);
@@ -44,7 +45,7 @@ const settle = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 };
 
-function harness({ label = "linux", camera } = {}) {
+function harness({ label = "linux", camera, restorePending = false } = {}) {
   const calls = [],
     applied = [],
     logs = [],
@@ -69,6 +70,8 @@ function harness({ label = "linux", camera } = {}) {
     },
     CHECKING_ROWS,
     mergeScanRows,
+    provenKeyboard,
+    rememberKeyboard,
     hasNativeBridge: () => true,
     nativeCheckFallback: () => "fail",
     setDevicePlatform() {},
@@ -83,7 +86,11 @@ function harness({ label = "linux", camera } = {}) {
     API_URL: "https://example.invalid",
     participantToken: () => "token",
     invoke: async (command) =>
-      command === "get_platform" ? { label, os: label } : { os: label, display_server: "x11" },
+      command === "get_platform"
+        ? { label, os: label }
+        : command === "get_lockdown_restore_status"
+          ? { pending: restorePending, items: [] }
+          : { os: label, display_server: "x11" },
     sessionPolicy: (profile) => (policy = { profile }),
     applyOrganizerOverrides: (policy) => policy,
     // The scan probes the network now (it used to pass `networkHost: undefined`
@@ -365,6 +372,34 @@ test("the guide checks again what it is about, and Home offers it without a guid
   assert.match(source, /if \(key === "restrictedApps" \|\| key === "network"\)/);
   assert.match(source, /const rows = await rescan\(\);/);
   assert.match(source, /onCheckAgain=\{rescan\}/);
+});
+
+test("Linux: Home switches the desktop's shortcuts once, and again where it matters", async (t) => {
+  t.after(() => rememberKeyboard("linux", null));
+  const active = { active: true, method: "gsettings/wayland", platform: "linux" };
+  const visit = async (options, keyboard = active) => {
+    const h = harness(options);
+    const cleanup = h.start(null);
+    await settle();
+    const { activateKeyboard } = h.calls[0].options;
+    h.calls[0].resolve({
+      id: "scan",
+      decision: "allowed",
+      keyboard: activateKeyboard ? keyboard : null,
+    });
+    await settle();
+    const judged = h.evaluated.at(-1).deviceState.keyboard;
+    cleanup();
+    return [activateKeyboard, judged];
+  };
+  assert.deepEqual(await visit(), [true, active]);
+  assert.deepEqual(await visit(), [false, active], "the second visit uses the first result");
+  assert.deepEqual(await visit({ restorePending: true }), [true, active], "it also puts back");
+  const none = { ...active, active: false };
+  assert.deepEqual(await visit({ restorePending: true }, none), [true, none]);
+  assert.deepEqual(await visit(), [true, active], "a failure is never remembered");
+  assert.equal((await visit({ label: "windows" }))[0], true);
+  assert.equal((await visit({ label: "macos" }))[0], true);
 });
 
 test("Settings and Device use what Home's scan measured", async () => {

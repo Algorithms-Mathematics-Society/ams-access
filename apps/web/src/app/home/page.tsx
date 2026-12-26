@@ -12,6 +12,7 @@ import {
   fetchOrganizerOverrides,
   invoke,
   sessionPolicy,
+  type RestoreStatus,
 } from "@ams/api-client";
 import { clearQueryCache, useApiQuery } from "@/lib/api-client";
 import { useTheme } from "@/lib/theme";
@@ -107,6 +108,7 @@ import {
 } from "@/app/session/onboarding/setup-authorization";
 import { deriveContestantReadiness } from "./components/readiness-context";
 import { CHECK_KINDS, checkBlocksEntry } from "./components/readiness-blocking";
+import { provenKeyboard, rememberKeyboard } from "./components/keyboard-proof";
 import { CHECKING_ROWS, mergeScanRows } from "./components/readiness-rows";
 import { readinessFindings } from "./components/readiness-advisories";
 import { flushNativeEvents } from "@/lib/native-events";
@@ -738,6 +740,12 @@ export default function HomePage() {
       // where the system is not known nobody can say.
       if (!devicePlatform || /^(macos|windows_msix)/i.test(devicePlatform)) await mediaRequest;
       if (isCancelled()) return null;
+      const restore =
+        devicePlatform === "linux"
+          ? await invoke<RestoreStatus>("get_lockdown_restore_status").catch(() => null)
+          : null;
+      const keyboard = provenKeyboard(devicePlatform, rescan, restore?.pending);
+      if (isCancelled()) return null;
       const deviceState = await collectDeviceState({
         // Run it. Skipping the probe did not make network readiness advisory,
         // the policy already does that: it only meant the check had no result,
@@ -746,8 +754,10 @@ export default function HomePage() {
         // must not *block*, not that it must not be *measured*.
         networkHost: getNetworkProbeHost(),
         apiUrl: API_URL,
-        activateKeyboard: true,
+        activateKeyboard: !keyboard,
       });
+      if (keyboard) deviceState.keyboard = keyboard;
+      else rememberKeyboard(devicePlatform, deviceState.keyboard);
       const env = await environment;
       if (isCancelled()) return null;
       // The same facts a telemetry scan collects. Settings, Device and the guides
