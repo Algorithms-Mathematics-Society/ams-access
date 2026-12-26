@@ -2289,7 +2289,12 @@ export default function OnboardingPage() {
                             />
                           )}
                           {currentStage === 4 && (
-                            <Stage4_EnvironmentValidation onPass={advancePass} />
+                            <Stage4_EnvironmentValidation
+                              onPass={advancePass}
+                              onWarn={advanceWarn}
+                              fullscreenPassed={results[1] === "pass"}
+                              keyboardPassed={results[3] === "pass"}
+                            />
                           )}
                           {currentStage === 5 && (
                             <Stage5_RestrictedApps

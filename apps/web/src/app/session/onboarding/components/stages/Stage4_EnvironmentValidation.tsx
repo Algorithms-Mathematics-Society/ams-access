@@ -2,14 +2,30 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { Text } from "@astryxdesign/core/Text";
 import { useEffect, useState } from "react";
 import { CheckLine, StageHeader } from "../ui";
-import { invoke, withNullableTimeout } from "../../support";
+import { invoke, tauriWindow, withNullableTimeout } from "../../support";
+import { fillsTheScreen } from "./fullscreen-lifecycle";
+import { isMacos } from "./Stage1_Fullscreen";
 
 interface WindowsCaptureStatus {
   status: "exclusion" | "monitor_fallback" | "failed";
   reason: string;
 }
 
-export function Stage4_EnvironmentValidation({ onPass }: { onPass(): void }) {
+/**
+ * Reads again what the first steps set, and warns when it no longer holds. A
+ * step that already ended with a warning is not reported a second time.
+ */
+export function Stage4_EnvironmentValidation({
+  onPass,
+  onWarn,
+  fullscreenPassed,
+  keyboardPassed,
+}: {
+  onPass(): void;
+  onWarn(detail?: string): void;
+  fullscreenPassed: boolean;
+  keyboardPassed: boolean;
+}) {
   interface Check {
     label: string;
     status: "checking" | "pass" | "warn";
@@ -29,25 +45,37 @@ export function Stage4_EnvironmentValidation({ onPass }: { onPass(): void }) {
     }
 
     async function runChecks() {
-      await new Promise((r) => setTimeout(r, 100));
-
-      pushCheck("Display settings");
-      await new Promise((r) => setTimeout(r, 300));
-      const singleScreen = window.screen.width === window.screen.availWidth;
-      resolveCheck("Display settings", singleScreen ? "pass" : "warn");
+      const lost: string[] = [];
 
       pushCheck("Full-screen mode");
-      await new Promise((r) => setTimeout(r, 200));
-      const isFs =
-        !!document.fullscreenElement || window.innerHeight >= window.screen.height * 0.94;
-      resolveCheck("Full-screen mode", isFs ? "pass" : "warn");
-
-      pushCheck("Keyboard controls");
-      const kbr = await withNullableTimeout(
-        invoke<{ active: boolean }>("enable_keyboard_intercept"),
+      // A window that does not answer must not hold the student here: then the
+      // size of the page decides alone.
+      const asked = await withNullableTimeout(
+        Promise.all([tauriWindow(), isMacos()]).then(([win, macos]) => fillsTheScreen(win, macos)),
         2500
       );
-      resolveCheck("Keyboard controls", kbr?.active ? "pass" : "warn");
+      const full = asked ?? (await fillsTheScreen(null, false));
+      if (cancelled) return;
+      resolveCheck("Full-screen mode", full ? "pass" : "warn");
+      if (!full && fullscreenPassed)
+        lost.push("The exam window no longer fills the screen. Keep AMS Access in front.");
+
+      // On Linux the keyboard step tries the controls and puts them back, so
+      // there is nothing to read again, and a second try changes 90 settings twice.
+      if (!navigator.platform.startsWith("Linux")) {
+        pushCheck("Keyboard controls");
+        const kbr = await withNullableTimeout(
+          invoke<{ active: boolean }>("enable_keyboard_intercept"),
+          2500
+        );
+        if (cancelled) return;
+        resolveCheck("Keyboard controls", kbr?.active ? "pass" : "warn");
+        // No answer in time is not an answer that the controls are off.
+        if (kbr && !kbr.active && keyboardPassed)
+          lost.push(
+            "The keyboard controls are no longer active. They are checked again before entry."
+          );
+      }
 
       // Only Windows can keep the exam out of a recording. Elsewhere nothing is
       // done, so the list does not name it.
@@ -73,20 +101,22 @@ export function Stage4_EnvironmentValidation({ onPass }: { onPass(): void }) {
       // baseline, and nothing anywhere else in the codebase referred to one.
 
       await new Promise((r) => setTimeout(r, 500));
-      if (!cancelled) onPass();
+      if (cancelled) return;
+      if (lost.length) onWarn(lost.join(" "));
+      else onPass();
     }
 
     void runChecks();
     return () => {
       cancelled = true;
     };
-  }, [onPass]);
+  }, [onPass, onWarn, fullscreenPassed, keyboardPassed]);
 
   return (
     <VStack gap={6} width="100%">
       <StageHeader label="Setup verification" />
       <Text color="secondary">
-        We’re confirming your display and keyboard settings before continuing.
+        We’re confirming your window and keyboard settings before continuing.
       </Text>
       <VStack gap={2}>
         {checks.map((c) => (
