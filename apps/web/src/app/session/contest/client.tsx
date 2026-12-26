@@ -30,6 +30,7 @@ import { FinishReceipt } from "./room/FinishReceipt";
 import { IncidentReport } from "./room/IncidentReport";
 import { LeaveDialog } from "./room/LeaveDialog";
 import { NetworkDialog } from "./room/NetworkDialog";
+import { useSubmissionHistory } from "./room/use-submission-history";
 import { ASSISTANT_MAX_WIDTH, useWorkspaceLayout } from "./room/use-workspace-layout";
 import { KeptDraftNotice } from "./components/KeptDraftNotice";
 import { SubmitReminder } from "./components/SubmitReminder";
@@ -131,14 +132,11 @@ import {
   type ContestEditorThemeId,
 } from "./editor-pane";
 import {
-  attemptsForProblem,
   isPendingSubmissionStatus,
   isUiBlockingPending,
   judgingLockLeftMs,
-  failedPollDelayMs,
   jittered,
   rateLimitWait,
-  verdictPollDelayMs,
   submitRefusal,
   submitRetryDelayMs,
   isSubmitReceipt,
@@ -162,11 +160,8 @@ import {
   SUBMIT_EARLIER_SETTLED_MESSAGE,
   signInCheckMessage,
   normalizeAttemptForRunResult,
-  normalizeSubmissionVerdict,
-  shouldAutoExpandAttempt,
   type RunAttempt,
   type RunVerdict,
-  type SubmissionAttemptRecord,
 } from "./submission-state";
 import { memoryLabel } from "./memory-label";
 import { classifyRunPollError, RUN_GONE_LABEL, RUN_GONE_MESSAGE } from "./run-poll-refusal";
@@ -311,16 +306,7 @@ import {
   releaseCandidateQuestionAssets,
   type ProjectionAsset,
 } from "./candidate-question-projection";
-import {
-  expectRejudge,
-  mergeAttemptTestResults,
-  sameAttempts,
-  newSubmissionHistory,
-  refreshPendingSubmissions,
-  refreshSubmissionHistory,
-  toAttemptRecords,
-  type SubmissionHistory,
-} from "./attempt-adapter";
+import { expectRejudge, toAttemptRecords } from "./attempt-adapter";
 import {
   flush as flushViolationQueue,
   flushBeforeExit as flushViolationsBeforeExit,
@@ -955,8 +941,6 @@ export default function ContestPageClient() {
   const [loadError, setLoadError] = useState<string | null>(null);
   // Bumped to re-run the load effect: by the backoff timer, or by Retry.
   const [loadAttempt, setLoadAttempt] = useState(0);
-  // How often a corrected paper has replaced one with judged attempts.
-  const [paperCorrections, setPaperCorrections] = useState(0);
   const [loadRetryable, setLoadRetryable] = useState(false);
   const autoLoadRetriesRef = useRef(0);
   // When an unconfirmed 401 arrived; see `auth-loss.ts`. Shared by the loader
@@ -1284,13 +1268,6 @@ export default function ContestPageClient() {
   const lastResultExpandIdRef = useRef<string | null>(null);
   const lastResultStatusRef = useRef<string | null>(null);
   const prevSubmittingRef = useRef(false);
-  const [allSubmissionsList, setAllSubmissionsList] = useState<SubmissionAttemptRecord[]>([]);
-  const [loadingSubmissions, setLoadingSubmissions] = useState(false);
-  const [submissionHistoryStatus, setSubmissionHistoryStatus] = useState<
-    "loading" | "available" | "unavailable" | "stale"
-  >("loading");
-  const [expandedAttemptId, setExpandedAttemptId] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, any[]>>({});
   const [testResultFilter, setTestResultFilter] = useState<"all" | "failed" | "passed">("all");
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Terminal-collapse effects (state/refs declared above; placed here so isSubmitting is in
@@ -1511,214 +1488,22 @@ export default function ContestPageClient() {
     };
   }, [isDryRun, contestId, router]);
 
-  const submissionRefreshRef = useRef<{
-    sessionId: string | null;
-    active: boolean;
-    pending: Promise<void> | null;
-    queued: Promise<void> | null;
-    accepted: Map<string, SubmissionAttemptRecord>;
-    history: SubmissionHistory;
-    /** The waiting refresh must read the whole history. */
-    queuedFull: boolean;
-    /** When the whole history was last read, on the monotonic clock. */
-    fullAt: number | null;
-    /** Failed reads in a row, and the last one's Retry-After. */
-    failures: number;
-    retryAfterSeconds: number;
-  } | null>(null);
-
-  useEffect(() => {
-    const owner = {
-      sessionId,
-      active: true,
-      pending: null,
-      queued: null,
-      accepted: new Map<string, SubmissionAttemptRecord>(),
-      history: newSubmissionHistory(),
-      queuedFull: false,
-      fullAt: null,
-      failures: 0,
-      retryAfterSeconds: 0,
-    };
-    submissionRefreshRef.current = owner;
-    return () => {
-      owner.active = false;
-    };
-  }, [sessionId]);
-
-  // `pendingOnly` is the verdict poll: it reads just the rows still being
-  // judged, once the whole history has been read.
-  const fetchSubmissions = useCallback(
-    (pendingOnly = false): Promise<void> => {
-      const owner = submissionRefreshRef.current;
-      if (!sessionId || !questions[activeQ] || !owner?.active || owner.sessionId !== sessionId) {
-        return Promise.resolve();
-      }
-      const isCurrent = () => owner.active && submissionRefreshRef.current === owner;
-      const refresh = (full: boolean): Promise<void> => {
-        if (!isCurrent()) return Promise.resolve();
-        // The verdict poll says nothing: the word shows only over an empty list.
-        if (full) setLoadingSubmissions(true);
-        // Defer execution so ownership is installed even if the API call throws.
-        owner.pending = Promise.resolve().then(async () => {
-          try {
-            if (!isCurrent()) return;
-            // This session-wide list excludes Runs. Keep their separate polling
-            // and results intact; the active problem's history is derived below.
-            const narrowed =
-              !full &&
-              owner.fullAt !== null &&
-              (await refreshPendingSubmissions(
-                owner.history,
-                [...owner.accepted.values()],
-                SUBMISSION_HISTORY_LIMIT,
-                (label, limit) => listMySubmissions(sessionId, label, limit)
-              ));
-            if (!isCurrent()) return;
-            if (!narrowed) {
-              await refreshSubmissionHistory(
-                owner.history,
-                questions.map((question) => question.id),
-                SUBMISSION_HISTORY_LIMIT,
-                (label) => listMySubmissions(sessionId, label)
-              );
-              owner.fullAt = performance.now();
-            }
-            const attempts = toAttemptRecords([...owner.history.rows.values()]);
-            if (!isCurrent()) return;
-            owner.failures = 0;
-            owner.retryAfterSeconds = 0;
-            for (const attempt of attempts) owner.accepted.delete(attempt.id);
-            // A GET started before acceptance may not contain the new attempt.
-            // Retain the POST receipt until a fresh history response includes it.
-            const fresh = [...attempts, ...owner.accepted.values()];
-            // An answer without news keeps the list on screen, and the room is not
-            // drawn. The poll goes on all the same: see `arm` below.
-            setAllSubmissionsList((shown) => (sameAttempts(shown, fresh) ? shown : fresh));
-            setTestResults((previous) => mergeAttemptTestResults(previous, attempts));
-            setSubmissionHistoryStatus("available");
-          } catch (err) {
-            if (!isCurrent()) return;
-            owner.failures += 1;
-            owner.retryAfterSeconds = err instanceof ProctorApiError ? err.retryAfterSeconds : 0;
-            setSubmissionHistoryStatus((prev) =>
-              prev === "available" || prev === "stale" ? "stale" : "unavailable"
-            );
-            console.error("Failed to fetch submissions:", err);
-          } finally {
-            owner.pending = null;
-            if (isCurrent() && !owner.queued) setLoadingSubmissions(false);
-          }
-        });
-        return owner.pending;
-      };
-      if (owner.pending && !pendingOnly) owner.queuedFull = true;
-      if (owner.queued) return owner.queued;
-      if (owner.pending) {
-        // A submission accepted during a GET needs a subsequent GET. Share that
-        // follow-up across question switches/poll ticks, and await only that GET
-        // so later poll ticks cannot keep the Submit action waiting indefinitely.
-        owner.queued ??= owner.pending.then(() => {
-          owner.queued = null;
-          const full = owner.queuedFull;
-          owner.queuedFull = false;
-          return refresh(full);
-        });
-        return owner.queued;
-      }
-      return refresh(!pendingOnly);
-    },
-    [sessionId, activeQ, questions]
-  );
-
-  /**
-   * The active problem's attempts, newest first.
-   *
-   * Derived, so it cannot disagree with the problem on screen. The old stored
-   * version needed a `submissionsListQId` beside it to say which problem it
-   * described, and that guard was only ever consulted by the Submit button,
-   * never by the panel that rendered the rows.
-   */
-  const activeQLabel = questions[activeQ]?.id ?? "";
-  const activeProblemRef = useRef(activeQLabel);
-  activeProblemRef.current = activeQLabel;
-  const submissionsList = useMemo(
-    () => attemptsForProblem(allSubmissionsList, activeQLabel),
-    [allSubmissionsList, activeQLabel]
-  );
-
-  // The room holds every problem's history, so moving between problems reads
-  // it again only if the last whole read is a minute old or something failed.
-  useEffect(() => {
-    const owner = submissionRefreshRef.current;
-    if (
-      owner?.sessionId === sessionId &&
-      owner.fullAt !== null &&
-      owner.failures === 0 &&
-      performance.now() - owner.fullAt < 60_000
-    )
-      return;
-    fetchSubmissions();
-  }, [activeQ, sessionId, fetchSubmissions]);
-
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let stopped = false;
-    // One read at a time, each scheduled after the last has answered. A read
-    // with news replaces the list and so restarts this effect; after any other
-    // the next one is set here, with a longer wait after a failure.
-    const arm = () => {
-      const owner = submissionRefreshRef.current;
-      const every = verdictPollDelayMs(
-        allSubmissionsList,
-        activeQLabel,
-        serverNow(),
-        owner?.history.unreachable
-      );
-      if (stopped || !every) return;
-      timer = setTimeout(
-        () => void fetchSubmissions(true).then(arm),
-        owner?.failures
-          ? Math.max(every, failedPollDelayMs(owner.failures, owner.retryAfterSeconds))
-          : every
-      );
-    };
-    arm();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [allSubmissionsList, activeQLabel, fetchSubmissions]);
-
-  const toggleExpandAttempt = useCallback((attemptId: string) => {
-    setExpandedAttemptId((current) => (current === attemptId ? null : attemptId));
-  }, []);
-
-  // Rejudging starts only after the corrected paper is out, and thousands of
-  // attempts take a while to queue: the read made with the new paper can still
-  // get the old verdict, with nothing pending to poll for. Read once more.
-  const fetchSubmissionsRef = useRef(fetchSubmissions);
-  fetchSubmissionsRef.current = fetchSubmissions;
-  useEffect(() => {
-    if (!paperCorrections) return;
-    const timer = setTimeout(
-      () => void fetchSubmissionsRef.current(),
-      60_000 + Math.random() * 60_000
-    );
-    return () => clearTimeout(timer);
-  }, [paperCorrections]);
-
-  const prevSubmissionsRef = useRef<SubmissionAttemptRecord[]>([]);
-  useEffect(() => {
-    if (submissionsList.length > 0) {
-      const latest = submissionsList[0];
-      const prevLatest = prevSubmissionsRef.current[0];
-      if (shouldAutoExpandAttempt(latest, prevLatest)) {
-        setExpandedAttemptId(latest.id);
-      }
-    }
-    prevSubmissionsRef.current = submissionsList;
-  }, [submissionsList]);
+  const {
+    submissionRefreshRef,
+    activeProblemRef,
+    activeQLabel,
+    fetchSubmissions,
+    allSubmissionsList,
+    setAllSubmissionsList,
+    submissionsList,
+    submissionHistoryStatus,
+    loadingSubmissions,
+    testResults,
+    setTestResults,
+    expandedAttemptId,
+    toggleExpandAttempt,
+    setPaperCorrections,
+  } = useSubmissionHistory(sessionId, questions, activeQ);
 
   function logMediaToggle(type: "camera" | "mic", enabled: boolean, cause = "by contestant") {
     // Releasing the camera at exit also drops the microphone track.
