@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: linux-lab-${{ github.ref }}-${{ inputs.lab }}
+  group: linux-lab-${{ github.ref }}-${{ inputs.lab && github.run_id }}
   cancel-in-progress: false
 
 jobs:
