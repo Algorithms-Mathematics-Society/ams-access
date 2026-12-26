@@ -5,7 +5,7 @@ import http.client
 import json
 import time
 
-from e2e.waiting import until
+from e2e.waiting import Hopeless, until
 
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 KEYS = {"Control": "\ue009", "Enter": "\ue007", "Escape": "\ue00c", "Backspace": "\ue003"}
@@ -36,6 +36,9 @@ class Page:
         self._connection.request(method, self._session + path, data, headers)
         answer = self._connection.getresponse()
         content = answer.read()
+        if answer.status == 404 and self._session and b"invalid session id" in content:
+            # What the driver says once the process of the page, or the app, has ended.
+            raise Hopeless(f"THE PAGE DIED: WebKitWebProcess or the app has ended ({method} {path})")
         if answer.status != 200:
             raise WebDriverError(f"{method} {path}: {content.decode(errors='replace')[:600]}")
         return json.loads(content)["value"]
