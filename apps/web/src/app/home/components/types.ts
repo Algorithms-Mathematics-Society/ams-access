@@ -52,6 +52,8 @@ export type SecurityLogLevel = "error" | "warn" | "info";
 export type SecurityLogEntry = { id: string; text: string; level: SecurityLogLevel };
 
 export type PlatformInfo = {
+  /** As the policy knows it ("windows_no_firewall"). Only `get_platform` sends it. */
+  label?: string;
   os: string;
   arch: string;
   family: string;

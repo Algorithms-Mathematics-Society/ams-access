@@ -13,6 +13,7 @@ import { StatusDot } from "@astryxdesign/core/StatusDot";
 import type { ReadinessReport } from "@ams/api-client";
 import { readinessCheckCopy } from "./utils";
 import { readinessFindings } from "./readiness-advisories";
+import { CHECK_KINDS } from "./readiness-blocking";
 import type { ReadinessState, ReadinessStatus, ContestantReadinessContext } from "./types";
 
 const checks = [
@@ -128,18 +129,37 @@ export const ReadinessWidget = memo(function ReadinessWidget({
           <VStack as="section" gap={2} aria-label="Policy warnings">
             <Text type="supporting">Warnings to review</Text>
             <List density="compact" aria-label="Policy warnings">
-              {warnings.map((check) => (
-                <ListItem
-                  key={check.kind}
-                  label={readinessCheckCopy(check.kind).label}
-                  description={
-                    check.detail ||
-                    (check.outcome === "unknown"
-                      ? "Not verified on this device"
-                      : readinessCheckCopy(check.kind).fail)
-                  }
-                />
-              ))}
+              {warnings.map((check) => {
+                const label = readinessCheckCopy(check.kind).label;
+                // Only the checks with a row of their own have a guide.
+                const row = checks.find(([key]) => CHECK_KINDS[key] === check.kind)?.[0];
+                const open = row && onResolve ? () => onResolve(row) : undefined;
+                return (
+                  <ListItem
+                    key={check.kind}
+                    style={open ? { minHeight: "var(--spacing-10)" } : undefined}
+                    label={
+                      open ? (
+                        <>
+                          <VisuallyHidden>Resolve </VisuallyHidden>
+                          {label}
+                        </>
+                      ) : (
+                        label
+                      )
+                    }
+                    description={
+                      check.detail ||
+                      (check.outcome === "unknown"
+                        ? "Not verified on this device"
+                        : readinessCheckCopy(check.kind).fail)
+                    }
+                    aria-label={open ? `Resolve ${label.toLowerCase()}: Warning` : undefined}
+                    onClick={open}
+                    endContent={open ? <Icon icon="chevronRight" size="sm" /> : undefined}
+                  />
+                );
+              })}
             </List>
           </VStack>
         )}

@@ -51,6 +51,7 @@ import type {
   SecurityLogLevel,
   TelemetryQueryState,
   FullTelemetry,
+  PlatformInfo,
   SecurityScanSnapshot,
   TelemetrySnapshot,
   ActiveSession,
@@ -353,12 +354,14 @@ export default function HomePage() {
         const snapshot = await request;
         if (!snapshot) throw new Error("Native telemetry unavailable");
         lastScannedAtRef.current = Date.now();
-        setTelemetryQuery({
+        setTelemetryQuery((prev) => ({
           ...snapshot,
+          // This scan does not send the label.
+          platform: snapshot.platform && { ...prev.platform, ...snapshot.platform },
           lastScannedAt: lastScannedAtRef.current,
           isLoading: false,
           error: null,
-        });
+        }));
         // The readiness report is the verdict: it knows the policy it was made
         // with and the real keyboard permission. This scan only fills checks the
         // report has not reached yet and refreshes what it measured, without
@@ -697,11 +700,13 @@ export default function HomePage() {
       // the platform check required+blocking and every ordinary unelevated
       // contestant saw a red "Platform compatibility" in Required checks.
       // Falls back to `os` for an older shell that has no `label`.
-      const devicePlatform = await invoke<{ label?: string; os?: string }>("get_platform")
-        .then((p) => p?.label ?? p?.os)
-        .catch(() => undefined);
+      const platformInfo = await invoke<PlatformInfo>("get_platform").catch(() => undefined);
+      const devicePlatform = platformInfo?.label ?? platformInfo?.os;
       if (isCancelled()) return;
       setDevicePlatform(devicePlatform);
+      // The guide speaks for this system from the first click, not only after
+      // Settings or Device has scanned.
+      if (platformInfo) setTelemetryQuery((prev) => ({ ...prev, platform: platformInfo }));
       const basePolicy = sessionPolicy(
         strict ? "strict_contest" : "internal_pilot",
         devicePlatform

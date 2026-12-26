@@ -212,7 +212,12 @@ function buildFlow(
       // Windows without elevation is recoverable in one click: the relaunch
       // command raises the standard UAC consent prompt, no manual
       // right-click "Run as administrator" needed.
-      if (platform?.os?.toLowerCase().startsWith("windows") && platform?.elevated === false) {
+      // Only the build that raises a firewall needs it: the ordinary one runs
+      // unelevated on purpose, and a relaunch would not repair its check.
+      const needsAdministrator = platform?.label
+        ? platform.label === "windows_no_admin"
+        : platform?.os?.toLowerCase().startsWith("windows") && platform.elevated === false;
+      if (platform && needsAdministrator) {
         return {
           title: "Administrator approval needed",
           problem:

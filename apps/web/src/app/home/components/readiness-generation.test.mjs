@@ -42,7 +42,11 @@ function harness() {
     applied = [],
     logs = [];
   let readiness;
+  let telemetry = { platform: null, lastScannedAt: null };
   const context = {
+    setTelemetryQuery: (update) => {
+      telemetry = update(telemetry);
+    },
     scanGenerationRef: { current: 0 },
     setReadinessReport: (report) => {
       if (report) applied.push(report);
@@ -75,7 +79,11 @@ function harness() {
     `let identityHydrated = false; ${program}\nreturn { scan: runIntegrityScan, start: (target, hydrated = true) => { identityHydrated = hydrated; return effect(); } };`
   );
   const { start, scan: manual } = scopedCreate(...Object.values(context));
-  return { start, manual, calls, applied, logs, readiness: () => readiness };
+  return {
+    ...{ start, manual, calls, applied, logs },
+    readiness: () => readiness,
+    telemetry: () => telemetry,
+  };
 }
 
 test("Home stays informational and rejects stale automatic/manual readiness reports", async () => {
@@ -108,6 +116,15 @@ test("Home stays informational and rejects stale automatic/manual readiness repo
   );
   assert.equal(h.readiness().camera, "ok");
   assert.equal(h.readiness().reportId, "fresh-baseline");
+  cleanup();
+});
+
+test("Home's scan tells the guide which system this is", async () => {
+  const h = harness();
+  const cleanup = h.start(null);
+  await settle();
+  assert.deepEqual(h.telemetry().platform, { label: "linux", os: "linux" });
+  assert.equal(h.telemetry().lastScannedAt, null, "that alone is no device scan");
   cleanup();
 });
 

@@ -72,6 +72,7 @@ function component(path) {
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "./readiness-advisories": advisories,
+    "./readiness-blocking": blocking,
     "./utils": {
       readinessCheckCopy: (kind) => ({ label: `label of ${kind}`, fail: "Failed" }),
       getThemeColors: () => ({}),
@@ -95,6 +96,10 @@ const nodes = (node) =>
       ? [node, ...nodes(node.props?.children)]
       : [];
 const { ReadinessWidget, ReadinessItem } = component("./ReadinessPanel.tsx");
+
+/** The name of a warning, without the hidden "Resolve" of one that opens its guide. */
+const warningName = ({ props: { label } }) =>
+  typeof label === "string" ? label : label.props.children.at(-1);
 
 /** What Home shows for a report, and for what was measured after it. */
 function home(platform, made, later = {}) {
@@ -139,7 +144,7 @@ function home(platform, made, later = {}) {
     warned: saying("Warning"),
     unverified: saying("Not verified"),
     // Rows of the list under "Warnings to review".
-    listed: all.filter((node) => node.type === "ListItem").map(({ props }) => props.label),
+    listed: all.filter((node) => node.type === "ListItem").map(warningName),
   };
 }
 
@@ -279,6 +284,81 @@ test("on an unknown platform what may block is not called eligible", () => {
   });
   assert.equal(message, "Fix 1 required check before entering.");
 });
+
+test("a warning with a row of its own opens its guide, another one does not", () => {
+  const keyboard = {
+    keyboard_lockdown: {
+      reason: "keyboard_lockdown_unavailable",
+      detail: "keyboard lockdown unavailable on macos (method: accessibility_denied)",
+    },
+    network_lockdown: { reason: "network_helper_unavailable", detail: "no helper" },
+  };
+  const made = report("macos", keyboard);
+  const opened = [];
+  const rows = nodes(
+    ReadinessWidget({
+      readiness: { keyboard: "warn", networkLockdown: "warn" },
+      report: made,
+      blocks: (key) => blocking.checkBlocksEntry(key, made, "macos"),
+      theme: "light",
+      onSettingsRedirect() {},
+      onResolve: (key) => opened.push(key),
+    })
+  ).filter((node) => node.type === "ListItem");
+  const row = (kind) => rows.find((node) => warningName(node) === `label of ${kind}`).props;
+  row("keyboard_lockdown").onClick();
+  assert.deepEqual(opened, ["keyboard"]);
+  assert.match(row("keyboard_lockdown")["aria-label"], /^Resolve/);
+  assert.equal(nodes(row("keyboard_lockdown").label)[1].type, "VisuallyHidden");
+  assert.equal(row("network_lockdown").onClick, undefined);
+});
+
+for (const [system, label, key, title, button] of [
+  [
+    "windows",
+    "windows_no_firewall",
+    "camera",
+    "Camera needs attention",
+    "Open Windows camera settings",
+  ],
+  [
+    "windows",
+    "windows_no_firewall",
+    "mic",
+    "Microphone needs attention",
+    "Open Windows microphone settings",
+  ],
+  ["windows", "windows_no_firewall", "platform", "Platform not supported", "Run checks again"],
+  [
+    "windows",
+    "windows_no_admin",
+    "platform",
+    "Administrator approval needed",
+    "Relaunch as Administrator",
+  ],
+  ["linux", "linux", "keyboard", "System shortcut control unavailable", "Run checks again"],
+])
+  test(`the guide on ${label}, for ${key}, before any scan of Settings`, () => {
+    const { ResolveModal } = component("./ResolveModal.tsx");
+    const elevated = system !== "windows";
+    const all = nodes(
+      ResolveModal({
+        isOpen: true,
+        onClose() {},
+        checkKey: key,
+        theme: "light",
+        telemetry: { platform: { label, os: system, arch: "x", family: "f", elevated } },
+      })
+    );
+    assert.equal(
+      all.find((node) => node.props?.labelId === "resolve-modal-title").props.title,
+      title
+    );
+    assert.ok(
+      all.some((node) => node.props?.children === button),
+      button
+    );
+  });
 
 test("all well", () => {
   for (const platform of ["windows", "macos", "linux"]) {
