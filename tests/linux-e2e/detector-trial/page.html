@@ -1,0 +1,259 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>start</title>
+<canvas id="picture" width="640" height="480"></canvas>
+<script src="tf/tf-core.min.js"></script>
+<script src="tf/tf-converter.min.js"></script>
+<script src="tf/tf-backend-wasm.min.js"></script>
+<script src="tf/tf-backend-cpu.min.js"></script>
+<script src="tf/blazeface.min.js"></script>
+<script type="module">
+  // The two detectors of the exam, loaded and used as the app does it on Linux.
+  //   ?rounds=30&looks=2   30 times: load the phone detector, look twice, close it
+  //   ?rounds=1&looks=300  load once and only look
+  //   ?looks=0             only load and close
+  //   ?fine=90             see "fine" below
+  // The picture never changes, so every answer has to be the first one again, and so has the
+  // detector's memory. It is compared after the load and after each look: the first word that is
+  // wrong says more than the access that fails on it later.
+  const query = new URLSearchParams(location.search);
+  const ask = (name, usual) => Number(query.get(name) ?? usual);
+  const rounds = ask("rounds", 30);
+  const looks = ask("looks", 2);
+  const LEARN = 5;
+  // This many calls of each round: the load has 81, the first look 190.
+  const FINE = ask("fine", 0);
+
+  const draw = picture.getContext("2d");
+  draw.fillStyle = "#456";
+  draw.fillRect(0, 0, 640, 480);
+  draw.fillStyle = "#dba";
+  draw.beginPath();
+  draw.ellipse(320, 240, 90, 120, 0, 0, 7);
+  draw.fill();
+  draw.fillStyle = "#111";
+  draw.fillRect(420, 120, 60, 130);
+  const pixels = draw.getImageData(0, 0, 640, 480);
+
+  const say = (what) => fetch("/say", { method: "POST", body: JSON.stringify(what) });
+  let round = 0;
+  let look = 0;
+  let memory = null;
+  let calls = 0;
+  const hex = (n) => n.toString(16);
+
+  // Words that differ between rounds without a fault (times, mostly) are learned in the first
+  // rounds. A place that starts to differ after that is damage, or a new kind of time: the report
+  // carries the words, so that the reader can tell.
+  const seen = new Map();
+  let damaged = null;
+  let notes = 0;
+  function compare(moment) {
+    if (!memory) return;
+    const now = new Uint32Array(memory.buffer);
+    let known = seen.get(moment);
+    if (!known || known.words.length !== now.length) {
+      if (known && known.times >= LEARN)
+        say({ type: "size", round, look, moment, from: known.words.length * 4, to: now.length * 4 });
+      seen.set(moment, { words: now.slice(), vary: new Uint8Array(now.length), times: 1 });
+      return;
+    }
+    known.times++;
+    const { words, vary } = known;
+    const fresh = [];
+    let count = 0;
+    for (let i = 0; i < now.length; i++) {
+      if (now[i] === words[i] || vary[i]) continue;
+      vary[i] = 1;
+      count++;
+      if (fresh.length < 60) fresh.push(`${hex(i * 4)}:${hex(words[i])}>${hex(now[i])}`);
+    }
+    // Some words of a long row of looks are new each time (a history of times): eight notes do.
+    if (count && known.times > LEARN && notes++ < 8) {
+      damaged ??= `${moment} of round ${round}, look ${look}`;
+      say({ type: "words", round, look, moment, count, fresh, calls });
+    }
+  }
+
+  // fine: also at each call the detector makes to the page, so that the report names the two calls
+  // between which a word went wrong. A copy for each call does not fit into a computer. Between two
+  // calls only a few pieces of 4 KB change, so the first round keeps those, and the later rounds
+  // are held against them.
+  const kept = [];
+  const varies = new Set();
+  const PIECE = 1024;
+  let last = null;
+  let inside = false;
+  let reports = 0;
+  function pieceKept(call, piece) {
+    for (let c = call; c >= 0; c--) {
+      const words = kept[c]?.pieces.get(piece);
+      if (words) return words;
+    }
+    return null;
+  }
+  function fine(name) {
+    if (inside || !memory) return;
+    inside = true;
+    const now = new Uint32Array(memory.buffer);
+    const count = now.length / PIECE;
+    const sums = new Uint32Array(count);
+    for (let piece = 0, i = 0; piece < count; piece++) {
+      let sum = 1;
+      for (const end = i + PIECE; i < end; i++) sum = (Math.imul(sum, 31) + now[i]) | 0;
+      sums[piece] = sum;
+    }
+    const known = kept[calls];
+    if (!known && round === 1) {
+      const pieces = new Map();
+      for (let piece = 0; piece < count; piece++)
+        if (last?.[piece] !== sums[piece]) pieces.set(piece, now.slice(piece * PIECE, (piece + 1) * PIECE));
+      kept[calls] = { name, sums, pieces };
+      last = sums;
+    } else if (!known || known.name !== name || known.sums.length !== count) {
+      if (reports++ < 20)
+        say({ type: "calls", round, call: calls, name, was: known?.name ?? null, size: hex(count * 4096) });
+    } else {
+      const fresh = [];
+      let wrong = 0;
+      for (let piece = 0; piece < count; piece++) {
+        if (known.sums[piece] === sums[piece]) continue;
+        const words = pieceKept(calls, piece);
+        for (let k = 0; k < PIECE; k++) {
+          const at = piece * PIECE + k;
+          if (words[k] === now[at] || varies.has(at)) continue;
+          varies.add(at);
+          wrong++;
+          if (fresh.length < 60) fresh.push(`${hex(at * 4)}:${hex(words[k])}>${hex(now[at])}`);
+        }
+      }
+      if (wrong && round > LEARN && reports++ < 20) {
+        damaged ??= `call ${calls} (${name}) of round ${round}, look ${look}`;
+        say({ type: "words", round, look, moment: `call ${calls} ${name}`, count: wrong, fresh });
+      }
+    }
+    inside = false;
+  }
+
+  const instantiate = WebAssembly.instantiateStreaming;
+  WebAssembly.instantiateStreaming = async (response, imports) => {
+    const { url } = await response;
+    const phone = url.includes("vision_wasm");
+    if (phone) {
+      memory = null;
+      calls = 0;
+      if (FINE)
+        for (const module of Object.values(imports))
+          for (const name in module) {
+            const run = module[name];
+            if (typeof run !== "function") continue;
+            module[name] = (...given) => {
+              if (calls < FINE) fine(name);
+              calls++;
+              return run(...given);
+            };
+          }
+    }
+    const made = await instantiate.call(WebAssembly, response, imports);
+    if (phone)
+      memory = Object.values(made.instance.exports).find((e) => e instanceof WebAssembly.Memory);
+    return made;
+  };
+
+  const took = { load: [], "first look": [], "later look": [], face: [] };
+  const first = {};
+  let differs = 0;
+  function same(what, value) {
+    const text = JSON.stringify(value);
+    first[what] ??= text;
+    if (first[what] !== text && differs++ < 3)
+      say({ type: "answer", round, look, what, first: first[what], now: text });
+  }
+
+  async function failed(where, error) {
+    // The words of the message in a page that has the fault: 0x55555554 is a length of -4 / 12.
+    const places = [];
+    if (memory) {
+      const now = new Uint32Array(memory.buffer);
+      for (let i = 8; i < now.length && places.length < 12; i++)
+        if (now[i] === 0x55555554)
+          places.push(`${hex(i * 4)}[${[...now.slice(i - 8, i + 8)].map(hex).join(" ")}]`);
+    }
+    await say({
+      type: "failed",
+      where,
+      round,
+      look,
+      error: String(error).slice(0, 300),
+      stack: String(error?.stack).split("\n").slice(0, 40),
+      size: memory ? hex(memory.buffer.byteLength) : null,
+      damaged,
+      places,
+    });
+    document.title = "failed";
+    await new Promise(() => {});
+  }
+  const step = async (where, run) => {
+    try {
+      const began = performance.now();
+      const result = await run();
+      took[where === "look" ? (look === 1 ? "first look" : "later look") : where]?.push(performance.now() - began);
+      return result;
+    } catch (error) {
+      return failed(where, error);
+    }
+  };
+
+  const vision = await step("start", () => import("./mediapipe/vision_bundle.mjs"));
+  const files = await step("start", () => vision.FilesetResolver.forVisionTasks("mediapipe/wasm"));
+  const faces = await step("face", async () => {
+    tf.wasm.setWasmPaths("/tfjs-wasm/");
+    tf.env().set("WASM_HAS_MULTITHREAD_SUPPORT", false);
+    await tf.setBackend("wasm");
+    await tf.ready();
+    return blazeface.load({
+      maxFaces: 3,
+      inputWidth: 128,
+      inputHeight: 128,
+      scoreThreshold: 0.1,
+      modelUrl: "/models/blazeface/model.json",
+    });
+  });
+
+  for (round = 1; round <= rounds; round++) {
+    document.title = `round ${round}`;
+    look = 0;
+    const phone = await step("load", () =>
+      vision.ObjectDetector.createFromOptions(files, {
+        canvas: document.createElement("canvas"),
+        baseOptions: { modelAssetPath: "mediapipe/efficientdet_lite0.tflite", delegate: "CPU" },
+        runningMode: "IMAGE",
+        scoreThreshold: 0.05,
+        maxResults: 8,
+      }),
+    );
+    compare("load");
+    for (look = 1; look <= looks; look++) {
+      const found = await step("look", () => phone.detect(pixels));
+      same(
+        "phone",
+        found.detections.map((d) => [d.categories[0].categoryName, d.categories[0].score, d.boundingBox]),
+      );
+      // One load and many looks: after the first few the memory is the same after each.
+      compare(rounds > 1 || look < 4 ? `look ${look}` : "later look");
+      const near = await step("face", () => faces.estimateFaces(picture, false));
+      same("face", near.map((f) => [f.topLeft, f.bottomRight, f.probability]));
+      if (look % 10 === 0) document.title = `round ${round} look ${look}`;
+      await new Promise((done) => setTimeout(done, 5));
+    }
+    await step("close", () => phone.close());
+    compare("close");
+    await new Promise((done) => setTimeout(done, 5));
+  }
+  round--;
+  look--;
+  const middle = (list) => Math.round(list.sort((a, b) => a - b)[list.length >> 1] ?? 0);
+  const times = Object.fromEntries(Object.entries(took).map(([what, list]) => [what, middle(list)]));
+  await say({ type: "done", round, looks: round * looks, damaged, times });
+  document.title = "done";
+</script>
