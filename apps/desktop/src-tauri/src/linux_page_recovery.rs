@@ -39,7 +39,8 @@ const MOST_UNANSWERED: u32 = 12;
 /// What to do now with the question whether the page answers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
-    Ask,
+    /// With the number of this question.
+    Ask(u64),
     Wait,
     End,
 }
@@ -48,27 +49,41 @@ enum Step {
 /// slept, or stood still as a whole, does not count against the page.
 #[derive(Default)]
 struct Silence {
-    asked: bool,
+    question: u64,
+    open: bool,
     unanswered: u32,
 }
 
 impl Silence {
     fn tick(&mut self) -> Step {
-        if !self.asked {
-            self.asked = true;
-            return Step::Ask;
+        if !self.open {
+            self.open = true;
+            self.question += 1;
+            return Step::Ask(self.question);
         }
         self.unanswered += 1;
         if self.unanswered < MOST_UNANSWERED {
             return Step::Wait;
         }
-        *self = Self::default();
+        self.start_anew();
         Step::End
     }
 
-    /// Returns about how long it took, when that was long.
-    fn answered(&mut self) -> Option<Duration> {
-        let unanswered = std::mem::take(self).unanswered;
+    /// For the next question, or for a new page: it owes no answer to what the page
+    /// before it was asked, also when WebKit never says that this question is over.
+    fn start_anew(&mut self) {
+        self.open = false;
+        self.unanswered = 0;
+    }
+
+    /// Returns about how long it took, when that was long. An answer to an older
+    /// question says nothing about the page that is there now.
+    fn answered(&mut self, question: u64) -> Option<Duration> {
+        if !self.open || question != self.question {
+            return None;
+        }
+        let unanswered = self.unanswered;
+        self.start_anew();
         (unanswered > 0).then(|| ASK_EVERY * unanswered)
     }
 }
@@ -194,9 +209,12 @@ fn note(line: std::fmt::Arguments) {
 
 /// Ends the process of a page that has not answered for a long time. `still` is set
 /// before, and WebKit then says that the process has ended.
-fn end_a_page_that_stands_still(webview: &webkit2gtk::WebView, still: Rc<Cell<bool>>) {
+fn end_a_page_that_stands_still(
+    webview: &webkit2gtk::WebView,
+    silence: Rc<RefCell<Silence>>,
+    still: Rc<Cell<bool>>,
+) {
     let webview = glib::object::ObjectExt::downgrade(webview);
-    let silence = Rc::new(RefCell::new(Silence::default()));
     glib::timeout_add_local(ASK_EVERY, move || {
         let Some(webview) = webview.upgrade() else {
             return glib::ControlFlow::Break;
@@ -205,13 +223,13 @@ fn end_a_page_that_stands_still(webview: &webkit2gtk::WebView, still: Rc<Cell<bo
             let step = silence.borrow_mut().tick();
             match step {
                 Step::Wait => {}
-                Step::Ask => {
+                Step::Ask(question) => {
                     let silence = silence.clone();
                     // Any answer will do, an error too: something is there that answers.
                     let given_up = gtk::gio::Cancellable::NONE;
                     webview.evaluate_javascript("0", None, None, given_up, move |_| {
                         guarded(|| {
-                            if let Some(time) = silence.borrow_mut().answered() {
+                            if let Some(time) = silence.borrow_mut().answered(question) {
                                 note(format_args!("the page answered after about {time:?}"));
                             }
                         });
@@ -235,16 +253,19 @@ pub(crate) fn load_again_when_the_page_ends(
     ended: impl Fn(&'static str, usize, bool) + 'static,
 ) {
     let view = Rc::new(Cell::new(View::Page));
-    let shown = view.clone();
+    let silence = Rc::new(RefCell::new(Silence::default()));
+    let (shown, silent) = (view.clone(), silence.clone());
     webview.connect_load_changed(move |_, event| {
         if event == LoadEvent::Committed {
             shown.set(shown.get().committed());
+            guarded(|| silent.borrow_mut().start_anew());
         }
     });
     let still = Rc::new(Cell::new(false));
-    end_a_page_that_stands_still(webview, still.clone());
+    end_a_page_that_stands_still(webview, silence.clone(), still.clone());
     let endings = RefCell::new(Endings::default());
     webview.connect_web_process_terminated(move |webview, reason| {
+        guarded(|| silence.borrow_mut().start_anew());
         guarded(|| {
             let (count, next) = endings.borrow_mut().add(Instant::now(), view.get());
             let reason = if still.take() {
@@ -402,44 +423,66 @@ mod tests {
         (0..times)
             .map(|_| {
                 let step = silence.tick();
-                since = if step == Step::Ask { 0 } else { since + 1 };
+                since = if matches!(step, Step::Ask(_)) {
+                    0
+                } else {
+                    since + 1
+                };
                 if since >= slow {
-                    silence.answered();
+                    silence.answered(silence.question);
                 }
                 step
             })
             .collect()
     }
 
+    fn ends(steps: &[Step]) -> Vec<usize> {
+        (0..steps.len())
+            .filter(|n| steps[*n] == Step::End)
+            .collect()
+    }
+
     #[test]
     fn a_page_that_answers_is_asked_again_and_never_ended() {
         let steps = ticks(&mut Silence::default(), 0, 1000);
-        assert!(steps.iter().all(|step| *step == Step::Ask));
+        assert!(steps.iter().all(|step| matches!(step, Step::Ask(_))));
         // One that needs nearly all of the time for each answer, on a very slow computer.
         let steps = ticks(&mut Silence::default(), MOST_UNANSWERED - 1, 1000);
-        assert!(!steps.contains(&Step::End));
+        assert!(ends(&steps).is_empty());
     }
 
     #[test]
     fn a_page_that_stands_still_is_ended_once_and_the_next_one_gets_the_whole_time() {
         let steps = ticks(&mut Silence::default(), u32::MAX, 2 * (MOST_UNANSWERED + 1));
-        let ends: Vec<_> = (0..steps.len())
-            .filter(|n| steps[*n] == Step::End)
-            .collect();
         let first = MOST_UNANSWERED as usize;
-        assert_eq!(ends, [first, 2 * first + 1]);
+        assert_eq!(ends(&steps), [first, 2 * first + 1]);
         assert_eq!(ASK_EVERY * MOST_UNANSWERED, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_new_page_gets_the_whole_time_whatever_the_one_before_was_asked() {
+        // The page ends just before its time is over, and WebKit never answers for it.
+        let mut silence = Silence::default();
+        assert!(ends(&ticks(&mut silence, u32::MAX, MOST_UNANSWERED)).is_empty());
+        let old = silence.question;
+        silence.start_anew();
+        // Or it does so late, and the new page stands still.
+        assert_eq!(silence.tick(), Step::Ask(old + 1));
+        for _ in 1..MOST_UNANSWERED {
+            assert_eq!(silence.tick(), Step::Wait);
+            assert_eq!(silence.answered(old), None);
+        }
+        assert_eq!(silence.tick(), Step::End);
     }
 
     #[test]
     fn a_late_answer_tells_how_long_it_took() {
         let mut silence = Silence::default();
         silence.tick();
-        assert_eq!(silence.answered(), None);
+        assert_eq!(silence.answered(1), None);
         ticks(&mut silence, u32::MAX, 4);
-        assert_eq!(silence.answered(), Some(3 * ASK_EVERY));
-        // An answer that belongs to a page that is gone.
-        assert_eq!(silence.answered(), None);
+        assert_eq!(silence.answered(2), Some(3 * ASK_EVERY));
+        assert_eq!(silence.answered(2), None, "the same answer again");
     }
 
     #[test]
