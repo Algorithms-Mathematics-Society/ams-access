@@ -483,7 +483,7 @@ jobs:
       - name: Unpack the test app, and take the disk image of the release run if there is one
         run: |
           tar -xzf build/test-app.tar.gz -C build
-          [ ! -d from-release ] || mv from-release/*.dmg build/shipped.dmg
+          [ ! -d from-release ] || find from-release -name "*.dmg" -exec mv {} build/shipped.dmg \;
 
       # The app asks for the camera when it starts. macOS puts that question to
       # the program that started the app, here the runner's own service, and
