@@ -76,6 +76,7 @@ async function setup(t, { expiry = Date.now() + 3600000, failedKey = "all" } = {
     password: "password",
     loading: false,
     loginInFlightRef: { current: false },
+    slipBegun: { current: false },
     performance,
     cooldownUntil: { current: 0 },
     setCooldownSeconds() {},

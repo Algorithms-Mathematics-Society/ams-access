@@ -48,6 +48,7 @@ function harness({
     password,
     loading,
     loginInFlightRef: { current: false },
+    slipBegun: { current: false },
     performance: { now: () => 0 },
     cooldownUntil: { current: 0 },
     ProctorApiError,

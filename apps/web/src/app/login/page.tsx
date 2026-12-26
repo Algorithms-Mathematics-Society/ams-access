@@ -32,8 +32,9 @@ import {
   fetchClientVersion,
   knownEmailSignIn,
   versionQuestionAgeMs,
+  versionQuestionIsOut,
 } from "@/lib/client-update";
-import { offerWaitLeft, watchEmailSignIn } from "@/lib/email-sign-in-offer";
+import { offerWaitLeft, signInFormIsFree, watchEmailSignIn } from "@/lib/email-sign-in-offer";
 import { resolveApiBase } from "@/lib/api-base";
 import { openExternal } from "@/lib/open-external";
 import { UpdateRequiredDialog } from "./UpdateRequiredDialog";
@@ -70,6 +71,8 @@ export default function LoginPage() {
   const [upgrade, setUpgrade] = useState<{ version: string; url: string } | null>(null);
   const homePrefetched = useRef(false);
   const loginInFlightRef = useRef(false);
+  // Something was typed into the login ID form, or it was sent.
+  const slipBegun = useRef(false);
   const cooldownUntil = useRef(0);
   const coolingDown = cooldownSeconds > 0;
   // The room signed this participant out for a reason they cannot fix by
@@ -85,12 +88,16 @@ export default function LoginPage() {
     const slow = setTimeout(() => settle("password"), offerWaitLeft(versionQuestionAgeMs()));
     const stop = watchEmailSignIn(
       (offered) => {
-        // Once a form is up it stays up: an answer that arrives later only
-        // adds the other way in, never swaps the fields under their hands.
-        settle(offered ? "email" : "password");
+        // Someone with only an email cannot use the login ID form that a slow
+        // network left them with. While nobody has begun, a late offer replaces
+        // it; after that it only adds the other way in, and never swaps the
+        // fields under their hands.
+        if (offered && signInFormIsFree(slipBegun.current, document.activeElement))
+          setMethod("email");
+        else settle(offered ? "email" : "password");
         if (offered !== null) setEmailOffered(offered);
       },
-      { ask: () => fetchClientVersion(resolveApiBase()) }
+      { ask: () => fetchClientVersion(resolveApiBase()), joins: versionQuestionIsOut }
     );
     return () => {
       clearTimeout(slow);
@@ -114,6 +121,7 @@ export default function LoginPage() {
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    slipBegun.current = true;
     if (loading || loginInFlightRef.current || performance.now() < cooldownUntil.current) return;
     setError(null);
 
@@ -350,9 +358,15 @@ export default function LoginPage() {
 
                   <SlipForm
                     loginId={loginId}
-                    setLoginId={setLoginId}
+                    setLoginId={(value) => {
+                      slipBegun.current = true;
+                      setLoginId(value);
+                    }}
                     password={password}
-                    setPassword={setPassword}
+                    setPassword={(value) => {
+                      slipBegun.current = true;
+                      setPassword(value);
+                    }}
                     loading={loading}
                     cooldownSeconds={cooldownSeconds}
                     error={error}

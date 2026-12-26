@@ -114,6 +114,9 @@ export function fetchClientVersion(
 
 let asking: { answer: Promise<ClientVersionInfo | null>; since: number } | null = null;
 
+/** Asked by any screen and not answered yet. */
+export const versionQuestionIsOut = () => asking !== null;
+
 /** How long the question that is out now has waited; 0 when none is. */
 export function versionQuestionAgeMs(): number {
   return asking ? performance.now() - asking.since : 0;
