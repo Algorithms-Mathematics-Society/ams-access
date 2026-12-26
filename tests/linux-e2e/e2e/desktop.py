@@ -7,10 +7,11 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 from pathlib import Path
 
-from e2e.waiting import until
+from e2e.waiting import Hopeless, NeverHappened, until
 from e2e.webdriver import Page
 
 # e2e/neighbour.py is a second person with a desktop of their own.
@@ -127,13 +128,40 @@ class Desktop:
     # The app
     def open_app(self, seconds=90):
         """A new driver each time: the last one may have died with the app."""
-        subprocess.run(["pkill", "-KILL", "-u", USER, "tauri-driver|WebKitWebDrive"], check=False)
-        self.spawn(
+        self._end_drivers()
+        log = self.logs / "tauri-driver.log"
+        said = log.stat().st_size if log.exists() else 0
+        driver = self.spawn(
             "tauri-driver", "tauri-driver", "--port", str(DRIVER_PORT),
             "--native-port", str(DRIVER_PORT + 1), "--native-driver", "/usr/bin/WebKitWebDriver",
         )  # fmt: skip
-        until(driver_answers, "tauri-driver")
+
+        def answers():
+            if driver.poll() is not None:
+                last = log.read_bytes()[said:].decode(errors="replace").strip().splitlines()[-1:]
+                raise Hopeless(f"tauri-driver ended with {driver.returncode}: {' '.join(last)}")
+            return driver_answers()
+
+        until(answers, "tauri-driver")
         return Page(DRIVER, APP, seconds)
+
+    def _end_drivers(self):
+        """A killed driver keeps its port until it is really gone."""
+        drivers = ("-u", USER, "tauri-driver|WebKitWebDrive")
+        subprocess.run(["pkill", "-KILL", *drivers], check=False)
+
+        def ended():
+            for process in self._running:
+                process.poll()  # One that nobody has asked about stays in the list.
+            return subprocess.run(["pgrep", *drivers], stdout=subprocess.DEVNULL).returncode == 1
+
+        until(ended, "the last driver to end")
+        for port in (DRIVER_PORT, DRIVER_PORT + 1):
+            try:
+                until(lambda: socket.create_server(("127.0.0.1", port)).close() is None, f"port {port} to be free")
+            except NeverHappened as error:
+                holder = subprocess.run(["ss", "-Hltnp", f"sport = :{port}"], capture_output=True, text=True)
+                raise NeverHappened(f"{error} Held by: {holder.stdout.strip()}") from None
 
     def screenshot(self, path):
         subprocess.run(
