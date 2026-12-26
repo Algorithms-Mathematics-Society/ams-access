@@ -5,3 +5,8 @@ set -eu
 [ -n "${1:-}" ] || exit 0
 printf 'Package: src:webkit2gtk\nPin: version %s\nPin-Priority: 1001\n' "$1" \
   >/etc/apt/preferences.d/webkit-version
+# Such a system has its first Mesa as well. A newer one hands out pictures in a way that this
+# WebKitGTK cannot take without a graphics device, and a container has none: the window stays
+# empty, each picture is kept, and after about 1,440 of them the page gives no answer.
+printf '\nPackage: src:mesa\nPin: version 24.0.5-1ubuntu1\nPin-Priority: 1001\n' \
+  >>/etc/apt/preferences.d/webkit-version

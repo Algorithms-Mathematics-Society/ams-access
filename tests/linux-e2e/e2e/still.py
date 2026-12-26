@@ -46,8 +46,19 @@ def page_threads(pid):
     return used
 
 
-def stacks(folder, desktop):
-    for pid in desktop.page_pids():
+def page_pids():
+    listed = subprocess.run(["pgrep", "-f", "WebKitWebProcess"], capture_output=True, text=True)
+    return [int(pid) for pid in listed.stdout.split()]
+
+
+def stacks(folder):
+    pids = page_pids()
+    print(f"  processes of the page: {pids or 'none, it has ended'}", flush=True)
+    for pid in pids:
+        files = len(list(Path(f"/proc/{pid}/fd").iterdir()))
+        state = re.search(r"State:.*|$", Path(f"/proc/{pid}/status").read_text()).group()
+        memory = re.search(r"VmRSS:.*|$", Path(f"/proc/{pid}/status").read_text()).group()
+        print(f"  {pid}: {files} open files, {state}, {memory}", flush=True)
         for turn in (1, 2):
             before = page_threads(pid)
             time.sleep(5)
@@ -84,7 +95,7 @@ def enter(name, turn):
                 print(f"  no answer for {STILL} s, {time.monotonic() - began:.0f} s after the start", flush=True)
                 try:
                     bench.desktop.screenshot(bench.folder / "still.png")
-                    stacks(bench.folder, desktop)
+                    stacks(bench.folder)
                 finally:
                     subprocess.run(["pkill", "-KILL", "-f", "WebKitWebProcess"], check=False)
                 return
@@ -114,6 +125,7 @@ def enter(name, turn):
         for _ in range(6):
             time.sleep(5)
             page.text()
+        bench.desktop.screenshot(bench.folder / "exam.png")
     except Exception as error:  # noqa: BLE001 - told with the rest
         end = repr(error)[:300]
         bench.desktop.screenshot(bench.folder / "end.png")

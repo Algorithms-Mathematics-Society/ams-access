@@ -121,11 +121,11 @@ jobs:
         include:
           - name: this commit on 2.44.0
             webkit: 2.44.0-2
-            cases: ""
+            cases: as it is;three settings of the engine
           - name: 6.1.2 on 2.44.0
             webkit: 2.44.0-2
             released: v6.1.2
-            cases: as it is;with the GL sink
+            cases: as it is
           - name: this commit with every update
             webkit: ""
             cases: as it is
