@@ -311,6 +311,7 @@ import { releaseCandidateQuestionAssets } from "./candidate-question-projection"
 import {
   expectRejudge,
   mergeAttemptTestResults,
+  sameAttempts,
   newSubmissionHistory,
   refreshPendingSubmissions,
   refreshSubmissionHistory,
@@ -1527,7 +1528,8 @@ export default function ContestPageClient() {
       const isCurrent = () => owner.active && submissionRefreshRef.current === owner;
       const refresh = (full: boolean): Promise<void> => {
         if (!isCurrent()) return Promise.resolve();
-        setLoadingSubmissions(true);
+        // The verdict poll says nothing: the word shows only over an empty list.
+        if (full) setLoadingSubmissions(true);
         // Defer execution so ownership is installed even if the API call throws.
         owner.pending = Promise.resolve().then(async () => {
           try {
@@ -1560,7 +1562,10 @@ export default function ContestPageClient() {
             for (const attempt of attempts) owner.accepted.delete(attempt.id);
             // A GET started before acceptance may not contain the new attempt.
             // Retain the POST receipt until a fresh history response includes it.
-            setAllSubmissionsList([...attempts, ...owner.accepted.values()]);
+            const fresh = [...attempts, ...owner.accepted.values()];
+            // An answer without news keeps the list on screen, and the room is not
+            // drawn. The poll goes on all the same: see `arm` below.
+            setAllSubmissionsList((shown) => (sameAttempts(shown, fresh) ? shown : fresh));
             setTestResults((previous) => mergeAttemptTestResults(previous, attempts));
             setSubmissionHistoryStatus("available");
           } catch (err) {
@@ -1631,8 +1636,8 @@ export default function ContestPageClient() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
     // One read at a time, each scheduled after the last has answered. A read
-    // that succeeds replaces the list and so restarts this effect; one that
-    // fails is followed by a longer wait here.
+    // with news replaces the list and so restarts this effect; after any other
+    // the next one is set here, with a longer wait after a failure.
     const arm = () => {
       const owner = submissionRefreshRef.current;
       const every = verdictPollDelayMs(
