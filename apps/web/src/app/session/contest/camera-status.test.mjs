@@ -455,7 +455,8 @@ test("the contest room wires its microphone state into the one camera tile", () 
   );
   assert.equal(passed.micUnavailable, "micUnavailable", "the notice is driven by real state");
   assert.equal(passed.micEnabled, "micEnabled");
-  assert.equal(passed.handleToggleMedia, "handleToggleMedia");
+  assert.equal(passed.handleToggleMedia, "toggleMedia");
+  assert.match(clientSource, /const toggleMedia = useStableCallback\(handleToggleMedia\)/);
   assert.ok(setters.includes("true") && setters.includes("false"), "the state is set and cleared");
   assert.match(clientSource, /const \[micUnavailable, setMicUnavailable\] = useState\(false\)/);
 });

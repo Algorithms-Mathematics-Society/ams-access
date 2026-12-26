@@ -78,6 +78,34 @@ test("Copy says so on the button itself, and the sample may be pasted", (t) => {
   assert.equal(button.textContent, "Copy");
 });
 
+const room = named(client, "ContestPageClient");
+const declaredInRoom = (name) =>
+  room.body.statements
+    .flatMap((statement) =>
+      ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : [statement]
+    )
+    .find((one) => one.name && ts.isIdentifier(one.name) && one.name.text === name);
+/** Whether an expression gives a new function or object at each render. */
+const isNew = (value) => {
+  if (!value) return false;
+  if (ts.isParenthesizedExpression(value)) return isNew(value.expression);
+  if (ts.isConditionalExpression(value)) return isNew(value.whenTrue) || isNew(value.whenFalse);
+  if (ts.isBinaryExpression(value) && value.operatorToken.getText(client) === "??")
+    return isNew(value.left) || isNew(value.right);
+  if (ts.isIdentifier(value)) {
+    const from = declaredInRoom(value.text);
+    return Boolean(from) && (ts.isFunctionDeclaration(from) || isNew(from.initializer));
+  }
+  return (
+    ts.isArrowFunction(value) ||
+    ts.isObjectLiteralExpression(value) ||
+    ts.isArrayLiteralExpression(value) ||
+    ts.isJsxFragment(value) ||
+    ts.isJsxElement(value) ||
+    (ts.isCallExpression(value) &&
+      /\.map$|^deriveSaveIndicator$/.test(value.expression.getText(client)))
+  );
+};
 /** Names of the properties that are a new function or object at each render. */
 const madeDuringRender = (name) => {
   const [tag] = all(
@@ -87,18 +115,7 @@ const madeDuringRender = (name) => {
   assert.ok(tag, `${name} must be on screen`);
   return tag.attributes.properties
     .filter(ts.isJsxAttribute)
-    .filter((prop) => {
-      const value = prop.initializer?.expression;
-      return (
-        value &&
-        (ts.isArrowFunction(value) ||
-          ts.isObjectLiteralExpression(value) ||
-          ts.isArrayLiteralExpression(value) ||
-          ts.isJsxFragment(value) ||
-          ts.isJsxElement(value) ||
-          (ts.isCallExpression(value) && /\.map$/.test(value.expression.getText(client))))
-      );
-    })
+    .filter((prop) => isNew(prop.initializer?.expression))
     .map((prop) => prop.name.getText(client));
 };
 
@@ -106,4 +123,57 @@ test("a key does not draw the problem list: it is handed nothing new", () => {
   assert.deepEqual(madeDuringRender("QuestionRail"), []);
   // In a team round this is an object too, so it must be kept between renders.
   assert.match(named(client, "teamPartLabels").getText(client), /= useMemo\(/);
+});
+
+for (const name of ["TopBar", "TerminalPanel", "CameraTile", "FooterTrustStrip"])
+  test(`a key does not draw ${name}: it is handed nothing new`, () => {
+    assert.equal(named(client, name).initializer?.getText(client), `memo(${name}View)`);
+    assert.deepEqual(madeDuringRender(name), []);
+  });
+
+test("a panel that is not drawn again still runs the newest function", () => {
+  const refs = [];
+  let at = 0;
+  const kept = () => (refs[at++] ??= {});
+  const scope = {
+    useRef: (value) => ((slot) => (slot.ref ??= { current: value }))(kept()),
+    useCallback: (made) => ((slot) => (slot.made ??= made))(kept()),
+  };
+  const use = run(
+    `${js(named(client, "useStableCallback").getText(client))}; return useStableCallback;`,
+    scope
+  );
+  const draw = (handler) => ((at = 0), use(handler));
+  const first = draw((x) => `old ${x}`);
+  const second = draw((x) => `new ${x}`);
+  assert.equal(first, second);
+  assert.equal(first(1), "new 1");
+});
+
+test("the run views follow each value they show", () => {
+  // Read as text: a value that is missing here would be shown as it was before.
+  const [, deps] = named(client, "runViews").initializer.arguments;
+  assert.equal(
+    deps.getText(client).replace(/\s+/g, " ").replace("[ ", "[").replace(", ]", "]"),
+    "[runSlices, testResults, sampleSourceChanged, customSourceChanged, runSources, runQuestionKey]"
+  );
+  const reads = (name) =>
+    [
+      ...js(`const ${named(client, name).getText(client)}`).matchAll(/\b(\w+)\[|\bslice\.(\w+)/g),
+    ].map(([, map, field]) => map ?? `slice.${field}`);
+  assert.deepEqual([...new Set(reads("testsFor"))].sort(), [
+    "slice.attemptId",
+    "slice.result",
+    "testResults",
+  ]);
+  assert.deepEqual([...new Set(reads("runStatusFor"))].sort(), [
+    "VERDICT_BG",
+    "VERDICT_BORDER",
+    "VERDICT_COLORS",
+    "runStatusLabelMap",
+    "slice.error",
+    "slice.errorLabel",
+    "slice.result",
+    "slice.timedOut",
+  ]);
 });

@@ -55,6 +55,7 @@ import {
   useRef,
   useCallback,
   useMemo,
+  memo,
   Fragment,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -201,7 +202,7 @@ import { finishLockNotice } from "./finish-lock";
 import { escapeReachesPage, watchDialogEscape } from "./escape-ownership";
 import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay";
 import { KioskBanner } from "./components/KioskBanner";
-import { FooterTrustStrip } from "./components/FooterTrustStrip";
+import { FooterTrustStrip as FooterTrustStripView } from "./components/FooterTrustStrip";
 import { footerCameraStatus } from "./camera-status";
 import { createFocusLeave, type NativeWord } from "./focus-leave";
 import {
@@ -223,13 +224,13 @@ import { createAllowances, DISPLAY_NOTE_ONLY, type Allowances } from "@/lib/cont
 import { createSessionReopener, reopenNotice, type ReopenState } from "./session-reopen";
 import { scheduleAutoFinish } from "./auto-finish";
 import { createBlockedAppIncidents, keepSameList, type ProgramScan } from "./blocked-app-incidents";
-import { TopBar } from "./components/TopBar";
+import { TopBar as TopBarView } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
 import { QuestionRail } from "./components/QuestionRail";
 import { ProblemPane } from "./components/ProblemPane";
 import { EditorPanel, type EditorFile } from "./components/EditorPanel";
-import { TerminalPanel } from "./components/TerminalPanel";
-import { CameraTile } from "./components/CameraTile";
+import { TerminalPanel as TerminalPanelView } from "./components/TerminalPanel";
+import { CameraTile as CameraTileView } from "./components/CameraTile";
 import dynamic from "next/dynamic";
 
 // Voice is optional, Windows/Linux desktop media UI. Keep its engine and controls out
@@ -646,6 +647,36 @@ const LOBBY_UNKNOWN: LobbyState = {
   sampledAt: 0,
 };
 
+// Constants, so that a panel sees at each render the same thing as before.
+const NO_CASES: CustomCase[] = [];
+const RUN_PROGRESS_STEPS = ["Queued", "Judging", "Result"];
+const footerStatusDot = (color: string) => (
+  <VStack
+    as="span"
+    aria-hidden="true"
+    style={{
+      display: "inline-block",
+      width: "var(--spacing-1-5, var(--spacing-2))",
+      height: "var(--spacing-1-5, var(--spacing-2))",
+      borderRadius: "50%",
+      background: color,
+    }}
+  />
+);
+// Drawn only when something they show has changed. Wrapped here and not in their
+// files, whose tests load them with a stand-in for React that has no `memo`.
+const TopBar = memo(TopBarView);
+const TerminalPanel = memo(TerminalPanelView);
+const CameraTile = memo(CameraTileView);
+const FooterTrustStrip = memo(FooterTrustStripView);
+
+/** The same function for the room's life; it always runs the newest `handler`. */
+function useStableCallback<A extends unknown[], R>(handler: (...args: A) => R): (...args: A) => R {
+  const latest = useRef(handler);
+  latest.current = handler;
+  return useCallback((...args: A) => latest.current(...args), []);
+}
+
 export default function ContestPageClient() {
   const reduceMotion = useReducedMotion();
   const router = useRouter();
@@ -864,7 +895,9 @@ export default function ContestPageClient() {
   const EMPTY_RUN: RunSlice = { result: null, attemptId: null, error: null, timedOut: false };
   type RunSlices = Record<"all" | "custom", RunSlice>;
   const [questionRuns, setQuestionRuns] = useState<Record<string, RunSlices>>({});
-  const runSlices = questionRuns[runQuestionKey] ?? { all: EMPTY_RUN, custom: EMPTY_RUN };
+  // One object for the room's life: a problem without a run is not news.
+  const [EMPTY_RUNS] = useState<RunSlices>({ all: EMPTY_RUN, custom: EMPTY_RUN });
+  const runSlices = questionRuns[runQuestionKey] ?? EMPTY_RUNS;
   const setRunSlices = (update: (previous: RunSlices) => RunSlices) =>
     setQuestionRuns((previous) => ({
       ...previous,
@@ -5856,7 +5889,7 @@ export default function ContestPageClient() {
 
   const editorFiles = questionFiles[currentQId] ?? [];
   const activeFileId = questionActiveFile[currentQId] ?? editorFiles[0]?.id ?? "";
-  const customCases = questionCustomCases[currentQId] ?? [];
+  const customCases = questionCustomCases[currentQId] ?? NO_CASES;
 
   function mutateCustomCases(next: (previous: CustomCase[]) => CustomCase[]) {
     setQuestionCustomCases((previous) => ({
@@ -6068,11 +6101,15 @@ export default function ContestPageClient() {
   // Nothing is ever in flight: the write is a synchronous localStorage put.
   // It can still fail (quota, blocked storage), and then it must not say saved.
   const activeUnsavedOnDevice = unsavedOnDevice.includes(currentQId);
-  const saveIndicator = deriveSaveIndicator({
-    saveError: activeUnsavedOnDevice ? "Not saved on this device" : null,
-    saving: false,
-    hasUnsavedChanges: false,
-  });
+  const saveIndicator = useMemo(
+    () =>
+      deriveSaveIndicator({
+        saveError: activeUnsavedOnDevice ? "Not saved on this device" : null,
+        saving: false,
+        hasUnsavedChanges: false,
+      }),
+    [activeUnsavedOnDevice]
+  );
   // Submit button state = SUBMIT only (never autosave), see submit-button.ts.
   const codeInEditor = () =>
     sendableDraft(
@@ -6169,7 +6206,6 @@ export default function ContestPageClient() {
                   : ("dot" as const),
             }
           : null;
-  const runStatus = runStatusFor(runSlices[runMode]);
   // One view per kind of run. The terminal picks by tab, so the two panes
   // never read each other's results.
   function runSourceChanged(mode: "all" | "custom") {
@@ -6189,21 +6225,28 @@ export default function ContestPageClient() {
         snapshot.language !== toLanguageId(selectedLanguage))
     );
   }
-  const runViews = {
-    all: {
-      ...runSlices.all,
-      tests: testsFor(runSlices.all),
-      status: runStatusFor(runSlices.all),
-      sourceChanged: runSourceChanged("all"),
-    },
-    custom: {
-      ...runSlices.custom,
-      tests: testsFor(runSlices.custom),
-      status: runStatusFor(runSlices.custom),
-      sourceChanged: runSourceChanged("custom"),
-      sentCases: runSources[runQuestionKey]?.custom?.cases,
-    },
-  };
+  const sampleSourceChanged = runSourceChanged("all");
+  const customSourceChanged = runSourceChanged("custom");
+  const runViews = useMemo(
+    () => ({
+      all: {
+        ...runSlices.all,
+        tests: testsFor(runSlices.all),
+        status: runStatusFor(runSlices.all),
+        sourceChanged: sampleSourceChanged,
+      },
+      custom: {
+        ...runSlices.custom,
+        tests: testsFor(runSlices.custom),
+        status: runStatusFor(runSlices.custom),
+        sourceChanged: customSourceChanged,
+        sentCases: runSources[runQuestionKey]?.custom?.cases,
+      },
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- both helpers read only these
+    [runSlices, testResults, sampleSourceChanged, customSourceChanged, runSources, runQuestionKey]
+  );
+  const runStatus = runViews[runMode].status;
   const runProgressPhase = runError
     ? 2
     : !runResult
@@ -6215,7 +6258,6 @@ export default function ContestPageClient() {
         : runResult.status === "RUNNING"
           ? 1
           : 2;
-  const runProgressSteps = ["Queued", "Judging", "Result"];
   const runMetrics =
     runResult && runResult.status !== "QUEUED" && runResult.status !== "RUNNING"
       ? [
@@ -6457,19 +6499,6 @@ export default function ContestPageClient() {
       : cameraError || cameraFailed
         ? "Camera issue"
         : "Camera starting";
-  const footerStatusDot = (color: string) => (
-    <VStack
-      as="span"
-      aria-hidden="true"
-      style={{
-        display: "inline-block",
-        width: "var(--spacing-1-5, var(--spacing-2))",
-        height: "var(--spacing-1-5, var(--spacing-2))",
-        borderRadius: "50%",
-        background: color,
-      }}
-    />
-  );
   // Driven by the five-second BlazeFace sample, not only by the older
   // faceStatus path -- that one needs its own detector to report "away" and
   // then a five-second grace on top, which is why an empty chair sat there
@@ -6665,6 +6694,72 @@ export default function ContestPageClient() {
     timeUpState,
   ]);
 
+  // For the panels that a key must not draw. Above the first early return.
+  const pickCamera = useStableCallback(handlePickCamera);
+  const toggleMedia = useStableCallback(handleToggleMedia);
+  const changeCases = useStableCallback(mutateCustomCases);
+  const runCustom = useStableCallback(() => void triggerRun(true));
+  const runSample = useStableCallback(runSampleAsCustomCase);
+  const checkRunAgain = useStableCallback(recheckRun);
+  const jump = useStableCallback(jumpToCompilerError);
+  const finishNow = useStableCallback(handleSubmitConfirmed);
+  const focusEditor = useStableCallback(toggleEditorFocus);
+  const resetLayout = useStableCallback(resetWorkspaceLayout);
+  const navigate = useStableCallback(navigateWorkspace);
+  const workspaceControls = useMemo(
+    () => (
+      <>
+        {inJudgeWorkspace && (
+          <JudgeWorkspacePanel contestUid={contestId} suspended={panelsSuspended} />
+        )}
+        {inTeamWorkspace && teamWorkspaceReady && (
+          <TeamWorkspacePanel
+            contestUid={contestId}
+            state={lobbyState}
+            onApprove={(revision) => lobbyController.current?.approve(revision)}
+            onWithdraw={(revision) => lobbyController.current?.withdraw(revision)}
+            suspended={panelsSuspended}
+          />
+        )}
+        <WorkspaceControls
+          suspended={panelsSuspended}
+          focused={editorFocused}
+          onFocus={focusEditor}
+          onReset={resetLayout}
+          onNavigate={navigate}
+        />
+      </>
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the callbacks never change
+    [
+      contestId,
+      inJudgeWorkspace,
+      inTeamWorkspace,
+      teamWorkspaceReady,
+      lobbyState,
+      panelsSuspended,
+      editorFocused,
+    ]
+  );
+  const finishQuestions = useMemo(
+    () =>
+      finishReviewQuestions(questions, inTeamWorkspace ? lobbyState : null).map((q) => ({
+        id: q.id,
+        title: q.title,
+        submissionCount: (submissionsByQuestion[q.id] ?? []).length,
+        pendingCount: (submissionsByQuestion[q.id] ?? []).filter((sub) =>
+          isPendingSubmissionStatus(sub.status)
+        ).length,
+        hasAccepted: (submissionsByQuestion[q.id] ?? []).some(
+          (sub) => (sub.final_verdict ?? sub.status) === "AC"
+        ),
+        bestScore: bestScores[q.id]
+          ? outOf(bestScores[q.id]!.score, questions.find((x) => x.id === q.id)?.points)
+          : undefined,
+      })),
+    [questions, inTeamWorkspace, lobbyState, submissionsByQuestion, bestScores]
+  );
+
   const canEnterTeamPart =
     entryReady &&
     !editorLocked &&
@@ -6717,7 +6812,7 @@ export default function ContestPageClient() {
       inLobby={renderTeamLobby}
       teamVoice={desktopTeamRoom && lobbyState.status !== "solo"}
       presenceStatus={presenceStatus}
-      onPickCamera={handlePickCamera}
+      onPickCamera={pickCamera}
       cameraVideoRef={bindCameraVideo}
       cameraStream={cameraStream}
       cameraError={cameraError}
@@ -6728,7 +6823,7 @@ export default function ContestPageClient() {
       cameraEnabled={cameraEnabled}
       micEnabled={micEnabled}
       micUnavailable={micUnavailable}
-      handleToggleMedia={handleToggleMedia}
+      handleToggleMedia={toggleMedia}
     />
   );
 
@@ -6902,29 +6997,7 @@ export default function ContestPageClient() {
           <TopBar
             online={!networkDisconnected}
             markedQuestionIds={markedQuestionIds}
-            workspaceControls={
-              <>
-                {inJudgeWorkspace && (
-                  <JudgeWorkspacePanel contestUid={contestId} suspended={panelsSuspended} />
-                )}
-                {inTeamWorkspace && teamWorkspaceReady && (
-                  <TeamWorkspacePanel
-                    contestUid={contestId}
-                    state={lobbyState}
-                    onApprove={(revision) => lobbyController.current?.approve(revision)}
-                    onWithdraw={(revision) => lobbyController.current?.withdraw(revision)}
-                    suspended={panelsSuspended}
-                  />
-                )}
-                <WorkspaceControls
-                  suspended={panelsSuspended}
-                  focused={editorFocused}
-                  onFocus={toggleEditorFocus}
-                  onReset={resetWorkspaceLayout}
-                  onNavigate={navigateWorkspace}
-                />
-              </>
-            }
+            workspaceControls={workspaceControls}
             contest={contest}
             rules={rules}
             clock={clock}
@@ -6934,27 +7007,11 @@ export default function ContestPageClient() {
             setSubmitConfirm={setSubmitConfirm}
             submitError={submitError}
             setSubmitError={setSubmitError}
-            handleSubmitConfirmed={handleSubmitConfirmed}
+            handleSubmitConfirmed={finishNow}
             submissionPending={isSubmitting}
             timeUpState={timeUpState}
             finishHistoryStatus={submissionHistoryStatus}
-            finishQuestions={finishReviewQuestions(
-              questions,
-              inTeamWorkspace ? lobbyState : null
-            ).map((q) => ({
-              id: q.id,
-              title: q.title,
-              submissionCount: (submissionsByQuestion[q.id] ?? []).length,
-              pendingCount: (submissionsByQuestion[q.id] ?? []).filter((sub) =>
-                isPendingSubmissionStatus(sub.status)
-              ).length,
-              hasAccepted: (submissionsByQuestion[q.id] ?? []).some(
-                (sub) => (sub.final_verdict ?? sub.status) === "AC"
-              ),
-              bestScore: bestScores[q.id]
-                ? outOf(bestScores[q.id]!.score, questions.find((x) => x.id === q.id)?.points)
-                : undefined,
-            }))}
+            finishQuestions={finishQuestions}
             finishDraftStatus={
               unsavedOnDevice.length
                 ? `Not saved on this device: ${questions
@@ -7298,13 +7355,13 @@ export default function ContestPageClient() {
                     runBusy={isRunning}
                     runMode={runMode}
                     customCases={customCases}
-                    onCustomCasesChange={mutateCustomCases}
-                    onRunCustom={() => void triggerRun(true)}
-                    onRunSampleAsCustom={runSampleAsCustomCase}
+                    onCustomCasesChange={changeCases}
+                    onRunCustom={runCustom}
+                    onRunSampleAsCustom={runSample}
                     readOnly={editorLocked}
                     judgingUnavailableReason={judgingUnavailableReason}
                     compilerDiagnostic={compilerDiagnostic}
-                    onJumpToCompilerError={canJumpToCompilerError ? jumpToCompilerError : undefined}
+                    onJumpToCompilerError={canJumpToCompilerError ? jump : undefined}
                     outputHeightPercent={outputHeightPercent}
                     terminalCollapsed={terminalCollapsed}
                     setTerminalCollapsed={setTerminalCollapsed}
@@ -7313,7 +7370,7 @@ export default function ContestPageClient() {
                     runViews={runViews}
                     isRunning={activeQuestionRunning}
                     runTimedOut={runTimedOut}
-                    onCheckRunAgain={recheckRun}
+                    onCheckRunAgain={checkRunAgain}
                     runResultAttemptId={runResultAttemptId}
                     runSampleTests={runSampleTests}
                     /* The worked examples the statement already shows. The judge
@@ -7350,7 +7407,7 @@ export default function ContestPageClient() {
                     latestAttemptFirstFailed={latestAttemptFirstFailed}
                     runStatus={runStatus}
                     runMetrics={runMetrics}
-                    runProgressSteps={runProgressSteps}
+                    runProgressSteps={RUN_PROGRESS_STEPS}
                     runProgressPhase={runProgressPhase}
                     terminalUnread={terminalUnread}
                   />
