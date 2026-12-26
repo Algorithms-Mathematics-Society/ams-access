@@ -148,3 +148,15 @@ test("the sentence names what is checked on this system, and nothing else", asyn
     assert.equal(/keyboard/.test(words), "Keyboard controls" in rows, platform);
   }
 });
+
+test("the page tells the step what the first steps found, and hears its warning", () => {
+  const page = readFileSync(new URL("../../page.tsx", import.meta.url), "utf8");
+  const used = /<Stage4_EnvironmentValidation([^>]*)\/>/.exec(page)[1];
+  assert.match(used, /onPass=\{advancePass\}/);
+  assert.match(used, /onWarn=\{advanceWarn\}/);
+  assert.match(used, /fullscreenPassed=\{results\[1\] === "pass"\}/);
+  assert.match(used, /keyboardPassed=\{results\[3\] === "pass"\}/);
+  // Those are the steps with these numbers.
+  assert.match(page, /currentStage === 1 && \(\s*<Stage1_Fullscreen/);
+  assert.match(page, /currentStage === 3 && \(\s*<Stage3_KeyboardLockdown/);
+});

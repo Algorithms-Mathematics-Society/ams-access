@@ -451,6 +451,22 @@ test("a silent server keeps a signed-out student for 3 s, not longer", async () 
   await flush();
   assert.deepEqual(h.routes, ["/login"]);
 });
+test("a signed-in student waits for the version answer as long as it takes", async () => {
+  const h = harness();
+  h.render();
+  h.mount();
+  h.contests.resolve([]);
+  h.introOver();
+  await flush();
+  // The short wait is for the signed-out: here a build that is too old must not get past.
+  assert.ok(!h.delays.includes(3_000), `waits: ${h.delays}`);
+  for (const timer of h.timers.splice(0)) timer();
+  await flush();
+  status(h.render(), "Still checking your access. The exam server is slow to answer…");
+  h.version.resolve({ minimum: "4.2.0", latest: "4.2.0", download_url: "fixture" });
+  await flush();
+  assert.equal(h.render().type, "Suspense");
+});
 test("a refused token waits for the version answer: a build that is too old is told so first", async () => {
   const h = harness();
   h.render();

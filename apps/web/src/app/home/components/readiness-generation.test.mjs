@@ -24,6 +24,11 @@ const scan = home.body.statements.find(
 const again = home.body.statements.find(
   (node) => ts.isFunctionDeclaration(node) && node.name?.text === "rescan"
 );
+const telemetryScan = home.body.statements.find(
+  (node) =>
+    ts.isVariableStatement(node) &&
+    node.declarationList.declarations[0].name.getText(ast) === "refreshTelemetry"
+);
 const lifecycle = home.body.statements.find(
   (node) =>
     ts.isExpressionStatement(node) &&
@@ -32,11 +37,11 @@ const lifecycle = home.body.statements.find(
     node.expression.arguments[0].getText(ast).includes("void runIntegrityScan")
 );
 assert(
-  scan && again && lifecycle,
+  scan && again && telemetryScan && lifecycle,
   "Test must exercise the actual Home scan and its lifecycle effect"
 );
 const program = ts.transpileModule(
-  `${scan.getText(ast)}\n${again.getText(ast)}\nconst effect = ${lifecycle.expression.arguments[0].getText(ast)};`,
+  `${telemetryScan.getText(ast)}\n${scan.getText(ast)}\n${again.getText(ast)}\nconst effect = ${lifecycle.expression.arguments[0].getText(ast)};`,
   {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }
@@ -45,7 +50,13 @@ const settle = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 };
 
-function harness({ label = "linux", camera, restorePending = false, microphoneGone } = {}) {
+function harness({
+  label = "linux",
+  os = label,
+  camera,
+  restorePending = false,
+  microphoneGone,
+} = {}) {
   const calls = [],
     applied = [],
     logs = [],
@@ -63,6 +74,10 @@ function harness({ label = "linux", camera, restorePending = false, microphoneGo
     lastScannedAtRef,
     scanGenerationRef: { current: 0 },
     rescanRef: { current: null },
+    telemetryInFlightRef: { current: null },
+    useCallback: (callback) => callback,
+    withTelemetryTimeout: (request) => request,
+    TELEMETRY_STALE_MS: 30_000,
     setReadinessReport: (report) => {
       if (report) applied.push(report);
     },
@@ -90,10 +105,12 @@ function harness({ label = "linux", camera, restorePending = false, microphoneGo
     participantToken: () => "token",
     invoke: async (command) =>
       command === "get_platform"
-        ? { label, os: label }
-        : command === "get_lockdown_restore_status"
-          ? { pending: restorePending, items: [] }
-          : { os: label, display_server: "x11" },
+        ? label && { label, os }
+        : command === "get_full_telemetry"
+          ? { platform: { os, version: "11" }, processes: { clean: true, found: [] } }
+          : command === "get_lockdown_restore_status"
+            ? { pending: restorePending, items: [] }
+            : { os: label, display_server: "x11" },
     sessionPolicy: (profile) => (policy = { profile }),
     applyOrganizerOverrides: (policy) => policy,
     // The scan probes the network now (it used to pass `networkHost: undefined`
@@ -123,7 +140,7 @@ function harness({ label = "linux", camera, restorePending = false, microphoneGo
   // across renders while deferred promises capture their own scan arguments.
   const scopedCreate = new Function(
     ...keys,
-    `let ready = false; ${program}\nreturn { scan: runIntegrityScan, rescan, start: (target, hydrated = true) => { ready = hydrated; return effect(); } };`
+    `let ready = false; ${program}\nreturn { scan: runIntegrityScan, rescan, refreshTelemetry, start: (target, hydrated = true) => { ready = hydrated; return effect(); } };`
   );
   // As a render does: the rows of that moment.
   const create = () => scopedCreate(...Object.values(context), readiness);
@@ -134,6 +151,7 @@ function harness({ label = "linux", camera, restorePending = false, microphoneGo
       readiness = { ...readiness, ...rows };
     },
     rescan: () => create().rescan(),
+    scanFromSettings: () => create().refreshTelemetry(true, "SETTINGS"),
     failVerdict: () => (verdictFails = true),
     readiness: () => readiness,
     telemetry: () => telemetry,
@@ -249,6 +267,32 @@ for (const label of ["macos", "windows_msix"])
     cleanup();
   });
 
+test("a system that does not say its name: the camera is answered first", async () => {
+  let answer;
+  const h = harness({ label: null, camera: new Promise((resolve) => (answer = resolve)) });
+  const cleanup = h.start(null);
+  await settle();
+  assert.equal(h.calls.length, 0);
+  answer(answered);
+  await settle();
+  assert.equal(h.calls.length, 1);
+  cleanup();
+});
+
+test("a scan from Settings keeps what the first scan learned about this system", async () => {
+  const h = harness({ label: "windows_no_firewall", os: "windows" });
+  const cleanup = h.start(null);
+  await settle();
+  await h.scanFromSettings();
+  // Without the label the guide would send an ordinary student to an administrator.
+  assert.deepEqual(h.telemetry().platform, {
+    label: "windows_no_firewall",
+    os: "windows",
+    version: "11",
+  });
+  cleanup();
+});
+
 test("a scan that broke off still says what the camera answered", async () => {
   let answer;
   const h = harness({ camera: new Promise((resolve) => (answer = resolve)) });
@@ -311,6 +355,27 @@ test("a rescan measures everything again and keeps the rows meanwhile", async ()
   assert.equal(h.readiness().keyboard, "ok");
   assert.equal(h.readiness().mic, "ok", "a tested microphone is not forgotten");
   assert.equal(h.applied.at(-1).id, "second");
+  cleanup();
+});
+
+test("a rescan with a slow camera shows no half result", async () => {
+  let answer;
+  const cameras = [Promise.resolve(answered), new Promise((resolve) => (answer = resolve))];
+  const { h, cleanup } = await scanned({
+    camera: { then: (...on) => cameras.shift().then(...on) },
+  });
+  const rows = h.rescan();
+  await settle();
+  h.calls[1].resolve({ id: "second", decision: "allowed" });
+  await settle();
+  assert.equal(h.readiness().keyboard, "warn", "not yet judged");
+  assert.equal(h.applied.length, 1);
+  answer(answered);
+  assert.equal((await rows).keyboard, "ok");
+  assert.deepEqual(
+    h.applied.map((report) => report.camera_available),
+    [true, true]
+  );
   cleanup();
 });
 
