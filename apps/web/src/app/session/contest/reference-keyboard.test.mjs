@@ -129,3 +129,58 @@ test("selection follows the visible result without centering or scrolling sidewa
   assert.deepEqual(options, { block: "nearest", inline: "nearest" });
   callback("reveal", { selectedHitRef: { current: null } })();
 });
+
+test("the reference puts its style sheets in once per book, not once per page", async () => {
+  let open;
+  (function find(node) {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.getText(ast) === "useEffect" &&
+      node.arguments[0].getText(ast).includes("referenceContent(")
+    )
+      open = node.arguments[0].getText(ast);
+    ts.forEachChild(node, find);
+  })(ast);
+  assert.ok(open);
+  const js = ts.transpileModule(`const effect = ${open};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const page = { innerHTML: "", replaceChildren: () => (page.innerHTML = "") };
+  const shells = [];
+  const shadow = {
+    set innerHTML(html) {
+      shells.push(html);
+    },
+    querySelector: () => (shells.length ? page : null),
+  };
+  const shadowRef = { current: null };
+  const styledFor = { current: null };
+  const visit = async (book, path, home) => {
+    new Function(
+      ...["book", "path", "selectedLibrary", "shadowRef", "styledFor", "hostRef", "scrollRef"],
+      ...["setStatus", "setPath", "theme", "readPage", "readBoostPage", "loadBoostIndex"],
+      ...["referenceContent", "STYLESHEETS", "THEME_CSS"],
+      `${js}; effect();`
+    )(
+      ...[book, path, { home }, shadowRef, styledFor],
+      ...[{ current: { attachShadow: () => shadow } }, { current: { scrollTo() {} } }],
+      ...[(s) => assert.notEqual(s.kind, "error", s.message), () => {}, "dark"],
+      ...[async (p) => ({ path: p, html: p }), async (p) => ({ path: p, html: p }), async () => {}],
+      ...[(html) => `clean:${html}`, ["a.css", "b.css"], "theme"]
+    );
+    await new Promise((done) => setImmediate(done));
+  };
+  await visit("cpp", "one");
+  await visit("cpp", "two");
+  assert.equal(shells.length, 1);
+  assert.equal(shells[0].match(/<link/g).length, 2);
+  assert.equal(page.innerHTML, "clean:two", "only sanitised pages go in");
+  await visit("boost", "home", "home");
+  assert.equal(page.innerHTML, "", "a library's own index shows no old article");
+  await visit("boost", "three", "home");
+  assert.equal(shells.length, 2);
+  assert.doesNotMatch(shells[1], /<link/);
+  await visit("cpp", "one");
+  assert.equal(shells.length, 3);
+  assert.equal(page.innerHTML, "clean:one");
+});

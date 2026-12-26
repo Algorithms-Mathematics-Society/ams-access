@@ -265,6 +265,8 @@ export const ReferencePanel = memo(function ReferencePanel({
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const shadowRef = useRef<ShadowRoot | null>(null);
+  // Whose style sheets the shadow root holds now.
+  const styledFor = useRef<"cpp" | "library" | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const selectedHitRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -328,7 +330,7 @@ export const ReferencePanel = memo(function ReferencePanel({
           const index = await loadBoostIndex();
           if (cancelled) return;
           if (path === selectedLibrary?.home) {
-            shadowRef.current?.replaceChildren();
+            shadowRef.current?.querySelector(".cppref-page")?.replaceChildren();
             setStatus({ kind: "idle" });
             scrollRef.current?.scrollTo({ top: 0 });
             return;
@@ -345,15 +347,20 @@ export const ReferencePanel = memo(function ReferencePanel({
         const host = hostRef.current;
         if (!host) return;
         shadowRef.current ??= host.attachShadow({ mode: "open" });
+        const kind = book === "cpp" ? "cpp" : "library";
         const links =
-          book === "cpp"
+          kind === "cpp"
             ? STYLESHEETS.map((href) => `<link rel="stylesheet" href="${href}">`).join("")
             : "";
         // THEME_CSS comes after the book's own sheets so that, at equal
         // specificity, ours is the one that wins.
-        shadowRef.current.innerHTML =
-          `${links}<style>${THEME_CSS}</style>` +
-          `<div class="cppref-page" data-theme="${theme}">${referenceContent(html, path)}</div>`;
+        if (styledFor.current !== kind) {
+          shadowRef.current.innerHTML =
+            `${links}<style>${THEME_CSS}</style>` +
+            `<div class="cppref-page" data-theme="${theme}"></div>`;
+          styledFor.current = kind;
+        }
+        shadowRef.current.querySelector(".cppref-page")!.innerHTML = referenceContent(html, path);
         setStatus({ kind: "idle" });
         scrollRef.current?.scrollTo({ top: 0 });
       } catch (error: unknown) {
