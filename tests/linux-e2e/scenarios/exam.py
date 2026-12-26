@@ -531,6 +531,70 @@ def scenario_page_process_ends_before_the_server_knows(bench):
     bench.check("the submission counts once", submissions(), [1])
 
 
+def scenario_page_process_ends_in_setup(bench):
+    """At its last button: everything is checked, and nothing is locked yet."""
+    end_the_page_in_setup(bench, starts_in=4, stop_at="[Continue]")
+
+
+def scenario_page_process_ends_in_the_countdown(bench):
+    """Setup has locked the computer and waits for the start. It is loaded again from its
+    first page, which can only be gone through with the computer given back."""
+    end_the_page_in_setup(bench, starts_in=4, stop_at="Ready for the start.")
+
+
+def end_the_page_in_setup(bench, starts_in, stop_at):
+    settings = desktop.desktop_settings()
+    places, locked = {}, stop_at == "Ready for the start."
+
+    def paper_opened():
+        asked = [(r["method"], shape(r["path"])) for r in network.exam_server()["requests"]]
+        return ("GET", "/participant/contests/*/problems/A") in asked
+
+    with bench.step("the candidate goes through setup before the start"):
+        page = bench.open_app()
+        network.exam_server(started_hours_ago=-starts_in / 60)
+        candidate.sign_in(page)
+        candidate.enter_contest(page)
+        page.element(button_xpath("Begin setup"))
+        tabs = candidate.tabs_to(page, "Begin setup")
+        assert tabs, "Begin setup is not reached with the keyboard"
+        bench.observe("setup", candidate.walk_through_setup(page, stop_at=stop_at, places=places))
+        if locked:
+            until(lambda: network.reachability() == network.LOCKED, "a locked network")
+        else:
+            assert page.invoke("is_lockdown_engaged") == {"ok": False}, "locked before the last button"
+        places.pop("Begin setup")  # That one was in a window; the others fill the screen.
+    with bench.step("the page's process ends, and setup is there again"):
+        loads = page_loads()
+        desktop.kill_page()
+        until_loaded_after(loads)
+        time.sleep(4)
+        bench.desktop.screenshot(bench.folder / "setup-again.png")
+    bench.check("nothing is locked at the beginning of setup", is_open(), True)
+    if locked:
+        bench.check("the window is an ordinary one again", desktop.app_window()["state"], [])
+    with bench.step("the candidate goes through it once more, and the paper opens"):
+        desktop.press_keys(*["Tab"] * tabs, "Return")
+        time.sleep(3)
+        bench.desktop.screenshot(bench.folder / "setup-begun-again.png")
+        deadline = time.monotonic() + 300
+        while not paper_opened():
+            assert time.monotonic() < deadline, "setup did not lead into the contest"
+            for place in places.values():
+                desktop.click(*place)
+                time.sleep(1)
+        time.sleep(5)
+        bench.desktop.screenshot(bench.folder / "in-the-exam.png")
+    bench.check("the exam is locked", network.reachability(), network.LOCKED)
+    bench.check("the exam covers the screen", desktop.app_window()["frame"], (0, 0, *desktop.SCREEN))
+    bench.check("there is one session", len(network.exam_server()["sessions"]), 1)
+    with bench.step("after a crash of the app the settings of before are there again"):
+        desktop.kill_app()
+        bench.open_app()
+        until(is_open, "the network of before", 60)
+    settings_return(bench, settings)
+
+
 def end_the_page():
     """Returns how often the page had been loaded before."""
     loads = page_loads()

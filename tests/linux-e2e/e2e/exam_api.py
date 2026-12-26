@@ -140,6 +140,11 @@ class ExamApi:
         }
 
     # Contests
+    def _phase(self, uid):
+        if uid == PRACTICE_UID or now() >= self.started:
+            return "running"
+        return "verification"  # The device checks are open, the paper is not.
+
     def _contest(self, uid):
         practice = uid == PRACTICE_UID
         ends = None if practice else self.started + timedelta(hours=3)
@@ -158,7 +163,7 @@ class ExamApi:
             "scoring_mode": "ams",
             "server_time": iso(now()),
             "remaining_ms": ends and int((ends - now()).total_seconds() * 1000),
-            "phase": "running",
+            "phase": self._phase(uid),
             "benchmarked": False,
             "lockdown": None,
             "problems": [
@@ -200,6 +205,8 @@ class ExamApi:
     def problem(self, body, uid, label):
         if label not in PROBLEMS:
             raise Refused(404, "No such problem")
+        if self._phase(uid) != "running":
+            raise Refused(409, "this contest is not open")
         return 200, {
             "problem": {
                 "label": label,
@@ -243,7 +250,7 @@ class ExamApi:
             "server_time": iso(now()),
             "remaining_ms": contest["remaining_ms"],
             "ends_at": contest["ends_at"],
-            "phase": "running",
+            "phase": contest["phase"],
             "announcement_revision": 0,
             "statement_revision": 0,
             "reference_revision": 0,

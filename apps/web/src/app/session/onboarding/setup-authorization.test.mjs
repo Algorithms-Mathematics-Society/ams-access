@@ -154,6 +154,7 @@ function fixture({
   request,
   persistFails = false,
   stored = null,
+  giveBack = () => true,
 } = {}) {
   const calls = [];
   const removed = [];
@@ -207,6 +208,12 @@ function fixture({
     },
     readinessErrorText: (error) => error?.message ?? "Unavailable",
     setupRefusal,
+    preparedEntryRef: { current: null },
+    giveBackLeftoverLock: async () => {
+      calls.push("lock");
+      return giveBack();
+    },
+    router: { push: (href) => calls.push(["go", href]) },
   };
   context.rememberActiveSession = new Function(
     "localStorage",
@@ -221,6 +228,37 @@ function fixture({
     gate: () => context.setupGateRef.current,
   };
 }
+
+test("setup asks the server only once a lock that was left on is given back", async () => {
+  let finish;
+  const h = fixture({ giveBack: () => new Promise((resolve) => (finish = resolve)) });
+  const run = h.authorize();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(h.calls, ["checking", "lock"]);
+  finish(true);
+  await run;
+  assert.equal(h.gate().kind, "ready");
+});
+
+test("a lock that cannot be given back leads to where it can be restored", async () => {
+  const h = fixture({ giveBack: () => false });
+  await h.authorize();
+  assert.deepEqual(h.calls, ["checking", "lock", ["go", "/home?restore=pending"]]);
+});
+
+test("the lock this page has put on itself is not a left one", async () => {
+  const h = fixture({ giveBack: () => false });
+  h.context.preparedEntryRef.current = { contestId: "contest", entered: false };
+  await h.authorize();
+  assert.equal(h.gate().kind, "ready");
+  assert(!h.calls.includes("lock"));
+});
+
+test("a page that was left meanwhile neither goes on nor away", async () => {
+  const h = fixture({ giveBack: () => false });
+  await h.authorize(() => true);
+  assert.deepEqual(h.calls, ["checking", "lock"]);
+});
 
 test("a full device opens a session its record already names, and no other", async () => {
   const named = { id: ready.uid, contest_id: "contest" };
@@ -448,7 +486,7 @@ for (const boundary of ["exit", "unmount", "auth"]) {
         }),
     });
     const pending = h.authorize();
-    await Promise.resolve();
+    while (!finish) await Promise.resolve();
     if (boundary === "exit") h.context.setupLeavingRef.current = true;
     if (boundary === "unmount") h.context.authorizationEpochRef.current++;
     if (boundary === "auth") h.context.authState.current++;
