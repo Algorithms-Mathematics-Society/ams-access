@@ -2,14 +2,7 @@ import { dateTimeFormatter } from "@/lib/date-time-format";
 import { sessionPolicy, type ReadinessCheck, type ReadinessReport } from "@ams/api-client";
 import { allowlistHostFor, resolveApiBase } from "@/lib/api-base";
 import { STORAGE_KEYS } from "@/constants/storage-keys";
-import type {
-  InvitedContest,
-  ReadinessState,
-  ReadinessStatus,
-  SecurityScanSnapshot,
-  ContestEntryState,
-  ContestEntryPhase,
-} from "./types";
+import type { InvitedContest, ReadinessState, ReadinessStatus, ContestEntryState } from "./types";
 import {
   PRACTICE_TICK_MS,
   isArchivedContest,
@@ -25,18 +18,8 @@ export const API_URL = resolveApiBase();
 
 export const TELEMETRY_STALE_MS = 30_000;
 export const DEFAULT_VERIFICATION_WINDOW_MINUTES = 20;
-export const CAMERA_RETRY_DELAY_MS = 180;
 export const CAMERA_START_TIMEOUT_MS = 6000;
-export const READINESS_TIMEOUT_MS = {
-  media: 2000,
-  platform: 2500,
-  process: 3500,
-  network: 5000,
-};
-
 export const ACTIVE_SESSION_KEY = STORAGE_KEYS.ACTIVE_SESSION;
-export const UNLOCKED_CONTESTS_KEY = STORAGE_KEYS.UNLOCKED_CONTESTS;
-
 export const EMPTY_TELEMETRY = {
   platform: null,
   env: null,
@@ -49,33 +32,6 @@ export const EMPTY_TELEMETRY = {
 };
 
 // ── Contest list helpers ──────────────────────────────────────
-
-export function mergeContestLists(
-  primary: InvitedContest[],
-  secondary: InvitedContest[]
-): InvitedContest[] {
-  const byId = new Map<string, InvitedContest>();
-  for (const c of secondary) byId.set(c.id, c);
-  for (const c of primary) byId.set(c.id, c);
-  return Array.from(byId.values()).sort(
-    (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime()
-  );
-}
-
-export function loadUnlockedContests(): InvitedContest[] {
-  try {
-    const raw = localStorage.getItem(UNLOCKED_CONTESTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as InvitedContest[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveUnlockedContests(list: InvitedContest[]) {
-  localStorage.setItem(UNLOCKED_CONTESTS_KEY, JSON.stringify(list));
-}
 
 // ── Device identity ──────────────────────────────────────────
 
@@ -105,47 +61,7 @@ export function getNetworkLockdownAllowlistHost() {
 
 // ── Async helpers ─────────────────────────────────────────────
 
-export function withUiTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), ms);
-    promise
-      .then((value) => resolve(value))
-      .catch(() => resolve(null))
-      .finally(() => clearTimeout(timer));
-  });
-}
-
 export { getBrowserMediaAvailability, getUserMediaWithTimeout } from "./media-availability";
-
-export async function fetchWithTimeout(
-  input: RequestInfo | URL,
-  init: RequestInit = {},
-  ms = 8000
-) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  try {
-    return await fetch(input, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-export function isCameraReleaseRaceError(err: unknown) {
-  const name = err instanceof DOMException ? err.name : "";
-  const msg = err instanceof Error ? err.message : String(err);
-  return (
-    name === "NotReadableError" ||
-    name === "AbortError" ||
-    msg.includes("NotReadable") ||
-    msg.includes("Abort") ||
-    msg.toLowerCase().includes("busy")
-  );
-}
 
 export function describeMediaError(err: unknown, kind: "camera" | "microphone") {
   const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : "";
@@ -259,54 +175,9 @@ export function readinessCheckCopy(kind: ReadinessCheck["kind"]) {
   }
 }
 
-export function toPreflightPolicyItem(check: ReadinessCheck, scope: "required" | "optional") {
-  const copy = readinessCheckCopy(check.kind);
-  const warningLabel = scope === "optional" ? "Optional warning" : "Warning";
-  // The platform check reports UnsupportedPlatform both for a genuinely
-  // unsupported OS and for Windows launched without Administrator rights. The
-  // latter is recoverable in one click (the ResolveModal offers "Relaunch as
-  // Administrator"), so surface it as "Administrator required" rather than the
-  // dead-end "Platform not supported". Only the no-admin case carries an
-  // admin-mentioning detail (see core-rs evaluate_requirement / Platform).
-  const needsAdmin =
-    check.kind === "platform" && (check.detail?.toLowerCase().includes("administrator") ?? false);
-  const failCopy = needsAdmin ? "Administrator required" : copy.fail;
-  // The display and remote-access probes say what they found ("2 displays
-  // detected", "Close: TeamViewer"). That is the answer the candidate needs,
-  // so it replaces the generic copy whenever the probe actually ran.
-  const measured =
-    (check.kind === "external_display" || check.kind === "remote_server") &&
-    check.outcome !== "unknown" &&
-    check.detail
-      ? capitalize(check.detail)
-      : null;
-  const specific = measured ?? keyboardFailCopy(check);
-  return {
-    key: scope + "-" + check.kind,
-    label: copy.label,
-    status: readinessCheckStatus(check),
-    successLabel: measured ?? copy.success,
-    failLabel: specific ?? (check.outcome === "warn" ? warningLabel : failCopy),
-  };
-}
-
-function capitalize(text: string) {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
 // The keyboard check's detail carries the native method string, which says
 // exactly what is missing. "Optional warning" told a macOS candidate nothing
 // about the permission they could grant in ten seconds.
-function keyboardFailCopy(check: ReadinessCheck): string | null {
-  if (check.kind !== "keyboard_lockdown" || check.outcome === "pass" || !check.detail) {
-    return null;
-  }
-  if (check.detail.includes("accessibility_denied")) return "Accessibility permission needed";
-  if (check.detail.includes("input_monitoring_denied")) return "Input Monitoring permission needed";
-  if (check.detail.includes("tap_create_failed")) return "Keyboard lockdown could not start";
-  return null;
-}
-
 // ── Contest entry state ───────────────────────────────────────
 
 export function formatDurationUntil(targetMs: number, now: number, elapsedLabel = "now") {
@@ -317,10 +188,6 @@ export function formatDurationUntil(targetMs: number, now: number, elapsedLabel 
   const hours = Math.floor(minutes / 60);
   const remainingMinutes = minutes % 60;
   return remainingMinutes > 0 ? `${hours}h ${remainingMinutes}m` : `${hours}h`;
-}
-
-export function formatStartsIn(startAt: string, now: number) {
-  return formatDurationUntil(new Date(startAt).getTime(), now, "Starting now");
 }
 
 function formatContestDateTime(
@@ -557,37 +424,3 @@ export function getThemeColors(_theme: "dark" | "light") {
 }
 
 // ── Readiness scoring ─────────────────────────────────────────
-
-export function calculateReadinessScore(r: ReadinessState) {
-  let score = 100;
-  const cameraOk = r.camera === "ok";
-  const micOk = r.mic === "ok";
-  const networkOk = r.network === "ok";
-  const secureEnvOk = r.keyboard === "ok" && r.platform === "ok";
-
-  if (!networkOk) score -= 30;
-  if (!secureEnvOk) {
-    const kbDeduct = r.keyboard !== "ok" ? 10 : 0;
-    const platDeduct = r.platform !== "ok" ? 10 : 0;
-    score -= kbDeduct + platDeduct;
-  }
-
-  if (!cameraOk && !micOk) {
-    score -= 25;
-  } else if (!cameraOk) {
-    score -= 8;
-  } else if (!micOk) {
-    score -= 6;
-  }
-
-  return Math.max(10, Math.min(100, score));
-}
-
-export function getEstimatedTimeToReady(r: ReadinessState) {
-  let time = 0;
-  if (r.camera !== "ok") time += 45;
-  if (r.mic !== "ok") time += 15;
-  if (r.network !== "ok") time += 30;
-  if (r.keyboard !== "ok") time += 60;
-  return time;
-}

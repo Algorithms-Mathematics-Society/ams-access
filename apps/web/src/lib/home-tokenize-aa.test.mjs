@@ -173,7 +173,6 @@ for (const mode of ["light", "dark"]) {
 test("legacy inline solid action styles preserve on-accent pairing", () => {
   for (const [file, minimum] of [
     ["../app/home/page.tsx", 0],
-    ["../app/home/components/SessionReadinessModal.tsx", 0],
     ["../app/home/components/ResolveModal.tsx", 0],
     ["../app/session/contest/client.tsx", 0],
     ["../app/session/contest/components/EditorPanel.tsx", 0],

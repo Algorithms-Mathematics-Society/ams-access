@@ -54,7 +54,6 @@ import type {
   FullTelemetry,
   PlatformInfo,
   SecurityEnvironment,
-  SecurityScanSnapshot,
   TelemetrySnapshot,
   ActiveSession,
   ResumeVerificationState,
@@ -69,10 +68,8 @@ import {
   getContestEntryState,
   getOrCreateDeviceId,
   getBrowserMediaAvailability,
-  fetchWithTimeout,
   getNetworkProbeHost,
   readinessFromReport,
-  getVerificationWindowMinutes,
 } from "./components/utils";
 import { hasNativeBridge, nativeCheckFallback } from "./components/readiness-status";
 import { withTelemetryTimeout } from "./components/telemetry-timeout";
