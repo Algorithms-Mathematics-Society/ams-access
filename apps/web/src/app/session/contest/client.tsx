@@ -31,6 +31,7 @@ import {
 } from "./compiler-diagnostics";
 import { ContestOverlay } from "./components/ContestOverlay";
 import { IncidentReport } from "./room/IncidentReport";
+import { ASSISTANT_MAX_WIDTH, useWorkspaceLayout } from "./room/use-workspace-layout";
 import { KeptDraftNotice } from "./components/KeptDraftNotice";
 import { SubmitReminder } from "./components/SubmitReminder";
 import { problemLetter } from "./components/problem-letter";
@@ -44,7 +45,7 @@ import {
 } from "./classic-scoring";
 import { WorkspaceControls } from "./components/WorkspaceControls";
 import { WorkspaceResizeHandle } from "./components/WorkspaceResizeHandle";
-import { boundedPercent, parseQuestionMarks } from "./workspace-preferences";
+import { parseQuestionMarks } from "./workspace-preferences";
 import { CONTEST_STYLES } from "./components/workspace-styles";
 
 import {
@@ -265,7 +266,6 @@ const TeamVoiceControls = dynamic(
 );
 import { lazyPanel } from "./components/lazy-panel";
 import { deriveSaveIndicator } from "./save-indicator";
-import { getSnapshot as getAppThemeSnapshot, useTheme } from "@/lib/theme";
 import {
   connectionDraftAssurance,
   draftStatus,
@@ -426,12 +426,7 @@ import {
 const API_URL = resolveApiBase();
 const ACTIVE_SESSION_KEY = STORAGE_KEYS.ACTIVE_SESSION;
 const MOVED_SESSION_HOME = "/home?handoff=complete";
-const EDITOR_THEME_KEY = "ams_contest_editor_theme";
-const ASSISTANT_WIDTH_KEY = "ams_contest_assistant_width";
 // Wide enough to read answers and code side by side with the editor.
-const ASSISTANT_MAX_WIDTH = 60;
-const PROBLEM_SPLIT_WIDTH_KEY = "ams_contest_problem_split_width";
-const DEFAULT_EDITOR_THEME: ContestEditorThemeId = "ams-terminal";
 
 // Autosave delay policy lives in ./autosave-timing (computeAutosaveDelayMs).
 // Caps the interactive submit request so it cannot hang unbounded. 10s is
@@ -528,10 +523,6 @@ function cameraFailureReason(error: string | null): string {
   if (error.includes("denied")) return "permission_missing";
   if (error.includes("in this environment")) return "not_supported";
   return /No camera|disconnected|Reconnect/.test(error) ? "device_missing" : "start_failed";
-}
-
-function isContestEditorTheme(value: string | null): value is ContestEditorThemeId {
-  return Boolean(value && CONTEST_EDITOR_THEMES.some((theme) => theme.id === value));
 }
 
 // Cmd shortcuts that leave the exam or open system UI. Mirrors the native key
@@ -839,18 +830,28 @@ export default function ContestPageClient() {
   const [questionFiles, setQuestionFiles] = useState<Record<string, EditorFile[]>>({});
   const [questionActiveFile, setQuestionActiveFile] = useState<Record<string, string>>({});
   const [questionEntrypoints, setQuestionEntrypoints] = useState<Record<string, string>>({});
-  const { theme: appTheme } = useTheme();
-  const [editorThemeOverride, setEditorThemeOverride] = useState<ContestEditorThemeId | null>(null);
-  const editorTheme =
-    editorThemeOverride ?? (appTheme === "light" ? "monaco-light" : DEFAULT_EDITOR_THEME);
-  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const {
+    editorTheme,
+    themeMenuOpen,
+    setThemeMenuOpen,
+    handleEditorThemeChange,
+    problemPaneWidth,
+    updateProblemWidth,
+    assistantWidth,
+    setAssistantWidth,
+    outputHeightPercent,
+    updateOutputHeight,
+    editorFocused,
+    toggleEditorFocus,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    terminalCollapsed,
+    setTerminalCollapsed,
+    resetWorkspaceLayout,
+    navigateWorkspace,
+  } = useWorkspaceLayout(contestId);
   const [selectedLanguage, setSelectedLanguage] = useState("C++17");
-  const [problemPaneWidth, setProblemPaneWidth] = useState(35);
-  const [assistantWidth, setAssistantWidth] = useState(24);
-  const [outputHeightPercent, setOutputHeightPercent] = useState(34);
-  const [editorFocused, setEditorFocused] = useState(false);
   const [markedQuestionIds, setMarkedQuestionIds] = useState<string[]>([]);
-  const previousLayoutRef = useRef({ sidebarCollapsed: false, terminalCollapsed: false });
   const [diagnosticNavigation, setDiagnosticNavigation] = useState<DiagnosticNavigation | null>(
     null
   );
@@ -1140,7 +1141,6 @@ export default function ContestPageClient() {
   const lastStatementCopyRef = useRef(-Infinity);
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [showSupportChat, setShowSupportChat] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // The offline C++ reference, shown over the workspace rather than in place
   // of it: swapping it in would unmount the editor, and an unmounted
   // CodeMirror is unsaved code waiting to be lost.
@@ -1280,7 +1280,6 @@ export default function ContestPageClient() {
   // freed height automatically. Output is NEVER silently hidden on the exam: auto-expand is the
   // primary guarantee, the unread dot is the fallback. All of this only READS run state, the
   // three renderers, isRunSubmission, and the run/submit handlers are untouched.
-  const [terminalCollapsed, setTerminalCollapsed] = useState(false);
   const [terminalUnread, setTerminalUnread] = useState(false);
   const terminalCollapsedRef = useRef(false);
   const lastResultExpandIdRef = useRef<string | null>(null);
@@ -1864,43 +1863,6 @@ export default function ContestPageClient() {
   useEffect(() => cameraSession.subscribeAudio((track) => syncMicTrackRef.current(track)), []);
 
   useEffect(() => {
-    try {
-      const storedTheme = localStorage.getItem(EDITOR_THEME_KEY);
-      // Light-mode entry takes precedence over a previous dark editor choice.
-      // Read the applied theme directly: hydration initially reports dark.
-      if (
-        isContestEditorTheme(storedTheme) &&
-        (getAppThemeSnapshot() !== "light" || storedTheme === "monaco-light")
-      ) {
-        setEditorThemeOverride(storedTheme);
-      }
-    } catch {
-      /* Without storage, the editor follows the app theme. */
-    }
-  }, []);
-
-  useEffect(() => {
-    try {
-      setProblemPaneWidth(
-        boundedPercent(
-          localStorage.getItem(`${PROBLEM_SPLIT_WIDTH_KEY}:${contestId || "default"}`),
-          35,
-          28,
-          52
-        )
-      );
-      setAssistantWidth(
-        boundedPercent(localStorage.getItem(ASSISTANT_WIDTH_KEY), 24, 18, ASSISTANT_MAX_WIDTH)
-      );
-      setOutputHeightPercent(
-        boundedPercent(localStorage.getItem(`ams_contest_output_height:${contestId}`), 34, 18, 55)
-      );
-    } catch {
-      /* Layout preferences must never block a contest. */
-    }
-  }, [contestId]);
-
-  useEffect(() => {
     if (!sessionId) return;
     try {
       setMarkedQuestionIds(
@@ -1926,79 +1888,6 @@ export default function ContestPageClient() {
     },
     [sessionId, markedQuestionIds]
   );
-
-  function handleEditorThemeChange(value: string) {
-    if (isContestEditorTheme(value) === false) return;
-    setEditorThemeOverride(value);
-    try {
-      localStorage.setItem(EDITOR_THEME_KEY, value);
-    } catch {
-      /* In-memory preference still applies. */
-    }
-    setThemeMenuOpen(false);
-  }
-
-  function updateProblemWidth(value: number) {
-    setProblemPaneWidth(value);
-  }
-  function updateOutputHeight(value: number) {
-    setOutputHeightPercent(value);
-  }
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      try {
-        localStorage.setItem(
-          `${PROBLEM_SPLIT_WIDTH_KEY}:${contestId || "default"}`,
-          String(problemPaneWidth)
-        );
-        localStorage.setItem(ASSISTANT_WIDTH_KEY, String(assistantWidth));
-        localStorage.setItem(`ams_contest_output_height:${contestId}`, String(outputHeightPercent));
-      } catch {}
-    }, 200);
-    return () => window.clearTimeout(timer);
-  }, [contestId, problemPaneWidth, assistantWidth, outputHeightPercent]);
-  function toggleEditorFocus() {
-    if (editorFocused) {
-      setSidebarCollapsed(previousLayoutRef.current.sidebarCollapsed);
-      setTerminalCollapsed(previousLayoutRef.current.terminalCollapsed);
-    } else {
-      previousLayoutRef.current = { sidebarCollapsed, terminalCollapsed };
-      setSidebarCollapsed(true);
-      setTerminalCollapsed(true);
-    }
-    setEditorFocused((value) => !value);
-  }
-  function resetWorkspaceLayout() {
-    setEditorFocused(false);
-    setSidebarCollapsed(false);
-    setTerminalCollapsed(false);
-    updateProblemWidth(35);
-    setAssistantWidth(24);
-    updateOutputHeight(34);
-  }
-  function navigateWorkspace(region: "problem" | "code" | "output") {
-    if (region === "problem" && editorFocused) {
-      setEditorFocused(false);
-      setSidebarCollapsed(previousLayoutRef.current.sidebarCollapsed);
-      setTerminalCollapsed(previousLayoutRef.current.terminalCollapsed);
-    }
-    if (region === "output") setTerminalCollapsed(false);
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        const selector =
-          region === "problem"
-            ? ".contest-problem-pane"
-            : region === "code"
-              ? ".cm-content"
-              : "#contest-output-body";
-        const target = document.querySelector<HTMLElement>(selector);
-        if (!target) return;
-        target.scrollIntoView({ block: "start", behavior: "instant" });
-        if (region !== "code") target.tabIndex = -1;
-        target.focus({ preventScroll: true });
-      })
-    );
-  }
 
   const handleProblemBodyClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     const target = event.target instanceof HTMLElement ? event.target : null;
