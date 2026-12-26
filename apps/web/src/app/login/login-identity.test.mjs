@@ -80,6 +80,7 @@ async function setup(t, { expiry = Date.now() + 3600000, failedKey = "all" } = {
     cooldownUntil: { current: 0 },
     setCooldownSeconds() {},
     setError: (value) => errors.push(value),
+    setLastStatus() {},
     setDiagnostic() {},
     setServiceFailure() {},
     setInvalidField() {},

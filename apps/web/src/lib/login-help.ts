@@ -26,11 +26,17 @@ export const LOGIN_HELP_TOPICS = {
 } as const;
 export type LoginHelpTopic = keyof typeof LOGIN_HELP_TOPICS;
 
-export function loginHelpError(diagnostic: unknown, hasError: boolean): string {
+export function loginHelpError(
+  diagnostic: unknown,
+  hasError: boolean,
+  status?: number | null
+): string {
   // Never include the server's free-form message or an arbitrary host/URL.
   const code = typeof diagnostic === "string" ? diagnostic.split(" · ").at(-1) : null;
   if (code === "TIMEOUT") return "The exam server did not respond in time (TIMEOUT).";
   if (code === "UNREACHABLE") return "The app could not reach the exam server (UNREACHABLE).";
+  if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599)
+    return `Sign-in failed with status ${status}.`;
   return hasError
     ? "Sign-in did not complete. See the sign-in screen for the message."
     : "No sign-in error recorded.";
@@ -49,6 +55,8 @@ export function buildLoginHelpSummary(input: {
   platform: string;
   diagnostic: unknown;
   hasError: boolean;
+  /** HTTP status of the last failed try, 0 without an answer. */
+  status?: number | null;
   topic: LoginHelpTopic;
   openedAt: Date;
 }): string {
@@ -66,6 +74,23 @@ export function buildLoginHelpSummary(input: {
     `App version: ${version}`,
     `Platform (browser-reported): ${coarseLoginPlatform(input.platform)}`,
     `Help opened (device time, UTC): ${time}`,
-    `Last sign-in result: ${loginHelpError(input.diagnostic, input.hasError)}`,
+    `Last sign-in result: ${loginHelpError(input.diagnostic, input.hasError, input.status)}`,
   ].join("\n");
+}
+
+export const MAX_MESSAGE = 4000;
+
+/** The student's words, then `lines`: once, and never cut to make room. */
+export function withAttached(message: string, lines: string): string {
+  const own = message.trim();
+  const tail = `\n\n${lines}`;
+  // An edited or retried request brings the lines of the first try with it.
+  if (own.includes(lines.split("\n")[0])) return own.slice(0, MAX_MESSAGE);
+  return own.slice(0, MAX_MESSAGE - tail.length) + tail;
+}
+
+/** The help topic of the last failure. Only a 401 says the details were wrong:
+ * a busy server (429, 5xx) must not read as "Credentials not accepted". */
+export function loginHelpTopic(status: number | null): LoginHelpTopic {
+  return status === 0 ? "connection" : status === 401 ? "rejected" : "other";
 }

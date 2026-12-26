@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import * as loginHelp from "../lib/login-help.ts";
 import {
   mergeSupportMessages,
   matchesSupportOperation,
@@ -54,6 +55,7 @@ function harness({
   newAccess = ACCESS,
   kind,
   participantToken = "participant-token",
+  attached,
 } = {}) {
   const states = [],
     refs = [],
@@ -76,6 +78,7 @@ function harness({
     onClose() {},
     kind: kind ?? (stored ? "OTHER" : "LOGIN"),
     summary: "I cannot sign in.",
+    attached,
   };
   const jsx = (type, props) => ({ type, props });
   const context = {
@@ -114,6 +117,7 @@ function harness({
       timers.delete(id);
     },
     require(name) {
+      if (name === "@/lib/login-help") return loginHelp;
       if (name === "react")
         return {
           useState(initial) {
@@ -751,4 +755,39 @@ test("a receipt for another account cannot be recovered even when storage cannot
   assert.equal(h.all("form").length, 1);
   assert.doesNotMatch(h.text(), new RegExp(ACCESS.uid));
   h.unmount();
+});
+
+test("a sign-in request carries the app's own lines once, also after a retry", async () => {
+  const lines = "AMS Access sign-in help\nApp version: 6.2.1\nLast sign-in result: TIMEOUT";
+  let asked = 0;
+  const h = harness({ attached: () => (asked++, lines) });
+  contact(h);
+  h.send();
+  const sent = h.requests[0].body.body;
+  assert.equal(sent, `The password is rejected.\n\n${lines}`);
+  h.requests[0].reject(new Error("offline"));
+  await flush();
+  h.render();
+  h.send();
+  assert.equal(h.requests[1].body.body, sent, "the retry is the same request");
+  assert.equal(asked, 1);
+  h.unmount();
+});
+test("the lines never push a long message over the limit, and are not added twice", () => {
+  const { withAttached, MAX_MESSAGE } = loginHelp;
+  const long = withAttached("x".repeat(5000), "Head\ntail");
+  assert.equal(long.length, MAX_MESSAGE);
+  assert.ok(long.endsWith("\n\nHead\ntail"));
+  const once = withAttached(" hi ", "Head\ntail");
+  assert.equal(withAttached(once, "Head\nother"), once);
+});
+test("the topic follows the last failure", () => {
+  assert.equal(loginHelp.loginHelpTopic(0), "connection");
+  assert.equal(loginHelp.loginHelpTopic(401), "rejected");
+  // A busy server says nothing about the details they typed.
+  for (const status of [null, 404, 426, 429, 500, 503])
+    assert.equal(loginHelp.loginHelpTopic(status), "other");
+  assert.equal(loginHelp.loginHelpError(null, true, 503), "Sign-in failed with status 503.");
+  assert.match(loginHelp.loginHelpError("host · TIMEOUT", true, 0), /TIMEOUT/);
+  assert.match(loginHelp.loginHelpError(null, true, "503 secret"), /did not complete/);
 });

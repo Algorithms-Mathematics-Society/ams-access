@@ -21,3 +21,10 @@ test("only the calibration snapshot is described as never uploaded", () => {
   assert.equal(policy.match(/never uploaded/g).length, 1);
   assert.match(policy, /During face calibration.*never uploaded to us/);
 });
+
+test("the policy names what the app adds to a sign-in help request", () => {
+  assert.match(
+    policy,
+    /app version, the time on your computer, the result of your last sign-in attempt, OS/
+  );
+});

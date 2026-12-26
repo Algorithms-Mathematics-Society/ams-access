@@ -41,6 +41,7 @@ import { BrandPane } from "./components/BrandPane";
 import { EmailSignIn } from "./components/EmailSignIn";
 import { SlipForm } from "./components/SlipForm";
 import styles from "./login.module.css";
+import { buildLoginHelpSummary, loginHelpTopic } from "@/lib/login-help";
 import { LOGIN_NOTICE_TEXT, takeLoginNotice } from "@/lib/login-notice";
 
 export default function LoginPage() {
@@ -62,6 +63,8 @@ export default function LoginPage() {
   // candidate does not need it, and the person helping them cannot work
   // without it. See `network-error.ts`.
   const [diagnostic, setDiagnostic] = useState<string | null>(null);
+  // The last failed try's HTTP status (0: no answer), for a help request.
+  const [lastStatus, setLastStatus] = useState<number | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   // Set on a 426: the server refuses this build, so the only way on is to install.
   const [upgrade, setUpgrade] = useState<{ version: string; url: string } | null>(null);
@@ -115,6 +118,7 @@ export default function LoginPage() {
     setError(null);
 
     setDiagnostic(null);
+    setLastStatus(null);
     setInvalidField(null);
     const missingField = !loginId.trim() ? "handle" : !password ? "password" : null;
     if (missingField) {
@@ -143,6 +147,7 @@ export default function LoginPage() {
         return;
       }
 
+      setLastStatus(caught.status);
       if (caught.needsUpgrade) {
         setError(caught.message);
         showUpgrade(caught);
@@ -306,6 +311,18 @@ export default function LoginPage() {
                   onSignedIn={finishSignIn}
                   onUpgrade={showUpgrade}
                   onUnreachable={logUnreachable}
+                  onProblem={(failure) => {
+                    // The form shows its own message. This is for a help request.
+                    setLastStatus(failure?.status ?? null);
+                    setDiagnostic(
+                      failure?.status === 0
+                        ? describeUnreachable({
+                            code: failure.code,
+                            apiBase: failure.detail?.api_base,
+                          }).diagnostic
+                        : null
+                    );
+                  }}
                   onUnavailable={() => {
                     setEmailOffered(false);
                     setMethod("password");
@@ -315,6 +332,8 @@ export default function LoginPage() {
                   }}
                   onUsePassword={() => {
                     setError(null);
+                    setDiagnostic(null);
+                    setLastStatus(null);
                     setMethod("password");
                   }}
                 />
@@ -351,6 +370,7 @@ export default function LoginPage() {
                       onClick={() => {
                         setError(null);
                         setDiagnostic(null);
+                        setLastStatus(null);
                         setInvalidField(null);
                         setMethod("email");
                       }}
@@ -398,19 +418,17 @@ export default function LoginPage() {
         open={helpOpen}
         onClose={() => setHelpOpen(false)}
         kind="LOGIN"
-        summary="I can't sign in to AMS Access."
-        details={{
-          source: "login",
-          // The handle is not a secret, it is in their email and on the
-          // invigilator's roster, and it is the one thing that lets a
-          // support request be matched to a candidate. The password is never
-          // included.
-          attempted_login_id: loginId.trim() || undefined,
-          last_error: error,
-          // Which host the client actually called. If the incident is that it
-          // cannot reach the server, this is the field that says why.
-          last_diagnostic: diagnostic,
-        }}
+        attached={() =>
+          buildLoginHelpSummary({
+            version: process.env.NEXT_PUBLIC_APP_VERSION,
+            platform: navigator.platform,
+            diagnostic,
+            status: lastStatus,
+            hasError: lastStatus !== null || Boolean(error),
+            topic: loginHelpTopic(lastStatus),
+            openedAt: new Date(),
+          })
+        }
       />
     </AppShell>
   );
