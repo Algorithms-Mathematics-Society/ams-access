@@ -577,7 +577,6 @@ def scenario_page_process_ends_before_the_server_knows(bench):
         # notice of a lost connection is above the editor and moves Submit.
         until(lambda: RECONNECTING not in page.text(), "the connection", 30)
         submit, review = page.middle(SUBMIT), page.middle(button_xpath("Review and finish contest"))
-        submit_button = desktop.looks(*submit)
         page.press_button("Review and finish contest")
         finish_and_exit = page.middle(button_xpath("Finish and exit"))
         page.press("Escape")
@@ -585,9 +584,8 @@ def scenario_page_process_ends_before_the_server_knows(bench):
         network.exam_server(holds={"submissions": "request"})
         page.click(SUBMIT)
         until(lambda: network.exam_server()["held"], "the submission to be sent")
-        loads, beats = end_the_page(), heartbeats()
-        until_loaded_after(loads)
-        until_the_same_again(submit, submit_button, beats)
+        until_loaded_after(end_the_page())
+        until_the_notices_are_gone()
         bench.desktop.screenshot(bench.folder / "after-the-submission.png")
     bench.check("nothing was submitted", submissions(), [])
     with bench.step("the candidate submits again"):
@@ -689,16 +687,18 @@ def until_loaded_after(loads, seconds=60):
     until(lambda: page_loads() > loads, "the exam page to load again", seconds)
 
 
-def until_the_same_again(place, button, beats):
-    """The lab has no way out, so the app takes itself for offline at each load and says so
-    until its first heartbeat, 5 to 10 s later. Notices move what is below them."""
-    until(lambda: heartbeats() > beats, "a heartbeat of the new page", 30)
-    until(lambda: desktop.looks_like(button, desktop.looks(*place)), "the button at its place")
+def until_the_notices_are_gone():
+    """After a load two of them move what is below: "Draft restored" for 5 s, and that the
+    connection is lost, until the first heartbeat. The lab has no way out, so the app takes
+    itself for offline and sends that one 5 to 10 s after the paper has come."""
+    until(heartbeat_of_this_load, "a heartbeat of the new page", 30)
+    time.sleep(1)  # The answer has to arrive, and "Draft restored" takes 0.2 s to close.
 
 
-def heartbeats():
+def heartbeat_of_this_load():
     asked = [(r["method"], shape(r["path"])) for r in network.exam_server()["requests"]]
-    return asked.count(("POST", "/participant/sessions/*/heartbeat"))
+    loaded = len(asked) - asked[::-1].index(("POST", "/participant/sessions"))
+    return ("POST", "/participant/sessions/*/heartbeat") in asked[loaded:]
 
 
 def page_loads():
