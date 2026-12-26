@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -8,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { startCameraPreview } from "../../../lib/camera-readiness.ts";
 import { cameraStream } from "../../../lib/fake-media-stream.mjs";
 
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const ast = ts.createSourceFile(
   "client.tsx",
   source,

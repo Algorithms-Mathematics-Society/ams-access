@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -10,7 +11,7 @@ import { DraftSync } from "./draft-sync.ts";
 const { stopsDraftBackup } = draftWorkspace;
 // Records keep a hash of the fingerprint (see `recordFingerprint`).
 const fp = (fingerprint) => answerBuffer.recordFingerprint(fingerprint);
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const start = source.indexOf(
   "  useEffect(() => {",
   source.indexOf("// Background backup of the device buffer")

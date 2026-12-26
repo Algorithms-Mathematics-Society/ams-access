@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { eventClock, recordProctorSignal, setNativeStreamSession } from "./proctor-signal.ts";
@@ -19,7 +20,7 @@ import { createDetectorHold } from "../../../lib/detector-hold.ts";
 import { createPictureWatch } from "../../../lib/camera-frame-progress.ts";
 import ts from "typescript";
 
-const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const clientSource = roomSource();
 const effectStart = clientSource.indexOf(
   "  useEffect(() => {",
   clientSource.indexOf("// ── Periodic presence verification")

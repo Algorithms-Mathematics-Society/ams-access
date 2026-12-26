@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -137,7 +138,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { DraftSync } from "./draft-sync.ts";
 const ts = createRequire(import.meta.url)("typescript");
-const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const clientSource = roomSource();
 const clientAst = ts.createSourceFile(
   "client.tsx",
   clientSource,

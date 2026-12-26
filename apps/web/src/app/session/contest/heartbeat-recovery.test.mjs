@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -11,7 +12,7 @@ import {
   onSuccess,
 } from "../../../lib/heartbeat-policy.ts";
 
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const ast = ts.createSourceFile(
   "client.tsx",
   source,

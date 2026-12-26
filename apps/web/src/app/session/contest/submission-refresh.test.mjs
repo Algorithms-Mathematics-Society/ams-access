@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -13,7 +14,7 @@ import * as submissionState from "./submission-state.ts";
 const { attemptsForProblem, isPendingSubmissionStatus } = submissionState;
 const { failedPollDelayMs, verdictPollDelayMs } = submissionState;
 
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 // Exercise the actual local hooks without mounting unrelated native effects.
 const start = source.indexOf("  const submissionRefreshRef = useRef<");
 const end = source.indexOf("\n  /**", start);

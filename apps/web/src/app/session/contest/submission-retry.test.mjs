@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -38,7 +39,7 @@ import { createRetryStore, makeRoom } from "./retry-store.ts";
 import { write as writeAnswerBuffer } from "./answer-buffer.ts";
 import { DraftSync } from "./draft-sync.ts";
 
-const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const client = roomSource();
 const start = client.indexOf("  async function handleSubmitSolution()");
 const end = client.indexOf("  // Exit teardown:", start);
 assert.ok(start >= 0 && end > start);

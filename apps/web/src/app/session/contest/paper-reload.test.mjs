@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 // A paper that arrives again because staff corrected a problem mid contest.
 // End to end run of 2026-12-23, bugs 4 and 5.
 import test from "node:test";
@@ -14,7 +15,7 @@ import {
 } from "./attempt-adapter.ts";
 import { DraftSync } from "./draft-sync.ts";
 
-const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const client = roomSource();
 const slice = (from, to) => {
   const start = client.indexOf(from);
   const end = client.indexOf(to, start);

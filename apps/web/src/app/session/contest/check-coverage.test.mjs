@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -5,7 +6,7 @@ import ts from "typescript";
 import { createStaffEvents } from "../../../lib/staff-events.ts";
 import { currentRun, setRun } from "./proctor-signal.ts";
 
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const code = ts.transpileModule(
   source.slice(
     source.indexOf("async function askNativeCoverage"),

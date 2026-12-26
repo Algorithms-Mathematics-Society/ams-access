@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -235,7 +236,7 @@ test("a Run that ends ILE keeps its verdict instead of becoming a judge failure"
   assert.equal(resultSummary(shown).title, "Idleness limit exceeded");
   assert.equal(resultSummary(shown).tone, "failure");
   for (const table of [VERDICT_COLORS, VERDICT_BG, VERDICT_BORDER]) assert.ok(table.ILE);
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   assert.match(client, /ILE: "Idleness limit exceeded",/);
   // An unknown verdict is still "judging never completed", never a pass.
   assert.equal(normalizeSubmissionVerdict(makeAttempt({ final_verdict: "??" })), "SE");
@@ -254,7 +255,7 @@ test("the Judging lock is measured on the server clock, whatever the device cloc
   const vm = await import("node:vm");
   const ts = (await import("typescript")).default;
   const { deriveSubmitButton } = await import("./submit-button.ts");
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   const from = client.indexOf("  const codeInEditor = () =>");
   const to = client.indexOf("\n  });", from) + "\n  });".length;
   assert.ok(from >= 0 && to > from);
@@ -475,7 +476,7 @@ test("the armed label shows only while an announced kept key differs from the ed
   const { deriveSubmitButton } = await import("./submit-button.ts");
   const { keptRetryRecord, replayArmed, sendableDraft } = await import("./submission-state.ts");
   const { workspaceFromFiles } = await import("./source-workspace.ts");
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   const from = client.indexOf("  const codeInEditor = () =>");
   const to = client.indexOf("\n  });", from) + "\n  });".length;
   const { outputText } = ts.transpileModule(`${client.slice(from, to)}\nsubmitButton;`, {
@@ -562,7 +563,7 @@ test("the Submit lock is drawn away when it runs out, without waiting for anothe
   assert.equal(judgingLockLeftMs([], NOW), 0);
   assert.equal(judgingLockLeftMs([sent("AC", 1), sent("QUEUED", 180)], NOW), 0);
   assert.equal(judgingLockLeftMs([sent("QUEUED", 170), sent("RUNNING", 60)], NOW), 120_000);
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   assert.match(client, /const left = judgingLockLeftMs\(submissionsList, serverNow\(\)\);/);
   assert.match(client, /setTimeout\(\(\) => drawAgain\(\(n\) => n \+ 1\), left \+ 50\)/);
 });
@@ -570,7 +571,7 @@ test("the Submit lock is drawn away when it runs out, without waiting for anothe
 test("a clock that a reply has put back does not leave Submit locked", () => {
   // With whole-second Date headers the server's clock moves back a little all the
   // time. The timer then fires too early, and a poll without news draws nothing.
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   const from = client.indexOf("  const [lockDraws, drawAgain] = useState(0);");
   assert.ok(from > 0);
   const code = client.slice(from, client.indexOf("  const latestAttempt = ", from));

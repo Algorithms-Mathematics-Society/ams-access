@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 // C-02: once the exit teardown has started (the device is being released and
 // the finish receipt is about to show) nothing more is recorded against the
 // session. The detectors are lifted out of client.tsx and run unmodified in
@@ -27,7 +28,7 @@ import {
 import { couldNotLook } from "../../../lib/program-scan.ts";
 
 const ts = createRequire(import.meta.url)("typescript");
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const ast = ts.createSourceFile(
   "client.tsx",
   source,

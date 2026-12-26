@@ -5,11 +5,12 @@ import test from "node:test";
 import ts from "typescript";
 import { history, undo, undoDepth } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
+import { roomSource } from "./room-source.mjs";
 
-const read = (name) => {
-  const text = readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r\n", "\n");
-  return ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-};
+const parse = (name, text) =>
+  ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const read = (name) =>
+  parse(name, readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r\n", "\n"));
 const all = (root, match, found = []) => {
   if (match(root)) found.push(root);
   ts.forEachChild(root, (node) => void all(node, match, found));
@@ -38,7 +39,7 @@ const run = (code, scope) => {
   });
   return new Function("__scope", `with (__scope) { ${code} }`)(names);
 };
-const client = read("./client.tsx");
+const client = parse("room.tsx", roomSource());
 const problem = read("./components/ProblemPane.tsx");
 
 test("the statement's html object is the same until the statement changes", () => {

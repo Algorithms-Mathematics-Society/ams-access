@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -112,7 +113,7 @@ test("a custom result row keeps the input it was produced from", () => {
 });
 
 test("the room records the cases with the run and the pane reads that record", () => {
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   const panel = readFileSync(new URL("./components/TerminalPanel.tsx", import.meta.url), "utf8");
   assert.match(
     client,

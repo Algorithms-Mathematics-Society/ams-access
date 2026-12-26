@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 // C-07: what the candidate is told at the bell and at the door.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -6,7 +7,7 @@ import { AUTO_FINISH_AFTER_BELL_MS, bellNotice } from "./session-clock.ts";
 import { loadGateCopy } from "./entry-wait.ts";
 import { scheduleAutoFinish } from "./auto-finish.ts";
 
-const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const client = roomSource();
 const gate = readFileSync(new URL("./components/GateScreens.tsx", import.meta.url), "utf8");
 
 test("the bell says the computer stays locked until Finish contest, and when it unlocks by itself", () => {

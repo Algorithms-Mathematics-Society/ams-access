@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 // The computer slept during the exam. It used to be sent as a request for help, by
 // the page, with retries of its own. The desktop side has always recorded it as
 // well, on the disk and with its own retries, so staff read it once from there.
@@ -7,7 +8,7 @@ import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const start = source.indexOf(
   "  useEffect(() => {",
   source.indexOf("// The computer slept mid-exam")

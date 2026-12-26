@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { footerCameraStatus } from "./camera-status.ts";
@@ -27,7 +28,7 @@ test("an enabled camera reports health, startup and errors", () => {
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import vm from "node:vm";
-const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const clientSource = roomSource();
 function mediaHarness(userAgent = "Mac") {
   const start = clientSource.indexOf("  function applyMediaToggle(");
   const end = clientSource.indexOf("\n  useEffect(() => {", start);
