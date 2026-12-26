@@ -91,7 +91,13 @@ export async function signIn(screen) {
       s.elements.some(({ id }) => id === "login-email")
   );
   if (known !== true) {
-    await screen.press(known);
+    // The first click on a window that is not in front may only bring it there.
+    for (let time = 0; time < 5; time += 1) {
+      const still = button(await screen.look(), "Continue");
+      if (!still) break;
+      await screen.press(still).catch(({ message }) => console.log(message));
+      await sleep(3_000);
+    }
     return atHome(screen);
   }
   await fill(screen, "login-email", EMAIL);
