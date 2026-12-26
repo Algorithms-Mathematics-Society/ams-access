@@ -1,8 +1,9 @@
-import { memo, type Dispatch, type SetStateAction } from "react";
+import { memo, type ComponentProps, type Dispatch, type SetStateAction } from "react";
 import { BookOpen, Bookmark, Camera, ChevronLeft, ChevronRight, MessageCircle } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
+import { useTooltip } from "@astryxdesign/core/Tooltip";
 import { Text } from "@astryxdesign/core/Text";
 import { CutText } from "@/components/CutText";
 import { problemLetter, titleWithoutLabel } from "./problem-letter";
@@ -122,6 +123,8 @@ export const QuestionRail = memo(function QuestionRail({
               label="C++ reference"
               text="Reference"
               tooltip="References"
+              // Beside it is the other toggle, unless the two are stacked.
+              placement={sidebarCollapsed ? "end" : "above"}
               icon={BookOpen}
               isOn={referenceOpen}
               collapsed={sidebarCollapsed}
@@ -181,11 +184,11 @@ export const QuestionRail = memo(function QuestionRail({
           // Led by the label: the collapsed rail may show only part of it.
           const accessibleLabel = `${displayTitle ? `${letter}. ${displayTitle}` : letter}${teamPartLabels?.[q.id] ? ` · ${teamPartLabels[q.id]}` : ""} · ${qStatus.label}${marked ? " · Marked for later" : ""}`;
           return (
-            <Button
+            <HintButton
               key={q.id}
               className="contest-question-button"
               label={accessibleLabel}
-              tooltip={accessibleLabel}
+              hint={accessibleLabel}
               aria-current={activeQ === i ? "page" : undefined}
               variant={activeQ === i ? "secondary" : "ghost"}
               onClick={() => switchQuestion(i)}
@@ -295,7 +298,7 @@ export const QuestionRail = memo(function QuestionRail({
                   </VStack>
                 </HStack>
               )}
-            </Button>
+            </HintButton>
           );
         })}
       </VStack>
@@ -307,9 +310,9 @@ export const QuestionRail = memo(function QuestionRail({
             borderTop: "var(--border-width) solid var(--color-border)",
           }}
         >
-          <IconButton
+          <HintButton
             label={cameraPreviewVisible ? "Hide camera preview" : "Show camera preview"}
-            tooltip={
+            hint={
               cameraPreviewAvailable
                 ? cameraPreviewVisible
                   ? "Hide camera preview"
@@ -317,6 +320,7 @@ export const QuestionRail = memo(function QuestionRail({
                 : "Camera preview is not available yet"
             }
             icon={<Camera size={16} />}
+            isIconOnly
             variant="secondary"
             size="sm"
             aria-expanded={cameraPreviewVisible}
@@ -336,10 +340,35 @@ export const QuestionRail = memo(function QuestionRail({
   );
 });
 
+/** The library's Button shows its hint above itself: in a column that is over the next
+ * button, where it takes the press meant for that one. This one shows it at the side. */
+function HintButton({
+  hint,
+  placement = "end",
+  ...button
+}: ComponentProps<typeof Button> & { hint: string; placement?: "above" | "end" }) {
+  const tooltip = useTooltip({ placement });
+  // A hint that repeats the name is not read out a second time.
+  const describedBy = hint === button.label ? undefined : tooltip.describedBy;
+  return (
+    <>
+      <Button
+        {...button}
+        ref={tooltip.ref}
+        aria-describedby={describedBy}
+        // A disabled button with a tooltip, even an empty one, can still be reached.
+        tooltip={button.isDisabled ? "" : undefined}
+      />
+      {tooltip.renderTooltip(hint)}
+    </>
+  );
+}
+
 function RailToggle({
   label,
   text,
   tooltip,
+  placement,
   icon: Icon,
   isOn,
   collapsed,
@@ -348,15 +377,17 @@ function RailToggle({
   label: string;
   text: string;
   tooltip: string;
+  placement?: "above" | "end";
   icon: typeof BookOpen;
   isOn: boolean;
   collapsed: boolean;
   onClick: () => void;
 }) {
   return (
-    <Button
+    <HintButton
       label={label}
-      tooltip={tooltip}
+      hint={tooltip}
+      placement={placement}
       variant={isOn ? "primary" : "secondary"}
       size="sm"
       onClick={onClick}
@@ -387,6 +418,6 @@ function RailToggle({
           </CutText>
         </HStack>
       )}
-    </Button>
+    </HintButton>
   );
 }
