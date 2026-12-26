@@ -321,6 +321,7 @@ test("leaving presence ignores late photo success and failure", async () => {
 
 test("resume requires a person in the final sampled frame before photographing", async () => {
   const { decidePresence } = await import("./presence-check.ts");
+  const { letGo } = await import("../../../lib/let-go.ts");
   for (const lastStatus of ["presence_ok", "no_face"]) {
     const samples = ["presence_ok", "presence_ok", lastStatus];
     let verdict;
@@ -353,6 +354,7 @@ test("resume requires a person in the final sampled frame before photographing",
       setTaken: () => {},
       setTimeout: (callback) => callback(),
       onReferencePhoto: () => {},
+      letGo,
       decidePresence,
       settle: async (result) => {
         verdict = result;

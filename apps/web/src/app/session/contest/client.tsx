@@ -106,6 +106,7 @@ import {
   sampleObjects,
   type ObjectDetector,
 } from "@/lib/object-watch";
+import { letGo } from "@/lib/let-go";
 import { loadBackgroundObjectDetector, ObjectMonitorLost } from "@/lib/object-watch-client";
 import {
   createCameraRules,
@@ -5220,7 +5221,7 @@ export default function ContestPageClient() {
           try {
             const loaded = await loadBackgroundObjectDetector();
             if (cancelled) {
-              loaded.close?.();
+              letGo(loaded);
               return null;
             }
             objectDetector = loaded;
@@ -5283,7 +5284,7 @@ export default function ContestPageClient() {
         try {
           const loaded = await loadPresenceDetector();
           if (cancelled) {
-            loaded.dispose?.();
+            letGo(loaded);
             return;
           }
           detector = loaded;
@@ -5376,9 +5377,9 @@ export default function ContestPageClient() {
       if (timer) clearTimeout(timer);
       clearTimeout(lookAgain);
       returnCameraVideo(video);
-      detector?.dispose?.();
+      letGo(detector);
       detector = null;
-      objectDetector?.close?.();
+      letGo(objectDetector);
       objectDetector = null;
       setObjectHint(null);
     };

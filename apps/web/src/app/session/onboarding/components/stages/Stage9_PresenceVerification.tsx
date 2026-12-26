@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CameraVideo } from "@/components/camera-video";
 import { CameraTimeoutError, startCameraPreview } from "@/lib/camera-readiness";
+import { letGo } from "@/lib/let-go";
 import {
   loadPresenceDetector,
   samplePresence,
@@ -107,7 +108,7 @@ export function Stage9_PresenceVerification({
         return;
       }
       if (cancelled) {
-        detector.dispose?.();
+        letGo(detector);
         detector = null;
         return;
       }
@@ -149,7 +150,7 @@ export function Stage9_PresenceVerification({
     void run().finally(() => {
       const completed = detector;
       detector = null;
-      const dispose = () => completed?.dispose?.();
+      const dispose = () => letGo(completed);
       if (inference) void inference.then(dispose, dispose);
       else dispose();
     });

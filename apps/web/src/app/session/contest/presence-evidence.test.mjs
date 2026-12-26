@@ -6,6 +6,7 @@ import { createStaffEvents } from "../../../lib/staff-events.ts";
 // Execute the actual owning effect so late-loader cleanup cannot drift from production.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { letGo } from "../../../lib/let-go.ts";
 import { objectMonitorFailure } from "../../../lib/object-watch.ts";
 import { ObjectMonitorLost } from "../../../lib/object-watch-client.ts";
 import {
@@ -61,11 +62,13 @@ function mountPresenceEffect(
   const face = {
     dispose() {
       calls.dispose++;
+      if (world.failClose) throw Error("the face detector is broken");
     },
   };
   const object = {
     close() {
       calls.close++;
+      if (world.failClose) throw Error("call_indirect to a null table entry");
     },
   };
   const world = {
@@ -112,6 +115,7 @@ function mountPresenceEffect(
       },
     },
     showCamera() {},
+    letGo,
     objectMonitorFailure,
     takeCameraVideo() {
       calls.videos++;
@@ -237,6 +241,16 @@ for (const kind of ["presence", "object"]) {
     assert.equal(h.calls.scheduled, scheduled);
   });
 }
+
+test("detectors that fail while they are closed do not take the exam page down", async () => {
+  // An error in the clean-up of an effect replaces the page by the error screen.
+  const h = mountPresenceEffect("", undefined, { failClose: true });
+  h.tick();
+  await flushPresence();
+  h.cleanup();
+  assert.deepEqual([h.calls.dispose, h.calls.close, h.calls.videos], [1, 1, 0]);
+  assert.equal(h.calls.objectHint, null, "the rest of the clean-up is done too");
+});
 
 test("a slow look for phones does not hold up the face check", async () => {
   const h = mountPresenceEffect("object");

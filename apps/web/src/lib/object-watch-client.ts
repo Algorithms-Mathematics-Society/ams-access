@@ -1,3 +1,4 @@
+import { letGo } from "./let-go.ts";
 import {
   loadObjectDetector,
   pixelsForObjects,
@@ -96,13 +97,16 @@ export async function loadBackgroundObjectDetector(
         current = await takeOver().catch((reason) => {
           throw new ObjectMonitorLost(reason instanceof Error ? reason.message : String(reason));
         });
-        if (closed) current.close?.();
+        if (closed) {
+          letGo(current);
+          throw error;
+        }
         return current.detect(input);
       }
     },
     close() {
       closed = true;
-      current.close?.();
+      letGo(current);
     },
   };
 }

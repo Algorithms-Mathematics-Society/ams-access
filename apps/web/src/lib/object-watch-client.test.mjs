@@ -126,3 +126,39 @@ test("a detector closed while the page takes over is closed too", async () => {
   await settle();
   assert.equal(here.closed, here.loads);
 });
+
+test("a detector that fails while it is closed leaves the page alone", async () => {
+  // The exam closes it in the clean-up of an effect: whatever is thrown there
+  // takes the whole page down. MediaPipe has thrown on Linux at that place.
+  const detector = await loadBackgroundObjectDetector(
+    () => {
+      throw new Error("no worker");
+    },
+    async () => ({
+      detect: () => PHONE,
+      close: () => {
+        throw new WebAssembly.RuntimeError("call_indirect to a null table entry");
+      },
+    })
+  );
+  detector.close();
+});
+
+test("a detector that comes when nobody waits any more is closed and never used", async () => {
+  const worker = fakeWorker();
+  let arrive;
+  const here = { looks: 0, closed: 0 };
+  const loading = loadBackgroundObjectDetector(
+    () => worker,
+    () => new Promise((done) => (arrive = done))
+  );
+  worker.say({ type: "ready" });
+  const detector = await loading;
+  const look = detector.detect(frame());
+  worker.onerror();
+  await settle();
+  detector.close();
+  arrive({ detect: () => (here.looks++, PHONE), close: () => here.closed++ });
+  await assert.rejects(look);
+  assert.deepEqual(here, { looks: 0, closed: 1 });
+});
