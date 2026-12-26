@@ -536,6 +536,8 @@ test("commands on the main thread never wait for the lockdown lock", async () =>
   for (const { index, 1: name } of commands) {
     const body = source.slice(index, source.indexOf("\n}\n", index));
     assert.doesNotMatch(body, /lockdown_lifecycle\(\)\s*\.lock\(\)/, name);
+    // The restore holds the saved settings for up to 18 s, and this asks for them.
+    assert.doesNotMatch(body, /[^_]lockdown_restore_status\(\)|protections_active\(\)/, name);
   }
 });
 

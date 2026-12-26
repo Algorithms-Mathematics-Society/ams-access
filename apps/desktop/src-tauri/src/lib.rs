@@ -2607,9 +2607,13 @@ fn lockdown_restore_status() -> LockdownRestoreStatus {
     }
 }
 
+/// Off the main thread: a restore that is still at work holds the saved settings,
+/// for up to 18 s on Linux, and waiting for them there would freeze the window.
 #[tauri::command]
-fn get_lockdown_restore_status() -> LockdownRestoreStatus {
-    lockdown_restore_status()
+async fn get_lockdown_restore_status() -> Result<LockdownRestoreStatus, String> {
+    tauri::async_runtime::spawn_blocking(lockdown_restore_status)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Try the restore again now, rather than waiting for the background retry.
