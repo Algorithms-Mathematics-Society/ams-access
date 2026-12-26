@@ -1,6 +1,7 @@
 /** The two email sign-in calls. Apart from `proctor-api` so that the screens
  * which never sign anyone in do not carry them. */
 
+import { BAD_RESPONSE_MESSAGE } from "./network-error.ts";
 import { ProctorApiError, acceptSignIn, request, type LoginResult } from "./proctor-api.ts";
 
 export type EmailCodeRequest = {
@@ -12,11 +13,7 @@ export type EmailCodeRequest = {
 
 /** A 200 that is not the server's: a Wi-Fi sign-in page answers everything. */
 function unreadableAnswer(): ProctorApiError {
-  return new ProctorApiError(
-    "The answer did not come from the exam server. Check that this computer is fully connected to the network, then try again.",
-    502,
-    "BAD_RESPONSE"
-  );
+  return new ProctorApiError(BAD_RESPONSE_MESSAGE, 502, "BAD_RESPONSE");
 }
 
 /** Ask for a one-time code. The answer is the same whether or not the

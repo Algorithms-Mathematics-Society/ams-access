@@ -400,6 +400,20 @@ export async function request<T>(
     try {
       data = JSON.parse(text);
     } catch {
+      // A success that is not JSON is not ours: a Wi-Fi sign-in page answers
+      // everything with 200, and a cut answer cannot be read. What became of
+      // the request is not known, as when the server was not reached.
+      if (res.ok)
+        throw new ProctorApiError(
+          "The answer did not come from the exam server.",
+          0,
+          "BAD_RESPONSE",
+          {
+            api_base: API,
+            path,
+            timeout_ms: timeoutMs,
+          }
+        );
       data = text;
     }
   }
