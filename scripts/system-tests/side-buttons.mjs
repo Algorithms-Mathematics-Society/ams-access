@@ -95,17 +95,22 @@ await runSuite({
       expect(Object.values(state).every(Boolean), `not locked: ${JSON.stringify(state)}`);
       return state;
     };
-    /** The middle of the app's window, where no button of the page is needed. */
-    const middleOf = async (app) => {
+    /** Below the middle and left of it: a question of the system stands in the middle. */
+    const placeIn = async (app) => {
       const { x, y, width, height } = await system.windowOf(app);
-      return { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+      const place = { x: Math.round(x + width * 0.3), y: Math.round(y + height * 0.8) };
+      if (system.windowAt) {
+        const top = await system.windowAt(place);
+        expect(top?.pid === app.pid, `the press would go to another window: ${JSON.stringify(top)}`);
+      }
+      return place;
     };
     /**
      * Presses buttons, waits until the app has done whatever it does then, and checks the
      * page and the lock apart. Returns whether the page stayed.
      */
     const pressSide = async ({ app, buttons, group, stays }) => {
-      const place = await middleOf(app);
+      const place = await placeIn(app);
       for (const button of buttons) {
         await system.pointer(button, place);
         await sleep(1_000);
@@ -206,7 +211,7 @@ await runSuite({
       await channel.nextPage(0);
       expect(await channel.invoke("lock_desktop"), "the app reports no lockdown");
       await sleep(3_000); // The window takes a moment to cover the screen.
-      const place = await middleOf(app);
+      const place = await placeIn(app);
       await checks.run("program.arrives", async () => {
         const got = {};
         for (const [button, number] of [

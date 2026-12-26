@@ -26,8 +26,10 @@ export async function prepare() {
 }
 
 export async function stopAll() {
-  const { main, helpers } = await runningApp();
-  for (const { pid } of [...main, ...helpers]) if (alive(pid)) process.kill(pid, "SIGKILL");
+  const { main, helpers, all } = await runningApp();
+  // The question for the password outlives the app that asked it, and covers the next one.
+  const questions = all.filter(({ command }) => command.includes("install a network component"));
+  for (const { pid } of [...main, ...helpers, ...questions]) if (alive(pid)) process.kill(pid, "SIGKILL");
   await until("no copy runs", async () => (await runningApp()).main.length === 0);
 }
 
@@ -43,6 +45,14 @@ export async function windowOf({ pid }) {
   const window = largestWindow(state, pid);
   if (!window) throw new Error(`process ${pid} has no window`);
   return { ...window, screen: state.display, front: state.frontmost === pid };
+}
+
+/** The window that gets a press at this place. */
+export async function windowAt({ x, y }) {
+  const { windows } = await screenState();
+  return windows.find(
+    (one) => x >= one.x && x < one.x + one.width && y >= one.y && y < one.y + one.height
+  );
 }
 
 /** What macOS itself says about the lock: the window, and the programs that guard it. */

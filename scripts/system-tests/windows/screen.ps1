@@ -58,6 +58,8 @@ $roles = @{ $kind::Button.Id = 'button'; $kind::Edit.Id = 'field'; $kind::Hyperl
 $address = $null
 $seen = foreach ($one in $all) {
   $now = $one.Cached
+  # An element that left the page while it was read has no kind any more.
+  if ($null -eq $now.ControlType) { continue }
   if ($now.ControlType -eq $kind::Document -and -not $address) {
     $address = [string]$one.GetCachedPropertyValue($value::ValueProperty)
   }
