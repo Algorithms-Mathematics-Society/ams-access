@@ -23,9 +23,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Always replaced by the start program or by us (`linux_display_backend`), so
-/// the value is never one the person chose.
-const OURS: [&str; 8] = [
+/// Always replaced by the start program or by us (`linux_display_backend`,
+/// `linux_wasm_interpreter`), so the value is never one the person chose.
+const OURS: [&str; 9] = [
     "APPDIR",
     "APPIMAGE",
     "ARGV0",
@@ -33,6 +33,7 @@ const OURS: [&str; 8] = [
     "GDK_BACKEND",
     "GST_REGISTRY_REUSE_PLUGIN_SCANNER",
     "GTK_THEME",
+    crate::linux_wasm_interpreter::SETTING,
     "PYTHONDONTWRITEBYTECODE",
 ];
 
