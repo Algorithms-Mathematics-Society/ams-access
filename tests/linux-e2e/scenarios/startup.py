@@ -1,10 +1,13 @@
 """Starting, starting twice, and closing the app."""
 
 import threading
+import time
+from unittest.mock import patch
 
-from e2e import desktop, network
+from e2e import candidate, desktop, network
 from e2e.waiting import until
 from e2e.webdriver import WebDriverError
+from scenarios.appimage import settings_of_the_page
 
 
 def scenario_first_start(bench):
@@ -45,6 +48,123 @@ def scenario_second_start_is_refused(bench):
         until(lambda: second.poll() is not None, "the second copy to end")
     bench.check("the first copy is untouched", desktop.app_pids(), first)
     bench.check("the first copy still answers", page.invoke("is_lockdown_engaged"), {"ok": False})
+
+
+def scenario_page_process_ends_on_home(bench):
+    """See scenario_page_process_ends_in_the_exam."""
+
+    def contests_asked():
+        asked = [request["path"] for request in network.exam_server()["requests"]]
+        return asked.count("/participant/contests")
+
+    with bench.step("the candidate is on Home"):
+        candidate.sign_in(bench.open_app())
+    with bench.step("the page's process ends, and Home is there again, signed in"):
+        before = contests_asked()
+        desktop.kill_page()
+        until(lambda: contests_asked() > before, "Home to ask for the contests")
+    bench.check("nothing is locked", desktop.app_window()["state"], [])
+
+
+def scenario_page_process_ends_with_nowhere_to_write(bench):
+    """On a full disk the app cannot say what happened, and has to load the page anyway.
+    Some desktops keep what programs say in a file."""
+    said = desktop.HOME / "session-errors"
+
+    def opened():
+        asked = [request["path"] for request in network.exam_server()["requests"]]
+        return asked.count("/client/version")
+
+    with bench.step("the app is open, and then the disk is full"):
+        bench.desktop.spawn("full", "bash", "-c", f"exec {desktop.APP} 2>>{said}")
+        until(opened, "the sign-in screen", 60)
+        time.sleep(3)
+        desktop.fill_disk(said)  # Its last block, which had room.
+        app, before = desktop.app_pids(), opened()
+    with bench.step("the page's process ends, and the page is there again"):
+        desktop.kill_page()
+        until(lambda: opened() > before, "the sign-in screen")
+    bench.check("the app has not ended", desktop.app_pids(), app)
+
+
+# The face and phone checks call WebAssembly functions with many arguments while the
+# engine still compiles them, which a faulty engine does not survive. Here is nothing
+# but such calls: a module of small functions with arguments[0] parameters, made anew
+# until the time is up. An engine with the fault fails in the first second.
+CALLS_WHILE_COMPILING = """
+    const [parameters, milliseconds] = arguments, callees = 40, callers = 60;
+    const number = (n) => n > 127 ? [n & 127 | 128, ...number(n >>> 7)] : [n];
+    const list = (items) => [...number(items.length), ...items.flat()];
+    const sized = (bytes) => [...number(bytes.length), ...bytes];
+    const range = (length, make) => Array.from({ length }, (_, i) => make(i));
+    const name = (i) => sized([...`call${i}`].map((letter) => letter.charCodeAt(0)));
+    // The numbers of locals differ, so that the stack ends at every alignment.
+    const code = (locals, body) => sized([...(locals ? [1, locals, 0x7f] : [0]), ...body, 0x0b]);
+    const calls = range(callees, (i) => [...range(parameters, () => [0x20, 0]).flat(), 0x10, i]).flat();
+    const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+      1, ...sized(list([[0x60, ...sized(range(parameters, () => 0x7f)), 0], [0x60, 1, 0x7f, 0]])),
+      3, ...sized(list([...range(callees, () => [0]), ...range(callers, () => [1])])),
+      7, ...sized(list(range(callers, (i) => [...name(i), 0, callees + i]))),
+      10, ...sized(list([...range(callees, () => code(0, [])), ...range(callers, (i) => code(i % 8, calls))])),
+    ]);
+    const end = performance.now() + milliseconds;
+    try {
+      while (performance.now() < end) {
+        const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+        for (let again = 0; again < 300; again++)
+          for (let i = 0; i < callers; i++) exports[`call${i}`](again);
+      }
+      return "fine";
+    } catch (error) { return String(error); }
+"""
+
+
+def scenario_page_survives_the_compiler(bench):
+    """WebKit bugs 308691 and 299586, see linux_wasm_interpreter.rs. Which numbers of
+    parameters the first one hits depends on the processor."""
+    page = bench.open_app()
+    page.sees("Enter the email you registered with")
+    for parameters in range(7, 13):
+        with bench.step(f"functions with {parameters} parameters are called while they are compiled"):
+            bench.check("they do nothing, and end", page.run(CALLS_WHILE_COMPILING, parameters, 4000), "fine")
+
+
+# Starts a program that may never make code while it runs, nor anything it starts.
+NO_NEW_CODE = """
+import ctypes, os, sys
+PR_SET_MDWE, REFUSE_EXEC_GAIN = 65, 1
+if ctypes.CDLL(None).prctl(PR_SET_MDWE, REFUSE_EXEC_GAIN, 0, 0, 0):
+    sys.exit("this kernel cannot forbid it: it needs Linux 6.3")
+os.execv(sys.argv[1], sys.argv[1:])
+"""
+
+
+def scenario_opens_where_no_new_code_is_allowed(bench):
+    """A hardened system, or an engine whose compiler somebody has switched off. WebKit
+    then has nothing but its interpreters, see linux_wasm_interpreter.rs."""
+
+    def opened():
+        return "/client/version" in [request["path"] for request in network.exam_server()["requests"]]
+
+    def opens(name, *command, settings=(), **more):
+        with bench.step(f"{name}: the app opens"):
+            network.exam_server(reset=True)
+            with patch.dict(desktop.ENVIRONMENT, more | dict(settings)):
+                bench.desktop.spawn(name.replace(" ", "-"), *command, desktop.APP)
+            until(opened, "the sign-in screen", 60)
+            page = until(desktop.page_pids, "the page")
+        bench.check(f"{name}: the engine is as it was set up", settings_of_the_page(), dict(settings))
+        with bench.step(f"{name}: the page lives until the app is closed"):
+            time.sleep(5)
+            assert desktop.page_pids() == page, "it ended"
+            desktop.close_app()
+            until(lambda: not desktop.page_pids(), "the page's process to end")
+
+    # Without a graphics card Mesa makes code to draw, and the page ends where it may not.
+    # Softpipe draws without, as a graphics card does.
+    opens("no new code", "python3", "-c", NO_NEW_CODE, GALLIUM_DRIVER="softpipe")
+    opens("no compiler", settings={"JSC_useJIT": "0"})
+    opens("no first compiler", settings={"JSC_useBBQJIT": "0"})
 
 
 TOUCHPAD = ("org.gnome.desktop.peripherals.touchpad", "send-events")

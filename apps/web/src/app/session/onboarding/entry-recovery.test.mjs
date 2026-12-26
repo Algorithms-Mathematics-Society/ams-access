@@ -786,3 +786,148 @@ for (const kind of ["team", "unpublished"]) {
     assert.equal(f.desktop.unlocks, 0, "handoff transfers secure control ownership");
   });
 }
+
+// The end of a practice run: the network trial, and then everything is given back.
+const GIVEN_BACK = [
+  "fullscreen false",
+  "simple fullscreen false",
+  "on top false",
+  "decorations true",
+  "unlock_desktop",
+  "disable_keyboard_intercept",
+  "camera released",
+  "camera stream null",
+  "practice complete",
+];
+
+function practiceFixture({ native = true, trial = async () => true, broken = false } = {}) {
+  const log = [];
+  const note = (name) => async (value) => {
+    log.push(`${name} ${value}`);
+    if (broken) throw new Error(`${name} failed`);
+  };
+  const invoke = async (command) => {
+    log.push(command);
+    if (command === "enable_network_lockdown") return trial();
+    if (broken) throw new Error(`${command} failed`);
+  };
+  const cameraStreamRef = { current: {} };
+  const outcomes = [];
+  const f = fixture({
+    enumerateDevices: async () => assert.fail("a practice run scans nothing at its end"),
+    collectDeviceState: async () => assert.fail("a practice run scans nothing at its end"),
+    overrides: {
+      dryRun: true,
+      // A practice run has no contest and no permission.
+      setupAccessReady: false,
+      setupGateRef: { current: { kind: "idle" } },
+      contestId: null,
+      evaluateEntryGateFromServer: () => assert.fail("a practice run asks no server"),
+      startSession: () => assert.fail("a practice run creates no session"),
+      getNetworkLockdownAllowlistHost: () => "api.invalid",
+      window: native ? { __TAURI__: { core: { invoke } } } : {},
+      tauriWindow: async () =>
+        native
+          ? {
+              setFullscreen: note("fullscreen"),
+              setSimpleFullscreen: note("simple fullscreen"),
+              setAlwaysOnTop: note("on top"),
+              setDecorations: note("decorations"),
+            }
+          : null,
+      cameraSession: { release: () => log.push("camera released") },
+      cameraStreamRef,
+      setCameraStream: (value) => log.push(`camera stream ${value}`),
+      setDryRunNetwork: (value) => outcomes.push(value),
+      setDryRunComplete: (value) => value && log.push("practice complete"),
+    },
+  });
+  return { ...f, log, outcomes, cameraStreamRef };
+}
+
+test("a practice run tries the network protection and gives everything back", async () => {
+  for (const [trial, outcome] of [
+    [async () => true, "ok"],
+    [async () => false, "failed"],
+  ]) {
+    const f = practiceFixture({ trial });
+    await f.finalize();
+    assert.deepEqual(f.log, [
+      "enable_network_lockdown",
+      "disable_network_lockdown",
+      ...GIVEN_BACK,
+      "disable_network_lockdown", // the attempt ends and gives back what it took
+    ]);
+    assert.deepEqual(f.outcomes, [outcome]);
+    assert.equal(f.cameraStreamRef.current, null);
+    assert.equal(f.state.sessions, 0);
+    assert.deepEqual(f.state.navigation, []);
+    assert.deepEqual(f.state.blocks, [null], "nothing is blocked");
+  }
+});
+
+test("a practice run gives everything back when the network trial fails", async () => {
+  const f = practiceFixture({
+    trial: async () => {
+      throw new Error("helper missing");
+    },
+  });
+  await f.finalize();
+  assert.deepEqual(f.log, [
+    "enable_network_lockdown",
+    "disable_network_lockdown", // the failed trial cleans up after itself
+    "disable_network_lockdown",
+    ...GIVEN_BACK,
+    "disable_network_lockdown", // the attempt ends and gives back what it took
+  ]);
+  assert.deepEqual(f.outcomes, ["failed"]);
+});
+
+test("a network trial that answers after the practice run is switched off again", async () => {
+  const late = deferred();
+  const f = practiceFixture({ trial: () => late.promise });
+  const run = f.finalize();
+  await flushUntil(() => f.log.length === 1);
+  f.time.fire(15_000);
+  await run;
+  assert.deepEqual(f.outcomes, ["failed"]);
+  assert.equal(f.log.filter((entry) => entry === "practice complete").length, 1);
+  const before = f.log.length;
+  late.resolve(true);
+  await flush();
+  assert.deepEqual(f.log.slice(before), ["disable_network_lockdown"]);
+});
+
+test("one release that fails does not keep the others from running", async () => {
+  const f = practiceFixture({ broken: true });
+  await f.finalize();
+  assert.deepEqual(f.log.slice(1), [
+    "disable_network_lockdown",
+    ...GIVEN_BACK,
+    "disable_network_lockdown",
+  ]);
+  assert.deepEqual(f.state.blocks, [null]);
+});
+
+test("leaving during the network trial ends the practice run without a result", async () => {
+  const trial = deferred();
+  const f = practiceFixture({ trial: () => trial.promise });
+  const run = f.finalize();
+  await flushUntil(() => f.log.length === 1);
+  f.attempts.cancel();
+  await run;
+  trial.resolve(true);
+  await flush();
+  // Exit setup gives the rest back itself; the trial still switches itself off.
+  assert.deepEqual([...new Set(f.log)], ["enable_network_lockdown", "disable_network_lockdown"]);
+  assert.equal(f.log.at(-1), "disable_network_lockdown");
+  assert.deepEqual(f.outcomes, []);
+  assert.deepEqual(f.state.blocks, [null], "leaving is not an error");
+});
+
+test("a practice run in a browser has no network result", async () => {
+  const f = practiceFixture({ native: false });
+  await f.finalize();
+  assert.deepEqual(f.log, ["camera released", "camera stream null", "practice complete"]);
+  assert.deepEqual(f.outcomes, []);
+});
