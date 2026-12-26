@@ -73,6 +73,18 @@ COPY --from=build /opt/cargo/bin/tauri-driver /usr/local/bin/tauri-driver
 COPY --from=build /opt/lab-camera /opt/lab-camera
 COPY --from=build /opt/lab-gsettings /opt/lab-gsettings
 
+# To look into a page that stands still, see e2e/still.py: a debugger, the names of
+# WebKit's functions, and the GL sink ready to be installed without a network.
+FROM run AS still
+RUN apt-get install -y --no-install-recommends gdb ubuntu-dbgsym-keyring \
+ && . /etc/os-release \
+ && printf 'deb http://ddebs.ubuntu.com %s main\ndeb http://ddebs.ubuntu.com %s-updates main\n' \
+      "$VERSION_CODENAME" "$VERSION_CODENAME" >/etc/apt/sources.list.d/ddebs.list \
+ && apt-get update \
+ && { apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0-dbgsym libjavascriptcoregtk-4.1-0-dbgsym \
+      || echo "No names of functions: the archive has none yet for this version of WebKit."; } \
+ && apt-get install -y --download-only --no-install-recommends gstreamer1.0-gl
+
 FROM desktop AS gnome
 # With Ubuntu's own dock and theme, as candidates have it.
 RUN apt-get install -y --no-install-recommends \

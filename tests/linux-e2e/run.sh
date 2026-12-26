@@ -10,6 +10,8 @@
 # BUSY_HOST=1 when the computer is loaded with other work, see
 # stand_ins/gsettings-server.c. UBUNTU=24.04 for the newer WebKitGTK. The packages
 # are built on 22.04 for both, as in release.yml; BUILT_ON changes that.
+# LAB_PROGRAM=e2e.still LAB_STAGE=still looks into a page that stands still, see
+# e2e/still.py. LAB_PACKAGES=driven builds only the package the lab drives.
 # WEBKIT=2.44.0-2 with UBUNTU=24.04 is that system as it came, without an update.
 set -euo pipefail
 
@@ -18,6 +20,7 @@ checkout=$(cd "$here/../.." && pwd)
 ubuntu=${UBUNTU:-22.04}
 built_on=${BUILT_ON:-22.04}
 results=${RESULTS:-$here/results}
+stage=${LAB_STAGE:-run}
 work=ams-linux-e2e-work-$built_on
 lab=ams-linux-e2e-$$
 
@@ -33,6 +36,7 @@ build_package() {
   mkdir -p "$out"
   echo "Building the packages of $commit, log in $out/build.log"
   docker run --rm --name "$lab-build" --cpus "${BUILD_CPUS:-4}" --env "CARGO_BUILD_JOBS=${BUILD_CPUS:-4}" \
+    --env "LAB_PACKAGES=${LAB_PACKAGES:-all}" \
     --volume "$checkout:/src:ro" --volume "$work:/work" --volume "$out:/out" \
     "ams-linux-e2e-build:$built_on" /src/tests/linux-e2e/docker/build-package.sh >"$out/build.log" 2>&1 ||
     { tail -40 "$out/build.log"; return 1; }
@@ -61,7 +65,7 @@ open_lab() {
   docker run --detach --init --name "$lab-internet" --network "$lab" \
     --ip 10.77.0.10 --ip6 fd77::10 --cap-add NET_ADMIN \
     --volume "$here:/suite:ro" --volume "$results/lab:/lab:ro" --workdir /suite \
-    "ams-linux-e2e-run:$ubuntu" /suite/docker/internet.sh >/dev/null
+    "ams-linux-e2e-$stage:$ubuntu" /suite/docker/internet.sh >/dev/null
   # NET_ADMIN: the helper's firewall, in this container's own network namespace.
   # The home folder is a small disk of its own, for a scenario that fills it.
   # SYS_PTRACE: the helper identifies its client through /proc/<pid>/exe.
@@ -75,14 +79,14 @@ open_lab() {
     --volume "$here:/suite:ro" --volume "$results/lab:/lab:ro" \
     --volume "$results/packages:/packages:ro" --volume "$results/evidence:/evidence" \
     --workdir /suite --env PYTHONDONTWRITEBYTECODE=1 --env "BUSY_HOST=${BUSY_HOST:-0}" \
-    "ams-linux-e2e-run:$ubuntu" sleep infinity >/dev/null
+    "ams-linux-e2e-$stage:$ubuntu" sleep infinity >/dev/null
 }
 
 mkdir -p "$results/lab" "$results/evidence"
 trap close_lab EXIT
 "$here/docker/image.sh" build "$built_on"
-"$here/docker/image.sh" run "$ubuntu"
+"$here/docker/image.sh" "$stage" "$ubuntu"
 build_package
 make_certificates "$results/lab"
 open_lab
-docker exec "$lab-candidate" python3 -m e2e.suite "$@"
+docker exec "$lab-candidate" python3 -u -m "${LAB_PROGRAM:-e2e.suite}" "$@"
