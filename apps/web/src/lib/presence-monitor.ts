@@ -178,7 +178,7 @@ export type PresenceSample = {
 /**
  * Judge one face box against the frame.
  *
- * Mirrors `isInsideGuide` in Stage8_FaceCalibration, which the candidate
+ * Mirrors `insideGuide` in onboarding/face-position.ts, which the candidate
  * already passed during onboarding, so the contest room asks for nothing
  * stricter than the door did. Tolerances are loose: this interrupts someone
  * sitting an exam, so it should only speak when they are genuinely about to
