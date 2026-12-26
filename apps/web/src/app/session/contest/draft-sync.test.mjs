@@ -191,3 +191,104 @@ test("no answer in time is null, and stops asking; an empty answer is an answer"
   );
   assert.equal(wanted(), false);
 });
+
+/** The server's one draft. `lost`: it stores the backup, and its answer never comes.
+ * `away`: nothing arrives there. `refused`: it says no. */
+function draftServer(d) {
+  const server = { held: null, puts: [] };
+  server.pass = (how = "answers", skip) => {
+    const sent = d.next(skip);
+    if (!sent) return null;
+    server.puts.push([sent.source, sent.clientRevision]);
+    if (how === "refused" || how === "away") return sent;
+    server.held = answerTo(server.held, sent);
+    if (how === "answers") d.met(server.held, sent.fingerprint);
+    return sent;
+  };
+  return server;
+}
+test("back to the confirmed code after an answer was lost: it is sent once more, then quiet", () => {
+  const d = device();
+  d.open(null);
+  d.sync.listRead = true;
+  const server = draftServer(d);
+  d.type("old");
+  server.pass();
+  d.type("new");
+  server.pass("lost");
+  assert.equal(server.held.source, "new");
+  d.type("old");
+  server.pass();
+  assert.equal(server.held.source, "old", "the server has what the student has");
+  for (let i = 0; i < 20; i++) assert.equal(server.pass(), null, "nothing more to send");
+  assert.deepEqual(server.puts, [
+    ["old", 1],
+    ["new", 2],
+    ["old", 3],
+  ]);
+});
+
+test("without an answer the same backup goes again at its own revision, never a new one", () => {
+  const d = device();
+  d.open(null);
+  d.sync.listRead = true;
+  const server = draftServer(d);
+  d.type("old");
+  server.pass();
+  d.type("new");
+  server.pass("away");
+  d.type("old");
+  // One for each pass, as for any code that nobody has confirmed.
+  for (let i = 0; i < 20; i++) assert.equal(server.pass("away").clientRevision, 3);
+  server.pass("lost");
+  assert.equal(server.pass().clientRevision, 3);
+  assert.equal(server.pass(), null);
+  assert.deepEqual(server.held, { source: "old", language: "cpp", client_revision: 3 });
+});
+
+test("a draft the server refused stays refused, and the code before it goes once at most", () => {
+  const d = device();
+  d.open(null);
+  d.sync.listRead = true;
+  const server = draftServer(d);
+  d.type("old");
+  server.pass();
+  d.type("too large");
+  const refused = server.pass("refused").fingerprint;
+  for (let i = 0; i < 20; i++) assert.equal(server.pass("answers", refused), null);
+  d.type("old");
+  server.pass("answers", refused);
+  assert.equal(server.pass("answers", refused), null, "at most once");
+  assert.equal(server.held.source, "old");
+  d.type("too large");
+  assert.equal(server.pass("answers", refused), null, "not sent again");
+});
+
+test("a restart between the lost answer and the way back changes nothing", () => {
+  for (const landed of [true, false]) {
+    const before = device();
+    before.open(null);
+    before.sync.listRead = true;
+    const server = draftServer(before);
+    before.type("old");
+    server.pass();
+    before.type("new");
+    server.pass(landed ? "lost" : "away");
+    before.type("old");
+    // The room opens again on the same computer and reads the list of drafts.
+    const after = new DraftSync();
+    const now = () => buffer.read(before.store, SESSION, "A");
+    after.opening(before.store, SESSION, A, server.held);
+    after.listRead = true;
+    const sent = after.next(before.store, SESSION, A, now());
+    if (landed) {
+      assert.ok(sent.clientRevision > 2, "above the backup that landed");
+      server.held = answerTo(server.held, sent);
+      after.met(before.store, SESSION, A, "main.cpp", server.held, sent.fingerprint);
+    } else assert.equal(sent, null, "the list shows that the server has it");
+    assert.equal(server.held.source, "old");
+    // Also when the list is read once more.
+    after.met(before.store, SESSION, A, "main.cpp", server.held, "cpp\nold");
+    for (let i = 0; i < 20; i++) assert.equal(after.next(before.store, SESSION, A, now()), null);
+  }
+});
