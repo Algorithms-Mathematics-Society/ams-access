@@ -555,7 +555,7 @@ def end_the_page_in_setup(bench, starts_in, stop_at):
         page = bench.open_app()
         network.exam_server(started_hours_ago=-starts_in / 60)
         candidate.sign_in(page)
-        candidate.enter_contest(page)
+        candidate.enter_contest(page, "Begin Verification")
         page.element(button_xpath("Begin setup"))
         tabs = candidate.tabs_to(page, "Begin setup")
         assert tabs, "Begin setup is not reached with the keyboard"

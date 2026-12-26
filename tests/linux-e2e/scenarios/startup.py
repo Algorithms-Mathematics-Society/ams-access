@@ -65,16 +65,19 @@ def scenario_page_process_ends_on_home(bench):
 
 
 def scenario_page_process_ends_with_nowhere_to_write(bench):
-    """On a full disk the app cannot say what happened, and has to load the page anyway."""
+    """On a full disk the app cannot say what happened, and has to load the page anyway.
+    Some desktops keep what programs say in a file."""
+    said = desktop.HOME / "session-errors"
 
     def opened():
         asked = [request["path"] for request in network.exam_server()["requests"]]
         return asked.count("/client/version")
 
-    with bench.step("the app is open, and what it writes gets nowhere"):
-        bench.desktop.spawn("full", "bash", "-c", f"exec {desktop.APP} 2>/dev/full")
+    with bench.step("the app is open, and then the disk is full"):
+        bench.desktop.spawn("full", "bash", "-c", f"exec {desktop.APP} 2>>{said}")
         until(opened, "the sign-in screen", 60)
         time.sleep(3)
+        desktop.fill_disk(said)  # Its last block, which had room.
         app, before = desktop.app_pids(), opened()
     with bench.step("the page's process ends, and the page is there again"):
         desktop.kill_page()

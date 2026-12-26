@@ -349,17 +349,19 @@ def unpack_app_image():
     return {"APPDIR": str(unpacked)}
 
 
-def fill_disk():
-    """Not a byte is left for the candidate. The home folder is a disk of its own."""
+def fill_disk(*others):
+    """Not a byte is left for the candidate, nor in the last block of the files `others`.
+    The home folder is a disk of its own."""
     assert os.path.ismount(HOME), f"{HOME} has to be a small disk of its own"
-    with open(HOME / "filler", "wb", buffering=0) as filler:
-        for size in (1 << 20, 1 << 12, 1):
-            try:
-                while True:
-                    filler.write(b"x" * size)
-            except OSError as error:
-                if error.errno != errno.ENOSPC:
-                    raise
+    for path in (HOME / "filler", *others):
+        with open(path, "ab", buffering=0) as filler:
+            for size in (1 << 20, 1 << 12, 1):
+                try:
+                    while True:
+                        filler.write(b"x" * size)
+                except OSError as error:
+                    if error.errno != errno.ENOSPC:
+                        raise
 
 
 def free_disk():
