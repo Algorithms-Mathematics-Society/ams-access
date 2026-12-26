@@ -80,6 +80,6 @@ test("the browser tests find Playwright where their job installs it", () => {
   const said = at("PLAYWRIGHT_MODULE");
   assert.ok(installed >= 0 && installed < said, "installed there, and before");
   const users = steps.filter(([, step]) => /node scripts\/\S+-verify\.mjs/.test(step));
-  assert.equal(users.length, 3);
+  assert.equal(users.length, 4);
   for (const [name] of users) assert.ok(steps.findIndex(([n]) => n === name) > said, name);
 });
