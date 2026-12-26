@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { Plus, Play, Trash2 } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
@@ -7,7 +8,8 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Spinner } from "@astryxdesign/core/Spinner";
 
-import { type CustomCase, MAX_CUSTOM_CASES, canRun, newCase } from "../custom-cases";
+import { AccessDialog } from "@/components/AccessDialog";
+import { type CustomCase, MAX_CUSTOM_CASES, canRun, hasContent, newCase } from "../custom-cases";
 
 /**
  * The candidate's own test cases for the active problem.
@@ -42,6 +44,11 @@ export function CustomCasesPanel({
 
   const update = (id: string, patch: Partial<CustomCase>) =>
     onChange((previous) => previous.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+
+  const remove = (id: string) => onChange((previous) => previous.filter((c) => c.id !== id));
+  // The case the candidate is asked about before it is removed.
+  const [asked, setAsked] = useState<string | null>(null);
+  const askedIndex = cases.findIndex((c) => c.id === asked);
 
   return (
     <VStack
@@ -113,7 +120,7 @@ export function CustomCasesPanel({
                   isDisabled={readOnly}
                   icon={<Trash2 size={14} aria-hidden="true" />}
                   onClick={() =>
-                    onChange((previous) => previous.filter((c) => c.id !== testCase.id))
+                    hasContent(testCase) ? setAsked(testCase.id) : remove(testCase.id)
                   }
                 />
               </HStack>
@@ -165,6 +172,26 @@ export function CustomCasesPanel({
           ))}
         </VStack>
       )}
+      <AccessDialog
+        open={askedIndex >= 0 && !readOnly}
+        onClose={() => setAsked(null)}
+        title={`Remove case ${askedIndex + 1}?`}
+        subtitle="What is typed in it is deleted and cannot be brought back."
+        width="min(100%, calc(var(--spacing-10) * 12))"
+        labelId="remove-case-dialog"
+      >
+        <HStack gap={2} justify="end">
+          <Button label="Cancel" onClick={() => setAsked(null)} />
+          <Button
+            label="Remove case"
+            variant="destructive"
+            onClick={() => {
+              if (asked) remove(asked);
+              setAsked(null);
+            }}
+          />
+        </HStack>
+      </AccessDialog>
     </VStack>
   );
 }

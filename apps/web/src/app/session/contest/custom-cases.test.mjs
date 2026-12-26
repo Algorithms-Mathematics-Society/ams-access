@@ -10,6 +10,7 @@ import {
   MAX_CUSTOM_CASES,
   ranCaseExamples,
   casesChangedSinceRun,
+  hasContent,
 } from "./custom-cases.ts";
 import { exampleFor, sampleOrdinals } from "./sample-join.ts";
 import { readFileSync } from "node:fs";
@@ -123,4 +124,73 @@ test("the room records the cases with the run and the pane reads that record", (
   assert.match(panel, /ranCaseExamples\(sentCases, customCases\)/);
   assert.match(panel, /casesChangedSinceRun\(sentCases, customCases\) && \(/);
   assert.doesNotMatch(panel, /sendable\(customCases\)\.map/);
+});
+
+// A case can be a long input that was typed by hand; one press deleted it.
+test("removing a case asks first when something is typed in it", async () => {
+  const { default: ts } = await import("typescript");
+  const js = ts.transpileModule(
+    readFileSync(new URL("./components/CustomCasesPanel.tsx", import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }
+  ).outputText;
+  const exported = {};
+  const jsx = (type, props) => ({ type, props });
+  let asked;
+  new Function("require", "exports", js)((name) => {
+    if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "Fragment" };
+    if (name === "react")
+      return { useState: (first) => [asked === undefined ? first : asked, (id) => (asked = id)] };
+    if (name.endsWith("custom-cases")) return { MAX_CUSTOM_CASES, canRun, hasContent, newCase };
+    return new Proxy({}, { get: (_, key) => String(key) });
+  }, exported);
+  const all = (node) =>
+    [node]
+      .flat(Infinity)
+      .filter(Boolean)
+      .flatMap((one) => (one.props ? [one, ...all(one.props.children)] : []));
+  let cases = [
+    { id: "typed", input: "3\n1 2 3", expected: null },
+    { id: "blank", input: " \n", expected: null },
+    { id: "expected", input: "", expected: "6" },
+    { id: "new", input: "", expected: "" },
+  ];
+  let readOnly = false;
+  const nodes = () =>
+    all(
+      exported.CustomCasesPanel({
+        cases,
+        onChange: (next) => (cases = next(cases)),
+        onRun() {},
+        isRunning: false,
+        readOnly,
+        runDisabledReason: null,
+      })
+    );
+  const press = (label) =>
+    nodes()
+      .find(({ props }) => props.label === label)
+      .props.onClick();
+  const question = () => nodes().find(({ type }) => type === "AccessDialog").props;
+  const ids = () => cases.map(({ id }) => id).join(" ");
+
+  press("Remove case 4");
+  press("Remove case 2");
+  assert.equal(ids(), "typed expected", "an empty case needs no question");
+  assert.equal(question().open, false);
+  press("Remove case 1");
+  assert.equal(ids(), "typed expected", "deleted without a question");
+  assert.equal(question().open, true);
+  assert.equal(question().title, "Remove case 1?");
+  assert.equal(question().subtitle, "What is typed in it is deleted and cannot be brought back.");
+  press("Cancel");
+  assert.equal(question().open, false);
+  assert.equal(ids(), "typed expected");
+  press("Remove case 2");
+  assert.equal(question().title, "Remove case 2?");
+  readOnly = true;
+  assert.equal(question().open, false, "after the end nothing is removed");
+  readOnly = false;
+  press("Remove case");
+  assert.equal(ids(), "typed");
+  assert.equal(question().open, false);
 });

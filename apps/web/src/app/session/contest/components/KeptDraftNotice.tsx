@@ -1,6 +1,9 @@
+import { useState } from "react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { InternationalizationProvider } from "@astryxdesign/core/i18n";
+import { HStack } from "@astryxdesign/core/Stack";
+import { AccessDialog } from "@/components/AccessDialog";
 
 // The details toggle says what it opens (its default name is "Expand").
 const DETAILS_NAMES = {
@@ -30,7 +33,8 @@ function focusNext(selector: string) {
  *
  * One line with Restore and Hide; the details fold away (at 1024x640 the
  * full text left the editor under 120 px). Hide keeps every copy and leaves a
- * small button to bring the notice back; only "Discard this copy" deletes.
+ * small button to bring the notice back; only "Discard this copy" deletes,
+ * and asks first.
  *
  * `onlyInMemory`: setting it aside failed (storage full or blocked), so the
  * problem is not saved on this device until the candidate chooses.
@@ -38,9 +42,11 @@ function focusNext(selector: string) {
  * it stays kept and Restore retries. Both open the details, and say that
  * discarding kept copies frees space. `more`, `droppedOldest`: older kept
  * copies (see `keep`). `locked`: after the bell the editor cannot be changed,
- * so there is no restore; the code stays kept.
+ * so there is no restore; the code stays kept. `copy`: the copy offered, so
+ * that the question about discarding is about that one and no other.
  */
 export function KeptDraftNotice({
+  copy,
   onRestore,
   onDismiss,
   onHide,
@@ -53,6 +59,7 @@ export function KeptDraftNotice({
   droppedOldest = false,
   locked = false,
 }: {
+  copy: object;
   onRestore: () => void;
   onDismiss: () => void;
   onHide?: () => void;
@@ -70,6 +77,7 @@ export function KeptDraftNotice({
   droppedOldest?: boolean;
   locked?: boolean;
 }) {
+  const [asked, setAsked] = useState<object | null>(null);
   const copies = more + 1;
   if (hidden)
     return (
@@ -161,15 +169,33 @@ export function KeptDraftNotice({
               label="Discard this copy"
               variant="ghost"
               size="sm"
-              onClick={() => {
-                onDismiss();
-                // The next copy is offered in place; after the last, the editor.
-                focusNext("[data-kept-notice=shown] button");
-              }}
+              onClick={() => setAsked(copy)}
             />
           </div>
         </Banner>
       </InternationalizationProvider>
+      <AccessDialog
+        open={asked === copy}
+        onClose={() => setAsked(null)}
+        title="Discard this copy?"
+        subtitle="It is deleted and cannot be brought back. The code in the editor stays."
+        width="min(100%, calc(var(--spacing-10) * 12))"
+        labelId="discard-kept-copy-dialog"
+      >
+        <HStack gap={2} justify="end">
+          <Button label="Cancel" onClick={() => setAsked(null)} />
+          <Button
+            label="Discard copy"
+            variant="destructive"
+            onClick={() => {
+              setAsked(null);
+              onDismiss();
+              // The next copy is offered in place; after the last, the editor.
+              focusNext("[data-kept-notice=shown] button");
+            }}
+          />
+        </HStack>
+      </AccessDialog>
     </div>
   );
 }

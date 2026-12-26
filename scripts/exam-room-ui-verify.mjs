@@ -1056,6 +1056,66 @@ const SCENES = [
       assert((await room.code()).includes("typed on this computer"));
     },
   })),
+  // Both deleted at one press what cannot be brought back.
+  ...["dark", "light"].map((theme) => ({
+    name: `a kept copy and a filled test case are deleted only after a question (${theme})`,
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server, { storage: { ams_theme: theme } });
+      const button = (name) => room.page.getByRole("button", { name, exact: true });
+      // The smallest window it is used in.
+      await room.page.setViewportSize({ width: 1024, height: 600 });
+      const question = room.page.locator("dialog[open]");
+      const asks = async (title, picture) => {
+        await question.getByRole("heading", { name: title }).waitFor({ timeout: 5_000 });
+        // It comes in within a third of a second.
+        await delay(400);
+        await room.picture(`${picture}-${theme}`);
+        const { x, y, width, height } = await question.boundingBox();
+        assert(x >= 0 && y >= 0 && x + width <= 1024 && y + height <= 600, "cut off");
+      };
+
+      await room.page.getByRole("tab", { name: "Testcase", exact: true }).click();
+      await button("Add case").click();
+      await button("Remove case 1").click();
+      await button("Remove case 1").waitFor({ state: "detached", timeout: 5_000 });
+      assert.equal(await question.count(), 0, "an empty case needs no question");
+      await button("Add case").click();
+      const input = room.page.getByRole("textbox", { name: "Input", exact: true });
+      await input.fill("3\n1 2 3");
+      await button("Remove case 1").click();
+      await asks("Remove case 1?", "remove-case");
+      await room.page.keyboard.press("Escape");
+      await question.waitFor({ state: "detached", timeout: 5_000 });
+      assert.equal(await input.inputValue(), "3\n1 2 3", "Escape deleted it");
+      await button("Remove case 1").click();
+      await question.getByRole("button", { name: "Remove case", exact: true }).click();
+      await input.waitFor({ state: "detached", timeout: 5_000 });
+
+      // The server has newer code from another computer: this device's code is kept aside.
+      server.fail("draft", "lost");
+      await room.type("// only on this computer");
+      for (let i = 0; i < 40 && !(await room.kept("A")).includes("only on this"); i++)
+        await delay(50);
+      server.drafts.A = { source: HOURS_OF_WORK, language: "cpp", client_revision: 1_000 };
+      await room.page.reload();
+      await room.editor.waitFor({ timeout: 30_000 });
+      await room.until(() => button("Restore").isVisible(), 20_000, "no kept copy is offered");
+      const code = await room.code();
+      assert(code.includes("three hours of work"), code);
+      await button("Show details of the kept code").click();
+      await button("Discard this copy").click();
+      await asks("Discard this copy?", "discard-copy");
+      await question.getByRole("button", { name: "Cancel" }).click();
+      await question.waitFor({ state: "detached", timeout: 5_000 });
+      assert((await room.kept("A")).includes("only on this computer"), "Cancel deleted it");
+      await button("Discard this copy").click();
+      await question.getByRole("button", { name: "Discard copy" }).click();
+      await button("Restore").waitFor({ state: "detached", timeout: 5_000 });
+      assert(!(await room.kept("A")).includes("only on this computer"), "it is still kept");
+      assert.equal(await room.code(), code, "the code in the editor has changed");
+    },
+  })),
   {
     name: "a second screen during the exam",
     async run(open) {

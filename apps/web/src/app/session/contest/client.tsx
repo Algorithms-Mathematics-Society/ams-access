@@ -6932,6 +6932,7 @@ export default function ContestPageClient() {
                     </LazyMotion>
                     {keptDrafts[currentQId] && (
                       <KeptDraftNotice
+                        copy={keptDrafts[currentQId]}
                         onRestore={() => restoreKeptDraft(currentQId)}
                         onDismiss={() => dismissKeptDraft(currentQId)}
                         hidden={hiddenKeptNotices[currentQId] === keptDrafts[currentQId]}
