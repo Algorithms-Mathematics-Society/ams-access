@@ -38,11 +38,11 @@ test("a part without a report is not ok, and a Mac that never came is named as t
     checks: [{ id: "a", outcome: "passed", proves: "b", evidence: "c" }],
   };
   const rows = rowsOf({ jobs, readReport: (job) => (job === "macos" ? null : good) });
-  assert.equal(rows.filter((row) => row[2] === "passed").length, 4);
+  assert.equal(rows.filter((row) => row[2] === "passed").length, 5);
   const missing = rows.filter((row) => row[2] === "failed");
-  assert.equal(missing.length, 3);
+  assert.equal(missing.length, 4);
   for (const row of missing) assert.match(row[4], /never got a computer/);
-  assert.match(page(rows), /^### The files of the draft: NOT OK\n\n4 ok, 3 not ok/);
+  assert.match(page(rows), /^### The files of the draft: NOT OK\n\n5 ok, 4 not ok/);
   assert.doesNotMatch(whyNothing({ conclusion: "cancelled", runner_name: "x" }), /never got/);
 });
 

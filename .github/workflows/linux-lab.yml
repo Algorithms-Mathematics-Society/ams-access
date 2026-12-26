@@ -176,7 +176,7 @@ jobs:
     if: ${{ inputs.release_run && !inputs.lab }}
     runs-on: windows-latest
     name: Draft files (Windows app)
-    timeout-minutes: 25
+    timeout-minutes: 50
     permissions:
       contents: read
       actions: read
@@ -225,6 +225,14 @@ jobs:
           SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence/app
         run: node scripts/system-tests/windows/app.mjs draft/*-setup.exe test-program/ams-access.exe
 
+      - name: Press the side buttons of a mouse in the exam
+        if: ${{ !cancelled() }}
+        timeout-minutes: 23
+        shell: bash
+        env:
+          SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence/side-buttons
+        run: node scripts/system-tests/side-buttons.mjs draft/*-setup.exe test-program/ams-access.exe
+
       - name: Keep the evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -240,7 +248,7 @@ jobs:
     if: ${{ inputs.release_run && !inputs.lab }}
     runs-on: macos-latest
     name: Draft files (macOS)
-    timeout-minutes: 45
+    timeout-minutes: 70
     permissions:
       contents: read
       actions: read
@@ -298,22 +306,24 @@ jobs:
       # nobody can answer it. While it is open, no pointer reaches the exam.
       # The runner image has already allowed that service other things: copy that.
       # A copy that the app opened itself asks under its own name.
-      - name: Answer the camera question for the runner
+      - name: Answer the questions for camera and microphone for the runner
         if: ${{ !cancelled() }}
         run: |
           user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
           columns="client_type, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, flags"
-          sudo sqlite3 "$user" "
-            ATTACH '/Library/Application Support/com.apple.TCC/TCC.db' AS system;
-            INSERT OR REPLACE INTO main.access (service, client, auth_value, $columns)
-              SELECT 'kTCCServiceCamera', client, 2, $columns FROM (
-                SELECT * FROM system.access WHERE client LIKE '%hosted-compute-agent%'
-                UNION ALL SELECT * FROM main.access WHERE client LIKE '%hosted-compute-agent%')
-              GROUP BY client;
-            INSERT OR REPLACE INTO main.access
-              (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags)
-              VALUES ('kTCCServiceCamera', 'com.ams.access', 0, 2, 3, 1, 'UNUSED', 0);
-            SELECT service, client, auth_value FROM main.access WHERE service = 'kTCCServiceCamera';"
+          for service in kTCCServiceCamera kTCCServiceMicrophone; do
+            sudo sqlite3 "$user" "
+              ATTACH '/Library/Application Support/com.apple.TCC/TCC.db' AS system;
+              INSERT OR REPLACE INTO main.access (service, client, auth_value, $columns)
+                SELECT '$service', client, 2, $columns FROM (
+                  SELECT * FROM system.access WHERE client LIKE '%hosted-compute-agent%'
+                  UNION ALL SELECT * FROM main.access WHERE client LIKE '%hosted-compute-agent%')
+                GROUP BY client;
+              INSERT OR REPLACE INTO main.access
+                (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags)
+                VALUES ('$service', 'com.ams.access', 0, 2, 3, 1, 'UNUSED', 0);
+              SELECT service, client, auth_value FROM main.access WHERE service = '$service';"
+          done
           sudo killall tccd || true
 
       - name: Start, lock, crash, relaunch and quit the app
@@ -323,6 +333,14 @@ jobs:
         env:
           SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence/app
         run: node scripts/system-tests/macos/app.mjs draft/*_aarch64.dmg "test-app/AMS Access.app"
+
+      - name: Press the side buttons of a mouse in the exam
+        if: ${{ !cancelled() }}
+        timeout-minutes: 23
+        shell: bash
+        env:
+          SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence/side-buttons
+        run: node scripts/system-tests/side-buttons.mjs draft/*_aarch64.dmg "test-app/AMS Access.app"
 
       - name: Keep the evidence
         if: ${{ always() }}
@@ -369,7 +387,8 @@ jobs:
           CI_RUN: ${{ inputs.ci_run }}
         run: node scripts/system-tests/draft/result.mjs evidence
 
-  # The exam as a candidate has it, in the app that the CI run `ci_run` has built:
+  # The exam as a candidate has it, in the app that the CI run `ci_run` has built, or in
+  # the files of `release_run` when that is given too:
   #   gh workflow run linux-lab.yml --ref <this branch> -f lab=side-buttons -f ci_run=<number>
   side-buttons-windows:
     if: ${{ inputs.lab == 'side-buttons' }}
@@ -392,12 +411,12 @@ jobs:
         with:
           node-version: 24
 
-      - name: Download windows-installers of CI
+      - name: Download the installers of the release run, or else those of CI
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: windows-installers
+          name: ${{ inputs.release_run && 'release-files-x86_64-pc-windows-msvc' || 'windows-installers' }}
           path: build
-          run-id: ${{ inputs.ci_run }}
+          run-id: ${{ inputs.release_run || inputs.ci_run }}
           github-token: ${{ github.token }}
 
       - name: Download windows-test-program of CI
@@ -411,7 +430,7 @@ jobs:
       - name: Press them in the exam
         timeout-minutes: 23
         shell: bash
-        run: node scripts/system-tests/side-buttons.mjs build/nsis/*.exe test-program/ams-access.exe
+        run: node scripts/system-tests/side-buttons.mjs "$(find build -name "*-setup.exe")" test-program/ams-access.exe
 
       - name: Keep the evidence
         if: ${{ always() }}
@@ -452,8 +471,19 @@ jobs:
           run-id: ${{ inputs.ci_run }}
           github-token: ${{ github.token }}
 
-      - name: Unpack the test app
-        run: tar -xzf build/test-app.tar.gz -C build
+      - name: Download the disk image of the release run
+        if: ${{ inputs.release_run }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files-aarch64-apple-darwin
+          path: from-release
+          run-id: ${{ inputs.release_run }}
+          github-token: ${{ github.token }}
+
+      - name: Unpack the test app, and take the disk image of the release run if there is one
+        run: |
+          tar -xzf build/test-app.tar.gz -C build
+          [ ! -d from-release ] || mv from-release/*.dmg build/shipped.dmg
 
       # The app asks for the camera when it starts. macOS puts that question to
       # the program that started the app, here the runner's own service, and
@@ -463,19 +493,19 @@ jobs:
       - name: Answer the questions for camera and microphone for the runner
         run: |
           user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
-          for service in kTCCServiceCamera kTCCServiceMicrophone; do
           columns="client_type, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, flags"
-          sudo sqlite3 "$user" "
-            ATTACH '/Library/Application Support/com.apple.TCC/TCC.db' AS system;
-            INSERT OR REPLACE INTO main.access (service, client, auth_value, $columns)
-              SELECT '$service', client, 2, $columns FROM (
-                SELECT * FROM system.access WHERE client LIKE '%hosted-compute-agent%'
-                UNION ALL SELECT * FROM main.access WHERE client LIKE '%hosted-compute-agent%')
-              GROUP BY client;
-            INSERT OR REPLACE INTO main.access
-              (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags)
-              VALUES ('$service', 'com.ams.access', 0, 2, 3, 1, 'UNUSED', 0);
-            SELECT service, client, auth_value FROM main.access WHERE service = '$service';"
+          for service in kTCCServiceCamera kTCCServiceMicrophone; do
+            sudo sqlite3 "$user" "
+              ATTACH '/Library/Application Support/com.apple.TCC/TCC.db' AS system;
+              INSERT OR REPLACE INTO main.access (service, client, auth_value, $columns)
+                SELECT '$service', client, 2, $columns FROM (
+                  SELECT * FROM system.access WHERE client LIKE '%hosted-compute-agent%'
+                  UNION ALL SELECT * FROM main.access WHERE client LIKE '%hosted-compute-agent%')
+                GROUP BY client;
+              INSERT OR REPLACE INTO main.access
+                (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags)
+                VALUES ('$service', 'com.ams.access', 0, 2, 3, 1, 'UNUSED', 0);
+              SELECT service, client, auth_value FROM main.access WHERE service = '$service';"
           done
           sudo killall tccd || true
 

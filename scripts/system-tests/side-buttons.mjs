@@ -67,6 +67,8 @@ await runSuite({
     expect(["win32", "darwin"].includes(process.platform), "this test needs Windows or macOS");
     expect(installer && testProgram, "usage: side-buttons.mjs <installer> <test program>");
     let photographs = 0;
+    // Windows leaves the exam window out of every picture, as the app asks it to. What was
+    // on the screen is in the screen-*.json files.
     const photograph = (name) =>
       system
         .photograph(path.join(artefacts, `${String(++photographs).padStart(2, "0")}-${name}.png`))
@@ -86,6 +88,8 @@ await runSuite({
       writeFileSync(path.join(artefacts, "exam-server.json"), JSON.stringify(await server.order(), null, 1))
     );
 
+    const keepScreen = (name, seen) =>
+      writeFileSync(path.join(artefacts, `screen-${name}.json`), JSON.stringify(seen, null, 1));
     const isLocked = async (app) => {
       const state = await system.lockState(app);
       expect(Object.values(state).every(Boolean), `not locked: ${JSON.stringify(state)}`);
@@ -109,6 +113,7 @@ await runSuite({
       await sleep(8_000);
       await photograph(group);
       const seen = await system.look(app);
+      keepScreen(group, seen);
       const stayed = await checks.run(`${group}.page`, () => {
         expect(stays(seen), `on the screen now: ${describe(seen)}`);
         return { address: seen.address, headings: headings(seen) };
@@ -117,8 +122,7 @@ await runSuite({
       return stayed;
     };
     const lookAtFailure = async (app, error) => {
-      const seen = await system.look(app).catch(({ message }) => message);
-      writeFileSync(path.join(artefacts, `screen-${++photographs}.json`), JSON.stringify(seen, null, 1));
+      keepScreen(`failed-${++photographs}`, await system.look(app).catch(({ message }) => message));
       throw error;
     };
     /** Starts the app and takes it into the exam, or to the wait before it. */

@@ -15,8 +15,8 @@ import { workspaceVersion } from "../lib/version.mjs";
 /** `name of a job -> where its evidence is, and the suites it has to bring`. */
 export const JOBS = {
   "Draft files (Windows installers)": ["windows-installers", ["files", "installers"]],
-  "Draft files (Windows app)": ["windows-app", ["files", "app"]],
-  "Draft files (macOS)": ["macos", ["files", "mac-files", "app"]],
+  "Draft files (Windows app)": ["windows-app", ["files", "app", "side-buttons"]],
+  "Draft files (macOS)": ["macos", ["files", "mac-files", "app", "side-buttons"]],
 };
 const RESULT = { passed: "ok", failed: "**NOT OK**", skipped: "not tried" };
 
