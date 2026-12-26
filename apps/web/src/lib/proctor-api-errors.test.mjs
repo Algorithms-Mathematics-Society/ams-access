@@ -161,12 +161,16 @@ test("a statement image is asked for again when the server is busy", async (t) =
   assert.ok(waits.length === 2 && waits.every((ms) => ms >= 2500));
   // Missing is missing; and neither trouble holds the paper for ever.
   calls = answers(404);
-  assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64)), null);
+  let lost = 0;
+  const onLost = () => void lost++;
+  assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64), onLost), null);
   assert.equal(calls(), 1);
   calls = answers(503);
-  assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64)), null);
+  assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64), onLost), null);
   assert.equal(calls(), 4);
+  assert.equal(lost, 0, "an answer is an answer");
   calls = answers(0);
-  assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64)), null);
+  assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64), onLost), null);
   assert.equal(calls(), 2);
+  assert.equal(lost, 1, "no answer: worth asking again later");
 });

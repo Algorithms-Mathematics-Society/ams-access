@@ -78,6 +78,18 @@ test("Copy says so on the button itself, and the sample may be pasted", (t) => {
   assert.equal(button.textContent, "Copy");
 });
 
+test("a problem whose images are on their way says so, and draws them when they come", () => {
+  const [pane] = all(
+    client,
+    (n) => ts.isJsxSelfClosingElement(n) && n.tagName.getText(client) === "ProblemPane"
+  );
+  assert.match(pane.getText(client), /imagesPending=\{imagesPending\.includes\(currentQId\)\}/);
+  assert.match(problem.text, /\{imagesPending && \(\s*<Text type="supporting" role="status">/);
+  const html = named(client, "parsedProblemHtml").getText(client);
+  assert.match(html, /assets: problemImages \?\? \[\]/);
+  assert.match(html, /problemImages,?\s*\]\s*\)$/, "a new image draws the statement again");
+});
+
 const room = named(client, "ContestPageClient");
 const declaredInRoom = (name) =>
   room.body.statements

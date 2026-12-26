@@ -308,7 +308,10 @@ import {
   shouldFetch,
 } from "./announcements";
 import { AnnouncementOverlay } from "./components/AnnouncementOverlay";
-import { releaseCandidateQuestionAssets } from "./candidate-question-projection";
+import {
+  releaseCandidateQuestionAssets,
+  type ProjectionAsset,
+} from "./candidate-question-projection";
 import {
   expectRejudge,
   mergeAttemptTestResults,
@@ -722,6 +725,10 @@ export default function ContestPageClient() {
   const [enteredTeamPart, setEnteredTeamPart] = useState(false);
   const loadedTeamWorkspace = useRef<WorkspaceIdentity | null>(null);
   const paperAssets = useRef<string[]>([]);
+  // Images that came after the room had opened, by problem: all it has by now.
+  // Never put them into `questions`: a new list there restarts the draft backup.
+  const [lateImages, setLateImages] = useState<Record<string, ProjectionAsset[]>>({});
+  const [imagesPending, setImagesPending] = useState<string[]>([]);
   useEffect(
     () => () => {
       releaseCandidateQuestionAssets(paperAssets.current);
@@ -2628,6 +2635,21 @@ export default function ContestPageClient() {
       const at = paperShown ? indexAfterReload(questions, activeProblemRef.current) : 0;
       setActiveQ(at);
       setQuestions(questions);
+      // After the new questions: the old paper's images were released above.
+      setLateImages({});
+      setImagesPending(whole?.imagesPending ?? []);
+      void whole?.loadLateImages(
+        (label, assets, last) => {
+          if (assets) {
+            loadedObjectUrls.push(...assets.map((asset) => asset.object_url));
+            setLateImages((shown) => ({ ...shown, [label]: assets }));
+          }
+          if (last) setImagesPending((labels) => labels.filter((one) => one !== label));
+        },
+        // Until another paper is on screen or the room is left. A correction that
+        // cannot be read yet does not stop them.
+        () => paperAssets.current === loadedObjectUrls && !leavingWorkspaceRef.current
+      );
       if (questions.length > 0) {
         loadedTeamWorkspace.current = workspaceIdentity;
         loadQuestionWithAnswers(questions[at], answersMap, "C++23");
@@ -6021,6 +6043,7 @@ export default function ContestPageClient() {
       left = true;
     };
   }, [mathReady, activeQ]);
+  const problemImages = lateImages[currentQId] ?? currentQuestion?.cxxprobe?.assets;
   const parsedProblemHtml = useMemo(
     () =>
       parseDescription(
@@ -6028,13 +6051,20 @@ export default function ContestPageClient() {
         currentQuestion?.cxxprobe
           ? {
               statementPath: currentQuestion.cxxprobe.statement.path,
-              assets: currentQuestion.cxxprobe.assets,
+              assets: problemImages ?? [],
             }
           : undefined,
         { latexCode: currentQuestion?.judge_engine === "cp" }
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- drawn again with the formulas
-    [activeProblemTab, currentDescriptionMd, currentQuestion, problemSections, mathReady]
+    [
+      activeProblemTab,
+      currentDescriptionMd,
+      currentQuestion,
+      problemSections,
+      mathReady,
+      problemImages,
+    ]
   );
   const problemBodyHtml = useMemo(
     () => enhanceSampleBlocks(parsedProblemHtml),
@@ -7163,6 +7193,7 @@ export default function ContestPageClient() {
                   </>
                 )}
                 <ProblemPane
+                  imagesPending={imagesPending.includes(currentQId)}
                   markedQuestionIds={markedQuestionIds}
                   toggleQuestionMark={toggleQuestionMark}
                   problemPaneWidth={problemPaneWidth}
