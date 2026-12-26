@@ -1,4 +1,4 @@
-# AMS Access 6.2.1
+# AMS Access 6.2.2
 
 Windows, Linux and macOS. Check the SHA-256 of your installer against the
 `SHA256SUMS-*.txt` file for your platform before running it.
@@ -6,10 +6,33 @@ Windows, Linux and macOS. Check the SHA-256 of your installer against the
 On Windows the installer is unsigned, so SmartScreen may show "Windows
 protected your PC". Choose **More info**, then **Run anyway**.
 
-6.2.1 says each thing once while you set up, and Home says "Must fix" only for what
-keeps you out of a contest. 6.2.0 was not published on its own, so its changes are
-part of this release. Install it by hand, as before. The app does not announce it by
-itself.
+6.2.2 makes it much less likely that the exam page ends on Linux, and brings it back if it
+does. It also repairs a few ways in which a press, a language or a saved copy could get
+lost. 6.2.0 and 6.2.1 were not published on their own, so their changes are part of this
+release. Install it by hand, as before. The app does not announce it by itself.
+
+On Ubuntu, install all system updates first. If the `.deb` then says that something is
+missing, run `sudo apt update && sudo apt --fix-broken install`.
+
+## New in 6.2.2
+
+- Linux: on some versions of WebKitGTK, such as those of Ubuntu 22.04, the exam page could
+  end or stand still while the face and phone checks were starting. The app now starts them
+  in another way. Loading the checks can take a little longer.
+- Linux: if the page of the app ends all the same, it is loaded again. A page that stands
+  still is loaded again after about a minute. In the exam, the code saved on this computer
+  is there again and the exam stays locked. During setup, you begin setup again. If it
+  happens several times in a short time, a notice with a button opens the page again.
+- Linux: the `.deb` asks for WebKitGTK 2.40 or newer. Ubuntu 22.04 gets it with the system
+  updates. Before, the app could be installed without it and then did not start.
+- A press on the problem that is already open keeps the language you have chosen.
+- When a saved copy of your code may not have arrived, the code is sent again.
+- A Wi-Fi sign-in page is no longer taken for the exam server. Signing in then tells you to
+  check the network of this computer.
+- The hints of the problem list open beside it. They no longer cover the next problem, and
+  the hint of the arrow closes when the pointer leaves.
+
+# Also in this release: 6.2.1
 
 ## New in 6.2.1
 
