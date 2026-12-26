@@ -6,6 +6,7 @@ import ts from "typescript";
 import { history, undo, undoDepth } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { roomSource } from "./room-source.mjs";
+import { defaultStarterFor, isPristineStarter } from "./components/language.ts";
 
 const parse = (name, text) =>
   ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -403,6 +404,7 @@ test("the list says Not saved for code this device does not hold, and only for t
       savedAnswers: {},
       unsavedOnDevice: [],
       hasUnsavedChanges: false,
+      isPristineStarter,
       ...over,
     });
     return [map.A.label, map.B.label];
@@ -424,4 +426,58 @@ test("the list says Not saved for code this device does not hold, and only for t
     "Not saved",
     "Not saved",
   ]);
+});
+
+test("a problem that was only opened is not Saved: not while it is open, nor after leaving it", () => {
+  const map = js(
+    `const make = ${named(client, "questionStatusMap").initializer.arguments[0].getText(client)}`
+  );
+  const visit = js(named(client, "switchQuestion").getText(client));
+  const room = {
+    questions: [{ id: "A" }, { id: "B" }, { id: "M", multi_file_enabled: true }],
+    activeQ: 0,
+    sessionId: "s1",
+    editorLocked: false,
+    submissionsByQuestion: {},
+    unsavedOnDevice: [],
+    hasUnsavedChanges: false,
+    savedAnswers: {},
+    isPristineStarter,
+    // What the editor shows, which leaving a problem writes down as it is.
+    code: { A: defaultStarterFor("C++23"), B: defaultStarterFor("C++23"), M: "" },
+    setActiveQ: (index) => (room.activeQ = index),
+    setHasUnsavedChanges: (value) => (room.hasUnsavedChanges = value),
+    handleSave: () => {
+      const { id } = room.questions[room.activeQ];
+      room.savedAnswers = { ...room.savedAnswers, [id]: { content: room.code[id] } };
+      room.hasUnsavedChanges = false;
+    },
+    loadQuestion: () => {},
+  };
+  const words = () => {
+    const currentQId = room.questions[room.activeQ].id;
+    const status = run(`${map}; return make();`, { ...room, currentQId });
+    return room.questions.map((question) => status[question.id].label).join(", ");
+  };
+  const open = (index) => run(`${visit}; switchQuestion(${index});`, room);
+  const type = (id, text) => {
+    room.code[id] = text;
+    room.hasUnsavedChanges = true;
+  };
+  open(1);
+  assert.equal(words(), "Not started, Not started, Not started");
+  type("B", "int main() {}");
+  assert.equal(words(), "Not started, Saved, Not started");
+  open(0);
+  assert.equal(words(), "Not started, Saved, Not started");
+  // A device that stores nothing: the warning is A's, and says nothing of B.
+  room.handleSave = () => {};
+  type("A", "int a;");
+  room.unsavedOnDevice = ["A"];
+  open(1);
+  room.savedAnswers = {};
+  assert.equal(words(), "Not saved, Not started, Not started");
+  // Several files: only the open one is known here, so nothing is claimed about the others.
+  room.savedAnswers = { M: { content: "" } };
+  assert.equal(words(), "Not saved, Not started, Saved");
 });
