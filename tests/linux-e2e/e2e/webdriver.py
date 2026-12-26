@@ -3,6 +3,7 @@
 import base64
 import http.client
 import json
+import time
 
 from e2e.waiting import until
 
@@ -101,7 +102,21 @@ class Page:
 
     # Acting
     def click(self, xpath, seconds=20):
-        self._send("POST", f"/element/{self.element(xpath, seconds)}/click", {})
+        self._send("POST", f"/element/{self._at_rest(xpath, seconds)}/click", {})
+
+    def _at_rest(self, xpath, seconds):
+        """The driver reads where the element is, and clicks there afterwards. What still
+        moves (the output panel takes 0.18 s to open) is somewhere else by then."""
+
+        def standing_still():
+            element = self._find(xpath)
+            if element is None:
+                return None
+            place = self._send("GET", f"/element/{element}/rect")
+            time.sleep(0.05)
+            return element if self._send("GET", f"/element/{element}/rect") == place else None
+
+        return until(standing_still, f"element {xpath}, at rest", seconds)
 
     def press_button(self, label, seconds=20):
         self.click(button_xpath(label), seconds)
