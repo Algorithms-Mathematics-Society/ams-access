@@ -66,7 +66,8 @@ test("the desktop side records a sleep on both systems that report one", () => {
     readFileSync(new URL(`../../../../../../${path}`, import.meta.url), "utf8");
   const app = rust("apps/desktop/src-tauri/src/lib.rs");
   // Windows, after the wake; macOS, on the disk before the computer sleeps.
-  assert.match(app, /Change::Slept \{ secs \} => \{[\s\S]{0,900}?"system_sleep",/);
+  const watch = rust("apps/desktop/src-tauri/src/windows_watch.rs");
+  assert.match(watch, /Change::Slept \{ secs \} => \{[\s\S]{0,900}?"system_sleep",/);
   assert.match(app, /set_power_event_callback\([\s\S]{0,500}?record_watcher_event\(/);
   assert.match(rust("packages/platform-rs/src/macos/power.rs"), /"system_sleep"/);
 });

@@ -213,9 +213,10 @@ test("Windows restricted-process handling is detection-only", async () => {
 });
 
 test("MSIX keeps proctor lockdown but does not write virtualized Windows policies", async () => {
-  const [windows, desktop, manifest, hookLifecycle, keyboardPolicy] = await Promise.all([
+  const [windows, desktop, watch, manifest, hookLifecycle, keyboardPolicy] = await Promise.all([
     read("packages/platform-rs/src/windows/mod.rs"),
     read("apps/desktop/src-tauri/src/lib.rs"),
+    read("apps/desktop/src-tauri/src/windows_watch.rs"),
     read("apps/desktop/msix/AppxManifest.xml"),
     read("packages/platform-rs/src/windows/hook_lifecycle.rs"),
     read("packages/platform-rs/src/windows/keyboard_policy.rs"),
@@ -247,7 +248,7 @@ test("MSIX keeps proctor lockdown but does not write virtualized Windows policie
   assert.match(desktop, /set_always_on_top\(true\)/);
   assert.match(desktop, /set_fullscreen\(true\)/);
   assert.match(desktop, /apply_capture_protection/);
-  assert.match(desktop, /spawn_virtual_desktop_guard/);
+  assert.match(watch, /spawn_virtual_desktop_guard/);
   assert.match(desktop, /is_lockdown_engaged/);
 
   assert.match(manifest, /<rescap:Capability Name="runFullTrust"\s*\/>/);
@@ -351,19 +352,18 @@ test("unelevated Windows entry records what was not applied without waiving keyb
 });
 
 test("Windows capture affinity outcomes are recorded and remain advisory", async () => {
-  const [engine, desktop, stage] = await Promise.all([
+  const [engine, desktop, watch, stage] = await Promise.all([
     read("packages/platform-rs/src/windows/capture_protection.rs"),
     read("apps/desktop/src-tauri/src/lib.rs"),
+    read("apps/desktop/src-tauri/src/windows_watch.rs"),
     read("apps/web/src/app/session/onboarding/components/stages/Stage4_EnvironmentValidation.tsx"),
   ]);
   assert.match(engine, /fn exclusion_accepted_does_not_try_monitor/);
   assert.match(engine, /fn exclusion_failure_uses_monitor_fallback/);
   assert.match(engine, /fn both_requests_fail_with_both_reasons/);
   assert.match(engine, /Windows 10 before 2004 may use monitor behavior/);
-  const monitors = desktop.slice(
-    desktop.indexOf("fn start_windows_monitors("),
-    desktop.indexOf("async fn unlock_desktop(")
-  );
+  assert.match(desktop, /windows_watch::start_windows_monitors\(&app, state\.generation\)/);
+  const monitors = watch.slice(watch.indexOf("fn start_windows_monitors("));
   assert.match(monitors, /request_windows_capture_protection\(app, "monitor_start"\)/);
   assert.doesNotMatch(monitors, /platform_rs::windows::apply_capture_protection/);
   const request = desktop.slice(
