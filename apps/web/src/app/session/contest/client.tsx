@@ -1270,6 +1270,9 @@ export default function ContestPageClient() {
   const prevSubmittingRef = useRef(false);
   const [testResultFilter, setTestResultFilter] = useState<"all" | "failed" | "passed">("all");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // The session and problem of the press that is under way. A state, set with
+  // isSubmitting: a ref that is filled after a wait would draw nothing.
+  const [submittingFor, setSubmittingFor] = useState<string | null>(null);
   // Terminal-collapse effects (state/refs declared above; placed here so isSubmitting is in
   // scope). All READ run state only: no renderer/handler/isRunSubmission is touched.
   // Mirror collapsed state into a ref (so the result effect reads it without re-running on every
@@ -3165,6 +3168,7 @@ export default function ContestPageClient() {
       Boolean(submissionOwner?.active) && submissionOwner === submissionRefreshRef.current;
 
     setIsSubmitting(true);
+    setSubmittingFor(`${sessionId}:${questions[activeQ].id}`);
     setSubmissionError(null);
     setResultSelections((previous) => ({
       ...previous,
@@ -6997,9 +7001,7 @@ export default function ContestPageClient() {
                   <TerminalPanel
                     resultSelection={resultSelections[currentQId]}
                     submissionPending={
-                      isSubmitting &&
-                      submitKeyRef.current?.sessionId === sessionId &&
-                      submitKeyRef.current?.problemLabel === currentQId
+                      isSubmitting && submittingFor === `${sessionId}:${currentQId}`
                     }
                     runBusy={isRunning}
                     runMode={runMode}

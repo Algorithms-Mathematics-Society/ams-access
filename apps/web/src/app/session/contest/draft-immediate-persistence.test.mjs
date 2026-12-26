@@ -153,6 +153,7 @@ function fixture(overrides = {}) {
     earlierRowsShownRef: { current: {} },
     retryStore: { getItem: () => null, setItem: () => true, removeItem() {} },
     setIsSubmitting: () => {},
+    setSubmittingFor: () => {},
     setSubmissionError: () => {},
     newIdempotencyKey: () => "submit-1",
     submitSolution: async (_session, payload) => {
