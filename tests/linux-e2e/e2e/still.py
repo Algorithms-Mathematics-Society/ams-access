@@ -8,11 +8,13 @@ seconds, the stacks of all its threads are written down twice, five seconds apar
 processor time that each thread used in between: a loop uses it, a lock does not."""
 
 import json
+import os
 import re
 import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 STILL = 20
@@ -51,14 +53,32 @@ def page_pids():
     return [int(pid) for pid in listed.stdout.split()]
 
 
+def what_is_full(why):
+    """The memory of the computer and of the page, its files, and whether the system ended a program."""
+    said = [f"  {why}:"]
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith(("MemAvailable", "Shmem:", "SwapFree")):
+            said.append(" ".join(line.split()))
+    events = Path("/sys/fs/cgroup/memory.events")
+    if events.exists():
+        said.append(" ".join(events.read_text().split()))
+    for pid in page_pids():
+        try:
+            status = Path(f"/proc/{pid}/status").read_text()
+            files = [os.readlink(file) for file in Path(f"/proc/{pid}/fd").iterdir()]
+            limit = re.search(r"Max open files +(\d+)", Path(f"/proc/{pid}/limits").read_text()).group(1)
+        except (OSError, AttributeError):
+            continue
+        kinds = Counter(re.sub(r"[\d:\[\]]+", "", file) for file in files).most_common(3)
+        memory = " ".join(re.findall(r"(?:State|RssAnon|RssShmem):.*", status)).replace("\t", " ")
+        said.append(f"page {pid}: {memory}, {len(files)} of {limit} files, most: {kinds}")
+    print(" | ".join(said), flush=True)
+
+
 def stacks(folder):
     pids = page_pids()
     print(f"  processes of the page: {pids or 'none, it has ended'}", flush=True)
     for pid in pids:
-        files = len(list(Path(f"/proc/{pid}/fd").iterdir()))
-        state = re.search(r"State:.*|$", Path(f"/proc/{pid}/status").read_text()).group()
-        memory = re.search(r"VmRSS:.*|$", Path(f"/proc/{pid}/status").read_text()).group()
-        print(f"  {pid}: {files} open files, {state}, {memory}", flush=True)
         for turn in (1, 2):
             before = page_threads(pid)
             time.sleep(5)
@@ -88,8 +108,12 @@ def enter(name, turn):
     over, stood = threading.Event(), threading.Event()
 
     def watch():
+        told = began
         while not over.wait(1):
             since = waiting[0]
+            if time.monotonic() - told > 10:
+                told = time.monotonic()
+                what_is_full(f"{told - began:.0f} s")
             if since and time.monotonic() - since > STILL:
                 stood.set()
                 print(f"  no answer for {STILL} s, {time.monotonic() - began:.0f} s after the start", flush=True)

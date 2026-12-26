@@ -122,6 +122,11 @@ jobs:
           - name: this commit on 2.44.0
             webkit: 2.44.0-2
             cases: as it is;three settings of the engine
+          # Kept as the one that fails, to see what is full when it does.
+          - name: this commit on 2.44.0, newest Mesa
+            webkit: 2.44.0-2
+            mesa: newest
+            cases: as it is;without the DMABUF renderer
           - name: 6.1.2 on 2.44.0
             webkit: 2.44.0-2
             released: v6.1.2
@@ -153,6 +158,7 @@ jobs:
         env:
           UBUNTU: "24.04"
           WEBKIT: ${{ matrix.webkit }}
+          MESA: ${{ matrix.mesa }}
           LAB_STAGE: still
           LAB_PROGRAM: e2e.still
           LAB_PACKAGES: driven
