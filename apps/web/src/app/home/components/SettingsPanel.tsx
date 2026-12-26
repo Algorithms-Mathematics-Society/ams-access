@@ -17,7 +17,7 @@ import { Token } from "@astryxdesign/core/Token";
 import { describeMediaError, getUserMediaWithTimeout, CAMERA_START_TIMEOUT_MS } from "./utils";
 import { SettingsAbout, SettingsPermissions, SettingsSecurity } from "./SettingsDetails";
 import type { ReadinessState, SecurityLogLevel, TelemetryQueryState } from "./types";
-import { createMediaRequestOwner } from "./media-availability";
+import { createMediaRequestOwner, rememberMicrophone } from "./media-availability";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
 import { CameraVideo } from "@/components/camera-video";
 import { startCameraPreview } from "@/lib/camera-readiness";
@@ -360,6 +360,7 @@ export const SettingsPanel = memo(function SettingsPanel({
         setMicActive(true);
         onMuteChange();
         setReadiness((r) => ({ ...r, mic: "ok" }));
+        void rememberMicrophone(tracks[0]);
         onSecurityEvent("HARDWARE: Microphone stream verified");
       } catch (err) {
         if (!micResources.current.owns(request)) return;

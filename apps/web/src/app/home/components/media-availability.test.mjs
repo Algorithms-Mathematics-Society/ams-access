@@ -6,6 +6,8 @@ import {
   createMediaRequestOwner,
   getBrowserMediaAvailability,
   getUserMediaWithTimeout,
+  rememberMicrophone,
+  testedMicrophoneGone,
 } from "./media-availability.ts";
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
@@ -263,6 +265,7 @@ function micHandlerHarness(t, getUserMedia, AudioCtx) {
     onSecurityEvent: (event) => state.security.push(event),
     describeMediaError: (error) => String(error),
     getUserMediaWithTimeout,
+    rememberMicrophone: async (track) => (state.remembered = track),
     CAMERA_START_TIMEOUT_MS,
     console,
     navigator: globalThis.navigator,
@@ -830,4 +833,67 @@ test("the level store tells its listeners only about a change, and lets them go"
   stop();
   store.set(0);
   assert.deepEqual([store.get(), told], [0, 1]);
+});
+
+test("a microphone that worked is remembered, to be looked for later", async (t) => {
+  const track = { stop() {} };
+  const harness = micHandlerHarness(
+    t,
+    async () => ({ getTracks: () => [track] }),
+    fakeAudioContext()
+  );
+  await harness.handler();
+  assert.equal(harness.state.readiness.mic, "ok");
+  assert.equal(harness.state.remembered, track);
+  await harness.handler();
+});
+
+test("the tested microphone is gone only when the browser can tell", async (t) => {
+  let list;
+  media(t, async () => {});
+  navigator.mediaDevices.enumerateDevices = async () => list;
+  const mic = (deviceId, groupId) => ({ kind: "audioinput", deviceId, groupId });
+  const speaker = { kind: "audiooutput", deviceId: "s", groupId: "headset" };
+  /** Whether it is gone: right after the test, and with the list of later. */
+  const pulled = async (settings, before, after) => {
+    list = before;
+    await rememberMicrophone({ getSettings: () => settings });
+    const early = await testedMicrophoneGone();
+    list = after;
+    return [early, await testedMicrophoneGone()].join();
+  };
+  const builtIn = mic("b", "laptop");
+  const headset = mic("h", "headset");
+  const tested = { deviceId: "h", groupId: "headset" };
+  // Chromium: "default" is always there, and names another one afterwards.
+  const chromium = await pulled(
+    { ...tested, deviceId: "default" },
+    [mic("default", "headset"), headset, builtIn],
+    [mic("default", "laptop"), builtIn, speaker]
+  );
+  assert.equal(chromium, "false,true");
+  // An engine without groups.
+  const plain = await pulled({ deviceId: "h" }, [mic("h", ""), mic("b", "")], [mic("b", "")]);
+  assert.equal(plain, "false,true");
+  assert.equal(await pulled(tested, [headset], []), "false,true");
+  assert.equal(await pulled(tested, [headset], [builtIn, headset]), "false,false");
+  // Names that the list never had, and names that it hides again, prove nothing.
+  const other = { deviceId: "x", groupId: "y" };
+  assert.equal(await pulled(other, [headset], [builtIn]), "false,false");
+  assert.equal(await pulled(tested, [headset], [mic("", "")]), "false,false");
+});
+
+test("a list of devices that fails or never comes proves nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  media(t, async () => {});
+  navigator.mediaDevices.enumerateDevices = async () => {
+    throw new Error("not allowed");
+  };
+  await rememberMicrophone({ getSettings: () => ({}) });
+  assert.equal(await testedMicrophoneGone(), false);
+  navigator.mediaDevices.enumerateDevices = () => new Promise(() => {});
+  const answer = testedMicrophoneGone();
+  await settle();
+  t.mock.timers.tick(2_000);
+  assert.equal(await answer, false);
 });

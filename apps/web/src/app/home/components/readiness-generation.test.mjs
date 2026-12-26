@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { provenKeyboard, rememberKeyboard } from "./keyboard-proof.ts";
-import { CHECKING_ROWS, mergeScanRows } from "./readiness-rows.ts";
+import { CHECKING_ROWS, mergeScanRows, rowsAfterBrokenRescan } from "./readiness-rows.ts";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
@@ -45,7 +45,7 @@ const settle = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 };
 
-function harness({ label = "linux", camera, restorePending = false } = {}) {
+function harness({ label = "linux", camera, restorePending = false, microphoneGone } = {}) {
   const calls = [],
     applied = [],
     logs = [],
@@ -53,6 +53,7 @@ function harness({ label = "linux", camera, restorePending = false } = {}) {
     cameras = [];
   let readiness = CHECKING_ROWS;
   let policy;
+  let verdictFails = false;
   const lastScannedAtRef = { current: null };
   let telemetry = { platform: null, lastScannedAt: null };
   const context = {
@@ -70,6 +71,8 @@ function harness({ label = "linux", camera, restorePending = false } = {}) {
     },
     CHECKING_ROWS,
     mergeScanRows,
+    rowsAfterBrokenRescan,
+    testedMicrophoneGone: async () => Boolean(microphoneGone),
     provenKeyboard,
     rememberKeyboard,
     hasNativeBridge: () => true,
@@ -103,6 +106,7 @@ function harness({ label = "linux", camera, restorePending = false } = {}) {
       ),
     evaluateSessionReadiness: async (options) => {
       evaluated.push(options);
+      if (verdictFails) throw new Error("No verdict");
       return options.deviceState;
     },
     readinessFromReport: (report) => ({
@@ -130,6 +134,7 @@ function harness({ label = "linux", camera, restorePending = false } = {}) {
       readiness = { ...readiness, ...rows };
     },
     rescan: () => create().rescan(),
+    failVerdict: () => (verdictFails = true),
     readiness: () => readiness,
     telemetry: () => telemetry,
     lastScannedAt: () => lastScannedAtRef.current,
@@ -284,11 +289,11 @@ test("Home's scan tells the guide which system this is", async () => {
   cleanup();
 });
 
-async function scanned(result = {}) {
-  const h = harness();
+async function scanned(options = {}) {
+  const h = harness(options);
   const cleanup = h.start(null);
   await settle();
-  h.calls[0].resolve({ id: "first", decision: "allowed", ...result });
+  h.calls[0].resolve({ id: "first", decision: "allowed" });
   await settle();
   h.test({ keyboard: "warn", mic: "ok" });
   return { h, cleanup };
@@ -309,14 +314,60 @@ test("a rescan measures everything again and keeps the rows meanwhile", async ()
   cleanup();
 });
 
-test("a rescan that breaks off keeps the last results and says so", async () => {
+test("after a rescan that broke off no old result is green, and what was found stays", async () => {
   const { h, cleanup } = await scanned();
+  assert.deepEqual([h.readiness().restrictedApps, h.readiness().mic], ["ok", "ok"]);
   const answer = h.rescan();
   await settle();
   h.calls[1].reject(new Error("Device scan could not complete"));
   assert.equal(await answer, null);
-  assert.deepEqual([h.readiness().keyboard, h.readiness().camera], ["warn", "ok"]);
+  const { camera, mic, keyboard, restrictedApps } = h.readiness();
+  assert.deepEqual([keyboard, restrictedApps, mic], ["warn", "unavailable", "unavailable"]);
+  assert.equal(camera, "ok", "the camera has answered just now");
   assert.equal(h.applied.length, 1);
+  cleanup();
+});
+
+test("what Settings or a guide measured during a rescan that broke off is not old", async () => {
+  const { h, cleanup } = await scanned();
+  h.test({ network: "ok", mic: "fail" });
+  const answer = h.rescan();
+  await settle();
+  h.test({ mic: "ok" });
+  h.lastScannedAtRef.current = 1;
+  h.calls[1].reject(new Error("Device scan could not complete"));
+  await answer;
+  const { network, restrictedApps, mic } = h.readiness();
+  assert.deepEqual([network, restrictedApps, mic], ["ok", "ok", "ok"]);
+  cleanup();
+});
+
+test("a rescan whose verdict failed does not call its own facts newer", async () => {
+  const { h, cleanup } = await scanned();
+  const answer = h.rescan();
+  await settle();
+  h.failVerdict();
+  const restricted_processes = { clean: false, found: ["obs"] };
+  h.calls[1].resolve({ restricted_processes, network: { reachable: true } });
+  assert.equal(await answer, null);
+  assert.equal(h.readiness().restrictedApps, "unavailable");
+  cleanup();
+});
+
+test("a tested microphone that is no longer there is not green after a rescan", async () => {
+  const { h, cleanup } = await scanned({ microphoneGone: true });
+  const answer = h.rescan();
+  await settle();
+  h.calls[1].resolve({ id: "second", decision: "allowed" });
+  await answer;
+  assert.deepEqual([h.readiness().mic, h.readiness().keyboard], ["unavailable", "ok"]);
+  // Not a result of its own: a failed test in Settings stays a failed test.
+  h.test({ mic: "fail" });
+  const again = h.rescan();
+  await settle();
+  h.calls[2].resolve({ id: "third", decision: "allowed" });
+  await again;
+  assert.equal(h.readiness().mic, "fail");
   cleanup();
 });
 

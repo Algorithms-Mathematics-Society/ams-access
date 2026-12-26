@@ -15,7 +15,8 @@ import { participantToken } from "@/lib/candidate-auth";
 import { provenKeyboard, rememberKeyboard } from "./keyboard-proof";
 import { readinessFindings } from "./readiness-advisories";
 import { checkBlocksEntry } from "./readiness-blocking";
-import { CHECKING_ROWS, mergeScanRows } from "./readiness-rows";
+import { testedMicrophoneGone } from "./media-availability";
+import { CHECKING_ROWS, mergeScanRows, rowsAfterBrokenRescan } from "./readiness-rows";
 import { hasNativeBridge, nativeCheckFallback } from "./readiness-status";
 import { withTelemetryTimeout } from "./telemetry-timeout";
 import {
@@ -199,6 +200,7 @@ export function useDeviceReadiness({
     }
 
     const startedAt = performance.now();
+    let measuredAt = lastScannedAtRef.current;
     // Not awaited here: a slow camera must not hold up the checks that have
     // nothing to do with it. Setup scans with the camera open as well. Never rejects.
     let cameraAnswered = false;
@@ -310,7 +312,7 @@ export function useDeviceReadiness({
           scanErrors: [],
         }));
       }
-      const measuredAt = lastScannedAtRef.current;
+      measuredAt = lastScannedAtRef.current;
       const evaluate = (camera: boolean | null, microphone: boolean | null) =>
         evaluateSessionReadiness({
           policy,
@@ -332,6 +334,8 @@ export function useDeviceReadiness({
           mergeScanRows(CHECKING_ROWS, now, { ...readinessFromReport(first), camera: "checking" })
         );
       }
+      // No scan opens the microphone, but one that passed its test may be unplugged.
+      const microphoneGone = rescan && (await testedMicrophoneGone());
       const media = await mediaRequest;
       if (isCancelled()) return null;
       const report = await evaluate(media.cameraAvailable, media.microphoneAvailable);
@@ -344,13 +348,14 @@ export function useDeviceReadiness({
       const rows = readinessFromReport(report);
       // While the camera was opening, a guide or Settings may have looked again.
       const newer = lastScannedAtRef.current !== measuredAt;
-      setReadiness((now) =>
-        mergeScanRows(
+      setReadiness((now) => {
+        const merged = mergeScanRows(
           before,
           now,
           newer ? { ...rows, network: now.network, restrictedApps: now.restrictedApps } : rows
-        )
-      );
+        );
+        return microphoneGone && merged.mic === "ok" ? { ...merged, mic: "unavailable" } : merged;
+      });
       appendSecurityEvent(
         "READINESS: Policy report " +
           report.decision.toUpperCase() +
@@ -365,11 +370,15 @@ export function useDeviceReadiness({
       // the computer. Measure again.
       if (/superseded/.test(String(error))) return runIntegrityScan(cancelledRef, null, rescan);
       if (rescan) {
-        // The last results stay. Only the camera has answered for certain.
         const { cameraAvailable } = await mediaRequest;
         if (isCancelled()) return null;
         setReadiness((now) =>
-          mergeScanRows(before, now, { ...now, camera: cameraAvailable ? "ok" : "fail" })
+          rowsAfterBrokenRescan(
+            before,
+            now,
+            cameraAvailable ? "ok" : "fail",
+            lastScannedAtRef.current !== measuredAt
+          )
         );
         appendSecurityEvent("READINESS: Repeated integrity scan failed", "error");
         return null;
