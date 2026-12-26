@@ -9,6 +9,15 @@ on:
   schedule:
     - cron: "17 21 * * *"
   workflow_dispatch:
+    inputs:
+      signal_entries:
+        description: Only count the signals of the page, in this many entries of each setting on each computer (0 is the normal lab)
+        type: number
+        default: 0
+      signal_minutes:
+        description: Minutes in the exam of each of these entries
+        type: number
+        default: 4
 
 permissions:
   contents: read
@@ -18,7 +27,112 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # tests/linux-e2e/e2e/signals.py
+  signals-package:
+    if: ${{ inputs.signal_entries > 0 }}
+    runs-on: ubuntu-24.04
+    name: Package for the count
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Make room for the images
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: Build
+        env:
+          LAB_PROGRAM: build
+          LAB_PACKAGES: driven
+        run: tests/linux-e2e/run.sh
+
+      - name: Upload the package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signals-package
+          path: tests/linux-e2e/results/packages
+          retention-days: 7
+
+  signals:
+    needs: signals-package
+    runs-on: ubuntu-24.04
+    name: Signals of the page, copy ${{ matrix.copy }}
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [0, 1, 2, 3, 4, 5, 6, 7]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Make room for the images
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: Fetch the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: signals-package
+          path: tests/linux-e2e/results/packages
+
+      - name: Count
+        env:
+          LAB_PROGRAM: e2e.signals
+          ENTRIES: ${{ inputs.signal_entries }}
+          MINUTES: ${{ inputs.signal_minutes }}
+          COPY: ${{ matrix.copy }}
+        run: |
+          lscpu
+          mkdir -p seen
+          tests/linux-e2e/run.sh "$ENTRIES" "$MINUTES" "$COPY" 2>&1 | tee "seen/signals-$COPY.log"
+
+      - name: Upload what was seen
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signals-${{ matrix.copy }}
+          path: |
+            seen
+            tests/linux-e2e/results/evidence
+          retention-days: 7
+
+  signals-sum:
+    needs: signals
+    if: ${{ always() && inputs.signal_entries > 0 }}
+    runs-on: ubuntu-24.04
+    name: Signals, all copies
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Fetch what was seen
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: signals-[0-9]
+          path: seen
+
+      - name: Add up
+        run: |
+          grep -rh "^model name" seen | sort | uniq -c
+          cd tests/linux-e2e
+          python3 -m e2e.signals sum ../../seen | tee "$GITHUB_STEP_SUMMARY"
+
   app:
+    if: ${{ !(inputs.signal_entries > 0) }}
     runs-on: ubuntu-24.04
     name: Linux app in the lab
     timeout-minutes: 300
@@ -71,6 +185,7 @@ jobs:
           retention-days: 7
 
   gnome:
+    if: ${{ !(inputs.signal_entries > 0) }}
     runs-on: ubuntu-24.04
     name: Exam on a GNOME desktop
     timeout-minutes: 90

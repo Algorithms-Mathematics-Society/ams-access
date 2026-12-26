@@ -36,7 +36,8 @@ RUN curl -fsSL https://sh.rustup.rs \
 RUN apt-get install -y --no-install-recommends gstreamer1.0-gl
 COPY stand_ins/*.c /tmp/
 # GLib 2.72: the AppImage from 22.04 has to load the camera in a newer container too.
-RUN mkdir /opt/lab-camera /opt/lab-gsettings \
+RUN mkdir /opt/lab-camera /opt/lab-gsettings /opt/lab-watch \
+ && gcc -Wall -Werror -O2 -shared -fPIC -o /opt/lab-watch/watch.so /tmp/pagewatch.c -ldl -lrt -lpthread \
  && gcc -Wall -Werror -shared -fPIC -o /opt/lab-camera/libgstlabcamera.so \
       -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_72 -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_72 \
       /tmp/labcamera.c /tmp/labdmabuf.c \
@@ -69,6 +70,7 @@ FROM desktop AS run
 COPY --from=build /opt/cargo/bin/tauri-driver /usr/local/bin/tauri-driver
 COPY --from=build /opt/lab-camera /opt/lab-camera
 COPY --from=build /opt/lab-gsettings /opt/lab-gsettings
+COPY --from=build /opt/lab-watch /opt/lab-watch
 
 FROM desktop AS gnome
 # With Ubuntu's own dock and theme, as candidates have it.
