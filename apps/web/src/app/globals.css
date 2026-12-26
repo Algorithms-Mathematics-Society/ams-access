@@ -260,6 +260,15 @@
   }
   .ams-field:focus-visible { border-color: transparent; }
 
+/* The pointer is over the control, never over its icon. A press often changes the
+   icon or puts a spinner over it, and WebKit does not tell the control that the
+   pointer has left when what was under it is gone: its hint stayed open. */
+button svg,
+button > [aria-hidden="true"],
+:is([role="img"], [tabindex="0"]) > svg {
+  pointer-events: none;
+}
+
 /* ─────────────────────────────────────────────────────────────
    TYPOGRAPHY SCALE  (shared, used by other pages)
    ───────────────────────────────────────────────────────────── */

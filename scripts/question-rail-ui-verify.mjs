@@ -229,6 +229,36 @@ async function foldAndLeave(page) {
   assert.deepEqual(faults, []);
 }
 
+/**
+ * The pointer is over each button itself, not over its icon. Many change the icon at a
+ * press, as the microphone does, and then the same happens as with the fold button.
+ */
+async function overTheButton(page, list) {
+  const { names, faults } = await page.evaluate(() => {
+    const names = [];
+    const faults = [];
+    for (const icon of document.querySelectorAll("button svg")) {
+      const button = icon.closest("button");
+      const { x, y, width, height } = icon.getBoundingClientRect();
+      const there = document.elementFromPoint(x + width / 2, y + height / 2);
+      if (!width || !button.contains(there)) continue;
+      const name = button.getAttribute("aria-label") || button.innerText;
+      names.push(name);
+      if (icon.contains(there)) faults.push(`over the icon of "${name}"`);
+    }
+    return { names, faults };
+  });
+  const wanted = [/theme$/, /questions list$/];
+  // The camera's picture and its buttons are there while the list is wide.
+  if (list === "wide") wanted.push(/microphone/, /camera/);
+  for (const one of wanted)
+    assert(
+      names.some((name) => one.test(name)),
+      `${one} is not there: ${names}`
+    );
+  assert.deepEqual(faults, []);
+}
+
 const browser = await playwright[engine].launch({
   headless: true,
   ...(engine === "chromium"
@@ -254,11 +284,16 @@ try {
         await rail(page).getByRole("button", { name: "Collapse questions list" }).click();
         await rail(page).getByRole("button", { name: "Expand questions list" }).waitFor();
       }
-      const scenes = { pointer: upTheList, keyboard: byKeyboard, "fold and leave": foldAndLeave };
+      const scenes = {
+        pointer: upTheList,
+        keyboard: byKeyboard,
+        "fold and leave": foldAndLeave,
+        icons: overTheButton,
+      };
       for (const [what, run] of Object.entries(scenes)) {
         const scene = `${engine}, ${viewport.width} x ${viewport.height}, ${list} list, ${what}`;
         try {
-          await run(page);
+          await run(page, list);
           console.log(`OK     ${scene}`);
         } catch (error) {
           failed++;
