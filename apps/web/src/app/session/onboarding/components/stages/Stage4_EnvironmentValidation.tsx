@@ -32,6 +32,9 @@ export function Stage4_EnvironmentValidation({
   }
   const [checks, setChecks] = useState<Check[]>([]);
   const [captureMessage, setCaptureMessage] = useState<string | null>(null);
+  // On Linux the keyboard step tries the controls and puts them back, so there
+  // is nothing to read again, and a second try changes 90 settings twice.
+  const readsKeyboard = !navigator.platform.startsWith("Linux");
 
   useEffect(() => {
     let cancelled = false;
@@ -60,9 +63,7 @@ export function Stage4_EnvironmentValidation({
       if (!full && fullscreenPassed)
         lost.push("The exam window no longer fills the screen. Keep AMS Access in front.");
 
-      // On Linux the keyboard step tries the controls and puts them back, so
-      // there is nothing to read again, and a second try changes 90 settings twice.
-      if (!navigator.platform.startsWith("Linux")) {
+      if (readsKeyboard) {
         pushCheck("Keyboard controls");
         const kbr = await withNullableTimeout(
           invoke<{ active: boolean }>("enable_keyboard_intercept"),
@@ -110,13 +111,13 @@ export function Stage4_EnvironmentValidation({
     return () => {
       cancelled = true;
     };
-  }, [onPass, onWarn, fullscreenPassed, keyboardPassed]);
+  }, [onPass, onWarn, fullscreenPassed, keyboardPassed, readsKeyboard]);
 
   return (
     <VStack gap={6} width="100%">
       <StageHeader label="Setup verification" />
       <Text color="secondary">
-        We’re confirming your window and keyboard settings before continuing.
+        We’re confirming your window {readsKeyboard && "and keyboard "}settings before continuing.
       </Text>
       <VStack gap={2}>
         {checks.map((c) => (

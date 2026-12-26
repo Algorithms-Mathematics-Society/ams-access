@@ -69,12 +69,12 @@ async function run({
         return {};
       },
       exports,
-      () => null,
+      (_type, _props, ...children) => children.flat(),
       ...Object.values(globals)
     );
     return exports;
   };
-  load("./Stage4_EnvironmentValidation.tsx").Stage4_EnvironmentValidation({
+  const shown = load("./Stage4_EnvironmentValidation.tsx").Stage4_EnvironmentValidation({
     onPass: () => end.push("pass"),
     onWarn: (detail) => end.push(detail),
     fullscreenPassed: true,
@@ -82,7 +82,15 @@ async function run({
     ...props,
   });
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
-  return { calls, rows, end };
+  return {
+    calls,
+    rows,
+    end,
+    words: shown
+      .flat()
+      .filter((part) => typeof part === "string")
+      .join(""),
+  };
 }
 
 test("a window that lost full screen is a warning, not a pass", async () => {
@@ -131,4 +139,12 @@ test("a window that does not answer is measured by the page, and setup goes on",
   const small = await run({ platform: "Win32", height: 700, silent: true });
   assert.equal(small.rows["Full-screen mode"], "warn");
   assert.equal(small.end.length, 1);
+});
+
+test("the sentence names what is checked on this system, and nothing else", async () => {
+  for (const platform of ["Win32", "MacIntel", "Linux x86_64"]) {
+    const { rows, words } = await run({ platform, height: 1000 });
+    assert.match(words, /We’re confirming your window (and keyboard )?settings before continuing/);
+    assert.equal(/keyboard/.test(words), "Keyboard controls" in rows, platform);
+  }
 });
