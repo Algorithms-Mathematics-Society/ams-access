@@ -62,6 +62,10 @@ const nextConfig = {
       test: /[\\/]@astryxdesign[\\/]core[\\/]dist[\\/]CodeBlock[\\/]tokenizer\.js$/,
       loader: fileURLToPath(new URL("./scripts/codeblock-regex-loader.mjs", import.meta.url)),
     });
+    config.module?.rules.push({
+      test: /[\\/]@astryxdesign[\\/]core[\\/]locales[\\/]en\.json$/,
+      loader: fileURLToPath(new URL("./scripts/astryx-messages-loader.mjs", import.meta.url)),
+    });
     // Carve big third-party libs into their own chunks instead of letting them
     // merge into the large contest-route chunk. This keeps every single chunk
     // under the size budget and improves caching, while leaving the synchronous
