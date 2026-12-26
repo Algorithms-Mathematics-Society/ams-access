@@ -175,6 +175,9 @@ function finishHarness({
     setTimeUpState(value) {
       state.phase = value;
     },
+    setFinishAnswered(value) {
+      finalDraft.answered = value;
+    },
     unsavedOnDeviceRef: { current: unsaved },
     handleSave: async () => true,
     authHeaders: () => ({}),
@@ -222,6 +225,7 @@ function finishHarness({
       return { status: "active" };
     },
     runExitTeardown: async (preserve) => {
+      finalDraft.answeredAtRelease = finalDraft.answered;
       state.releases++;
       if (!preserve) {
         state.last = state.active;
@@ -254,6 +258,29 @@ test("finish cannot close a session while the solution POST is unresolved", asyn
   await h.run();
   assert.equal(h.state.phase, "submitted");
   assert.equal(h.state.calls, 1);
+});
+test("the screen knows of the confirmed finish before the device is released", async () => {
+  const h = finishHarness();
+  await h.run();
+  assert.equal(h.finalDraft.answeredAtRelease, true);
+  const refused = finishHarness({ finish: async () => ({ ok: false, json: async () => ({}) }) });
+  await refused.run();
+  assert.equal(refused.finalDraft.answeredAtRelease, false);
+});
+test("while the device is given back the screen no longer waits for the server", () => {
+  const [answered, waiting] = [
+    'timeUpState === "submitting" && finishAnswered && (',
+    'timeUpState === "submitting" && !finishAnswered && (',
+  ].map((condition) => clientSource.indexOf(condition));
+  assert.ok(answered > 0 && waiting > answered);
+  const screen = clientSource.slice(answered, waiting);
+  assert.match(screen, /id="contest-ended-title"/);
+  assert.doesNotMatch(screen, /<Button|not yet confirmed|Waiting for the server/);
+  // Whoever has the question "Leave?" open is not told of a pending request either.
+  assert.match(
+    clientSource,
+    /isSubmitting \|\| \(timeUpState === "submitting" && !finishAnswered\)/
+  );
 });
 test("failed finish releases controls, preserves recovery, and allows a bounded explicit retry", async () => {
   let offline = true;

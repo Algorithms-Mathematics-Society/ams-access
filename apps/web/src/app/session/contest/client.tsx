@@ -1324,6 +1324,14 @@ export default function ContestPageClient() {
   const [timeUpState, setTimeUpState] = useState<
     "idle" | "submitting" | "submitted" | "closed" | "terminated" | "running" | "error"
   >("idle");
+  // The server's answer to the finish, known before the device is released.
+  const [finishAnswered, setFinishAnswered] = useState(false);
+  // Nothing on the finish receipt reads a heartbeat reply. Only where the server
+  // said that this is no team round: there a member it has not heard from for 15
+  // minutes is counted as absent.
+  const heartbeatOver =
+    lobbyState.status === "solo" &&
+    (timeUpState === "submitted" || timeUpState === "closed" || timeUpState === "terminated");
   // Settings a finished exam could not put back; shown on the end screen.
   const [restoreStatus, setRestoreStatus] = useState<RestoreStatus | null>(null);
   const redirectInFlightRef = useRef(false);
@@ -4017,6 +4025,7 @@ export default function ContestPageClient() {
     setShowSupportModal(false);
     setSubmitError(null);
     setSubmitWarning(null);
+    setFinishAnswered(false);
     setTimeUpState("submitting");
     const lastSave = createLastSave((isOver) => lastDraftSaveRef.current(isOver));
     const finish = () =>
@@ -4070,6 +4079,7 @@ export default function ContestPageClient() {
     // Closed at the end of the contest, or ended by an invigilator: as final
     // as a confirmed finish, with nothing to retry and nothing to resume.
     const { view, settled } = finishReceiptView(receipt);
+    if (settled) setFinishAnswered(true);
     let draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
     // Over for certain: starter code nobody changed need not stay on this
     // device, nor what the server already holds. Anything else stays (see
@@ -4431,7 +4441,7 @@ export default function ContestPageClient() {
   }, [loading && !desktopTeamRoom, cameraPickKey, entryReady]);
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || heartbeatOver) return;
 
     let cancelled = false;
     let recheckTimer: ReturnType<typeof setTimeout> | null = null;
@@ -4743,7 +4753,7 @@ export default function ContestPageClient() {
       if (quickTimer) clearTimeout(quickTimer);
     };
     // Recheck immediately on reconnect; ignore the previous connection's replies.
-  }, [sessionId, contestId, contest?.id, router, browserOnline]);
+  }, [sessionId, contestId, contest?.id, router, browserOnline, heartbeatOver]);
 
   // Whose this session's drafts and retry keys are on this device, so a
   // shared machine's sign-out removes them for their owner only.
@@ -7481,7 +7491,7 @@ export default function ContestPageClient() {
                 : "Your drafts are saved on this device. Drafts are not submitted solutions."}{" "}
               Returning depends on the contest’s current entry rules.
             </Text>
-            {(isSubmitting || timeUpState === "submitting") && (
+            {(isSubmitting || (timeUpState === "submitting" && !finishAnswered)) && (
               <Text color="secondary">
                 A server request is still pending. Leaving cannot confirm or cancel its outcome.
               </Text>
@@ -7565,7 +7575,20 @@ export default function ContestPageClient() {
           <Text type="supporting" color="secondary">
             Finish receipt
           </Text>
-          {timeUpState === "submitting" && (
+          {timeUpState === "submitting" && finishAnswered && (
+            <VStack gap={4}>
+              <Heading level={2} id="contest-ended-title">
+                Your session is over
+              </Heading>
+              <HStack gap={3} align="center">
+                <Spinner />
+                <Text color="secondary">
+                  The server has answered. AMS Access is giving your computer back to you.
+                </Text>
+              </HStack>
+            </VStack>
+          )}
+          {timeUpState === "submitting" && !finishAnswered && (
             <VStack gap={4}>
               <Heading level={2} id="contest-ended-title">
                 Finishing your session…
