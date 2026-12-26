@@ -25,7 +25,6 @@ import { Divider } from "@astryxdesign/core/Divider";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
-import { Link } from "@astryxdesign/core/Link";
 import { SetupContestContext } from "./components/SetupContestContext";
 import { Spinner } from "./components/ui";
 
@@ -67,7 +66,6 @@ import {
 } from "./entry-gate";
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
 import { exitToHome } from "@/lib/exit-to-home";
-import { dateTimeFormatter } from "@/lib/date-time-format";
 import { releaseDeviceControls } from "@/lib/release-device-controls";
 import { hasPendingFullscreenWork } from "./components/stages/fullscreen-lifecycle";
 import { decideNetworkLockdown } from "./network-gate";
@@ -77,6 +75,9 @@ import {
   readinessBlockMessage,
   readinessErrorText,
 } from "./components/labels";
+import { SetupIntro } from "./components/SetupIntro";
+import { VerifyingEntry, WaitingForStart } from "./components/EntryProgress";
+import { formatCountdown } from "./format-countdown";
 import { Stage1_Fullscreen } from "./components/stages/Stage1_Fullscreen";
 import { Stage2_MonitorDetection } from "./components/stages/Stage2_MonitorDetection";
 import { Stage3_KeyboardLockdown } from "./components/stages/Stage3_KeyboardLockdown";
@@ -811,14 +812,6 @@ export default function OnboardingPage() {
       // to open it.
       return { ok: false, reason: "Unable to validate contest entry window.", state: "UNKNOWN" };
     }
-  }
-
-  function formatCountdown(ms: number) {
-    const total = Math.max(0, Math.floor(ms / 1000));
-    const h = Math.floor(total / 3600);
-    const m = Math.floor((total % 3600) / 60);
-    const s = total % 60;
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   }
 
   const finalizeSecureStart = useCallback(async () => {
@@ -1962,104 +1955,12 @@ export default function OnboardingPage() {
               />
             )}
             {setupAccessReady && currentStage === 0 && !dryRunComplete && (
-              <HStack
-                gap={10}
-                align="start"
-                wrap="wrap"
-                style={{ paddingBlock: "clamp(var(--spacing-4), 5vh, var(--spacing-10))" }}
-              >
-                <VStack gap={5} style={{ flex: "1 1 calc(var(--spacing-10) * 9)", minWidth: 0 }}>
-                  <Text type="supporting" color="secondary">
-                    {dryRun ? "PRACTICE SETUP" : "PRE-CONTEST SETUP"}
-                  </Text>
-                  <Heading
-                    level={1}
-                    style={{
-                      fontSize: "clamp(var(--font-size-3xl), 3.5vw, var(--font-size-5xl))",
-                      lineHeight: "var(--text-display-2-leading)",
-                      maxWidth: "16ch",
-                    }}
-                  >
-                    {dryRun ? "Get familiar with your setup." : "A few checks. Then you’re ready."}
-                  </Heading>
-                  <Text
-                    type="large"
-                    color="secondary"
-                    style={{ maxWidth: "40ch", fontWeight: "var(--font-weight-normal)" }}
-                  >
-                    {dryRun
-                      ? "Rehearse your exam-day setup. Nothing is submitted, and you won’t enter a contest."
-                      : "We’ll guide you through your device and camera checks before you enter the contest."}
-                  </Text>
-                  <Text color="secondary">
-                    Allow a few minutes. Some steps may need your permission.
-                  </Text>
-                  <Link href="/privacy">Read the privacy policy before setup</Link>
-                  <Text type="supporting" color="secondary" style={{ maxWidth: "48ch" }}>
-                    Keep this app open during setup. If you need to leave, use Exit setup so the app
-                    can restore your device settings.
-                  </Text>
-                </VStack>
-                <VStack gap={6} style={{ flex: "1 1 calc(var(--spacing-10) * 10)", minWidth: 0 }}>
-                  <VStack
-                    gap={0}
-                    as="ol"
-                    aria-label="What setup checks"
-                    style={{ listStyle: "none", margin: 0, padding: 0 }}
-                  >
-                    {[
-                      ["Your workspace", "Fullscreen, connected displays and keyboard setup."],
-                      ["Your device", "Restricted apps and device compatibility."],
-                      ["Your camera", "Camera access, face scan and presence check."],
-                      ["Audio & connection", "Microphone access and connection checks."],
-                    ].map(([title, detail], index) => (
-                      <HStack
-                        as="li"
-                        key={title}
-                        gap={4}
-                        align="start"
-                        style={{
-                          paddingBlock: "var(--spacing-5)",
-                          borderBottom: "var(--border-width) solid var(--color-border)",
-                        }}
-                      >
-                        <Text
-                          type="supporting"
-                          color="secondary"
-                          style={{
-                            paddingTop: "var(--spacing-1)",
-                            fontVariantNumeric: "tabular-nums",
-                          }}
-                        >
-                          0{index + 1}
-                        </Text>
-                        <VStack gap={1} style={{ minWidth: 0 }}>
-                          <Text weight="semibold">{title}</Text>
-                          <Text color="secondary">{detail}</Text>
-                        </VStack>
-                      </HStack>
-                    ))}
-                  </VStack>
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="lg"
-                    label="Begin setup"
-                    onClick={() => {
-                      if (setupAccessReady) setCurrentStage(1);
-                    }}
-                    style={{
-                      width: "100%",
-                      minHeight: "calc(var(--spacing-10) + var(--spacing-1))",
-                    }}
-                  />
-                  <Text type="supporting" color="secondary">
-                    {dryRun
-                      ? "A practice run helps you find issues before exam day."
-                      : "Your contest’s requirements determine whether you can continue."}
-                  </Text>
-                </VStack>
-              </HStack>
+              <SetupIntro
+                dryRun={dryRun}
+                onBegin={() => {
+                  if (setupAccessReady) setCurrentStage(1);
+                }}
+              />
             )}
 
             {dryRunComplete && (
@@ -2196,57 +2097,16 @@ export default function OnboardingPage() {
                             !dryRun &&
                             contestWindow &&
                             waitMs > 0 && (
-                              <VStack gap={5}>
-                                <Heading level={2}>
-                                  {readyForStart
-                                    ? "Ready for the start."
-                                    : "Preparing your contest."}
-                                </Heading>
-                                <Text color="secondary">
-                                  {readyForStart
-                                    ? "Your workspace will open automatically when the contest begins. Keep this app open."
-                                    : "Wait while your entry checks finish."}
-                                </Text>
-                                <VStack gap={2}>
-                                  <Text type="supporting" color="secondary">
-                                    Starts in
-                                  </Text>
-                                  <Text
-                                    style={{
-                                      fontSize: "var(--font-size-4xl)",
-                                      fontVariantNumeric: "tabular-nums",
-                                      lineHeight: "var(--text-display-1-leading)",
-                                    }}
-                                  >
-                                    {formatCountdown(waitMs)}
-                                  </Text>
-                                  <Text type="supporting" color="secondary">
-                                    at{" "}
-                                    {dateTimeFormatter({
-                                      hour: "2-digit",
-                                      minute: "2-digit",
-                                    }).format(new Date(contestWindow.startAt))}
-                                  </Text>
-                                </VStack>
-                              </VStack>
+                              <WaitingForStart
+                                ready={readyForStart}
+                                waitMs={waitMs}
+                                startAt={contestWindow.startAt}
+                              />
                             )}
                           {currentStage === FINAL_STAGE &&
                             !dryRun &&
                             (!contestWindow || waitMs <= 0) && (
-                              <VStack gap={4}>
-                                <Heading level={2}>Verifying contest entry</Heading>
-                                <Text color="secondary">
-                                  Your setup results are retained. We now verify the current contest
-                                  session and device protection before opening the workspace. Exit
-                                  setup stays available.
-                                </Text>
-                                <HStack gap={3} align="center">
-                                  <Spinner />
-                                  <Text type="supporting" color="secondary">
-                                    {entryProgress}…
-                                  </Text>
-                                </HStack>
-                              </VStack>
+                              <VerifyingEntry progress={entryProgress} />
                             )}
                           {currentStage === 1 && (
                             <Stage1_Fullscreen onPass={advancePass} onWarn={advanceWarn} />
