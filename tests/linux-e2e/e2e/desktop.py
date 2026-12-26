@@ -332,18 +332,6 @@ def click(x, y, times=1):
     read("xdotool", "mousemove", str(round(x)), str(round(y)), "click", "--repeat", str(times), "--delay", "60", "1")
 
 
-def looks(x, y, width=60, height=20):
-    """The colours around a place, to see later whether the same thing is still there."""
-    corner = f"{width}x{height}+{round(x - width / 2)}+{round(y - height / 2)}"
-    command = ["import", "-window", "root", "-crop", corner, "-depth", "8", "rgb:-"]
-    return subprocess.run(command, env=ENVIRONMENT, capture_output=True, timeout=30, check=True).stdout
-
-
-def looks_like(before, now):
-    """Edges are not drawn the same to the last bit after a page is loaded again."""
-    return len(before) == len(now) > 0 and all(abs(a - b) <= 8 for a, b in zip(before, now))
-
-
 def clipboard():
     return read("xclip", "-selection", "clipboard", "-out")
 
