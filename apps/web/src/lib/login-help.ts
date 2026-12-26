@@ -26,6 +26,13 @@ export const LOGIN_HELP_TOPICS = {
 } as const;
 export type LoginHelpTopic = keyof typeof LOGIN_HELP_TOPICS;
 
+const RESULTS = {
+  timeout: "The exam server did not respond in time (TIMEOUT).",
+  unreachable: "The app could not reach the exam server (UNREACHABLE).",
+  unknown: "Sign-in did not complete. See the sign-in screen for the message.",
+  none: "No sign-in error recorded.",
+};
+
 export function loginHelpError(
   diagnostic: unknown,
   hasError: boolean,
@@ -33,13 +40,11 @@ export function loginHelpError(
 ): string {
   // Never include the server's free-form message or an arbitrary host/URL.
   const code = typeof diagnostic === "string" ? diagnostic.split(" · ").at(-1) : null;
-  if (code === "TIMEOUT") return "The exam server did not respond in time (TIMEOUT).";
-  if (code === "UNREACHABLE") return "The app could not reach the exam server (UNREACHABLE).";
+  if (code === "TIMEOUT") return RESULTS.timeout;
+  if (code === "UNREACHABLE") return RESULTS.unreachable;
   if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599)
     return `Sign-in failed with status ${status}.`;
-  return hasError
-    ? "Sign-in did not complete. See the sign-in screen for the message."
-    : "No sign-in error recorded.";
+  return hasError ? RESULTS.unknown : RESULTS.none;
 }
 
 /** By `navigator.platform`: the app's window calls itself "AMS Access" in the user agent. */
@@ -49,6 +54,8 @@ export function coarseLoginPlatform(platform: string): string {
   if (/^Linux/i.test(platform)) return "Linux";
   return "Unavailable";
 }
+
+const TITLE = "AMS Access sign-in help";
 
 export function buildLoginHelpSummary(input: {
   version: unknown;
@@ -69,7 +76,7 @@ export function buildLoginHelpSummary(input: {
     ? input.openedAt.toISOString()
     : "Unavailable";
   return [
-    "AMS Access sign-in help",
+    TITLE,
     `Topic: ${LOGIN_HELP_TOPICS[input.topic]?.label ?? LOGIN_HELP_TOPICS.other.label}`,
     `App version: ${version}`,
     `Platform (browser-reported): ${coarseLoginPlatform(input.platform)}`,
@@ -80,12 +87,32 @@ export function buildLoginHelpSummary(input: {
 
 export const MAX_MESSAGE = 4000;
 
-/** The student's words, then `lines`: once, and never cut to make room. */
+const oneOf = (texts: string[]) =>
+  `(?:${texts.map((text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`;
+/** What `buildLoginHelpSummary` returns, wherever it stands in a text, word for word. */
+const SUMMARY = new RegExp(
+  "\\s*" +
+    [
+      TITLE,
+      `Topic: ${oneOf(Object.values(LOGIN_HELP_TOPICS).map(({ label }) => label))}`,
+      "App version: \\S+",
+      "Platform \\(browser-reported\\): (?:Windows|macOS|Linux|Unavailable)",
+      "Help opened \\(device time, UTC\\): \\S+",
+      `Last sign-in result: (?:Sign-in failed with status \\d{3}\\.|${oneOf(Object.values(RESULTS))})`,
+    ].join("\\n") +
+    "\\s*",
+  "g"
+);
+
+/**
+ * The student's words, then `lines`: once, and never cut to make room.
+ *
+ * An edited request shows the lines of the try before in its text. The new ones
+ * take their place; whatever the student wrote around them stays.
+ */
 export function withAttached(message: string, lines: string): string {
-  const own = message.trim();
+  const own = message.replace(SUMMARY, "\n\n").trim();
   const tail = `\n\n${lines}`;
-  // An edited or retried request brings the lines of the first try with it.
-  if (own.includes(lines.split("\n")[0])) return own.slice(0, MAX_MESSAGE);
   return own.slice(0, MAX_MESSAGE - tail.length) + tail;
 }
 
