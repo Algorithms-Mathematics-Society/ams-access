@@ -204,3 +204,29 @@ test("home navigation is single-flight and uncertainty selects recovery", async 
     ]);
   }
 });
+
+test("Settings opens where the notice about the computer's settings is, only while it has one", async () => {
+  const { opensOnRestoreNotice, releaseDeviceControls } =
+    await import("./release-device-controls.ts");
+  const visit = (search, bridge) => {
+    globalThis.window = { location: { search }, __TAURI__: bridge };
+    return opensOnRestoreNotice();
+  };
+  try {
+    assert.equal(visit(""), false, "a usual visit");
+    assert.equal(visit("?restore=pending"), true, "the exam was left with settings still changed");
+    // Home itself released a lock that was left on, and something stayed.
+    const kept = fixture({ fail: "unlock_desktop" });
+    visit("", kept.bridge);
+    await releaseDeviceControls();
+    assert.equal(visit(""), true);
+    await new Promise(setImmediate); // the first release is over
+    // Try again worked: the address still says pending, the notice is gone.
+    const freed = fixture();
+    visit("?restore=pending", freed.bridge);
+    await releaseDeviceControls();
+    assert.equal(visit("?restore=pending"), false);
+  } finally {
+    delete globalThis.window;
+  }
+});

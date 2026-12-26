@@ -15,6 +15,7 @@ import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import { describeMediaError, getUserMediaWithTimeout, CAMERA_START_TIMEOUT_MS } from "./utils";
+import { opensOnRestoreNotice } from "@/lib/release-device-controls";
 import { SettingsAbout, SettingsPermissions, SettingsSecurity } from "./SettingsDetails";
 import type { ReadinessState, SecurityLogLevel, TelemetryQueryState } from "./types";
 import { createMediaRequestOwner, rememberMicrophone } from "./media-availability";
@@ -55,7 +56,7 @@ export const SettingsPanel = memo(function SettingsPanel({
 }) {
   const { version } = useAppVersion();
   const [activeTab, setActiveTab] = useState<"hardware" | "permissions" | "security" | "about">(
-    "hardware"
+    () => (opensOnRestoreNotice() ? "permissions" : "hardware")
   );
   const [camStream, setCamStream] = useState<MediaStream | null>(null);
   const { state: cameraListing, refresh: refreshCameras } = useCameraDevices();

@@ -163,3 +163,14 @@ export function releaseRestoreStatus(result: LocalReleaseResult): RestoreStatus 
     ],
   };
 }
+
+/** The address that exitToHome and the exam room send the student to Home with. */
+export const recoveryIsPending = () =>
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).get("restore") === "pending";
+
+/** True while Settings has the notice that some of the computer's settings are
+ * still changed. It is on the page "Permissions", so Settings opens there. */
+export function opensOnRestoreNotice(): boolean {
+  return lastRelease ? releaseRestoreStatus(lastRelease) !== null : recoveryIsPending();
+}

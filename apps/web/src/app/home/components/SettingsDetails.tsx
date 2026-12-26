@@ -15,6 +15,7 @@ import { useAppVersion } from "@/lib/use-app-version";
 import { manualRecoveryCommand } from "@/lib/recovery-message";
 import {
   getLastReleaseResult,
+  recoveryIsPending,
   releaseDeviceControls,
   releaseRestoreStatus,
 } from "@/lib/release-device-controls";
@@ -69,10 +70,7 @@ const RestoreLockdownCard = memo(function RestoreLockdownCard({
   // macOS: the settings lockdown changed that are still not back, each with
   // the exact command that puts it back. The app keeps retrying on its own;
   // this is what the candidate can do meanwhile.
-  const pendingRecoveryRef = useRef(
-    typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).get("restore") === "pending"
-  );
+  const pendingRecoveryRef = useRef(recoveryIsPending());
   const unknownRecovery: RestoreStatus = {
     pending: true,
     items: [
