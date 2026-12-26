@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { checkBlocksEntry } from "./readiness-blocking.ts";
+import { checkBlocksEntry, contestMayAllow } from "./readiness-blocking.ts";
 
 // Written by core-rs itself, see policy-parity.test.mjs in @ams/api-client.
 const rules = JSON.parse(
@@ -84,4 +84,11 @@ test("on an unknown platform a check that blocks anywhere is not called a warnin
     for (const key of ["mic", "network", "networkLockdown"])
       assert.equal(checkBlocksEntry(key, null, platform), false, `${key} on ${platform}`);
   }
+});
+
+test("only what a contest can set differently may be allowed, as the policy code has it", () => {
+  const kinds = Object.keys(rules["strict_contest/windows"]);
+  assert.deepEqual(kinds.filter(contestMayAllow).sort(), ["external_display", "remote_server"]);
+  // None of them has a row on Home, so its guide and Settings never speak of one.
+  assert.deepEqual(Object.values(KINDS).filter(contestMayAllow), []);
 });

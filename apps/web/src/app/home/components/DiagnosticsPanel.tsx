@@ -13,7 +13,7 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import { useAppVersion } from "@/lib/use-app-version";
 import type { CheckKind } from "@ams/api-client";
-import type { ReadinessFix } from "./readiness-advisories";
+import { fixLabel, type ReadinessFix } from "./readiness-advisories";
 import type { ReadinessState, ReadinessStatus, TelemetryQueryState } from "./types";
 import { readinessCheckCopy } from "./utils";
 
@@ -25,7 +25,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   onOpenSettings,
 }: {
   readiness: ReadinessState;
-  /** What Home says must be fixed: each is counted and has a row here. */
+  /** What Home says keeps the student out: each is counted and has a row here. */
   fixes: readonly ReadinessFix[];
   telemetry: TelemetryQueryState;
   refreshTelemetry: (force?: boolean, source?: string) => Promise<void>;
@@ -132,11 +132,11 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   const rows: typeof measured = [
     ...fixes
       .filter((fix) => !measured.some((row) => row.kind === fix.kind))
-      .map(({ kind, detail }) => ({
+      .map(({ kind, detail, contestDecides }) => ({
         kind,
         label: readinessCheckCopy(kind).label,
         status: "fail" as const,
-        detail: detail ? `Must fix. ${detail}` : "Must fix",
+        detail: [fixLabel(contestDecides), detail].filter(Boolean).join(". "),
       })),
     ...measured.map((row) =>
       fixes.some((fix) => fix.kind === row.kind) ? { ...row, status: "fail" as const } : row
