@@ -58,6 +58,10 @@ class ExamApi:
             self.unanswered = []
             self.waived_checks = []
             self.refuses_drafts = False
+            # The end of a path: "request" (it gets no further) or "answer" (that one
+            # is late). `held` has what was held up.
+            self.holds = {}
+            self.held = []
             self.latest_version = OLDEST_VERSION
             self.started = now() - timedelta(minutes=5)
 
@@ -71,6 +75,7 @@ class ExamApi:
                 "submissions": self.submissions,
                 "events": self.events,
                 "unanswered": self.unanswered,
+                "held": self.held,
             }
 
     def handle(self, method, path, query, headers, body):

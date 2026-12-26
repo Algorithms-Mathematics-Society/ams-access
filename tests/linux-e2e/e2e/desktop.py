@@ -210,6 +210,20 @@ def kill_app():
     wait_until_closed()
 
 
+def page_pids():
+    listed = subprocess.run(["pgrep", "-u", USER, "-f", "WebKitWebProcess"], capture_output=True, text=True)
+    return [int(pid) for pid in listed.stdout.split()]
+
+
+def kill_page():
+    """What a fault in the web engine leaves: the app lives, its page does not. Not with
+    SIGSEGV: the engine catches that one, and survives it when there was no fault."""
+    before = page_pids()
+    for pid in before:
+        os.kill(pid, signal.SIGKILL)
+    until(lambda: not set(before) & set(page_pids()), "the page's process to end")
+
+
 def terminate_app():
     for pid in app_pids():
         os.kill(pid, signal.SIGTERM)
@@ -272,6 +286,11 @@ def desktop_settings():
 def press_keys(*chords):
     """Real keys through the X server, to whatever has the keyboard."""
     read("xdotool", "key", "--delay", "80", *chords)
+
+
+def type_words(words):
+    """The same, letter by letter."""
+    read("xdotool", "type", "--delay", "80", words)
 
 
 def click(x, y, times=1):

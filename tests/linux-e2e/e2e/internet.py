@@ -10,6 +10,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from urllib.parse import urlsplit
 from e2e import exam_api, lab
 
 API = exam_api.ExamApi()
+HELD_FOR = 20  # Seconds, see ExamApi.holds.
 
 
 class ApiHandler(BaseHTTPRequestHandler):
@@ -54,11 +56,20 @@ class ApiHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length)
         url = urlsplit(self.path)
+        held = API.holds.get(url.path.rsplit("/", 1)[-1]) if self.command == "POST" else None
+        if held:
+            API.held.append(url.path)
+        if held == "request":
+            time.sleep(HELD_FOR)
+            self.close_connection = True
+            return
         try:
             body = json.loads(raw) if raw else None
             status, payload = API.handle(self.command, url.path, url.query, self.headers, body)
         except exam_api.Refused as refusal:
             status, payload = refusal.status, {"detail": refusal.detail}
+        if held == "answer":
+            time.sleep(HELD_FOR)
         self._reply(status, payload)
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _dispatch
@@ -86,6 +97,8 @@ class ControlHandler(BaseHTTPRequestHandler):
             API.waived_checks = order["waived_checks"]
         if "refuses_drafts" in order:
             API.refuses_drafts = order["refuses_drafts"]
+        if "holds" in order:
+            API.holds = order["holds"]
         if "started_hours_ago" in order:
             API.started = exam_api.now() - timedelta(hours=order["started_hours_ago"])
         if "latest_version" in order:
