@@ -55,6 +55,8 @@ export class DraftSync {
    * highest revision it was seen at. */
   server: Record<string, string> = {};
   serverRevisions: Record<string, number> = {};
+  /** The highest revision this room sent, by problem, answered or not. */
+  private sent: Record<string, number> = {};
   /** The server's list of drafts was read. */
   listRead = false;
   /** The session or the contest takes no more drafts. */
@@ -152,13 +154,17 @@ export class DraftSync {
     const { confirmed } = readRecords(store, sessionId, id);
     const seen = Math.max(this.serverRevisions[id] ?? 0, confirmed?.revision ?? 0);
     if (buffered && buffered.revision < seen) return null;
-    const draft = draftBackup(buffered, this.server[id], question.multi_file_enabled === true);
+    // A backup without an answer may have replaced the copy the server showed.
+    const unanswered = (this.sent[id] ?? 0) > (this.serverRevisions[id] ?? 0);
+    const held = unanswered ? undefined : this.server[id];
+    const draft = draftBackup(buffered, held, question.multi_file_enabled === true);
     if (!draft || draft.fingerprint === skip) return null;
     const clientRevision = noteSend(store, sessionId, id, {
       revision: (this.revisions[id] ?? 0) + 1,
       fingerprint: draft.fingerprint,
     });
     this.revisions[id] = Math.max(this.revisions[id] ?? 0, clientRevision);
+    this.sent[id] = Math.max(this.sent[id] ?? 0, clientRevision);
     return { ...draft, clientRevision };
   }
 }
