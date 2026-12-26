@@ -6,9 +6,10 @@ import signal
 import subprocess
 import time
 from contextlib import ExitStack
+from datetime import datetime
 
 from e2e import candidate, computer, desktop, lab, network
-from e2e.exam_api import PRINTED
+from e2e.exam_api import PRINTED, now
 from e2e.waiting import until
 from e2e.webdriver import button_xpath
 
@@ -688,17 +689,22 @@ def until_loaded_after(loads, seconds=60):
 
 
 def until_the_notices_are_gone():
-    """After a load two of them move what is below: "Draft restored" for 5 s, and that the
-    connection is lost, until the first heartbeat. The lab has no way out, so the app takes
-    itself for offline and sends that one 5 to 10 s after the paper has come."""
-    until(heartbeat_of_this_load, "a heartbeat of the new page", 30)
-    time.sleep(1)  # The answer has to arrive, and "Draft restored" takes 0.2 s to close.
+    """Two of them move what is below. "Draft restored" stays for 5 s after the drafts were
+    asked for. That the connection is lost stays until a heartbeat is answered: the lab has
+    no way out, so the app takes itself for offline at each load."""
+    until(lambda: asked_since_the_load("POST", "/participant/sessions/*/heartbeat"), "a heartbeat", 30)
+    [drafts, *_] = until(lambda: asked_since_the_load("GET", "/participant/sessions/*/drafts"), "the drafts")
+    asked_for = datetime.fromisoformat(drafts.replace("Z", "+00:00"))  # Python 3.10 knows no Z.
+    restored = 5 - (now() - asked_for).total_seconds()
+    # The page needed up to 1.8 s in 24 tries to take the answer, most likely busy with its checks.
+    time.sleep(max(0, restored) + 3)
 
 
-def heartbeat_of_this_load():
-    asked = [(r["method"], shape(r["path"])) for r in network.exam_server()["requests"]]
-    loaded = len(asked) - asked[::-1].index(("POST", "/participant/sessions"))
-    return ("POST", "/participant/sessions/*/heartbeat") in asked[loaded:]
+def asked_since_the_load(method, path):
+    """When, for each time. The order in the list tells it from what the old page asked."""
+    asked = [(r["method"], shape(r["path"]), r["at"]) for r in network.exam_server()["requests"]]
+    loads = [n for n, (*what, _) in enumerate(asked) if what == ["POST", "/participant/sessions"]]
+    return [at for *what, at in asked[loads[-1] :] if what == [method, path]]
 
 
 def page_loads():
