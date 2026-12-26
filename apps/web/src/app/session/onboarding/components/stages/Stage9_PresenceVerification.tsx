@@ -1,3 +1,4 @@
+import { PASS_PAUSE_MS } from "../../setup-pace";
 import { useEffect, useRef, useState } from "react";
 import { CameraVideo } from "@/components/camera-video";
 import { CameraTimeoutError, startCameraPreview } from "@/lib/camera-readiness";
@@ -74,9 +75,13 @@ export function Stage9_PresenceVerification({
         }
       }
       setVerdict(result);
-      advanceTimer = setTimeout(() => {
-        if (!cancelled) (isPresencePass(result) ? onPass : onWarn)();
-      }, 900);
+      const passed = isPresencePass(result);
+      advanceTimer = setTimeout(
+        () => {
+          if (!cancelled) (passed ? onPass : onWarn)();
+        },
+        passed ? PASS_PAUSE_MS : 900
+      );
     };
 
     async function run() {

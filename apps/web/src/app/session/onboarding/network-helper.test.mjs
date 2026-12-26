@@ -1,3 +1,4 @@
+import { PASS_PAUSE_MS } from "./setup-pace.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -303,6 +304,7 @@ function stageHarness(h, pathWarnings = [], loginPage = false, firewall = null) 
     setHelperPhase: () => {},
     setHelperMessage: () => {},
     completedRef: { current: false },
+    PASS_PAUSE_MS,
     onPass: () => advances.push("pass"),
     onWarn: () => advances.push("warn"),
   };
@@ -321,7 +323,7 @@ test("a proxy or VPN warning is shown and holds the stage instead of auto-advanc
   await settle();
   assert.deepEqual(stage.phases, ["checking", "pass"]);
   assert.deepEqual(stage.shownWarnings.at(-1), [proxy]);
-  t.mock.timers.tick(1400);
+  t.mock.timers.tick(PASS_PAUSE_MS);
   assert.deepEqual(stage.advances, [], "the candidate continues by hand once they have read it");
   cleanup();
 });
@@ -338,7 +340,7 @@ test("a Wi-Fi login page holds the stage, and an answer that never comes does no
     await settle();
     assert.deepEqual(stage.phases, ["checking", phase]);
     assert.equal(stage.loginPages.at(-1), answer === true);
-    t.mock.timers.tick(1400);
+    t.mock.timers.tick(PASS_PAUSE_MS);
     assert.deepEqual(stage.advances, advances);
     cleanup();
   }
@@ -353,7 +355,7 @@ test("a firewall that would not protect the contest is shown and holds the stage
   await settle();
   assert.deepEqual(stage.phases, ["checking", "pass"], "it keeps nobody out");
   assert.deepEqual(stage.shownFirewall, [null, off]);
-  t.mock.timers.tick(1400);
+  t.mock.timers.tick(PASS_PAUSE_MS);
   assert.deepEqual(stage.advances, []);
   cleanup();
 });
@@ -369,7 +371,7 @@ test("actual onboarding effect warns on persistent busy without requesting insta
   t.mock.timers.tick(500);
   await settle();
   assert.deepEqual(stage.phases, ["checking", "warn"]);
-  t.mock.timers.tick(1400);
+  t.mock.timers.tick(PASS_PAUSE_MS);
   assert.deepEqual(stage.advances, []);
   assert.ok(!h.calls.includes("install_network_helper"));
   cleanup();
@@ -383,7 +385,7 @@ test("actual stage cleanup cancels a pending advance", async (t) => {
   await settle();
   assert.deepEqual(stage.phases, ["checking", "pass"]);
   cleanup();
-  t.mock.timers.tick(1400);
+  t.mock.timers.tick(PASS_PAUSE_MS);
   assert.deepEqual(stage.advances, []);
 });
 
@@ -583,3 +585,12 @@ for (const answered of ["before Retry", "after Retry"]) {
     assert.deepEqual(installs, ["install_network_helper"], "one administrator prompt, not two");
   });
 }
+
+test("every row of the connection check is there before the short pause ends", () => {
+  const rows = readFileSync(
+    new URL("./components/stages/Stage11_NetworkValidation.tsx", import.meta.url),
+    "utf8"
+  );
+  assert.match(rows, /label="Server connection established"/);
+  assert.doesNotMatch(rows, /\bdelay=/, "a row that comes later is never seen");
+});

@@ -225,6 +225,7 @@ function presenceFixture(onReferencePhoto) {
       calls.push("advance scheduled");
       callback();
     },
+    PASS_PAUSE_MS: 500,
     onPass: () => calls.push("pass"),
     onWarn: () => calls.push("warn"),
   };

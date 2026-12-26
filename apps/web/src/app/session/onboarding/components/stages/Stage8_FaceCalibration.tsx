@@ -13,6 +13,7 @@ import { cameraSession } from "@/lib/camera-session";
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
 import { revealFailure, StageHeader } from "../ui";
 import { type TauriGlobals } from "../tauri-globals";
+import { PASS_PAUSE_MS } from "../../setup-pace";
 import { invoke, invokeStrict } from "../../support";
 import { loadPresenceDetector, type PresenceDetector } from "@/lib/presence-monitor";
 import { CameraVideo } from "@/components/camera-video";
@@ -406,7 +407,7 @@ function FaceCalibrationAttempt({
           return;
         passTimerRef.current = null;
         onPassRef.current();
-      }, 1400);
+      }, PASS_PAUSE_MS);
     }, 180);
   };
 
