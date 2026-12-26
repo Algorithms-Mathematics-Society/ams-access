@@ -265,6 +265,8 @@ export const ReferencePanel = memo(function ReferencePanel({
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const shadowRef = useRef<ShadowRoot | null>(null);
+  // Whose style sheets the shadow root holds now.
+  const styledFor = useRef<"cpp" | "library" | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const selectedHitRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -287,6 +289,8 @@ export const ReferencePanel = memo(function ReferencePanel({
   // Search defaults to the module on screen; "all" widens it to the whole library.
   const [scope, setScope] = useState<"module" | "all">("module");
   const { theme } = useTheme();
+  // For a page that arrives after the theme was changed.
+  const themeRef = useRef(theme);
   const selectedLibrary = libraries.find((library) => library.id === book);
   const libraryHomePath = selectedLibrary?.home ?? null;
   const showingLibraryIndex = libraryHomePath !== null && path === libraryHomePath;
@@ -328,7 +332,7 @@ export const ReferencePanel = memo(function ReferencePanel({
           const index = await loadBoostIndex();
           if (cancelled) return;
           if (path === selectedLibrary?.home) {
-            shadowRef.current?.replaceChildren();
+            shadowRef.current?.querySelector(".cppref-page")?.replaceChildren();
             setStatus({ kind: "idle" });
             scrollRef.current?.scrollTo({ top: 0 });
             return;
@@ -345,15 +349,20 @@ export const ReferencePanel = memo(function ReferencePanel({
         const host = hostRef.current;
         if (!host) return;
         shadowRef.current ??= host.attachShadow({ mode: "open" });
+        const kind = book === "cpp" ? "cpp" : "library";
         const links =
-          book === "cpp"
+          kind === "cpp"
             ? STYLESHEETS.map((href) => `<link rel="stylesheet" href="${href}">`).join("")
             : "";
         // THEME_CSS comes after the book's own sheets so that, at equal
         // specificity, ours is the one that wins.
-        shadowRef.current.innerHTML =
-          `${links}<style>${THEME_CSS}</style>` +
-          `<div class="cppref-page" data-theme="${theme}">${referenceContent(html, path)}</div>`;
+        if (styledFor.current !== kind) {
+          shadowRef.current.innerHTML =
+            `${links}<style>${THEME_CSS}</style>` +
+            `<div class="cppref-page" data-theme="${themeRef.current}"></div>`;
+          styledFor.current = kind;
+        }
+        shadowRef.current.querySelector(".cppref-page")!.innerHTML = referenceContent(html, path);
         setStatus({ kind: "idle" });
         scrollRef.current?.scrollTo({ top: 0 });
       } catch (error: unknown) {
@@ -369,12 +378,12 @@ export const ReferencePanel = memo(function ReferencePanel({
     return () => {
       cancelled = true;
     };
-    // `theme` is deliberately absent: flipping it must not refetch and
-    // re-scroll the page, so the effect below just re-labels the wrapper.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // The theme must not refetch and re-scroll the page: a page that is there
+    // is re-labelled by the effect below, a new one takes `themeRef`.
   }, [path, reload, book, selectedLibrary?.home]);
 
   useEffect(() => {
+    themeRef.current = theme;
     shadowRef.current?.querySelector(".cppref-page")?.setAttribute("data-theme", theme);
   }, [theme]);
 

@@ -9,6 +9,7 @@ import { ContestOverlay } from "./ContestOverlay";
 import type { ClockSnapshot } from "../session-clock";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { AccessMark } from "@/components/AccessLogo";
+import { CutText } from "@/components/CutText";
 import { type ContestMeta } from "./questions";
 import { ReferenceSheetButton } from "./ReferenceSheet";
 import { ContestInformation } from "./ContestInformation";
@@ -180,9 +181,9 @@ export function TopBar({
     >
       <HStack gap={2} align="center" style={{ flex: "1 1 0", minWidth: 0 }}>
         <AccessMark />
-        <Text type="label" maxLines={1}>
+        <CutText type="label" maxLines={1}>
           {contest?.title ?? "Contest"}
-        </Text>
+        </CutText>
       </HStack>
       <CountdownBadge clock={clock} onExpiry={handleContestExpiry} />
       <HStack

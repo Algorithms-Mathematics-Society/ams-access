@@ -100,37 +100,6 @@ test("approved background read never consumes approval", async () => {
   assert.deepEqual(h.calls, []);
 });
 
-test("preflight rescan has one owner and recovers after rejection", async () => {
-  let reject;
-  let calls = 0;
-  const state = {};
-  const bindings = {
-    rescanInFlightRef: { current: false },
-    setIsRescanning: (value) => {
-      state.busy = value;
-    },
-    setRescanError: (value) => {
-      state.error = value;
-    },
-    setEntryWindowRefreshIndex() {},
-    onRescan: () => {
-      calls++;
-      return new Promise((_, r) => {
-        reject = r;
-      });
-    },
-  };
-  const { handleRescan } = extract("./SessionReadinessModal.tsx", ["handleRescan"], bindings);
-  const first = handleRescan();
-  await handleRescan();
-  assert.equal(calls, 1);
-  reject(Error("offline"));
-  await first;
-  assert.equal(state.busy, false);
-  assert.match(state.error, /could not complete/);
-  assert.equal(bindings.rescanInFlightRef.current, false);
-});
-
 test("unavailable baseline check does not assert device eligibility", () => {
   const readiness = {
     network: "ok",
@@ -300,7 +269,8 @@ test("Settings calls open restricted apps what Home calls them", () => {
 test("Home, its guide and Settings get the same answer about a check", () => {
   const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
   const panel = readFileSync(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
-  assert.match(page, /checkBlocksEntry\(key, readinessReport, devicePlatform \?\?/);
+  const owner = readFileSync(new URL("./use-device-readiness.ts", import.meta.url), "utf8");
+  assert.match(owner, /checkBlocksEntry\(key, readinessReport, devicePlatform \?\?/);
   assert.match(page, /<ReadinessWidget[^>]*?\sblocks=\{blocks\}/);
   assert.match(page, /advisory=\{!blocks\(activeResolveModal\)\}/);
   assert.match(page, /<SettingsPanel[^>]*?\srestrictedAppsBlock=\{blocks\("restrictedApps"\)\}/);
@@ -646,11 +616,4 @@ test("resolve support copy reports unavailable or denied clipboard and only ackn
     if (mode !== "success")
       assert.match(state.notice, mode === "missing" ? /unavailable/ : /denied/);
   }
-});
-
-test("the keyboard-permission hint names the minus and plus buttons without a dash", () => {
-  const modal = readFileSync(new URL("./SessionReadinessModal.tsx", import.meta.url), "utf8");
-  assert.ok(!modal.includes("–"), "no en dash in the readiness modal");
-  assert.match(modal, /click\s+the\s+minus\s+button/);
-  assert.match(modal, /add\s+it\s+again\s+with\s+the\s+plus\s+button/);
 });

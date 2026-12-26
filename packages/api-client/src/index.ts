@@ -463,25 +463,6 @@ export async function evaluateSessionReadiness(options: {
   });
 }
 
-export async function runSessionReadiness(options: {
-  networkHost?: string;
-  apiUrl?: string | null;
-  contestId?: string | null;
-  deviceId?: string | null;
-  cameraAvailable?: boolean | null;
-  microphoneAvailable?: boolean | null;
-  activateKeyboard?: boolean;
-  policy?: SessionPolicy | null;
-}): Promise<ReadinessReport> {
-  const deviceState = await collectDeviceState(options);
-  return evaluateSessionReadiness({
-    policy: options.policy ?? strictContestPolicy(),
-    contestId: options.contestId ?? null,
-    deviceId: options.deviceId ?? null,
-    deviceState,
-  });
-}
-
 export async function startSecureSession(options: {
   policy?: SessionPolicy | null;
   contestId?: string | null;

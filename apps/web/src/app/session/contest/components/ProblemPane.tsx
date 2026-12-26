@@ -1,5 +1,6 @@
 import {
   memo,
+  useMemo,
   type Dispatch,
   type SetStateAction,
   type MouseEvent as ReactMouseEvent,
@@ -34,6 +35,8 @@ export interface ProblemPaneProps {
   classicMode?: ClassicMode | null;
   rulesConfirmed?: boolean;
   penaltyMinutes?: number | null;
+  /** Some of this problem's images are still on their way. */
+  imagesPending?: boolean;
 }
 
 export const ProblemPane = memo(function ProblemPane({
@@ -50,7 +53,10 @@ export const ProblemPane = memo(function ProblemPane({
   classicMode,
   rulesConfirmed,
   penaltyMinutes,
+  imagesPending = false,
 }: ProblemPaneProps) {
+  // One object for one text: React builds the statement again for a new object.
+  const statementHtml = useMemo(() => ({ __html: problemBodyHtml }), [problemBodyHtml]);
   const question = questions[activeQ];
   const marked = question ? markedQuestionIds.includes(question.id) : false;
   const hasPoints =
@@ -194,11 +200,16 @@ export const ProblemPane = memo(function ProblemPane({
               ))}
             </TabList>
           )}
+          {imagesPending && (
+            <Text type="supporting" role="status">
+              The images of this problem are still loading.
+            </Text>
+          )}
           {/* Sanitized HTML is a content sink, not a layout wrapper. Keep its native event target. */}
           <div
             className="pb-body pb-body-editorial"
             onClick={handleProblemBodyClick}
-            dangerouslySetInnerHTML={{ __html: problemBodyHtml }}
+            dangerouslySetInnerHTML={statementHtml}
           />
           {activeProblemTab === "statement" &&
             questions[activeQ] &&

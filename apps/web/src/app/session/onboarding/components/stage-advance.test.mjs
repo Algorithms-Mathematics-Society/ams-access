@@ -249,6 +249,7 @@ async function restrictedAppsHarness() {
             cleanup = effect() ?? cleanup;
           },
         };
+      if (name === "../../setup-pace") return { PASS_PAUSE_MS: 500 };
       if (name === "../../support")
         return {
           invoke: (command) => {
@@ -310,7 +311,7 @@ test("restricted-app retry cancels an obsolete warning and advances only after i
   await h.fire(600);
   h.nativeReplies.shift()({ found: [], clean: true });
   await retry;
-  await h.fire(800);
+  await h.fire(500);
   // The note replaces an older one before the step passes, and only once.
   assert.deepEqual(h.calls, [
     "scan_processes",

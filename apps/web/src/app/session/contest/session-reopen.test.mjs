@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 // C-04: a contest extended (or reopened after an End pressed by mistake) once
 // the server's end-of-contest sweep has run. The heartbeat then reports a
 // running contest and a session still marked abandoned. Only
@@ -11,7 +12,7 @@ import { createSessionReopener, reopenNotice } from "./session-reopen.ts";
 import { submitRefusal } from "./submission-state.ts";
 
 const ts = createRequire(import.meta.url)("typescript");
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const ast = ts.createSourceFile(
   "client.tsx",
   source,

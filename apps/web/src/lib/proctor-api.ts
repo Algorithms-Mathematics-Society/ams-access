@@ -863,8 +863,8 @@ export async function finishSession(sessionUid: string): Promise<ProctorSession>
  * Usually one: credentials are contest-scoped, so a candidate normally holds
  * a slip for the round they are about to sit. The list exists because one
  * student can sit several rounds over a term. */
-export async function listContests(): Promise<ContestSummary[]> {
-  return request<ContestSummary[]>("GET", "/participant/contests");
+export async function listContests(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<ContestSummary[]> {
+  return request<ContestSummary[]>("GET", "/participant/contests", undefined, timeoutMs);
 }
 
 /** Title, window, server clock and the problem list, in one call.
@@ -1138,6 +1138,7 @@ export async function listMySubmissions(
  * whole paper load over one image would turn a cosmetic problem into an
  * exam-stopping one. A busy server is asked again first: at the start of a
  * contest that is the ordinary reason, and the gap would stay for the round.
+ * `onLost` is told when no answer came at all, so it is worth asking again later.
  *
  * The webview's own cache is used: the API marks the bytes immutable, and a
  * reload then costs no request.
@@ -1145,7 +1146,8 @@ export async function listMySubmissions(
 export async function fetchProblemAsset(
   contestUid: string,
   label: string,
-  sha256: string
+  sha256: string,
+  onLost?: () => void
 ): Promise<Blob | null> {
   for (let attempt = 0; ; attempt++) {
     const bearer = currentToken();
@@ -1169,7 +1171,10 @@ export async function fetchProblemAsset(
       serverWait = Math.min(retryAfterSeconds(res.headers), 30) * 1000;
     } catch {
       // Unreachable or too slow: once more, not for as long as a busy server.
-      if (attempt >= 1) return null;
+      if (attempt >= 1) {
+        onLost?.();
+        return null;
+      }
     } finally {
       clearTimeout(timer);
     }

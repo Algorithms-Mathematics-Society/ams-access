@@ -236,7 +236,7 @@ test("every sign-out and 401 exit path runs the shared cleanup", () => {
   const gate = readFileSync(join(root, "app/page.tsx"), "utf8");
   assert.match(
     gate,
-    /caught\.status === 401\) \{[^}]*?endParticipantSession\("expired", clearQueryCache\);\s*setGate\("welcome"\)/
+    /if \(refused\) \{[^}]*?endParticipantSession\("expired", clearQueryCache\);\s*setGate\("welcome"\)/
   );
 });
 

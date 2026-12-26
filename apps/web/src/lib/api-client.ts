@@ -33,6 +33,13 @@ export function clearQueryCache() {
   queryCache.clear();
 }
 
+/** Give a screen that is about to open what was loaded for it at `updatedAt`. */
+export function seedQuery<T>(key: string, data: T, updatedAt: number) {
+  if (queryCache.get(key)?.promise) return;
+  queryCache.set(key, { data, updatedAt });
+  notifyQuery(key);
+}
+
 function serializeRequest(input: RequestInfo | URL, init?: RequestInit) {
   const method = init?.method ?? "GET";
   const body = typeof init?.body === "string" ? init.body : "";

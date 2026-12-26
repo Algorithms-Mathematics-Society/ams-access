@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -217,7 +218,7 @@ test("the Attempts banner names the failing test from the fields the API sends",
 
   const { readFileSync } = await import("node:fs");
   const panel = readFileSync(new URL("./components/TerminalPanel.tsx", import.meta.url), "utf8");
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   assert.match(panel, /title=\{failedTestTitle\(latestAttemptFirstFailed\)\}/);
   assert.match(panel, /tr\.testcase_no \?\? tr\.test_number \?\? originalIndex \+ 1/);
   assert.match(client, /const latestAttemptFirstFailed = firstFailedTest\(latestAttemptTests\);/);
@@ -306,7 +307,7 @@ test("a Run that passed is never called accepted, nor shown in green", () => {
 });
 
 test("the room words a passed Run without a verdict and in grey", () => {
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   assert.match(client, /runStatusLabelMap[^}]*AC: "Run finished"/);
   assert.equal(client.match(/VERDICT_(COLORS|BG|BORDER)\[runTone\(/g)?.length, 3);
   assert.doesNotMatch(client, /VERDICT_(COLORS|BG|BORDER)\[slice/);

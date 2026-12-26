@@ -126,7 +126,7 @@ function ContestAssistantPanel({
       window.removeEventListener("keydown", key, true);
       releaseEscape();
     };
-  }, []);
+  }, [hidden]);
 
   // Keep the newest exchange in view; earlier ones are a scroll up.
   useEffect(() => {
@@ -281,7 +281,7 @@ function ContestAssistantPanel({
   );
 }
 
-function Exchange({ message }: { message: DocsMessage }) {
+const Exchange = memo(function Exchange({ message }: { message: DocsMessage }) {
   const answer =
     message.text ??
     (message.outcome === "error" ? "The assistant could not answer this question." : "No answer.");
@@ -339,4 +339,4 @@ function Exchange({ message }: { message: DocsMessage }) {
       </VStack>
     </VStack>
   );
-}
+});

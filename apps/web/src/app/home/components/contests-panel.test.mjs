@@ -157,3 +157,39 @@ test("only the card of the contest that Resume leads to is told so", () => {
   assert.deepEqual(told("one"), [true, false]);
   assert.deepEqual(told(null), [false, false]);
 });
+
+test("the list loads in the frame of a contest, and only its words are read out", () => {
+  const nodes = render({ loading: true });
+  const list = render({ contests }).find((n) => n.type === "List");
+  const frame = nodes.find((n) => n.props?.style && n.props.style === list.props.style);
+  assert.ok(frame, "the frame is not the one of the contests");
+  const inside = all(frame);
+  assert.equal(
+    inside.some((n) => n.type === "Button"),
+    false
+  );
+
+  const words = inside.find((n) => n.props?.role === "status");
+  assert.deepEqual(
+    all(words)
+      .filter((n) => n.type === "Text")
+      .map((n) => n.props.children),
+    ["Loading your contests", "Checking the latest schedule."]
+  );
+
+  const shapes = (some) => some.filter((n) => n.type === "Skeleton");
+  const unread = inside.filter((n) => n.props?.["aria-hidden"] === "true").flatMap(all);
+  assert.equal(shapes(unread).length, shapes(nodes).length, "a gray shape is read out");
+  // Three columns, the line of the details, the button: together as high as the card.
+  assert.deepEqual(
+    shapes(unread).map((n) => [n.props.width, n.props.height]),
+    [
+      [undefined, "var(--spacing-10)"],
+      [undefined, "var(--spacing-10)"],
+      [undefined, "var(--spacing-10)"],
+      ["30%", "var(--spacing-4)"],
+      ["7rem", "var(--spacing-8)"],
+    ]
+  );
+  assert.equal(unread.includes(words), false, "the words are not read out");
+});

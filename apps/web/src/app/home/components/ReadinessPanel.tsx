@@ -1,6 +1,6 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useState } from "react";
 import { Card } from "@astryxdesign/core/Card";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
@@ -13,6 +13,7 @@ import { StatusDot } from "@astryxdesign/core/StatusDot";
 import type { ReadinessReport } from "@ams/api-client";
 import { readinessCheckCopy } from "./utils";
 import { readinessFindings } from "./readiness-advisories";
+import { CHECK_KINDS } from "./readiness-blocking";
 import type { ReadinessState, ReadinessStatus, ContestantReadinessContext } from "./types";
 
 const checks = [
@@ -33,6 +34,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
   onResolve,
   context,
   onPracticeRun,
+  onCheckAgain,
   platformNotice,
 }: {
   readiness: ReadinessState;
@@ -44,8 +46,12 @@ export const ReadinessWidget = memo(function ReadinessWidget({
   onResolve?: (key: string) => void;
   context?: ContestantReadinessContext;
   onPracticeRun?: () => void;
+  /** Runs the whole device check once more. */
+  onCheckAgain?: () => Promise<ReadinessState | null>;
   platformNotice?: string;
 }) {
+  const [checkingAgain, setCheckingAgain] = useState(false);
+  const [checkedAgain, setCheckedAgain] = useState<string | null>(null);
   const { fixes, warnings } = readinessFindings(readiness, report, blocks);
   const mustFix = (key: keyof ReadinessState) => fixes.some((fix) => fix.key === key);
   const failedChecks = checks.filter(([key]) => readiness[key] === "fail" && !mustFix(key));
@@ -124,22 +130,73 @@ export const ReadinessWidget = memo(function ReadinessWidget({
           </VStack>
         )}
 
+        {/* An extra display has no guide with a button of its own. A check that finds
+            it gone leaves the button, which has the focus, and says when it ran. */}
+        {onCheckAgain && (fixes.some(({ key }) => !key) || checkingAgain || checkedAgain) && (
+          <VStack gap={checkedAgain ? 2 : 0}>
+            <Button
+              label="Check again"
+              variant="secondary"
+              width="100%"
+              isLoading={checkingAgain}
+              // Not disabled meanwhile: that would drop the keyboard focus.
+              isInterruptible
+              onClick={() => {
+                if (checkingAgain) return;
+                setCheckingAgain(true);
+                setCheckedAgain(null);
+                void onCheckAgain()
+                  .then((rows) =>
+                    setCheckedAgain(
+                      rows
+                        ? `Checked at ${new Date().toLocaleTimeString([], { hour12: false })}.`
+                        : "The check did not finish. Wait a moment, then run it again."
+                    )
+                  )
+                  .finally(() => setCheckingAgain(false));
+              }}
+            />
+            <Text type="supporting" role="status">
+              {checkedAgain}
+            </Text>
+          </VStack>
+        )}
+
         {warnings.length > 0 && (
           <VStack as="section" gap={2} aria-label="Policy warnings">
             <Text type="supporting">Warnings to review</Text>
             <List density="compact" aria-label="Policy warnings">
-              {warnings.map((check) => (
-                <ListItem
-                  key={check.kind}
-                  label={readinessCheckCopy(check.kind).label}
-                  description={
-                    check.detail ||
-                    (check.outcome === "unknown"
-                      ? "Not verified on this device"
-                      : readinessCheckCopy(check.kind).fail)
-                  }
-                />
-              ))}
+              {warnings.map((check) => {
+                const label = readinessCheckCopy(check.kind).label;
+                // Only the checks with a row of their own have a guide.
+                const row = checks.find(([key]) => CHECK_KINDS[key] === check.kind)?.[0];
+                const open = row && onResolve ? () => onResolve(row) : undefined;
+                return (
+                  <ListItem
+                    key={check.kind}
+                    style={open ? { minHeight: "var(--spacing-10)" } : undefined}
+                    label={
+                      open ? (
+                        <>
+                          <VisuallyHidden>Resolve </VisuallyHidden>
+                          {label}
+                        </>
+                      ) : (
+                        label
+                      )
+                    }
+                    description={
+                      check.detail ||
+                      (check.outcome === "unknown"
+                        ? "Not verified on this device"
+                        : readinessCheckCopy(check.kind).fail)
+                    }
+                    aria-label={open ? `Resolve ${label.toLowerCase()}: Warning` : undefined}
+                    onClick={open}
+                    endContent={open ? <Icon icon="chevronRight" size="sm" /> : undefined}
+                  />
+                );
+              })}
             </List>
           </VStack>
         )}

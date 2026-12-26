@@ -86,6 +86,7 @@ function harness({ notice = null } = {}) {
   };
   const router = { prefetch: () => {} };
   vm.runInNewContext(formCode, context);
+  const problems = [];
   const tell = (name) => (value) => void told.push([name, value]);
   const props = {
     notice,
@@ -93,6 +94,7 @@ function harness({ notice = null } = {}) {
     onUnavailable: tell("unavailable"),
     onUpgrade: tell("upgrade"),
     onUnreachable: tell("unreachable"),
+    onProblem: (error) => problems.push(error?.status ?? null),
     onUsePassword: tell("password"),
   };
   const render = () => {
@@ -115,6 +117,7 @@ function harness({ notice = null } = {}) {
   return {
     calls,
     told,
+    problems,
     replies,
     byId,
     tick: (ms) => {
@@ -280,4 +283,18 @@ test("a notice shows until the first try", () => {
   h.type("ada@college.test");
   h.submit();
   assert.equal(h.alert(), undefined);
+});
+
+test("the page hears of the last failure, and that a new try has begun", async () => {
+  const h = harness();
+  h.type("ada@college.test");
+  h.submit();
+  h.replies.send.reject(new ProctorApiError("Cannot reach the exam server.", 0, "UNREACHABLE"));
+  await flush();
+  assert.deepEqual(h.problems, [null, 0]);
+  h.submit();
+  assert.deepEqual(h.problems, [null, 0, null]);
+  h.replies.send.resolve(answer);
+  await flush();
+  assert.deepEqual(h.problems, [null, 0, null]);
 });

@@ -51,7 +51,8 @@ function report(platform, found, profile = "internal_pilot", permitted = []) {
   };
 }
 
-function component(path) {
+const firstState = (value) => [typeof value === "function" ? value() : value, () => {}];
+function component(path, useState = firstState) {
   const { outputText } = ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
     compilerOptions: {
       target: ts.ScriptTarget.ES2022,
@@ -64,7 +65,7 @@ function component(path) {
   const known = {
     react: {
       memo: (fn) => fn,
-      useState: (value) => [typeof value === "function" ? value() : value, () => {}],
+      useState,
       useMemo: (compute) => compute(),
       useCallback: (fn) => fn,
       useRef: (value) => ({ current: value }),
@@ -72,6 +73,7 @@ function component(path) {
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "./readiness-advisories": advisories,
+    "./readiness-blocking": blocking,
     "./utils": {
       readinessCheckCopy: (kind) => ({ label: `label of ${kind}`, fail: "Failed" }),
       getThemeColors: () => ({}),
@@ -95,6 +97,10 @@ const nodes = (node) =>
       ? [node, ...nodes(node.props?.children)]
       : [];
 const { ReadinessWidget, ReadinessItem } = component("./ReadinessPanel.tsx");
+
+/** The name of a warning, without the hidden "Resolve" of one that opens its guide. */
+const warningName = ({ props: { label } }) =>
+  typeof label === "string" ? label : label.props.children.at(-1);
 
 /** What Home shows for a report, and for what was measured after it. */
 function home(platform, made, later = {}) {
@@ -139,7 +145,7 @@ function home(platform, made, later = {}) {
     warned: saying("Warning"),
     unverified: saying("Not verified"),
     // Rows of the list under "Warnings to review".
-    listed: all.filter((node) => node.type === "ListItem").map(({ props }) => props.label),
+    listed: all.filter((node) => node.type === "ListItem").map(warningName),
   };
 }
 
@@ -278,6 +284,207 @@ test("on an unknown platform what may block is not called eligible", () => {
     blocks,
   });
   assert.equal(message, "Fix 1 required check before entering.");
+});
+
+test("a warning with a row of its own opens its guide, another one does not", () => {
+  const keyboard = {
+    keyboard_lockdown: {
+      reason: "keyboard_lockdown_unavailable",
+      detail: "keyboard lockdown unavailable on macos (method: accessibility_denied)",
+    },
+    network_lockdown: { reason: "network_helper_unavailable", detail: "no helper" },
+  };
+  const made = report("macos", keyboard);
+  const opened = [];
+  const rows = nodes(
+    ReadinessWidget({
+      readiness: { keyboard: "warn", networkLockdown: "warn" },
+      report: made,
+      blocks: (key) => blocking.checkBlocksEntry(key, made, "macos"),
+      theme: "light",
+      onSettingsRedirect() {},
+      onResolve: (key) => opened.push(key),
+    })
+  ).filter((node) => node.type === "ListItem");
+  const row = (kind) => rows.find((node) => warningName(node) === `label of ${kind}`).props;
+  row("keyboard_lockdown").onClick();
+  assert.deepEqual(opened, ["keyboard"]);
+  assert.match(row("keyboard_lockdown")["aria-label"], /^Resolve/);
+  assert.equal(nodes(row("keyboard_lockdown").label)[1].type, "VisuallyHidden");
+  assert.equal(row("network_lockdown").onClick, undefined);
+});
+
+for (const [system, label, key, title, button] of [
+  [
+    "windows",
+    "windows_no_firewall",
+    "camera",
+    "Camera needs attention",
+    "Open Windows camera settings",
+  ],
+  [
+    "windows",
+    "windows_no_firewall",
+    "mic",
+    "Microphone needs attention",
+    "Open Windows microphone settings",
+  ],
+  ["windows", "windows_no_firewall", "platform", "Platform not supported", "Run checks again"],
+  [
+    "windows",
+    "windows_no_admin",
+    "platform",
+    "Administrator approval needed",
+    "Relaunch as Administrator",
+  ],
+  ["linux", "linux", "keyboard", "System shortcut control unavailable", "Run checks again"],
+])
+  test(`the guide on ${label}, for ${key}, before any scan of Settings`, () => {
+    const { ResolveModal } = component("./ResolveModal.tsx");
+    const elevated = system !== "windows";
+    const all = nodes(
+      ResolveModal({
+        isOpen: true,
+        onClose() {},
+        checkKey: key,
+        theme: "light",
+        telemetry: { platform: { label, os: system, arch: "x", family: "f", elevated } },
+      })
+    );
+    assert.equal(
+      all.find((node) => node.props?.labelId === "resolve-modal-title").props.title,
+      title
+    );
+    assert.ok(
+      all.some((node) => node.props?.children === button),
+      button
+    );
+  });
+
+test("the camera guide names the chosen camera only when there is one", () => {
+  const { ResolveModal } = component("./ResolveModal.tsx");
+  const steps = (os, cameraChosen) =>
+    nodes(
+      ResolveModal({
+        ...{ isOpen: true, onClose() {}, checkKey: "camera", theme: "light", cameraChosen },
+        telemetry: { platform: { os, arch: "x", family: "f" } },
+      })
+    )
+      .filter((node) => node.type === "ListItem")
+      .map((node) => node.props.label.props.children);
+  const chosen = "Connect the camera that you chose in Settings, or choose another one there.";
+  for (const os of ["windows", "macos", "linux"]) {
+    assert.deepEqual(steps(os, true), [chosen, ...steps(os, false)]);
+    assert.ok(!steps(os, false).includes(chosen));
+  }
+});
+
+test("while the camera is still opening, what must be fixed is not called a warning", () => {
+  const made = report("windows", { ...OBS, ...NO_CAMERA });
+  const shown = home("windows", made, { camera: "checking" });
+  assert.deepEqual([shown.mustFix, shown.warned], [["Restricted apps"], []]);
+  assert.equal(shown.message, "Checking your device...", "and nothing says ready");
+  assert.equal(shown.says.Camera, "Camera: Checking...");
+});
+
+test("only a finding without a guide gets Check again", () => {
+  const buttons = (found) => {
+    const made = report("windows", found);
+    const status = (kind) =>
+      readinessStatusForOutcome(made.checks.find((check) => check.kind === kind).outcome);
+    return nodes(
+      ReadinessWidget({
+        readiness: { restrictedApps: status("restricted_apps") },
+        report: made,
+        blocks: (key) => blocking.checkBlocksEntry(key, made, "windows"),
+        theme: "light",
+        onSettingsRedirect() {},
+        onResolve() {},
+        onCheckAgain: async () => {},
+      })
+    ).filter((node) => node.props?.label === "Check again");
+  };
+  const display = { external_display: { reason: "external_display_detected", detail: "two" } };
+  assert.equal(buttons(display).length, 1);
+  assert.equal(buttons(OBS).length, 0);
+});
+
+test("Check again says what came of it", async () => {
+  const said = [];
+  const { ReadinessWidget: Card } = component("./ReadinessPanel.tsx", (value) => [
+    value,
+    (next) => said.push(next),
+  ]);
+  const made = report("windows", {
+    external_display: { reason: "external_display_detected", detail: "two" },
+  });
+  for (const [result, words] of [
+    [{}, /^Checked at \d\d:\d\d:\d\d\.$/],
+    [null, /^The check did not finish\. /],
+  ]) {
+    said.length = 0;
+    const button = nodes(
+      Card({
+        readiness: {},
+        report: made,
+        blocks: (key) => blocking.checkBlocksEntry(key, made, "windows"),
+        theme: "light",
+        onSettingsRedirect() {},
+        onCheckAgain: async () => result,
+      })
+    ).find((node) => node.props?.label === "Check again");
+    button.props.onClick();
+    await new Promise((resolve) => setTimeout(resolve));
+    assert.deepEqual([said[0], said[1], said.at(-1)], [true, null, false]);
+    assert.match(said[2], words);
+  }
+});
+
+test("a finding that is gone takes neither the button nor what came of it along", async () => {
+  const state = [];
+  let at = 0;
+  const { ReadinessWidget: Card } = component("./ReadinessPanel.tsx", (first) => {
+    const mine = at++;
+    state[mine] ??= { value: first };
+    return [state[mine].value, (next) => (state[mine].value = next)];
+  });
+  let found = { external_display: { reason: "external_display_detected", detail: "two" } };
+  let finish;
+  const shown = () => {
+    at = 0;
+    const made = report("windows", found);
+    const all = nodes(
+      Card({
+        readiness: {},
+        report: made,
+        blocks: (key) => blocking.checkBlocksEntry(key, made, "windows"),
+        theme: "light",
+        onSettingsRedirect() {},
+        onCheckAgain: () => new Promise((resolve) => (finish = resolve)),
+      })
+    );
+    const button = all.find((node) => node.props?.label === "Check again");
+    const block = all.find((node) => [node.props?.children].flat().includes(button));
+    const said = block?.props.children.find((node) => node?.props?.role === "status");
+    return { button, said };
+  };
+  // A live region that comes together with its words is often not read out.
+  assert.equal(shown().said.props.children, null);
+  shown().button.props.onClick();
+  const asked = finish;
+  // The focus stays on a button that is busy, but not on one that is disabled.
+  assert.ok(shown().button.props.isLoading && shown().button.props.isInterruptible);
+  assert.ok(!shown().button.props.isDisabled);
+  shown().button.props.onClick();
+  assert.equal(finish, asked, "one check at a time");
+  // The second display was unplugged.
+  found = {};
+  assert.ok(shown().button, "while the check runs");
+  finish({});
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.ok(shown().button);
+  assert.ok(!shown().button.props.isLoading);
+  assert.match(shown().said.props.children, /^Checked at \d\d:\d\d:\d\d\.$/);
 });
 
 test("all well", () => {

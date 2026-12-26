@@ -21,6 +21,13 @@ const contestColors = {
   border: "var(--color-success)",
 };
 
+/** Around the contests, and around the gray shapes while they load. */
+const LIST_FRAME = {
+  border: "var(--border-width) solid var(--color-border)",
+  borderRadius: "var(--radius-container)",
+  background: "var(--color-background-surface)",
+};
+
 export const ContestsPanel = memo(function ContestsPanel({
   contests,
   loading,
@@ -126,28 +133,32 @@ export const ContestsPanel = memo(function ContestsPanel({
         />
       )}
       {loading ? (
-        <VStack paddingBlock={6} gap={6}>
-          <VStack gap={2} role="status">
+        // The size of one ordinary contest (ActiveContestCard), so that little moves when it comes.
+        <VStack gap={5} padding={5} style={LIST_FRAME}>
+          <VStack gap={2} paddingBlock={1.5} role="status">
             <Text>Loading your contests</Text>
             <Text type="supporting">Checking the latest schedule.</Text>
           </VStack>
-          <VStack gap={3} aria-hidden="true">
-            <Skeleton width="30%" height="var(--spacing-5)" radius={1} />
-            <Skeleton width="72%" height="var(--spacing-8)" radius={1} index={1} />
-            <Skeleton width="90%" height="var(--spacing-4)" radius={1} index={2} />
-            <Skeleton width="50%" height="var(--spacing-4)" radius={1} index={3} />
+          <VStack gap={5} aria-hidden="true">
+            <HStack gap={4}>
+              <Skeleton height="var(--spacing-10)" radius={1} />
+              <Skeleton height="var(--spacing-10)" radius={1} />
+              <Skeleton height="var(--spacing-10)" radius={1} />
+            </HStack>
+            <Skeleton width="30%" height="var(--spacing-4)" radius={1} index={1} />
+            <HStack
+              justify="end"
+              style={{
+                borderTop: "var(--border-width) solid var(--color-border)",
+                paddingTop: "var(--spacing-4)",
+              }}
+            >
+              <Skeleton width="7rem" height="var(--spacing-8)" radius={1} index={2} />
+            </HStack>
           </VStack>
         </VStack>
       ) : visible.length ? (
-        <List
-          density="spacious"
-          className="dashboard-contest-list"
-          style={{
-            border: "var(--border-width) solid var(--color-border)",
-            borderRadius: "var(--radius-container)",
-            background: "var(--color-background-surface)",
-          }}
-        >
+        <List density="spacious" className="dashboard-contest-list" style={LIST_FRAME}>
           {visible.map((c) => (
             <ActiveContestCard
               key={c.id}

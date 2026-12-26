@@ -24,8 +24,9 @@ const ROW_OF = new Map(
 );
 
 /**
- * Checks without a row are measured only when Home opens, so the finding stays
- * after the student has dealt with it. The native text may be a bare phrase.
+ * Only the whole scan measures checks without a row: when Home opens, or after
+ * "Check again". Until then the finding stays, also when it has been dealt with.
+ * The native text may be a bare phrase.
  */
 function withoutGuide(found: string | null) {
   const text = found?.trim() ?? "";

@@ -5,7 +5,7 @@ const turn = {
   ice_servers: [{ urls: ["turn:relay.test:3478"], username: "u", credential: "c" }],
   expires_at: 3600,
 };
-function harness(extra = {}) {
+function harness(extra = {}, moreDeps = {}) {
   let now = 0,
     next = 0;
   const timers = new Map(),
@@ -129,6 +129,7 @@ function harness(extra = {}) {
       timers.delete(id);
     },
     fetch: async () => ({ ok: true, json: async () => turn }),
+    ...moreDeps,
   };
   const session = createTeamVoiceSession({
     contestUid: "contest",
@@ -3226,4 +3227,29 @@ test("a Retry audio output click after a newer route does not reuse the supersed
   assert.equal(h.session.getSnapshot().outputPaused, true);
   h.session.stop();
   assert.equal(h.timers.size, 0);
+});
+
+test("the microphone level is told only while the settings are open, and only when it reads differently", async () => {
+  let level = 0.1;
+  const m = harness({}, { inputMeter: () => ({ read: () => level, resume() {}, stop() {} }) });
+  await m.welcome("a", 0);
+  let told = 0;
+  m.session.subscribe(() => told++);
+  const run = async (values) => {
+    told = 0;
+    for (level of values) await m.tick(250);
+    return told;
+  };
+  assert.equal(await run([0.2, 0.3, 0.4]), 0, "closed: nobody is told");
+  assert.equal(m.session.getSnapshot().inputLevel, 0.4, "but the snapshot is right");
+  const release = m.session.watchInputLevel();
+  assert.equal(await run([0.401, 0.402, 0.403]), 0, "open: 40% stays 40%");
+  assert.equal(await run([0.5, 0.6]), 2);
+  assert.equal(await run([0.021, 0.019]), 2, "the muted note turns on above 0.02 and off below");
+  assert.equal(await run([null, 0.3]), 2, "a meter that stops or starts is always told");
+  release();
+  release();
+  assert.equal(await run([0.7, 0.8]), 0);
+  assert.equal(await run([null]), 1);
+  m.session.stop();
 });

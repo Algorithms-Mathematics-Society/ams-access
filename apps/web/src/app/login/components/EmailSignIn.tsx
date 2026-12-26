@@ -37,6 +37,7 @@ export function EmailSignIn({
   onUnavailable,
   onUpgrade,
   onUnreachable,
+  onProblem,
   onUsePassword,
 }: {
   /** Something to say before they start, such as a revoked login. */
@@ -46,6 +47,8 @@ export function EmailSignIn({
   onUnavailable: () => void;
   onUpgrade: (error: ProctorApiError) => void;
   onUnreachable: (error: ProctorApiError) => void;
+  /** The last failure, for a help request; null when a new try starts. */
+  onProblem: (error: ProctorApiError | null) => void;
   onUsePassword: () => void;
 }) {
   const router = useRouter();
@@ -87,6 +90,7 @@ export function EmailSignIn({
   async function attempt(kind: "send" | "check", action: () => Promise<void>) {
     if (inFlight.current) return;
     inFlight.current = true;
+    onProblem(null);
     dispatch({ type: kind === "send" ? "sending" : "checking" });
     try {
       await action();
@@ -100,6 +104,7 @@ export function EmailSignIn({
       const time = performance.now();
       setNow(time);
       dispatch({ type: `${kind}-failed`, error, now: time });
+      onProblem(error);
       if (error.status === 404) onUnavailable();
       else if (error.needsUpgrade) onUpgrade(error);
       else if (error.status === 0) onUnreachable(error);

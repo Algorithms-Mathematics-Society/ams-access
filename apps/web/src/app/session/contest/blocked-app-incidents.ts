@@ -103,3 +103,12 @@ export function createBlockedAppIncidents(
     }
   };
 }
+
+/** The scan answers with a new list every five seconds. Keeping the old one
+ * when nothing changed is what lets React skip the whole contest room. */
+export const keepSameList =
+  (next: string[]) =>
+  (previous: string[]): string[] =>
+    previous.length === next.length && previous.every((name, i) => name === next[i])
+      ? previous
+      : next;

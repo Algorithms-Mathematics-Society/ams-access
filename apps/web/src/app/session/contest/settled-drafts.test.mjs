@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 // F9: opening a problem stores its starter on the device, and after a normal
 // finish that copy made Sign out ask "Discard unsubmitted work?". These tests
 // run the room's own code: the opening of a problem, the save, the finish, and
@@ -20,7 +21,7 @@ import { hasOwnUnsentWork } from "../../../lib/participant-exit.ts";
 import { DraftSync } from "./draft-sync.ts";
 
 const { clearSettledDrafts, isStarterCopy, finalDraftText } = settled;
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const ast = ts.createSourceFile("client.tsx", source, ts.ScriptTarget.Latest, true, 4);
 const lifted = {};
 (function visit(node) {

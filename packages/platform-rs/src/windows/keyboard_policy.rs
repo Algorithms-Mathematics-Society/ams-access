@@ -26,6 +26,7 @@ pub(super) fn should_block(
         || (ctrl_down && vk == 0x1B) // Ctrl+Esc
         || (ctrl_down && shift_down && vk == 0x1B) // Ctrl+Shift+Esc
         || (ctrl_down && shift_down && vk == 0x09) // Ctrl+Shift+Tab
+        || (alt_down && vk == 0x1B) // Alt+Esc: the next window, whoever owns bare Escape
         || (vk == 0x1B && escape_blocked)
         || (alt_down && vk == 0x0D) // Alt+Enter
         || (alt_down && vk == 0x20) // Alt+Space
@@ -50,6 +51,21 @@ mod tests {
         assert!(!should_block(
             VK_RWIN, true, false, false, false, true, true
         ));
+    }
+
+    #[test]
+    fn only_bare_escape_follows_the_editor() {
+        for escape_blocked in [false, true] {
+            let escape =
+                |alt, ctrl, win| should_block(0x1B, false, alt, ctrl, false, win, escape_blocked);
+            assert_eq!(escape(false, false, false), escape_blocked);
+            assert!(
+                escape(true, false, false),
+                "Alt+Esc leaves for another window"
+            );
+            assert!(escape(false, true, false), "Ctrl+Esc opens Start");
+            assert!(escape(false, false, true), "Win+Esc");
+        }
     }
 
     #[test]

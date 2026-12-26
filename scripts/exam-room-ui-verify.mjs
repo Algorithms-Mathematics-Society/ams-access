@@ -31,6 +31,14 @@ await mkdir(out, { recursive: true });
 
 const PLATFORMS = { windows: "Win32", linux: "Linux x86_64", macos: "MacIntel" };
 const MINUTE = 60_000;
+/** What the native side answers when the room gives the computer back. */
+const UNLOCKS = {
+  get_platform: { os: "linux" },
+  unlock_desktop: null,
+  disable_keyboard_intercept: null,
+  disable_network_lockdown: null,
+  get_lockdown_restore_status: { pending: false, items: [] },
+};
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -39,6 +47,7 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * `camera`: true is the browser's own test camera, false is none, and "drawn"
  * is one that gives a picture only when `pass` draws it, so it can hang.
  * `desktop` holds the answers of the native side; other commands never answer.
+ * `unlocks`: the computer gives everything back when the exam is left.
  */
 class Room {
   constructor(page, server) {
@@ -49,7 +58,14 @@ class Room {
   static async create(
     browser,
     server,
-    { platform = "linux", camera = true, monitors = 1, desktop = {}, storage = {} } = {}
+    {
+      platform = "linux",
+      camera = true,
+      monitors = 1,
+      desktop = {},
+      storage = {},
+      unlocks = false,
+    } = {}
   ) {
     const context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
     const page = await context.newPage();
@@ -59,8 +75,31 @@ class Room {
     room.cameraHangs = camera !== "drawn";
     page.on("pageerror", (error) => room.errors.push(error.message));
     await page.addInitScript(
-      ({ CONTEST, SESSION, ATTEMPT, platform, camera, monitors, desktop, storage }) => {
+      ({ CONTEST, SESSION, ATTEMPT, platform, camera, monitors, desktop, storage, unlocks }) => {
         Object.defineProperty(navigator, "platform", { value: platform });
+        // How much React draws: one number for each commit, the components it ran.
+        window.__drawn = [];
+        const draws = (now, before) => {
+          if (!now || now === before) return 0;
+          // 0, 1, 11, 14, 15: components. Flag 1: it really ran.
+          let n = [0, 1, 11, 14, 15].includes(now.tag) && now.flags & 1 ? 1 : 0;
+          if (before && now.child === before.child) return n;
+          const old = new Set();
+          for (let child = before?.child; child; child = child.sibling) old.add(child);
+          for (let child = now.child; child; child = child.sibling)
+            if (!old.has(child))
+              n += draws(child, old.has(child.alternate) ? child.alternate : null);
+          return n;
+        };
+        window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+          supportsFiber: true,
+          renderers: new Map(),
+          inject: () => 1,
+          onCommitFiberUnmount() {},
+          onPostCommitFiberRoot() {},
+          onCommitFiberRoot: (_, root) =>
+            void window.__drawn.push(draws(root.current, root.current.alternate)),
+        };
         // Only once: a page that loads again keeps what the room has stored.
         if (!sessionStorage.getItem("fixture")) {
           sessionStorage.setItem("fixture", "1");
@@ -134,9 +173,15 @@ class Room {
           metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
         };
         window.__TAURI__ = { core: { invoke }, event: { listen: async () => () => {} } };
+        if (unlocks) {
+          const done = async () => null;
+          const shell = { setFullscreen: done, setAlwaysOnTop: done, setDecorations: done };
+          window.__TAURI__.window = { getCurrentWindow: () => shell };
+        }
       },
       {
-        ...{ CONTEST, SESSION, ATTEMPT, camera, monitors, desktop, storage },
+        ...{ CONTEST, SESSION, ATTEMPT, camera, monitors, storage, unlocks },
+        desktop: unlocks ? { ...UNLOCKS, ...desktop } : desktop,
         platform: PLATFORMS[platform],
       }
     );
@@ -201,6 +246,23 @@ class Room {
       await delay(30);
     }
   }
+  /** The same in one jump: whatever is due meanwhile happens once, at the end of it. */
+  async jump(ms) {
+    await this.page.clock.fastForward(ms);
+    await this.pass(1_000);
+  }
+  /**
+   * The page's clock follows the real one, and `pass` comes on top of it. From here
+   * on only `pass` moves it. A heartbeat has just been answered and drawn, so the next
+   * seconds hold only what the scene does, on a slow computer too.
+   */
+  async standStill() {
+    await this.page.clock.pauseAt((await this.page.evaluate(() => Date.now())) + 10_000);
+    const before = this.server.count("heartbeat");
+    await this.until(() => this.server.count("heartbeat") > before, MINUTE, "no heartbeat");
+    const drawn = () => this.page.evaluate(() => window.__drawn.length);
+    for (let last = -1; last !== (last = await drawn()); ) await delay(300);
+  }
   /** Lets time pass until something has happened, `ms` at the most. */
   async until(happened, ms, missing) {
     for (let left = ms; !(await happened()); left -= 1_000) {
@@ -225,6 +287,36 @@ class Room {
     await this.page.keyboard.type(text);
     await this.page.keyboard.press("Enter");
   }
+  /** Types key by key until the contest has been over for two seconds. `before` happens
+   * a few seconds before the end. Gives the keys that are on the screen afterwards. */
+  async typeOverTheEnd(before) {
+    const left = () => this.server.endsAt - this.server.now;
+    await this.pass(left() - 5_000, 1_000);
+    await before?.();
+    await this.type("// until the end: ");
+    await this.page.keyboard.press("ArrowUp");
+    await this.page.keyboard.press("End");
+    let inTime = "";
+    for (const key of "abcdefghijklmnopqrstuvwxyz") {
+      if (left() < -2_000) break;
+      if (left() > 500) inTime += key;
+      await this.page.keyboard.press(key);
+      await this.pass(250, 250);
+    }
+    const shown = async () => /until the end: (\w*)/.exec(await this.code())[1];
+    const typed = await shown();
+    assert(inTime.length >= 3, `only ${inTime} was typed before the end: this shows nothing`);
+    assert(typed.startsWith(inTime), `typed in time: ${inTime}, on the screen: ${typed}`);
+    await this.page.keyboard.type("zzz");
+    assert.equal(await shown(), typed, "typing goes on after the end");
+    assert(!typed.endsWith("z"), "typing did not stop at the end");
+    return typed;
+  }
+  /** Finish contest, and yes. */
+  async finish() {
+    await this.page.getByRole("button", { name: "Review and finish contest" }).click();
+    await this.page.getByRole("button", { name: "Finish and exit" }).click();
+  }
   /** What this device keeps for a problem: the draft and the copies set aside. */
   kept(label) {
     return this.page.evaluate(
@@ -235,6 +327,21 @@ class Room {
           .join("\n"),
       { SESSION, label }
     );
+  }
+  /** The commits of React while this happens, and the layouts of the page. */
+  async work(happens) {
+    this.cdp ??= await this.context.newCDPSession(this.page);
+    await this.cdp.send("Performance.enable");
+    const layouts = async () =>
+      (await this.cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "LayoutCount")
+        .value;
+    const before = await layouts();
+    await this.page.evaluate(() => (window.__drawn.length = 0));
+    await happens();
+    return {
+      commits: await this.page.evaluate(() => window.__drawn),
+      layouts: (await layouts()) - before,
+    };
   }
   text() {
     return this.page.evaluate(() => document.body.innerText);
@@ -306,6 +413,27 @@ const look = (locator) =>
     };
   });
 
+const BELL = [
+  "The contest has ended. You can review your code and previous submissions, but not edit or submit new code.",
+  "This computer stays locked until you press Finish contest.",
+  "AMS Access finishes your session and unlocks it by itself after 10 minutes.",
+];
+const ONLY_HERE =
+  "Code for problem A is kept on this device: the server has not confirmed a full copy. A draft is not a scored submission.";
+/** The room says all of this now. */
+async function says(room, ...sentences) {
+  const text = await room.text();
+  for (const sentence of sentences)
+    assert(text.includes(sentence), `not told: "${sentence}"\n${text}`);
+}
+/** A contest that ends in a minute. A backup is due once before that: 45 s are between two. */
+const lastMinute = () => {
+  const server = new ExamServer();
+  server.endsAt = server.now + MINUTE;
+  return server;
+};
+
+const sum = (numbers) => numbers.reduce((total, n) => total + n, 0);
 /**
  * For the scenes about photos. The room takes a camera without a new picture for 5 s to
  * be hanging. The browser's own test camera sends in real time, too seldom for a clock
@@ -313,7 +441,65 @@ const look = (locator) =>
  */
 const STEP = 2_400;
 
+/**
+ * What one key and one quiet minute may cost: just above what they cost now. A change
+ * that makes them cheaper lowers its number here, so that the gain cannot get lost.
+ */
+const WORK = {
+  commitsPerKey: 1.5,
+  componentsPerKey: 156,
+  layoutsPerKey: 5,
+  roomDrawsPerQuietMinute: 3,
+};
+/** A draw of this many components is one of the whole room (about 150 to 200; the clock alone: 7). */
+const WHOLE_ROOM = 100;
+
 const SCENES = [
+  {
+    name: "one key press costs a bounded amount of drawing",
+    async run(open) {
+      const room = await open(serverWithWork());
+      await room.pass(6_000, 1_000);
+      await room.standStill();
+      await room.editor.click({ position: { x: 200, y: 8 } });
+      const keys = "int value = count + 2;";
+      const { commits, layouts } = await room.work(async () => {
+        for (const key of keys) {
+          await room.page.keyboard.press(key === " " ? "Space" : key);
+          await room.page.clock.runFor(100);
+        }
+      });
+      const per = (n) => Number((n / keys.length).toFixed(2));
+      const cost = {
+        commits: per(commits.length),
+        components: per(sum(commits)),
+        layouts: per(layouts),
+      };
+      console.log("       per key:", JSON.stringify(cost));
+      assert((await room.code()).includes(keys), "the keys did not arrive");
+      // A React that reports its work in another way must not pass as a cheap one.
+      assert(cost.commits >= 1 && cost.components >= 1, "the counter sees no drawing");
+      assert(cost.commits <= WORK.commitsPerKey, `${cost.commits} commits per key`);
+      assert(cost.components <= WORK.componentsPerKey, `${cost.components} components per key`);
+      assert(cost.layouts <= WORK.layoutsPerKey, `${cost.layouts} layouts per key`);
+    },
+  },
+  {
+    name: "a quiet minute does not draw the whole room again and again",
+    async run(open) {
+      const room = await open(serverWithWork());
+      await room.pass(20_000, 1_000);
+      const { commits } = await room.work(() => room.pass(MINUTE, 1_000));
+      const whole = commits.filter((components) => components >= WHOLE_ROOM).length;
+      console.log(
+        "       quiet minute:",
+        JSON.stringify({ commits: commits.length, components: sum(commits), whole })
+      );
+      // The clock alone draws once a second.
+      assert(commits.length >= 50, "the counter sees no drawing");
+      assert(whole <= WORK.roomDrawsPerQuietMinute, `${whole} draws of the whole room in a minute`);
+    },
+  },
   {
     name: "drafts cannot be read on a spare computer",
     async run(open) {
@@ -492,6 +678,161 @@ const SCENES = [
         await room.page.evaluate(() => Boolean(document.querySelector("video")?.srcObject)),
         "the camera stays off"
       );
+    },
+  },
+  // The end by the clock. The server takes nothing from that second on, so what
+  // was typed after the last backup stays on this device, and the room says so.
+  {
+    name: "time runs out while the student types, and the server has closed the session",
+    async run(open) {
+      const server = lastMinute();
+      const room = await open(server, { unlocks: true });
+      await room.type("// typed early");
+      await room.until(() => server.saves.length > 0, 50_000, "no backup before the end");
+      // Pressed before the end, but on a slow way: it arrives when the contest is over.
+      let arrive;
+      const slow = new Promise((resolve) => (arrive = resolve));
+      server.fail("submissions", ({ method }) => (method === "POST" ? slow : null));
+      const typed = await room.typeOverTheEnd(() =>
+        room.page.getByRole("button", { name: "Submit main.cpp for scoring" }).click()
+      );
+      await says(room, ...BELL);
+      arrive(null);
+      const refused = async () => (await room.text()).includes("this contest has ended");
+      await room.until(refused, 5_000, "nobody says that the code came too late");
+      const posts = server.count("submissions");
+      assert.equal(server.submissions.length, 0, "the server took work after the end");
+      assert(await room.page.getByLabel("Contest time expired").isVisible(), "the clock goes on");
+      for (const name of ["Run main.cpp on sample tests", "Submit Failed main.cpp for scoring"])
+        assert(await room.page.getByRole("button", { name }).isDisabled(), `${name} still works`);
+      assert((await room.kept("A")).includes(typed), "the last keys are not on this device");
+
+      // One backup is refused, and that is the last one.
+      await room.pass(2 * MINUTE);
+      const [first, late, ...more] = server.saves;
+      assert(first.taken && first.source.includes("// typed early"), "the early work is not there");
+      assert(late && !late.taken && late.source.includes(typed), "the last keys were not sent");
+      assert.deepEqual(more, [], "a refused backup is sent again");
+      assert.equal(server.count("finish"), 0, "finished without being asked");
+      assert.equal(server.count("submissions"), posts, "a refused submission is sent again");
+      assert.deepEqual(await room.asked("unlock_desktop"), [], "unlocked before the finish");
+
+      // What ams-api does with sessions nobody finished, some minutes after the end.
+      server.sessionStatus = "abandoned";
+      await room.finish();
+      const closed = async () =>
+        (await room.text()).includes("Your session closed with the contest");
+      await room.until(closed, 20_000, "the finish leads nowhere");
+      await says(room, "Everything you submitted before the end is recorded and safe.", ONLY_HERE);
+      await room.picture("closed-with-the-contest");
+      assert.equal(server.count("finish"), 1, "asked to finish more than once");
+      assert.equal(server.saves.length, 2, "a refused backup is sent again");
+      assert((await room.kept("A")).includes(typed), "the last keys are gone from this device");
+      assert.equal((await room.asked("unlock_desktop")).length, 1, "the computer stays locked");
+    },
+  },
+  {
+    name: "time runs out with a submission on its way and no verdict, and nobody at the computer",
+    async run(open) {
+      const server = lastMinute();
+      server.verdictsOut = true;
+      const room = await open(server, { unlocks: true });
+      await room.type("// my last words");
+      await room.until(() => server.saves.length > 0, 50_000, "no backup before the end");
+      await room.pass(server.endsAt - server.now - 3_000, 1_000);
+      // The server takes the code in time, and its answer comes after the end.
+      let answer;
+      const held = new Promise((resolve) => (answer = resolve));
+      server.fail("submissions", async ({ method, body }) => {
+        if (method !== "POST") return null;
+        const row = server.submit(body);
+        await held;
+        return { status: 200, body: row };
+      });
+      await room.page.getByRole("button", { name: "Submit main.cpp for scoring" }).click();
+      await room.pass(6_000, 1_000);
+      await says(room, ...BELL);
+      answer();
+      const judging = room.page.getByRole("button", { name: "Judging… main.cpp for scoring" });
+      await room.until(() => judging.isVisible(), 20_000, "nothing says that the code arrived");
+
+      const receipt = async () => (await room.text()).includes("Session finish confirmed");
+      await room.jump(server.endsAt + 9.7 * MINUTE - server.now);
+      assert.equal(server.count("finish"), 0, "finished before the ten minutes are over");
+      assert(await room.editor.isVisible(), "the code cannot be looked at any more");
+      await room.until(receipt, 40_000, "the computer stays locked while a verdict is out");
+      await says(room, "Your latest code for problem A is saved on the server.");
+      await room.picture("finished-by-itself");
+      assert.equal(server.sessionStatus, "submitted");
+      assert.equal((await room.asked("unlock_desktop")).length, 1, "the computer stays locked");
+      await room.pass(MINUTE);
+      assert.equal(server.count("finish"), 1, "asked to finish more than once");
+      assert.equal(server.submissions.length, 1, "the submission is there twice");
+      assert.deepEqual(
+        server.saves.map(({ taken, source }) => [taken, source.includes("// my last words")]),
+        [[true, true]],
+        "the last words did not reach the server exactly once"
+      );
+    },
+  },
+  {
+    name: "time runs out without a connection",
+    async run(open) {
+      const server = lastMinute();
+      const room = await open(server, { unlocks: true });
+      await room.pass(5_000, 1_000);
+      const LOST = ["heartbeat", "events", "draft", "drafts", "submissions", "photo", "finish"];
+      for (const name of LOST) server.fail(name, "lost");
+      await room.context.setOffline(true);
+      const typed = await room.typeOverTheEnd();
+      await says(room, ...BELL);
+      await room.finish();
+      const heading = (text) => async () => (await room.text()).includes(text);
+      await room.until(
+        heading("Could not confirm session finish"),
+        MINUTE,
+        "the finish hangs without a connection"
+      );
+      await says(
+        room,
+        "Your final draft is saved on this device, but the server has not confirmed the session finish."
+      );
+      assert(!(await room.text()).includes("Session finish confirmed"), "that is not true");
+      await room.picture("finish-without-a-connection");
+      assert((await room.kept("A")).includes(typed), "the last keys are not on this device");
+      assert.equal((await room.asked("unlock_desktop")).length, 1, "the computer stays locked");
+      const stored = () => room.page.evaluate(() => localStorage.getItem("ams_active_session"));
+      assert(await stored(), "nothing leads back to this session after a restart");
+
+      for (const name of LOST) server.heal(name);
+      await room.context.setOffline(false);
+      assert.equal(server.sessionStatus, "active", "the server knew: this shows nothing");
+      await room.page.getByRole("button", { name: "Retry finish" }).click();
+      await room.until(heading("Session finish confirmed"), 20_000, "the retry leads nowhere");
+      await says(room, ONLY_HERE);
+      assert.equal(server.sessionStatus, "submitted");
+      assert((await room.kept("A")).includes(typed), "the last keys are gone from this device");
+      assert(!server.saves.some(({ taken }) => taken), "the server took work after the end");
+      assert.equal(await stored(), null, "Home would offer to resume a finished session");
+    },
+  },
+  {
+    // The warning about the connection stays, but it knows that the contest is over.
+    name: "the connection is gone when time runs out, and nobody is told to go on",
+    async run(open) {
+      const server = lastMinute();
+      const room = await open(server);
+      for (const name of ["heartbeat", "draft", "events"]) server.fail(name, "lost");
+      await room.context.setOffline(true);
+      const warned = async () => (await room.text()).includes("Reconnecting to the exam server");
+      await room.until(warned, 40_000, "nobody says that the connection is gone");
+      await room.pass(server.endsAt + 3_000 - server.now, 1_000);
+      await says(room, ...BELL);
+      await room.picture("no-connection-after-the-end");
+      const text = await room.text();
+      assert(!text.includes("Go on writing"), "told to go on writing after the end");
+      assert(text.includes("Reconnecting to the exam server"), "the warning is gone");
+      await says(room, "Your finish can be confirmed once the connection is back");
     },
   },
   // What the room does by itself all the time. The rules behind each of these

@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -577,7 +578,7 @@ test("recovery actions remain reachable when editing is locked, and locked entry
   );
   assert.ok(entry > 0 && entry < partList, "primary workspace entry is adjacent to phase guidance");
 
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   const ast = ts.createSourceFile(
     "client.tsx",
     client,

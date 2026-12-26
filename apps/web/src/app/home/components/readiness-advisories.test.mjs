@@ -39,7 +39,7 @@ test("the actual readiness widget renders each report warning and its detail", (
   ).outputText;
   new Function("require", "exports", "element", js)(
     (name) => {
-      if (name === "react") return { memo: (v) => v };
+      if (name === "react") return { memo: (v) => v, useState: (value) => [value, () => {}] };
       if (name === "./readiness-advisories") return { readinessFindings };
       if (name === "./utils")
         return { readinessCheckCopy: (kind) => ({ label: kind, fail: "Review this check" }) };

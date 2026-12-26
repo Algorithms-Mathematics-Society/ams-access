@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -7,12 +8,13 @@ import {
   newSubmissionHistory,
   refreshPendingSubmissions,
   refreshSubmissionHistory,
+  sameAttempts,
 } from "./attempt-adapter.ts";
 import * as submissionState from "./submission-state.ts";
 const { attemptsForProblem, isPendingSubmissionStatus } = submissionState;
 const { failedPollDelayMs, verdictPollDelayMs } = submissionState;
 
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 // Exercise the actual local hooks without mounting unrelated native effects.
 const start = source.indexOf("  const submissionRefreshRef = useRef<");
 const end = source.indexOf("\n  /**", start);
@@ -53,6 +55,7 @@ function harness() {
     setAllSubmissionsList: set("attempts"),
     setTestResults: set("results"),
     performance: { now: () => 0 },
+    sameAttempts,
     ProctorApiError: class extends Error {
       retryAfterSeconds = 30;
     },
@@ -531,4 +534,36 @@ test("a problem switch reads the history again only when it is old or failed", (
 test("a pending row no read can reach does not keep the poll running", () => {
   const history = { unreachable: new Set(["a-1"]) };
   assert.deepEqual(pollHarness([onA("QUEUED", 60 * 60_000)], "A", NOW, { history }).waits(), []);
+});
+
+test("a poll without news leaves the room as it is, and one with news does not", async () => {
+  const h = harness();
+  const refresh = h.render();
+  const read = async (pendingOnly, ...answers) => {
+    const from = h.requests.length;
+    const done = refresh(pendingOnly);
+    await flush();
+    for (let i = 0; i < answers.length; i++) {
+      h.requests[from + i].resolve(answers[i]);
+      await flush();
+    }
+    await done;
+    assert.equal(h.requests.length, from + answers.length);
+  };
+  await read(false, [judged("b1", "B", "QUEUED", 2), judged("a1", "A", "QUEUED", 1)]);
+  assert.ok(h.writes.includes("loading"), "a whole read says that it is loading");
+  const shown = h.state.attempts;
+
+  // Two submissions wait at once, and nothing has happened to either.
+  h.writes.length = 0;
+  await read(true, [judged("b1", "B", "QUEUED", 2)], [judged("a1", "A", "QUEUED", 1)]);
+  assert.equal(h.state.attempts, shown);
+  assert.equal(h.state.loading, false);
+
+  // One verdict lands, the other submission goes on waiting; then the last one.
+  await read(true, [judged("b1", "B", "COMPLETED", 2)], [judged("a1", "A", "QUEUED", 1)]);
+  const statuses = () => h.state.attempts.map((row) => `${row.id} ${row.status}`).sort();
+  assert.deepEqual([...statuses()], ["a1 QUEUED", "b1 COMPLETED"]);
+  await read(true, [judged("a1", "A", "COMPLETED", 1)]);
+  assert.deepEqual([...statuses()], ["a1 COMPLETED", "b1 COMPLETED"]);
 });

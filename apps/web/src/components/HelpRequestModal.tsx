@@ -10,6 +10,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { Banner } from "@astryxdesign/core/Banner";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { startSupportPolling } from "@/lib/support-poll";
+import { MAX_MESSAGE, withAttached } from "@/lib/login-help";
 import { resolveApiBase } from "@/lib/api-base";
 import {
   currentToken,
@@ -40,9 +41,12 @@ type HelpRequestModalProps = {
   open: boolean;
   onClose: () => void;
   kind: HelpIncidentKind;
-  summary: string;
+  /** Not sent: nothing reads these three. */
+  summary?: string;
   details?: Record<string, unknown>;
   sessionId?: string | null;
+  /** Lines that go to staff under a signed-out student's own words. */
+  attached?: () => string;
   contestId?: string | null;
   defaultEmail?: string;
 };
@@ -54,6 +58,7 @@ export function HelpRequestModal({
   kind,
   defaultEmail,
   contestId,
+  attached,
   renderDialog,
   secondaryAction,
 }: HelpRequestModalProps) {
@@ -321,7 +326,7 @@ export function HelpRequestModal({
             name: name.trim(),
             category: kind,
             ...(contestId ? { contest_uid: contestId } : {}),
-            body: query.trim().slice(0, 4000),
+            body: attached ? withAttached(query, attached()) : query.trim().slice(0, MAX_MESSAGE),
           };
           saveGuestIssue(guestOperation);
         }
@@ -503,7 +508,7 @@ export function HelpRequestModal({
           <VStack gap={4}>
             <Text color="secondary">
               {guestRequest
-                ? "Tell us how to reach you and what went wrong. Your message will go to the support team."
+                ? "Tell us how to reach you and what went wrong. Your message will go to the support team, with your app version, your system, the time on this computer and your last sign-in result."
                 : "Describe what you need help with. Your participant details are attached automatically."}
             </Text>
             {guestRequest && (

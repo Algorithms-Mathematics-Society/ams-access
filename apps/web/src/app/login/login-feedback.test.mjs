@@ -48,6 +48,7 @@ function harness({
     password,
     loading,
     loginInFlightRef: { current: false },
+    slipBegun: { current: false },
     performance: { now: () => 0 },
     cooldownUntil: { current: 0 },
     ProctorApiError,
@@ -56,6 +57,9 @@ function harness({
     },
     setError: (value) => {
       state.error = value;
+    },
+    setLastStatus: (value) => {
+      state.lastStatus = value;
     },
     setDiagnostic: (value) => {
       state.diagnostic = value;
@@ -376,3 +380,14 @@ for (const status of [0, 429, 503, 401, 403]) {
     assert.deepEqual(h.routes, []);
   });
 }
+
+test("a help request hears the status of the last failed try, and forgets it on a new one", async () => {
+  for (const status of [0, 401, 429, 503]) {
+    const h = harness({ failure: new ProctorApiError("No", status) });
+    await h.submit();
+    assert.equal(h.state.lastStatus, status);
+  }
+  const empty = harness({ loginId: "" });
+  await empty.submit();
+  assert.equal(empty.state.lastStatus, null);
+});

@@ -27,8 +27,14 @@ import { AccessLogo } from "@/components/AccessLogo";
 import { invoke } from "@ams/api-client";
 import { describeUnreachable } from "@/lib/network-error";
 import { ProctorApiError, studentLogin, type LoginResult } from "@/lib/proctor-api";
-import { DEFAULT_DOWNLOAD_URL, fetchClientVersion, knownEmailSignIn } from "@/lib/client-update";
-import { watchEmailSignIn } from "@/lib/email-sign-in-offer";
+import {
+  DEFAULT_DOWNLOAD_URL,
+  fetchClientVersion,
+  knownEmailSignIn,
+  versionQuestionAgeMs,
+  versionQuestionIsOut,
+} from "@/lib/client-update";
+import { offerWaitLeft, signInFormIsFree, watchEmailSignIn } from "@/lib/email-sign-in-offer";
 import { resolveApiBase } from "@/lib/api-base";
 import { openExternal } from "@/lib/open-external";
 import { UpdateRequiredDialog } from "./UpdateRequiredDialog";
@@ -36,10 +42,8 @@ import { BrandPane } from "./components/BrandPane";
 import { EmailSignIn } from "./components/EmailSignIn";
 import { SlipForm } from "./components/SlipForm";
 import styles from "./login.module.css";
+import { buildLoginHelpSummary, loginHelpTopic } from "@/lib/login-help";
 import { LOGIN_NOTICE_TEXT, takeLoginNotice } from "@/lib/login-notice";
-
-/** How long a slow server may hold back the form. */
-const OFFER_WAIT_MS = 3_000;
 
 export default function LoginPage() {
   const router = useRouter();
@@ -60,11 +64,15 @@ export default function LoginPage() {
   // candidate does not need it, and the person helping them cannot work
   // without it. See `network-error.ts`.
   const [diagnostic, setDiagnostic] = useState<string | null>(null);
+  // The last failed try's HTTP status (0: no answer), for a help request.
+  const [lastStatus, setLastStatus] = useState<number | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   // Set on a 426: the server refuses this build, so the only way on is to install.
   const [upgrade, setUpgrade] = useState<{ version: string; url: string } | null>(null);
   const homePrefetched = useRef(false);
   const loginInFlightRef = useRef(false);
+  // Something was typed into the login ID form, or it was sent.
+  const slipBegun = useRef(false);
   const cooldownUntil = useRef(0);
   const coolingDown = cooldownSeconds > 0;
   // The room signed this participant out for a reason they cannot fix by
@@ -76,15 +84,20 @@ export default function LoginPage() {
   useEffect(() => {
     if (emailOffered !== null) return;
     const settle = (next: "email" | "password") => setMethod((current) => current ?? next);
-    const slow = setTimeout(() => settle("password"), OFFER_WAIT_MS);
+    // The launch screen may have waited for the same answer already.
+    const slow = setTimeout(() => settle("password"), offerWaitLeft(versionQuestionAgeMs()));
     const stop = watchEmailSignIn(
       (offered) => {
-        // Once a form is up it stays up: an answer that arrives later only
-        // adds the other way in, never swaps the fields under their hands.
-        settle(offered ? "email" : "password");
+        // Someone with only an email cannot use the login ID form that a slow
+        // network left them with. While nobody has begun, a late offer replaces
+        // it; after that it only adds the other way in, and never swaps the
+        // fields under their hands.
+        if (offered && signInFormIsFree(slipBegun.current, document.activeElement))
+          setMethod("email");
+        else settle(offered ? "email" : "password");
         if (offered !== null) setEmailOffered(offered);
       },
-      { ask: () => fetchClientVersion(resolveApiBase()) }
+      { ask: () => fetchClientVersion(resolveApiBase()), joins: versionQuestionIsOut }
     );
     return () => {
       clearTimeout(slow);
@@ -108,10 +121,12 @@ export default function LoginPage() {
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    slipBegun.current = true;
     if (loading || loginInFlightRef.current || performance.now() < cooldownUntil.current) return;
     setError(null);
 
     setDiagnostic(null);
+    setLastStatus(null);
     setInvalidField(null);
     const missingField = !loginId.trim() ? "handle" : !password ? "password" : null;
     if (missingField) {
@@ -140,6 +155,7 @@ export default function LoginPage() {
         return;
       }
 
+      setLastStatus(caught.status);
       if (caught.needsUpgrade) {
         setError(caught.message);
         showUpgrade(caught);
@@ -303,6 +319,18 @@ export default function LoginPage() {
                   onSignedIn={finishSignIn}
                   onUpgrade={showUpgrade}
                   onUnreachable={logUnreachable}
+                  onProblem={(failure) => {
+                    // The form shows its own message. This is for a help request.
+                    setLastStatus(failure?.status ?? null);
+                    setDiagnostic(
+                      failure?.status === 0
+                        ? describeUnreachable({
+                            code: failure.code,
+                            apiBase: failure.detail?.api_base,
+                          }).diagnostic
+                        : null
+                    );
+                  }}
                   onUnavailable={() => {
                     setEmailOffered(false);
                     setMethod("password");
@@ -312,6 +340,8 @@ export default function LoginPage() {
                   }}
                   onUsePassword={() => {
                     setError(null);
+                    setDiagnostic(null);
+                    setLastStatus(null);
                     setMethod("password");
                   }}
                 />
@@ -328,9 +358,15 @@ export default function LoginPage() {
 
                   <SlipForm
                     loginId={loginId}
-                    setLoginId={setLoginId}
+                    setLoginId={(value) => {
+                      slipBegun.current = true;
+                      setLoginId(value);
+                    }}
                     password={password}
-                    setPassword={setPassword}
+                    setPassword={(value) => {
+                      slipBegun.current = true;
+                      setPassword(value);
+                    }}
                     loading={loading}
                     cooldownSeconds={cooldownSeconds}
                     error={error}
@@ -348,6 +384,7 @@ export default function LoginPage() {
                       onClick={() => {
                         setError(null);
                         setDiagnostic(null);
+                        setLastStatus(null);
                         setInvalidField(null);
                         setMethod("email");
                       }}
@@ -395,19 +432,17 @@ export default function LoginPage() {
         open={helpOpen}
         onClose={() => setHelpOpen(false)}
         kind="LOGIN"
-        summary="I can't sign in to AMS Access."
-        details={{
-          source: "login",
-          // The handle is not a secret, it is in their email and on the
-          // invigilator's roster, and it is the one thing that lets a
-          // support request be matched to a candidate. The password is never
-          // included.
-          attempted_login_id: loginId.trim() || undefined,
-          last_error: error,
-          // Which host the client actually called. If the incident is that it
-          // cannot reach the server, this is the field that says why.
-          last_diagnostic: diagnostic,
-        }}
+        attached={() =>
+          buildLoginHelpSummary({
+            version: process.env.NEXT_PUBLIC_APP_VERSION,
+            platform: navigator.platform,
+            diagnostic,
+            status: lastStatus,
+            hasError: lastStatus !== null || Boolean(error),
+            topic: loginHelpTopic(lastStatus),
+            openedAt: new Date(),
+          })
+        }
       />
     </AppShell>
   );

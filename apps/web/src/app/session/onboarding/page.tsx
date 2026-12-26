@@ -25,7 +25,6 @@ import { Divider } from "@astryxdesign/core/Divider";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
-import { Link } from "@astryxdesign/core/Link";
 import { SetupContestContext } from "./components/SetupContestContext";
 import { Spinner } from "./components/ui";
 
@@ -67,16 +66,19 @@ import {
 } from "./entry-gate";
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
 import { exitToHome } from "@/lib/exit-to-home";
-import { dateTimeFormatter } from "@/lib/date-time-format";
 import { releaseDeviceControls } from "@/lib/release-device-controls";
 import { hasPendingFullscreenWork } from "./components/stages/fullscreen-lifecycle";
-import { decideNetworkLockdown } from "./network-gate";
 import { contestPolicy, effectiveReadinessPolicy } from "./effective-policy";
 import {
   readinessBlockKinds,
   readinessBlockMessage,
   readinessErrorText,
 } from "./components/labels";
+import { engageNetworkProtection } from "./entry-network";
+import { finishPractice } from "./practice-finish";
+import { SetupIntro } from "./components/SetupIntro";
+import { VerifyingEntry, WaitingForStart } from "./components/EntryProgress";
+import { formatCountdown } from "./format-countdown";
 import { Stage1_Fullscreen } from "./components/stages/Stage1_Fullscreen";
 import { Stage2_MonitorDetection } from "./components/stages/Stage2_MonitorDetection";
 import { Stage3_KeyboardLockdown } from "./components/stages/Stage3_KeyboardLockdown";
@@ -140,7 +142,6 @@ import {
   REVIEW_STAGE,
   STAGES,
   delay,
-  getNetworkLockdownAllowlistHost,
   getNetworkProbeHost,
   getOrCreateDeviceId,
   rememberActiveSession,
@@ -148,7 +149,6 @@ import {
   invoke,
   invokeStrict,
   normalizeVerificationWindowMinutes,
-  tauriWindow,
   verificationWindowLabel,
   withTimeout,
   type ContestWindowMeta,
@@ -836,14 +836,6 @@ export default function OnboardingPage() {
     }
   }
 
-  function formatCountdown(ms: number) {
-    const total = Math.max(0, Math.floor(ms / 1000));
-    const h = Math.floor(total / 3600);
-    const m = Math.floor((total % 3600) / 60);
-    const s = total % 60;
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  }
-
   const finalizeSecureStart = useCallback(async () => {
     if (
       setupLeavingRef.current ||
@@ -900,38 +892,8 @@ export default function OnboardingPage() {
       // Exercise the network lockdown (so install/permission friction surfaces),
       // then release ALL lockdown. Never create a session or enter a contest.
       if (dryRun) {
-        const tauriBridge = window.__TAURI__;
-        if (tauriBridge) {
-          try {
-            await attempts.recoverResource(attempt, "practice network lockdown");
-            const ok = await attempts.runResource(
-              attempt,
-              "practice network lockdown",
-              () =>
-                tauriBridge.core.invoke<boolean>("enable_network_lockdown", {
-                  allowedDomains: [getNetworkLockdownAllowlistHost()],
-                }),
-              15000,
-              () => tauriBridge.core.invoke<void>("disable_network_lockdown")
-            );
-            setDryRunNetwork(ok ? "ok" : "failed");
-          } catch (error) {
-            if (error instanceof EntryCancelledError || !attempts.current(attempt)) throw error;
-            setDryRunNetwork("failed");
-          }
-          // Always release, a rehearsal must never leave the machine locked down.
-          await tauriBridge.core.invoke("disable_network_lockdown").catch(() => {});
-        }
-
-        const win = await tauriWindow();
-        if (win) {
-          await win.setFullscreen(false).catch(() => {});
-          await win.setSimpleFullscreen(false).catch(() => {});
-          await win.setAlwaysOnTop(false).catch(() => {});
-          await win.setDecorations(true).catch(() => {});
-        }
-        await window.__TAURI__?.core.invoke("unlock_desktop").catch(() => {});
-        await window.__TAURI__?.core.invoke("disable_keyboard_intercept").catch(() => {});
+        const outcome = await finishPractice(attempts, attempt, window.__TAURI__);
+        if (outcome) setDryRunNetwork(outcome);
         // A dry run ends here rather than entering a contest, so the camera has
         // nothing left to serve.
         cameraSession.release();
@@ -1206,88 +1168,8 @@ export default function OnboardingPage() {
       // lock, so this is skipped.
       const tauriBridge = window.__TAURI__;
       setEntryProgress("Checking network protection");
-      if (tauriBridge) {
-        let engaged = false;
-        let lockdownError: string | null = null;
-        try {
-          // Bound the call: a hung/half-installed helper must not freeze the
-          // final stage. The advisory deadline records a timeout while the native operation retains
-          // ownership until it actually settles.
-          const lockdown = await attempts.runAdvisory(
-            attempt,
-            "network lockdown",
-            () =>
-              tauriBridge.core.invoke<boolean>("enable_network_lockdown", {
-                allowedDomains: [getNetworkLockdownAllowlistHost()],
-              }),
-            8000,
-            "network lockdown timed out after 8s (helper unresponsive?)",
-            async () => {
-              // Failed, and the candidate still goes in: macOS and Linux go on trying.
-              await tauriBridge.core.invoke("disable_network_lockdown", {
-                keepTrying: attempts.current(attempt),
-              });
-            },
-            (devicePlatform ?? "").toLowerCase() !== "linux"
-          );
-          if (lockdown.status === "completed") engaged = lockdown.value;
-          else
-            lockdownError =
-              lockdown.error instanceof Error ? lockdown.error.message : String(lockdown.error);
-          // No answer in time, so the record will say that the network is open.
-          // These two go on by themselves and record when the protection holds;
-          // Windows would remove it.
-          if (
-            lockdown.status === "timed_out" &&
-            ["macos", "linux"].includes((devicePlatform ?? "").toLowerCase())
-          )
-            void tauriBridge.core
-              .invoke("disable_network_lockdown", { keepTrying: true })
-              .catch(() => {});
-        } catch (err) {
-          if (err instanceof EntryCancelledError) throw err;
-          lockdownError = err instanceof Error ? err.message : String(err);
-        }
-
-        const gate = decideNetworkLockdown({
-          platform: devicePlatform ?? null,
-          engaged,
-          error: lockdownError,
-          relaxed: isGatingRelaxed(),
-        });
-
-        // Recorded before the block check, not after: the blocked case is the
-        // one an invigilator actually needs to read. One record (C-05).
-        await attempts.runAdvisory(
-          attempt,
-          "network event recording",
-          () =>
-            invoke("log_proctoring_event", {
-              kind: gate.eventKind,
-              detail: gate.detail,
-              payload: {
-                allowed_domains: [getNetworkLockdownAllowlistHost()],
-                platform: devicePlatform ?? null,
-                ...(gate.violation && { severity: "warning" }),
-              },
-            }),
-          5000,
-          "network event recording timed out"
-        );
-
-        // No block. Egress lockdown needs privilege the shell does not hold and
-        // the candidate can decline, so gating on it would fail open for anyone
-        // unwilling and fall shut on an ordinary machine. The violation above is
-        // the control; this is just the local trace of it.
-        // The server-side violation above is the control. This is only the local
-        // trace, and it must not claim TEST MODE: on a shipping build this path
-        // is reached by an ordinary candidate who declined an admin prompt.
-        if (gate.violation && isGatingRelaxed()) {
-          warnGatingRelaxed(
-            `network lockdown NOT engaged at launch (${gate.detail}); entering contest with OPEN internet`
-          );
-        }
-      }
+      if (tauriBridge)
+        await engageNetworkProtection(attempts, attempt, tauriBridge, devicePlatform);
 
       const deviceId = getOrCreateDeviceId();
       // Re-fetch overrides at the gate so a freshly issued waiver is honored.
@@ -2002,104 +1884,12 @@ export default function OnboardingPage() {
               />
             )}
             {setupAccessReady && currentStage === 0 && !dryRunComplete && (
-              <HStack
-                gap={10}
-                align="start"
-                wrap="wrap"
-                style={{ paddingBlock: "clamp(var(--spacing-4), 5vh, var(--spacing-10))" }}
-              >
-                <VStack gap={5} style={{ flex: "1 1 calc(var(--spacing-10) * 9)", minWidth: 0 }}>
-                  <Text type="supporting" color="secondary">
-                    {dryRun ? "PRACTICE SETUP" : "PRE-CONTEST SETUP"}
-                  </Text>
-                  <Heading
-                    level={1}
-                    style={{
-                      fontSize: "clamp(var(--font-size-3xl), 3.5vw, var(--font-size-5xl))",
-                      lineHeight: "var(--text-display-2-leading)",
-                      maxWidth: "16ch",
-                    }}
-                  >
-                    {dryRun ? "Get familiar with your setup." : "A few checks. Then you’re ready."}
-                  </Heading>
-                  <Text
-                    type="large"
-                    color="secondary"
-                    style={{ maxWidth: "40ch", fontWeight: "var(--font-weight-normal)" }}
-                  >
-                    {dryRun
-                      ? "Rehearse your exam-day setup. Nothing is submitted, and you won’t enter a contest."
-                      : "We’ll guide you through your device and camera checks before you enter the contest."}
-                  </Text>
-                  <Text color="secondary">
-                    Allow a few minutes. Some steps may need your permission.
-                  </Text>
-                  <Link href="/privacy">Read the privacy policy before setup</Link>
-                  <Text type="supporting" color="secondary" style={{ maxWidth: "48ch" }}>
-                    Keep this app open during setup. If you need to leave, use Exit setup so the app
-                    can restore your device settings.
-                  </Text>
-                </VStack>
-                <VStack gap={6} style={{ flex: "1 1 calc(var(--spacing-10) * 10)", minWidth: 0 }}>
-                  <VStack
-                    gap={0}
-                    as="ol"
-                    aria-label="What setup checks"
-                    style={{ listStyle: "none", margin: 0, padding: 0 }}
-                  >
-                    {[
-                      ["Your workspace", "Fullscreen, connected displays and keyboard setup."],
-                      ["Your device", "Restricted apps and device compatibility."],
-                      ["Your camera", "Camera access, face scan and presence check."],
-                      ["Audio & connection", "Microphone access and connection checks."],
-                    ].map(([title, detail], index) => (
-                      <HStack
-                        as="li"
-                        key={title}
-                        gap={4}
-                        align="start"
-                        style={{
-                          paddingBlock: "var(--spacing-5)",
-                          borderBottom: "var(--border-width) solid var(--color-border)",
-                        }}
-                      >
-                        <Text
-                          type="supporting"
-                          color="secondary"
-                          style={{
-                            paddingTop: "var(--spacing-1)",
-                            fontVariantNumeric: "tabular-nums",
-                          }}
-                        >
-                          0{index + 1}
-                        </Text>
-                        <VStack gap={1} style={{ minWidth: 0 }}>
-                          <Text weight="semibold">{title}</Text>
-                          <Text color="secondary">{detail}</Text>
-                        </VStack>
-                      </HStack>
-                    ))}
-                  </VStack>
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="lg"
-                    label="Begin setup"
-                    onClick={() => {
-                      if (setupAccessReady) setCurrentStage(1);
-                    }}
-                    style={{
-                      width: "100%",
-                      minHeight: "calc(var(--spacing-10) + var(--spacing-1))",
-                    }}
-                  />
-                  <Text type="supporting" color="secondary">
-                    {dryRun
-                      ? "A practice run helps you find issues before exam day."
-                      : "Your contest’s requirements determine whether you can continue."}
-                  </Text>
-                </VStack>
-              </HStack>
+              <SetupIntro
+                dryRun={dryRun}
+                onBegin={() => {
+                  if (setupAccessReady) setCurrentStage(1);
+                }}
+              />
             )}
 
             {dryRunComplete && (
@@ -2236,57 +2026,16 @@ export default function OnboardingPage() {
                             !dryRun &&
                             contestWindow &&
                             waitMs > 0 && (
-                              <VStack gap={5}>
-                                <Heading level={2}>
-                                  {readyForStart
-                                    ? "Ready for the start."
-                                    : "Preparing your contest."}
-                                </Heading>
-                                <Text color="secondary">
-                                  {readyForStart
-                                    ? "Your workspace will open automatically when the contest begins. Keep this app open."
-                                    : "Wait while your entry checks finish."}
-                                </Text>
-                                <VStack gap={2}>
-                                  <Text type="supporting" color="secondary">
-                                    Starts in
-                                  </Text>
-                                  <Text
-                                    style={{
-                                      fontSize: "var(--font-size-4xl)",
-                                      fontVariantNumeric: "tabular-nums",
-                                      lineHeight: "var(--text-display-1-leading)",
-                                    }}
-                                  >
-                                    {formatCountdown(waitMs)}
-                                  </Text>
-                                  <Text type="supporting" color="secondary">
-                                    at{" "}
-                                    {dateTimeFormatter({
-                                      hour: "2-digit",
-                                      minute: "2-digit",
-                                    }).format(new Date(contestWindow.startAt))}
-                                  </Text>
-                                </VStack>
-                              </VStack>
+                              <WaitingForStart
+                                ready={readyForStart}
+                                waitMs={waitMs}
+                                startAt={contestWindow.startAt}
+                              />
                             )}
                           {currentStage === FINAL_STAGE &&
                             !dryRun &&
                             (!contestWindow || waitMs <= 0) && (
-                              <VStack gap={4}>
-                                <Heading level={2}>Verifying contest entry</Heading>
-                                <Text color="secondary">
-                                  Your setup results are retained. We now verify the current contest
-                                  session and device protection before opening the workspace. Exit
-                                  setup stays available.
-                                </Text>
-                                <HStack gap={3} align="center">
-                                  <Spinner />
-                                  <Text type="supporting" color="secondary">
-                                    {entryProgress}…
-                                  </Text>
-                                </HStack>
-                              </VStack>
+                              <VerifyingEntry progress={entryProgress} />
                             )}
                           {currentStage === 1 && (
                             <Stage1_Fullscreen onPass={advancePass} onWarn={advanceWarn} />
@@ -2329,7 +2078,12 @@ export default function OnboardingPage() {
                             />
                           )}
                           {currentStage === 4 && (
-                            <Stage4_EnvironmentValidation onPass={advancePass} />
+                            <Stage4_EnvironmentValidation
+                              onPass={advancePass}
+                              onWarn={advanceWarn}
+                              fullscreenPassed={results[1] === "pass"}
+                              keyboardPassed={results[3] === "pass"}
+                            />
                           )}
                           {currentStage === 5 && (
                             <Stage5_RestrictedApps

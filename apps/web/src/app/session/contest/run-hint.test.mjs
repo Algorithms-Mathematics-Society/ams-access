@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -53,7 +54,7 @@ test("a Polygon problem without samples says its Run covers the first test only"
 });
 
 test("the room passes the problem's sample test count to the results panel", () => {
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   assert.match(client, /sampleTestCount=\{questions\[activeQ\]\?\.cp\?\.sample_count \?\? 0\}/);
   const panel = readFileSync(new URL("./components/TerminalPanel.tsx", import.meta.url), "utf8");
   assert.match(panel, /emptyRunHint\(\{/);

@@ -66,22 +66,24 @@ export function createDeviceRelease(getBridge: () => NativeBridge | undefined, s
       }
       await attempt("topmost", "Window priority", () => win().setAlwaysOnTop(false));
       await attempt("decorations", "Window controls", () => win().setDecorations(true));
-      // unlock_desktop does real work (macOS: menu restore plus the lifecycle
-      // stop, measured at about 1.3 s), so one second reported a clean exit as
-      // "cleanup could not be confirmed".
+      // unlock_desktop does the whole native restore and has 20 s for it (on
+      // Linux several programs per shortcut), so a shorter wait reports a slow
+      // success as "not verified" (a Mac takes about 1.3 s). After it,
+      // disable_keyboard_intercept waits for the same native lock and finds the
+      // work done, so both share one allowance.
+      const inputLimit = stepMs * 22;
+      const inputBegan = performance.now();
       await attempt(
         "desktop",
         "Desktop settings",
         () => bridge.core.invoke("unlock_desktop"),
-        stepMs * 5
+        inputLimit
       );
-      // Native restore holds a 20 s budget (several gsettings calls per key on
-      // GNOME), so wait slightly longer; a shorter limit mislabels a slow success.
       await attempt(
         "keyboard",
         "Keyboard controls",
         () => bridge.core.invoke("disable_keyboard_intercept"),
-        stepMs * 22
+        Math.max(stepMs, inputLimit - (performance.now() - inputBegan))
       );
       // The network helper has 8 s for its commands (several programs in a
       // row), so one second reported a slow computer's clean exit as unverified.

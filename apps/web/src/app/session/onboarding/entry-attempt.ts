@@ -260,6 +260,8 @@ export function createEntryAttemptController(
   };
 }
 
+export type EntryAttempts = ReturnType<typeof createEntryAttemptController>;
+
 /** The newest value there is: null from the refresh means no answer, as a
  * failure does, and leaves what is known. */
 export async function refreshEntryValue<T>(

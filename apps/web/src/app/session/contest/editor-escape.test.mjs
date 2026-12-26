@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -5,7 +6,7 @@ import ts from "typescript";
 import { editorOwnsEscape, escapeReachesPage, EDITOR_KEYS_HINT } from "./escape-ownership.ts";
 
 // The real window-level shortcut blocker from the contest page, run against fake events.
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const ast = ts.createSourceFile(
   "client.tsx",
   source,

@@ -13,6 +13,7 @@ import {
   invokeStrict,
   withNullableTimeout,
 } from "../../support";
+import { PASS_PAUSE_MS } from "../../setup-pace";
 import { ensureNetworkHelper } from "../../network-helper";
 
 // Tauri global typing for the direct window.__TAURI__ uses in this file.
@@ -48,7 +49,7 @@ export function Stage11_NetworkValidation({
     const scheduleAdvance = (callback: () => void) => {
       advanceTimer = setTimeout(() => {
         if (!controller.signal.aborted) callback();
-      }, 1400);
+      }, PASS_PAUSE_MS);
     };
 
     async function go() {
@@ -201,21 +202,11 @@ export function Stage11_NetworkValidation({
             }
             status={latency === null ? "unknown" : phase}
           />
-          <CheckLine
-            label={`Connection quality: ${quality ?? "Not measured"}`}
-            status={phase}
-            delay={200}
-          />
+          <CheckLine label={`Connection quality: ${quality ?? "Not measured"}`} status={phase} />
           {helperPhase !== "skipped" && (
-            <CheckLine
-              label={helperMessage}
-              status={helperPhase === "pass" ? "pass" : "warn"}
-              delay={400}
-            />
+            <CheckLine label={helperMessage} status={helperPhase === "pass" ? "pass" : "warn"} />
           )}
-          {phase === "pass" && (
-            <CheckLine label="Server connection established" status="pass" delay={600} />
-          )}
+          {phase === "pass" && <CheckLine label="Server connection established" status="pass" />}
           {loginPage && (
             <Banner
               status="warning"

@@ -31,6 +31,7 @@ function fixture(options = {}) {
   const timers = new Map();
   const samples = [];
   const verdicts = [];
+  const ends = [];
   const video = { readyState: 0, videoWidth: 0, videoHeight: 0 };
   let resolvePreview;
   let rejectPreview;
@@ -48,8 +49,8 @@ function fixture(options = {}) {
     setVerdict: (value) => verdicts.push(value),
     onReferencePhoto: undefined,
     onPhotoFailure: undefined,
-    onPass() {},
-    onWarn() {},
+    onPass: () => ends.push(["pass", now]),
+    onWarn: () => ends.push(["warn", now]),
     loadPresenceDetector: async () => {
       loaded++;
       return {
@@ -73,6 +74,7 @@ function fixture(options = {}) {
     isPresencePass,
     SAMPLE_COUNT: 3,
     SAMPLE_INTERVAL_MS: 1300,
+    PASS_PAUSE_MS: 500,
     CameraTimeoutError: class extends Error {},
     document: { createElement: () => ({}) },
     setTimeout: (fn, delay) => {
@@ -90,6 +92,7 @@ function fixture(options = {}) {
   return {
     samples,
     verdicts,
+    ends,
     cleanup,
     get disposed() {
       return disposed;
@@ -167,4 +170,15 @@ test("timed-out inference retains detector tensors until underlying work settles
   finish([]);
   await run.tick(0);
   assert.equal(run.disposed, 1);
+});
+
+test("a passed check goes on after the short pause, a warning keeps its longer one", async () => {
+  const passed = fixture();
+  passed.frame();
+  await passed.tick(4000);
+  assert.deepEqual(passed.ends, [["pass", 2600 + 500]]);
+  const unknown = fixture();
+  unknown.rejectPreview(new Error("Camera preview timed out"));
+  await unknown.tick(2000);
+  assert.deepEqual(unknown.ends, [["warn", 900]]);
 });

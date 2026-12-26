@@ -18,7 +18,7 @@ const evidenceRoot = process.env.AMS_THEME_EVIDENCE_DIR || 'apps/web/dashboard-u
 const output = path.resolve(evidenceRoot, new Date().toISOString().replace(/[:.]/g, '-'));
 await mkdir(output, { recursive: true });
 const profile = await mkdtemp(path.join(tmpdir(), 'ams-theme-p0-'));
-const chrome = spawn('/usr/bin/google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu',
+const chrome = spawn(process.env.CHROMIUM_PATH || '/usr/bin/google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu',
   '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
   '--disable-component-update', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
 const delay = ms => new Promise(r => setTimeout(r, ms));

@@ -22,6 +22,7 @@ import {
   autocompletion,
   closeBrackets,
   closeBracketsKeymap,
+  closeCompletion,
   completionKeymap,
   snippetCompletion,
   type Completion,
@@ -44,7 +45,7 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension, type StateEffect } from "@codemirror/state";
 import {
   crosshairCursor,
   drawSelection,
@@ -582,9 +583,14 @@ function createEditorExtensions(
   editorTheme: ContestEditorThemeId,
   language: string,
   onBlockedPaste?: () => void,
-  proctorMeta?: { problemId?: string }
+  proctorMeta?: { problemId?: () => string | undefined }
 ): Extension[] {
-  const metaPayload = proctorMeta?.problemId ? { problem_id: proctorMeta.problemId } : {};
+  // Asked at the moment of the paste: these extensions outlive a change of problem.
+  const metaPayload = {
+    get problem_id() {
+      return proctorMeta?.problemId?.();
+    },
+  };
   return [
     EditorView.domEventHandlers({
       focus: () => {
@@ -692,6 +698,11 @@ export default function EditorPane({
   const onCodeChangeRef = useRef(onCodeChange);
   const applyingExternalUpdateRef = useRef(false);
   const documentTextRef = useRef(currentCode);
+  // Each file's undo history, cursor and place, while the room is open. In memory
+  // only: the text that counts is always `currentCode`.
+  const keptStatesRef = useRef(
+    new Map<string, { state: EditorState; scroll: StateEffect<unknown> }>()
+  );
   // Ref so the init effect can read the current language without being in its
   // dep array (which would destroy and recreate the editor on every language change).
   const selectedLanguageRef = useRef(selectedLanguage);
@@ -742,7 +753,7 @@ export default function EditorPane({
         editorTheme,
         selectedLanguage,
         () => showPasteNoticeRef.current(),
-        { problemId: problemIdRef.current }
+        { problemId: () => problemIdRef.current }
       ),
     []
   );
@@ -752,9 +763,16 @@ export default function EditorPane({
     const parent = containerRef.current;
     if (!parent) return;
 
+    // Used again only for the very same text. Code that changed elsewhere (a
+    // restored draft, a corrected paper) opens fresh, so undo cannot go back
+    // behind it. Theme, font, lock and language are set again by the effects below.
+    const stateKey = `${problemId ?? activeQ}:${fileId ?? activeTab}`;
+    const kept = keptStatesRef.current.get(stateKey);
+    const reuse = kept?.state.doc.toString() === currentCode ? kept : undefined;
     const view = new EditorView({
       parent,
-      state: EditorState.create({ doc: currentCode, extensions }),
+      state: reuse?.state ?? EditorState.create({ doc: currentCode, extensions }),
+      scrollTo: reuse?.scroll,
     });
     viewRef.current = view;
     activeView = view;
@@ -768,6 +786,9 @@ export default function EditorPane({
     });
 
     return () => {
+      // An open list of suggestions must not come back with the file.
+      closeCompletion(view);
+      keptStatesRef.current.set(stateKey, { state: view.state, scroll: view.scrollSnapshot() });
       view.destroy();
       if (viewRef.current === view) viewRef.current = null;
       if (activeView === view) {

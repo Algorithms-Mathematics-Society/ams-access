@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 // C-03: the heartbeat must ring the bell through the current render's
 // handler. The effect is created once per session and outlives many renders,
 // so a handler captured at creation keeps a stale `bellRung` (the guard never
@@ -9,7 +10,7 @@ import ts from "typescript";
 import { write as writeAnswerBuffer, read as readAnswerBuffer } from "./answer-buffer.ts";
 import { DraftSync } from "./draft-sync.ts";
 
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const ast = ts.createSourceFile(
   "client.tsx",
   source,
