@@ -20,6 +20,8 @@ const ONWARD = [
   "Continue, staff see a note about it",
   "Continue and ask for an invigilator review",
   "Continue with warning",
+  // Whatever is open on a hosted machine stays open: after two looks one may go on.
+  "Check apps again",
 ];
 /** The screen of a running app. `system` is windows/side-buttons.mjs or that of macos. */
 export const screenOf = (system, app) => ({
@@ -79,14 +81,28 @@ async function fill(screen, id, text) {
   await screen.type(text);
 }
 
-/** From the launch screen to Home. */
+/** From the launch screen to Home. After a crash the app still knows who it was. */
 export async function signIn(screen) {
+  const known = await waitFor(
+    screen,
+    "the sign-in",
+    (s) =>
+      (shows(s, "Continue as ") && button(s, "Continue")) ||
+      s.elements.some(({ id }) => id === "login-email")
+  );
+  if (known !== true) {
+    await screen.press(known);
+    return atHome(screen);
+  }
   await fill(screen, "login-email", EMAIL);
   await pressButton(screen, "Send code");
   await fill(screen, "login-code", CODE);
   await pressButton(screen, "Sign in");
-  await waitFor(screen, "Home with the round", (s) => /\/home/.test(s.address) && shows(s, "Lab Round"));
+  return atHome(screen);
 }
+
+const atHome = (screen) =>
+  waitFor(screen, "Home with the round", (s) => /\/home/.test(s.address) && shows(s, "Lab Round"));
 
 /**
  * From Home through setup into the exam, or to the heading `stopAt`. Returns the headings

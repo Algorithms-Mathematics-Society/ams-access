@@ -10,6 +10,7 @@ import ssl
 import sys
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests" / "linux-e2e"))
 
@@ -27,6 +28,11 @@ class LocalOnly(internet.ApiHandler):
 
 
 class Quiet(ThreadingHTTPServer):
+    def server_bind(self):
+        # The one of HTTPServer also looks up this computer's name: half a minute on a Mac.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
     def handle_error(self, request, client_address):
         pass  # A closed connection. What was asked and answered is in the control port.
 
@@ -38,7 +44,7 @@ def main(certificate, address, port, control):
     api.socket = tls.wrap_socket(api.socket, server_side=True, do_handshake_on_connect=False)
     internet.serve(api)
     print("ready", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", int(control)), internet.ControlHandler).serve_forever()
+    Quiet(("127.0.0.1", int(control)), internet.ControlHandler).serve_forever()
 
 
 if __name__ == "__main__":
