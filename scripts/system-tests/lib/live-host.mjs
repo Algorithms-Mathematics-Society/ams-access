@@ -18,9 +18,10 @@ export const API_HOST = "api.amsaccess.com";
  *
  * On macOS the result's `trust` says how the system came to trust that
  * authority, or that it does not: then every other part still works, but no
- * request of the app arrives.
+ * request of the app arrives. `serve` starts another server than the stand-in,
+ * such as the one of room/exam-server.mjs.
  */
-export async function replaceLiveApi({ version, defer }) {
+export async function replaceLiveApi({ version, defer, serve = startStandInApi }) {
   const windows = process.platform === "win32";
   const tls = await throwawayCertificate();
   const trust = await (windows ? windowsRedirect : macRedirect)({ host: API_HOST, tls, defer });
@@ -28,7 +29,7 @@ export async function replaceLiveApi({ version, defer }) {
 
   // Without root, macOS gives out a port below 1024 only for all addresses at once.
   const host = windows ? "127.0.0.1" : "0.0.0.0";
-  const api = await startStandInApi({ port: 443, host, tls, version });
+  const api = await serve({ port: 443, host, tls, version });
   defer("stop the stand-in server", api.close);
   await askByName(tls.authorityFile);
   return Object.assign(api, { trust });

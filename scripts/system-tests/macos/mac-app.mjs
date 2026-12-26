@@ -85,7 +85,7 @@ let overlayProgram;
 let rivalProgram;
 
 /** Compile a program beside this file, once: run as a script it takes seconds each time. */
-async function compile(name) {
+export async function compile(name) {
   const program = path.join(mkdtempSync(path.join(tmpdir(), `ams-${name}-`)), name);
   const source = path.join(import.meta.dirname, `${name}.swift`);
   // The first use of the compiler on a new machine also fills its caches.
@@ -108,7 +108,7 @@ export async function preparePointer() {
 
 /**
  * Real input at a place on the screen, in points: "move", "click",
- * "right-click", "scroll", and "drag" to a second place.
+ * "right-click", "back", "forward", "scroll", and "drag" to a second place.
  */
 export async function pointer(action, { x, y }, to) {
   expect(pointerProgram, "the program that uses the pointer was not compiled");

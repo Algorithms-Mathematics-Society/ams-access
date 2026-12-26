@@ -37,7 +37,7 @@ export async function takeFront(kind, examPid, times) {
 }
 /**
  * Real input from Windows at a place on the screen, in physical pixels: "move",
- * "click", "right-click", "scroll", and "drag" to a second place.
+ * "click", "right-click", "back", "forward", "scroll", and "drag" to a second place.
  */
 export async function pointer(action, { x, y }, to) {
   const target = to ? ["-ToX", String(to.x), "-ToY", String(to.y)] : [];

@@ -22,7 +22,7 @@ on:
         description: Names and digests of the files in the draft, as JSON
         type: string
       lab:
-        description: "Run only this instead: installers-repeated"
+        description: "Run only this instead: side-buttons (needs ci_run alone) or installers-repeated"
         type: string
 
 permissions:
@@ -368,6 +368,130 @@ jobs:
           RELEASE_RUN: ${{ inputs.release_run }}
           CI_RUN: ${{ inputs.ci_run }}
         run: node scripts/system-tests/draft/result.mjs evidence
+
+  # The exam as a candidate has it, in the app that the CI run `ci_run` has built:
+  #   gh workflow run linux-lab.yml --ref <this branch> -f lab=side-buttons -f ci_run=<number>
+  side-buttons-windows:
+    if: ${{ inputs.lab == 'side-buttons' }}
+    runs-on: windows-latest
+    name: Side buttons of a mouse (Windows)
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Download windows-installers of CI
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-installers
+          path: build
+          run-id: ${{ inputs.ci_run }}
+          github-token: ${{ github.token }}
+
+      - name: Download windows-test-program of CI
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-test-program
+          path: test-program
+          run-id: ${{ inputs.ci_run }}
+          github-token: ${{ github.token }}
+
+      - name: Press them in the exam
+        timeout-minutes: 23
+        shell: bash
+        run: node scripts/system-tests/side-buttons.mjs build/nsis/*.exe test-program/ams-access.exe
+
+      - name: Keep the evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: side-buttons-windows
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+
+  side-buttons-macos:
+    if: ${{ inputs.lab == 'side-buttons' }}
+    runs-on: macos-latest
+    name: Side buttons of a mouse (macOS)
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Download macos-apps of CI
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-apps
+          path: build
+          run-id: ${{ inputs.ci_run }}
+          github-token: ${{ github.token }}
+
+      - name: Unpack the test app
+        run: tar -xzf build/test-app.tar.gz -C build
+
+      # The app asks for the camera when it starts. macOS puts that question to
+      # the program that started the app, here the runner's own service, and
+      # nobody can answer it. While it is open, no pointer reaches the exam.
+      # The runner image has already allowed that service other things: copy that.
+      # A copy that the app opened itself asks under its own name.
+      - name: Answer the questions for camera and microphone for the runner
+        run: |
+          user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          for service in kTCCServiceCamera kTCCServiceMicrophone; do
+          columns="client_type, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, flags"
+          sudo sqlite3 "$user" "
+            ATTACH '/Library/Application Support/com.apple.TCC/TCC.db' AS system;
+            INSERT OR REPLACE INTO main.access (service, client, auth_value, $columns)
+              SELECT '$service', client, 2, $columns FROM (
+                SELECT * FROM system.access WHERE client LIKE '%hosted-compute-agent%'
+                UNION ALL SELECT * FROM main.access WHERE client LIKE '%hosted-compute-agent%')
+              GROUP BY client;
+            INSERT OR REPLACE INTO main.access
+              (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags)
+              VALUES ('$service', 'com.ams.access', 0, 2, 3, 1, 'UNUSED', 0);
+            SELECT service, client, auth_value FROM main.access WHERE service = '$service';"
+          done
+          sudo killall tccd || true
+
+      - name: Press them in the exam
+        timeout-minutes: 23
+        run: node scripts/system-tests/side-buttons.mjs build/shipped.dmg "build/AMS Access.app"
+
+      - name: Keep the evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: side-buttons-macos
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
 
   # The installers' job again and again, with the machine watched from beside it: once it
   # stood still until GitHub ended it, and nothing was left to say why.

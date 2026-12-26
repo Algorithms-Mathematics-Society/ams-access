@@ -3,13 +3,15 @@
 #   move         to X, Y
 #   click        the left button at X, Y
 #   right-click  the right button at X, Y
+#   back         the button on the side of a mouse that goes back, at X, Y
+#   forward      the other one on the side, at X, Y
 #   drag         from X, Y to ToX, ToY with the left button held
 #   scroll       at X, Y: Steps wheel turns of Delta (a mouse notch is 120, a
 #                touchpad sends many smaller ones; below zero is down)
 # Positions are physical pixels of the whole desktop. Prints where the pointer
 # was, where it is now, and how many events Windows took of those sent.
 param(
-  [Parameter(Mandatory)][ValidateSet('move', 'click', 'right-click', 'drag', 'scroll')][string]$Action,
+  [Parameter(Mandatory)][ValidateSet('move', 'click', 'right-click', 'back', 'forward', 'drag', 'scroll')][string]$Action,
   [Parameter(Mandatory)][int]$X,
   [Parameter(Mandatory)][int]$Y,
   [int]$ToX = 0,
@@ -36,6 +38,7 @@ public static class Pointer {
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
     const uint Moved = 0x0001, LeftDown = 0x0002, LeftUp = 0x0004, RightDown = 0x0008, RightUp = 0x0010;
+    const uint SideDown = 0x0080, SideUp = 0x0100;
     const uint Wheel = 0x0800, WholeDesktop = 0x4000, Absolute = 0x8000;
     public static int Sent, Taken;
 
@@ -66,6 +69,8 @@ public static class Pointer {
     }
     public static void Press(bool right) { Send(right ? RightDown : LeftDown, 0, 0, 0); Thread.Sleep(60); }
     public static void Release(bool right) { Send(right ? RightUp : LeftUp, 0, 0, 0); }
+    // 1 is the button for back (XBUTTON1), 2 the one for forward (XBUTTON2).
+    public static void Side(int button) { Send(SideDown, 0, 0, button); Thread.Sleep(60); Send(SideUp, 0, 0, button); }
     public static void Turn(int delta) { Send(Wheel, 0, 0, delta); }
 }
 '@
@@ -77,6 +82,8 @@ Use-Pointer { [Pointer]::Glide($X, $Y) }
 switch ($Action) {
   'click' { [Pointer]::Press($false); [Pointer]::Release($false) }
   'right-click' { [Pointer]::Press($true); [Pointer]::Release($true) }
+  'back' { [Pointer]::Side(1) }
+  'forward' { [Pointer]::Side(2) }
   'drag' {
     [Pointer]::Press($false)
     try { Use-Pointer { [Pointer]::Glide($ToX, $ToY) } } finally { [Pointer]::Release($false) }

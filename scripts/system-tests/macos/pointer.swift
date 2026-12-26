@@ -3,6 +3,7 @@
 //
 //   pointer allowed                       may this program make input at all?
 //   pointer move|click|right-click x y
+//   pointer back|forward x y              the buttons on the side of a mouse
 //   pointer drag x y toX toY
 //   pointer type                          one letter, wherever the keyboard goes
 //   pointer scroll x y                    twelve small turns, as two fingers send them
@@ -75,6 +76,12 @@ case "right-click":
     mouse(.rightMouseDown, start, .right)
     usleep(60_000)
     mouse(.rightMouseUp, start, .right)
+case "back", "forward":
+    // The first three buttons are left, right and the wheel.
+    let side = CGMouseButton(rawValue: action == "back" ? 3 : 4)!
+    mouse(.otherMouseDown, start, side)
+    usleep(60_000)
+    mouse(.otherMouseUp, start, side)
 case "drag":
     let end = CGPoint(x: numbers[2], y: numbers[3])
     mouse(.leftMouseDown, start)
