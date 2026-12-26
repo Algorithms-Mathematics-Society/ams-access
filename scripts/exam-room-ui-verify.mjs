@@ -251,6 +251,18 @@ class Room {
     await this.page.clock.fastForward(ms);
     await this.pass(1_000);
   }
+  /**
+   * The page's clock follows the real one, and `pass` comes on top of it. From here
+   * on only `pass` moves it. A heartbeat has just been answered and drawn, so the next
+   * seconds hold only what the scene does, on a slow computer too.
+   */
+  async standStill() {
+    await this.page.clock.pauseAt((await this.page.evaluate(() => Date.now())) + 10_000);
+    const before = this.server.count("heartbeat");
+    await this.until(() => this.server.count("heartbeat") > before, MINUTE, "no heartbeat");
+    const drawn = () => this.page.evaluate(() => window.__drawn.length);
+    for (let last = -1; last !== (last = await drawn()); ) await delay(300);
+  }
   /** Lets time pass until something has happened, `ms` at the most. */
   async until(happened, ms, missing) {
     for (let left = ms; !(await happened()); left -= 1_000) {
@@ -428,7 +440,7 @@ const sum = (numbers) => numbers.reduce((total, n) => total + n, 0);
  */
 const WORK = {
   commitsPerKey: 1.5,
-  componentsPerKey: 165,
+  componentsPerKey: 156,
   layoutsPerKey: 5,
   roomDrawsPerQuietMinute: 3,
 };
@@ -441,6 +453,7 @@ const SCENES = [
     async run(open) {
       const room = await open(serverWithWork());
       await room.pass(6_000, 1_000);
+      await room.standStill();
       await room.editor.click({ position: { x: 200, y: 8 } });
       const keys = "int value = count + 2;";
       const { commits, layouts } = await room.work(async () => {
