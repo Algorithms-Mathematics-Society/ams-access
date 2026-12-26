@@ -13,6 +13,7 @@ from e2e.waiting import until
 from e2e.webdriver import button_xpath
 
 CODE = "int main() { return 42; }"
+RECONNECTING = "Reconnecting to the exam server"
 FORMULA = "//*[contains(@class,'katex-html')]"
 AUTOSAVE = 45  # The workspace sends its draft every 30 s.
 SUBMIT = "//button[starts-with(@aria-label, 'Submit') and contains(@aria-label, 'scoring')]"
@@ -572,8 +573,11 @@ def scenario_page_process_ends_before_the_server_knows(bench):
         reach_contest(bench, page)
         candidate.write_code(page, CODE)
         until(lambda: saved_source() == CODE, "the draft on the exam server", AUTOSAVE)
-        # Without the driver, which the first end takes away, only places are left.
+        # Without the driver, which the first end takes away, only places are left. The
+        # notice of a lost connection is above the editor and moves Submit.
+        until(lambda: RECONNECTING not in page.text(), "the connection", 30)
         submit, review = page.middle(SUBMIT), page.middle(button_xpath("Review and finish contest"))
+        submit_button = desktop.looks(*submit)
         page.press_button("Review and finish contest")
         finish_and_exit = page.middle(button_xpath("Finish and exit"))
         page.press("Escape")
@@ -581,8 +585,9 @@ def scenario_page_process_ends_before_the_server_knows(bench):
         network.exam_server(holds={"submissions": "request"})
         page.click(SUBMIT)
         until(lambda: network.exam_server()["held"], "the submission to be sent")
-        until_loaded_after(end_the_page())
-        time.sleep(8)
+        loads, beats = end_the_page(), heartbeats()
+        until_loaded_after(loads)
+        until_the_same_again(submit, submit_button, beats)
         bench.desktop.screenshot(bench.folder / "after-the-submission.png")
     bench.check("nothing was submitted", submissions(), [])
     with bench.step("the candidate submits again"):
@@ -682,6 +687,18 @@ def end_the_page():
 
 def until_loaded_after(loads, seconds=60):
     until(lambda: page_loads() > loads, "the exam page to load again", seconds)
+
+
+def until_the_same_again(place, button, beats):
+    """The lab has no way out, so the app takes itself for offline at each load and says so
+    until its first heartbeat, 5 to 10 s later. Notices move what is below them."""
+    until(lambda: heartbeats() > beats, "a heartbeat of the new page", 30)
+    until(lambda: desktop.looks_like(button, desktop.looks(*place)), "the button at its place")
+
+
+def heartbeats():
+    asked = [(r["method"], shape(r["path"])) for r in network.exam_server()["requests"]]
+    return asked.count(("POST", "/participant/sessions/*/heartbeat"))
 
 
 def page_loads():

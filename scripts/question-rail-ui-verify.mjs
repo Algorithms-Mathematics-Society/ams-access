@@ -200,6 +200,35 @@ async function byKeyboard(page) {
   await hint(page, false);
 }
 
+/**
+ * Presses the button that folds the list, both ways, and leaves it. WebKit tells a button
+ * nothing about a pointer that leaves once the press has taken the icon under it away.
+ */
+async function foldAndLeave(page) {
+  const button = rail(page).locator("button").first();
+  const faults = [];
+  const fault = (error) => faults.push(error.message);
+  for (let i = 0; i < 2; i++) {
+    const before = await name(button);
+    const icon = await button.locator("svg").elementHandle();
+    await page.mouse.move(...middle(await button.boundingBox()));
+    await hint(page, true, before).catch(fault);
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.waitForFunction(
+      (before) =>
+        document.querySelector(".contest-question-rail button").getAttribute("aria-label") !==
+        before,
+      before
+    );
+    if (!(await icon.evaluate((one) => one.isConnected)))
+      faults.push(`the press on "${before}" takes the icon under the pointer away`);
+    await page.mouse.move(700, 400);
+    await hint(page, false).catch(fault);
+  }
+  assert.deepEqual(faults, []);
+}
+
 const browser = await playwright[engine].launch({
   headless: true,
   ...(engine === "chromium"
@@ -225,7 +254,8 @@ try {
         await rail(page).getByRole("button", { name: "Collapse questions list" }).click();
         await rail(page).getByRole("button", { name: "Expand questions list" }).waitFor();
       }
-      for (const [what, run] of Object.entries({ pointer: upTheList, keyboard: byKeyboard })) {
+      const scenes = { pointer: upTheList, keyboard: byKeyboard, "fold and leave": foldAndLeave };
+      for (const [what, run] of Object.entries(scenes)) {
         const scene = `${engine}, ${viewport.width} x ${viewport.height}, ${list} list, ${what}`;
         try {
           await run(page);
