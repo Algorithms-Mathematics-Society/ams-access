@@ -51,6 +51,7 @@ function harness({ label = "linux", camera } = {}) {
     setTelemetryQuery: (update) => {
       telemetry = update(telemetry);
     },
+    lastScannedAtRef,
     scanGenerationRef: { current: 0 },
     setReadinessReport: (report) => {
       if (report) applied.push(report);
@@ -60,7 +61,6 @@ function harness({ label = "linux", camera } = {}) {
     },
     CHECKING_ROWS,
     mergeScanRows,
-    lastScannedAtRef,
     hasNativeBridge: () => true,
     nativeCheckFallback: () => "fail",
     setDevicePlatform() {},
@@ -71,7 +71,8 @@ function harness({ label = "linux", camera } = {}) {
     fetchOrganizerOverrides: async () => [],
     API_URL: "https://example.invalid",
     participantToken: () => "token",
-    invoke: async () => ({ label, os: label }),
+    invoke: async (command) =>
+      command === "get_platform" ? { label, os: label } : { os: label, display_server: "x11" },
     sessionPolicy: (profile) => (policy = { profile }),
     applyOrganizerOverrides: (policy) => policy,
     // The scan probes the network now (it used to pass `networkHost: undefined`
@@ -110,6 +111,7 @@ function harness({ label = "linux", camera } = {}) {
     },
     readiness: () => readiness,
     telemetry: () => telemetry,
+    lastScannedAt: () => lastScannedAtRef.current,
   };
 }
 
@@ -250,6 +252,32 @@ test("Home's scan tells the guide which system this is", async () => {
   await settle();
   assert.deepEqual(h.telemetry().platform, { label: "linux", os: "linux" });
   assert.equal(h.telemetry().lastScannedAt, null, "that alone is no device scan");
+  cleanup();
+});
+
+test("Settings and Device use what Home's scan measured", async () => {
+  const h = harness();
+  const cleanup = h.start(null);
+  await settle();
+  const restricted_processes = { clean: false, found: ["obs"] };
+  const network = { reachable: true, quality: "good", latency_ms: 40, jitter_ms: 2 };
+  h.calls[0].resolve({ id: "scan", decision: "allowed", restricted_processes, network });
+  await settle();
+  const seen = h.telemetry();
+  assert.deepEqual([seen.processes, seen.network], [restricted_processes, network]);
+  assert.equal(seen.env.display_server, "x11");
+  assert.equal(seen.lastScannedAt, h.lastScannedAt(), "fresh for refreshTelemetry as well");
+  assert.ok(Date.now() - seen.lastScannedAt < 5000);
+  cleanup();
+});
+
+test("a scan without programs or network leaves the scan to Settings", async () => {
+  const h = harness();
+  const cleanup = h.start(null);
+  await settle();
+  h.calls[0].resolve({ id: "scan", decision: "allowed", restricted_processes: null });
+  await settle();
+  assert.equal(h.lastScannedAt(), null);
   cleanup();
 });
 

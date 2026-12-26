@@ -53,6 +53,7 @@ import type {
   TelemetryQueryState,
   FullTelemetry,
   PlatformInfo,
+  SecurityEnvironment,
   SecurityScanSnapshot,
   TelemetrySnapshot,
   ActiveSession,
@@ -700,6 +701,7 @@ export default function HomePage() {
       // The guide speaks for this system from the first click, not only after
       // Settings or Device has scanned.
       if (platformInfo) setTelemetryQuery((prev) => ({ ...prev, platform: platformInfo }));
+      const environment = invoke<SecurityEnvironment>("get_security_environment").catch(() => null);
       const basePolicy = sessionPolicy(
         strict ? "strict_contest" : "internal_pilot",
         devicePlatform
@@ -731,7 +733,23 @@ export default function HomePage() {
         apiUrl: API_URL,
         activateKeyboard: true,
       });
+      const env = await environment;
       if (isCancelled()) return;
+      // The same facts a telemetry scan collects. Settings, Device and the guides
+      // use them, and do not scan again while they are fresh.
+      if (deviceState.restricted_processes && deviceState.network) {
+        const scannedAt = Date.now();
+        lastScannedAtRef.current = scannedAt;
+        setTelemetryQuery((prev) => ({
+          ...prev,
+          env: env ?? prev.env,
+          processes: deviceState.restricted_processes,
+          network: deviceState.network,
+          lastScannedAt: scannedAt,
+          error: null,
+          scanErrors: [],
+        }));
+      }
       const measuredAt = lastScannedAtRef.current;
       const evaluate = (camera: boolean | null, microphone: boolean | null) =>
         evaluateSessionReadiness({
