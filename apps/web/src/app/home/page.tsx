@@ -263,6 +263,7 @@ export default function HomePage() {
   // Invalidate responses that started before sign-out or this Home visit ended.
   const recoveryEpochRef = useRef(0);
   const scanGenerationRef = useRef(0);
+  const rescanRef = useRef<Promise<ReadinessState | null> | null>(null);
   const [readiness, setReadiness] = useState<ReadinessState>(CHECKING_ROWS);
   const [readinessReport, setReadinessReport] = useState<
     import("@ams/api-client").ReadinessReport | null
@@ -637,14 +638,25 @@ export default function HomePage() {
     [router]
   );
 
-  async function runIntegrityScan(cancelledRef?: { current: boolean }, contestId?: string | null) {
+  /**
+   * Null when no result came of it: a newer scan took over, or it broke off.
+   * A rescan leaves the rows and the report on the screen until it knows better.
+   */
+  async function runIntegrityScan(
+    cancelledRef?: { current: boolean },
+    contestId?: string | null,
+    rescan = false
+  ): Promise<ReadinessState | null> {
+    const before = rescan ? readiness : CHECKING_ROWS;
     const generation = ++scanGenerationRef.current;
     const isCancelled = () =>
       Boolean(cancelledRef?.current) || generation !== scanGenerationRef.current;
 
     if (!isCancelled()) {
-      setReadinessReport(null);
-      setReadiness(CHECKING_ROWS);
+      if (!rescan) {
+        setReadinessReport(null);
+        setReadiness(CHECKING_ROWS);
+      }
       appendSecurityEvent("READINESS: Local integrity scan started");
     }
 
@@ -684,7 +696,7 @@ export default function HomePage() {
             participantToken() ?? ""
           ))) ||
         [];
-      if (isCancelled()) return;
+      if (isCancelled()) return null;
       // Pass the OS so platform-conditioned policy applies, without it the gate
       // used the platform-less defaults and hard-blocked macOS keyboard lockdown
       // (which is meant to be advisory on macOS). Also lets the Windows-only
@@ -696,7 +708,7 @@ export default function HomePage() {
       // Falls back to `os` for an older shell that has no `label`.
       const platformInfo = await invoke<PlatformInfo>("get_platform").catch(() => undefined);
       const devicePlatform = platformInfo?.label ?? platformInfo?.os;
-      if (isCancelled()) return;
+      if (isCancelled()) return null;
       setDevicePlatform(devicePlatform);
       // The guide speaks for this system from the first click, not only after
       // Settings or Device has scanned.
@@ -722,7 +734,7 @@ export default function HomePage() {
       // one after the other. The Store build of Windows may ask as well, and
       // where the system is not known nobody can say.
       if (!devicePlatform || /^(macos|windows_msix)/i.test(devicePlatform)) await mediaRequest;
-      if (isCancelled()) return;
+      if (isCancelled()) return null;
       const deviceState = await collectDeviceState({
         // Run it. Skipping the probe did not make network readiness advisory,
         // the policy already does that: it only meant the check had no result,
@@ -734,7 +746,7 @@ export default function HomePage() {
         activateKeyboard: true,
       });
       const env = await environment;
-      if (isCancelled()) return;
+      if (isCancelled()) return null;
       // The same facts a telemetry scan collects. Settings, Device and the guides
       // use them, and do not scan again while they are fresh.
       if (deviceState.restricted_processes && deviceState.network) {
@@ -762,9 +774,9 @@ export default function HomePage() {
             microphone_available: microphone,
           },
         });
-      if (!cameraAnswered) {
+      if (!cameraAnswered && !rescan) {
         const first = await evaluate(null, null);
-        if (isCancelled()) return;
+        if (isCancelled()) return null;
         // With its report: the rows alone would call "Must fix" a warning. The
         // camera row keeps Home at "Checking" until the whole is judged.
         setReadinessReport(first);
@@ -773,9 +785,9 @@ export default function HomePage() {
         );
       }
       const media = await mediaRequest;
-      if (isCancelled()) return;
+      if (isCancelled()) return null;
       const report = await evaluate(media.cameraAvailable, media.microphoneAvailable);
-      if (isCancelled()) return;
+      if (isCancelled()) return null;
       setReadinessReport(report);
       // No network override any more. It was there because the probe above was
       // skipped, so the honest value would have been a red that meant nothing;
@@ -786,7 +798,7 @@ export default function HomePage() {
       const newer = lastScannedAtRef.current !== measuredAt;
       setReadiness((now) =>
         mergeScanRows(
-          CHECKING_ROWS,
+          before,
           now,
           newer ? { ...rows, network: now.network, restrictedApps: now.restrictedApps } : rows
         )
@@ -798,11 +810,22 @@ export default function HomePage() {
           (strict ? "contest preflight" : "hub baseline") +
           ` (${Math.round(performance.now() - startedAt)} ms)`
       );
+      return rows;
     } catch (error) {
-      if (isCancelled()) return;
+      if (isCancelled()) return null;
       // An update or a recovery ended this scan early, which says nothing about
       // the computer. Measure again.
-      if (/superseded/.test(String(error))) return runIntegrityScan(cancelledRef);
+      if (/superseded/.test(String(error))) return runIntegrityScan(cancelledRef, null, rescan);
+      if (rescan) {
+        // The last results stay. Only the camera has answered for certain.
+        const { cameraAvailable } = await mediaRequest;
+        if (isCancelled()) return null;
+        setReadiness((now) =>
+          mergeScanRows(before, now, { ...now, camera: cameraAvailable ? "ok" : "fail" })
+        );
+        appendSecurityEvent("READINESS: Repeated integrity scan failed", "error");
+        return null;
+      }
       setReadinessReport(null);
       // Camera and microphone come from the browser, so they are real results
       // either way. The rest are native probes: in a browser they do not exist
@@ -810,7 +833,7 @@ export default function HomePage() {
       // cannot run there is advice nobody can act on.
       const native = nativeCheckFallback(hasNativeBridge());
       const media = await mediaRequest;
-      if (isCancelled()) return;
+      if (isCancelled()) return null;
       const measured: ReadinessState = {
         camera: media.cameraAvailable ? "ok" : "fail",
         mic:
@@ -830,7 +853,24 @@ export default function HomePage() {
       };
       setReadiness((now) => mergeScanRows(CHECKING_ROWS, now, measured));
       appendSecurityEvent("READINESS: Local integrity scan failed", "error");
+      return null;
     }
+  }
+
+  /**
+   * Checks everything again and leaves the last results on the screen meanwhile.
+   * One at a time: a native scan cannot be stopped, and setup waits in the same
+   * queue. Before the first result there is nothing to leave.
+   */
+  function rescan() {
+    rescanRef.current ??= runIntegrityScan(
+      undefined,
+      null,
+      readiness.networkLockdown !== "checking"
+    ).finally(() => {
+      rescanRef.current = null;
+    });
+    return rescanRef.current;
   }
 
   useEffect(() => {
@@ -1390,6 +1430,7 @@ export default function HomePage() {
                 theme={theme}
                 onResolve={(key) => setActiveResolveModal(key)}
                 context={contestantReadiness}
+                onCheckAgain={rescan}
                 onPracticeRun={() => {
                   cancelWaitingUpdate();
                   router.push("/session/onboarding?mode=dry-run");
@@ -1491,7 +1532,14 @@ export default function HomePage() {
             setActiveNav("settings");
           }}
           onRetry={async (key) => {
-            await refreshTelemetry(true, `RESOLVE_${key}`);
+            // These two are measured by themselves, and the guide shows the result.
+            if (key === "restrictedApps" || key === "network") {
+              await refreshTelemetry(true, `RESOLVE_${key}`);
+              return;
+            }
+            const rows = await rescan();
+            const passed = rows?.[key as keyof ReadinessState] === "ok";
+            return { passed, finished: rows !== null };
           }}
         />
       )}

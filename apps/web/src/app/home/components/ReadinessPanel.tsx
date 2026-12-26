@@ -1,6 +1,6 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useState } from "react";
 import { Card } from "@astryxdesign/core/Card";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
@@ -34,6 +34,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
   onResolve,
   context,
   onPracticeRun,
+  onCheckAgain,
   platformNotice,
 }: {
   readiness: ReadinessState;
@@ -45,8 +46,12 @@ export const ReadinessWidget = memo(function ReadinessWidget({
   onResolve?: (key: string) => void;
   context?: ContestantReadinessContext;
   onPracticeRun?: () => void;
+  /** Runs the whole device check once more. */
+  onCheckAgain?: () => Promise<ReadinessState | null>;
   platformNotice?: string;
 }) {
+  const [checkingAgain, setCheckingAgain] = useState(false);
+  const [checkedAgain, setCheckedAgain] = useState<string | null>(null);
   const { fixes, warnings } = readinessFindings(readiness, report, blocks);
   const mustFix = (key: keyof ReadinessState) => fixes.some((fix) => fix.key === key);
   const failedChecks = checks.filter(([key]) => readiness[key] === "fail" && !mustFix(key));
@@ -122,6 +127,37 @@ export const ReadinessWidget = memo(function ReadinessWidget({
                 />
               ))}
             </List>
+          </VStack>
+        )}
+
+        {/* An extra display has no guide with a button of its own. */}
+        {onCheckAgain && fixes.some(({ key }) => !key) && (
+          <VStack gap={2}>
+            <Button
+              label="Check again"
+              variant="secondary"
+              width="100%"
+              isLoading={checkingAgain}
+              isDisabled={checkingAgain}
+              onClick={() => {
+                setCheckingAgain(true);
+                setCheckedAgain(null);
+                void onCheckAgain()
+                  .then((rows) =>
+                    setCheckedAgain(
+                      rows
+                        ? `Checked at ${new Date().toLocaleTimeString([], { hour12: false })}.`
+                        : "The check did not finish. Wait a moment, then run it again."
+                    )
+                  )
+                  .finally(() => setCheckingAgain(false));
+              }}
+            />
+            {checkedAgain && (
+              <Text type="supporting" role="status">
+                {checkedAgain}
+              </Text>
+            )}
           </VStack>
         )}
 

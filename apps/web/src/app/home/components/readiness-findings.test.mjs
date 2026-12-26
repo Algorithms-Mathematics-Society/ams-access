@@ -51,7 +51,8 @@ function report(platform, found, profile = "internal_pilot", permitted = []) {
   };
 }
 
-function component(path) {
+const firstState = (value) => [typeof value === "function" ? value() : value, () => {}];
+function component(path, useState = firstState) {
   const { outputText } = ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
     compilerOptions: {
       target: ts.ScriptTarget.ES2022,
@@ -64,7 +65,7 @@ function component(path) {
   const known = {
     react: {
       memo: (fn) => fn,
-      useState: (value) => [typeof value === "function" ? value() : value, () => {}],
+      useState,
       useMemo: (compute) => compute(),
       useCallback: (fn) => fn,
       useRef: (value) => ({ current: value }),
@@ -366,6 +367,59 @@ test("while the camera is still opening, what must be fixed is not called a warn
   assert.deepEqual([shown.mustFix, shown.warned], [["Restricted apps"], []]);
   assert.equal(shown.message, "Checking your device...", "and nothing says ready");
   assert.equal(shown.says.Camera, "Camera: Checking...");
+});
+
+test("only a finding without a guide gets Check again", () => {
+  const buttons = (found) => {
+    const made = report("windows", found);
+    const status = (kind) =>
+      readinessStatusForOutcome(made.checks.find((check) => check.kind === kind).outcome);
+    return nodes(
+      ReadinessWidget({
+        readiness: { restrictedApps: status("restricted_apps") },
+        report: made,
+        blocks: (key) => blocking.checkBlocksEntry(key, made, "windows"),
+        theme: "light",
+        onSettingsRedirect() {},
+        onResolve() {},
+        onCheckAgain: async () => {},
+      })
+    ).filter((node) => node.props?.label === "Check again");
+  };
+  const display = { external_display: { reason: "external_display_detected", detail: "two" } };
+  assert.equal(buttons(display).length, 1);
+  assert.equal(buttons(OBS).length, 0);
+});
+
+test("Check again says what came of it", async () => {
+  const said = [];
+  const { ReadinessWidget: Card } = component("./ReadinessPanel.tsx", (value) => [
+    value,
+    (next) => said.push(next),
+  ]);
+  const made = report("windows", {
+    external_display: { reason: "external_display_detected", detail: "two" },
+  });
+  for (const [result, words] of [
+    [{}, /^Checked at \d\d:\d\d:\d\d\.$/],
+    [null, /^The check did not finish\. /],
+  ]) {
+    said.length = 0;
+    const button = nodes(
+      Card({
+        readiness: {},
+        report: made,
+        blocks: (key) => blocking.checkBlocksEntry(key, made, "windows"),
+        theme: "light",
+        onSettingsRedirect() {},
+        onCheckAgain: async () => result,
+      })
+    ).find((node) => node.props?.label === "Check again");
+    button.props.onClick();
+    await new Promise((resolve) => setTimeout(resolve));
+    assert.deepEqual([said[0], said[1], said.at(-1)], [true, null, false]);
+    assert.match(said[2], words);
+  }
 });
 
 test("all well", () => {

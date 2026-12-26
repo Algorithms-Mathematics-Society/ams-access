@@ -25,7 +25,8 @@ interface ResolveModalProps {
   theme: "dark" | "light";
   telemetry?: TelemetryQueryState;
   onOpenSettings?: () => void;
-  onRetry?: (checkKey: string) => Promise<void> | void;
+  /** Checks again. An answer is shown; without one the details below show it. */
+  onRetry?: (checkKey: string) => Promise<{ passed: boolean; finished: boolean } | void>;
 }
 
 type ResolveFlow = {
@@ -53,7 +54,7 @@ function buildFlow(
   const network = telemetry?.network;
   const platform = telemetry?.platform;
   const env = telemetry?.env;
-  const scannedAt = telemetry?.lastScannedAt ?? reported?.at;
+  const scannedAt = Math.max(telemetry?.lastScannedAt ?? 0, reported?.at ?? 0);
   const lastScanned = scannedAt
     ? new Date(scannedAt).toLocaleTimeString([], { hour12: false })
     : "Not scanned yet";
@@ -291,6 +292,7 @@ export function ResolveModal({
   const [copied, setCopied] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [checked, setChecked] = useState<{ passed: boolean; text: string } | null>(null);
   const c = getThemeColors(theme);
   const flow = useMemo(
     () => (checkKey ? buildFlow(checkKey, telemetry, advisory, reported) : null),
@@ -339,8 +341,19 @@ export function ResolveModal({
       return;
     }
     setBusy(true);
+    setChecked(null);
     try {
-      await onRetry?.(activeCheckKey);
+      const result = await onRetry?.(activeCheckKey);
+      const at = new Date().toLocaleTimeString([], { hour12: false });
+      if (result)
+        setChecked({
+          passed: result.passed,
+          text: result.passed
+            ? `Checked at ${at}: this check passes now. You can close this window.`
+            : result.finished
+              ? `Checked at ${at}: this still needs attention.`
+              : "The check did not finish. Wait a moment, then run it again.",
+        });
     } finally {
       setBusy(false);
     }
@@ -405,6 +418,9 @@ export function ResolveModal({
             </MetadataList>
           </VStack>
           {actionNotice && <Banner status="warning" title={actionNotice} />}
+          {checked && (
+            <Banner status={checked.passed ? "success" : "warning"} title={checked.text} />
+          )}
 
           <HStack gap={3} wrap="wrap" justify="end">
             <Button theme={theme} variant="secondary" type="button" onClick={copySupportDetails}>

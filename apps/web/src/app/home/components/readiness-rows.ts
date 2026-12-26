@@ -26,6 +26,7 @@ export function mergeScanRows(
   return {
     ...scanned,
     camera: now.camera === before.camera ? scanned.camera : now.camera,
-    mic: now.mic === before.mic ? scanned.mic : now.mic,
+    // No scan opens the microphone, so it has nothing to say about a tested one.
+    mic: now.mic === "checking" ? scanned.mic : now.mic,
   };
 }

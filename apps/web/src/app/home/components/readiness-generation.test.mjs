@@ -20,6 +20,9 @@ const home = ast.statements.find(
 const scan = home.body.statements.find(
   (node) => ts.isFunctionDeclaration(node) && node.name?.text === "runIntegrityScan"
 );
+const again = home.body.statements.find(
+  (node) => ts.isFunctionDeclaration(node) && node.name?.text === "rescan"
+);
 const lifecycle = home.body.statements.find(
   (node) =>
     ts.isExpressionStatement(node) &&
@@ -27,9 +30,12 @@ const lifecycle = home.body.statements.find(
     node.expression.expression.getText(ast) === "useEffect" &&
     node.expression.arguments[0].getText(ast).includes("void runIntegrityScan")
 );
-assert(scan && lifecycle, "Test must exercise the actual Home scan and its lifecycle effect");
+assert(
+  scan && again && lifecycle,
+  "Test must exercise the actual Home scan and its lifecycle effect"
+);
 const program = ts.transpileModule(
-  `${scan.getText(ast)}\nconst effect = ${lifecycle.expression.arguments[0].getText(ast)};`,
+  `${scan.getText(ast)}\n${again.getText(ast)}\nconst effect = ${lifecycle.expression.arguments[0].getText(ast)};`,
   {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }
@@ -53,6 +59,7 @@ function harness({ label = "linux", camera } = {}) {
     },
     lastScannedAtRef,
     scanGenerationRef: { current: 0 },
+    rescanRef: { current: null },
     setReadinessReport: (report) => {
       if (report) applied.push(report);
     },
@@ -96,19 +103,22 @@ function harness({ label = "linux", camera } = {}) {
       reportId: report.id,
     }),
   };
-  const keys = Object.keys(context);
+  const keys = [...Object.keys(context), "readiness"];
   // Effect dependencies are component state; keep the same lexical bindings
   // across renders while deferred promises capture their own scan arguments.
   const scopedCreate = new Function(
     ...keys,
-    `let identityHydrated = false; ${program}\nreturn { scan: runIntegrityScan, start: (target, hydrated = true) => { identityHydrated = hydrated; return effect(); } };`
+    `let identityHydrated = false; ${program}\nreturn { scan: runIntegrityScan, rescan, start: (target, hydrated = true) => { identityHydrated = hydrated; return effect(); } };`
   );
-  const { start, scan: manual } = scopedCreate(...Object.values(context));
+  // As a render does: the rows of that moment.
+  const create = () => scopedCreate(...Object.values(context), readiness);
+  const { start, scan: manual } = create();
   return {
     ...{ start, manual, calls, applied, logs, evaluated, lastScannedAtRef },
     test: (rows) => {
       readiness = { ...readiness, ...rows };
     },
+    rescan: () => create().rescan(),
     readiness: () => readiness,
     telemetry: () => telemetry,
     lastScannedAt: () => lastScannedAtRef.current,
@@ -253,6 +263,96 @@ test("Home's scan tells the guide which system this is", async () => {
   assert.deepEqual(h.telemetry().platform, { label: "linux", os: "linux" });
   assert.equal(h.telemetry().lastScannedAt, null, "that alone is no device scan");
   cleanup();
+});
+
+async function scanned(result = {}) {
+  const h = harness();
+  const cleanup = h.start(null);
+  await settle();
+  h.calls[0].resolve({ id: "first", decision: "allowed", ...result });
+  await settle();
+  h.test({ keyboard: "warn", mic: "ok" });
+  return { h, cleanup };
+}
+
+test("a rescan measures everything again and keeps the rows meanwhile", async () => {
+  const { h, cleanup } = await scanned();
+  const answer = h.rescan();
+  await settle();
+  assert.equal(h.calls.length, 2, "the native device scan ran again");
+  assert.equal(h.calls[1].options.activateKeyboard, true);
+  assert.equal(h.readiness().keyboard, "warn", "nothing goes back to Checking");
+  h.calls[1].resolve({ id: "second", decision: "allowed" });
+  assert.equal((await answer).keyboard, "ok");
+  assert.equal(h.readiness().keyboard, "ok");
+  assert.equal(h.readiness().mic, "ok", "a tested microphone is not forgotten");
+  assert.equal(h.applied.at(-1).id, "second");
+  cleanup();
+});
+
+test("a rescan that breaks off keeps the last results and says so", async () => {
+  const { h, cleanup } = await scanned();
+  const answer = h.rescan();
+  await settle();
+  h.calls[1].reject(new Error("Device scan could not complete"));
+  assert.equal(await answer, null);
+  assert.deepEqual([h.readiness().keyboard, h.readiness().camera], ["warn", "ok"]);
+  assert.equal(h.applied.length, 1);
+  cleanup();
+});
+
+test("a rescan that a recovery ended early is repeated as a rescan", async () => {
+  const { h, cleanup } = await scanned();
+  const answer = h.rescan();
+  await settle();
+  h.calls[1].reject("Device probe was superseded by desktop entry or recovery.");
+  await settle();
+  assert.equal(h.calls.length, 3);
+  assert.equal(h.readiness().keyboard, "warn");
+  h.calls[2].resolve({ id: "third", decision: "allowed" });
+  assert.equal((await answer).keyboard, "ok");
+  cleanup();
+});
+
+test("pressing again joins the rescan that runs, and the next one is new", async () => {
+  const { h, cleanup } = await scanned();
+  const answers = [h.rescan(), h.rescan(), h.rescan()];
+  await settle();
+  assert.equal(h.calls.length, 2, "one more native scan, not three");
+  h.calls[1].resolve({ id: "second", decision: "allowed" });
+  for (const rows of await Promise.all(answers)) assert.equal(rows.keyboard, "ok");
+  void h.rescan();
+  await settle();
+  assert.equal(h.calls.length, 3);
+  cleanup();
+});
+
+test("a rescan before the first result is a first scan: no row stays at Checking", async () => {
+  const h = harness();
+  const cleanup = h.start(null);
+  await settle();
+  const answer = h.rescan();
+  await settle();
+  h.calls[1].reject(new Error("Device scan could not complete"));
+  assert.equal(await answer, null);
+  assert.ok(!Object.values(h.readiness()).includes("checking"));
+  cleanup();
+});
+
+test("leaving Home drops a rescan", async () => {
+  const { h, cleanup } = await scanned();
+  const answer = h.rescan();
+  await settle();
+  cleanup();
+  h.calls[1].resolve({ id: "late", decision: "allowed" });
+  assert.equal(await answer, null);
+  assert.equal(h.applied.length, 1);
+});
+
+test("the guide checks again what it is about, and Home offers it without a guide", () => {
+  assert.match(source, /if \(key === "restrictedApps" \|\| key === "network"\)/);
+  assert.match(source, /const rows = await rescan\(\);/);
+  assert.match(source, /onCheckAgain=\{rescan\}/);
 });
 
 test("Settings and Device use what Home's scan measured", async () => {
