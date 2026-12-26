@@ -13,6 +13,7 @@ import { runCameraBindingScenes } from "./camera-binding-ui.mjs";
 import { PASS, runNeutralHelpScenes } from "./neutral-help-ui.mjs";
 import { runNeutralAnnouncementScenes } from "./neutral-announcement-ui.mjs";
 import { runEditorNoticeScenes } from "./editor-notice-ui.mjs";
+import { reconnecting, TOOLBAR_SIZES, toolbarStays } from "./toolbar-place.mjs";
 import { parseTeamLobby } from "../apps/web/src/lib/team-lobby.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -831,7 +832,47 @@ async function lobbyFeedback(page, text) {
   assert.equal((await region.innerText()).trim(), text, "lobby feedback");
 }
 const RAW_FETCH = /Failed to fetch|Load failed|NetworkError/;
+/** The connection is lost in the workspace and comes back: the toolbar stays where it is. */
+const toolbarScene = (theme) => {
+  let lost = false;
+  const beat = `/sessions/${SESSION}/heartbeat`;
+  return {
+    team: workspaceBoard(),
+    enter: true,
+    theme,
+    extra: { [beat]: (route) => (lost ? route.abort() : PASS) },
+    after: async ({ page }) => {
+      const notice = reconnecting(page);
+      const first = {};
+      const places = async (when, open) => {
+        for (const size of TOOLBAR_SIZES) {
+          await page.setViewportSize(size);
+          await page.waitForTimeout(300);
+          await toolbarStays(page, { first, when, notice: open });
+          await capture(page, `toolbar-${when}-${size.width}-${theme}`);
+        }
+      };
+      const until = async (state) => {
+        for (let i = 0; (await notice.isVisible()) !== state; i++) {
+          assert(i < 120, state ? "no word about the connection" : "the notice stays");
+          await page.clock.runFor(1_000);
+        }
+      };
+      await places("connected");
+      lost = true;
+      await until(true);
+      await places("lost", notice);
+      lost = false;
+      await until(false);
+      await places("back");
+    },
+  };
+};
 export const SCENES = {
+  EditorPanel: ["dark", "light"].map((theme) => [
+    `toolbar-keeps-its-place-${theme}`,
+    toolbarScene(theme),
+  ]),
   VoiceEndedNotice: [
     [
       "window-closed",

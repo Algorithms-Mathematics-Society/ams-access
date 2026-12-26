@@ -1,5 +1,12 @@
 import type { DiagnosticNavigation } from "../compiler-diagnostics";
-import { useEffect, useLayoutEffect, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 import dynamic from "next/dynamic";
 import { Play, Send, Check, X, Settings2, AlignLeft, Plus, Trash2 } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
@@ -99,6 +106,8 @@ export interface EditorPanelProps {
   onAddFile?: (path: string) => string | null;
   onRemoveFile?: (id: string) => void;
   onSetEntrypoint?: (path: string) => void;
+  /** The room's notices about this code. */
+  children?: ReactNode;
 }
 
 export function EditorPanel({
@@ -140,6 +149,7 @@ export function EditorPanel({
   onAddFile,
   onRemoveFile,
   onSetEntrypoint,
+  children,
 }: EditorPanelProps) {
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [newFilePath, setNewFilePath] = useState("");
@@ -641,6 +651,10 @@ export function EditorPanel({
           so mark your part done again.
         </Text>
       )}
+      {/* Below the toolbar, so that Run and Submit keep their place while a notice comes and goes. */}
+      <div data-room-notices style={{ flexShrink: 0 }}>
+        {children}
+      </div>
       {judgingUnavailableReason && (
         <Banner
           status="warning"

@@ -19,6 +19,7 @@ import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ATTEMPT, CONTEST, ExamServer, SESSION } from "./exam-room-server.mjs";
+import { reconnecting, TOOLBAR_SIZES, toolbarStays } from "./toolbar-place.mjs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const base = new URL(process.argv[2] || "http://127.0.0.1:3210");
@@ -1013,6 +1014,48 @@ const SCENES = [
       );
     },
   },
+  // They stood above the toolbar, and Submit moved by their height just when it was pressed.
+  ...["dark", "light"].map((theme) => ({
+    name: `the toolbar keeps its place while notices come and go (${theme})`,
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server, { storage: { ams_theme: theme } });
+      await room.type("// typed on this computer");
+      for (let i = 0; i < 40 && !(await room.kept("A")).includes("typed on this"); i++)
+        await delay(50);
+      await room.page.reload();
+      await room.editor.waitFor({ timeout: 30_000 });
+      // It goes by itself after 5 s: from here on only `pass` moves the clock.
+      await room.page.clock.pauseAt((await room.page.evaluate(() => Date.now())) + 200);
+      const restored = room.page.getByText("Draft restored from this device");
+      const lost = reconnecting(room.page);
+      const first = {};
+      const places = async (when, notice) => {
+        for (const size of TOOLBAR_SIZES) {
+          await room.page.setViewportSize(size);
+          await room.pass(100, 100);
+          const { code } = await toolbarStays(room.page, { first, when, notice });
+          if (process.env.EXAM_ROOM_EVIDENCE_DIR)
+            console.log(
+              `       ${when}, ${size.width}x${size.height}: code ${code[3] - code[1]} px`
+            );
+          await room.picture(`toolbar-${when.replaceAll(" ", "-")}-${size.width}-${theme}`);
+        }
+      };
+      await places("restored", restored);
+      await room.page.getByRole("button", { name: /dismiss/i }).click();
+      await room.pass(1_000);
+      assert.equal(await restored.count(), 0, "the notice stays");
+      await places("no notice");
+      for (const name of ["heartbeat", "draft", "events"]) server.fail(name, "lost");
+      await room.until(() => lost.isVisible(), 2 * MINUTE, "no word about the connection");
+      await places("connection lost", lost);
+      for (const name of ["heartbeat", "draft", "events"]) server.heal(name);
+      await room.until(async () => !(await lost.isVisible()), 2 * MINUTE, "the notice stays");
+      await places("connection back");
+      assert((await room.code()).includes("typed on this computer"));
+    },
+  })),
   {
     name: "a second screen during the exam",
     async run(open) {

@@ -44,11 +44,19 @@ export function WorkspaceResizeHandle({
       const code = container.querySelector(".cm-editor");
       // Reserve three spacing-10 units of code, in addition to the editor's
       // measured toolbars and notices. Output can never consume that space.
+      // The room's notices are left out: they go again, and the height of the
+      // output that the student chose would stay changed.
       const minimumCode =
         parseFloat(getComputedStyle(container).getPropertyValue("--spacing-10")) * 3 || 120;
+      const passing = editor?.querySelector("[data-room-notices]");
       const chrome =
         editor && code
-          ? Math.max(0, editor.getBoundingClientRect().height - code.getBoundingClientRect().height)
+          ? Math.max(
+              0,
+              editor.getBoundingClientRect().height -
+                code.getBoundingClientRect().height -
+                (passing?.getBoundingClientRect().height ?? 0)
+            )
           : 0;
       const output = container.querySelector(".contest-terminal-panel");
       const floor =

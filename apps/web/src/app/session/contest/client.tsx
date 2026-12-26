@@ -6855,97 +6855,6 @@ export default function ContestPageClient() {
                     background: "var(--color-background-body)",
                   }}
                 >
-                  <LazyMotion features={domAnimation} strict>
-                    <AnimatePresence initial={false}>
-                      {showRecoveryBanner && (
-                        <RecoveryBannerRegion
-                          key={`recovery-${currentQId}`}
-                          gap={0}
-                          initial={false}
-                          exit={{ height: 0, opacity: 0 }}
-                          transition={{
-                            height: { duration: reduceMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] },
-                            opacity: { duration: reduceMotion ? 0 : 0.12 },
-                          }}
-                          style={{ overflow: "hidden", flexShrink: 0 }}
-                        >
-                          <Banner
-                            status="info"
-                            container="section"
-                            title="Draft restored from this device"
-                            description={`Review the recovered code. ${activeDraftStatus.confirmed ? "It is saved on this device." : "Your latest changes are not yet saved on this device."}`}
-                            isDismissable
-                            onDismiss={() =>
-                              setDismissedRecoveryQuestions((prev) => [...prev, currentQId])
-                            }
-                          />
-                        </RecoveryBannerRegion>
-                      )}
-                    </AnimatePresence>
-                  </LazyMotion>
-                  {keptDrafts[currentQId] && (
-                    <KeptDraftNotice
-                      onRestore={() => restoreKeptDraft(currentQId)}
-                      onDismiss={() => dismissKeptDraft(currentQId)}
-                      hidden={hiddenKeptNotices[currentQId] === keptDrafts[currentQId]}
-                      onHide={() =>
-                        setHiddenKeptNotices((hidden) => ({
-                          ...hidden,
-                          [currentQId]: keptDrafts[currentQId],
-                        }))
-                      }
-                      onShow={() =>
-                        setHiddenKeptNotices((hidden) => ({ ...hidden, [currentQId]: undefined }))
-                      }
-                      onlyInMemory={heldDraftsRef.current.has(currentQId)}
-                      restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}
-                      listFull={keptDrafts[currentQId]?.listFull === true}
-                      more={keptDrafts[currentQId]?.more ?? 0}
-                      droppedOldest={keptDrafts[currentQId]?.droppedOldest === true}
-                      locked={editorLocked}
-                    />
-                  )}
-                  {earlierCodeUnread && (
-                    <Banner
-                      status="warning"
-                      container="section"
-                      title="Earlier code has not been checked yet"
-                      description="The exam server did not say whether you wrote code on another computer. We keep asking, and will offer it here. You can write meanwhile: nothing of it is overwritten."
-                      role="status"
-                    />
-                  )}
-                  {!networkOverlayActive && (!browserOnline || connection !== "online") && (
-                    <Banner
-                      status="warning"
-                      container="section"
-                      title="Reconnecting to the exam server"
-                      description={connectionDraftAssurance(unsavedOnDevice.length === 0, bellRung)}
-                      role="status"
-                      endContent={
-                        <Button
-                          label="Check again"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => retryBeatRef.current()}
-                        />
-                      }
-                    />
-                  )}
-                  {activeUnsavedOnDevice && (
-                    <Banner
-                      status="error"
-                      container="section"
-                      title="Your code is not saved"
-                      description={`This device refused to store your draft (storage full or blocked). Your code is still in the editor: do not reload or close this window. Saving is retried on every change.${Object.keys(keptDrafts).length ? " Discarding kept copies of your code frees space on this device." : ""}`}
-                    />
-                  )}
-                  {classic.mode && !editorLocked && (
-                    <SubmitReminder
-                      clock={clock}
-                      announceAtStart={classic.confirmed}
-                      notSubmitted={notSubmitted}
-                    />
-                  )}
                   <EditorPanel
                     diagnosticNavigation={diagnosticNavigation}
                     editorFiles={editorFiles}
@@ -6989,7 +6898,105 @@ export default function ContestPageClient() {
                     onAddFile={addSourceFile}
                     onRemoveFile={removeSourceFile}
                     onSetEntrypoint={setSourceEntrypoint}
-                  />
+                  >
+                    <LazyMotion features={domAnimation} strict>
+                      <AnimatePresence initial={false}>
+                        {showRecoveryBanner && (
+                          <RecoveryBannerRegion
+                            key={`recovery-${currentQId}`}
+                            gap={0}
+                            initial={false}
+                            exit={{ height: 0, opacity: 0 }}
+                            transition={{
+                              height: {
+                                duration: reduceMotion ? 0 : 0.2,
+                                ease: [0.22, 1, 0.36, 1],
+                              },
+                              opacity: { duration: reduceMotion ? 0 : 0.12 },
+                            }}
+                            style={{ overflow: "hidden", flexShrink: 0 }}
+                          >
+                            <Banner
+                              status="info"
+                              container="section"
+                              title="Draft restored from this device"
+                              description={`Review the recovered code. ${activeDraftStatus.confirmed ? "It is saved on this device." : "Your latest changes are not yet saved on this device."}`}
+                              isDismissable
+                              onDismiss={() =>
+                                setDismissedRecoveryQuestions((prev) => [...prev, currentQId])
+                              }
+                            />
+                          </RecoveryBannerRegion>
+                        )}
+                      </AnimatePresence>
+                    </LazyMotion>
+                    {keptDrafts[currentQId] && (
+                      <KeptDraftNotice
+                        onRestore={() => restoreKeptDraft(currentQId)}
+                        onDismiss={() => dismissKeptDraft(currentQId)}
+                        hidden={hiddenKeptNotices[currentQId] === keptDrafts[currentQId]}
+                        onHide={() =>
+                          setHiddenKeptNotices((hidden) => ({
+                            ...hidden,
+                            [currentQId]: keptDrafts[currentQId],
+                          }))
+                        }
+                        onShow={() =>
+                          setHiddenKeptNotices((hidden) => ({ ...hidden, [currentQId]: undefined }))
+                        }
+                        onlyInMemory={heldDraftsRef.current.has(currentQId)}
+                        restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}
+                        listFull={keptDrafts[currentQId]?.listFull === true}
+                        more={keptDrafts[currentQId]?.more ?? 0}
+                        droppedOldest={keptDrafts[currentQId]?.droppedOldest === true}
+                        locked={editorLocked}
+                      />
+                    )}
+                    {earlierCodeUnread && (
+                      <Banner
+                        status="warning"
+                        container="section"
+                        title="Earlier code has not been checked yet"
+                        description="The exam server did not say whether you wrote code on another computer. We keep asking, and will offer it here. You can write meanwhile: nothing of it is overwritten."
+                        role="status"
+                      />
+                    )}
+                    {!networkOverlayActive && (!browserOnline || connection !== "online") && (
+                      <Banner
+                        status="warning"
+                        container="section"
+                        title="Reconnecting to the exam server"
+                        description={connectionDraftAssurance(
+                          unsavedOnDevice.length === 0,
+                          bellRung
+                        )}
+                        role="status"
+                        endContent={
+                          <Button
+                            label="Check again"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => retryBeatRef.current()}
+                          />
+                        }
+                      />
+                    )}
+                    {activeUnsavedOnDevice && (
+                      <Banner
+                        status="error"
+                        container="section"
+                        title="Your code is not saved"
+                        description={`This device refused to store your draft (storage full or blocked). Your code is still in the editor: do not reload or close this window. Saving is retried on every change.${Object.keys(keptDrafts).length ? " Discarding kept copies of your code frees space on this device." : ""}`}
+                      />
+                    )}
+                    {classic.mode && !editorLocked && (
+                      <SubmitReminder
+                        clock={clock}
+                        announceAtStart={classic.confirmed}
+                        notSubmitted={notSubmitted}
+                      />
+                    )}
+                  </EditorPanel>
                   {!terminalCollapsed && (
                     <WorkspaceResizeHandle
                       direction="vertical"

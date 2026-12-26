@@ -41,12 +41,37 @@ test("after the end, code that this device refused is still told and never calle
 test("the banner about a lost connection knows that the contest has ended", () => {
   const title = clientSource.indexOf('title="Reconnecting to the exam server"');
   assert.ok(title > 0);
-  const banner = clientSource.slice(title, clientSource.indexOf("<EditorPanel", title));
+  const banner = clientSource.slice(title, clientSource.indexOf("</EditorPanel>", title));
   assert.match(
     banner,
-    /^[^<]*description=\{connectionDraftAssurance\(unsavedOnDevice\.length === 0, bellRung\)\}/
+    /^[^<]*description=\{connectionDraftAssurance\(\s*unsavedOnDevice\.length === 0,\s*bellRung\s*\)\}/
   );
   assert.match(banner, /label="Check again"/);
+});
+// Above the toolbar they moved Run and Submit by their height when they came and went.
+test("the notices about the code stand below the toolbar, above the editor", () => {
+  const panel = readFileSync(new URL("./components/EditorPanel.tsx", import.meta.url), "utf8");
+  const slot = panel.indexOf("{children}");
+  assert.ok(slot > panel.indexOf('aria-label="Workspace files"'));
+  assert.ok(slot > panel.indexOf("for scoring`") && slot < panel.indexOf("<EditorPane\n"));
+  // The output panel does not shrink for them: it would stay small when they are gone.
+  assert.match(panel, /<div data-room-notices[^>]*>\s*\{children\}\s*<\/div>/);
+  const handle = new URL("./components/WorkspaceResizeHandle.tsx", import.meta.url);
+  assert.match(readFileSync(handle, "utf8"), /querySelector\("\[data-room-notices\]"\)/);
+  const start = clientSource.indexOf("<EditorPanel\n");
+  const inside = clientSource.slice(start, clientSource.indexOf("</EditorPanel>", start));
+  const outside = clientSource.replace(inside, "");
+  for (const notice of [
+    'title="Draft restored from this device"',
+    "<KeptDraftNotice",
+    'title="Earlier code has not been checked yet"',
+    'title="Reconnecting to the exam server"',
+    'title="Your code is not saved"',
+    "<SubmitReminder",
+  ]) {
+    assert.ok(inside.includes(notice), notice);
+    assert.ok(!outside.includes(notice), `${notice} outside`);
+  }
 });
 // Drafts no longer go to the server, so there is no in-flight or failed state
 // to describe: the write is a synchronous localStorage put on every change.
