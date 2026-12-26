@@ -11,6 +11,16 @@ const DOWNLOADS = "https://github.com/Algorithms-Mathematics-Society/ams-access/
  */
 const PUBLISHED = [
   {
+    version: "6.1.2",
+    nsis: "619b175a90480a3a44b6270623a3c8dd529525022d90acef53b6c407fb6910d2",
+    msi: "feae1be104cf911d6c1d8dfcd4625f557dcbca0913f72d0d4dce2690b6674154",
+  },
+  {
+    version: "6.1.1",
+    nsis: "b80d3448de8f535e46e786d78f22841a53aa2bd57e08aab8118d894ba9333675",
+    msi: "22c3c84b338ab769166c919fb80cf588fab1c8a9ad935aaf1dc3c99be9757723",
+  },
+  {
     version: "6.1.0",
     nsis: "4544bb65b3ffb6da031bf031bac3697db8cbcd24782b855e5e7007dd4b435bcf",
     msi: "f5e55d83e89b449637f8be0b7a4a79fe2e49e91d5594560fb371cb829b46095c",
@@ -33,15 +43,15 @@ const FILE_NAMES = {
 };
 
 /**
- * The releases to upgrade from: the newest older one, and before the next
+ * The releases to upgrade from: the newest older ones, and before the next
  * version bump also the one with this same number, which testers of a branch
  * install over.
  */
-export function upgradeBases(current, published = PUBLISHED) {
+export function upgradeBases(current, published = PUBLISHED, count = 1) {
   const same = published.filter(({ version }) => compareVersions(version, current) === 0);
   const older = published.filter(({ version }) => compareVersions(version, current) < 0);
   if (older.length === 0) throw new Error(`no published release is older than ${current}`);
-  return [...same, older[0]];
+  return [...same, ...older.slice(0, count)];
 }
 
 export async function downloadInstaller(release, kind, folder) {

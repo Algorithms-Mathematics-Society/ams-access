@@ -8,7 +8,19 @@ name: Linux lab
 on:
   schedule:
     - cron: "17 21 * * *"
+  # With the three values below only the last four jobs run: they test the Windows and
+  # macOS files of a draft, the very ones that people will download.
   workflow_dispatch:
+    inputs:
+      release_run:
+        description: Number of the release run that built the draft
+        type: string
+      ci_run:
+        description: Number of the CI run of the same commit on main, for its test programs
+        type: string
+      draft_digests:
+        description: Names and digests of the files in the draft, as JSON
+        type: string
 
 permissions:
   contents: read
@@ -19,6 +31,7 @@ concurrency:
 
 jobs:
   app:
+    if: ${{ !inputs.release_run }}
     runs-on: ubuntu-24.04
     name: Linux app in the lab
     timeout-minutes: 300
@@ -71,6 +84,7 @@ jobs:
           retention-days: 7
 
   gnome:
+    if: ${{ !inputs.release_run }}
     runs-on: ubuntu-24.04
     name: Exam on a GNOME desktop
     timeout-minutes: 90
@@ -88,3 +102,266 @@ jobs:
 
       - name: The overview is closed and the exam comes back to the front
         run: scripts/system-tests/gnome-overview/lab.sh
+
+  # The files come from the release run and not from the draft: reading a draft needs the
+  # right to change it. The digests of the draft, which its owner can see, tie the two.
+  # Each part runs also when the one before has failed.
+  draft-windows-installers:
+    if: ${{ inputs.release_run }}
+    runs-on: windows-latest
+    name: Draft files (Windows installers)
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Download what the release run built
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files-x86_64-pc-windows-msvc
+          path: from-release
+          run-id: ${{ inputs.release_run }}
+          github-token: ${{ github.token }}
+
+      - name: Download the test program of CI
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-test-program
+          path: test-program
+          run-id: ${{ inputs.ci_run }}
+          github-token: ${{ github.token }}
+
+      - name: Compare the files with the checksums and the draft
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence/files
+          DRAFT_DIGESTS: ${{ inputs.draft_digests }}
+        run: node scripts/system-tests/draft/files.mjs from-release draft x86_64-pc-windows-msvc
+
+      - name: Install, upgrade, go back and remove
+        if: ${{ !cancelled() }}
+        timeout-minutes: 23
+        shell: bash
+        env:
+          SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence/installers
+        run: node scripts/system-tests/windows/installers.mjs draft/*-setup.exe draft/*.msi test-program/ams-access.exe
+
+      - name: Keep the evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: draft-evidence-windows-installers
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+
+  draft-windows-app:
+    if: ${{ inputs.release_run }}
+    runs-on: windows-latest
+    name: Draft files (Windows app)
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Download what the release run built
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files-x86_64-pc-windows-msvc
+          path: from-release
+          run-id: ${{ inputs.release_run }}
+          github-token: ${{ github.token }}
+
+      - name: Download the test program of CI
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-test-program
+          path: test-program
+          run-id: ${{ inputs.ci_run }}
+          github-token: ${{ github.token }}
+
+      - name: Compare the files with the checksums and the draft
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence/files
+          DRAFT_DIGESTS: ${{ inputs.draft_digests }}
+        run: node scripts/system-tests/draft/files.mjs from-release draft x86_64-pc-windows-msvc
+
+      - name: Install, start, lock, crash, recover and close the app
+        if: ${{ !cancelled() }}
+        timeout-minutes: 13
+        shell: bash
+        env:
+          SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence/app
+        run: node scripts/system-tests/windows/app.mjs draft/*-setup.exe test-program/ams-access.exe
+
+      - name: Keep the evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: draft-evidence-windows-app
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+
+  # One Mac for everything, because GitHub has few.
+  draft-macos:
+    if: ${{ inputs.release_run }}
+    runs-on: macos-latest
+    name: Draft files (macOS)
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Download what the release run built
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-files-*-apple-darwin
+          path: from-release
+          run-id: ${{ inputs.release_run }}
+          github-token: ${{ github.token }}
+
+      - name: Download the test app of CI
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-apps
+          path: test-app
+          run-id: ${{ inputs.ci_run }}
+          github-token: ${{ github.token }}
+
+      - name: Compare the files with the checksums and the draft
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence/files
+          DRAFT_DIGESTS: ${{ inputs.draft_digests }}
+        run: node scripts/system-tests/draft/files.mjs from-release draft aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Open both disk images and ask macOS about them
+        if: ${{ !cancelled() }}
+        timeout-minutes: 11
+        shell: bash
+        env:
+          SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence/mac-files
+        run: node scripts/system-tests/draft/mac-files.mjs draft
+
+      - name: Unpack the test app
+        if: ${{ !cancelled() }}
+        run: tar -xzf test-app/test-app.tar.gz -C test-app
+
+      # The app asks for the camera when it starts. macOS puts that question to
+      # the program that started the app, here the runner's own service, and
+      # nobody can answer it. While it is open, no pointer reaches the exam.
+      # The runner image has already allowed that service other things: copy that.
+      # A copy that the app opened itself asks under its own name.
+      - name: Answer the camera question for the runner
+        if: ${{ !cancelled() }}
+        run: |
+          user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          columns="client_type, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, flags"
+          sudo sqlite3 "$user" "
+            ATTACH '/Library/Application Support/com.apple.TCC/TCC.db' AS system;
+            INSERT OR REPLACE INTO main.access (service, client, auth_value, $columns)
+              SELECT 'kTCCServiceCamera', client, 2, $columns FROM (
+                SELECT * FROM system.access WHERE client LIKE '%hosted-compute-agent%'
+                UNION ALL SELECT * FROM main.access WHERE client LIKE '%hosted-compute-agent%')
+              GROUP BY client;
+            INSERT OR REPLACE INTO main.access
+              (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags)
+              VALUES ('kTCCServiceCamera', 'com.ams.access', 0, 2, 3, 1, 'UNUSED', 0);
+            SELECT service, client, auth_value FROM main.access WHERE service = 'kTCCServiceCamera';"
+          sudo killall tccd || true
+
+      - name: Start, lock, crash, relaunch and quit the app
+        if: ${{ !cancelled() }}
+        timeout-minutes: 18
+        shell: bash
+        env:
+          SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence/app
+        run: node scripts/system-tests/macos/app.mjs draft/*_aarch64.dmg "test-app/AMS Access.app"
+
+      - name: Keep the evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: draft-evidence-macos
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+
+  draft-result:
+    needs: [draft-windows-installers, draft-windows-app, draft-macos]
+    if: ${{ always() && inputs.release_run }}
+    runs-on: ubuntu-22.04
+    name: Draft files (every check)
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      # Nothing to download is a result as well: the next step says why.
+      - name: Download the evidence of the other jobs
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: draft-evidence-*
+          path: evidence
+
+      - name: List every check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUN: ${{ inputs.release_run }}
+          CI_RUN: ${{ inputs.ci_run }}
+        run: node scripts/system-tests/draft/result.mjs evidence

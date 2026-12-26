@@ -45,7 +45,8 @@ const KEPT = { key: "ams-system-test", value: "written before the upgrade" };
 const version = workspaceVersion();
 const [setup, msi, testProgram] = process.argv.slice(2);
 const built = { nsis: setup, msi };
-const bases = upgradeBases(version);
+// Two: also people who skipped the last release.
+const bases = upgradeBases(version, undefined, 2);
 
 const plan = {};
 for (const kind of ["nsis", "msi"]) {
@@ -64,6 +65,12 @@ for (const kind of ["nsis", "msi"]) {
     plan[`${step}.keeps-data`] = `${kind}: the new app starts and the stored value is still there`;
     plan[`${step}.removes`] = `${kind}: removal leaves no program, entry, shortcut or autostart`;
   }
+  const step = `${kind}.back-to-${bases[0].version}`;
+  plan[`${step}.whole`] =
+    `${kind}: the public ${bases[0].version} over the new one replaces it or is refused, nothing between`;
+  plan[`${step}.keeps-data`] = `${kind}: what is installed then starts, and the value is there`;
+  plan[`${step}.returns`] = `${kind}: the new one installs over that again and starts`;
+  plan[`${step}.removes`] = `${kind}: removal leaves no program, entry, shortcut or autostart`;
 }
 
 await runSuite({
@@ -163,6 +170,33 @@ await runSuite({
         });
         await removes(`${step}.removes`);
       }
+
+      // tauri.conf.json leaves allowDowngrades at its default, which is yes.
+      const step = `${kind}.back-to-${bases[0].version}`;
+      await checks.run(`${step}.whole`, async () => {
+        await install(kind, built[kind]);
+        await withProbe(() => channel.store(KEPT.key, KEPT.value));
+        const older = await downloadInstaller(bases[0], kind, downloads);
+        const refusal = await install(kind, older).then(
+          () => null,
+          (error) => error.message
+        );
+        const [{ version: now }] = (await installedState()).entries;
+        expect([version, bases[0].version].includes(now), `listed as ${now}`);
+        return { now, refusal, ...(await expectInstalled(kind, now)) };
+      });
+      await checks.run(`${step}.keeps-data`, async () => {
+        await startAndClose();
+        const kept = await withProbe(() => channel.recall(KEPT.key));
+        expect(kept === KEPT.value, `the stored value is now ${kept}`);
+      });
+      await checks.run(`${step}.returns`, async () => {
+        await install(kind, built[kind]);
+        const seen = await expectInstalled(kind, version);
+        await startAndClose();
+        return seen;
+      });
+      await removes(`${step}.removes`);
     }
   },
 });
