@@ -464,7 +464,7 @@ def scenario_page_process_ends_in_the_exam(bench):
         until_loaded_after(loads)
     with bench.step("and if that ends as well, the notice is there again"):
         loads = end_the_page()
-        until(desktop.page_pids, "the notice")
+        until(desktop.page_pids, "the notice", 5)  # At once: a dead picture was there.
         time.sleep(3)
         assert page_loads() == loads, "the exam was opened by itself"
         bench.desktop.screenshot(bench.folder / "notice-again.png")
@@ -473,7 +473,8 @@ def scenario_page_process_ends_in_the_exam(bench):
     bench.check("the submission counts once", [len(sent) for sent in report["submissions"].values()], [1])
     ends = [e["evidence"] for e in report["events"] if e["kind"] == "presence_monitor_unavailable"]
     told = [(one.get("cause"), one.get("reason"), one.get("count")) for one in ends]
-    bench.check("the server hears of four, not of each notice", told, [("exam_page_restarted", "crashed", n) for n in (1, 2, 3, 4)])
+    # Four, then two notices that say nothing new, then the page that was opened again.
+    bench.check("the server hears of each end of the exam page", told, [("exam_page_restarted", "crashed", n) for n in (1, 2, 3, 4, 4)])
 
 
 def scenario_page_process_ends_before_the_server_knows(bench):

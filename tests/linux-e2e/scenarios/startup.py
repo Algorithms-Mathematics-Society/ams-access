@@ -1,6 +1,7 @@
 """Starting, starting twice, and closing the app."""
 
 import threading
+import time
 
 from e2e import candidate, desktop, network
 from e2e.waiting import until
@@ -61,6 +62,24 @@ def scenario_page_process_ends_on_home(bench):
         desktop.kill_page()
         until(lambda: contests_asked() > before, "Home to ask for the contests")
     bench.check("nothing is locked", desktop.app_window()["state"], [])
+
+
+def scenario_page_process_ends_with_nowhere_to_write(bench):
+    """On a full disk the app cannot say what happened, and has to load the page anyway."""
+
+    def opened():
+        asked = [request["path"] for request in network.exam_server()["requests"]]
+        return asked.count("/client/version")
+
+    with bench.step("the app is open, and what it writes gets nowhere"):
+        bench.desktop.spawn("full", "bash", "-c", f"exec {desktop.APP} 2>/dev/full")
+        until(opened, "the sign-in screen", 60)
+        time.sleep(3)
+        app, before = desktop.app_pids(), opened()
+    with bench.step("the page's process ends, and the page is there again"):
+        desktop.kill_page()
+        until(lambda: opened() > before, "the sign-in screen")
+    bench.check("the app has not ended", desktop.app_pids(), app)
 
 
 # The face and phone checks call WebAssembly functions with many arguments while the

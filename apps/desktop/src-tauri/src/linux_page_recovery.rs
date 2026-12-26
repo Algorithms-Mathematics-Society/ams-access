@@ -5,11 +5,15 @@
 //! keeps the last picture, full screen and locked, and nothing in it answers any more.
 //! The lockdown belongs to this process and goes on, so the page is loaded again where
 //! it was: the exam then finds its session and the code that was kept on this computer.
+use std::cell::{Cell, RefCell};
+use std::io::Write;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::glib;
 use webkit2gtk::{
-    BackForwardListExt, BackForwardListItemExt, WebProcessTerminationReason, WebViewExt,
+    BackForwardListExt, BackForwardListItemExt, LoadEvent, WebProcessTerminationReason, WebViewExt,
 };
 
 /// Older endings no longer count.
@@ -34,17 +38,37 @@ struct Next {
     tell: bool,
 }
 
+/// What the window shows. The notice has the address of the page, so that does not
+/// tell them apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum View {
+    #[default]
+    Page,
+    /// Asked for, and not there yet.
+    NoticeToCome,
+    Notice,
+}
+
+impl View {
+    /// A new document takes the place of the one before.
+    fn committed(self) -> Self {
+        match self {
+            Self::NoticeToCome => Self::Notice,
+            Self::Notice | Self::Page => Self::Page,
+        }
+    }
+}
+
 /// The latest endings, as many as decide what follows the next one.
 #[derive(Default)]
 struct Endings {
     latest: Vec<Instant>,
-    /// The last one led to the notice.
-    noticed: bool,
 }
 
 impl Endings {
-    /// Counts one more. Returns how many there were lately, and what follows.
-    fn add(&mut self, now: Instant) -> (usize, Next) {
+    /// Counts one more, of what `view` says. Returns how many there were lately, and
+    /// what follows.
+    fn add(&mut self, now: Instant, view: View) -> (usize, Next) {
         self.latest
             .retain(|then| now.duration_since(*then) < MEMORY);
         self.latest.push(now);
@@ -53,12 +77,11 @@ impl Endings {
         if notice {
             self.latest.remove(0);
         }
-        let again = notice && self.noticed;
-        self.noticed = notice;
+        let again = notice && view != View::Page;
         let wait = if again {
             WAITS[WAITS.len() - 1]
         } else if notice {
-            // It replaces a dead picture, so the first one comes at once.
+            // It takes the place of a dead picture of the page, so it comes at once.
             WAITS[0]
         } else {
             WAITS[count - 1]
@@ -112,35 +135,65 @@ fn address(webview: &webkit2gtk::WebView) -> Option<glib::GString> {
     webview.back_forward_list()?.current_item()?.uri()
 }
 
+/// GTK calls the functions below from C, and a panic that got there would end the app.
+/// What comes after a step that failed is still done.
+fn guarded(step: impl FnOnce()) {
+    let _ = catch_unwind(AssertUnwindSafe(step));
+}
+
 /// `ended` hears of each ending that is news: its reason, how many there were lately,
 /// and whether the page is loaded again by itself.
 pub(crate) fn load_again_when_the_page_ends(
     webview: &webkit2gtk::WebView,
     ended: impl Fn(&'static str, usize, bool) + 'static,
 ) {
-    let endings = std::cell::RefCell::new(Endings::default());
-    webview.connect_web_process_terminated(move |webview, reason| {
-        let (count, next) = endings.borrow_mut().add(Instant::now());
-        let reason = reason_name(reason);
-        eprintln!("AMS Access: the process of the page ended ({reason}), {count} lately: {next:?}");
-        if next.tell {
-            ended(reason, count, !next.notice);
+    let view = Rc::new(Cell::new(View::Page));
+    let shown = view.clone();
+    webview.connect_load_changed(move |_, event| {
+        if event == LoadEvent::Committed {
+            shown.set(shown.get().committed());
         }
-        let webview = glib::object::ObjectExt::downgrade(webview);
-        glib::timeout_add_local_once(next.wait, move || {
-            let Some(webview) = webview.upgrade() else {
-                return;
-            };
-            match address(&webview) {
-                Some(address) if next.notice => {
-                    // With the address as its base, or the app's own rule about where
-                    // the window may go refuses it.
-                    webview.load_alternate_html(&notice(&address), &address, Some(&address));
-                }
-                _ => webview.reload(),
+    });
+    let endings = RefCell::new(Endings::default());
+    webview.connect_web_process_terminated(move |webview, reason| {
+        guarded(|| {
+            let (count, next) = endings.borrow_mut().add(Instant::now(), view.get());
+            let reason = reason_name(reason);
+            // Not eprintln!, which panics where nothing more can be written.
+            let _ = writeln!(
+                std::io::stderr(),
+                "AMS Access: the process of the page ended ({reason}), {count} lately: {next:?}"
+            );
+            if next.tell {
+                guarded(|| ended(reason, count, !next.notice));
             }
+            let webview = glib::object::ObjectExt::downgrade(webview);
+            let view = view.clone();
+            glib::timeout_add_local_once(next.wait, move || {
+                guarded(|| {
+                    if let Some(webview) = webview.upgrade() {
+                        view.set(load(&webview, next.notice));
+                    }
+                });
+            });
         });
     });
+}
+
+/// Returns what the window will show.
+fn load(webview: &webkit2gtk::WebView, wants_notice: bool) -> View {
+    match address(webview) {
+        Some(address) if wants_notice => {
+            // With the address as its base, or the app's own rule about where the
+            // window may go refuses it.
+            webview.load_alternate_html(&notice(&address), &address, Some(&address));
+            View::NoticeToCome
+        }
+        _ => {
+            webview.reload();
+            View::Page
+        }
+    }
 }
 
 #[cfg(test)]
@@ -149,8 +202,17 @@ mod tests {
 
     /// What follows each ending, one every `every` seconds.
     fn after(endings: &mut Endings, start: Instant, every: u64, times: u64) -> Vec<(usize, Next)> {
+        let mut view = View::Page;
         (0..times)
-            .map(|n| endings.add(start + Duration::from_secs(n * every)))
+            .map(|n| {
+                let (count, next) = endings.add(start + Duration::from_secs(n * every), view);
+                view = if next.notice {
+                    View::Notice
+                } else {
+                    View::Page
+                };
+                (count, next)
+            })
             .collect()
     }
 
@@ -192,9 +254,44 @@ mod tests {
             assert_eq!((*count, *next), (4, slow));
         }
         assert!(endings.latest.len() < 4, "the list grows");
+    }
+
+    #[test]
+    fn the_page_that_was_opened_from_the_notice_and_ends_is_told_and_replaced_at_once() {
+        let (mut endings, start) = (Endings::default(), Instant::now());
+        after(&mut endings, start, 10, 5);
         // "Open the page again", and another ending some minutes later.
-        let (_, next) = endings.add(start + Duration::from_secs(1990 + 300));
-        assert!(next.notice);
+        let (count, next) = endings.add(start + Duration::from_secs(300), View::Page);
+        let at_once = Next {
+            wait: WAITS[0],
+            notice: true,
+            tell: true,
+        };
+        assert_eq!((count, next), (4, at_once));
+    }
+
+    #[test]
+    fn the_window_shows_the_notice_until_another_page_is_there() {
+        // The page that is loaded at the start, and each one loaded again.
+        assert_eq!(View::Page.committed(), View::Page);
+        // The notice comes, and its button opens the page.
+        let notice = View::NoticeToCome.committed();
+        assert_eq!(notice, View::Notice);
+        assert_eq!(notice.committed(), View::Page);
+        // One that ends before it is there is a notice that ended.
+        let (mut endings, start) = (Endings::default(), Instant::now());
+        after(&mut endings, start, 1, 4);
+        assert!(!endings.add(start, View::NoticeToCome).1.tell);
+    }
+
+    #[test]
+    fn a_step_that_panics_does_not_stop_the_next_one() {
+        let done = Cell::new(false);
+        guarded(|| {
+            guarded(|| panic!("a step of the test that fails on purpose"));
+            done.set(true);
+        });
+        assert!(done.get());
     }
 
     #[test]
