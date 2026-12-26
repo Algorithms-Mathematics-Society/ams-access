@@ -289,6 +289,8 @@ export const ReferencePanel = memo(function ReferencePanel({
   // Search defaults to the module on screen; "all" widens it to the whole library.
   const [scope, setScope] = useState<"module" | "all">("module");
   const { theme } = useTheme();
+  // For a page that arrives after the theme was changed.
+  const themeRef = useRef(theme);
   const selectedLibrary = libraries.find((library) => library.id === book);
   const libraryHomePath = selectedLibrary?.home ?? null;
   const showingLibraryIndex = libraryHomePath !== null && path === libraryHomePath;
@@ -357,7 +359,7 @@ export const ReferencePanel = memo(function ReferencePanel({
         if (styledFor.current !== kind) {
           shadowRef.current.innerHTML =
             `${links}<style>${THEME_CSS}</style>` +
-            `<div class="cppref-page" data-theme="${theme}"></div>`;
+            `<div class="cppref-page" data-theme="${themeRef.current}"></div>`;
           styledFor.current = kind;
         }
         shadowRef.current.querySelector(".cppref-page")!.innerHTML = referenceContent(html, path);
@@ -376,12 +378,12 @@ export const ReferencePanel = memo(function ReferencePanel({
     return () => {
       cancelled = true;
     };
-    // `theme` is deliberately absent: flipping it must not refetch and
-    // re-scroll the page, so the effect below just re-labels the wrapper.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // The theme must not refetch and re-scroll the page: a page that is there
+    // is re-labelled by the effect below, a new one takes `themeRef`.
   }, [path, reload, book, selectedLibrary?.home]);
 
   useEffect(() => {
+    themeRef.current = theme;
     shadowRef.current?.querySelector(".cppref-page")?.setAttribute("data-theme", theme);
   }, [theme]);
 

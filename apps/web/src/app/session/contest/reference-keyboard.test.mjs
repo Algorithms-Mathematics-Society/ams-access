@@ -158,13 +158,13 @@ test("the reference puts its style sheets in once per book, not once per page", 
   const visit = async (book, path, home) => {
     new Function(
       ...["book", "path", "selectedLibrary", "shadowRef", "styledFor", "hostRef", "scrollRef"],
-      ...["setStatus", "setPath", "theme", "readPage", "readBoostPage", "loadBoostIndex"],
+      ...["setStatus", "setPath", "themeRef", "readPage", "readBoostPage", "loadBoostIndex"],
       ...["referenceContent", "STYLESHEETS", "THEME_CSS"],
       `${js}; effect();`
     )(
       ...[book, path, { home }, shadowRef, styledFor],
       ...[{ current: { attachShadow: () => shadow } }, { current: { scrollTo() {} } }],
-      ...[(s) => assert.notEqual(s.kind, "error", s.message), () => {}, "dark"],
+      ...[(s) => assert.notEqual(s.kind, "error", s.message), () => {}, { current: "dark" }],
       ...[async (p) => ({ path: p, html: p }), async (p) => ({ path: p, html: p }), async () => {}],
       ...[(html) => `clean:${html}`, ["a.css", "b.css"], "theme"]
     );
@@ -183,4 +183,74 @@ test("the reference puts its style sheets in once per book, not once per page", 
   await visit("cpp", "one");
   assert.equal(shells.length, 3);
   assert.equal(page.innerHTML, "clean:one");
+});
+
+test("a page put in after the theme was changed has the present theme", async () => {
+  const effects = [];
+  (function find(node) {
+    if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect") {
+      const text = node.arguments[0].getText(ast);
+      if (text.includes("referenceContent(") || text.includes('"data-theme", theme'))
+        effects.push(text);
+    }
+    ts.forEachChild(node, find);
+  })(ast);
+  assert.equal(effects.length, 2);
+  const [open, relabel] = effects.map(
+    (text) =>
+      ts.transpileModule(`const effect = ${text};`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022 },
+      }).outputText
+  );
+  let page = null;
+  const label = () => page.theme;
+  const shadow = {
+    set innerHTML(html) {
+      const theme = html.match(/data-theme="(\w+)"/)?.[1];
+      page = { theme, innerHTML: "", setAttribute: (_name, value) => (page.theme = value) };
+    },
+    querySelector: () => page,
+  };
+  const kept = {
+    shadowRef: { current: null },
+    styledFor: { current: null },
+    themeRef: { current: "light" },
+    hostRef: { current: { attachShadow: () => shadow } },
+    scrollRef: { current: { scrollTo() {} } },
+  };
+  const reads = [];
+  const read = (path) =>
+    new Promise((resolve) => reads.push(() => resolve({ path, html: `text of ${path}` })));
+  const effect = (js, theme, book, path) => {
+    const scope = {
+      ...kept,
+      ...{ theme, book, path, selectedLibrary: {}, STYLESHEETS: [], THEME_CSS: "" },
+      ...{ readPage: read, readBoostPage: read, loadBoostIndex: async () => {} },
+      ...{ referenceContent: (html) => html, setPath() {} },
+      setStatus: (status) => assert.notEqual(status.kind, "error", status.message),
+    };
+    new Function(...Object.keys(scope), `${js}; effect();`)(...Object.values(scope));
+  };
+  const settle = () => new Promise((done) => setImmediate(done));
+  const arrive = async () => {
+    await settle();
+    reads.shift()();
+    await settle();
+  };
+  // The first page, still being read when the theme changes: nothing to label yet.
+  effect(open, "light", "cpp", "one");
+  effect(relabel, "light");
+  effect(relabel, "dark");
+  await arrive();
+  assert.equal(page.innerHTML, "text of one");
+  assert.equal(label(), "dark");
+  // A second book, whose styles are put in new: changed back while it is read.
+  effect(open, "dark", "boost", "two");
+  effect(relabel, "light");
+  await arrive();
+  assert.equal(page.innerHTML, "text of two");
+  assert.equal(label(), "light");
+  // And a page that is there already follows at once.
+  effect(relabel, "dark");
+  assert.equal(label(), "dark");
 });
