@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { history, undo, undoDepth } from "@codemirror/commands";
+import { EditorState } from "@codemirror/state";
 
 const read = (name) => {
   const text = readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r\n", "\n");
@@ -229,37 +231,119 @@ test("a blocked paste names the problem on screen, not the one the room opened o
   assert.match(pane.text, /\{ problemId: \(\) => problemIdRef\.current \}/);
 });
 
-test("the list says Not saved for code this device does not hold, and only for that", () => {
-  const make = named(client, "questionStatusMap").initializer.arguments[0].getText(client);
-  const words = (over) => {
-    const map = run(`${js(`const make = ${make}`)}; return make();`, {
-      questions: [{ id: "A" }, { id: "B" }],
-      currentQId: "A",
-      submissionsByQuestion: {},
-      savedAnswers: {},
-      unsavedOnDevice: [],
-      hasUnsavedChanges: false,
-      ...over,
-    });
-    return [map.A.label, map.B.label];
+/** The effect that makes the editor, with a view that draws nothing. */
+function editor() {
+  const [effect] = all(
+    pane,
+    (n) =>
+      ts.isCallExpression(n) &&
+      n.expression.getText(pane) === "useEffect" &&
+      n.arguments[1]?.getText(pane) === "[activeQ, activeTab, extensions]"
+  );
+  assert.ok(effect);
+  const body = js(`make = ${effect.arguments[0].getText(pane)}`).replace(/;\s*$/, "");
+  const closed = [];
+  class View {
+    constructor({ state, scrollTo }) {
+      Object.assign(this, { state, scrollTo });
+      room.view = this;
+    }
+    dispatch = (...specs) => {
+      this.state = (specs[0].state ? specs[0] : this.state.update(...specs)).state;
+    };
+    scrollSnapshot() {
+      return `place in ${this.state.doc.toString()}`;
+    }
+    destroy() {
+      closed.push(this);
+    }
+  }
+  const scope = {
+    containerRef: { current: {} },
+    EditorView: View,
+    EditorState,
+    extensions: [history()],
+    viewRef: {},
+    documentTextRef: {},
+    keptStatesRef: { current: new Map() },
+    selectedLanguageRef: { current: "C++23" },
+    languageCompartment: { reconfigure: () => [] },
+    showPasteNoticeRef: { current() {} },
+    closeCompletion: (view) => (room.closedLists.push(view), false),
+    setEditorEscapeFocused() {},
+    make: null,
+    activeTab: "main.cpp",
   };
-  assert.deepEqual(words({}), ["Not started", "Not started"]);
-  assert.deepEqual(words({ hasUnsavedChanges: true }), ["Saved", "Not started"]);
-  assert.deepEqual(words({ hasUnsavedChanges: true, unsavedOnDevice: ["A"] }), [
-    "Not saved",
-    "Not started",
-  ]);
-  assert.deepEqual(words({ savedAnswers: { A: {}, B: {} }, unsavedOnDevice: ["B"] }), [
-    "Saved",
-    "Not saved",
-  ]);
-  // Also over a verdict: the newest code is not in that submission.
-  const submissionsByQuestion = { A: [{ status: "AC" }], B: [{ status: "QUEUED" }] };
-  assert.deepEqual(words({ submissionsByQuestion }), ["Accepted submission", "Attempted"]);
-  assert.deepEqual(words({ submissionsByQuestion, unsavedOnDevice: ["A", "B"] }), [
-    "Not saved",
-    "Not saved",
-  ]);
+  const room = {
+    view: null,
+    closedLists: [],
+    leave: () => {},
+    show(problemId, activeQ, currentCode) {
+      room.leave();
+      Object.assign(scope, { problemId, activeQ, currentCode, fileId: `${problemId}:main` });
+      run(body, scope);
+      room.leave = scope.make();
+    },
+    type(text) {
+      const at = room.view.state.doc.length;
+      room.view.dispatch({
+        changes: { from: at, insert: text },
+        selection: { anchor: at + text.length },
+        userEvent: "input.type",
+      });
+    },
+    text: () => room.view.state.doc.toString(),
+    undo: () => undo(room.view),
+  };
+  return room;
+}
+
+test("coming back to a problem brings its undo history, cursor and place", () => {
+  const room = editor();
+  room.show("A", 0, "int x;");
+  room.type("y");
+  room.show("B", 1, "other");
+  assert.equal(undoDepth(room.view.state), 0, "undo never reaches into another problem");
+  room.show("A", 0, "int x;y");
+  assert.equal(room.view.state.selection.main.head, 7);
+  assert.equal(room.view.scrollTo, "place in int x;y");
+  assert.equal(room.undo(), true);
+  assert.equal(room.text(), "int x;");
+  assert.equal(room.closedLists.length, 2, "an open list of suggestions stays behind");
+});
+
+test("code that changed elsewhere opens fresh: no old text, and no undo behind it", () => {
+  const room = editor();
+  room.show("A", 0, "first");
+  room.type(" second");
+  // A restored draft, a corrected paper, code from another computer.
+  for (const now of ["restored", "first", ""]) {
+    room.show("B", 1, "other");
+    room.show("A", 0, now);
+    assert.equal(room.text(), now);
+    assert.equal(undoDepth(room.view.state), 0);
+    assert.equal(room.view.scrollTo, undefined);
+    assert.equal(room.undo(), false);
+    assert.equal(room.text(), now);
+  }
+});
+
+test("an editor state that is used again gets the present theme, font, lock and language", () => {
+  const deps = all(
+    pane,
+    (n) => ts.isCallExpression(n) && n.expression.getText(pane) === "useEffect"
+  ).filter((n) => /Compartment\.reconfigure/.test(n.arguments[0].getText(pane)));
+  const of = (compartment) =>
+    deps
+      .filter((n) => n.arguments[0].getText(pane).includes(`${compartment}.reconfigure`))
+      .map((n) => n.arguments[1].getText(pane));
+  for (const compartment of [
+    "editorThemeCompartment",
+    "preferencesCompartment",
+    "editableCompartment",
+  ])
+    assert.match(of(compartment)[0], /activeQ, activeTab\]$/, compartment);
+  assert.ok(of("languageCompartment").includes("[activeQ, activeTab, extensions]"));
 });
 
 /** The room's own reader of the server's drafts, on the real limits. */
@@ -306,4 +390,37 @@ test("the drafts list is asked for before the paper is awaited, and cannot fail 
     /!paperShown && live\.phase === "running" \? listDrafts\(live\.uid\)\.catch\(\(\) => null\) : null;/
   );
   assert.match(client.text, /if \(serverDrafts\) draftSync\.listRead = true;/);
+});
+
+test("the list says Not saved for code this device does not hold, and only for that", () => {
+  const make = named(client, "questionStatusMap").initializer.arguments[0].getText(client);
+  const words = (over) => {
+    const map = run(`${js(`const make = ${make}`)}; return make();`, {
+      questions: [{ id: "A" }, { id: "B" }],
+      currentQId: "A",
+      submissionsByQuestion: {},
+      savedAnswers: {},
+      unsavedOnDevice: [],
+      hasUnsavedChanges: false,
+      ...over,
+    });
+    return [map.A.label, map.B.label];
+  };
+  assert.deepEqual(words({}), ["Not started", "Not started"]);
+  assert.deepEqual(words({ hasUnsavedChanges: true }), ["Saved", "Not started"]);
+  assert.deepEqual(words({ hasUnsavedChanges: true, unsavedOnDevice: ["A"] }), [
+    "Not saved",
+    "Not started",
+  ]);
+  assert.deepEqual(words({ savedAnswers: { A: {}, B: {} }, unsavedOnDevice: ["B"] }), [
+    "Saved",
+    "Not saved",
+  ]);
+  // Also over a verdict: the newest code is not in that submission.
+  const submissionsByQuestion = { A: [{ status: "AC" }], B: [{ status: "QUEUED" }] };
+  assert.deepEqual(words({ submissionsByQuestion }), ["Accepted submission", "Attempted"]);
+  assert.deepEqual(words({ submissionsByQuestion, unsavedOnDevice: ["A", "B"] }), [
+    "Not saved",
+    "Not saved",
+  ]);
 });
