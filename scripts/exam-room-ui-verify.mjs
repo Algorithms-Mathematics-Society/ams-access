@@ -61,6 +61,29 @@ class Room {
     await page.addInitScript(
       ({ CONTEST, SESSION, ATTEMPT, platform, camera, monitors, desktop, storage }) => {
         Object.defineProperty(navigator, "platform", { value: platform });
+        // How much React draws: one number for each commit, the components it ran.
+        window.__drawn = [];
+        const draws = (now, before) => {
+          if (!now || now === before) return 0;
+          // 0, 1, 11, 14, 15: components. Flag 1: it really ran.
+          let n = [0, 1, 11, 14, 15].includes(now.tag) && now.flags & 1 ? 1 : 0;
+          if (before && now.child === before.child) return n;
+          const old = new Set();
+          for (let child = before?.child; child; child = child.sibling) old.add(child);
+          for (let child = now.child; child; child = child.sibling)
+            if (!old.has(child))
+              n += draws(child, old.has(child.alternate) ? child.alternate : null);
+          return n;
+        };
+        window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+          supportsFiber: true,
+          renderers: new Map(),
+          inject: () => 1,
+          onCommitFiberUnmount() {},
+          onPostCommitFiberRoot() {},
+          onCommitFiberRoot: (_, root) =>
+            void window.__drawn.push(draws(root.current, root.current.alternate)),
+        };
         // Only once: a page that loads again keeps what the room has stored.
         if (!sessionStorage.getItem("fixture")) {
           sessionStorage.setItem("fixture", "1");
@@ -236,6 +259,21 @@ class Room {
       { SESSION, label }
     );
   }
+  /** The commits of React while this happens, and the layouts of the page. */
+  async work(happens) {
+    this.cdp ??= await this.context.newCDPSession(this.page);
+    await this.cdp.send("Performance.enable");
+    const layouts = async () =>
+      (await this.cdp.send("Performance.getMetrics")).metrics.find((m) => m.name === "LayoutCount")
+        .value;
+    const before = await layouts();
+    await this.page.evaluate(() => (window.__drawn.length = 0));
+    await happens();
+    return {
+      commits: await this.page.evaluate(() => window.__drawn),
+      layouts: (await layouts()) - before,
+    };
+  }
   text() {
     return this.page.evaluate(() => document.body.innerText);
   }
@@ -306,7 +344,65 @@ const look = (locator) =>
     };
   });
 
+const sum = (numbers) => numbers.reduce((total, n) => total + n, 0);
+/**
+ * What one key and one quiet minute may cost: just above what they cost now. A change
+ * that makes them cheaper lowers its number here, so that the gain cannot get lost.
+ */
+const WORK = {
+  commitsPerKey: 2.5,
+  componentsPerKey: 345,
+  layoutsPerKey: 11,
+  roomDrawsPerQuietMinute: 13,
+};
+/** A draw of this many components is one of the whole room (about 240 to 350). */
+const WHOLE_ROOM = 150;
+
 const SCENES = [
+  {
+    name: "one key press costs a bounded amount of drawing",
+    async run(open) {
+      const room = await open(serverWithWork());
+      await room.pass(6_000, 1_000);
+      await room.editor.click({ position: { x: 200, y: 8 } });
+      const keys = "int value = count + 2;";
+      const { commits, layouts } = await room.work(async () => {
+        for (const key of keys) {
+          await room.page.keyboard.press(key === " " ? "Space" : key);
+          await room.page.clock.runFor(100);
+        }
+      });
+      const per = (n) => Number((n / keys.length).toFixed(2));
+      const cost = {
+        commits: per(commits.length),
+        components: per(sum(commits)),
+        layouts: per(layouts),
+      };
+      console.log("       per key:", JSON.stringify(cost));
+      assert((await room.code()).includes(keys), "the keys did not arrive");
+      // A React that reports its work in another way must not pass as a cheap one.
+      assert(cost.commits >= 1 && cost.components >= 1, "the counter sees no drawing");
+      assert(cost.commits <= WORK.commitsPerKey, `${cost.commits} commits per key`);
+      assert(cost.components <= WORK.componentsPerKey, `${cost.components} components per key`);
+      assert(cost.layouts <= WORK.layoutsPerKey, `${cost.layouts} layouts per key`);
+    },
+  },
+  {
+    name: "a quiet minute does not draw the whole room again and again",
+    async run(open) {
+      const room = await open(serverWithWork());
+      await room.pass(20_000, 1_000);
+      const { commits } = await room.work(() => room.pass(MINUTE, 1_000));
+      const whole = commits.filter((components) => components >= WHOLE_ROOM).length;
+      console.log(
+        "       quiet minute:",
+        JSON.stringify({ commits: commits.length, components: sum(commits), whole })
+      );
+      // The clock alone draws once a second.
+      assert(commits.length >= 50, "the counter sees no drawing");
+      assert(whole <= WORK.roomDrawsPerQuietMinute, `${whole} draws of the whole room in a minute`);
+    },
+  },
   {
     name: "drafts cannot be read on a spare computer",
     async run(open) {
