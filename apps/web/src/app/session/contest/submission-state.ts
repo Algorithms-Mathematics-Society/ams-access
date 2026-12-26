@@ -78,6 +78,20 @@ export function isUiBlockingPending(
   return nowMs - created < maxAgeMs;
 }
 
+/** How long pending attempts still lock the Submit UI, 0 when none does. */
+export function judgingLockLeftMs(
+  attempts: readonly { status: string; created_at: string }[],
+  nowMs: number
+): number {
+  return attempts.reduce(
+    (longest, { status, created_at }) =>
+      isUiBlockingPending(status, created_at, nowMs)
+        ? Math.max(longest, Date.parse(created_at) + JUDGING_LOCKOUT_MAX_MS - nowMs)
+        : longest,
+    0
+  );
+}
+
 /** 20 percent either way, so clients that started together drift apart. */
 export function jittered(ms: number, random: () => number = Math.random): number {
   return Math.round(ms * (0.8 + 0.4 * random()));

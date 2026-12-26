@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   attemptsForProblem,
   isPendingSubmissionStatus,
   isUiBlockingPending,
   JUDGING_LOCKOUT_MAX_MS,
+  judgingLockLeftMs,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
   resolveRunResultRefresh,
@@ -549,4 +551,18 @@ test("the armed label shows only while an announced kept key differs from the ed
     "Submit",
     "an acknowledged key is not replayed"
   );
+});
+
+test("the Submit lock is drawn away when it runs out, without waiting for another draw", () => {
+  const NOW = Date.parse("2026-07-04T10:00:00Z");
+  const sent = (status, secondsAgo) => ({
+    status,
+    created_at: new Date(NOW - secondsAgo * 1000).toISOString(),
+  });
+  assert.equal(judgingLockLeftMs([], NOW), 0);
+  assert.equal(judgingLockLeftMs([sent("AC", 1), sent("QUEUED", 180)], NOW), 0);
+  assert.equal(judgingLockLeftMs([sent("QUEUED", 170), sent("RUNNING", 60)], NOW), 120_000);
+  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  assert.match(client, /const left = judgingLockLeftMs\(submissionsList, serverNow\(\)\);/);
+  assert.match(client, /setTimeout\(\(\) => drawAgain\(\(n\) => n \+ 1\), left \+ 50\)/);
 });

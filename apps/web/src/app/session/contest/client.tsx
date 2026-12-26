@@ -133,6 +133,7 @@ import {
   attemptsForProblem,
   isPendingSubmissionStatus,
   isUiBlockingPending,
+  judgingLockLeftMs,
   failedPollDelayMs,
   jittered,
   rateLimitWait,
@@ -221,7 +222,7 @@ import { couldNotLook } from "@/lib/program-scan";
 import { createAllowances, DISPLAY_NOTE_ONLY, type Allowances } from "@/lib/contest-allowances";
 import { createSessionReopener, reopenNotice, type ReopenState } from "./session-reopen";
 import { scheduleAutoFinish } from "./auto-finish";
-import { createBlockedAppIncidents, type ProgramScan } from "./blocked-app-incidents";
+import { createBlockedAppIncidents, keepSameList, type ProgramScan } from "./blocked-app-incidents";
 import { TopBar } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
 import { QuestionRail } from "./components/QuestionRail";
@@ -1086,7 +1087,8 @@ export default function ContestPageClient() {
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
   }, []);
-  const [blockedApps, setBlockedApps] = useState<string[]>([]);
+  const [blockedApps, putBlockedApps] = useState<string[]>([]);
+  const setBlockedApps = useCallback((next: string[]) => putBlockedApps(keepSameList(next)), []);
   const cameraVideoRef = useRef<HTMLVideoElement>(null);
   // The <video> mounts only once the lobby or the paper is on screen, which a
   // slow or failing team probe delays. Kept in state so the stream is bound to
@@ -2071,7 +2073,7 @@ export default function ContestPageClient() {
         {
           category: supportCategory,
           message: customIssueDetail.trim(),
-          diagnostics: supportTelemetry,
+          diagnostics: { ...supportTelemetry, timestamp: new Date().toISOString() },
           contact: "",
           contest_uid: contestId,
         },
@@ -6208,6 +6210,14 @@ export default function ContestPageClient() {
   // `testResults` cache the Attempts expansion uses, keyed by the run's attempt
   // id. Only populated once the run reaches a terminal (non-CE) verdict.
   const runSampleTests: any[] | null = testsFor(runSlices[runMode]);
+  // The lock on Submit ends by the clock, and nothing else draws the room then.
+  const [, drawAgain] = useState(0);
+  useEffect(() => {
+    const left = judgingLockLeftMs(submissionsList, serverNow());
+    if (!left) return;
+    const timer = setTimeout(() => drawAgain((n) => n + 1), left + 50);
+    return () => clearTimeout(timer);
+  }, [submissionsList]);
   const latestAttempt = submissionsList[0] ?? null;
   const activeDraftStatus = draftStatus(!activeUnsavedOnDevice);
   const submissionSource = latestAttempt ? submittedSources[latestAttempt.id] : undefined;
