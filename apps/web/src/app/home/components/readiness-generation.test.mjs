@@ -7,16 +7,16 @@ import { CHECKING_ROWS, mergeScanRows } from "./readiness-rows.ts";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
-const source = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
+const source = readFileSync(new URL("./use-device-readiness.ts", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
-  "page.tsx",
+  "use-device-readiness.ts",
   source,
   ts.ScriptTarget.Latest,
   true,
-  ts.ScriptKind.TSX
+  ts.ScriptKind.TS
 );
 const home = ast.statements.find(
-  (node) => ts.isFunctionDeclaration(node) && node.name?.text === "HomePage"
+  (node) => ts.isFunctionDeclaration(node) && node.name?.text === "useDeviceReadiness"
 );
 const scan = home.body.statements.find(
   (node) => ts.isFunctionDeclaration(node) && node.name?.text === "runIntegrityScan"
@@ -119,7 +119,7 @@ function harness({ label = "linux", camera, restorePending = false } = {}) {
   // across renders while deferred promises capture their own scan arguments.
   const scopedCreate = new Function(
     ...keys,
-    `let identityHydrated = false; ${program}\nreturn { scan: runIntegrityScan, rescan, start: (target, hydrated = true) => { identityHydrated = hydrated; return effect(); } };`
+    `let ready = false; ${program}\nreturn { scan: runIntegrityScan, rescan, start: (target, hydrated = true) => { ready = hydrated; return effect(); } };`
   );
   // As a render does: the rows of that moment.
   const create = () => scopedCreate(...Object.values(context), readiness);
@@ -369,9 +369,10 @@ test("leaving Home drops a rescan", async () => {
 });
 
 test("the guide checks again what it is about, and Home offers it without a guide", () => {
-  assert.match(source, /if \(key === "restrictedApps" \|\| key === "network"\)/);
-  assert.match(source, /const rows = await rescan\(\);/);
-  assert.match(source, /onCheckAgain=\{rescan\}/);
+  const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
+  assert.match(page, /if \(key === "restrictedApps" \|\| key === "network"\)/);
+  assert.match(page, /const rows = await rescan\(\);/);
+  assert.match(page, /onCheckAgain=\{rescan\}/);
 });
 
 test("Linux: Home switches the desktop's shortcuts once, and again where it matters", async (t) => {

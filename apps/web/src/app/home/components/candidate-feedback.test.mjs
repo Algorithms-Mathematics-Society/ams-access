@@ -269,7 +269,8 @@ test("Settings calls open restricted apps what Home calls them", () => {
 test("Home, its guide and Settings get the same answer about a check", () => {
   const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
   const panel = readFileSync(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
-  assert.match(page, /checkBlocksEntry\(key, readinessReport, devicePlatform \?\?/);
+  const owner = readFileSync(new URL("./use-device-readiness.ts", import.meta.url), "utf8");
+  assert.match(owner, /checkBlocksEntry\(key, readinessReport, devicePlatform \?\?/);
   assert.match(page, /<ReadinessWidget[^>]*?\sblocks=\{blocks\}/);
   assert.match(page, /advisory=\{!blocks\(activeResolveModal\)\}/);
   assert.match(page, /<SettingsPanel[^>]*?\srestrictedAppsBlock=\{blocks\("restrictedApps"\)\}/);
