@@ -2802,6 +2802,8 @@ export default function ContestPageClient() {
   }
 
   function switchQuestion(idx: number) {
+    // Already open: loading it again would bring back the language it was opened with.
+    if (idx === activeQ) return;
     if (questions[activeQ] && sessionId) {
       handleSave();
     }
