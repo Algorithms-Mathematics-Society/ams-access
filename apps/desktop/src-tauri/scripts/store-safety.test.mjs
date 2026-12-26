@@ -534,9 +534,13 @@ test("macOS relaunch arranges the reopening before it quits", async () => {
 // waits for the answer. A command without `async` runs on the main thread, so
 // waiting for that lock there would freeze an exam at its start or its end.
 test("commands on the main thread never wait for the lockdown lock", async () => {
-  const source = await read("apps/desktop/src-tauri/src/lib.rs");
+  const files = ["lib.rs", "face_check.rs"].map((name) =>
+    read(`apps/desktop/src-tauri/src/${name}`)
+  );
+  const source = (await Promise.all(files)).join("\n");
   const commands = [...source.matchAll(/#\[tauri::command\]\n(?:pub(?:\(crate\))? )?fn (\w+)/g)];
   assert.ok(commands.some(([, name]) => name === "quit_macos_when_idle"));
+  assert.ok(commands.some(([, name]) => name === "verify_face_model_assets"));
   for (const { index, 1: name } of commands) {
     const body = source.slice(index, source.indexOf("\n}\n", index));
     assert.doesNotMatch(body, /lockdown_lifecycle\(\)\s*\.lock\(\)/, name);
@@ -560,7 +564,7 @@ test("macOS helper install creates its folder before it copies the helper", asyn
 
 // The platform trust policy must never become an accept-invalid fallback.
 test("the picture of the face check stays in memory", async () => {
-  const native = await read("apps/desktop/src-tauri/src/lib.rs");
+  const native = await read("apps/desktop/src-tauri/src/face_check.rs");
   const start = native.indexOf("async fn save_face_image(");
   assert.ok(start > 0);
   const command = native.slice(start, native.indexOf("\n}\n", start));
