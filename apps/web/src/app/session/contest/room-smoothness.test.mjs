@@ -394,17 +394,24 @@ test("the drafts list is asked for before the paper is awaited, and cannot fail 
   assert.match(client.text, /if \(serverDrafts\) draftSync\.listRead = true;/);
 });
 
-test("the list says Not saved for code this device does not hold, and only for that", () => {
+/** The words of the problem list, as the room makes them from its states. */
+const statusOf = (states) => {
+  const text = (name) => named(client, name).getText(client);
   const make = named(client, "questionStatusMap").initializer.arguments[0].getText(client);
+  const code = `const ${text("isWritten")}; const ${text("openEdited")}; return (${make})();`;
+  const currentQuestion = states.questions.find(({ id }) => id === states.currentQId);
+  return run(js(code), { isPristineStarter, currentQuestion, ...states });
+};
+
+test("the list says Not saved for code this device does not hold, and only for that", () => {
   const words = (over) => {
-    const map = run(`${js(`const make = ${make}`)}; return make();`, {
+    const map = statusOf({
       questions: [{ id: "A" }, { id: "B" }],
       currentQId: "A",
       submissionsByQuestion: {},
       savedAnswers: {},
       unsavedOnDevice: [],
       hasUnsavedChanges: false,
-      isPristineStarter,
       ...over,
     });
     return [map.A.label, map.B.label];
@@ -429,9 +436,6 @@ test("the list says Not saved for code this device does not hold, and only for t
 });
 
 test("a problem that was only opened is not Saved: not while it is open, nor after leaving it", () => {
-  const map = js(
-    `const make = ${named(client, "questionStatusMap").initializer.arguments[0].getText(client)}`
-  );
   const visit = js(named(client, "switchQuestion").getText(client));
   const room = {
     questions: [{ id: "A" }, { id: "B" }, { id: "M", multi_file_enabled: true }],
@@ -442,7 +446,6 @@ test("a problem that was only opened is not Saved: not while it is open, nor aft
     unsavedOnDevice: [],
     hasUnsavedChanges: false,
     savedAnswers: {},
-    isPristineStarter,
     // What the editor shows, which leaving a problem writes down as it is.
     code: { A: defaultStarterFor("C++23"), B: defaultStarterFor("C++23"), M: "" },
     setActiveQ: (index) => (room.activeQ = index),
@@ -456,7 +459,7 @@ test("a problem that was only opened is not Saved: not while it is open, nor aft
   };
   const words = () => {
     const currentQId = room.questions[room.activeQ].id;
-    const status = run(`${map}; return make();`, { ...room, currentQId });
+    const status = statusOf({ ...room, currentQId });
     return room.questions.map((question) => status[question.id].label).join(", ");
   };
   const open = (index) => run(`${visit}; switchQuestion(${index});`, room);
@@ -480,4 +483,28 @@ test("a problem that was only opened is not Saved: not while it is open, nor aft
   // Several files: only the open one is known here, so nothing is claimed about the others.
   room.savedAnswers = { M: { content: "" } };
   assert.equal(words(), "Not saved, Not started, Saved");
+});
+
+test("the first key draws the problem list only when it changes the word", () => {
+  const inputs = named(client, "questionStatusMap").initializer.arguments[1].getText(client);
+  const openEdited = named(client, "openEdited").getText(client);
+  const isWritten = named(client, "isWritten").getText(client);
+  const given = (content, hasUnsavedChanges) => {
+    const scope = {
+      ...{ questions, savedAnswers: saved(content), submissionsByQuestion, unsavedOnDevice },
+      ...{ currentQId: "A", currentQuestion: questions[0], hasUnsavedChanges, isPristineStarter },
+    };
+    return run(js(`const ${isWritten}; const ${openEdited}; return ${inputs};`), scope);
+  };
+  const questions = [{ id: "A" }];
+  const [submissionsByQuestion, unsavedOnDevice] = [{}, []];
+  const answers = new Map();
+  const saved = (content) =>
+    answers.get(content) ?? answers.set(content, { A: { content } }).get(content);
+  const same = (one, two) =>
+    one.length === two.length && one.every((value, i) => Object.is(value, two[i]));
+  const mine = "int main() { return 42; }";
+  assert.ok(same(given(mine, false), given(mine, true)), "it says Saved before and after the key");
+  const opening = defaultStarterFor("C++23");
+  assert.ok(!same(given(opening, false), given(opening, true)), "from Not started to Saved");
 });

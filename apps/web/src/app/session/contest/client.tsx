@@ -619,6 +619,12 @@ const LOBBY_UNKNOWN: LobbyState = {
 // Constants, so that a panel sees at each render the same thing as before.
 const NO_CASES: CustomCase[] = [];
 const RUN_PROGRESS_STEPS = ["Queued", "Judging", "Result"];
+
+/** Leaving a problem stores what the editor shows, also the opening text. Of
+ *  several files only the open one is stored here: those count as written. */
+const isWritten = (question: Question, saved: { content: string } | undefined): boolean =>
+  Boolean(saved && (question.multi_file_enabled || !isPristineStarter(saved.content)));
+
 const footerStatusDot = (color: string) => (
   <VStack
     as="span"
@@ -6002,6 +6008,9 @@ export default function ContestPageClient() {
     );
     return grouped;
   }, [allSubmissionsList]);
+  // Not the bare flag: it changes at the first key, and the list would be drawn
+  // again where the word stays the same.
+  const openEdited = hasUnsavedChanges && !isWritten(currentQuestion, savedAnswers[currentQId]);
   const questionStatusMap = useMemo(() => {
     const map: Record<
       string,
@@ -6014,10 +6023,6 @@ export default function ContestPageClient() {
         (sub) => sub.status === "QUEUED" || sub.status === "RUNNING"
       );
       const hasAttempt = attempts.length > 0;
-      // Leaving a problem stores what the editor shows, also the opening text.
-      // Of several files only the open one is here: those count as written.
-      const saved = savedAnswers[q.id];
-      const written = saved && (q.multi_file_enabled || !isPristineStarter(saved.content));
       // First of all: this code exists only in the open editor. Everything else is
       // on this device already, written at each key.
       if (unsavedOnDevice.includes(q.id)) {
@@ -6052,7 +6057,7 @@ export default function ContestPageClient() {
           bg: "color-mix(in srgb, var(--verdict-tle) 10%, transparent)",
           border: "color-mix(in srgb, var(--verdict-tle) 28%, transparent)",
         };
-      } else if (written || (q.id === currentQId && hasUnsavedChanges)) {
+      } else if (isWritten(q, savedAnswers[q.id]) || (q.id === currentQId && openEdited)) {
         map[q.id] = {
           label: "Saved",
           shortLabel: "Saved",
@@ -6073,14 +6078,7 @@ export default function ContestPageClient() {
       }
     }
     return map;
-  }, [
-    currentQId,
-    hasUnsavedChanges,
-    questions,
-    savedAnswers,
-    submissionsByQuestion,
-    unsavedOnDevice,
-  ]);
+  }, [currentQId, openEdited, questions, savedAnswers, submissionsByQuestion, unsavedOnDevice]);
   // ICPC and IOI: the rules on screen, and an IOI candidate's best scores. The
   // board counts the best single submission, not the latest one.
   const classic = classicMode(contest?.scoring, questions);
