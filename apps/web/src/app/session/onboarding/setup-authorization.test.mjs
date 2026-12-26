@@ -94,6 +94,7 @@ import {
 } from "./setup-authorization.ts";
 import { readResumeSetup, RESUME_SETUP_KEY } from "./resume-setup.ts";
 import { setupRefusal } from "./setup-gate.ts";
+import { createEntryAttemptController } from "./entry-attempt.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
   "page.tsx",
@@ -209,6 +210,7 @@ function fixture({
     readinessErrorText: (error) => error?.message ?? "Unavailable",
     setupRefusal,
     preparedEntryRef: { current: null },
+    entryAttemptsRef: { current: createEntryAttemptController() },
     giveBackLeftoverLock: async () => {
       calls.push("lock");
       return giveBack();
@@ -252,6 +254,18 @@ test("the lock this page has put on itself is not a left one", async () => {
   await h.authorize();
   assert.equal(h.gate().kind, "ready");
   assert(!h.calls.includes("lock"));
+});
+
+test("nor is the one its entry is putting on right now", async () => {
+  const h = fixture({ giveBack: () => false });
+  const attempts = h.context.entryAttemptsRef.current;
+  attempts.activate();
+  const attempt = attempts.begin();
+  await h.authorize();
+  assert(!h.calls.includes("lock"));
+  attempts.finish(attempt);
+  await h.authorize();
+  assert(h.calls.includes("lock"), "after a failed entry it is asked again");
 });
 
 test("a page that was left meanwhile neither goes on nor away", async () => {

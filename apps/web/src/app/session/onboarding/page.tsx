@@ -342,8 +342,10 @@ export default function OnboardingPage() {
       const epoch = authorizationEpochRef.current;
       const auth = authGeneration();
       setSetupGate({ kind: "checking" });
-      // A lock that this page has not put on is left over from the one before it.
-      if (!preparedEntryRef.current) {
+      // A lock that this page has not put on is left over from the one before it. Its
+      // own entry needs an open gate, and whoever calls this meanwhile has a closed one;
+      // the second condition keeps that from being the only protection.
+      if (!preparedEntryRef.current && !entryAttemptsRef.current.underWay()) {
         const givenBack = await giveBackLeftoverLock();
         if (
           isCancelled() ||

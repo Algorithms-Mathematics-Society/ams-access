@@ -343,9 +343,13 @@ test("verification timeout holds retries until desktop cleanup settles", async (
 for (const reason of ["timeout", "cancel"]) {
   test(`late secure startup is released after ${reason} without overlapping retry`, async () => {
     const start = deferred();
-    const f = desktopFixture({ start: () => start.promise });
+    let asked = 0;
+    const giveBackLeftoverLock = async () => Boolean(++asked);
+    const f = desktopFixture({ start: () => start.promise, overrides: { giveBackLeftoverLock } });
     const run = f.finalize();
     await flushUntil(() => f.desktop.starts === 1);
+    await f.finalize();
+    assert.equal(asked, 1, "a second attempt cannot begin");
     if (reason === "timeout") f.time.fire(45000);
     else f.attempts.cancel();
     await run;
@@ -354,6 +358,7 @@ for (const reason of ["timeout", "cancel"]) {
     if (reason === "timeout") {
       await f.finalize();
       assert.equal(f.desktop.scans, 1, "retry must not probe while startup is pending");
+      assert.equal(asked, 1, "nor take the lock that is coming on for a left one");
     }
     start.resolve();
     await flushUntil(() => f.desktop.unlocks === 2);
