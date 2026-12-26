@@ -1,5 +1,5 @@
 import { memo, type ComponentProps, type Dispatch, type SetStateAction } from "react";
-import { BookOpen, Bookmark, Camera, ChevronLeft, ChevronRight, MessageCircle } from "lucide-react";
+import { BookOpen, Bookmark, Camera, ChevronLeft, MessageCircle } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
@@ -110,7 +110,14 @@ export const QuestionRail = memo(function QuestionRail({
           tooltip={sidebarCollapsed ? "Expand questions list" : "Collapse questions list"}
           variant="secondary"
           size="sm"
-          icon={sidebarCollapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+          // One icon that turns: WebKit tells a button nothing about a pointer that leaves
+          // once a press has taken the icon under it away, and the hint would stay open.
+          icon={
+            <ChevronLeft
+              size={16}
+              style={{ transform: sidebarCollapsed ? "rotate(180deg)" : undefined }}
+            />
+          }
           onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
         />
       </HStack>
