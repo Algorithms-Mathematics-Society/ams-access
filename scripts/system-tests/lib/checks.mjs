@@ -1,3 +1,5 @@
+import { appendFileSync } from "node:fs";
+
 /**
  * The record of what a system test proved.
  *
@@ -32,6 +34,7 @@ export class Checks {
   /** Run one declared check. A returned value is kept as its evidence. */
   async run(id, body) {
     this.#claim(id);
+    noteTime(`${id} begins`);
     const started = Date.now();
     try {
       const evidence = await body();
@@ -90,8 +93,15 @@ export class Checks {
     const text = typeof evidence === "string" ? evidence : JSON.stringify(evidence);
     const result = { outcome, evidence: text ?? "", ms: Date.now() - started };
     this.#results.set(id, result);
+    noteTime(`${id} ${outcome} after ${result.ms} ms`);
     this.#log(`${outcome.toUpperCase().padEnd(7)} ${id} (${result.ms} ms) ${result.evidence}`);
   }
+}
+
+/** For a machine that may be lost before its report: when each check began and ended. */
+function noteTime(text) {
+  const file = process.env.SYSTEM_TEST_TIMES;
+  if (file) appendFileSync(file, `${new Date().toISOString()} ${text}\n`);
 }
 
 /** The report as a table for the job's summary page. */

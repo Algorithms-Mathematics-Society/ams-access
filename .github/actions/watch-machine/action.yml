@@ -1,0 +1,9 @@
+name: Watch this machine
+description: Notes the network, the firewall and our processes beside the next steps, and uploads the notes while they run, so that they are there also when the machine is lost.
+inputs:
+  name:
+    description: Beginning of the names of the artifacts
+    required: true
+runs:
+  using: node24
+  main: start.mjs
