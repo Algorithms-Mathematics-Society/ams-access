@@ -67,7 +67,7 @@ test("every test run ends by itself and names the test that hangs", () => {
 });
 
 for (const [job, count] of [
-  ["team-round-ui", 5],
+  ["team-round-ui", 6],
   ["setup-ui", 2],
 ])
   test(`the browser tests of ${job} find Playwright where it is installed`, () => {

@@ -335,6 +335,12 @@ jobs:
           export STUDENT_PATH_BROWSER=webkit STUDENT_PATH_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/student-path"
           node scripts/student-path-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
 
+      # A real pointer and real keys on the problem list, in both engines.
+      - name: Check that no hint of the problem list lies over a button
+        run: |
+          node scripts/question-rail-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          QUESTION_RAIL_BROWSER=webkit node scripts/question-rail-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+
       - name: Stop the static server
         if: always()
         run: |
