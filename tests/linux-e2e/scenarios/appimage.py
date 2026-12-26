@@ -31,7 +31,7 @@ def scenario_engine_settings_reach_the_page(bench):
     """See linux_wasm_interpreter.rs. The library in use decides: the .deb uses the one of
     the system, the AppImage brings the one of Ubuntu 22.04."""
     installed = desktop.read("dpkg-query", "-W", "-f", "${Version}", "libwebkit2gtk-4.1-0")
-    faulty = (2, 48) <= tuple(int(part) for part in installed.split(".")[:2]) < (2, 52)
+    faulty = installed.startswith(("2.44.", "2.48.", "2.49.", "2.50.", "2.51."))
     bench.observe("WebKitGTK of the system", installed)
     with bench.step("the page of the .deb has them only with a faulty engine"):
         bench.open_app().sees("Enter the email you registered with")
