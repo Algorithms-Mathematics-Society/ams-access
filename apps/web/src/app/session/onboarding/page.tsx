@@ -112,6 +112,7 @@ import {
   type SetupAccess,
 } from "./setup-authorization";
 import { markSetupHandoff, clearSetupHandoff } from "./setup-handoff";
+import { createLeftoverLock, scanWasRefused } from "./leftover-lock";
 import { noteStart } from "../contest/start-slot";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 import {
@@ -223,6 +224,11 @@ const DryRunSummary = lazy(() =>
 const EntryRestore = lazy(() =>
   import("./components/EntryRestore").then((module) => ({ default: module.EntryRestore }))
 );
+
+const giveBackLeftoverLock = createLeftoverLock({
+  isEngaged: async () => (await invoke<boolean>("is_lockdown_engaged")) === true,
+  release: releaseDeviceControls,
+});
 
 export default function OnboardingPage() {
   const router = useRouter();
@@ -336,6 +342,23 @@ export default function OnboardingPage() {
       const epoch = authorizationEpochRef.current;
       const auth = authGeneration();
       setSetupGate({ kind: "checking" });
+      // A lock that this page has not put on is left over from the one before it. Its
+      // own entry needs an open gate, and whoever calls this meanwhile has a closed one;
+      // the second condition keeps that from being the only protection.
+      if (!preparedEntryRef.current && !entryAttemptsRef.current.underWay()) {
+        const givenBack = await giveBackLeftoverLock();
+        if (
+          isCancelled() ||
+          setupLeavingRef.current ||
+          epoch !== authorizationEpochRef.current ||
+          auth !== authGeneration()
+        )
+          return;
+        if (!givenBack) {
+          router.push("/home?restore=pending");
+          return;
+        }
+      }
       try {
         const access = await authorizationRef.current.run(async () => {
           if (!contestId) throw new Error("Choose a contest from Home before starting setup.");
@@ -414,7 +437,7 @@ export default function OnboardingPage() {
           setSetupGate({ kind: "unavailable", ...setupRefusal(error, readinessErrorText(error)) });
       }
     },
-    [contestId, dryRun]
+    [contestId, dryRun, router]
   );
 
   useEffect(() => {
@@ -954,6 +977,19 @@ export default function OnboardingPage() {
       // settle before another setup probe or entry can share the desktop.
       await attempts.recoverResource(attempt, "secure session start");
       await attempts.recoverResource(attempt, "native device scan");
+      // The page before this one may have ended while the lock was still coming on.
+      if (
+        !(await attempts.run(
+          attempt,
+          "leftover protection release",
+          giveBackLeftoverLock,
+          60000,
+          "The computer is still being given back. Wait a moment, then retry."
+        ))
+      )
+        throw new Error(
+          "Protections of an earlier entry are still on. Select Restore system settings, then retry contest entry."
+        );
       let devices: MediaDeviceInfo[] | null = null;
       try {
         if (navigator.mediaDevices?.enumerateDevices) {
@@ -976,6 +1012,7 @@ export default function OnboardingPage() {
         devices,
       });
       setEntryProgress("Verifying current device capabilities");
+      let scanRefused = false;
       const deviceState = !nativeAvailable
         ? browserDeviceState({ ...mediaFacts, platform: platform ?? null })
         : await attempts.runResource(
@@ -987,11 +1024,14 @@ export default function OnboardingPage() {
                 apiUrl: API_URL,
                 ...mediaFacts,
                 activateKeyboard: true,
+              }).catch((error) => {
+                scanRefused = scanWasRefused(error);
+                throw error;
               }),
             // 20 s scan, 34 s keyboard check and 9 s network check at most.
             65000,
             async () => {
-              await invokeStrict("disable_keyboard_intercept");
+              if (!scanRefused) await invokeStrict("disable_keyboard_intercept");
             }
           );
       if (isGatingRelaxed()) {

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { signInCheckMessage } from "./submission-state.ts";
+import * as api from "../../../lib/proctor-api.ts";
 
 const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
@@ -383,4 +384,20 @@ test("a 401 on Run does not promise code the device refused", async () => {
   assert.doesNotMatch(error, /stays on this device/);
   assert.match(error, /The code in the editor for Two Sums is not saved on this device/);
   assert.match(error, /press Run again\.$/);
+});
+
+test("a Run answered with a page that is not the server's says so and can be pressed again", async (t) => {
+  const h = harness();
+  h.context.runAgainstSamples = api.run;
+  h.context.ProctorApiError = api.ProctorApiError;
+  t.mock.method(globalThis, "fetch", async () => new Response("<html>Wi-Fi sign-in</html>"));
+  h.render();
+  void h.render().triggerRun();
+  await new Promise((done) => setImmediate(done));
+  assert.equal(
+    h.render().runSlices.all.error,
+    "Could not reach the judge. Check your connection and retry."
+  );
+  assert.equal(h.context.runInFlightRef.current, false);
+  assert.equal(h.polls.length, 0, "there is no run to ask about");
 });

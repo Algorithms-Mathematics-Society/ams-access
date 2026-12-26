@@ -7,6 +7,7 @@ import * as draftWorkspace from "./draft-workspace.ts";
 import * as answerBuffer from "./answer-buffer.ts";
 import { clearSettledDrafts } from "./settled-drafts.ts";
 import { DraftSync } from "./draft-sync.ts";
+import * as api from "../../../lib/proctor-api.ts";
 const { stopsDraftBackup } = draftWorkspace;
 // Records keep a hash of the fingerprint (see `recordFingerprint`).
 const fp = (fingerprint) => answerBuffer.recordFingerprint(fingerprint);
@@ -1573,4 +1574,31 @@ test("code undone to an earlier unanswered send goes out above the latest send",
     r.puts.map((put) => put.body.clientRevision),
     [1, 2, 3]
   );
+});
+
+test("a backup answered with a page that is not the server's is sent again", async (t) => {
+  const h = harness();
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return bodies.length === 1
+      ? new Response("<html>Wi-Fi sign-in</html>", { status: 200 })
+      : Response.json(bodies.at(-1));
+  });
+  h.context.saveDraft = api.saveDraft;
+  h.context.ProctorApiError = api.ProctorApiError;
+  h.tick();
+  await h.context.draftBackupPassRef.current;
+  assert.deepEqual(h.context.draftSync.server, {}, "nothing is known to be stored");
+  assert.equal(h.context.draftSync.closed, false);
+  h.tick();
+  await h.context.draftBackupPassRef.current;
+  assert.deepEqual(
+    bodies.map((body) => body.source),
+    ["draft", "draft"]
+  );
+  assert.equal(h.context.draftSync.server.p1, "cpp\ndraft");
+  h.tick();
+  await h.context.draftBackupPassRef.current;
+  assert.equal(bodies.length, 2, "and then it rests");
 });

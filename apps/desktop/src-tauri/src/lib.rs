@@ -29,10 +29,14 @@ mod linux_media_scan;
 #[cfg(target_os = "linux")]
 mod linux_network;
 #[cfg(target_os = "linux")]
+mod linux_page_recovery;
+#[cfg(target_os = "linux")]
 mod linux_screen_edges;
 #[cfg(target_os = "linux")]
 mod linux_touchpad;
 mod linux_voice;
+#[cfg(target_os = "linux")]
+mod linux_wasm_interpreter;
 mod lockdown_lifecycle;
 #[cfg(target_os = "linux")]
 static LINUX_NETWORK: linux_network::Coordinator = linux_network::Coordinator::new();
@@ -2019,7 +2023,10 @@ async fn open_external_url(url: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let (program, args): (&str, Vec<&str>) = ("explorer.exe", vec![parsed.as_str()]);
 
-    std::process::Command::new(program)
+    let mut browser = std::process::Command::new(program);
+    #[cfg(target_os = "linux")]
+    linux_wasm_interpreter::not_for(&mut browser);
+    browser
         .args(args)
         .spawn()
         .map(|_| ())
@@ -4605,6 +4612,7 @@ pub fn run() {
         linux_display_backend::allow_x11_threads();
         linux_display_backend::require_x11();
         linux_media_scan::share_one_helper();
+        linux_wasm_interpreter::avoid();
     }
     // Hold ownership before any startup or shutdown recovery. A second GUI
     // must never undo a first instance's live desktop/firewall protections.
@@ -4940,6 +4948,7 @@ pub fn run() {
                     let dev_url = app.config().build.dev_url.clone();
                     #[cfg(not(debug_assertions))]
                     let dev_url: Option<tauri::Url> = None;
+                    let handle = app.handle().clone();
                     win.with_webview(move |wv| {
                         use gtk::glib::object::{Cast, ObjectExt};
                         use webkit2gtk::{
@@ -4957,6 +4966,28 @@ pub fn run() {
                         }
                         linux_screen_edges::keep_usable(&wv.inner());
                         linux_touchpad::keep_page_size(&wv.inner());
+                        linux_page_recovery::load_again_when_the_page_ends(
+                            &wv.inner(),
+                            move |reason, count, loaded_again| {
+                                // A kind the server keeps without counting it against
+                                // the student: a fault of the page is not their doing.
+                                record_watcher_event(
+                                    Some(&handle),
+                                    "presence_monitor_unavailable",
+                                    if loaded_again {
+                                        "The exam page stopped working and is loaded again"
+                                    } else {
+                                        "The exam page keeps stopping; the student is asked to call for help"
+                                    },
+                                    serde_json::json!({
+                                        "severity": "info",
+                                        "cause": "exam_page_restarted",
+                                        "reason": reason,
+                                        "count": count,
+                                    }),
+                                );
+                            },
+                        );
                         #[cfg(not(feature = "webdriver"))]
                         linux_library_loading::switch_off_inspector_keys();
                         // This webview hosts only the app. Navigation and CSP provide

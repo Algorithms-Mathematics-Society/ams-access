@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as api from "./proctor-api.ts";
 import {
   fetchProblemAsset,
   getContest,
@@ -169,4 +170,64 @@ test("a statement image is asked for again when the server is busy", async (t) =
   calls = answers(0);
   assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64)), null);
   assert.equal(calls(), 2);
+});
+
+// A Wi-Fi sign-in page or a proxy answers everything with 200 and a page.
+test("a 200 that is not the server's answer fails like a server that was not reached", async (t) => {
+  const draft = { source: "int main(){}", language: "cpp", clientRevision: 1 };
+  const code = { problemLabel: "A", language: "cpp", source: "int main(){}" };
+  const calls = {
+    studentLogin: () => api.studentLogin("asha", "secret"),
+    startSession: () => api.startSession({ contestUid: "c1", entryAttemptId: "e1" }),
+    finishSession: () => api.finishSession("s1"),
+    getSession: () => api.getSession("s1"),
+    heartbeat: () => api.heartbeat("s1"),
+    reportEvents: () => api.reportEvents("s1", [{ event_type: "X", occurred_at: "2026-01-01" }]),
+    listContests: () => api.listContests(),
+    getContest: () => api.getContest("c1"),
+    getPublishedReferenceSheet: () => api.getPublishedReferenceSheet("c1"),
+    listAnnouncements: () => api.listAnnouncements("c1"),
+    getProblem: () => api.getProblem("c1", "A"),
+    listDrafts: () => api.listDrafts("s1"),
+    saveDraft: () => api.saveDraft("s1", "A", draft),
+    run: () => api.run("s1", code),
+    getRun: () => api.getRun("s1", "r1"),
+    submit: () => api.submit("s1", { ...code, idempotencyKey: "k1" }),
+    listMySubmissions: () => api.listMySubmissions("s1"),
+    requestResume: () => api.requestResume("s1"),
+    latestResumeRequest: () => api.latestResumeRequest("s1"),
+    consumeResume: () => api.consumeResume("s1"),
+    getMyContestSession: () => api.getMyContestSession("c1"),
+    askDocsAssistant: () => api.askDocsAssistant("c1", "vector"),
+    listDocsMessages: () => api.listDocsMessages("c1"),
+  };
+  t.after(() => setToken(null));
+  for (const body of ["<html>Wi-Fi sign-in</html>", '[{"uid":"cut off'])
+    for (const [name, call] of Object.entries(calls)) {
+      t.mock.method(globalThis, "fetch", async () => new Response(body, { status: 200 }));
+      await assert.rejects(call, (error) => {
+        assert(error instanceof ProctorApiError, name);
+        assert.deepEqual([error.status, error.code], [0, "BAD_RESPONSE"], name);
+        assert.equal(error.isPermanent, false, name);
+        assert.equal(typeof error.detail.api_base, "string", name);
+        return true;
+      });
+      t.mock.restoreAll();
+    }
+  t.mock.method(globalThis, "fetch", async () => new Response("<html></html>", { status: 200 }));
+  assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), false);
+  assert.equal(await api.uploadIdentityPhoto("s1", "interval", "AA==", 1), false);
+});
+
+test("an empty answer and an error page read as before", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
+  assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), true);
+  assert.equal(await getSession("s1"), null);
+  t.mock.method(globalThis, "fetch", async () => new Response("null", { status: 200 }));
+  assert.equal(await api.latestResumeRequest("s1"), null);
+  t.mock.method(globalThis, "fetch", async () => new Response("<html>", { status: 502 }));
+  await assert.rejects(() => getSession("s1"), {
+    status: 502,
+    message: "Request failed (502).",
+  });
 });

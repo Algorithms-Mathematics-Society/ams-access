@@ -37,6 +37,7 @@ import vm from "node:vm";
 import { createRetryStore, makeRoom } from "./retry-store.ts";
 import { write as writeAnswerBuffer } from "./answer-buffer.ts";
 import { DraftSync } from "./draft-sync.ts";
+import * as api from "../../../lib/proctor-api.ts";
 
 const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
 const start = client.indexOf("  async function handleSubmitSolution()");
@@ -2475,4 +2476,35 @@ test("a rate limit on an unconfirmed submission names the wait and keeps its key
   await f.submit();
   assert.match(f.state.error, /Try again in 12 seconds\..*may still be recorded/);
   assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, kept);
+});
+
+test("a submission answered with a page that is not the server's is settled by the same key", async (t) => {
+  const f = fixture();
+  const rows = new Map();
+  const keys = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    keys.push(body.idempotency_key);
+    if (!rows.has(body.idempotency_key))
+      rows.set(body.idempotency_key, {
+        uid: `attempt-${rows.size + 1}`,
+        problem_label: body.problem_label,
+        status: "queued",
+        created_at: new Date().toISOString(),
+        testcases: [],
+      });
+    return keys.length === 1
+      ? new Response("<html>Wi-Fi sign-in</html>", { status: 200 })
+      : Response.json(rows.get(body.idempotency_key));
+  });
+  f.state.submitSolution = api.submit;
+  f.state.ProctorApiError = api.ProctorApiError;
+  await f.submit();
+  assert.equal(f.state.error, SUBMIT_UNKNOWN_MESSAGE);
+  assert.equal(f.state.outcome, "again");
+  await f.submit();
+  assert.match(f.state.error, /Confirmed an earlier submission request/);
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(rows.size, 1, "one submission");
 });

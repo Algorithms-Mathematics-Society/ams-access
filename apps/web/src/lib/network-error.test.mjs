@@ -81,3 +81,12 @@ test("an unknown code still produces something an invigilator can read", () => {
   assert.match(message, /cannot reach the exam server/i);
   assert.equal(diagnostic, "api.amsaccess.com");
 });
+
+test("an answer that is not the server's sends the student to this computer's network", () => {
+  const { message, diagnostic } = describeUnreachable({
+    code: "BAD_RESPONSE",
+    apiBase: "https://api.amsaccess.com",
+  });
+  assert.match(message, /did not come from the exam server.*connected to the network/);
+  assert.equal(diagnostic, "api.amsaccess.com · BAD_RESPONSE");
+});

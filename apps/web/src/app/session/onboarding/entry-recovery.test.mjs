@@ -5,6 +5,7 @@ import test from "node:test";
 import ts from "typescript";
 import { ENDED_MESSAGE } from "./entry-gate.ts";
 import { assertSetupAuthorization } from "./setup-authorization.ts";
+import { scanWasRefused } from "./leftover-lock.ts";
 import { entryProgressLabel } from "./entry-progress.ts";
 import { supportsNativeTeamPlatform } from "../../../lib/team-platform.ts";
 
@@ -111,6 +112,8 @@ function fixture({ enumerateDevices, collectDeviceState, overrides = {} }) {
     authHeaders: () => ({}),
     readVoiceTeam: async () => ({ kind: "solo" }),
     evaluateEntryGateFromServer: async () => ({ ok: true, index: null }),
+    giveBackLeftoverLock: async () => true,
+    scanWasRefused,
     isTestAccount: false,
     contestIndex: null,
     navigator: { mediaDevices: { enumerateDevices } },
@@ -167,7 +170,7 @@ test("real final entry handles a pending media enumeration deadline without crea
     collectDeviceState: async () => ({}),
   });
   const run = f.finalize();
-  await flush();
+  await flushUntil(() => f.state.progress.includes(entryProgressLabel("media device listing")));
   f.time.fire(4_000);
   await run;
   assert.equal(f.state.sessions, 0);
@@ -255,6 +258,49 @@ function desktopFixture({ start, verify, cleanup, overrides: extra = {} } = {}) 
   return { ...f, desktop };
 }
 
+test("a lock that came on after setup had opened is given back before the scan", async () => {
+  const f = desktopFixture({
+    overrides: {
+      giveBackLeftoverLock: async () => {
+        f.desktop.active = false;
+        return true;
+      },
+    },
+  });
+  // The page before this one was still starting it when it ended.
+  f.desktop.active = true;
+  await f.finalize();
+  assert.deepEqual(f.state.navigation, ["/session/contest?contestId=contest"]);
+});
+
+test("a lock that cannot be given back before the scan names the way to restore", async () => {
+  const f = desktopFixture({ overrides: { giveBackLeftoverLock: async () => false } });
+  await f.finalize();
+  assert.equal(f.desktop.scans, 0);
+  assert.equal(f.state.retries.at(-1), true);
+  // What makes the review step offer the restore, see EntryRestore.
+  assert.match(f.state.blocks.at(-1), /restore system settings/i);
+});
+
+for (const [reason, givesBack] of [
+  ["A secure session owns desktop controls; a setup probe cannot change them.", false],
+  ["Device scan could not complete: gsettings. Retry device setup.", true],
+])
+  test(`the keyboard is given back after "${reason.slice(0, 24)}": ${givesBack}`, async () => {
+    const calls = [];
+    const f = fixture({
+      enumerateDevices: async () => [],
+      collectDeviceState: async () => {
+        throw reason;
+      },
+      overrides: { invokeStrict: async (name) => calls.push(name) },
+    });
+    await f.finalize();
+    await flush();
+    assert.equal(calls.includes("disable_keyboard_intercept"), givesBack);
+    assert.equal(f.state.retries.at(-1), true);
+  });
+
 test("failed post-start verification releases desktop before a successful retry", async () => {
   let fail = true;
   const f = desktopFixture({
@@ -297,9 +343,13 @@ test("verification timeout holds retries until desktop cleanup settles", async (
 for (const reason of ["timeout", "cancel"]) {
   test(`late secure startup is released after ${reason} without overlapping retry`, async () => {
     const start = deferred();
-    const f = desktopFixture({ start: () => start.promise });
+    let asked = 0;
+    const giveBackLeftoverLock = async () => Boolean(++asked);
+    const f = desktopFixture({ start: () => start.promise, overrides: { giveBackLeftoverLock } });
     const run = f.finalize();
     await flushUntil(() => f.desktop.starts === 1);
+    await f.finalize();
+    assert.equal(asked, 1, "a second attempt cannot begin");
     if (reason === "timeout") f.time.fire(45000);
     else f.attempts.cancel();
     await run;
@@ -308,6 +358,7 @@ for (const reason of ["timeout", "cancel"]) {
     if (reason === "timeout") {
       await f.finalize();
       assert.equal(f.desktop.scans, 1, "retry must not probe while startup is pending");
+      assert.equal(asked, 1, "nor take the lock that is coming on for a left one");
     }
     start.resolve();
     await flushUntil(() => f.desktop.unlocks === 2);

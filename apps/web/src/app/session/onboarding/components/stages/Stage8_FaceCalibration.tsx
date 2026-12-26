@@ -13,6 +13,7 @@ import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
 import { revealFailure, StageHeader } from "../ui";
 import { type TauriGlobals } from "../tauri-globals";
 import { invoke, invokeStrict } from "../../support";
+import { letGo } from "@/lib/let-go";
 import { loadPresenceDetector, type PresenceDetector } from "@/lib/presence-monitor";
 import { CameraVideo } from "@/components/camera-video";
 import { CameraTimeoutError, startCameraPreview, withCameraTimeout } from "@/lib/camera-readiness";
@@ -636,7 +637,7 @@ function FaceCalibrationAttempt({
             : undefined,
         });
         if (cancelled || !owns(generation) || fallbackStartedRef.current) {
-          det.dispose?.();
+          letGo(det);
           return;
         }
         detectorRef.current = det;
@@ -667,11 +668,7 @@ function FaceCalibrationAttempt({
       const inference = inferenceRef.current;
       // Timeout doesn't cancel TensorFlow work. Dispose only after that work
       // settles, even if its UI-facing timeout has already expired.
-      const dispose = () => {
-        try {
-          det?.dispose?.();
-        } catch {}
-      };
+      const dispose = () => letGo(det);
       if (inference) void inference.then(dispose, dispose);
       else dispose();
       detectorRef.current = null;

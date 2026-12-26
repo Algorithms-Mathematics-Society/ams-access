@@ -7,6 +7,10 @@ class NeverHappened(AssertionError):
     pass
 
 
+class Hopeless(Exception):
+    """What is waited for has ended, so waiting longer cannot help."""
+
+
 def until(probe, what, seconds=20, every=0.1):
     """Return the first truthy result of `probe`, or fail naming `what`.
 
@@ -19,6 +23,8 @@ def until(probe, what, seconds=20, every=0.1):
             last = probe()
             if last:
                 return last
+        except Hopeless:
+            raise
         except Exception as error:  # noqa: BLE001 - reported below, never dropped
             last = error
         if time.monotonic() >= deadline:

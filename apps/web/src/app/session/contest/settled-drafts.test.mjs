@@ -30,6 +30,8 @@ const lifted = {};
 const room = ts.transpileModule(
   [
     "loadQuestionWithAnswers",
+    "loadQuestion",
+    "switchQuestion",
     "handleLanguageChange",
     "handleCodeChange",
     "handleResetCode",
@@ -696,4 +698,52 @@ test("an answer that does not say who last held the session keeps the copy", asy
   await r.finish();
   assert.equal(r.copy("A").files[0].content, "my work");
   assert.equal(r.asks(), true);
+});
+
+test("the language on the screen, in the draft and in the submission is one", () => {
+  const languages = ["cpp17", "cpp20", "python3"].map((id) => ({ id, name: id }));
+  const cp = { starter_code: null, judge_engine: "cp", cp: { languages } };
+  for (const extra of [cp, {}]) {
+    const r = open([question("A", extra), question("B", extra)]);
+    // A handler sees the answers of the last drawing, not what it has just set.
+    r.s.savedAnswers = {};
+    let drawn = r.s.savedAnswers;
+    r.s.setSavedAnswers = (next) => (drawn = next(drawn));
+    r.s.setActiveQ = (index) => (r.s.activeQ = index);
+    const press = (index) => {
+      r.call("switchQuestion", index);
+      r.s.savedAnswers = drawn;
+      r.render();
+    };
+    const all = (label, id) => {
+      assert.equal(r.s.selectedLanguage, label, "on the screen");
+      assert.equal(r.copy("A").language, id, "on this device");
+      const { language, source } = r.call("activeDraftSnapshot");
+      assert.deepEqual([language, source], [id, "print(1)"], "what Submit and Run send");
+    };
+    r.type("print(1)");
+    r.language("C++17");
+    press(1);
+    press(0);
+    all("C++17", "cpp17");
+    r.language("Python3");
+    const files = r.s.questionFiles;
+    // A press on the problem that is open already, as from the list or the Finish review.
+    press(0);
+    all("Python3", "python3");
+    assert.equal(r.s.questionFiles, files, "the editor keeps its text and its undo");
+    // Another problem in another language, and back, with no key in between.
+    press(1);
+    r.language("C++20");
+    press(0);
+    all("Python3", "python3");
+    // The app starts again: what is on the device decides.
+    const again = draftWorkspace.restoreDraftWorkspace("A", "main.py", r.copy("A"), null);
+    r.s.savedAnswers = {};
+    r.s.selectedLanguage = "C++23";
+    const answers = { A: { language: again.language, content: again.files[0].content } };
+    r.call("loadQuestionWithAnswers", r.s.questions[0], answers, "C++23");
+    r.render();
+    all("Python3", "python3");
+  }
 });

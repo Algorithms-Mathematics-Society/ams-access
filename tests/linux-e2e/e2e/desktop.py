@@ -7,10 +7,14 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
+import threading
+import time
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from e2e.waiting import until
+from e2e.waiting import Hopeless, NeverHappened, until
 from e2e.webdriver import Page
 
 # e2e/neighbour.py is a second person with a desktop of their own.
@@ -127,13 +131,40 @@ class Desktop:
     # The app
     def open_app(self, seconds=90):
         """A new driver each time: the last one may have died with the app."""
-        subprocess.run(["pkill", "-KILL", "-u", USER, "tauri-driver|WebKitWebDrive"], check=False)
-        self.spawn(
+        self._end_drivers()
+        log = self.logs / "tauri-driver.log"
+        said = log.stat().st_size if log.exists() else 0
+        driver = self.spawn(
             "tauri-driver", "tauri-driver", "--port", str(DRIVER_PORT),
             "--native-port", str(DRIVER_PORT + 1), "--native-driver", "/usr/bin/WebKitWebDriver",
         )  # fmt: skip
-        until(driver_answers, "tauri-driver")
+
+        def answers():
+            if driver.poll() is not None:
+                last = log.read_bytes()[said:].decode(errors="replace").strip().splitlines()[-1:]
+                raise Hopeless(f"tauri-driver ended with {driver.returncode}: {' '.join(last)}")
+            return driver_answers()
+
+        until(answers, "tauri-driver")
         return Page(DRIVER, APP, seconds)
+
+    def _end_drivers(self):
+        """A killed driver keeps its port until it is really gone."""
+        drivers = ("-u", USER, "tauri-driver|WebKitWebDrive")
+        subprocess.run(["pkill", "-KILL", *drivers], check=False)
+
+        def ended():
+            for process in self._running:
+                process.poll()  # One that nobody has asked about stays in the list.
+            return subprocess.run(["pgrep", *drivers], stdout=subprocess.DEVNULL).returncode == 1
+
+        until(ended, "the last driver to end")
+        for port in (DRIVER_PORT, DRIVER_PORT + 1):
+            try:
+                until(lambda: socket.create_server(("127.0.0.1", port)).close() is None, f"port {port} to be free")
+            except NeverHappened as error:
+                holder = subprocess.run(["ss", "-Hltnp", f"sport = :{port}"], capture_output=True, text=True)
+                raise NeverHappened(f"{error} Held by: {holder.stdout.strip()}") from None
 
     def screenshot(self, path):
         subprocess.run(
@@ -180,6 +211,52 @@ def kill_app():
     for pid in app_pids():
         os.kill(pid, signal.SIGKILL)
     wait_until_closed()
+
+
+def page_pids():
+    listed = subprocess.run(["pgrep", "-u", USER, "-f", "WebKitWebProcess"], capture_output=True, text=True)
+    return [int(pid) for pid in listed.stdout.split()]
+
+
+def kill_page():
+    """What a fault in the web engine leaves: the app lives, its page does not. Not with
+    SIGSEGV: the engine catches that one, and survives it when there was no fault."""
+    before = page_pids()
+    for pid in before:
+        os.kill(pid, signal.SIGKILL)
+    until(lambda: not set(before) & set(page_pids()), "the page's process to end")
+
+
+def hold_page(seconds, app_too=False):
+    """A page that answers nothing for a while. With the app itself: a computer that sleeps."""
+    held = page_pids() + (app_pids() if app_too else [])
+    for pid in held:
+        os.kill(pid, signal.SIGSTOP)
+    time.sleep(seconds)
+    for pid in held:
+        os.kill(pid, signal.SIGCONT)
+
+
+@contextmanager
+def slow_page(share):
+    """The page's process gets this share of its time, also one that starts meanwhile."""
+    over = threading.Event()
+
+    def brake():
+        while not over.is_set():
+            for word, seconds in ((signal.SIGSTOP, 0.2 * (1 - share)), (signal.SIGCONT, 0.2 * share)):
+                for pid in page_pids():
+                    with suppress(ProcessLookupError):
+                        os.kill(pid, word)
+                time.sleep(seconds)
+
+    braking = threading.Thread(target=brake)
+    braking.start()
+    try:
+        yield
+    finally:
+        over.set()
+        braking.join()
 
 
 def terminate_app():
@@ -246,6 +323,11 @@ def press_keys(*chords):
     read("xdotool", "key", "--delay", "80", *chords)
 
 
+def type_words(words):
+    """The same, letter by letter."""
+    read("xdotool", "type", "--delay", "80", words)
+
+
 def click(x, y, times=1):
     read("xdotool", "mousemove", str(round(x)), str(round(y)), "click", "--repeat", str(times), "--delay", "60", "1")
 
@@ -302,17 +384,19 @@ def unpack_app_image():
     return {"APPDIR": str(unpacked)}
 
 
-def fill_disk():
-    """Not a byte is left for the candidate. The home folder is a disk of its own."""
+def fill_disk(*others):
+    """Not a byte is left for the candidate, nor in the last block of the files `others`.
+    The home folder is a disk of its own."""
     assert os.path.ismount(HOME), f"{HOME} has to be a small disk of its own"
-    with open(HOME / "filler", "wb", buffering=0) as filler:
-        for size in (1 << 20, 1 << 12, 1):
-            try:
-                while True:
-                    filler.write(b"x" * size)
-            except OSError as error:
-                if error.errno != errno.ENOSPC:
-                    raise
+    for path in (HOME / "filler", *others):
+        with open(path, "ab", buffering=0) as filler:
+            for size in (1 << 20, 1 << 12, 1):
+                try:
+                    while True:
+                        filler.write(b"x" * size)
+                except OSError as error:
+                    if error.errno != errno.ENOSPC:
+                        raise
 
 
 def free_disk():

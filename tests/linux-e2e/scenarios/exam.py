@@ -1,18 +1,23 @@
 """A whole round on the real app, and what survives when it is cut short."""
 
 import os
+import re
 import signal
 import subprocess
 import time
 from contextlib import ExitStack
+from datetime import datetime
 
 from e2e import candidate, computer, desktop, lab, network
-from e2e.exam_api import PRINTED
+from e2e.exam_api import PRINTED, now
 from e2e.waiting import until
+from e2e.webdriver import button_xpath
 
 CODE = "int main() { return 42; }"
+RECONNECTING = "Reconnecting to the exam server"
 FORMULA = "//*[contains(@class,'katex-html')]"
 AUTOSAVE = 45  # The workspace sends its draft every 30 s.
+SUBMIT = "//button[starts-with(@aria-label, 'Submit') and contains(@aria-label, 'scoring')]"
 
 
 def only_session():
@@ -48,7 +53,7 @@ def scenario_whole_round(bench):
         candidate.write_code(page, CODE)
         until(lambda: saved_source() == CODE, "the draft on the exam server", AUTOSAVE)
     with bench.step("a submission gets its verdict"):
-        page.click("//button[starts-with(@aria-label, 'Submit') and contains(@aria-label, 'scoring')]")
+        page.click(SUBMIT)
         until(lambda: network.exam_server()["submissions"], "the submission")
         page.sees("Accepted")
     with bench.step("another problem opens"):
@@ -414,3 +419,295 @@ def scenario_crash_in_the_exam(bench):
         until(lambda: CODE in candidate.code_on_screen(page), "the code in the editor", 60)
     bench.check("there is still one session", len(network.exam_server()["sessions"]), 1)
     bench.check("only the exam is reachable", network.reachability(), network.LOCKED)
+
+
+def scenario_page_process_ends_in_the_exam(bench):
+    """The web engine has a fault. The app lives on, full screen and locked, and has to
+    load the page again: nobody could get out of a dead one. The driver loses its
+    session with the page, so the rest is done with the keyboard and the mouse."""
+    more = " // and it goes on"
+    with bench.step("the candidate is writing code in the exam"):
+        page = bench.open_app()
+        candidate.sign_in(page)
+        reach_contest(bench, page)
+        candidate.write_code(page, CODE)
+        until(lambda: saved_source() == CODE, "the draft on the exam server", AUTOSAVE)
+    with bench.step("the page's process ends with a submission on its way"):
+        network.exam_server(holds={"submissions": "answer"})
+        page.click(SUBMIT)
+        until(lambda: network.exam_server()["submissions"], "the submission")
+        desktop.kill_page()
+    with bench.step("and once more while the page loads"):
+        until(desktop.page_pids, "the new process", every=0.02)
+        time.sleep(0.5)
+        until_loaded_after(end_the_page())
+    bench.check("the exam is still locked", network.reachability(), network.LOCKED)
+    with bench.step("the candidate goes on with the same code"):
+        time.sleep(10)
+        desktop.click(1200, 300)
+        desktop.press_keys("ctrl+End")
+        desktop.type_words(more)
+        until(lambda: saved_source() == CODE + more, "both parts on the exam server", AUTOSAVE)
+    with bench.step("after the fourth time it is not loaded again by itself"):
+        until_loaded_after(end_the_page())
+        loads = end_the_page()
+        time.sleep(15)
+        assert page_loads() == loads, "it was"
+        bench.desktop.screenshot(bench.folder / "notice.png")
+        assert network.reachability() == network.LOCKED, "the lockdown went"
+    with bench.step("when the notice ends too, it comes back, but not at once"):
+        for _ in range(2):
+            desktop.kill_page()
+            time.sleep(7)
+            assert not desktop.page_pids(), "it was opened again at once"
+            until(desktop.page_pids, "the notice")
+            time.sleep(3)
+    with bench.step("the button of the notice opens the exam again"):
+        desktop.press_keys("Return")
+        until_loaded_after(loads)
+    with bench.step("and if that ends as well, the notice is there again"):
+        loads = end_the_page()
+        until(desktop.page_pids, "the notice", 5)  # At once: a dead picture was there.
+        time.sleep(3)
+        assert page_loads() == loads, "the exam was opened by itself"
+        bench.desktop.screenshot(bench.folder / "notice-again.png")
+    report = network.exam_server()
+    bench.check("there is still one session", len(report["sessions"]), 1)
+    bench.check("the submission counts once", [len(sent) for sent in report["submissions"].values()], [1])
+    ends = [e["evidence"] for e in report["events"] if e["kind"] == "presence_monitor_unavailable"]
+    told = [(one.get("cause"), one.get("reason"), one.get("count")) for one in ends]
+    # Four, then two notices that say nothing new, then the page that was opened again.
+    bench.check("the server hears of each end of the exam page", told, [("exam_page_restarted", "crashed", n) for n in (1, 2, 3, 4, 4)])
+
+
+def scenario_page_stands_still_in_the_exam(bench):
+    """An endless loop in the web engine: the process lives, and nothing in the window
+    answers. A page that is only slow is left alone."""
+    more = " // and it goes on"
+    with bench.step("the candidate is writing code in the exam"):
+        page = bench.open_app()
+        candidate.sign_in(page)
+        reach_contest(bench, page)
+        candidate.write_code(page, CODE)
+        until(lambda: saved_source() == CODE, "the draft on the exam server", AUTOSAVE)
+    with bench.step("a page that stands still for 45 seconds is not loaded again"):
+        loads, processes = page_loads(), desktop.page_pids()
+        desktop.hold_page(45)
+        time.sleep(20)
+        assert (page_loads(), desktop.page_pids()) == (loads, processes), "it was"
+    with bench.step("one that does not come back is"):
+        page.run("setTimeout(() => { for (;;); }, 200)")
+        started = time.monotonic()
+        until_loaded_after(loads, 90)
+        bench.observe("seconds until it was there again", round(time.monotonic() - started))
+    bench.check("the exam is still locked", network.reachability(), network.LOCKED)
+    with bench.step("the candidate goes on with the same code"):
+        time.sleep(10)
+        desktop.click(1200, 300)
+        desktop.press_keys("ctrl+End")
+        desktop.type_words(more)
+        until(lambda: saved_source() == CODE + more, "both parts on the exam server", AUTOSAVE)
+    report = network.exam_server()
+    bench.check("there is still one session", len(report["sessions"]), 1)
+    ends = [e["evidence"] for e in report["events"] if e["kind"] == "presence_monitor_unavailable"]
+    told = [(one.get("cause"), one.get("reason"), one.get("count")) for one in ends]
+    bench.check("the server hears of it", told, [("exam_page_restarted", "stood_still", 1)])
+
+
+def scenario_busy_page_is_not_taken_for_dead(bench):
+    """Whoever ends a page that would have come back does the student harm."""
+
+    def silences():
+        said = (bench.folder / "tauri-driver.log").read_text(errors="replace")
+        return re.findall("the page answered after about (\\S+)|(the page stands still)", said)
+
+    with bench.step("the candidate is writing code in the exam"):
+        page = bench.open_app()
+        candidate.sign_in(page)
+        reach_contest(bench, page)
+        candidate.write_code(page, CODE + "\n")
+    loads = page_loads()
+    with bench.step("a very large text from another program is pasted"):
+        desktop.set_clipboard("int a = 1;\n" * 500_000)
+        paste_into_editor(page)
+        until(pastes_blocked, "the event", 60)
+    bench.observe("silences with 5 MB from outside", silences())
+    with bench.step("and the largest text of the candidate's own"):
+        page.click(candidate.EDITOR)
+        for _ in range(13):  # 26 bytes, doubled to 213 kB. The limit is 256 kB.
+            desktop.press_keys("ctrl+a", "ctrl+c", "ctrl+End", "ctrl+v")
+        until(lambda: len(saved_source() or "") > 200_000, "the draft on the exam server", 2 * AUTOSAVE)
+    bench.observe("silences with 213 kB of code", silences())
+    with bench.step("the computer sleeps for 100 seconds"):
+        desktop.hold_page(100, app_too=True)
+        time.sleep(20)
+    bench.observe("silences after the sleep", silences())
+    assert page_loads() == loads, "the page was loaded again"
+    with bench.step("the exam loads its detectors with a tenth of a processor's time"):
+        with desktop.slow_page(0.1):
+            end_the_page()
+            until_loaded_after(loads, 240)
+            time.sleep(180)
+        time.sleep(20)
+    bench.observe("silences on the slow computer", silences())
+    bench.check("the page was never taken for dead", [s for _, s in silences() if s], [])
+    bench.check("and was loaded again only when it had ended", page_loads(), loads + 1)
+
+
+def scenario_page_process_ends_before_the_server_knows(bench):
+    """What was on its way and never arrived is neither lost nor done twice."""
+
+    def submissions():
+        return [len(sent) for sent in network.exam_server()["submissions"].values()]
+
+    def ask_to_finish():
+        """Returns once the request is on its way, and held up."""
+        before = len(network.exam_server()["held"])
+        desktop.click(*review)
+        time.sleep(1.5)
+        desktop.click(*finish_and_exit)
+        until(lambda: len(network.exam_server()["held"]) > before, "the finish to be sent")
+
+    with bench.step("the candidate has code in the exam"):
+        page = bench.open_app()
+        candidate.sign_in(page)
+        reach_contest(bench, page)
+        candidate.write_code(page, CODE)
+        until(lambda: saved_source() == CODE, "the draft on the exam server", AUTOSAVE)
+        # Without the driver, which the first end takes away, only places are left. The
+        # notice of a lost connection is above the editor and moves Submit.
+        until(lambda: RECONNECTING not in page.text(), "the connection", 30)
+        submit, review = page.middle(SUBMIT), page.middle(button_xpath("Review and finish contest"))
+        page.press_button("Review and finish contest")
+        finish_and_exit = page.middle(button_xpath("Finish and exit"))
+        page.press("Escape")
+    with bench.step("the page's process ends with a submission that never arrives"):
+        network.exam_server(holds={"submissions": "request"})
+        page.click(SUBMIT)
+        until(lambda: network.exam_server()["held"], "the submission to be sent")
+        until_loaded_after(end_the_page())
+        until_the_notices_are_gone()
+        bench.desktop.screenshot(bench.folder / "after-the-submission.png")
+    bench.check("nothing was submitted", submissions(), [])
+    with bench.step("the candidate submits again"):
+        network.exam_server(holds={})
+        desktop.click(*submit)
+        until(submissions, "the submission")
+    with bench.step("the page's process ends with a finish that never arrives"):
+        network.exam_server(holds={"finish": "request"})
+        ask_to_finish()
+        until_loaded_after(end_the_page())
+        time.sleep(8)
+    bench.check("the exam goes on", only_session()["status"], "active")
+    with bench.step("the candidate finishes again, and the page's process ends before the answer"):
+        network.exam_server(holds={"finish": "answer"})
+        ask_to_finish()
+        until(lambda: only_session()["status"] == "submitted", "the finish")
+        desktop.kill_page()
+    with bench.step("the computer is given back"):
+        until(is_open, "the network of before", 60)
+        until(lambda: desktop.app_window()["state"] == [], "a normal window")
+        bench.desktop.screenshot(bench.folder / "after-the-finish.png")
+    bench.check("the submission counts once", submissions(), [1])
+
+
+def scenario_page_process_ends_in_setup(bench):
+    """At its last button: everything is checked, and nothing is locked yet."""
+    end_the_page_in_setup(bench, starts_in=4, stop_at="[Continue]")
+
+
+def scenario_page_process_ends_in_the_countdown(bench):
+    """Setup has locked the computer and waits for the start. It is loaded again from its
+    first page, which can only be gone through with the computer given back."""
+    end_the_page_in_setup(bench, starts_in=4, stop_at="Ready for the start.")
+
+
+def end_the_page_in_setup(bench, starts_in, stop_at):
+    settings = desktop.desktop_settings()
+    places, locked = {}, stop_at == "Ready for the start."
+
+    def paper_opened():
+        asked = [(r["method"], shape(r["path"])) for r in network.exam_server()["requests"]]
+        return ("GET", "/participant/contests/*/problems/A") in asked
+
+    with bench.step("the candidate goes through setup before the start"):
+        page = bench.open_app()
+        network.exam_server(started_hours_ago=-starts_in / 60)
+        candidate.sign_in(page)
+        candidate.enter_contest(page, "Begin Verification")
+        page.element(button_xpath("Begin setup"))
+        tabs = candidate.tabs_to(page, "Begin setup")
+        assert tabs, "Begin setup is not reached with the keyboard"
+        bench.observe("setup", candidate.walk_through_setup(page, stop_at=stop_at, places=places))
+        if locked:
+            until(lambda: network.reachability() == network.LOCKED, "a locked network")
+        else:
+            assert page.invoke("is_lockdown_engaged") == {"ok": False}, "locked before the last button"
+        places.pop("Begin setup")  # That one was in a window; the others fill the screen.
+    with bench.step("the page's process ends, and setup is there again"):
+        loads = page_loads()
+        desktop.kill_page()
+        until_loaded_after(loads)
+        time.sleep(4)
+        bench.desktop.screenshot(bench.folder / "setup-again.png")
+    bench.check("nothing is locked at the beginning of setup", is_open(), True)
+    if locked:
+        bench.check("the window is an ordinary one again", desktop.app_window()["state"], [])
+    with bench.step("the candidate goes through it once more, and the paper opens"):
+        desktop.press_keys(*["Tab"] * tabs, "Return")
+        time.sleep(3)
+        bench.desktop.screenshot(bench.folder / "setup-begun-again.png")
+        deadline = time.monotonic() + 300
+        while not paper_opened():
+            assert time.monotonic() < deadline, "setup did not lead into the contest"
+            for place in places.values():
+                desktop.click(*place)
+                time.sleep(1)
+        time.sleep(5)
+        bench.desktop.screenshot(bench.folder / "in-the-exam.png")
+    bench.check("the exam is locked", network.reachability(), network.LOCKED)
+    bench.check("the exam covers the screen", desktop.app_window()["frame"], (0, 0, *desktop.SCREEN))
+    bench.check("there is one session", len(network.exam_server()["sessions"]), 1)
+    with bench.step("after a crash of the app the settings of before are there again"):
+        desktop.kill_app()
+        bench.open_app()
+        until(is_open, "the network of before", 60)
+    settings_return(bench, settings)
+
+
+def end_the_page():
+    """Returns how often the page had been loaded before."""
+    loads = page_loads()
+    desktop.kill_page()
+    assert network.reachability() == network.LOCKED, "the lockdown went with the page"
+    assert "FULLSCREEN" in desktop.app_window()["state"]
+    return loads
+
+
+def until_loaded_after(loads, seconds=60):
+    until(lambda: page_loads() > loads, "the exam page to load again", seconds)
+
+
+def until_the_notices_are_gone():
+    """Two of them move what is below. "Draft restored" stays for 5 s after the drafts were
+    asked for. That the connection is lost stays until a heartbeat is answered: the lab has
+    no way out, so the app takes itself for offline at each load."""
+    until(lambda: asked_since_the_load("POST", "/participant/sessions/*/heartbeat"), "a heartbeat", 30)
+    [drafts, *_] = until(lambda: asked_since_the_load("GET", "/participant/sessions/*/drafts"), "the drafts")
+    asked_for = datetime.fromisoformat(drafts.replace("Z", "+00:00"))  # Python 3.10 knows no Z.
+    restored = 5 - (now() - asked_for).total_seconds()
+    # The page needed up to 1.8 s in 24 tries to take the answer, most likely busy with its checks.
+    time.sleep(max(0, restored) + 3)
+
+
+def asked_since_the_load(method, path):
+    """When, for each time. The order in the list tells it from what the old page asked."""
+    asked = [(r["method"], shape(r["path"]), r["at"]) for r in network.exam_server()["requests"]]
+    loads = [n for n, (*what, _) in enumerate(asked) if what == ["POST", "/participant/sessions"]]
+    return [at for *what, at in asked[loads[-1] :] if what == [method, path]]
+
+
+def page_loads():
+    """The room asks for its session once each time it is loaded."""
+    asked = [(r["method"], shape(r["path"])) for r in network.exam_server()["requests"]]
+    return asked.count(("POST", "/participant/sessions"))

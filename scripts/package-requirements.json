@@ -19,6 +19,7 @@
       "libgtk-3-0",
       "libnice10",
       "libwebkit2gtk-4.1-0",
+      "libwebkit2gtk-4.1-0 (>= 2.40)",
       "pkexec | policykit-1",
       "procps",
       "wmctrl",

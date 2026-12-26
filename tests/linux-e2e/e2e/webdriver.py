@@ -3,8 +3,9 @@
 import base64
 import http.client
 import json
+import time
 
-from e2e.waiting import until
+from e2e.waiting import Hopeless, until
 
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 KEYS = {"Control": "\ue009", "Enter": "\ue007", "Escape": "\ue00c", "Backspace": "\ue003"}
@@ -35,6 +36,9 @@ class Page:
         self._connection.request(method, self._session + path, data, headers)
         answer = self._connection.getresponse()
         content = answer.read()
+        if answer.status == 404 and self._session and b"invalid session id" in content:
+            # What the driver says once the process of the page, or the app, has ended.
+            raise Hopeless(f"THE PAGE DIED: WebKitWebProcess or the app has ended ({method} {path})")
         if answer.status != 200:
             raise WebDriverError(f"{method} {path}: {content.decode(errors='replace')[:600]}")
         return json.loads(content)["value"]
@@ -101,7 +105,26 @@ class Page:
 
     # Acting
     def click(self, xpath, seconds=20):
-        self._send("POST", f"/element/{self.element(xpath, seconds)}/click", {})
+        self._send("POST", f"/element/{self._at_rest(xpath, seconds)}/click", {})
+
+    def _at_rest(self, xpath, seconds):
+        """The driver reads where the element is, and clicks there afterwards. What still
+        moves (the output panel takes 0.18 s to open) is somewhere else by then."""
+
+        def standing_still():
+            element = self._find(xpath)
+            if element is None:
+                return None
+            place = self._send("GET", f"/element/{element}/rect")
+            time.sleep(0.05)
+            return element if self._send("GET", f"/element/{element}/rect") == place else None
+
+        return until(standing_still, f"element {xpath}, at rest", seconds)
+
+    def middle(self, xpath, seconds=20):
+        """Where it is, for the mouse of the desktop: the exam fills the whole screen."""
+        place = self._send("GET", f"/element/{self._at_rest(xpath, seconds)}/rect")
+        return place["x"] + place["width"] / 2, place["y"] + place["height"] / 2
 
     def press_button(self, label, seconds=20):
         self.click(button_xpath(label), seconds)

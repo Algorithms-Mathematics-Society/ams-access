@@ -57,7 +57,7 @@ tauri-plugin-updater = { version = "=2.14.1", default-features = false, optional
 gdkx11 = "0.19"
 gtk = "0.19"
 libc = "0.2"
-webkit2gtk = { version = "3", features = ["v2_22"] }
+webkit2gtk = { version = "3", features = ["v2_40"] }
 x11-dl = "2.21"
 
 [target.'cfg(target_os = "windows")'.dependencies]

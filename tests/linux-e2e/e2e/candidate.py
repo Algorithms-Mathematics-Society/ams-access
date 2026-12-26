@@ -4,6 +4,7 @@ import time
 
 from e2e import lab
 from e2e.waiting import NeverHappened, until
+from e2e.webdriver import button_xpath
 
 EDITOR = "//*[contains(@class,'cm-content')]"
 # Buttons that move setup on, in the order to prefer them. The lab
@@ -34,8 +35,9 @@ def enter_contest(page, button="Enter Contest"):
     until(lambda: "/session/onboarding" in page.url(), "device setup", 30)
 
 
-def walk_through_setup(page, seconds=240, on_heading=lambda heading: None):
-    """Follow setup to the contest. Returns the headings met and buttons used."""
+def walk_through_setup(page, seconds=240, on_heading=lambda heading: None, stop_at=None, places=None):
+    """Follow setup to the contest, or to the heading or [button] `stop_at`. Returns the
+    headings met and buttons used; `places` hears where each button was on the screen."""
     seen = []
 
     def read_headings():
@@ -54,11 +56,28 @@ def walk_through_setup(page, seconds=240, on_heading=lambda heading: None):
         for label in ONWARD:
             if page.has_button(label):
                 read_headings()  # The button may be the next screen's.
-                page.press_button(label)
+                if places is not None:
+                    places[label] = page.middle(button_xpath(label))
                 seen.append(f"[{label}]")
+                if stop_at != seen[-1]:
+                    page.press_button(label)
                 break
+        if stop_at in seen:
+            return seen
         time.sleep(0.3)
     raise NeverHappened(f"Setup did not reach the contest in {seconds}s. Seen: {seen}")
+
+
+def tabs_to(page, label):
+    """How often Tab is pressed on a page that was just opened to get to a button."""
+    return page.run(
+        """
+        const all = [...document.querySelectorAll('a[href],button,input,select,textarea,[tabindex]')];
+        const reached = all.filter((e) => e.tabIndex >= 0 && !e.disabled && e.checkVisibility());
+        return reached.findIndex((e) => e.innerText.trim() === arguments[0]) + 1;
+        """,
+        label,
+    )
 
 
 def open_problem(page, title):

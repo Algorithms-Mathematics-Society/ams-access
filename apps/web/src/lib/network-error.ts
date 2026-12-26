@@ -17,7 +17,7 @@
  */
 
 export type UnreachableInput = {
-  /** `ProctorApiError.code`: "TIMEOUT" or "UNREACHABLE". */
+  /** `ProctorApiError.code`: "TIMEOUT", "UNREACHABLE" or "BAD_RESPONSE". */
   code: string;
   /** `ProctorApiError.detail.api_base`. Typed loose because it crosses an
    * `unknown` boundary and this runs inside a catch block. */
@@ -46,6 +46,16 @@ const TIMEOUT_MESSAGE =
 // invigilator to the router while the real cause sat in the app's own config.
 const UNREACHABLE_MESSAGE = "Cannot reach the exam server. Ask an invigilator.";
 
+/** Something else answered: a Wi-Fi sign-in page answers everything. Here the
+ * network of this computer is the thing to look at. */
+export const BAD_RESPONSE_MESSAGE =
+  "The answer did not come from the exam server. Check that this computer is fully connected to the network, then try again.";
+
+const MESSAGES: Record<string, string> = {
+  TIMEOUT: TIMEOUT_MESSAGE,
+  BAD_RESPONSE: BAD_RESPONSE_MESSAGE,
+};
+
 /** `host:port` for the base we tried, or null if it is not usable. */
 function hostOf(apiBase: unknown): string | null {
   if (typeof apiBase !== "string" || apiBase.trim() === "") return null;
@@ -57,7 +67,7 @@ function hostOf(apiBase: unknown): string | null {
 }
 
 export function describeUnreachable(input: UnreachableInput): UnreachableDescription {
-  const message = input.code === "TIMEOUT" ? TIMEOUT_MESSAGE : UNREACHABLE_MESSAGE;
+  const message = MESSAGES[input.code] ?? UNREACHABLE_MESSAGE;
   const host = hostOf(input.apiBase);
   const code = input.code.trim();
 

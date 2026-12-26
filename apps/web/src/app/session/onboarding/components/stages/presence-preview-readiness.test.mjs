@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { letGo } from "../../../../../lib/let-go.ts";
 import { decidePresence, isPresencePass } from "../../presence-check.ts";
 
 // Execute the shipped sampling effect, with a deterministic WebView frame clock.
@@ -67,6 +68,7 @@ function fixture(options = {}) {
       }
       return video.readyState >= 2 ? { status: "presence_ok" } : null;
     },
+    letGo,
     decidePresence,
     isPresencePass,
     SAMPLE_COUNT: 3,
