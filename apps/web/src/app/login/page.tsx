@@ -27,8 +27,13 @@ import { AccessLogo } from "@/components/AccessLogo";
 import { invoke } from "@ams/api-client";
 import { describeUnreachable } from "@/lib/network-error";
 import { ProctorApiError, studentLogin, type LoginResult } from "@/lib/proctor-api";
-import { DEFAULT_DOWNLOAD_URL, fetchClientVersion, knownEmailSignIn } from "@/lib/client-update";
-import { watchEmailSignIn } from "@/lib/email-sign-in-offer";
+import {
+  DEFAULT_DOWNLOAD_URL,
+  fetchClientVersion,
+  knownEmailSignIn,
+  versionQuestionAgeMs,
+} from "@/lib/client-update";
+import { offerWaitLeft, watchEmailSignIn } from "@/lib/email-sign-in-offer";
 import { resolveApiBase } from "@/lib/api-base";
 import { openExternal } from "@/lib/open-external";
 import { UpdateRequiredDialog } from "./UpdateRequiredDialog";
@@ -37,9 +42,6 @@ import { EmailSignIn } from "./components/EmailSignIn";
 import { SlipForm } from "./components/SlipForm";
 import styles from "./login.module.css";
 import { LOGIN_NOTICE_TEXT, takeLoginNotice } from "@/lib/login-notice";
-
-/** How long a slow server may hold back the form. */
-const OFFER_WAIT_MS = 3_000;
 
 export default function LoginPage() {
   const router = useRouter();
@@ -76,7 +78,8 @@ export default function LoginPage() {
   useEffect(() => {
     if (emailOffered !== null) return;
     const settle = (next: "email" | "password") => setMethod((current) => current ?? next);
-    const slow = setTimeout(() => settle("password"), OFFER_WAIT_MS);
+    // The launch screen may have waited for the same answer already.
+    const slow = setTimeout(() => settle("password"), offerWaitLeft(versionQuestionAgeMs()));
     const stop = watchEmailSignIn(
       (offered) => {
         // Once a form is up it stays up: an answer that arrives later only

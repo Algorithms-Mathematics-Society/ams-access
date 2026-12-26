@@ -849,8 +849,8 @@ export async function finishSession(sessionUid: string): Promise<ProctorSession>
  * Usually one: credentials are contest-scoped, so a candidate normally holds
  * a slip for the round they are about to sit. The list exists because one
  * student can sit several rounds over a term. */
-export async function listContests(): Promise<ContestSummary[]> {
-  return request<ContestSummary[]>("GET", "/participant/contests");
+export async function listContests(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<ContestSummary[]> {
+  return request<ContestSummary[]>("GET", "/participant/contests", undefined, timeoutMs);
 }
 
 /** Title, window, server clock and the problem list, in one call.

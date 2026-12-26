@@ -24,7 +24,6 @@ import {
   authGeneration,
   currentParticipantUid,
   subscribeAuthChanges,
-  type ContestSummary,
   ProctorApiError,
   getContest,
   getMyContestSession,
@@ -106,6 +105,7 @@ import {
   releaseWindowSetupAttempt,
   setupAttemptId,
 } from "@/app/session/onboarding/setup-authorization";
+import { INVITED_CONTESTS_KEY, toInvitedContest } from "./components/invited-contests";
 import { deriveContestantReadiness } from "./components/readiness-context";
 import { CHECK_KINDS, checkBlocksEntry } from "./components/readiness-blocking";
 import { provenKeyboard, rememberKeyboard } from "./components/keyboard-proof";
@@ -128,28 +128,6 @@ function cancelWaitingUpdate() {
   void import("@/lib/setup-open")
     .then((setup) => setup.cancelWaitingUpdate(window.__TAURI__))
     .catch(() => {});
-}
-
-/** The participant API's contest shape, in the one the home UI already reads.
- *
- * An adapter rather than a rewrite: `ContestCards` and its siblings are
- * ~7,000 lines of working UI whose only problem was where the data came
- * from. Changing that in one function is a much smaller thing to get wrong. */
-function toInvitedContest(contest: ContestSummary): InvitedContest {
-  return {
-    id: contest.uid,
-    title: contest.title,
-    description: contest.description || null,
-    start_at: contest.starts_at,
-    end_at: contest.ends_at,
-    status: contest.status,
-    org_name: contest.organization_name,
-    question_count: contest.problems.length,
-    verification_window_minutes: contest.verification_window_minutes,
-    // Dropped here until now, so the practice card and the graded card were
-    // indistinguishable, a candidate had no way to tell which one counted.
-    is_practice: contest.is_practice,
-  };
 }
 
 export default function HomePage() {
@@ -433,7 +411,7 @@ export default function HomePage() {
     [readiness, readinessReport, activeSession, blocks]
   );
 
-  const contestsQueryKey = identityHydrated ? "contests:invited" : null;
+  const contestsQueryKey = identityHydrated ? INVITED_CONTESTS_KEY : null;
   const invitedContestsQuery = useApiQuery<InvitedContest[]>(
     contestsQueryKey,
     async () => {

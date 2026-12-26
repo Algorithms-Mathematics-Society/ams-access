@@ -99,9 +99,29 @@ export function belowMinimum(current: string, minimum: string): boolean {
  * a bearer token and is wrapped in participant error handling, and this runs
  * before login with nothing to attach.
  */
-export async function fetchClientVersion(
+export function fetchClientVersion(
   apiBase: string,
   timeoutMs = 6_000
+): Promise<ClientVersionInfo | null> {
+  // The launch screen's question goes on when the login screen asks the same.
+  if (asking) return asking.answer;
+  const answer = askClientVersion(apiBase, timeoutMs).finally(() => {
+    asking = null;
+  });
+  asking = { answer, since: performance.now() };
+  return answer;
+}
+
+let asking: { answer: Promise<ClientVersionInfo | null>; since: number } | null = null;
+
+/** How long the question that is out now has waited; 0 when none is. */
+export function versionQuestionAgeMs(): number {
+  return asking ? performance.now() - asking.since : 0;
+}
+
+async function askClientVersion(
+  apiBase: string,
+  timeoutMs: number
 ): Promise<ClientVersionInfo | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

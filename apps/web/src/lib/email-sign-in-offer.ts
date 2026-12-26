@@ -5,6 +5,12 @@ type Timer = ReturnType<typeof setTimeout>;
 
 const MAX_ASKS = 9;
 
+/** How long a slow server may hold back the sign-in form. */
+const OFFER_WAIT_MS = 3_000;
+
+/** What is left of that when the question went out `askedMsAgo` before. */
+export const offerWaitLeft = (askedMsAgo: number) => Math.max(0, OFFER_WAIT_MS - askedMsAgo);
+
 /**
  * Learn whether the server offers email sign-in, on a login screen reached
  * before anything could tell it.

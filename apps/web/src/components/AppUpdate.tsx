@@ -366,8 +366,11 @@ export function LaunchUpdateOffer({
     let left = false;
     const load = async (known: ContestSummary[] | "ask") => {
       const list = known === "ask" ? await listContests() : known;
+      // The launch screen set the clock when its list arrived. Setting it from
+      // that list again now would put the clock back by the time since then.
+      const timed = known === "ask" ? noteListServerTime(list) : clockIsSynchronised();
       // The list may come without the server's time; one contest has it.
-      if (!noteListServerTime(list) && list[0]) {
+      if (!timed && list[0]) {
         await getContest(list[0].uid, { includeReference: false });
       }
       if (!left) setSchedule(list.map(fromSummary));

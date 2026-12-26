@@ -10,7 +10,14 @@ import styles from "./StartupAnimation.module.css";
 // A new app window/document gets its own intro; returning to Welcome does not.
 let hasPlayed = false;
 
-export function StartupAnimation({ children }: { children: ReactNode }) {
+export function StartupAnimation({
+  children,
+  onFinished,
+}: {
+  children: ReactNode;
+  /** Called once the intro is over, or at once when there is none. Keep it stable. */
+  onFinished?: () => void;
+}) {
   const [playing, setPlaying] = useState(() => !hasPlayed);
   const [hydrated, setHydrated] = useState(false);
   const overlay = useRef<HTMLElement>(null);
@@ -28,6 +35,7 @@ export function StartupAnimation({ children }: { children: ReactNode }) {
         content.current?.querySelector<HTMLElement>("[data-startup-focus]")?.focus();
         restoreFocus.current = false;
       }
+      onFinished?.();
       return;
     }
     hasPlayed = true;
@@ -47,7 +55,7 @@ export function StartupAnimation({ children }: { children: ReactNode }) {
       window.clearTimeout(timeout);
       reducedMotion.removeEventListener("change", onMotionChange);
     };
-  }, [playing, finish]);
+  }, [playing, finish, onFinished]);
 
   return (
     <>

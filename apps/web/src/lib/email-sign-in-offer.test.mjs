@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 let moduleId = 0;
 const fresh = async () => {
@@ -105,4 +106,33 @@ test("a later answer still arrives, and leaving the page stops the asking", asyn
   await flush();
   assert.deepEqual(left.answers, []);
   assert.equal(left.timers.length, 0);
+});
+
+test("two screens that ask at the same time share one question", async (t) => {
+  const { fetchClientVersion, versionQuestionAgeMs, knownEmailSignIn } = await fresh();
+  let reply;
+  const fetch = t.mock.method(globalThis, "fetch", () => new Promise((r) => (reply = r)));
+  let now = 1_000;
+  t.mock.method(performance, "now", () => now);
+  assert.equal(versionQuestionAgeMs(), 0);
+  const launch = fetchClientVersion("https://api.test");
+  now = 3_500;
+  assert.equal(versionQuestionAgeMs(), 2_500);
+  const login = fetchClientVersion("https://api.test");
+  assert.equal(fetch.mock.callCount(), 1);
+  reply(answer({ latest: "6.2.0", email_sign_in: true }));
+  assert.equal((await login).latest, "6.2.0");
+  assert.equal(await launch, await login);
+  assert.equal(knownEmailSignIn(), true);
+  assert.equal(versionQuestionAgeMs(), 0);
+  // A later question is a new one.
+  void fetchClientVersion("https://api.test");
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("the login screen waits only for what is left of 3 s", async () => {
+  const { offerWaitLeft } = await import("./email-sign-in-offer.ts");
+  assert.deepEqual([0, 1_000, 3_000, 5_000].map(offerWaitLeft), [3_000, 2_000, 0, 0]);
+  const page = readFileSync(new URL("../app/login/page.tsx", import.meta.url), "utf8");
+  assert.match(page, /offerWaitLeft\(versionQuestionAgeMs\(\)\)/);
 });
