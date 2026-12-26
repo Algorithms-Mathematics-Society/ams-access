@@ -582,9 +582,14 @@ function createEditorExtensions(
   editorTheme: ContestEditorThemeId,
   language: string,
   onBlockedPaste?: () => void,
-  proctorMeta?: { problemId?: string }
+  proctorMeta?: { problemId?: () => string | undefined }
 ): Extension[] {
-  const metaPayload = proctorMeta?.problemId ? { problem_id: proctorMeta.problemId } : {};
+  // Asked at the moment of the paste: these extensions outlive a change of problem.
+  const metaPayload = {
+    get problem_id() {
+      return proctorMeta?.problemId?.();
+    },
+  };
   return [
     EditorView.domEventHandlers({
       focus: () => {
@@ -742,7 +747,7 @@ export default function EditorPane({
         editorTheme,
         selectedLanguage,
         () => showPasteNoticeRef.current(),
-        { problemId: problemIdRef.current }
+        { problemId: () => problemIdRef.current }
       ),
     []
   );

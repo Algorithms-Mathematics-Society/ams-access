@@ -177,3 +177,42 @@ test("the run views follow each value they show", () => {
     "slice.timedOut",
   ]);
 });
+
+const pane = read("./editor-pane.tsx");
+
+test("a blocked paste names the problem on screen, not the one the room opened on", () => {
+  const told = [];
+  let onScreen = "A";
+  let handlers;
+  const make = run(
+    `${js(named(pane, "createEditorExtensions").getText(pane))}; return createEditorExtensions;`,
+    {
+      EditorView: new Proxy(
+        {},
+        {
+          get: (_t, k) =>
+            k === "domEventHandlers" ? (given) => (handlers = given) : { of: () => [] },
+        }
+      ),
+      isAllowedClipboard: () => false,
+      reportBlockedPaste: (facts) => told.push(facts),
+    }
+  );
+  make(
+    () => {},
+    "ams-terminal",
+    "C++23",
+    () => {},
+    { problemId: () => onScreen }
+  );
+  const paste = () =>
+    handlers.paste({ clipboardData: { getData: () => "x" }, preventDefault() {} }, {});
+  paste();
+  onScreen = "B";
+  paste();
+  assert.deepEqual(
+    told.map((facts) => facts.problem_id),
+    ["A", "B"]
+  );
+  assert.match(pane.text, /\{ problemId: \(\) => problemIdRef\.current \}/);
+});
