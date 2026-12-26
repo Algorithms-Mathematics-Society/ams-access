@@ -26,8 +26,12 @@ package() {
 
 # WebDriver can only drive a build made for it. The one candidates get is built
 # too, for the scenario that proves it cannot be driven.
-package ams-access deb,appimage --features webdriver
-package shipped deb
+if [ "${LAB_PACKAGES:-all}" = driven ]; then
+  package ams-access deb --features webdriver
+else
+  package ams-access deb,appimage --features webdriver
+  package shipped deb
+fi
 
 # What the page may ask of the app, for scenarios/commands.py.
 sed -n '/generate_handler!\[/,/\])/p' $desktop/src/lib.rs | grep -oE '[a-z_]+,$' | tr -d , >/out/commands.txt

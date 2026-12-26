@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: "17 21 * * *"
   workflow_dispatch:
+    inputs:
+      hunt_minutes:
+        description: Only look for a page that dies, in several jobs, each for this many minutes (0 is the normal lab)
+        type: number
+        default: 0
 
 permissions:
   contents: read
@@ -18,7 +23,116 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # tests/linux-e2e/e2e/hunt.py. The package is the one that the normal lab drives.
+  hunt-package:
+    if: ${{ inputs.hunt_minutes > 0 }}
+    runs-on: ubuntu-24.04
+    name: Package for the hunt
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Make room for the images and the build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: Build
+        env:
+          LAB_PROGRAM: build
+          LAB_PACKAGES: driven
+        run: tests/linux-e2e/run.sh
+
+      - name: Upload the package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hunt-package
+          path: tests/linux-e2e/results/packages
+          retention-days: 7
+
+  hunt:
+    needs: hunt-package
+    runs-on: ubuntu-24.04
+    name: Hunt on Ubuntu ${{ matrix.ubuntu }}, ${{ matrix.copy }}
+    timeout-minutes: 340
+    strategy:
+      # Each job stops at its own first crash. The others go on: their count of entries
+      # without one is what a repair is measured against.
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04"]
+        copy: [1, 2, 3, 4]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Make room for the images
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: The computer
+        run: |
+          mkdir -p tests/linux-e2e/results/evidence
+          { lscpu; free -m; uname -a; } | tee tests/linux-e2e/results/evidence/runner.txt
+
+      # Who sent which deadly signal to what. A process that is killed for want of
+      # memory cannot say so itself.
+      - name: Write down deadly signals
+        continue-on-error: true
+        run: |
+          sudo sh -ec '
+            mountpoint -q /sys/kernel/tracing || mount -t tracefs tracefs /sys/kernel/tracing
+            cd /sys/kernel/tracing
+            echo 8192 >buffer_size_kb
+            echo "sig == 9 || sig == 15 || sig == 11 || sig == 6 || sig == 7 || sig == 4 || sig == 5 || sig == 8 || sig == 31" \
+              >events/signal/signal_generate/filter
+            echo 1 >events/signal/signal_generate/enable
+            echo 1 >events/oom/mark_victim/enable
+            echo 1 >tracing_on
+          '
+
+      - name: Fetch the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hunt-package
+          path: tests/linux-e2e/results/packages
+
+      - name: Enter the exam until the page dies
+        env:
+          UBUNTU: ${{ matrix.ubuntu }}
+          LAB_PROGRAM: e2e.hunt
+          LAB_MEMORY: "1"
+          MINUTES: ${{ inputs.hunt_minutes }}
+        run: tests/linux-e2e/run.sh "$MINUTES"
+
+      - name: What the kernel saw
+        if: ${{ always() }}
+        run: |
+          cd tests/linux-e2e/results/evidence
+          sudo dmesg --time-format iso >kernel.txt || true
+          sudo grep -E "WebKit|ams-access|mark_victim" /sys/kernel/tracing/trace >signals.txt || true
+          free -m >>runner.txt
+          tail -20 signals.txt
+          grep -iE "oom|out of memory|segfault|traps:" kernel.txt | tail -20 || true
+
+      - name: Upload what was seen
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hunt-${{ matrix.ubuntu }}-${{ matrix.copy }}
+          path: tests/linux-e2e/results/evidence
+          retention-days: 7
+
   app:
+    if: ${{ !(inputs.hunt_minutes > 0) }}
     runs-on: ubuntu-24.04
     name: Linux app in the lab
     timeout-minutes: 300
@@ -71,6 +185,7 @@ jobs:
           retention-days: 7
 
   gnome:
+    if: ${{ !(inputs.hunt_minutes > 0) }}
     runs-on: ubuntu-24.04
     name: Exam on a GNOME desktop
     timeout-minutes: 90

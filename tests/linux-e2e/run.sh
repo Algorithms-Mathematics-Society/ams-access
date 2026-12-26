@@ -10,6 +10,9 @@
 # BUSY_HOST=1 when the computer is loaded with other work, see
 # stand_ins/gsettings-server.c. UBUNTU=24.04 for the newer WebKitGTK. The packages
 # are built on 22.04 for both, as in release.yml; BUILT_ON changes that.
+#
+# LAB_PROGRAM=e2e.hunt looks for a page that dies, see e2e/hunt.py. LAB_PROGRAM=build
+# only builds the packages. LAB_PACKAGES=driven builds only the one the lab drives.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -32,6 +35,7 @@ build_package() {
   mkdir -p "$out"
   echo "Building the packages of $commit, log in $out/build.log"
   docker run --rm --name "$lab-build" --cpus "${BUILD_CPUS:-4}" --env "CARGO_BUILD_JOBS=${BUILD_CPUS:-4}" \
+    --env "LAB_PACKAGES=${LAB_PACKAGES:-all}" \
     --volume "$checkout:/src:ro" --volume "$work:/work" --volume "$out:/out" \
     "ams-linux-e2e-build:$built_on" /src/tests/linux-e2e/docker/build-package.sh >"$out/build.log" 2>&1 ||
     { tail -40 "$out/build.log"; return 1; }
@@ -80,8 +84,9 @@ open_lab() {
 mkdir -p "$results/lab" "$results/evidence"
 trap close_lab EXIT
 "$here/docker/image.sh" build "$built_on"
-"$here/docker/image.sh" run "$ubuntu"
 build_package
+[ "${LAB_PROGRAM:-}" != build ] || exit 0
+"$here/docker/image.sh" run "$ubuntu"
 make_certificates "$results/lab"
 open_lab
-docker exec "$lab-candidate" python3 -m e2e.suite "$@"
+docker exec --env "LAB_FAULT=${LAB_FAULT:-}" --env "LAB_MEMORY=${LAB_MEMORY:-}" "$lab-candidate" python3 -u -m "${LAB_PROGRAM:-e2e.suite}" "$@"
