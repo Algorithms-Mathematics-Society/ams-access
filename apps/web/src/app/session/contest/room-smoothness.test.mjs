@@ -261,3 +261,49 @@ test("the list says Not saved for code this device does not hold, and only for t
     "Not saved",
   ]);
 });
+
+/** The room's own reader of the server's drafts, on the real limits. */
+const draftReader = async (listDrafts) => {
+  const { answerWithin } = await import("./draft-sync.ts");
+  return run(`${js(named(client, "readServerDrafts").getText(client))}; return readServerDrafts;`, {
+    listDrafts,
+    answerWithin,
+    isFirstEntry: () => true,
+    patiently: (read) => read(),
+    readAnswerBuffer: () => null,
+    localStorage: {},
+    setEarlierCodeUnread() {},
+    DRAFT_LIST_WAIT_MS: 30,
+    DRAFT_LIST_WAIT_SPARE_MS: 30,
+  });
+};
+
+test("a drafts list read beside the paper is used, and read again only when it failed", async () => {
+  let asked = 0;
+  const read = await draftReader(async () => (asked++, ["again"]));
+  const from = (early) => read({ uid: "s" }, [], () => true, early);
+  assert.deepEqual(await from(Promise.resolve(["early"])), ["early"]);
+  assert.deepEqual(await from(Promise.resolve([])), [], "an empty list is an answer");
+  assert.equal(asked, 0);
+  assert.deepEqual(await from(Promise.resolve(null)), ["again"]);
+  assert.equal(asked, 1);
+  assert.deepEqual(await from(undefined), ["again"], "a correction has no early read");
+});
+
+test("a drafts list that does not come in time is no answer, never an empty list", async () => {
+  const read = await draftReader(() => new Promise(() => {}));
+  const never = new Promise(() => {});
+  assert.equal(await read({ uid: "s" }, [], () => true, never), null);
+  assert.equal(await read({ uid: "s" }, [], () => true, Promise.resolve(null)), null);
+});
+
+test("the drafts list is asked for before the paper is awaited, and cannot fail the load", () => {
+  const early = client.text.indexOf("const earlyDrafts =");
+  const paper = client.text.indexOf("await loadWholePaper(");
+  assert.ok(early > 0 && early < paper);
+  assert.match(
+    client.text.slice(early, paper),
+    /!paperShown && live\.phase === "running" \? listDrafts\(live\.uid\)\.catch\(\(\) => null\) : null;/
+  );
+  assert.match(client.text, /if \(serverDrafts\) draftSync\.listRead = true;/);
+});

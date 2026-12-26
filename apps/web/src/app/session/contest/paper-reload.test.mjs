@@ -149,6 +149,7 @@ function room({ paperShown = true, onScreen = "A" } = {}) {
       setLateImages: set("lateImages"),
       setImagesPending: set("imagesPending"),
       leavingWorkspaceRef: { current: false },
+      earlyDrafts: null,
     };
     await new Function(...Object.keys(scope), `return (async () => {${applyPaper}})();`)(
       ...Object.values(scope)

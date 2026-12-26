@@ -2443,6 +2443,10 @@ export default function ContestPageClient() {
       // Never before the start, and never for a correction to a paper already
       // on screen, which keeps the reads that can answer "unchanged".
       const askWhole = firstPaper && !teamRoom && live.phase === "running";
+      // Beside the paper, not after it. Without an answer it is read again below.
+      // Not for a correction: that one often needs no list at all.
+      const earlyDrafts =
+        !paperShown && live.phase === "running" ? listDrafts(live.uid).catch(() => null) : null;
       const whole = askWhole ? await loadWholePaper(contestId, options) : null;
       if (askWhole && !whole) {
         if (!isCurrentLoad()) return;
@@ -2550,7 +2554,7 @@ export default function ContestPageClient() {
       const serverDrafts =
         paperShown && questions.every((question) => shownIds.includes(question.id))
           ? null
-          : await readServerDrafts(live, questions, () => Boolean(isCurrentLoad()));
+          : await readServerDrafts(live, questions, () => Boolean(isCurrentLoad()), earlyDrafts);
       if (!isCurrentLoad()) return;
       const restoredFiles: Record<string, EditorFile[]> = {};
       const restoredActiveFiles: Record<string, string> = {};
@@ -2749,12 +2753,14 @@ export default function ContestPageClient() {
   async function readServerDrafts(
     live: ProctorSession,
     paper: Question[],
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    early: Promise<Draft[] | null> | null = null
   ): Promise<Draft[] | null> {
     const spare =
       !isFirstEntry(live) && paper.every(({ id }) => !readAnswerBuffer(localStorage, live.uid, id));
     const drafts = await answerWithin(
-      (wanted) =>
+      async (wanted) =>
+        (await early) ??
         patiently(
           () => listDrafts(live.uid),
           () => wanted() && isCurrent(),

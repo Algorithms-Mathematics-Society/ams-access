@@ -1078,6 +1078,7 @@ function paperFixture(overrides) {
       reads.push("paper");
       return null;
     },
+    listDrafts: async () => [],
     loadContestPaper: async () => {
       reads.push("index and problems");
       throw new Error("far enough");
