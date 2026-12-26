@@ -20,7 +20,10 @@ export function draftStatus(savedOnDevice = true): { label: string; confirmed: b
     : { label: "Not saved on this device", confirmed: false };
 }
 
-export function connectionDraftAssurance(savedOnDevice: boolean): string {
+/** `ended`: the time is over. Nothing can be written or submitted any more, only finished. */
+export function connectionDraftAssurance(savedOnDevice: boolean, ended = false): string {
+  if (savedOnDevice && ended)
+    return "Your code is saved on this device. Your finish can be confirmed once the connection is back. If this lasts, ask an invigilator.";
   return savedOnDevice
     ? "Go on writing: your draft is saved on this device. We’re trying to reconnect. Submit your solution when connected and before the contest ends. If this lasts, ask an invigilator."
     : "Some changes could not be saved on this device. Keep this app open and ask an invigilator for help.";

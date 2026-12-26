@@ -797,9 +797,8 @@ const SCENES = [
     },
   },
   {
-    // The warning about the connection does not know that the contest is over.
+    // The warning about the connection stays, but it knows that the contest is over.
     name: "the connection is gone when time runs out, and nobody is told to go on",
-    knownFault: { id: "G-11", shows: /^told to go on writing after the end$/ },
     async run(open) {
       const server = lastMinute();
       const room = await open(server);
@@ -810,7 +809,10 @@ const SCENES = [
       await room.pass(server.endsAt + 3_000 - server.now, 1_000);
       await says(room, ...BELL);
       await room.picture("no-connection-after-the-end");
-      assert(!(await room.text()).includes("Go on writing"), "told to go on writing after the end");
+      const text = await room.text();
+      assert(!text.includes("Go on writing"), "told to go on writing after the end");
+      assert(text.includes("Reconnecting to the exam server"), "the warning is gone");
+      await says(room, "Your finish can be confirmed once the connection is back");
     },
   },
   // What the room does by itself all the time. The rules behind each of these

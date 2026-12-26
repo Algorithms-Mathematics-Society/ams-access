@@ -4243,9 +4243,7 @@ export default function ContestPageClient() {
       custom: { ...prev.custom, error: null },
     }));
     setSubmissionError(null);
-    // One last draft write. If the server has already closed the window it
-    // answers 409, which `doSave` renders as "the contest ended" rather than
-    // as a save failure.
+    // One last write, to this device only. The server takes no draft after the end.
     void handleSave();
   }
 
@@ -7319,7 +7317,7 @@ export default function ContestPageClient() {
                       status="warning"
                       container="section"
                       title="Reconnecting to the exam server"
-                      description={connectionDraftAssurance(unsavedOnDevice.length === 0)}
+                      description={connectionDraftAssurance(unsavedOnDevice.length === 0, bellRung)}
                       role="status"
                       endContent={
                         <Button

@@ -26,6 +26,27 @@ test("connection reassurance warns when any local draft write failed", () => {
   assert.match(message, /keep this app open/i);
   assert.doesNotMatch(message, /draft is saved|will be synced|will be uploaded/i);
 });
+test("after the end of the contest nobody is told to go on or to submit", () => {
+  const message = connectionDraftAssurance(true, true);
+  assert.doesNotMatch(message, /go on writing|submit|before the contest ends/i);
+  assert.match(message, /code is saved on this device/i);
+  assert.match(message, /once the connection is back/i);
+  assert.match(message, /ask an invigilator/i);
+  assert.doesNotMatch(message, /saved on the server|is confirmed|has been confirmed/i);
+});
+test("after the end, code that this device refused is still told and never called saved", () => {
+  assert.equal(connectionDraftAssurance(false, true), connectionDraftAssurance(false));
+});
+test("the banner about a lost connection knows that the contest has ended", () => {
+  const title = clientSource.indexOf('title="Reconnecting to the exam server"');
+  assert.ok(title > 0);
+  const banner = clientSource.slice(title, clientSource.indexOf("<EditorPanel", title));
+  assert.match(
+    banner,
+    /^[^<]*description=\{connectionDraftAssurance\(unsavedOnDevice\.length === 0, bellRung\)\}/
+  );
+  assert.match(banner, /label="Check again"/);
+});
 // Drafts no longer go to the server, so there is no in-flight or failed state
 // to describe: the write is a synchronous localStorage put on every change.
 // What the label must not do is imply a server copy exists.
