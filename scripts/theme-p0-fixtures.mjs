@@ -46,7 +46,8 @@ export function installFixtures(config) {
     ends_at: ends,
     phase: "running",
   };
-  localStorage.setItem("ams_participant_token", "p0-local-fixture-not-a-real-token");
+  localStorage.setItem("ams_participant_token_v5", "p0-local-fixture-not-a-real-token");
+  localStorage.setItem("ams_participant_token_expires_at_v5", String(Date.now() + 43_200_000));
   localStorage.setItem("ams_display_name", "Preview Candidate");
   if (!["empty", "loading", "error"].includes(config.mode)) {
     localStorage.setItem(

@@ -353,6 +353,102 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  setup-ui:
+    # Setup has the most rules of all screens. Its browser check, the one of a practice
+    # round, of Home and of the in-app update ran only by hand, and others like them
+    # died unseen. A job of its own: together with the team round it would be the slowest.
+    runs-on: ubuntu-latest
+    name: Setup, Home and update UI
+    timeout-minutes: 20
+    env:
+      TEAM_UI_PORT: 3210
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('scripts/browser-tests/package-lock.json') }}
+
+      # With a lock file of its own: the app does not need it.
+      - name: Install Playwright and Chromium
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/browser-tests
+          scripts/browser-tests/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Build the static export
+        run: pnpm --filter @ams/web build
+
+      - name: Serve the static export
+        run: |
+          nohup python3 -m http.server "$TEAM_UI_PORT" --bind 127.0.0.1 --directory apps/web/out \
+            > "$RUNNER_TEMP/team-ui-server.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/team-ui-server.pid"
+          for _ in $(seq 1 60); do
+            if curl -fsS -o /dev/null "http://127.0.0.1:$TEAM_UI_PORT/session/contest/"; then
+              echo "server ready"; exit 0
+            fi
+            sleep 0.5
+          done
+          echo "static server did not become ready within 30s" >&2
+          cat "$RUNNER_TEMP/team-ui-server.log" >&2
+          exit 1
+
+      # The one place that says where the browser tests find Playwright.
+      - name: Say where Playwright is
+        run: |
+          chromium="$(cd scripts/browser-tests && node -e 'console.log(require("playwright").chromium.executablePath())')"
+          {
+            echo "PLAYWRIGHT_MODULE=$PWD/scripts/browser-tests/node_modules/playwright/index.mjs"
+            echo "CHROMIUM_PATH=$chromium"
+          } >> "$GITHUB_ENV"
+
+      - name: Every stage of setup, a practice round and Home
+        run: |
+          export AMS_THEME_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/screens"
+          node scripts/onboarding-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/practice-flow-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/home-contest-polish-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+
+      # Serves the export by itself.
+      - name: The in-app update
+        run: node apps/web/scripts/app-update-ui-verify.mjs "$RUNNER_TEMP/team-round-ui/update"
+
+      - name: Stop the static server
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/team-ui-server.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/team-ui-server.pid")" 2>/dev/null || true
+          fi
+
+      # Always uploaded (screenshots plus report.json, a few MB); short
+      # retention keeps it cheap. On failure this is the evidence to read.
+      - name: Upload screenshots and report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: setup-ui-evidence
+          path: ${{ runner.temp }}/team-round-ui
+          if-no-files-found: warn
+          retention-days: 7
+
   bundle-smoke:
     # Packaging breakage only ever surfaced after a tag was pushed, which is
     # how v1.0.3, v1.0.4 and v1.1.0 all shipped broken: CI ran tests and never
