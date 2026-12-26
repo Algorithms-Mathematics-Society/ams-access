@@ -273,13 +273,13 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('scripts/browser-tests/package-lock.json') }}
+          key: playwright-webkit-${{ runner.os }}-${{ hashFiles('scripts/browser-tests/package-lock.json') }}
 
       # With a lock file of its own: the app does not need it.
       - name: Install Playwright and Chromium
         run: |
           npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/browser-tests
-          scripts/browser-tests/node_modules/.bin/playwright install --with-deps chromium
+          scripts/browser-tests/node_modules/.bin/playwright install --with-deps chromium webkit
 
       - name: Build the static export
         run: pnpm --filter @ams/web build
@@ -322,6 +322,18 @@ jobs:
         run: |
           export EXAM_ROOM_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/exam-room"
           node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+
+      # Start, sign-in, Home, the door of setup, the room, a crash, finish, results, Home.
+      - name: Walk the student's way through the screens
+        run: |
+          export STUDENT_PATH_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/student-path"
+          node scripts/student-path-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+
+      # The Mac and Linux apps run in WebKit. This one is close to theirs, not the same.
+      - name: Walk the same way in WebKit
+        run: |
+          export STUDENT_PATH_BROWSER=webkit STUDENT_PATH_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/student-path"
+          node scripts/student-path-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
 
       - name: Stop the static server
         if: always()
