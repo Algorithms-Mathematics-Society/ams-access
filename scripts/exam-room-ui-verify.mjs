@@ -435,6 +435,13 @@ const lastMinute = () => {
 
 const sum = (numbers) => numbers.reduce((total, n) => total + n, 0);
 /**
+ * For the scenes about photos. The room takes a camera without a new picture for 5 s to
+ * be hanging. The browser's own test camera sends in real time, too seldom for a clock
+ * that jumps, so these scenes draw a picture for each step. One may come a step late.
+ */
+const STEP = 2_400;
+
+/**
  * What one key and one quiet minute may cost: just above what they cost now. A change
  * that makes them cheaper lowers its number here, so that the gain cannot get lost.
  */
@@ -1053,8 +1060,8 @@ const SCENES = [
     name: "a photo every two minutes",
     async run(open) {
       const server = new ExamServer();
-      const room = await open(server);
-      await room.pass(11 * MINUTE);
+      const room = await open(server, { camera: "drawn" });
+      await room.pass(11 * MINUTE, STEP);
       const photos = server.photos.filter(({ kind }) => kind === "interval");
       assert(photos.length >= 4, `${photos.length} photos in eleven minutes`);
       for (const [i, photo] of photos.entries()) {
@@ -1069,16 +1076,16 @@ const SCENES = [
     name: "photos taken without a connection arrive later",
     async run(open) {
       const server = new ExamServer();
-      const room = await open(server);
-      await room.pass(3 * MINUTE);
+      const room = await open(server, { camera: "drawn" });
+      await room.pass(3 * MINUTE, STEP);
       const numbers = () =>
         server.photos.filter(({ kind }) => kind === "interval").map(({ sequence }) => sequence);
       const before = numbers().length;
       server.fail("photo", "lost");
-      await room.pass(6 * MINUTE);
+      await room.pass(6 * MINUTE, STEP);
       assert.equal(numbers().length, before, "the server took no photo meanwhile");
       server.heal("photo");
-      await room.pass(9 * MINUTE);
+      await room.pass(9 * MINUTE, STEP);
       const all = numbers().sort((a, b) => a - b);
       const first = all[0];
       const expected = Array.from({ length: all.at(-1) - first + 1 }, (_, i) => first + i);
