@@ -168,7 +168,7 @@ def main():
     errors.flush()
     errors.seek(0)
     text = errors.read()
-    faults = [line for line in text.splitlines() if line.startswith("FAULT")][:60]
+    faults = [line for line in text.splitlines() if line.startswith("FAULT")][:120]
     begun = [int(n) for n in re.findall(r"round (\d+)", state["title"])]
     ends = said[-1] if said and said[-1]["type"] in ("done", "failed") else {}
     print(json.dumps({

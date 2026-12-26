@@ -1,5 +1,6 @@
-/* Loaded into the page's process. Five things, all without changing what WebKit does:
+/* Loaded into the page's process. Six things, all without changing what WebKit does:
    - each access fault is written down before WebKit makes "Out of bounds memory access" of it
+   - so is the place where WebKit gives up by itself (SIGTRAP, SIGILL, SIGABRT)
    - the signals with which WebKit stops a thread are counted (they are what a compiler thread sends)
    - so are those of them that came inside the two instructions `mov rsp, rbp; sub rsp, X`, with
      which the interpreters of WebKitGTK before 2.52 take their stack back after a call. In
@@ -59,6 +60,16 @@ static void write_down(const char *why, void *address, ucontext_t *u) {
   if (dladdr((void *)ip, &d))
     n += sprintf(line + n, "FAULT in %s+%lx %s\n", d.dli_fname, ip - (unsigned long)d.dli_fbase,
                  d.dli_sname ? d.dli_sname : "");
+  /* Who called: whatever on the stack points into a library. Some of it is old. */
+  unsigned long stack[256];
+  struct iovec to = {stack, sizeof stack}, from = {(void *)u->uc_mcontext.gregs[REG_RSP], sizeof stack};
+  long got = process_vm_readv(getpid(), &to, 1, &from, 1, 0) / (long)sizeof *stack;
+  for (int k = 0, found = 0; k < got && found < 16; k++)
+    if (stack[k] >> 40 && dladdr((void *)stack[k], &d) && d.dli_fname && strstr(d.dli_fname, "javascriptcore")) {
+      n += sprintf(line + n, "FAULT called from +%lx %.80s\n", stack[k] - (unsigned long)d.dli_fbase,
+                   d.dli_sname ? d.dli_sname : "");
+      found++;
+    }
   if (write(2, line, n) < 0) return;
 }
 
@@ -72,6 +83,14 @@ static void faulted(int s, siginfo_t *info, void *context) {
   if (__sync_fetch_and_add(&counts->faults, 1) < 20)
     write_down(s == SIGSEGV ? "SIGSEGV" : "SIGBUS", info->si_addr, context);
   hand_on(s == SIGSEGV ? &segv : &bus, s, info, context);
+}
+
+/* WebKit ends itself when it finds something impossible, and that is no access fault. */
+static void gave_up(int s, siginfo_t *info, void *context) {
+  write_down(s == SIGTRAP ? "SIGTRAP" : s == SIGILL ? "SIGILL" : s == SIGABRT ? "SIGABRT" : "SIGFPE", info->si_addr,
+             context);
+  signal(s, SIG_DFL);
+  syscall(SYS_tgkill, getpid(), syscall(SYS_gettid), s);
 }
 
 static void look_inside(ucontext_t *u) {
@@ -134,6 +153,8 @@ __attribute__((constructor)) static void start(void) {
   }
   struct sigaction ask = {.sa_sigaction = asked, .sa_flags = SA_SIGINFO | SA_RESTART};
   real(SIGRTMIN + 8, &ask, 0);
+  struct sigaction last = {.sa_sigaction = gave_up, .sa_flags = SA_SIGINFO};
+  for (const int *s = (const int[]){SIGTRAP, SIGILL, SIGABRT, SIGFPE, 0}; *s; s++) real(*s, &last, 0);
   long every = atol(getenv("PROD") ?: "0");
   if (every <= 0) return;
   struct sigaction prod = {.sa_sigaction = prodded, .sa_flags = SA_SIGINFO | SA_RESTART};
