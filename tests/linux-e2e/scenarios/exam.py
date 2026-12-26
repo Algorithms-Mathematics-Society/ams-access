@@ -61,6 +61,11 @@ def scenario_whole_round(bench):
     settings_return(bench, settings)
     with bench.step("the window is a normal window again"):
         until(lambda: not {"FULLSCREEN", "ABOVE"} & set(desktop.app_window()["state"]), "it")
+    with bench.step("the candidate sees their submissions"):
+        page.press_button("View my submissions")
+        page.sees("Latest attempt per problem")
+        page.press_button("Back to Home")
+        until(lambda: "/home" in page.url(), "the home screen", 30)
     with bench.step("signing out returns to the start"):
         asked = sign_out(page)
     bench.check("nothing was left to ask about", asked, False)
@@ -398,7 +403,7 @@ def scenario_crash_in_the_exam(bench):
     rules, settings = network.rules(), desktop.desktop_settings()
     with bench.step("the candidate is writing code in the exam"):
         page = bench.open_app()
-        candidate.sign_in(page)
+        candidate.sign_in_with_slip(page)
         reach_contest(bench, page)
         candidate.write_code(page, CODE)
         until(lambda: saved_source() == CODE, "the draft on the exam server", AUTOSAVE)
