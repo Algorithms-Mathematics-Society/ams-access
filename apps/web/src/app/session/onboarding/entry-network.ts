@@ -1,15 +1,14 @@
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
 
-import { type createEntryAttemptController, EntryCancelledError } from "./entry-attempt";
+import { type EntryAttempts, EntryCancelledError } from "./entry-attempt";
 import { decideNetworkLockdown } from "./network-gate";
 import { getNetworkLockdownAllowlistHost, invoke } from "./support";
 
-type Attempts = ReturnType<typeof createEntryAttemptController>;
 type Bridge = NonNullable<Window["__TAURI__"]>;
 
 /** Raise the exam firewall and record how that went. It never blocks entry. */
 export async function engageNetworkProtection(
-  attempts: Attempts,
+  attempts: EntryAttempts,
   attempt: number,
   bridge: Bridge,
   platform: string | undefined

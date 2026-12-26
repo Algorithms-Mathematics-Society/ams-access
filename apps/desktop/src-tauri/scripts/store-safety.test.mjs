@@ -65,6 +65,7 @@ test("release lockdown adds the native reviewed relay in every platform branch",
     read("packages/platform-rs/src/macos/allowlist.rs"),
     read(`${setup}/page.tsx`),
     read(`${setup}/entry-network.ts`),
+    read(`${setup}/practice-finish.ts`),
   ]);
   const onboarding = entry.join("\n");
   assert.match(desktop, /^mod network_allowlist;/m);

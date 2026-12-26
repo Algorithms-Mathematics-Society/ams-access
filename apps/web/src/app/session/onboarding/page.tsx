@@ -75,6 +75,7 @@ import {
   readinessErrorText,
 } from "./components/labels";
 import { engageNetworkProtection } from "./entry-network";
+import { finishPractice } from "./practice-finish";
 import { SetupIntro } from "./components/SetupIntro";
 import { VerifyingEntry, WaitingForStart } from "./components/EntryProgress";
 import { formatCountdown } from "./format-countdown";
@@ -140,7 +141,6 @@ import {
   REVIEW_STAGE,
   STAGES,
   delay,
-  getNetworkLockdownAllowlistHost,
   getNetworkProbeHost,
   getOrCreateDeviceId,
   rememberActiveSession,
@@ -148,7 +148,6 @@ import {
   invoke,
   invokeStrict,
   normalizeVerificationWindowMinutes,
-  tauriWindow,
   verificationWindowLabel,
   withTimeout,
   type ContestWindowMeta,
@@ -870,38 +869,8 @@ export default function OnboardingPage() {
       // Exercise the network lockdown (so install/permission friction surfaces),
       // then release ALL lockdown. Never create a session or enter a contest.
       if (dryRun) {
-        const tauriBridge = window.__TAURI__;
-        if (tauriBridge) {
-          try {
-            await attempts.recoverResource(attempt, "practice network lockdown");
-            const ok = await attempts.runResource(
-              attempt,
-              "practice network lockdown",
-              () =>
-                tauriBridge.core.invoke<boolean>("enable_network_lockdown", {
-                  allowedDomains: [getNetworkLockdownAllowlistHost()],
-                }),
-              15000,
-              () => tauriBridge.core.invoke<void>("disable_network_lockdown")
-            );
-            setDryRunNetwork(ok ? "ok" : "failed");
-          } catch (error) {
-            if (error instanceof EntryCancelledError || !attempts.current(attempt)) throw error;
-            setDryRunNetwork("failed");
-          }
-          // Always release, a rehearsal must never leave the machine locked down.
-          await tauriBridge.core.invoke("disable_network_lockdown").catch(() => {});
-        }
-
-        const win = await tauriWindow();
-        if (win) {
-          await win.setFullscreen(false).catch(() => {});
-          await win.setSimpleFullscreen(false).catch(() => {});
-          await win.setAlwaysOnTop(false).catch(() => {});
-          await win.setDecorations(true).catch(() => {});
-        }
-        await window.__TAURI__?.core.invoke("unlock_desktop").catch(() => {});
-        await window.__TAURI__?.core.invoke("disable_keyboard_intercept").catch(() => {});
+        const outcome = await finishPractice(attempts, attempt, window.__TAURI__);
+        if (outcome) setDryRunNetwork(outcome);
         // A dry run ends here rather than entering a contest, so the camera has
         // nothing left to serve.
         cameraSession.release();

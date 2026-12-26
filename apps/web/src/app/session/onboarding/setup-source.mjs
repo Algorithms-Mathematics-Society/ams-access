@@ -13,7 +13,7 @@ const parse = (name) =>
   );
 
 /** Files that hold a step of `finalizeSecureStart`. Add a new one here. */
-export const ENTRY_FILES = ["entry-network.ts"];
+export const ENTRY_FILES = ["entry-network.ts", "practice-finish.ts"];
 
 /** The exported functions of those files, without their imports. */
 export function entrySteps() {
