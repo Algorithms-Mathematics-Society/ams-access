@@ -14,6 +14,10 @@ on:
         description: Only the trial of the two detectors, this many times its planned size (0 is the normal lab)
         type: number
         default: 0
+      older_webkit:
+        description: The same on Ubuntu 24.04 as it came (WebKitGTK 2.44.0), and whether the app works there
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,7 +69,8 @@ jobs:
           DETECTOR_PAGES: ${{ runner.temp }}/pages
           COPY: ${{ matrix.copy }}
           SHARE: ${{ inputs.detector_share }}
-        run: python3 tests/linux-e2e/detector-trial/trial.py run "$RUNNER_TEMP/seen" --copy "$COPY" --share "$SHARE"
+          OLDER: ${{ inputs.older_webkit && '--older' || '' }}
+        run: python3 tests/linux-e2e/detector-trial/trial.py run "$RUNNER_TEMP/seen" --copy "$COPY" --share "$SHARE" $OLDER
 
       - name: Upload what was seen
         if: ${{ always() }}
@@ -100,8 +105,41 @@ jobs:
           head -c 60000 sum.md
           head -c 900000 sum.md >>"$GITHUB_STEP_SUMMARY"
 
+  app-older:
+    if: ${{ inputs.older_webkit }}
+    runs-on: ubuntu-24.04
+    name: Linux app on 24.04 without updates
+    timeout-minutes: 150
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Make room for the images and the build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: Start, setup, a whole exam
+        env:
+          UBUNTU: "24.04"
+          WEBKIT: "2.44.0-2"
+        run: tests/linux-e2e/run.sh startup exam.whole_round exam.crash_in_the_exam
+
+      - name: Upload what was seen
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: app-older
+          path: |
+            tests/linux-e2e/results/evidence*
+            tests/linux-e2e/results/packages/build.log
+          retention-days: 7
+
   app:
-    if: ${{ !(inputs.detector_share > 0) }}
+    if: ${{ !(inputs.detector_share > 0 || inputs.older_webkit) }}
     runs-on: ubuntu-24.04
     name: Linux app in the lab
     timeout-minutes: 300
@@ -154,7 +192,7 @@ jobs:
           retention-days: 7
 
   gnome:
-    if: ${{ !(inputs.detector_share > 0) }}
+    if: ${{ !(inputs.detector_share > 0 || inputs.older_webkit) }}
     runs-on: ubuntu-24.04
     name: Exam on a GNOME desktop
     timeout-minutes: 90

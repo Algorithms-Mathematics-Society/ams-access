@@ -4,7 +4,9 @@
    - so are those of them that came inside the two instructions `mov rsp, rbp; sub rsp, X`, with
      which the interpreters of WebKitGTK before 2.52 take their stack back after a call. In
      between, the stack pointer is above the variables of the function that runs, and the kernel
-     writes the frame of the signal over them (all but the 128 bytes next to rbp)
+     writes the frame of the signal over them (all but the 128 bytes next to rbp). A signal after
+     `mov rsp, rbp` and before anything else than these two is counted by itself: another version
+     of WebKit could write the step in another way
    - PROD=<microseconds> sends the main thread a harmless signal of our own that often. Its handler
      fills what lies under the stack pointer, so whoever still reads there gets rubbish
    - a page that stands still says where, when it is asked with SIGRTMIN+8 */
@@ -23,7 +25,7 @@
 #include <ucontext.h>
 #include <unistd.h>
 
-struct counts { long stops, stops_of_main, prods, faults, inside, where[2 * 16]; };
+struct counts { long stops, stops_of_main, prods, faults, inside, where[2 * 16], others, other[2 * 16]; };
 static struct counts none, *counts = &none;
 static struct sigaction segv, bus, stop;
 static int (*real)(int, const struct sigaction *, struct sigaction *);
@@ -76,9 +78,14 @@ static void look_inside(ucontext_t *u) {
   unsigned long ip = u->uc_mcontext.gregs[REG_RIP], bp = u->uc_mcontext.gregs[REG_RBP];
   if ((unsigned long)u->uc_mcontext.gregs[REG_RSP] != bp || bp - ip < 4096) return;
   const unsigned char *code = (const unsigned char *)ip;
-  if (memcmp(code - 3, "\x48\x89\xec", 3) || (code[0] != 0x48 && code[0] != 0x4c) || code[1] != 0x29 ||
-      (code[2] != 0xd4 && code[2] != 0xc4))
+  if (memcmp(code - 3, "\x48\x89\xec", 3) && memcmp(code - 3, "\x48\x8b\xe5", 3)) return;
+  if (code[0] == 0x5d) return; /* pop rbp: the function is over */
+  if ((code[0] != 0x48 && code[0] != 0x4c) || code[1] != 0x29 || (code[2] != 0xd4 && code[2] != 0xc4)) {
+    long n = __sync_fetch_and_add(&counts->others, 1) % 16;
+    counts->other[2 * n] = ip;
+    memcpy(&counts->other[2 * n + 1], code, 8);
     return;
+  }
   long n = __sync_fetch_and_add(&counts->inside, 1) % 16;
   counts->where[2 * n] = ip;
   counts->where[2 * n + 1] = bp;

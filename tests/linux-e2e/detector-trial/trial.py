@@ -34,7 +34,7 @@ REPAIR = "useWasmIPInt=0"
 # compiled again while it runs. So the signals of the compiler threads do not meet running code.
 BEFORE = "useWasmIPInt=0,useWasmLLInt=0,useOMGJIT=0"
 
-# name: Ubuntu, options of the engine, page, pages for each copy, extra environment.
+# name: Ubuntu (and the version of its WebKit package, if not the newest), options of the engine, page, pages for each copy, extra environment.
 # "loads" is rounds * pages: 30 * 3 * 8 = 720 for most.
 ROUNDS = "rounds=30&looks=2"
 SETTINGS = {
@@ -64,6 +64,20 @@ SETTINGS = {
     "24.04": ("24.04", LEFT_ALONE, ROUNDS, 5, {}),
     "24.04, one load, 300 looks": ("24.04", LEFT_ALONE, "rounds=1&looks=300", 25, {}),
 }
+# Ubuntu 24.04 as it came and never updated. Its WebKit has the same step in two, and compiled code
+# has it too, but the signals come from fewer places. (22.04 as it came has 2.36.0: the app does
+# not start there, it needs a function that came with 2.40.)
+MAIN = "useWasmIPInt=0,useConcurrentJIT=0"
+AS_IT_CAME = "24.04 2.44.0-2"
+OLDER = {
+    "2.44.0": (AS_IT_CAME, LEFT_ALONE, ROUNDS, 3, {}),
+    "2.44.0, all compiled before it runs": (AS_IT_CAME, BEFORE, ROUNDS, 3, {}),
+    "2.44.0, compiled in the main thread": (AS_IT_CAME, MAIN, ROUNDS, 3, {}),
+    "2.44.0, 20000 signals a second": (AS_IT_CAME, LEFT_ALONE, ROUNDS, 2, {"PROD": "50"}),
+    "2.44.0, all compiled before it runs, 20000 signals a second": (AS_IT_CAME, BEFORE, ROUNDS, 2, {"PROD": "50"}),
+    "2.44.0, compiled in the main thread, 20000 signals a second": (AS_IT_CAME, MAIN, ROUNDS, 2, {"PROD": "50"}),
+    "2.44.0, one load, 300 looks": (AS_IT_CAME, LEFT_ALONE, "rounds=1&looks=300", 10, {}),
+}
 # The detectors need SIMD, which only the compiled tiers have, so this cannot run. One page a
 # copy, to show it.
 CANNOT = {"nothing compiled": ("22.04", f"{REPAIR},useBBQJIT=0,useOMGJIT=0", ROUNDS, 1, {})}
@@ -73,10 +87,16 @@ def number(page, name):
     return int(dict(part.split("=") for part in page.split("&")).get(name, 0))
 
 
-def build(ubuntu):
+def image(system):
+    return "detector-trial:" + system.replace(" ", "-")
+
+
+def build(system):
+    ubuntu, _, webkit = system.partition(" ")
     subprocess.run(
-        ["docker", "build", "--quiet", "--build-arg", f"UBUNTU={ubuntu}", "--tag", f"detector-trial:{ubuntu}",
-         "--build-context", f"scripts={HERE.parents[2] / 'scripts'}", str(HERE)],
+        ["docker", "build", "--quiet", "--build-arg", f"UBUNTU={ubuntu}", "--build-arg", f"WEBKIT={webkit}",
+         "--tag", image(system), "--build-context", f"scripts={HERE.parents[2] / 'scripts'}",
+         "--build-context", f"docker={HERE.parent / 'docker'}", str(HERE)],
         check=True, stdout=subprocess.DEVNULL)
 
 
@@ -89,7 +109,7 @@ def one_page(setting, page, pages):
         command += ["--env", e]
     limit = 180 + 8 * number(page, "rounds") + number(page, "looks")
     try:
-        done = subprocess.run([*command, f"detector-trial:{ubuntu}", page], capture_output=True, text=True,
+        done = subprocess.run([*command, image(ubuntu), page], capture_output=True, text=True,
                               timeout=limit * 3)
         return json.loads(done.stdout.splitlines()[-1])
     except (subprocess.TimeoutExpired, json.JSONDecodeError, IndexError) as error:
@@ -100,7 +120,7 @@ def run(given):
     out = Path(given.folder)
     out.mkdir(parents=True, exist_ok=True)
     pages = Path(os.environ["DETECTOR_PAGES"]).resolve()
-    settings = {**SETTINGS, **CANNOT}
+    settings = OLDER if given.older else {**SETTINGS, **CANNOT}
     if given.only:
         settings = {name: settings[name] for name in given.only.split(";")}
     for ubuntu in sorted({s[0] for s in settings.values()}):
@@ -176,13 +196,14 @@ def add_up(folder):
     seen = [json.loads(line) for file in sorted(Path(folder).rglob("pages-*.jsonl")) for line in open(file)]
     BAD = ("failed", "ended", "still")
     rows = {}
-    for name in {**SETTINGS, **CANNOT}:
+    for name in {**SETTINGS, **CANNOT, **OLDER}:
         mine = [s for s in seen if s["setting"] == name]
         if mine:
             loads = sum(s["rounds"] for s in mine)
             looks = sum(s["rounds"] * number(s["page"], "looks") if s["result"] == "done" else 0 for s in mine)
             rows[name] = (loads, looks, sum(s["result"] in BAD for s in mine), mine)
-    base = rows.get("no IPInt") or next(iter(rows.values()))
+    first = "no IPInt" if "no IPInt" in rows else next(iter(rows))
+    base = rows[first]
     print("| setting | loads | looks at least | failures | in 100 loads | at most, 95 % | as few by chance"
           " | how | signals a load | in the window, in 100 loads | load, look, later look in ms | memory, MB |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|")
@@ -199,7 +220,17 @@ def add_up(folder):
         peak = max(s.get("peak MB", 0) for s in mine)
         print(f"| {name} | {loads} | {looks} | {bad} | {100 * bad / loads:.2f} | {100 * excluded(bad, loads):.2f} | "
               f"{fewer(bad, loads, base[2], base[0]):.3f} | {how} | {stops:.0f} | {hits:.0f} | {middle} | {peak} |")
-    print("\n\"As few by chance\" compares with \"no IPInt\". A setting is only better when it is small.\n")
+    print(f"\n\"As few by chance\" compares with \"{first}\". A setting is only better when it is small.\n")
+    # A count of 0 in the window says something only where the window looks as watch.c knows it.
+    print("| WebKit | after `mov rsp, rbp` in the library | signals after another one than the known | where |")
+    print("|---|---|---|---|")
+    for webkit in sorted({s["webkit"] for s in seen if s.get("webkit")}):
+        mine = [s for s in seen if s.get("webkit") == webkit and not s.get("window")]
+        steps = {json.dumps(s.get("steps in the engine")) for s in mine}
+        others = {place.split(": ")[-1] for s in mine for place in s.get("other", [])}
+        print(f"| {webkit} | {'; '.join(sorted(steps))} | {sum(s.get('after another mov rsp, rbp', 0) for s in mine)}"
+              f" | {', '.join(sorted(others)[:10])} |")
+    print()
     for s in seen:
         if s["result"] == "done" or s["setting"] in CANNOT:
             continue
@@ -218,6 +249,7 @@ def main():
     parser.add_argument("--share", type=float, default=1.0)
     parser.add_argument("--minutes", type=float, default=280)
     parser.add_argument("--only", default="", help="names of settings, with ; between them")
+    parser.add_argument("--older", action="store_true", help="the settings on 2.44.0 and nothing else")
     parser.add_argument("--seed", type=int, default=1)
     given = parser.parse_args()
     if given.what == "sum":

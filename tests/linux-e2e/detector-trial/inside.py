@@ -3,6 +3,7 @@
 Prints one line of JSON. A page ends as "done", "failed" (the detector threw), "ended" (its
 process died), "still" (no sign of life for STILL seconds) or "no start"."""
 
+import collections
 import http.server
 import json
 import os
@@ -66,7 +67,7 @@ def close_the_window():
     shl r, 3; mov rsp, rbp; sub rsp, r        becomes  neg r; lea rsp, [rbp + r * 8]
     (nobody reads r after that, and the change in 2.52 overwrites it too)
     add rax, 96; mov rsp, rbp; sub rsp, rax   becomes  neg rax; lea rsp, [rbp + rax - 96]"""
-    path = next(Path("/usr/lib/x86_64-linux-gnu").glob("libjavascriptcoregtk-4.1.so.0.*"))
+    path = engine()
     code, places = path.read_bytes(), 0
     for old, new in (("48c1e203 4889ec 4829d4", "48f7da 488d64d500 6690"),
                      ("49c1e203 4889ec 4c29d4", "49f7da 4a8d64d500 6690"),
@@ -81,8 +82,24 @@ def close_the_window():
     return {"closed": places, "left": left}
 
 
+def steps_in_the_engine():
+    """What the library has after `mov rsp, rbp`: the second instruction of the gap that watch.c
+    knows, the end of a function, or something else, which then has to be looked at."""
+    code, seen = engine().read_bytes(), collections.Counter()
+    for found in re.finditer(rb"\x48(?:\x89\xec|\x8b\xe5)", code):
+        after = code[found.end():found.end() + 3]
+        known = after[:2] in (b"\x48\x29", b"\x4c\x29") and after[2:] in (b"\xd4", b"\xc4")
+        seen["the gap" if known else "end of a function" if after[:1] == b"\x5d" else after.hex(" ")] += 1
+    return dict(seen.most_common(20))
+
+
+def engine():
+    return next(Path("/usr/lib/x86_64-linux-gnu").glob("libjavascriptcoregtk-4.1.so.0.*"))
+
+
 def main():
     query = sys.argv[1]
+    steps = steps_in_the_engine()
     window = close_the_window() if os.environ.get("CLOSE_THE_WINDOW") else None
     os.environ.update(HOME="/tmp/home", XDG_RUNTIME_DIR="/tmp/run", DISPLAY=":7", NO_AT_BRIDGE="1",
                       LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="2",
@@ -145,9 +162,9 @@ def main():
     except (OSError, TypeError):
         peak = 0
     try:
-        counts = struct.unpack("37l", Path("/tmp/counts").read_bytes()[:296])
+        counts = struct.unpack("70l", Path("/tmp/counts").read_bytes()[:560])
     except (OSError, struct.error):
-        counts = (0,) * 37
+        counts = (0,) * 70
     errors.flush()
     errors.seek(0)
     text = errors.read()
@@ -160,6 +177,9 @@ def main():
         "layout": places, "peak MB": peak, "said": said[-40:], "faults": faults, "ended": state["ended"],
         "stops": counts[0], "stops of the main thread": counts[1], "prods": counts[2],
         "inside the window": counts[4], "window": window,
+        "steps in the engine": steps, "after another mov rsp, rbp": counts[37],
+        "other": [f"{place(counts[38 + 2 * n], places)}: {struct.pack('l', counts[39 + 2 * n]).hex(' ')}"
+                  for n in range(min(16, counts[37]))],
         "where": [f"{place(counts[5 + 2 * n], places)}, frame {counts[6 + 2 * n]:x}"
                   for n in [k % 16 for k in range(max(0, counts[4] - 16), counts[4])]],
         "console": [] if result == "done" else state["console"],

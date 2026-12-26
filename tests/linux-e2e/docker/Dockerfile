@@ -47,7 +47,10 @@ RUN mkdir /opt/lab-camera /opt/lab-gsettings \
 
 FROM ubuntu:${UBUNTU} AS desktop
 ENV DEBIAN_FRONTEND=noninteractive
+ARG WEBKIT=
 COPY --from=scripts ci-apt-update.sh /usr/local/lib/
+COPY docker/webkit-version.sh /usr/local/lib/
+RUN sh /usr/local/lib/webkit-version.sh "${WEBKIT}"
 # First block: what the .deb depends on, so the sealed container can install it
 # with no mirror. Second block: the virtual desktop and the test tools.
 RUN sh /usr/local/lib/ci-apt-update.sh && apt-get install -y --no-install-recommends \

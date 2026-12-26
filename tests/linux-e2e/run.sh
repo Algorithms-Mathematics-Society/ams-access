@@ -10,6 +10,7 @@
 # BUSY_HOST=1 when the computer is loaded with other work, see
 # stand_ins/gsettings-server.c. UBUNTU=24.04 for the newer WebKitGTK. The packages
 # are built on 22.04 for both, as in release.yml; BUILT_ON changes that.
+# WEBKIT=2.44.0-2 with UBUNTU=24.04 is that system as it came, without an update.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
