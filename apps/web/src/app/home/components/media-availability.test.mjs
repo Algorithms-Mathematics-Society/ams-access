@@ -782,7 +782,10 @@ test("a grant that arrives muted is not presented as Listening", async (t) => {
 test("Settings shows green Listening only for an unmuted microphone", () => {
   assert.match(componentSource, /micActive\s*\?\s*micMuted\s*\?\s*"Paused"\s*:\s*"Listening"/);
   assert.match(componentSource, /color=\{micActive && !micMuted \? "green" : "gray"\}/);
-  assert.match(componentSource, /variant=\{micActive && !micMuted \? "success" : "neutral"\}/);
+  assert.match(
+    componentSource,
+    /<MicLevelBar store=\{micLevel\} active=\{micActive && !micMuted\} \/>/
+  );
 });
 
 test("the chosen camera is asked for exactly, and only the same one is shared", async (t) => {
@@ -810,3 +813,21 @@ function fakeCamera(t, getUserMedia) {
   });
   t.after(() => Object.defineProperty(globalThis, "navigator", old));
 }
+
+test("the level store tells its listeners only about a change, and lets them go", async () => {
+  const source = readFileSync(new URL("./mic-level.tsx", import.meta.url), "utf8");
+  const code = source.slice(
+    source.indexOf("export function createLevelStore"),
+    source.indexOf("export type LevelStore")
+  );
+  const js = ts.transpileModule(code.replace("export ", ""), {}).outputText;
+  const store = new Function(`${js}; return createLevelStore();`)();
+  let told = 0;
+  const stop = store.subscribe(() => told++);
+  store.set(40);
+  store.set(40);
+  assert.deepEqual([store.get(), told], [40, 1]);
+  stop();
+  store.set(0);
+  assert.deepEqual([store.get(), told], [0, 1]);
+});

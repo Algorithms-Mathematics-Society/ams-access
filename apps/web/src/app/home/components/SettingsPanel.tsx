@@ -7,7 +7,6 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
-import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Slider } from "@astryxdesign/core/Slider";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
@@ -24,6 +23,7 @@ import { CameraVideo } from "@/components/camera-video";
 import { startCameraPreview } from "@/lib/camera-readiness";
 import { useCameraDevices } from "@/lib/use-camera-devices";
 import { useAppVersion } from "@/lib/use-app-version";
+import { createLevelStore, MicLevelBar } from "./mic-level";
 import { watchCameraFrameProgress } from "@/lib/camera-frame-progress";
 
 const settingsTabs = [
@@ -69,7 +69,8 @@ export const SettingsPanel = memo(function SettingsPanel({
   const cameraOpeningRef = useRef(false);
   const cameraStartedAt = useRef(0);
 
-  const [micLevel, setMicLevel] = useState(0);
+  const [micLevel] = useState(createLevelStore);
+  const setMicLevel = micLevel.set;
   const [micActive, setMicActive] = useState(false);
   const [micPending, setMicPending] = useState(false);
   // Live but delivering nothing: the system suspended capture, or another
@@ -697,13 +698,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                         size="sm"
                       />
                     </HStack>
-                    <ProgressBar
-                      label="Input level"
-                      value={micLevel}
-                      max={100}
-                      hasValueLabel
-                      variant={micActive && !micMuted ? "success" : "neutral"}
-                    />
+                    <MicLevelBar store={micLevel} active={micActive && !micMuted} />
                     {micActive && micMuted && (
                       <Text type="supporting" role="status">
                         No input is arriving from the microphone right now. Listening resumes when
