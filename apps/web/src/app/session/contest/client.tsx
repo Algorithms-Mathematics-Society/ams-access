@@ -13,24 +13,23 @@ import { formatSource } from "./format-code";
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from "framer-motion";
 
 import { HelpRequestModal } from "@/components/HelpRequestModal";
-import { ContestSponsor } from "@/components/ContestSponsor";
 import { AppShell } from "@astryxdesign/core/AppShell";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text, Heading } from "@astryxdesign/core/Text";
 import { Button } from "@astryxdesign/core/Button";
 import { Banner } from "@astryxdesign/core/Banner";
-import { Dialog } from "@astryxdesign/core/Dialog";
-import { AccessDialog } from "@/components/AccessDialog";
 import { releaseDeviceControls, releaseRestoreStatus } from "@/lib/release-device-controls";
-import { List, ListItem } from "@astryxdesign/core/List";
-import { Spinner } from "@astryxdesign/core/Spinner";
 import {
   canNavigateDiagnostic,
   firstCompilerError,
   type DiagnosticNavigation,
 } from "./compiler-diagnostics";
 import { ContestOverlay } from "./components/ContestOverlay";
+import { FaceToast } from "./room/FaceToast";
+import { FinishReceipt } from "./room/FinishReceipt";
 import { IncidentReport } from "./room/IncidentReport";
+import { LeaveDialog } from "./room/LeaveDialog";
+import { NetworkDialog } from "./room/NetworkDialog";
 import { ASSISTANT_MAX_WIDTH, useWorkspaceLayout } from "./room/use-workspace-layout";
 import { KeptDraftNotice } from "./components/KeptDraftNotice";
 import { SubmitReminder } from "./components/SubmitReminder";
@@ -7327,320 +7326,56 @@ export default function ContestPageClient() {
         )}
       </VStack>
 
-      <Dialog
-        className="contest-network-dialog"
-        ref={networkDialogRef}
-        tabIndex={-1}
-        isOpen={networkOverlayActive && !leaveConfirm}
-        onOpenChange={() => {}}
-        purpose="required"
-        padding={6}
-        width="calc(var(--spacing-10) * 12)"
-        maxHeight="calc(100dvh - var(--spacing-8))"
-        aria-labelledby="network-disconnection-title"
-        aria-describedby="network-disconnection-assurance"
-      >
-        <VStack gap={4}>
-          <Heading level={2} id="network-disconnection-title">
-            Reconnecting to the exam server
-          </Heading>
-
-          <Text id="network-disconnection-assurance" role="status">
-            {connectionDraftAssurance(false)}
-          </Text>
-          <HStack gap={3} align="center">
-            <Spinner />
-            <Text color="secondary">We will check your session when the connection returns.</Text>
-          </HStack>
-          <Text color="secondary">
-            The contest timer continues to run while disconnected or away.
-          </Text>
-          <Text color="secondary">
-            Exit Contest to connect using your computer’s network settings, then reopen AMS Access
-            and resume. Returning depends on the contest’s current entry rules.
-          </Text>
-          <HStack gap={3} justify="end" wrap="wrap">
-            <Button
-              label="Check Again"
-              variant="secondary"
-              onClick={() => retryBeatRef.current()}
-            />
-            <Button label="Exit Contest" variant="secondary" onClick={requestLeave} />
-          </HStack>
-        </VStack>
-      </Dialog>
+      <NetworkDialog
+        open={networkOverlayActive && !leaveConfirm}
+        dialogRef={networkDialogRef}
+        retryBeatRef={retryBeatRef}
+        requestLeave={requestLeave}
+      />
 
       {leaveConfirm && (
-        <AccessDialog
-          open
-          onClose={() => setLeaveConfirm(false)}
-          title="Leave this workspace?"
-          width="calc(var(--spacing-10) * 12)"
-          labelId="leave-contest-title"
-        >
-          <VStack gap={4}>
-            <Text>
-              Leaving restores device controls. It does not submit your solutions or confirm that
-              your attempt has finished. The contest timer does not pause.
-            </Text>
-            <Text color="secondary">
-              {!leaveDraftSaved
-                ? "The latest draft save could not be confirmed. Leaving may lose unsaved edits."
-                : "Your drafts are saved on this device. Drafts are not submitted solutions."}{" "}
-              Returning depends on the contest’s current entry rules.
-            </Text>
-            {(isSubmitting || (timeUpState === "submitting" && !finishAnswered)) && (
-              <Text color="secondary">
-                A server request is still pending. Leaving cannot confirm or cancel its outcome.
-              </Text>
-            )}
-            <HStack gap={3} wrap="wrap" justify="end">
-              <Button
-                label="Stay here"
-                variant="secondary"
-                onClick={() => setLeaveConfirm(false)}
-              />
-              <Button
-                label="Leave workspace"
-                variant="primary"
-                onClick={() => void redirectAfterRelease("/home", true)}
-              />
-            </HStack>
-          </VStack>
-        </AccessDialog>
+        <LeaveDialog
+          draftSaved={leaveDraftSaved}
+          requestPending={isSubmitting || (timeUpState === "submitting" && !finishAnswered)}
+          onStay={() => setLeaveConfirm(false)}
+          onLeave={() => void redirectAfterRelease("/home", true)}
+        />
       )}
 
       {shouldShowFaceBlock && (
-        /* The same toast the kiosk banner uses when the window comes back:
-           same position, same width, same Banner. A candidate who has seen
-           "You left the exam window" recognises this instantly as the app
-           telling them something, not asking them for a decision.
-
-           It warns and nothing else -- no buttons, no focus trap, nothing
-           dimmed, the editor still typeable underneath. It was a modal whose
-           only control was Exit contest, which offered abandoning the paper
-           as the remedy for looking down at a keyboard. */
-        <VStack
-          role="status"
-          aria-live="polite"
-          style={{
-            position: "fixed",
-            top: "calc(var(--spacing-10) * 2)",
-            left: "50%",
-            transform: "translateX(-50%)",
-            zIndex: 1000,
-            width: "min(calc(100% - var(--spacing-8)), calc(var(--spacing-10) * 12))",
-            pointerEvents: "none",
-            // An opaque surface under the Banner.
-            //
-            // Banner fills warning and error with a translucent colour, which
-            // is fine inline on a page background and looks washed out
-            // floating over an editor -- the code shows straight through the
-            // red. Info happens to be solid, which is why only that one
-            // looked right. This gives all three something to sit on.
-            borderRadius: "var(--radius-container)",
-            overflow: "hidden",
-            background: "var(--color-background-card)",
-            boxShadow: "var(--shadow-high)",
-          }}
-        >
-          <Banner
-            status={
-              displayWarning
-                ? "error"
-                : framingWarning || cameraWaiverNews
-                  ? "info"
-                  : objectWarning || presenceStatus === "multiple_faces"
-                    ? "warning"
-                    : "error"
-            }
-            title={faceBlockTitle}
-            description={faceBlockMessage}
-          />
-        </VStack>
+        <FaceToast
+          status={
+            displayWarning
+              ? "error"
+              : framingWarning || cameraWaiverNews
+                ? "info"
+                : objectWarning || presenceStatus === "multiple_faces"
+                  ? "warning"
+                  : "error"
+          }
+          title={faceBlockTitle}
+          message={faceBlockMessage}
+        />
       )}
 
       {/* The announcement and the camera-off warning are in their own slots
           beside the room (`withHelp`). */}
 
       {timeUpState !== "idle" && (
-        <ContestOverlay
-          labelId="contest-ended-title"
-          critical
-          alert
+        <FinishReceipt
           dialogRef={finishReceiptDialogRef}
-        >
-          <Text type="supporting" color="secondary">
-            Finish receipt
-          </Text>
-          {timeUpState === "submitting" && finishAnswered && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                Your session is over
-              </Heading>
-              <HStack gap={3} align="center">
-                <Spinner />
-                <Text color="secondary">
-                  The server has answered. AMS Access is giving your computer back to you.
-                </Text>
-              </HStack>
-            </VStack>
-          )}
-          {timeUpState === "submitting" && !finishAnswered && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                Finishing your session…
-              </Heading>
-              <HStack gap={3} align="center">
-                <Spinner />
-                <Text color="secondary">
-                  Waiting for the server to acknowledge your finish request.
-                </Text>
-              </HStack>
-              <Text color="secondary">
-                You can restore device controls without waiting. Completion is not yet confirmed;
-                session recovery will be kept if you leave.
-              </Text>
-              <Button label="Restore device controls" variant="secondary" onClick={requestLeave} />
-            </VStack>
-          )}
-          {timeUpState === "submitted" && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                Session finish confirmed
-              </Heading>
-              <Text color="secondary">
-                The server acknowledged that this session is finished. Check results status for your
-                scored submissions.
-              </Text>
-              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
-              {submitWarning && (
-                <Banner
-                  status="warning"
-                  title="Latest draft save not confirmed"
-                  description={submitWarning}
-                />
-              )}
-              {!submitWarning && <ContestSponsor contestId={contestId} placement="completion" />}
-            </VStack>
-          )}
-          {timeUpState === "closed" && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                Your session closed with the contest
-              </Heading>
-              <Text color="secondary">
-                The server closed your session when the contest ended, so there was nothing left to
-                finish. Everything you submitted before the end is recorded and safe. Check results
-                status for your scored submissions.
-              </Text>
-              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
-              {submitWarning && (
-                <Banner
-                  status="warning"
-                  title="Latest draft save not confirmed"
-                  description={submitWarning}
-                />
-              )}
-            </VStack>
-          )}
-          {timeUpState === "terminated" && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                An invigilator ended this session
-              </Heading>
-              <Text color="secondary">
-                The server reports that an invigilator ended your session, so this finish changed
-                nothing. Work you submitted before then is recorded. Ask an invigilator if you have
-                questions.
-              </Text>
-              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
-              {submitWarning && (
-                <Banner
-                  status="warning"
-                  title="Latest draft save not confirmed"
-                  description={submitWarning}
-                />
-              )}
-            </VStack>
-          )}
-          {timeUpState === "running" && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                Your session was closed by the server
-              </Heading>
-              <Text color="secondary">
-                The server closed your session when the contest ended, and the contest has since
-                been extended. Everything you submitted before then counts. To keep working, go back
-                to Home and enter the contest again: setup turns proctoring back on.
-              </Text>
-            </VStack>
-          )}
-          {timeUpState === "error" && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                Could not confirm session finish
-              </Heading>
-              <Banner
-                status="warning"
-                title="Server acknowledgement missing"
-                description="The connection failed or the server did not acknowledge the finish request. You can retry now. Session recovery is kept if you return home; this screen will not keep retrying after you leave."
-              />
-              <Text color="secondary">
-                {finalDraftSaved
-                  ? "Your final draft is saved on this device, but the server has not confirmed the session finish."
-                  : "The latest draft could not be saved on this device. Keep this app open."}{" "}
-                Ask an invigilator to check your session and submissions.
-              </Text>
-            </VStack>
-          )}
-          {timeUpState !== "submitting" && restoreStatus?.pending && (
-            <VStack gap={2}>
-              <Banner
-                status="warning"
-                title="Some device settings are still changed"
-                description="Restoration is incomplete or could not be verified. Retry restoration, or return home to review recovery guidance in Settings."
-              />
-              <Button
-                label="Retry restoration"
-                variant="secondary"
-                onClick={() =>
-                  void runExitTeardown(timeUpState === "error" || timeUpState === "running")
-                }
-              />
-              {restoreStatus.items.length > 0 && (
-                <List>
-                  {restoreStatus.items.map((item) => (
-                    <ListItem
-                      key={item.label + item.fix_command}
-                      label={item.label}
-                      description={item.fix_command}
-                    />
-                  ))}
-                </List>
-              )}
-            </VStack>
-          )}
-          {timeUpState !== "submitting" && (
-            <HStack gap={3} wrap="wrap">
-              {timeUpState === "error" && (
-                <Button label="Retry finish" variant="primary" onClick={handleSubmitConfirmed} />
-              )}
-              <Button
-                label="Back to home"
-                variant="secondary"
-                onClick={() =>
-                  router.push(restoreStatus?.pending ? "/home?restore=pending" : "/home")
-                }
-              />
-              <Button
-                label="Check results status"
-                variant="secondary"
-                onClick={() => router.push(`/results?contestId=${encodeURIComponent(contestId)}`)}
-              />
-            </HStack>
-          )}
-        </ContestOverlay>
+          contestId={contestId}
+          timeUpState={timeUpState}
+          finishAnswered={finishAnswered}
+          finalDraftNote={finalDraftNote}
+          finalDraftSaved={finalDraftSaved}
+          submitWarning={submitWarning}
+          restoreStatus={restoreStatus}
+          requestLeave={requestLeave}
+          runExitTeardown={runExitTeardown}
+          handleSubmitConfirmed={handleSubmitConfirmed}
+          goTo={(path) => router.push(path)}
+        />
       )}
 
       <IncidentReport

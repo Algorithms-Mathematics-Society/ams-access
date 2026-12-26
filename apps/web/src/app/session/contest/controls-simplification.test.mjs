@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -16,7 +17,7 @@ test("active controls keep Finish, Help, reference and safe recovery with Contes
   assert.match(info, /<IconButton/);
   assert.match(info, /tooltip="Contest info"/);
   assert.ok(info.includes('icon={<Info size={16} aria-hidden="true" />}'));
-  const client = read("./client.tsx");
+  const client = roomSource();
   assert.match(client, /label="Exit Contest"[^<]*onClick=\{requestLeave\}/);
   assert.match(client, /onExit=\{requestLeave\}/);
 });
