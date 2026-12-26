@@ -48,7 +48,7 @@ def scenario_engine_settings_reach_the_page(bench):
         [page] = desktop.page_pids()
         loaded = Path(f"/proc/{page}/maps").read_text().splitlines()
         used = {line.split()[-1] for line in loaded if "libwebkit2gtk" in line}
-        bench.observe("WebKitGTK of the AppImage", used)
+        bench.observe("WebKitGTK of the AppImage", sorted(used))
         assert used and not any(path.startswith("/usr/") for path in used), used
         bench.check("as the page has them", settings_of_the_page(), ENGINE_SETTINGS)
 
