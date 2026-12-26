@@ -566,3 +566,56 @@ test("the Submit lock is drawn away when it runs out, without waiting for anothe
   assert.match(client, /const left = judgingLockLeftMs\(submissionsList, serverNow\(\)\);/);
   assert.match(client, /setTimeout\(\(\) => drawAgain\(\(n\) => n \+ 1\), left \+ 50\)/);
 });
+
+test("a clock that a reply has put back does not leave Submit locked", () => {
+  // With whole-second Date headers the server's clock moves back a little all the
+  // time. The timer then fires too early, and a poll without news draws nothing.
+  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const from = client.indexOf("  const [lockDraws, drawAgain] = useState(0);");
+  assert.ok(from > 0);
+  const code = client.slice(from, client.indexOf("  const latestAttempt = ", from));
+  let clock = 0;
+  let draws = 0;
+  let last;
+  const timers = [];
+  const draw = () =>
+    new Function(
+      "useState",
+      "useEffect",
+      "judgingLockLeftMs",
+      "serverNow",
+      "submissionsList",
+      "setTimeout",
+      "clearTimeout",
+      code
+    )(
+      () => [draws, (next) => (draws = next(draws))],
+      (effect, deps) => {
+        if (last && deps.every((value, i) => Object.is(value, last[i]))) return;
+        last = deps;
+        effect();
+      },
+      (_attempts, now) => Math.max(0, 1000 - now),
+      () => clock,
+      attempts,
+      (work, ms) => timers.push({ work, ms }),
+      () => {}
+    );
+  const attempts = [];
+  draw();
+  assert.deepEqual(
+    timers.map((timer) => timer.ms),
+    [1050]
+  );
+  clock = 400; // 1,050 ms later the clock says 400
+  timers[0].work();
+  draw();
+  assert.deepEqual(
+    timers.map((timer) => timer.ms),
+    [1050, 650]
+  );
+  clock = 1050;
+  timers[1].work();
+  draw();
+  assert.equal(timers.length, 2, "over: no further timer");
+});

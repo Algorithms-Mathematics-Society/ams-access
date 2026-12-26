@@ -6216,13 +6216,14 @@ export default function ContestPageClient() {
   // id. Only populated once the run reaches a terminal (non-CE) verdict.
   const runSampleTests: any[] | null = testsFor(runSlices[runMode]);
   // The lock on Submit ends by the clock, and nothing else draws the room then.
-  const [, drawAgain] = useState(0);
+  // Again when that was too early: a reply may have put the clock back meanwhile.
+  const [lockDraws, drawAgain] = useState(0);
   useEffect(() => {
     const left = judgingLockLeftMs(submissionsList, serverNow());
     if (!left) return;
     const timer = setTimeout(() => drawAgain((n) => n + 1), left + 50);
     return () => clearTimeout(timer);
-  }, [submissionsList]);
+  }, [submissionsList, lockDraws]);
   const latestAttempt = submissionsList[0] ?? null;
   const activeDraftStatus = draftStatus(!activeUnsavedOnDevice);
   const submissionSource = latestAttempt ? submittedSources[latestAttempt.id] : undefined;
