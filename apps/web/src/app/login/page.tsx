@@ -29,7 +29,9 @@ import { describeUnreachable } from "@/lib/network-error";
 import { ProctorApiError, studentLogin, type LoginResult } from "@/lib/proctor-api";
 import {
   DEFAULT_DOWNLOAD_URL,
+  belowMinimum,
   fetchClientVersion,
+  knownClientVersion,
   knownEmailSignIn,
   versionQuestionAgeMs,
   versionQuestionIsOut,
@@ -103,6 +105,13 @@ export default function LoginPage() {
       clearTimeout(slow);
       stop();
     };
+  }, [emailOffered]);
+  // The start screen does not wait long for the version answer. When it says that
+  // this build is refused, say so before they type and not after.
+  useEffect(() => {
+    const info = knownClientVersion();
+    if (info && belowMinimum(process.env.NEXT_PUBLIC_APP_VERSION ?? "", info.minimum))
+      setUpgrade({ version: info.latest || info.minimum, url: info.download_url });
   }, [emailOffered]);
   useEffect(() => {
     if (!coolingDown) return;
