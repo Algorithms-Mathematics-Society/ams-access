@@ -1214,6 +1214,22 @@ const SCENES = [
     },
   },
   {
+    // The organiser's own starter counted as the student's work.
+    name: "a problem that was only opened is not called saved",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const list = room.page.getByRole("navigation", { name: "Choose a question" });
+      const problem = (letter, word) =>
+        list.getByRole("button", { name: new RegExp(`^${letter}\\b.* · ${word}$`) });
+      await problem("B", "Not started").click();
+      await problem("B", "Not started").and(list.locator("[aria-current]")).waitFor();
+      await problem("A", "Not started").waitFor({ timeout: 5_000 });
+      await room.type("// just typed");
+      await problem("A", "Not started").click();
+      await problem("B", "Saved").waitFor({ timeout: 5_000 });
+    },
+  },
+  {
     // Under a Run the room said "Accepted", and after a lost reply the button
     // said "Submit Failed" although the server had the code.
     name: "a Run is not taken for a submission, nor a received one for a failure",

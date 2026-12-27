@@ -6,7 +6,8 @@ import ts from "typescript";
 import { history, undo, undoDepth } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { roomSource } from "./room-source.mjs";
-import { defaultStarterFor, isPristineStarter } from "./components/language.ts";
+import { defaultStarterFor } from "./components/language.ts";
+import { starterTexts } from "./settled-drafts.ts";
 
 const parse = (name, text) =>
   ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -394,13 +395,17 @@ test("the drafts list is asked for before the paper is awaited, and cannot fail 
   assert.match(client.text, /if \(serverDrafts\) draftSync\.listRead = true;/);
 });
 
+const isUntouched = run(
+  js(`${named(client, "isUntouched").getText(client)}; return isUntouched;`),
+  { opensWith: new WeakMap(), starterTexts, indentStarter: (text) => text.replace(/^ +/gm, "    ") }
+);
 /** The words of the problem list, as the room makes them from its states. */
 const statusOf = (states) => {
   const text = (name) => named(client, name).getText(client);
   const make = named(client, "questionStatusMap").initializer.arguments[0].getText(client);
   const code = `const ${text("isWritten")}; const ${text("openEdited")}; return (${make})();`;
   const currentQuestion = states.questions.find(({ id }) => id === states.currentQId);
-  return run(js(code), { isPristineStarter, currentQuestion, ...states });
+  return run(js(code), { isUntouched, currentQuestion, ...states });
 };
 
 test("the list says Not saved for code this device does not hold, and only for that", () => {
@@ -436,9 +441,16 @@ test("the list says Not saved for code this device does not hold, and only for t
 });
 
 test("a problem that was only opened is not Saved: not while it is open, nor after leaving it", () => {
+  // What the room shows of S: the organiser's own starter, indented on the way in.
+  const tidy = "int solve() {\n    return 0;\n}";
   const visit = js(named(client, "switchQuestion").getText(client));
   const room = {
-    questions: [{ id: "A" }, { id: "B" }, { id: "M", multi_file_enabled: true }],
+    questions: [
+      { id: "A" },
+      { id: "B" },
+      { id: "M", multi_file_enabled: true },
+      { id: "S", starter_code: "int solve() {\n  return 0;\n}" },
+    ],
     activeQ: 0,
     sessionId: "s1",
     editorLocked: false,
@@ -447,7 +459,7 @@ test("a problem that was only opened is not Saved: not while it is open, nor aft
     hasUnsavedChanges: false,
     savedAnswers: {},
     // What the editor shows, which leaving a problem writes down as it is.
-    code: { A: defaultStarterFor("C++23"), B: defaultStarterFor("C++23"), M: "" },
+    code: { A: defaultStarterFor("C++23"), B: defaultStarterFor("C++23"), M: "", S: tidy },
     setActiveQ: (index) => (room.activeQ = index),
     setHasUnsavedChanges: (value) => (room.hasUnsavedChanges = value),
     handleSave: () => {
@@ -468,21 +480,33 @@ test("a problem that was only opened is not Saved: not while it is open, nor aft
     room.hasUnsavedChanges = true;
   };
   open(1);
-  assert.equal(words(), "Not started, Not started, Not started");
+  assert.equal(words(), "Not started, Not started, Not started, Not started");
   type("B", "int main() {}");
-  assert.equal(words(), "Not started, Saved, Not started");
+  assert.equal(words(), "Not started, Saved, Not started, Not started");
   open(0);
-  assert.equal(words(), "Not started, Saved, Not started");
+  assert.equal(words(), "Not started, Saved, Not started, Not started");
   // A device that stores nothing: the warning is A's, and says nothing of B.
+  const keep = room.handleSave;
   room.handleSave = () => {};
   type("A", "int a;");
   room.unsavedOnDevice = ["A"];
   open(1);
   room.savedAnswers = {};
-  assert.equal(words(), "Not saved, Not started, Not started");
+  assert.equal(words(), "Not saved, Not started, Not started, Not started");
   // Several files: only the open one is known here, so nothing is claimed about the others.
   room.savedAnswers = { M: { content: "" } };
-  assert.equal(words(), "Not saved, Not started, Saved");
+  assert.equal(words(), "Not saved, Not started, Saved, Not started");
+  room.savedAnswers = {};
+  room.unsavedOnDevice = [];
+  room.handleSave = keep;
+  room.code.A = room.code.B = defaultStarterFor("C++23");
+  open(3);
+  open(0);
+  assert.equal(words(), "Not started, Not started, Not started, Not started");
+  open(3);
+  type("S", tidy.replace("0", "1"));
+  open(0);
+  assert.equal(words(), "Not started, Not started, Not started, Saved");
 });
 
 test("the first key draws the problem list only when it changes the word", () => {
@@ -492,7 +516,7 @@ test("the first key draws the problem list only when it changes the word", () =>
   const given = (content, hasUnsavedChanges) => {
     const scope = {
       ...{ questions, savedAnswers: saved(content), submissionsByQuestion, unsavedOnDevice },
-      ...{ currentQId: "A", currentQuestion: questions[0], hasUnsavedChanges, isPristineStarter },
+      ...{ currentQId: "A", currentQuestion: questions[0], hasUnsavedChanges, isUntouched },
     };
     return run(js(`const ${isWritten}; const ${openEdited}; return ${inputs};`), scope);
   };

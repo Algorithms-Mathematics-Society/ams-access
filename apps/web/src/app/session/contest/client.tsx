@@ -336,6 +336,7 @@ import {
   finalDraftText,
   isStarterCopy,
   knownOnServer,
+  starterTexts,
 } from "./settled-drafts";
 import {
   DRAFT_LIST_WAIT_MS,
@@ -621,10 +622,24 @@ const LOBBY_UNKNOWN: LobbyState = {
 const NO_CASES: CustomCase[] = [];
 const RUN_PROGRESS_STEPS = ["Queued", "Judging", "Result"];
 
+/** A starter as the editor shows it. */
+function indentStarter(source: string, language: string): string {
+  return formatSource(source, resolveLanguageBundle(language));
+}
+
+const opensWith = new WeakMap<Question, Set<string>>();
+
+/** Whether this is what the problem opened with, also the organiser's own starter. */
+function isUntouched(question: Question, content: string): boolean {
+  let texts = opensWith.get(question);
+  if (!texts) opensWith.set(question, (texts = starterTexts(question, indentStarter)));
+  return content === "" || texts.has(content);
+}
+
 /** Leaving a problem stores what the editor shows, also the opening text. Of
  *  several files only the open one is stored here: those count as written. */
 const isWritten = (question: Question, saved: { content: string } | undefined): boolean =>
-  Boolean(saved && (question.multi_file_enabled || !isPristineStarter(saved.content)));
+  Boolean(saved && (question.multi_file_enabled || !isUntouched(question, saved.content)));
 
 const footerStatusDot = (color: string) => (
   <VStack
@@ -3792,10 +3807,7 @@ export default function ContestPageClient() {
           questions,
           serverHolds,
           new Set([...heldDraftsRef.current, ...unsavedOnDeviceRef.current]),
-          (question, buffered) =>
-            isStarterCopy(question, buffered, (source, language) =>
-              formatSource(source, resolveLanguageBundle(language))
-            )
+          (question, buffered) => isStarterCopy(question, buffered, indentStarter)
         );
         for (const id of cleared) settledDraftsRef.current.add(`${sessionId}:${id}`);
         const drafts = finalDrafts(

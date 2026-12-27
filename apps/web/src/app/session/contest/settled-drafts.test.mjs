@@ -44,6 +44,7 @@ const room = ts.transpileModule(
     "handleContestExpiry",
     "handleSubmitConfirmed",
     "editorDraft",
+    "indentStarter",
   ]
     .map((name) => {
       assert.ok(lifted[name], `${name} must remain a contest handler`);

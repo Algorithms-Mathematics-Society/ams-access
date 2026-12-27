@@ -31,9 +31,24 @@ export type StarterQuestion = {
 /** One language for each template and each set of indentation rules. */
 const STARTER_LANGUAGES = ["C++23", "C", "Java21", "Python3"];
 
+/** Every text a problem of one file can open with, before anybody types. `format`
+ * indents a starter as the room does before showing it. */
+export function starterTexts(
+  question: StarterQuestion,
+  format: (source: string, language: string) => string
+): Set<string> {
+  // A language change keeps a custom starter and swaps a built-in template, so
+  // the language alone never makes the copy the candidate's work.
+  return new Set(
+    STARTER_LANGUAGES.flatMap((language) => [
+      defaultStarterFor(language),
+      format(question.starter_code ?? defaultStarterFor(language), language),
+    ])
+  );
+}
+
 /**
- * Whether a device copy is certainly still the starter code. `format` indents
- * a starter as the room does before showing it.
+ * Whether a device copy is certainly still the starter code.
  *
  * Opening a problem stores what the editor shows, so a problem that was only
  * looked at leaves a copy of its starter on the device. That copy is nobody's
@@ -46,14 +61,7 @@ export function isStarterCopy(
   buffered: BufferedAnswer,
   format: (source: string, language: string) => string
 ): boolean {
-  // A language change keeps a custom starter and swaps a built-in template, so
-  // the language alone never makes the copy the candidate's work.
-  const isStarterText = (content: string) =>
-    STARTER_LANGUAGES.some(
-      (language) =>
-        content === defaultStarterFor(language) ||
-        content === format(question.starter_code ?? defaultStarterFor(language), language)
-    );
+  const isStarterText = (content: string) => starterTexts(question, format).has(content);
 
   if (!question.multi_file_enabled) {
     const [file, ...others] = buffered.files;
