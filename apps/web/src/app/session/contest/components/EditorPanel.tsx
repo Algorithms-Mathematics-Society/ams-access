@@ -665,23 +665,25 @@ export function EditorPanel({
         </Text>
       )}
       {/* Below the toolbar, so that Run and Submit keep their place while a notice comes and goes. */}
-      <RoomNotices>{children}</RoomNotices>
-      {judgingUnavailableReason && (
-        <Banner
-          status="warning"
-          container="section"
-          title={judgingUnavailableReason}
-          role="status"
-        />
-      )}
-      {submissionError && (
-        <Banner
-          status={submissionErrorStatus}
-          container="section"
-          title={submissionError}
-          role="status"
-        />
-      )}
+      <RoomNotices>
+        {children}
+        {judgingUnavailableReason && (
+          <Banner
+            status="warning"
+            container="section"
+            title={judgingUnavailableReason}
+            role="status"
+          />
+        )}
+        {submissionError && (
+          <Banner
+            status={submissionErrorStatus}
+            container="section"
+            title={submissionError}
+            role="status"
+          />
+        )}
+      </RoomNotices>
 
       {/* Keep the lazy editor at a stable position and pass through its original
           props: presentation changes must not remount CodeMirror or lose drafts. */}

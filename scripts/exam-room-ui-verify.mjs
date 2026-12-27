@@ -1358,6 +1358,39 @@ const SCENES = [
     },
   })),
   {
+    // The student has drawn the output panel as high as it goes.
+    name: "in the lowest editor the notices and the code share the room, also after the end",
+    async run(open) {
+      const server = new ExamServer();
+      server.endsAt = server.now + 6 * MINUTE;
+      const room = await open(server, {
+        storage: { [`ams_contest_output_height:${CONTEST}`]: "55" },
+      });
+      await room.page.setViewportSize({ width: 1024, height: 600 });
+      await offerCopy(room, "// only on this computer", HOURS_OF_WORK.repeat(6));
+      const share = async (when) => {
+        await delay(400);
+        await room.picture(`lowest-editor-${when.replaceAll(" ", "-")}`);
+        const seen = await room.page.evaluate(() => {
+          const height = (one) =>
+            Math.round(document.querySelector(one).getBoundingClientRect().height);
+          return { notices: height("[data-room-notices]"), code: height(".cm-editor") };
+        });
+        console.log(`       ${when}: ${JSON.stringify(seen)}`);
+        // The title of a notice, and three lines.
+        assert(seen.notices >= 40 && seen.code >= 60, `${when}: ${JSON.stringify(seen)}`);
+      };
+      await share("one notice");
+      for (const name of ["heartbeat", "events"]) server.fail(name, "lost");
+      const lost = reconnecting(room.page);
+      await room.until(() => lost.isVisible(), 2 * MINUTE, "no word about the connection");
+      await share("two notices");
+      await room.jump(server.endsAt - server.now + 5_000);
+      await room.until(async () => (await room.text()).includes(BELL[0]), MINUTE, "no end");
+      await share("after the end");
+    },
+  },
+  {
     name: "a second screen during the exam",
     async run(open) {
       const server = new ExamServer();

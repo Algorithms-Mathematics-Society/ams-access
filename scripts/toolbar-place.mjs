@@ -22,6 +22,15 @@ export const reconnecting = (page) =>
 export async function toolbarStays(page, { first, when, notice }) {
   const { width, height } = page.viewportSize();
   const at = `${when}, ${width}x${height}`;
+  // The parts of the room take their new width within a fifth of a second.
+  await page.evaluate(() =>
+    Promise.allSettled(
+      document
+        .getAnimations()
+        .filter((one) => one instanceof CSSTransition)
+        .map((one) => one.finished)
+    )
+  );
   const seen = await page.evaluate(() => {
     const room = document.querySelector(".contest-body");
     const place = (element) => {
