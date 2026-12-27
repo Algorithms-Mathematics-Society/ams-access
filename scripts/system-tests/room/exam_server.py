@@ -51,7 +51,9 @@ class LocalOnly(internet.ApiHandler):
         entry = {"method": self.command, "path": self.path, "status": status}
         entry.update(began=time.time(), cut=None, answered=None)
         ANSWERS.append(entry)
-        until = entry["began"] + SLOW["seconds"]
+        # The app itself gives up a draft after 8 seconds, and a submission after 20.
+        limit = SLOW["seconds"] if self.path.endswith("/submissions") else 6
+        until = entry["began"] + min(SLOW["seconds"], limit)
         while time.time() < until and not entry["cut"]:
             if self._app_has_gone():
                 entry["cut"] = time.time()
