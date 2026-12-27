@@ -31,6 +31,8 @@ export function loginHelpError(diagnostic: unknown, hasError: boolean): string {
   const code = typeof diagnostic === "string" ? diagnostic.split(" · ").at(-1) : null;
   if (code === "TIMEOUT") return "The exam server did not respond in time (TIMEOUT).";
   if (code === "UNREACHABLE") return "The app could not reach the exam server (UNREACHABLE).";
+  if (code === "BAD_RESPONSE")
+    return "Something other than the exam server answered, for example a Wi-Fi sign-in page (BAD_RESPONSE).";
   return hasError
     ? "Sign-in did not complete. See the sign-in screen for the message."
     : "No sign-in error recorded.";

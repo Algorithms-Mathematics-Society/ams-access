@@ -27,6 +27,8 @@ function nameOf(method, path) {
   if (path === "/sessions" && method === "POST") return "entry";
   if (path === `/sessions/${SESSION}` && method === "GET") return "session";
   if (path === `/sessions/${SESSION}/heartbeat`) return "heartbeat";
+  if (path === `/sessions/${SESSION}/finish`) return "finish";
+  if (path === `/sessions/${SESSION}/resume-request` && method === "GET") return "approval";
   if (path === `/sessions/${SESSION}/events`) return "events";
   if (path === `/sessions/${SESSION}/drafts`) return "drafts";
   if (path.startsWith(`/sessions/${SESSION}/drafts/`)) return "draft";
@@ -39,6 +41,8 @@ function nameOf(method, path) {
 export class ExamServer {
   now = T0 + 5 * 60_000;
   sessionStatus = "active";
+  /** The attempt that setup asked to enter with. */
+  #attempt = ATTEMPT;
   statementRevision = 1;
   statement = "Add the two numbers.";
   /** label -> { source, language, client_revision } */
@@ -82,6 +86,8 @@ export class ExamServer {
     // Only solo rounds here.
     if (name === "team")
       return { status: 404, body: { detail: "this contest is not a team round" } };
+    // Nobody has asked to come back in.
+    if (name === "approval") return { status: 200, body: null };
     const reply = this.#reply(name, path, body, method);
     if (reply) return { status: 200, body: reply };
     this.unknown.add(name);
@@ -92,7 +98,7 @@ export class ExamServer {
     return {
       uid: SESSION,
       contest_uid: CONTEST,
-      entry_attempt_id: ATTEMPT,
+      entry_attempt_id: this.#attempt,
       status: this.sessionStatus,
       started_at: iso(this.now - 1000),
       ended_at: null,
@@ -108,7 +114,7 @@ export class ExamServer {
       server_time: iso(this.now),
       remaining_ms: endsAt - this.now,
       ends_at: iso(endsAt),
-      phase: "running",
+      phase: this.now < T0 ? "verification" : "running",
     };
   }
   #contest() {
@@ -217,7 +223,12 @@ export class ExamServer {
         return this.waivers;
       case "reference":
         return { revision: 0, reference_sheet: null };
+      case "finish":
+        this.sessionStatus = "submitted";
+        return this.#session();
       case "entry":
+        this.#attempt = body.entry_attempt_id;
+        return this.#session();
       case "session":
       case "heartbeat":
         return this.#session();

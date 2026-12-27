@@ -1,4 +1,4 @@
-# AMS Access 6.2.2
+# AMS Access 6.2.3
 
 Windows, Linux and macOS. Check the SHA-256 of your installer against the
 `SHA256SUMS-*.txt` file for your platform before running it.
@@ -6,19 +6,36 @@ Windows, Linux and macOS. Check the SHA-256 of your installer against the
 On Windows the installer is unsigned, so SmartScreen may show "Windows
 protected your PC". Choose **More info**, then **Run anyway**.
 
-6.2.2 makes it much less likely that the exam page ends on Linux, and brings it back if it
-does. It also repairs a few ways in which a press, a language or a saved copy could get
-lost. 6.2.0 and 6.2.1 were not published on their own, so their changes are part of this
-release. Install it by hand, as before. The app does not announce it by itself.
+6.2.3 makes it much less likely that the exam page ends on Linux, and brings it back if it
+does. On every system, the back button of a mouse no longer leaves the exam. It also repairs
+a few ways in which a press, a language or a saved copy could get lost. 6.2.0, 6.2.1 and
+6.2.2 were not published on their own, so their changes are part of this release. Install it
+by hand, as before. The app does not announce it by itself.
 
 On Ubuntu, install all system updates first. If the `.deb` then says that something is
 missing, run `sudo apt update && sudo apt --fix-broken install`.
+
+## New in 6.2.3
+
+- The back and forward buttons of a mouse do nothing in the app. In setup, while you wait
+  for the start and in the exam, the screen stays as it is. Use the buttons of the app to go
+  to another screen.
+- On Windows, Home says "Not allowed in most contests" when it finds a second monitor or a
+  remote access program. Setup decides by the contest's rules.
+- When the times of the contest cannot be read, the list of steps in setup says "Try again".
+- The sign-in help says when something other than the exam server answered, for example a
+  Wi-Fi sign-in page.
+- Linux: on a system that does not let programs create code while they run, the app starts
+  the face and phone checks in the way it did before, so that it still opens.
+
+# Also in this release: 6.2.2
 
 ## New in 6.2.2
 
 - Linux: on some versions of WebKitGTK, such as those of Ubuntu 22.04, the exam page could
   end or stand still while the face and phone checks were starting. The app now starts them
-  in another way. Loading the checks can take a little longer.
+  in another way. Loading the checks can take a little longer. The AppImage brings its own
+  WebKitGTK, so this was the case with it on every system.
 - Linux: if the page of the app ends all the same, it is loaded again. A page that stands
   still is loaded again after about a minute. In the exam, the code saved on this computer
   is there again and the exam stays locked. During setup, you begin setup again. If it
