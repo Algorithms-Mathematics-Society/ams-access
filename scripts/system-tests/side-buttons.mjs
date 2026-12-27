@@ -304,6 +304,13 @@ await runSuite({
           expect([number, 0].includes(seen), `the last press is ${seen}`);
           got[button] = seen || "held back by the app";
         }
+        // For repeats: ask on for so many seconds, to see whether a question gets lost.
+        got.asked = 0;
+        const end = Date.now() + 1_000 * Number(process.env.SIDE_BUTTONS_ASK_ON ?? 0);
+        for (; Date.now() < end; await sleep(250)) {
+          await lastButton();
+          got.asked += 1;
+        }
         return got;
       });
       await checks.run("program.stays", async () => {

@@ -648,6 +648,7 @@ jobs:
         shell: bash
         env:
           SIDE_BUTTONS_PARTS: waiting,program
+          SIDE_BUTTONS_ASK_ON: 30
         run: |
           for round in 1 2 3; do
             for one in this other; do
