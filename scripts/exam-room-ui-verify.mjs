@@ -694,6 +694,9 @@ const SCENES = [
           scrolled: document.querySelector(".cm-scroller").scrollTop,
           asked: window.__camera.asked,
         }));
+      // On a slow computer the drawn camera can stall here, and the room starts it again.
+      const live = async () => (await state()).camera.every((camera) => camera === "live");
+      await room.until(live, 60_000, "the camera does not come back");
       const before = await state();
       assert(before.inEditor && before.caret[0] && before.scrolled, JSON.stringify(before));
       await stays(room, way, ".cm-content");
