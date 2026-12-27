@@ -591,6 +591,47 @@ const SCENES = [
     },
   },
   {
+    name: "no way back: the app's own ways lead where they should, one after the other",
+    async run(open) {
+      const server = serverWithWork();
+      server.now = T0 + 3 * 60 * MINUTE - 2 * MINUTE;
+      const options = { camera: "drawn", desktop: LOCKED };
+      const room = await open(server, options, "enterFromSetup");
+      const button = (name) => room.page.getByRole("button", { name }).first();
+      const click = async (name, address) => {
+        await button(name).click();
+        const there = () => address.test(room.page.url());
+        await room.until(there, MINUTE, `${name} does not lead to ${address}`);
+        await room.pass(3_000);
+        await stays(room, WAYS["a key or a gesture"], "h1");
+      };
+      const show = (address) =>
+        room.page.evaluate((address) => window.next.router.push(address), address);
+      // The time ends in the room, and ten minutes later the app finishes by itself.
+      const ended = async () => /The contest has ended/.test(await room.text());
+      await room.until(ended, 5 * MINUTE, "no end");
+      await stays(room, WAYS["a key or a gesture"], ".cm-content");
+      await room.until(() => button("Back to home").isVisible(), 12 * MINUTE, "not finished");
+      assert(await room.gaveBack(), "the time is over and the lock is on");
+      await room.desktop({ is_lockdown_engaged: false });
+      await click("Back to home", /\/home/);
+      await show(`/results?contestId=${CONTEST}`);
+      await room.page.waitForURL(/\/results/);
+      await click("Back to home", /\/home/);
+      await show(`/session/onboarding?contestId=${CONTEST}`);
+      await room.page.waitForURL(/onboarding/);
+      await room.pass(3_000);
+      await click(/^Exit setup/, /\/home/);
+      // A room that this session does not open, and the way out of it.
+      await show(`/session/contest?contestId=${CONTEST}`);
+      await room.page.waitForURL(/contest\//);
+      await room.pass(3_000);
+      await click("Exit to contests", /\/home/);
+      await room.desktop({ flush_event_stream: null, configure_event_stream: null });
+      await click("Sign out", /\/login/);
+    },
+  },
+  {
     name: "drafts cannot be read on a spare computer",
     async run(open) {
       const server = serverWithWork();
