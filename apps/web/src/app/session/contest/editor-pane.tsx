@@ -888,7 +888,16 @@ export default function EditorPane({
   }, [diagnosticNavigation]);
 
   return (
-    <div style={{ position: "relative", flex: 1, minHeight: 0, display: "flex" }}>
+    // About four lines stay in sight while notices stand above: they scroll instead.
+    // In a very low panel both get their part of it.
+    <div
+      style={{
+        position: "relative",
+        flex: 1,
+        minHeight: "min(calc(var(--spacing-10) * 2.5), 33%)",
+        display: "flex",
+      }}
+    >
       <div
         ref={containerRef}
         className="contest-editor-pane contest-editor-pane--codemirror"

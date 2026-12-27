@@ -434,11 +434,11 @@ async function says(room, ...sentences) {
  * The server has newer code from another computer, so what is typed here is kept aside
  * and offered. Drafts get lost from now on.
  */
-async function offerCopy(room, text) {
+async function offerCopy(room, text, source = HOURS_OF_WORK) {
   room.server.fail("draft", "lost");
   await room.type(text);
   for (let i = 0; i < 40 && !(await room.kept("A")).includes(text); i++) await delay(50);
-  room.server.drafts.A = { source: HOURS_OF_WORK, language: "cpp", client_revision: 1_000 };
+  room.server.drafts.A = { source, language: "cpp", client_revision: 1_000 };
   await room.page.reload();
   await room.editor.waitFor({ timeout: 30_000 });
   await room.until(() => room.button("Restore").isVisible(), 20_000, "no kept copy is offered");
@@ -1255,20 +1255,21 @@ const SCENES = [
       assert.equal((await room.asked("unlock_desktop")).length, 1, "the computer stays locked");
     },
   })),
-  {
-    name: "a line of code stays visible with two notices open (1024x600)",
-    // Seen on the pictures of one notice: the open details alone are as high as the code.
-    knownFault: { id: "review of the next version, 5", shows: /no line of code is visible/ },
+  // The notices pushed the code away, and what did not fit lay over the test results.
+  ...["dark", "light"].map((theme) => ({
+    name: `the code and every notice can be reached with two notices open (${theme})`,
     async run(open) {
       const server = new ExamServer();
-      const room = await open(server);
+      const room = await open(server, { storage: { ams_theme: theme } });
       await room.page.setViewportSize({ width: 1024, height: 600 });
-      await offerCopy(room, "// only on this computer");
-      for (const name of ["heartbeat", "events"]) server.fail(name, "lost");
-      const lost = reconnecting(room.page);
-      await room.until(() => lost.isVisible(), 2 * MINUTE, "no word about the connection");
-      const look = () =>
-        room.page.evaluate(() => {
+      const work = HOURS_OF_WORK + "// one more line\n".repeat(12);
+      await offerCopy(room, "// only on this computer", work);
+      const first = {};
+      const look = async (when) => {
+        await delay(400);
+        await room.picture(`${when.replaceAll(" ", "-")}-1024-${theme}`);
+        await toolbarStays(room.page, { first, when });
+        const seen = await room.page.evaluate(() => {
           const shown = (element, x, y) => element.contains(document.elementFromPoint(x, y));
           const lines = [...document.querySelectorAll(".cm-line")].filter((line) => {
             const { left, top, bottom } = line.getBoundingClientRect();
@@ -1276,26 +1277,86 @@ const SCENES = [
           });
           const output = document.querySelector(".contest-terminal-panel");
           const { left, top } = output.getBoundingClientRect();
+          const notices = document.querySelector("[data-room-notices]").getBoundingClientRect();
           return {
             lines: lines.length,
-            notices: Math.round(
-              document.querySelector("[data-room-notices]").getBoundingClientRect().height
-            ),
+            notices: Math.round(notices.height),
             overOutput: !shown(output, left + 20, top + 8),
           };
         });
-      const folded = await look();
-      await room.picture("two-notices-folded-1024");
+        const said = `${when}: ${JSON.stringify(seen)}`;
+        console.log(`       ${said}`);
+        assert(seen.lines >= 4, `the code cannot be seen, ${said}`);
+        assert(!seen.overOutput, `a notice lies over the output, ${said}`);
+      };
+      /** Whether nothing cuts it off or lies over it. */
+      const inSight = (locator) =>
+        locator.evaluate((element) => {
+          const { left, top, bottom } = element.getBoundingClientRect();
+          return [top + 3, bottom - 3].every((y) =>
+            element.contains(document.elementFromPoint(left + 5, y))
+          );
+        });
+      await look("one notice");
       await room.button("Show details of the kept code").click();
-      await delay(400);
-      const unfolded = await look();
-      await room.picture("two-notices-unfolded-1024");
-      const seen = JSON.stringify({ folded, unfolded });
-      console.log("       two notices:", seen);
-      assert(folded.lines > 0 && unfolded.lines > 0, `no line of code is visible: ${seen}`);
-      assert(!folded.overOutput && !unfolded.overOutput, `a notice lies over the output: ${seen}`);
+      await look("one notice with its details");
+
+      for (const name of ["heartbeat", "events"]) server.fail(name, "lost");
+      const lost = reconnecting(room.page);
+      await room.editor.click({ position: { x: 200, y: 8 } });
+      await room.until(() => lost.isVisible(), 2 * MINUTE, "no word about the connection");
+      await look("two notices with details");
+      assert(await inSight(lost), "the new notice came up out of sight");
+
+      // Without a mouse: the text at both ends, and every button of the notices.
+      const notices = room.page.getByRole("region", { name: "Notices about your code" });
+      const { keyboard } = room.page;
+      await room.button("Submit main.cpp for scoring").focus();
+      await keyboard.press("Tab");
+      await room.picture(`notices-focused-1024-${theme}`);
+      for (const [key, text] of [
+        ["End", room.page.getByText(/ask an invigilator\.$/).last()],
+        ["Home", room.page.getByText("Other code for this problem is kept", { exact: true })],
+      ]) {
+        await keyboard.press(key);
+        await delay(600);
+        assert(await inSight(text), `${key} does not lead to the text`);
+      }
+      await keyboard.press("Shift+Tab");
+      const reached = [];
+      for (let i = 0; i < 12 && !reached.includes("the code"); i++) {
+        await keyboard.press("Tab");
+        reached.push(
+          await room.page.evaluate(() => {
+            const at = document.activeElement;
+            if (at.closest(".cm-editor")) return "the code";
+            const { left, top, width, height } = at.getBoundingClientRect();
+            const name = at.getAttribute("aria-label") || at.innerText;
+            const seen = at.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+            return seen ? name : `${name} (out of sight)`;
+          })
+        );
+      }
+      assert.deepEqual(reached, [
+        "Notices about your code",
+        "Restore",
+        "Hide",
+        "Hide details of the kept code",
+        "Discard this copy",
+        "Check again",
+        "the code",
+      ]);
+      // The cursor is where it was, and typing goes on there.
+      await keyboard.type("// here ");
+      assert((await room.code()).startsWith("// here // three hours"), await room.code());
+      await room.button("Hide details of the kept code").click();
+      await look("two notices");
+      for (const name of ["heartbeat", "events"]) server.heal(name);
+      await room.until(async () => !(await lost.isVisible()), 2 * MINUTE, "the notice stays");
+      await look("one notice again");
+      assert.equal(await notices.count(), 0, "a stop for the keyboard where nothing scrolls");
     },
-  },
+  })),
   {
     name: "a second screen during the exam",
     async run(open) {

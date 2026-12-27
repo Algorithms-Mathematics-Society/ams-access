@@ -36,6 +36,7 @@ export async function toolbarStays(page, { first, when, notice }) {
     const name = (one) => one.getAttribute("aria-label") || one.innerText;
     const editor = document.querySelector("[role=region][aria-label='Code editor']");
     const bar = document.getElementById("contest-language").parentElement.parentElement;
+    const notices = editor.querySelector("[data-room-notices]");
     const controls = [...bar.querySelectorAll("button, select")];
     bar.scrollIntoView({ block: "nearest", behavior: "instant" });
     return {
@@ -52,6 +53,7 @@ export async function toolbarStays(page, { first, when, notice }) {
       ends: box(bar)[3],
       scrolled: Math.round(room.scrollTop),
       code: box(editor.querySelector(".cm-editor")),
+      noticesEnd: box(notices)[3],
     };
   });
   assert.deepEqual(seen.covered, [], `${at}: something lies over the toolbar`);
@@ -65,7 +67,9 @@ export async function toolbarStays(page, { first, when, notice }) {
   if (!notice) return seen;
   const { y: shown, height: high } = await notice.boundingBox();
   const y = shown + seen.scrolled;
+  // What the notices' own scrolling cuts off does not lie over anything.
+  const end = Math.min(y + high, seen.noticesEnd);
   assert(y >= seen.ends, `${at}: the notice lies over the toolbar`);
-  assert(y + high <= seen.code[1], `${at}: the notice lies over the code`);
+  assert(end <= seen.code[1], `${at}: the notice lies over the code`);
   return seen;
 }

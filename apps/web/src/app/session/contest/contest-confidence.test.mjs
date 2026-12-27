@@ -51,11 +51,10 @@ test("the banner about a lost connection knows that the contest has ended", () =
 // Above the toolbar they moved Run and Submit by their height when they came and went.
 test("the notices about the code stand below the toolbar, above the editor", () => {
   const panel = readFileSync(new URL("./components/EditorPanel.tsx", import.meta.url), "utf8");
-  const slot = panel.indexOf("{children}");
+  const slot = panel.indexOf("<RoomNotices>{children}</RoomNotices>");
   assert.ok(slot > panel.indexOf('aria-label="Workspace files"'));
   assert.ok(slot > panel.indexOf("for scoring`") && slot < panel.indexOf("<EditorPane\n"));
   // The output panel does not shrink for them: it would stay small when they are gone.
-  assert.match(panel, /<div data-room-notices[^>]*>\s*\{children\}\s*<\/div>/);
   const handle = new URL("./components/WorkspaceResizeHandle.tsx", import.meta.url);
   assert.match(readFileSync(handle, "utf8"), /querySelector\("\[data-room-notices\]"\)/);
   const start = clientSource.indexOf("<EditorPanel\n");

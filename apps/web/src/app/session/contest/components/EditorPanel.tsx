@@ -34,6 +34,7 @@ import {
 import { type ContestMeta } from "./questions";
 import { type SubmitButtonView } from "../submit-button";
 import { AccessDialog } from "@/components/AccessDialog";
+import { RoomNotices } from "./RoomNotices";
 
 // Module-scope so identity + the lazy chunk stay stable across renders (same
 // target module as before the move, only the relative import path changed).
@@ -664,9 +665,7 @@ export function EditorPanel({
         </Text>
       )}
       {/* Below the toolbar, so that Run and Submit keep their place while a notice comes and goes. */}
-      <div data-room-notices style={{ flexShrink: 0 }}>
-        {children}
-      </div>
+      <RoomNotices>{children}</RoomNotices>
       {judgingUnavailableReason && (
         <Banner
           status="warning"
