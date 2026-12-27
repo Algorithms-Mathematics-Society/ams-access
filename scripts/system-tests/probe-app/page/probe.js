@@ -26,11 +26,10 @@ async function send(path, body) {
 }
 
 let lastPress = null;
-addEventListener(
-  "mousedown",
-  ({ button, target }) => (lastPress = { button, id: target.id }),
-  true
-);
+// Whoever cancels "pointerdown" keeps "mousedown" from coming. macOS sends only the latter
+// for the buttons on the side of a mouse.
+for (const name of ["pointerdown", "mousedown"])
+  addEventListener(name, ({ button, target }) => (lastPress = { button, id: target.id }), true);
 
 // A page may copy only when a person has just clicked or typed.
 addEventListener("click", ({ target }) => {

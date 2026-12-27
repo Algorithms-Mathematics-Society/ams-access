@@ -1,7 +1,6 @@
 /**
  * Only the part "program" of side-buttons.mjs, again and again, on two test programs in
- * turn: does the page see the side buttons, and does it
- * still answer after them?
+ * turn: does the page see the side buttons, and does it still answer after them?
  *
  *   node side-buttons-repeated.mjs <times each> <name>=<test program> <name>=<test program>
  *

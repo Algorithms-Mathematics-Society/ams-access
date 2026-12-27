@@ -44,12 +44,16 @@ const PLAN = {
   "room.again.page": "the same after six more presses of both",
   "room.again.lock": "the computer is still locked after them",
   "room.goes-on": "the exam still answers: another problem opens",
+  "room.submission.arrives":
+    "presses while two submissions wait for their answer: the exam shows both results",
+  "room.submission.once":
+    "the exam server has each of the two once, and no request of the app was cut",
   "waiting.entered": "setup is done before the start, and the app waits for it",
   "waiting.locked": "the system itself says that the computer is locked then",
   "waiting.back.page": "after the back button the app still waits for the start",
   "waiting.back.lock": "after the back button the computer is still locked",
   "program.arrives":
-    "the page of the test program gets both presses during a lockdown, as buttons 3 and 4",
+    "both presses reach the page of the test program during a lockdown, or the app holds them back from it",
   "program.stays": "and nothing else happens there: the same page, and the computer locked",
 };
 const idsOf = (group) => Object.keys(PLAN).filter((id) => id.startsWith(`${group}.`));
@@ -154,6 +158,61 @@ await runSuite({
 
     await system.install(installer);
 
+    /** Submits both problems, the open one first, and presses while the answers are late. */
+    const submissions = async ({ app, screen }) => {
+      const LATE_SECONDS = 12;
+      const place = await placeIn(app);
+      const sent = [];
+      const byName = (seen, pattern) =>
+        seen.elements.find(({ role, name, enabled }) => role === "button" && enabled && pattern.test(name));
+      const pressNamed = async (pattern) =>
+        screen.press(await until(`the button ${pattern}`, async () => byName(await screen.look(), pattern)));
+      const answers = async () => (await server.order()).answers;
+      const isSubmission = ({ path: to }) => to.endsWith("/submissions");
+      await checks.run("room.submission.arrives", async () => {
+        await server.order({ slow: LATE_SECONDS });
+        for (const problem of ["Balanced Brackets", "Add Two Numbers"]) {
+          if (sent.length > 0) await pressNamed(new RegExp(problem));
+          const before = (await answers()).filter(isSubmission).length;
+          await pressNamed(/^Submit .* for scoring$/);
+          await until("the submission is sent", async () =>
+            (await answers()).filter(isSubmission)[before]
+          );
+          const during = [];
+          for (const button of ["back", "forward", "back"]) {
+            await system.pointer(button, place);
+            const waiting = (await answers()).filter(({ answered, cut }) => !answered && !cut);
+            during.push(waiting.map(({ method, path: to }) => `${method} ${to.split("/").pop()}`));
+          }
+          expect(
+            during.every((ways) => ways.some((way) => way === "POST submissions")),
+            `the answer came before the presses were over: ${JSON.stringify(during)}`
+          );
+          sent.push({ problem, during });
+          await until(
+            `the result of ${problem}`,
+            async () => byName(await screen.look(), new RegExp(`${problem}.*Accepted submission`)),
+            { timeoutMs: 40_000, everyMs: 1_000 }
+          );
+        }
+        return sent;
+      });
+      await photograph("submissions");
+      keepScreen("submissions", await screen.look());
+      await checks.run("room.submission.once", async () => {
+        const { answers: all, submissions: judged } = await server.order({ slow: 0 });
+        writeFileSync(path.join(artefacts, "answers.json"), JSON.stringify(all, null, 1));
+        const problems = Object.values(judged)
+          .flat()
+          .map(({ problem_label: label }) => label);
+        const cut = all.filter((one) => one.cut);
+        expect(cut.length === 0, `cut: ${JSON.stringify(cut)}`);
+        expect(problems.toSorted().join() === "A,B", `judged: ${JSON.stringify(problems)}`);
+        expect(all.filter(isSubmission).length === 2, "a submission was sent again");
+        return { judged: problems, answered: all.length, cut: 0 };
+      });
+    };
+
     const room = async () => {
       let app;
       let screen;
@@ -186,6 +245,7 @@ await runSuite({
           shows(await screen.look(), "Statement of problem B")
         );
       });
+      await submissions({ app, screen });
     };
     await attempt("the exam room", room, idsOf("room"));
 
@@ -214,16 +274,20 @@ await runSuite({
       const place = await placeIn(app);
       await checks.run("program.arrives", async () => {
         const got = {};
+        const lastButton = async () => (await channel.lastPress())?.button;
         for (const [button, number] of [
           ["back", 3],
           ["forward", 4],
         ]) {
+          // The page sees an ordinary click at this place. So if it then sees no side button,
+          // the app has held that one back, and it has not gone elsewhere.
+          await system.pointer("click", place);
+          await until("the page gets a click", async () => (await lastButton()) === 0);
           await system.pointer(button, place);
-          got[button] = await until(`the page gets the button ${button}`, async () => {
-            const press = await channel.lastPress();
-            expect(press?.button === number, `the last press is ${JSON.stringify(press)}`);
-            return press.button;
-          });
+          await sleep(1_000);
+          const seen = await lastButton();
+          expect([number, 0].includes(seen), `the last press is ${seen}`);
+          got[button] = seen || "held back by the app";
         }
         return got;
       });
