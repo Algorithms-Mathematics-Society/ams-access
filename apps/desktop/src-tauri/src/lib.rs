@@ -4515,6 +4515,11 @@ fn webview_refusal() -> Option<String> {
 const BLOCK_NATIVE_CONTEXT_MENU: &str =
     "document.addEventListener('contextmenu', (event) => event.preventDefault(), true);";
 
+/// Keeps the side buttons of a mouse, and every other way through the history, from
+/// leaving a screen. The pages bring it along themselves; from here it is also there
+/// before them, and on the notice that Linux shows when a page keeps ending.
+const STAY_ON_PAGE: &str = include_str!("../../../web/src/lib/stay-on-page.js");
+
 /// The exam window's WebKit configuration, with Apple Intelligence Writing
 /// Tools off. That also removes the floating Writing Tools button on selected
 /// text, which no page script can reach. Restoring the system opt-in (see
@@ -4805,6 +4810,7 @@ pub fn run() {
         // origin so content references cannot replace the exam shell.
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("reference-navigation")
+                .js_init_script(STAY_ON_PAGE)
                 .on_navigation(|webview, url| {
                     reference_navigation::is_allowed_app_navigation(
                         url,
