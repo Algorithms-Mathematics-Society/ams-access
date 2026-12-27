@@ -20,8 +20,8 @@ missing, run `sudo apt update && sudo apt --fix-broken install`.
 - The back and forward buttons of a mouse do nothing in the app. In setup, while you wait
   for the start and in the exam, the screen stays as it is. Use the buttons of the app to go
   to another screen.
-- Home says "Not allowed in most contests" when it finds a second monitor or a remote access
-  program. Setup decides by the contest's rules.
+- On Windows, Home says "Not allowed in most contests" when it finds a second monitor or a
+  remote access program. Setup decides by the contest's rules.
 - When the times of the contest cannot be read, the list of steps in setup says "Try again".
 - The sign-in help says when something other than the exam server answered, for example a
   Wi-Fi sign-in page.
