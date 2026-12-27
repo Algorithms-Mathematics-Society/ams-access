@@ -148,3 +148,12 @@ test("an app that ends in the middle of a request does not end the test", async 
     await channel.close();
   }
 });
+
+test("an action without details names itself when no answer comes", async () => {
+  const channel = await openProbeChannel({ port: 0 });
+  try {
+    await assert.rejects(channel.lastPress(50), /^Error: lastPress: no answer.*never fetched/);
+  } finally {
+    await channel.close();
+  }
+});

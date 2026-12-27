@@ -33,6 +33,14 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
   const waiting = new Map();
   let wake = () => {};
   let lastId = 0;
+  /** What came and went, with times: the page itself says nothing when it stops. */
+  const notes = [];
+  const note = (what, more) => {
+    const one = { at: Date.now(), what, ...more };
+    notes.push(one);
+    if (notes.length > 2_000) notes.shift();
+    return one;
+  };
 
   const nextTask = async (request) => {
     if (queue.length === 0) {
@@ -65,10 +73,16 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
     // connections that were open before it, and with one the answer would be lost.
     response.setHeader("connection", "close");
     const route = routes[request.url];
+    const noted = note(request.url);
+    response.on("close", () => {
+      noted.closed = Date.now();
+      noted.answered = response.writableFinished;
+    });
     if (request.method !== "POST" || !route) return response.writeHead(404).end();
     const body = await wholeBody(request);
     if (body === null) return;
     const answer = await route(JSON.parse(body), request);
+    if (answer) noted.task = `${answer.id} ${answer.action}`;
     response.end(JSON.stringify(answer ?? null));
   });
   await new Promise((resolve, reject) => {
@@ -77,14 +91,20 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
     server.listen(port, "localhost", resolve);
   });
 
-  const ask = (action, details, timeoutMs = 45_000) => {
+  const ask = (action, details = {}, timeoutMs = 45_000) => {
     const id = ++lastId;
+    note("asked", { task: `${id} ${action}` });
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         waiting.delete(id);
         const unsent = queue.findIndex((task) => task.id === id);
         if (unsent >= 0) queue.splice(unsent, 1);
-        reject(new Error(`${details.command ?? action}: no answer within ${timeoutMs} ms`));
+        const state = unsent >= 0 ? "never fetched by the page" : "fetched, but no result came";
+        reject(
+          new Error(
+            `${details.command ?? action}: no answer within ${timeoutMs} ms (${state}, ${pages.length} pages)`
+          )
+        );
       }, timeoutMs);
       const settle = (finish) => (outcome) => {
         clearTimeout(timer);
@@ -102,6 +122,7 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
     nextPage: (seen = pages.length, timeoutMs = 60_000) =>
       until("the app's page connects", () => pages[seen], { timeoutMs }),
     pageCount: () => pages.length,
+    notes: () => notes,
     /** Run one app command from the page and return what it returned. */
     invoke: (command, args = {}, timeoutMs) => ask("invoke", { command, args }, timeoutMs),
     /** Keep a value in the page's storage, where the app's real page keeps its own. */
@@ -110,7 +131,7 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
     /** The middle of an element, in physical pixels of the screen. */
     place: (selector) => ask("place", { selector }),
     /** The mouse button the page saw go down last, and the id of what was under it. */
-    lastPress: () => ask("lastPress"),
+    lastPress: (timeoutMs) => ask("lastPress", {}, timeoutMs),
     /** "show", "seen" or "hide" of the page's pointer-target.js. */
     pointerTarget: (step) => ask("pointerTarget", { step }),
     close: () =>
