@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import type { Metadata } from "next";
 import { GeistSans } from "geist/font/sans";
 import { GeistMono } from "geist/font/mono";
@@ -20,6 +22,12 @@ export const metadata: Metadata = {
 
 const THEME_INIT_SCRIPT = `(function(){${buildInitBody(STORAGE_KEYS.THEME)}${buildDarkLockBody(DARK_LOCKED_ROUTES)}${buildThemeBridgeBody()}})();`;
 
+// Read when the pages are built. The desktop app reads the same file.
+const STAY_ON_PAGE_SCRIPT = readFileSync(
+  path.join(process.cwd(), "src/lib/stay-on-page.js"),
+  "utf8"
+).replace(/^\s*\/\/.*\n/gm, "");
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html
@@ -29,6 +37,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     >
       <body>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: STAY_ON_PAGE_SCRIPT }} />
         <DarkLockController />
         <AccessThemeProvider>{children}</AccessThemeProvider>
       </body>
