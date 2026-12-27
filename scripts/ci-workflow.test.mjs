@@ -118,6 +118,11 @@ test("every test run ends by itself and names the test or the file that hangs", 
     assert.match(hangs.stdout, /ok \d+ - closes\n/, run.file);
     const said = /open\.test\.mjs: every test is done, but something is still open: .*Timeout/;
     assert.match(hangs.stdout + hangs.stderr, said, run.file);
+    // Alone: beside a test that fails, the run would be red without it.
+    const open = runFiles(run, {
+      "open.test.mjs": 'test("leaves a timer", () => void setInterval(() => {}, 1000));',
+    });
+    assert.equal(open.status, 1, `${run.file}: a file that leaves something open passes`);
   }
 });
 
