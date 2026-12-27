@@ -29,7 +29,13 @@ export async function stopAll() {
   const { main, helpers, all } = await runningApp();
   // The question for the password outlives the app that asked it, and covers the next one.
   const questions = all.filter(({ command }) => command.includes("install a network component"));
-  for (const { pid } of [...main, ...helpers, ...questions]) if (alive(pid)) process.kill(pid, "SIGKILL");
+  // Without the permission for the keyboard the app opens System Settings. They stay open too,
+  // and in front of the next app they get the presses that are meant for it.
+  const settings = all.filter(({ command }) =>
+    command.includes("/System Settings.app/Contents/MacOS/")
+  );
+  for (const { pid } of [...main, ...helpers, ...questions, ...settings])
+    if (alive(pid)) process.kill(pid, "SIGKILL");
   await until("no copy runs", async () => (await runningApp()).main.length === 0);
 }
 
