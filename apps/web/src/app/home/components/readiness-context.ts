@@ -31,6 +31,9 @@ export type EntryWindowStatus = "checking" | "allowed" | "blocked" | null;
 const NOT_ALL_VERIFIED =
   "Some device checks have warnings or are not verified. The contest’s required checks still determine entry.";
 
+const CONTEST_DECIDES =
+  "Most contests do not allow what was found. Setup decides by the contest’s rules.";
+
 function pluralChecks(n: number) {
   return n === 1 ? "1 required check" : `${n} required checks`;
 }
@@ -109,8 +112,9 @@ export function deriveContestantReadiness({
     // which allows what setup refuses. A required check that warned, or could
     // not conclude, without blocking stays advisory, not something to fix.
     const { fixes, warningCount, undecided } = readinessFindings(readiness, report, blocks);
-    const failedRequired = fixes.length;
-    const failedOptional = warningCount;
+    const contestDecides = fixes.filter((fix) => fix.contestDecides).length;
+    const failedRequired = fixes.length - contestDecides;
+    const failedOptional = warningCount + contestDecides;
 
     // Honor a hard policy block regardless of the per-check tally (a Blocked
     // decision must never be overridden by a passing check count). When the block
@@ -133,6 +137,7 @@ export function deriveContestantReadiness({
       );
     }
 
+    if (contestDecides > 0) return make("advisory_warning", CONTEST_DECIDES, 0, failedOptional);
     if (undecided) return make("advisory_warning", NOT_ALL_VERIFIED, 0, failedOptional);
     if (failedOptional > 0) {
       const noun = failedOptional === 1 ? "advisory warning" : "advisory warnings";

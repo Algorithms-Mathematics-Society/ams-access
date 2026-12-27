@@ -12,7 +12,7 @@ import { Icon } from "@astryxdesign/core/Icon";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import type { ReadinessReport } from "@ams/api-client";
 import { readinessCheckCopy } from "./utils";
-import { readinessFindings } from "./readiness-advisories";
+import { fixLabel, readinessFindings } from "./readiness-advisories";
 import { CHECK_KINDS } from "./readiness-blocking";
 import type { ReadinessState, ReadinessStatus, ContestantReadinessContext } from "./types";
 
@@ -106,11 +106,12 @@ export const ReadinessWidget = memo(function ReadinessWidget({
         {attentionCount > 0 && (
           <VStack as="section" gap={2} aria-label="Checks needing attention">
             <List density="compact" aria-label="Checks needing attention">
-              {fixes.map(({ key, kind, detail }) => (
+              {fixes.map(({ key, kind, detail, contestDecides }) => (
                 <ReadinessItem
                   key={kind}
                   label={checks.find(([row]) => row === key)?.[1] ?? readinessCheckCopy(kind).label}
                   status="fail"
+                  contestDecides={contestDecides}
                   detail={detail}
                   theme={theme}
                   onResolve={onResolve && key ? () => onResolve(key) : undefined}
@@ -300,6 +301,7 @@ export const ReadinessItem = memo(function ReadinessItem({
   label,
   status,
   blocks = true,
+  contestDecides,
   detail,
   onResolve,
 }: {
@@ -307,6 +309,8 @@ export const ReadinessItem = memo(function ReadinessItem({
   status: ReadinessStatus;
   /** A failed check only: false when it does not keep the candidate out. */
   blocks?: boolean;
+  /** It keeps the candidate out of most contests, not of every one. */
+  contestDecides?: boolean;
   /** What was found, for a check that has no guide to say it. */
   detail?: string | null;
   theme: "dark" | "light";
@@ -321,7 +325,7 @@ export const ReadinessItem = memo(function ReadinessItem({
     status === "ok"
       ? "Passed"
       : status === "fail" && blocks
-        ? "Must fix"
+        ? fixLabel(contestDecides)
         : status === "fail" || status === "warn"
           ? "Warning: review contest requirements"
           : status === "unavailable"

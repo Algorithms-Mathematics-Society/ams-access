@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { blockedMessage } from "../entry-gate.ts";
+import { blockedMessage, WINDOW_UNREAD_MESSAGE } from "../entry-gate.ts";
 import { entryBlock, setupProgress, setupPhase, waitsForStart } from "./progress-state.ts";
 
 const passed = count => Object.fromEntries(Array.from({ length: count }, (_, i) => [i + 1, "pass"]));
@@ -109,9 +109,23 @@ test("a contest that ended or moved blocks by itself, whichever way the page lea
 });
 test("anything else is for the student to fix, and nothing blocks without a reason", () => {
   assert.equal(block(DEVICE).by, "device");
-  assert.equal(block("Unable to validate contest entry window.").by, "device");
   assert.deepEqual(block(null), { by: null, reason: null, shownIn: null, retryInBanner: false });
   assert.equal(setupPhase({ start: 10, end: 12 }, 11, passed(10), block(DEVICE).by).label, "Must fix");
+});
+test("contest times that could not be read are to be asked again, not to be fixed", () => {
+  const last = { start: 10, end: 12 };
+  const { by, reason, shownIn, retryInBanner } = block(WINDOW_UNREAD_MESSAGE);
+  assert.deepEqual([by, reason], ["server", WINDOW_UNREAD_MESSAGE]);
+  assert.deepEqual(setupPhase(last, 11, passed(10), by), {
+    active: true, label: "Try again", variant: "error",
+  });
+  assert.equal(setupPhase({ start: 1, end: 3 }, 11, passed(10), by).label, "Complete");
+  // A check of the same phase that failed is still to be fixed.
+  assert.equal(setupPhase(last, 11, { ...passed(10), 10: "fail" }, by).label, "Must fix");
+  // Retry stays where it is.
+  assert.deepEqual([shownIn, retryInBanner], ["banner", true]);
+  assert.equal(block(WINDOW_UNREAD_MESSAGE, null, true).shownIn, "review");
+  assert.equal(block(WINDOW_UNREAD_MESSAGE, ENDED).by, "contest");
 });
 test("a reason is said once, except that check-in is not open yet, with a retry only where it can help", () => {
   const at = (...given) => {

@@ -795,6 +795,7 @@ test("an edited request carries the newest result, and every word of the student
   const older = [
     helpLines({ status: 0, diagnostic: "api.test · TIMEOUT", topic: "connection" }),
     helpLines({ status: 0, diagnostic: "api.test · UNREACHABLE", topic: "connection" }),
+    helpLines({ status: 0, diagnostic: "api.test · BAD_RESPONSE", topic: "connection" }),
     helpLines({ status: 401, topic: "rejected" }),
     helpLines({ status: 500, version: "dev" }),
     helpLines({ status: 418 })

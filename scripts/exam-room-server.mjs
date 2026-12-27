@@ -29,6 +29,7 @@ function nameOf(method, path) {
   if (path === `/sessions/${SESSION}` && method === "GET") return "session";
   if (path === `/sessions/${SESSION}/heartbeat`) return "heartbeat";
   if (path === `/sessions/${SESSION}/finish`) return "finish";
+  if (path === `/sessions/${SESSION}/resume-request` && method === "GET") return "approval";
   if (path === `/sessions/${SESSION}/events`) return "events";
   if (path === `/sessions/${SESSION}/incidents`) return "incident";
   if (path === `/sessions/${SESSION}/drafts`) return "drafts";
@@ -44,6 +45,8 @@ export class ExamServer {
   /** From here on the contest is over: no drafts and no submissions any more. */
   endsAt = T0 + 3 * 3600_000;
   sessionStatus = "active";
+  /** The attempt that setup asked to enter with. */
+  #attempt = ATTEMPT;
   statementRevision = 1;
   statement = "Add the two numbers.";
   /** label -> { source, language, client_revision } */
@@ -102,6 +105,8 @@ export class ExamServer {
     // Only solo rounds here.
     if (name === "team")
       return { status: 404, body: { detail: "this contest is not a team round" } };
+    // Nobody has asked to come back in.
+    if (name === "approval") return { status: 200, body: null };
     const reply = this.#reply(name, path, body, method);
     if (typeof reply === "string") return { status: 409, body: { detail: reply } };
     if (reply) return { status: 200, body: reply };
@@ -113,7 +118,7 @@ export class ExamServer {
     return {
       uid: SESSION,
       contest_uid: CONTEST,
-      entry_attempt_id: ATTEMPT,
+      entry_attempt_id: this.#attempt,
       status: this.sessionStatus,
       started_at: iso(this.now - 1000),
       ended_at: null,
@@ -132,7 +137,7 @@ export class ExamServer {
       server_time: iso(this.now),
       remaining_ms: Math.max(0, this.endsAt - this.now),
       ends_at: iso(this.endsAt),
-      phase: this.#over() ? "ended" : "running",
+      phase: this.#over() ? "ended" : this.now < T0 ? "verification" : "running",
     };
   }
   #contest() {
@@ -251,6 +256,8 @@ export class ExamServer {
       case "reference":
         return { revision: 0, reference_sheet: null };
       case "entry":
+        this.#attempt = body.entry_attempt_id;
+        return this.#session();
       case "session":
       case "heartbeat":
         return this.#session();

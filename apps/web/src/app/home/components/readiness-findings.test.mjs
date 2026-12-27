@@ -14,6 +14,8 @@ const rules = JSON.parse(
   readFileSync(new URL("../../../../../../packages/policy-fixtures.json", import.meta.url), "utf8")
 );
 const ELIGIBLE = /eligible to enter/;
+const CONTEST_DECIDES =
+  "Most contests do not allow what was found. Setup decides by the contest’s rules.";
 const OBS = {
   restricted_apps: {
     reason: "restricted_application_detected",
@@ -142,6 +144,7 @@ function home(platform, made, later = {}) {
     order: rows.map(([label]) => label),
     says: Object.fromEntries(rows),
     mustFix: saying("Must fix"),
+    contestDecides: saying("Not allowed in most contests"),
     warned: saying("Warning"),
     unverified: saying("Not verified"),
     // Rows of the list under "Warnings to review".
@@ -208,20 +211,58 @@ test("a finding without a row of its own gets one, with what to do", () => {
   const detail = "A second or wireless display is connected: disconnect it to continue.";
   const found = { external_display: { reason: "external_display_detected", detail } };
   const shown = home("windows", report("windows", found));
-  assert.deepEqual(shown.mustFix, ["label of external_display"]);
+  assert.deepEqual([shown.mustFix, shown.warned], [[], []]);
+  assert.deepEqual(shown.contestDecides, ["label of external_display"]);
   // Measured only when Home opens: the row stays after the display is unplugged.
   assert.equal(
     shown.says["label of external_display"],
-    `label of external_display: Must fix. ${detail} Setup checks this again.`
+    `label of external_display: Not allowed in most contests. ${detail} Setup checks this again and decides by the contest’s rules.`
   );
   assert.doesNotMatch(home("linux", report("linux", OBS)).says["Restricted apps"], /again/);
   assert.doesNotMatch(shown.says["label of external_display"], /^Resolve/, "there is no guide");
   assert.deepEqual(shown.listed, []);
-  assert.equal(shown.message, "Fix 1 required check before entering.");
+  assert.equal(shown.message, CONTEST_DECIDES);
+  assert.equal(shown.summary, "1 check needs attention");
   // A contest on macOS lets the student in with it.
   const mac = home("macos", report("macos", found));
   assert.deepEqual(mac.listed, ["label of external_display"]);
   assert.match(mac.message, ELIGIBLE);
+});
+
+test("what a contest can allow is neither to fix nor harmless, and is not counted to fix", () => {
+  const both = { external_display: NO_ROW.external_display, remote_server: NO_ROW.remote_server };
+  for (const platform of ["windows", "windows_no_firewall"]) {
+    const shown = home(platform, report(platform, both));
+    assert.deepEqual([shown.mustFix, shown.warned, shown.listed], [[], [], []], platform);
+    assert.equal(shown.contestDecides.length, 2, platform);
+    assert.equal(shown.message, CONTEST_DECIDES, platform);
+    assert.equal(shown.context.status, "advisory_warning", platform);
+    assert.deepEqual([shown.context.failedRequired, shown.context.failedOptional], [0, 2]);
+  }
+  // Beside something that no contest allows: only that one is counted.
+  const mixed = home("windows", report("windows", { ...both, ...OBS }));
+  assert.deepEqual(mixed.mustFix, ["Restricted apps"]);
+  assert.equal(mixed.contestDecides.length, 2);
+  assert.equal(mixed.message, "Fix 1 required check before entering.");
+  assert.equal(mixed.summary, "3 checks need attention");
+  // Beside a check without a result it is still the thing to say.
+  const unread = home("windows", report("windows", { ...both, camera: NOT_READ }));
+  assert.equal(unread.message, CONTEST_DECIDES);
+});
+
+test("a contest's own report knows its rules, so there nothing is left open", () => {
+  const { external_display } = NO_ROW;
+  const strict = (permitted) =>
+    home("windows", report("windows", { external_display }, "strict_contest", permitted));
+  assert.deepEqual(strict([]).mustFix, ["label of external_display"]);
+  assert.equal(
+    strict([]).says["label of external_display"],
+    "label of external_display: Must fix. 2 displays detected. Setup checks this again."
+  );
+  assert.equal(strict([]).message, "Fix 1 required check before entering.");
+  const allowed = strict(["external_display"]);
+  assert.deepEqual([allowed.mustFix, allowed.contestDecides], [[], []]);
+  assert.match(allowed.message, ELIGIBLE);
 });
 
 test("the later result counts: closed apps are done, and an app opened later is not eligible", () => {
@@ -572,13 +613,23 @@ test("the Device page is well only when nothing must be fixed", () => {
   for (const [kind, problem] of Object.entries(NO_ROW)) {
     const shown = home("windows_no_firewall", report("windows_no_firewall", { [kind]: problem }));
     const page = device(shown);
-    assert.equal(shown.message, "Fix 1 required check before entering.", kind);
+    const open = kind !== "clock_integrity";
+    assert.equal(
+      shown.message,
+      open ? CONTEST_DECIDES : "Fix 1 required check before entering.",
+      kind
+    );
     assert.equal(page.title, "1 item needs attention", kind);
     // Listed once, with the words of Home, and no other row is marked.
     assert.deepEqual(page.open, [`label of ${kind}`]);
     const { label, says } = page.rows.find((row) => row.token === "Needs attention");
     assert.equal(`${label}: ${says}`, shown.says[label]);
-    assert.match(says, /^Must fix\. [A-Z0-9].*[^.]\. Setup checks this again\.$/);
+    assert.match(
+      says,
+      open
+        ? /^Not allowed in most contests\. [A-Z0-9].*[^.]\. Setup checks this again and decides by the contest’s rules\.$/
+        : /^Must fix\. [A-Z0-9].*[^.]\. Setup checks this again\.$/
+    );
   }
 });
 
@@ -586,7 +637,7 @@ test("the Device page counts findings with and without a row of its own", () => 
   const found = { ...NO_CAMERA, ...NO_ROW };
   const shown = home("windows_no_firewall", report("windows_no_firewall", found));
   const page = device(shown);
-  assert.equal(shown.message, "Fix 4 required checks before entering.");
+  assert.equal(shown.message, "Fix 2 required checks before entering.");
   assert.equal(page.title, "4 items need attention");
   assert.equal(page.open.length, 4);
   assert.ok(page.open.includes("Camera access"));

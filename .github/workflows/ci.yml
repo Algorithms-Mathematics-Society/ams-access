@@ -322,6 +322,7 @@ jobs:
         run: |
           export EXAM_ROOM_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/exam-room"
           node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          EXAM_ROOM_BROWSER=webkit node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT" --only "no way back"
 
       # Start, sign-in, Home, the door of setup, the room, a crash, finish, results, Home.
       - name: Walk the student's way through the screens

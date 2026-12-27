@@ -63,6 +63,7 @@ import {
   ENDED_MESSAGE,
   shouldRunChecks,
   TOO_EARLY_MESSAGE,
+  WINDOW_UNREAD_MESSAGE,
 } from "./entry-gate";
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
 import { exitToHome } from "@/lib/exit-to-home";
@@ -832,7 +833,7 @@ export default function OnboardingPage() {
     } catch {
       // Fail closed. Not knowing whether the contest is open is not a reason
       // to open it.
-      return { ok: false, reason: "Unable to validate contest entry window.", state: "UNKNOWN" };
+      return { ok: false, reason: WINDOW_UNREAD_MESSAGE, state: "UNKNOWN" };
     }
   }
 

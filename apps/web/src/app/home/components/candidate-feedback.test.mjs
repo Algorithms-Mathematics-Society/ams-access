@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { approvalMessage, approvalLabel, acceptedRequestTime } from "./approval-feedback.ts";
 import { deriveContestantReadiness } from "./readiness-context.ts";
-import { readinessFindings } from "./readiness-advisories.ts";
+import { fixLabel, readinessFindings } from "./readiness-advisories.ts";
 import { mergeResumeRequestIntoSession } from "./resume-polling.ts";
 
 function extract(path, names, bindings) {
@@ -201,7 +201,9 @@ test("a finished graded contest opens submissions, while a finished practice con
   assert.deepEqual(entries, ["live"]);
 });
 test("readiness rows expose actual outcome visibly, not only in aria labels", () => {
-  const { ReadinessItem } = component("./ReadinessPanel.tsx");
+  const { ReadinessItem } = component("./ReadinessPanel.tsx", {
+    "./readiness-advisories": { fixLabel },
+  });
   for (const [status, label] of [
     ["ok", "Passed"],
     ["fail", "Must fix"],
@@ -216,7 +218,7 @@ test("readiness rows expose actual outcome visibly, not only in aria labels", ()
 });
 test("a failed check that does not keep the student out is a warning, and only that one", () => {
   const { ReadinessItem, ReadinessWidget } = component("./ReadinessPanel.tsx", {
-    "./readiness-advisories": { readinessFindings },
+    "./readiness-advisories": { fixLabel, readinessFindings },
   });
   const says = (props) => {
     const row = ReadinessItem({ label: "Microphone", status: "fail", onResolve() {}, ...props });

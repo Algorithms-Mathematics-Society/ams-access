@@ -29,6 +29,8 @@ export type LoginHelpTopic = keyof typeof LOGIN_HELP_TOPICS;
 const RESULTS = {
   timeout: "The exam server did not respond in time (TIMEOUT).",
   unreachable: "The app could not reach the exam server (UNREACHABLE).",
+  badResponse:
+    "Something other than the exam server answered, for example a Wi-Fi sign-in page (BAD_RESPONSE).",
   unknown: "Sign-in did not complete. See the sign-in screen for the message.",
   none: "No sign-in error recorded.",
 };
@@ -42,6 +44,7 @@ export function loginHelpError(
   const code = typeof diagnostic === "string" ? diagnostic.split(" · ").at(-1) : null;
   if (code === "TIMEOUT") return RESULTS.timeout;
   if (code === "UNREACHABLE") return RESULTS.unreachable;
+  if (code === "BAD_RESPONSE") return RESULTS.badResponse;
   if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599)
     return `Sign-in failed with status ${status}.`;
   return hasError ? RESULTS.unknown : RESULTS.none;

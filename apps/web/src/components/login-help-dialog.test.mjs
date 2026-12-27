@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import * as help from "../lib/login-help.ts";
+import { describeUnreachable } from "../lib/network-error.ts";
 
 const source = readFileSync(new URL("./LoginHelpDialog.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, {
@@ -222,5 +223,14 @@ test("diagnostic summary excludes arbitrary server secrets, raw user agent and u
   assert.equal(
     help.loginHelpError("host · UNREACHABLE", true),
     "The app could not reach the exam server (UNREACHABLE)."
+  );
+  // As the sign-in screen builds it, for an answer that is not the server's.
+  const { diagnostic } = describeUnreachable({
+    code: "BAD_RESPONSE",
+    apiBase: "https://api.amsaccess.com",
+  });
+  assert.equal(
+    help.loginHelpError(diagnostic, true),
+    "Something other than the exam server answered, for example a Wi-Fi sign-in page (BAD_RESPONSE)."
   );
 });
