@@ -1138,7 +1138,8 @@ export async function listMySubmissions(
  * whole paper load over one image would turn a cosmetic problem into an
  * exam-stopping one. A busy server is asked again first: at the start of a
  * contest that is the ordinary reason, and the gap would stay for the round.
- * `onLost` is told when no answer came at all, so it is worth asking again later.
+ * `onLost` is told when no answer came at all or the server stayed busy, so it
+ * is worth asking again later. A picture that is not there is not.
  *
  * The webview's own cache is used: the API marks the bytes immutable, and a
  * reload then costs no request.
@@ -1167,7 +1168,11 @@ export async function fetchProblemAsset(
         }
       );
       if (res.ok) return await res.blob();
-      if ((res.status !== 429 && res.status < 500) || attempt >= 3) return null;
+      if (res.status !== 429 && res.status < 500) return null;
+      if (attempt >= 3) {
+        onLost?.();
+        return null;
+      }
       serverWait = Math.min(retryAfterSeconds(res.headers), 30) * 1000;
     } catch {
       // Unreachable or too slow: once more, not for as long as a busy server.

@@ -169,11 +169,11 @@ test("a statement image is asked for again when the server is busy", async (t) =
   calls = answers(503);
   assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64), onLost), null);
   assert.equal(calls(), 4);
-  assert.equal(lost, 0, "an answer is an answer");
+  assert.equal(lost, 1, "still busy: worth asking again later, and a missing one is not");
   calls = answers(0);
   assert.equal(await fetchProblemAsset("c1", "A", "f".repeat(64), onLost), null);
   assert.equal(calls(), 2);
-  assert.equal(lost, 1, "no answer: worth asking again later");
+  assert.equal(lost, 2, "no answer: worth asking again later");
 });
 
 // A Wi-Fi sign-in page or a proxy answers everything with 200 and a page.
