@@ -21,6 +21,7 @@ function nameOf(method, path) {
   if (path === `/contests/${CONTEST}`) return "contest";
   if (path === `/contests/${CONTEST}/overrides`) return "waivers";
   if (path === `/contests/${CONTEST}/announcements`) return "announcements";
+  if (path.startsWith(`/contests/${CONTEST}/announcements/`)) return "acknowledged";
   if (path === `/contests/${CONTEST}/reference-sheet`) return "reference";
   if (path.startsWith(`/contests/${CONTEST}/problems/`)) return "problem";
   if (path === "/contests") return "contests";
@@ -29,6 +30,7 @@ function nameOf(method, path) {
   if (path === `/sessions/${SESSION}/heartbeat`) return "heartbeat";
   if (path === `/sessions/${SESSION}/finish`) return "finish";
   if (path === `/sessions/${SESSION}/events`) return "events";
+  if (path === `/sessions/${SESSION}/incidents`) return "incident";
   if (path === `/sessions/${SESSION}/drafts`) return "drafts";
   if (path.startsWith(`/sessions/${SESSION}/drafts/`)) return "draft";
   if (path.startsWith(`/sessions/${SESSION}/submissions`)) return "submissions";
@@ -49,6 +51,8 @@ export class ExamServer {
   /** Every backup that was sent, and whether it was taken. */
   saves = [];
   waivers = [];
+  /** What staff have told everybody. The next heartbeat says that there is something new. */
+  announcements = [];
   /** Every event that reached staff. */
   events = [];
   /** Every submission, newest first. All code here is right. */
@@ -75,6 +79,15 @@ export class ExamServer {
   }
   count(name) {
     return this.requests[name] ?? 0;
+  }
+  announce(title) {
+    this.announcements.push({
+      uid: `announcement-${this.announcements.length + 1}`,
+      title,
+      body: "Please read this before you go on.",
+      created_at: iso(this.now),
+      acknowledged: false,
+    });
   }
 
   /** `path` starts after `/participant`. Null: the connection is lost. */
@@ -107,6 +120,7 @@ export class ExamServer {
       violation_count: 0,
       resume_count: 0,
       statement_revision: this.statementRevision,
+      announcement_revision: this.announcements.length,
       ...this.#clock(),
     };
   }
@@ -214,8 +228,14 @@ export class ExamServer {
       case "problem":
         return { problem: this.#problem(path.split("/").at(-1)) };
       case "contests":
-      case "announcements":
         return [];
+      case "announcements":
+        return this.announcements;
+      case "acknowledged":
+        this.announcements.find(({ uid }) => uid === path.split("/").at(-2)).acknowledged = true;
+        return {};
+      case "incident":
+        return {};
       case "submissions":
         if (method !== "POST") return this.submissions;
         return this.#over() ? "this contest has ended" : this.submit(body);

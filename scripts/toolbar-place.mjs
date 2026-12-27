@@ -6,6 +6,8 @@ export const TOOLBAR_SIZES = [
   { width: 1366, height: 768 },
   { width: 1280, height: 720 },
   { width: 1024, height: 600 },
+  // So narrow that the parts of the room stand below each other, and the room scrolls.
+  { width: 800, height: 500 },
 ];
 
 /** The notice, not the title of the dialog that is ready behind it for a long outage. */
@@ -15,19 +17,27 @@ export const reconnecting = (page) =>
 /**
  * Looks at the toolbar now. `first` keeps the places of the first look at each window
  * size, and every later look must find the same, and the output panel as high as it was. `notice` is the open notice, if any.
+ * Heights are counted from the start of the room, also where it is scrolled.
  */
 export async function toolbarStays(page, { first, when, notice }) {
   const { width, height } = page.viewportSize();
   const at = `${when}, ${width}x${height}`;
   const seen = await page.evaluate(() => {
-    const box = (element) => {
+    const room = document.querySelector(".contest-body");
+    const place = (element) => {
       const { left, top, right, bottom } = element.getBoundingClientRect();
       return [left, top, right, bottom].map(Math.round);
+    };
+    const box = (element) => {
+      const [left, top, right, bottom] = place(element);
+      const scrolled = Math.round(room.scrollTop);
+      return [left, top + scrolled, right, bottom + scrolled];
     };
     const name = (one) => one.getAttribute("aria-label") || one.innerText;
     const editor = document.querySelector("[role=region][aria-label='Code editor']");
     const bar = document.getElementById("contest-language").parentElement.parentElement;
     const controls = [...bar.querySelectorAll("button, select")];
+    bar.scrollIntoView({ block: "nearest", behavior: "instant" });
     return {
       bar: {
         ...Object.fromEntries(controls.map((one) => [name(one), box(one)])),
@@ -35,11 +45,12 @@ export async function toolbarStays(page, { first, when, notice }) {
       },
       covered: controls
         .filter((one) => {
-          const [left, top, right, bottom] = box(one);
+          const [left, top, right, bottom] = place(one);
           return !one.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
         })
         .map(name),
       ends: box(bar)[3],
+      scrolled: Math.round(room.scrollTop),
       code: box(editor.querySelector(".cm-editor")),
     };
   });
@@ -52,7 +63,8 @@ export async function toolbarStays(page, { first, when, notice }) {
     `${at}: the toolbar or the output has moved`
   );
   if (!notice) return seen;
-  const { y, height: high } = await notice.boundingBox();
+  const { y: shown, height: high } = await notice.boundingBox();
+  const y = shown + seen.scrolled;
   assert(y >= seen.ends, `${at}: the notice lies over the toolbar`);
   assert(y + high <= seen.code[1], `${at}: the notice lies over the code`);
   return seen;

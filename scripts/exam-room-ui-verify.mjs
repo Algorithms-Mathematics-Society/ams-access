@@ -238,6 +238,9 @@ class Room {
   code() {
     return this.editor.innerText();
   }
+  button(name) {
+    return this.page.getByRole("button", { name, exact: true });
+  }
   /** Lets time pass, in the page and on the server, with room for the requests. */
   async pass(ms, step = 5_000) {
     for (let left = ms; left > 0; left -= step) {
@@ -426,6 +429,35 @@ async function says(room, ...sentences) {
   const text = await room.text();
   for (const sentence of sentences)
     assert(text.includes(sentence), `not told: "${sentence}"\n${text}`);
+}
+/**
+ * The server has newer code from another computer, so what is typed here is kept aside
+ * and offered. Drafts get lost from now on.
+ */
+async function offerCopy(room, text) {
+  room.server.fail("draft", "lost");
+  await room.type(text);
+  for (let i = 0; i < 40 && !(await room.kept("A")).includes(text); i++) await delay(50);
+  room.server.drafts.A = { source: HOURS_OF_WORK, language: "cpp", client_revision: 1_000 };
+  await room.page.reload();
+  await room.editor.waitFor({ timeout: 30_000 });
+  await room.until(() => room.button("Restore").isVisible(), 20_000, "no kept copy is offered");
+  const code = await room.code();
+  assert(code.includes("three hours of work"), code);
+}
+/** The open question has this title and is wholly in the window. */
+async function asks(room, title, picture) {
+  const question = room.page.locator("dialog[open]");
+  await question.getByRole("heading", { name: title }).waitFor({ timeout: 5_000 });
+  // It comes in within a third of a second.
+  await delay(400);
+  await room.picture(picture);
+  const { x, y, width, height } = await question.boundingBox();
+  const window = room.page.viewportSize();
+  assert(
+    x >= 0 && y >= 0 && x + width <= window.width && y + height <= window.height,
+    `${title} is cut off`
+  );
 }
 /** A contest that ends in a minute. A backup is due once before that: 45 s are between two. */
 const lastMinute = () => {
@@ -1062,18 +1094,9 @@ const SCENES = [
     async run(open) {
       const server = new ExamServer();
       const room = await open(server, { storage: { ams_theme: theme } });
-      const button = (name) => room.page.getByRole("button", { name, exact: true });
-      // The smallest window it is used in.
+      const button = (name) => room.button(name);
       await room.page.setViewportSize({ width: 1024, height: 600 });
       const question = room.page.locator("dialog[open]");
-      const asks = async (title, picture) => {
-        await question.getByRole("heading", { name: title }).waitFor({ timeout: 5_000 });
-        // It comes in within a third of a second.
-        await delay(400);
-        await room.picture(`${picture}-${theme}`);
-        const { x, y, width, height } = await question.boundingBox();
-        assert(x >= 0 && y >= 0 && x + width <= 1024 && y + height <= 600, "cut off");
-      };
 
       await room.page.getByRole("tab", { name: "Testcase", exact: true }).click();
       await button("Add case").click();
@@ -1084,7 +1107,7 @@ const SCENES = [
       const input = room.page.getByRole("textbox", { name: "Input", exact: true });
       await input.fill("3\n1 2 3");
       await button("Remove case 1").click();
-      await asks("Remove case 1?", "remove-case");
+      await asks(room, "Remove case 1?", `remove-case-${theme}`);
       await room.page.keyboard.press("Escape");
       await question.waitFor({ state: "detached", timeout: 5_000 });
       assert.equal(await input.inputValue(), "3\n1 2 3", "Escape deleted it");
@@ -1092,20 +1115,11 @@ const SCENES = [
       await question.getByRole("button", { name: "Remove case", exact: true }).click();
       await input.waitFor({ state: "detached", timeout: 5_000 });
 
-      // The server has newer code from another computer: this device's code is kept aside.
-      server.fail("draft", "lost");
-      await room.type("// only on this computer");
-      for (let i = 0; i < 40 && !(await room.kept("A")).includes("only on this"); i++)
-        await delay(50);
-      server.drafts.A = { source: HOURS_OF_WORK, language: "cpp", client_revision: 1_000 };
-      await room.page.reload();
-      await room.editor.waitFor({ timeout: 30_000 });
-      await room.until(() => button("Restore").isVisible(), 20_000, "no kept copy is offered");
+      await offerCopy(room, "// only on this computer");
       const code = await room.code();
-      assert(code.includes("three hours of work"), code);
       await button("Show details of the kept code").click();
       await button("Discard this copy").click();
-      await asks("Discard this copy?", "discard-copy");
+      await asks(room, "Discard this copy?", `discard-copy-${theme}`);
       await question.getByRole("button", { name: "Cancel" }).click();
       await question.waitFor({ state: "detached", timeout: 5_000 });
       assert((await room.kept("A")).includes("only on this computer"), "Cancel deleted it");
@@ -1116,6 +1130,172 @@ const SCENES = [
       assert.equal(await room.code(), code, "the code in the editor has changed");
     },
   })),
+  // The browser puts a question above everything, so what had to be seen came up below it.
+  ...[
+    { width: 1024, height: 600 },
+    { width: 800, height: 500 },
+  ].map((size) => ({
+    name: `an open question gives way to what has to be seen (${size.width}x${size.height})`,
+    async run(open) {
+      const server = new ExamServer();
+      server.endsAt = server.now + 40 * MINUTE;
+      const room = await open(server, {
+        unlocks: true,
+        desktop: { scan_processes: { clean: true, found: [] } },
+      });
+      await room.page.setViewportSize(size);
+      const COPY = "Discard this copy?";
+      const CASE = "Remove case 1?";
+      const ask = async (title) => {
+        // The open details leave no room for the output in a small window.
+        const word = title === CASE ? "Hide" : "Show";
+        const details = room.button(`${word} details of the kept code`);
+        if (await details.count()) await details.click();
+        await room.button(title === CASE ? "Remove case 1" : "Discard this copy").click();
+        const picture = `${title === CASE ? "remove-case" : "discard-copy"}-${size.width}`;
+        await asks(room, title, picture);
+      };
+      const addCase = async () => {
+        const details = room.button("Hide details of the kept code");
+        if (await details.count()) await details.click();
+        await room.page.getByRole("tab", { name: "Testcase", exact: true }).click();
+        await room.button("Add case").click();
+        await room.page.getByRole("textbox", { name: "Input", exact: true }).fill("3\n1 2 3");
+      };
+      const question = (title) => room.page.getByRole("heading", { name: title });
+      const nothingLost = async (title) => {
+        if (title === CASE)
+          assert.equal(await room.button("Remove case 1").count(), 1, "the case is gone");
+        else assert((await room.kept("A")).includes("only on this computer"), "the copy is gone");
+      };
+      /** `heading` comes over the open question. `focus`: the screen takes it, too. */
+      const givesWay = async (title, heading, { focus = true } = {}) => {
+        const screen = room.page.getByRole("heading", { name: heading, exact: true });
+        await room.until(() => screen.isVisible(), 6 * MINUTE, `never shown: ${heading}`);
+        await delay(400);
+        await room.picture(`${heading.toLowerCase().replaceAll(" ", "-")}-${size.width}`);
+        assert.equal(await question(title).count(), 0, `${title} lies over "${heading}"`);
+        const seen = await screen.evaluate((element) => {
+          const whole = element.closest("[role=alertdialog], dialog");
+          const { left, top, width, height } = element.getBoundingClientRect();
+          const at = document.elementFromPoint(left + width / 2, top + height / 2);
+          const active = document.activeElement;
+          return {
+            onTop: whole.contains(at),
+            focus: whole.contains(active) ? "in it" : active === document.body ? "none" : "behind",
+          };
+        });
+        assert(seen.onTop, `something lies over "${heading}"`);
+        assert(seen.focus === "in it" || (!focus && seen.focus === "none"), `focus ${seen.focus}`);
+      };
+      const staysAway = async (title) => {
+        await room.pass(2_000);
+        assert.equal(await question(title).count(), 0, `${title} came back by itself`);
+        await nothingLost(title);
+      };
+
+      // The connection is lost, and this device cannot keep the code.
+      await addCase();
+      await room.page.evaluate(() => {
+        const { setItem } = Storage.prototype;
+        window.__storageFull = true;
+        Storage.prototype.setItem = function (...given) {
+          if (window.__storageFull) throw new DOMException("full", "QuotaExceededError");
+          return setItem.apply(this, given);
+        };
+      });
+      await room.type("// only in the editor");
+      server.fail("heartbeat", 503);
+      await ask(CASE);
+      await givesWay(CASE, "Reconnecting to the exam server");
+      server.heal("heartbeat");
+      const warning = room.page.locator("dialog.contest-network-dialog[open]");
+      await room.until(async () => !(await warning.count()), 2 * MINUTE, "the screen stays");
+      await staysAway(CASE);
+
+      await room.page.evaluate(() => void (window.__storageFull = false));
+      await offerCopy(room, "// only on this computer");
+      await ask(COPY);
+      server.announce("The exam ends later");
+      await givesWay(COPY, "The exam ends later");
+      await room.button("I understand").click();
+      await staysAway(COPY);
+
+      await addCase();
+      await ask(CASE);
+      await room.desktop({ scan_processes: { clean: false, found: ["obs"] } });
+      await givesWay(CASE, "Restricted application detected");
+      await room.desktop({ scan_processes: { clean: true, found: [] } });
+      const stopped = room.page.getByRole("heading", { name: "Restricted application detected" });
+      await room.until(async () => !(await stopped.count()), MINUTE, "the screen stays");
+      await staysAway(CASE);
+
+      await ask(COPY);
+      await room.page.reload();
+      await room.editor.waitFor({ timeout: 30_000 });
+      await room.until(() => room.button("Restore").isVisible(), 20_000, "the copy is gone");
+      await staysAway(COPY);
+
+      // The time runs out, and staff extend the contest.
+      await ask(COPY);
+      const over = async () => (await room.text()).includes(BELL[0]);
+      await room.jump(server.endsAt - server.now - 5_000);
+      await room.until(over, MINUTE, "the contest does not end");
+      await staysAway(COPY);
+      server.endsAt = server.now + 5 * MINUTE;
+      await room.until(async () => !(await over()), 2 * MINUTE, "the extension never came");
+      await staysAway(COPY);
+
+      // Ten minutes after the end the exam finishes by itself.
+      await room.until(over, 6 * MINUTE, "the contest does not end");
+      await ask(COPY);
+      await room.jump(9 * MINUTE);
+      await givesWay(COPY, "Session finish confirmed", { focus: false });
+      await nothingLost(COPY);
+      assert.equal((await room.asked("unlock_desktop")).length, 1, "the computer stays locked");
+    },
+  })),
+  {
+    name: "a line of code stays visible with two notices open (1024x600)",
+    // Seen on the pictures of one notice: the open details alone are as high as the code.
+    knownFault: { id: "review of the next version, 5", shows: /no line of code is visible/ },
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      await room.page.setViewportSize({ width: 1024, height: 600 });
+      await offerCopy(room, "// only on this computer");
+      for (const name of ["heartbeat", "events"]) server.fail(name, "lost");
+      const lost = reconnecting(room.page);
+      await room.until(() => lost.isVisible(), 2 * MINUTE, "no word about the connection");
+      const look = () =>
+        room.page.evaluate(() => {
+          const shown = (element, x, y) => element.contains(document.elementFromPoint(x, y));
+          const lines = [...document.querySelectorAll(".cm-line")].filter((line) => {
+            const { left, top, bottom } = line.getBoundingClientRect();
+            return shown(line, left + 8, top + 2) && shown(line, left + 8, bottom - 2);
+          });
+          const output = document.querySelector(".contest-terminal-panel");
+          const { left, top } = output.getBoundingClientRect();
+          return {
+            lines: lines.length,
+            notices: Math.round(
+              document.querySelector("[data-room-notices]").getBoundingClientRect().height
+            ),
+            overOutput: !shown(output, left + 20, top + 8),
+          };
+        });
+      const folded = await look();
+      await room.picture("two-notices-folded-1024");
+      await room.button("Show details of the kept code").click();
+      await delay(400);
+      const unfolded = await look();
+      await room.picture("two-notices-unfolded-1024");
+      const seen = JSON.stringify({ folded, unfolded });
+      console.log("       two notices:", seen);
+      assert(folded.lines > 0 && unfolded.lines > 0, `no line of code is visible: ${seen}`);
+      assert(!folded.overOutput && !unfolded.overOutput, `a notice lies over the output: ${seen}`);
+    },
+  },
   {
     name: "a second screen during the exam",
     async run(open) {

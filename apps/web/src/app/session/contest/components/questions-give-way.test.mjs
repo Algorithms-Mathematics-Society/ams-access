@@ -252,7 +252,7 @@ for (const tag of ["KeptDraftNotice", "TerminalPanel", "EditorPanel"])
     for (const [screen, state] of Object.entries({
       "an announcement": { pendingAnnouncement: { uid: "a1" } },
       "the finish": { timeUpState: "submitting", bellRung: true },
-      "the end": { timeUpState: "done", bellRung: true },
+      "the end": { timeUpState: "submitted", bellRung: true },
       "a broken lock": { lockGraceActive: true, lockGraceCountdown: 0 },
       "a lost connection": {
         unsavedOnDevice: ["A"],
