@@ -500,7 +500,12 @@ await check("setup during a download: cancel first, open, and closed on the way 
   const calls = setupCalls(await page.calls());
   assert.equal(calls[0], "update_cancel");
   await page.shot("setup-after-download");
-  await page.goBack();
+  // By its own button: the way back through the history leaves no screen.
+  await page
+    .getByRole("button", { name: /^Exit setup/ })
+    .first()
+    .click();
+  await page.waitForURL(/\/home/);
   await page.waitForFunction(() => window.__calls.includes("set_setup_open:false"));
   await page.button("Update now").waitFor();
   await page.done();
