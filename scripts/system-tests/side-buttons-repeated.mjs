@@ -1,6 +1,7 @@
 /**
  * Only the part "program" of side-buttons.mjs, again and again, on two test programs in
- * turn: does the page still answer after the side buttons were pressed?
+ * turn: does the page see the side buttons, and does it
+ * still answer after them?
  *
  *   node side-buttons-repeated.mjs <times each> <name>=<test program> <name>=<test program>
  *
@@ -54,7 +55,18 @@ async function round(name, program, number) {
       const { button: seen } = (await channel.lastPress()) ?? {};
       result.answers[button] = { seen, ms: Date.now() - pressed };
     }
-    result.ok = result.answers.back.seen === 3 && result.answers.forward.seen === 4;
+    result.seen = result.answers.back.seen === 3 && result.answers.forward.seen === 4;
+    // Then as often as side-buttons.mjs asks when it does not get the button it waits for.
+    step = "ask on";
+    result.asked = 0;
+    for (const end = Date.now() + 15_000; Date.now() < end; await sleep(250)) {
+      await channel.lastPress();
+      result.asked += 1;
+    }
+    step = "an ordinary click";
+    await system.pointer("click", place);
+    result.click = (await channel.lastPress())?.button;
+    result.ok = result.click === 0;
   } catch (error) {
     result.ok = false;
     result.step = step;
@@ -83,5 +95,5 @@ for (let number = 1; number <= Number(times); number += 1) {
   }
 }
 await system.stopAll();
-console.log(`${failed} rounds without the right answers`);
+console.log(`${failed} rounds without an answer`);
 process.exit(0);
