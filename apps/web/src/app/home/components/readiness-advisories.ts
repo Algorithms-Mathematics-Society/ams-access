@@ -1,5 +1,5 @@
 import type { CheckKind, ReadinessCheck, ReadinessReport } from "@ams/api-client";
-import { CHECK_KINDS } from "./readiness-blocking.ts";
+import { CHECK_KINDS, contestMayAllow } from "./readiness-blocking.ts";
 import type { ReadinessState } from "./types";
 
 /** Use exactly the same population as the summary, including unknown probes. */
@@ -10,14 +10,21 @@ export function advisoryReportChecks(report?: ReadinessReport | null) {
   );
 }
 
-/** A check that has to be fixed before setup lets the student in. */
+/** A check that has to be fixed before setup lets the student in, in every
+ * contest or, with `contestDecides`, in most of them. */
 export type ReadinessFix = {
   kind: CheckKind;
   /** Its row on Home, which opens the guide. Not every check has one. */
   key?: keyof ReadinessState;
   /** What was found and what comes next, for a check without a guide. */
   detail: string | null;
+  /** Some contests allow it, and Home does not know which one comes. */
+  contestDecides?: boolean;
 };
+
+/** One wording for every place that shows such a check. */
+export const fixLabel = (contestDecides = false) =>
+  contestDecides ? "Not allowed in most contests" : "Must fix";
 
 const ROW_OF = new Map(
   Object.entries(CHECK_KINDS).map(([key, kind]) => [kind, key as keyof ReadinessState])
@@ -27,11 +34,11 @@ const ROW_OF = new Map(
  * Checks without a row are measured only when Home opens, so the finding stays
  * after the student has dealt with it. The native text may be a bare phrase.
  */
-function withoutGuide(found: string | null) {
+function withoutGuide(found: string | null, contestDecides: boolean) {
   const text = found?.trim() ?? "";
   const sentence =
     text && text[0].toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? " " : ". ");
-  return `${sentence}Setup checks this again.`;
+  return `${sentence}Setup checks this again${contestDecides ? " and decides by the contest’s rules" : ""}.`;
 }
 
 /**
@@ -65,8 +72,15 @@ export function readinessFindings(
       fixes.push({ kind, key, detail: null });
   }
   for (const check of report?.checks ?? [])
-    if (!ROW_OF.has(check.kind) && refused(check))
-      fixes.push({ kind: check.kind, detail: withoutGuide(check.detail) });
+    if (!ROW_OF.has(check.kind) && refused(check)) {
+      // A contest's own report knows its settings already.
+      const contestDecides =
+        !check.blocking &&
+        report?.policy_profile !== "strict_contest" &&
+        contestMayAllow(check.kind);
+      const detail = withoutGuide(check.detail, contestDecides);
+      fixes.push({ kind: check.kind, detail, contestDecides });
+    }
 
   const open = advisoryReportChecks(report).filter((check) => {
     const key = ROW_OF.get(check.kind);

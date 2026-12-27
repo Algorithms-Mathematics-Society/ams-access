@@ -1,4 +1,11 @@
-import { sessionPolicy, type CheckKind, type ReadinessReport } from "@ams/api-client";
+import {
+  applyLockdownConfig,
+  sessionPolicy,
+  type CheckKind,
+  type LockdownConfig,
+  type LockdownPolicy,
+  type ReadinessReport,
+} from "@ams/api-client";
 import type { ReadinessState } from "./types";
 
 export const CHECK_KINDS: Record<keyof ReadinessState, CheckKind> = {
@@ -41,4 +48,32 @@ export function checkBlocksEntry(
     const rule = sessionPolicy("strict_contest", name).checks.find((check) => check.kind === kind);
     return !rule || (rule.required && rule.severity === "block");
   });
+}
+
+/** The settings with which a contest changes what a check does. The type finds
+ * them, so the build stops until a new one is named below as well. */
+type CheckSetting = {
+  [K in keyof LockdownConfig]-?: NonNullable<LockdownConfig[K]> extends LockdownPolicy ? K : never;
+}[keyof LockdownConfig];
+const MOST_ALLOWED: Required<Pick<LockdownConfig, CheckSetting>> = {
+  display_policy: "warn",
+  remote_access_policy: "warn",
+};
+
+/**
+ * Whether a contest can be set to let the student in with this. Home belongs to
+ * no contest and cannot know, so it says neither "Must fix" nor "Warning".
+ *
+ * A waiver is not meant: staff can give one for nearly every check, after they
+ * looked at the student's case, and until then the check has to be fixed.
+ */
+export function contestMayAllow(kind: CheckKind): boolean {
+  const check = {
+    kind,
+    required: true,
+    severity: "block" as const,
+    organizer_override_allowed: false,
+  };
+  const policy = applyLockdownConfig({ profile: "strict_contest", checks: [check] }, MOST_ALLOWED);
+  return policy.checks.some((item) => item.kind === kind && item.severity !== "block");
 }
