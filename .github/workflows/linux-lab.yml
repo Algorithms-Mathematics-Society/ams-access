@@ -589,9 +589,9 @@ jobs:
     if: ${{ inputs.lab == 'program-after-app' }}
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 7
       matrix:
-        machine: [1, 2, 3, 4, 5, 6, 7, 8]
+        machine: [1, 2, 3, 4, 5, 6, 7]
     runs-on: windows-latest
     name: Test program after the app (${{ matrix.machine }})
     timeout-minutes: 50
