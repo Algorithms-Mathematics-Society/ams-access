@@ -2,10 +2,12 @@
 
 import threading
 import time
+from unittest.mock import patch
 
 from e2e import candidate, desktop, network
 from e2e.waiting import until
 from e2e.webdriver import WebDriverError
+from scenarios.appimage import settings_of_the_page
 
 
 def scenario_first_start(bench):
@@ -125,6 +127,44 @@ def scenario_page_survives_the_compiler(bench):
     for parameters in range(7, 13):
         with bench.step(f"functions with {parameters} parameters are called while they are compiled"):
             bench.check("they do nothing, and end", page.run(CALLS_WHILE_COMPILING, parameters, 4000), "fine")
+
+
+# Starts a program that may never make code while it runs, nor anything it starts.
+NO_NEW_CODE = """
+import ctypes, os, sys
+PR_SET_MDWE, REFUSE_EXEC_GAIN = 65, 1
+if ctypes.CDLL(None).prctl(PR_SET_MDWE, REFUSE_EXEC_GAIN, 0, 0, 0):
+    sys.exit("this kernel cannot forbid it: it needs Linux 6.3")
+os.execv(sys.argv[1], sys.argv[1:])
+"""
+
+
+def scenario_opens_where_no_new_code_is_allowed(bench):
+    """A hardened system, or an engine whose compiler somebody has switched off. WebKit
+    then has nothing but its interpreters, see linux_wasm_interpreter.rs."""
+
+    def opened():
+        return "/client/version" in [request["path"] for request in network.exam_server()["requests"]]
+
+    def opens(name, *command, settings=(), **more):
+        with bench.step(f"{name}: the app opens"):
+            network.exam_server(reset=True)
+            with patch.dict(desktop.ENVIRONMENT, more | dict(settings)):
+                bench.desktop.spawn(name.replace(" ", "-"), *command, desktop.APP)
+            until(opened, "the sign-in screen", 60)
+            page = until(desktop.page_pids, "the page")
+        bench.check(f"{name}: the engine is as it was set up", settings_of_the_page(), dict(settings))
+        with bench.step(f"{name}: the page lives until the app is closed"):
+            time.sleep(5)
+            assert desktop.page_pids() == page, "it ended"
+            desktop.close_app()
+            until(lambda: not desktop.page_pids(), "the page's process to end")
+
+    # Without a graphics card Mesa makes code to draw, and the page ends where it may not.
+    # Softpipe draws without, as a graphics card does.
+    opens("no new code", "python3", "-c", NO_NEW_CODE, GALLIUM_DRIVER="softpipe")
+    opens("no compiler", settings={"JSC_useJIT": "0"})
+    opens("no first compiler", settings={"JSC_useBBQJIT": "0"})
 
 
 TOUCHPAD = ("org.gnome.desktop.peripherals.touchpad", "send-events")
