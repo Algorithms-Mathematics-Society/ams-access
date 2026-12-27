@@ -127,8 +127,10 @@ test("two screens that ask at the same time share one question", async (t) => {
   assert.equal(knownEmailSignIn(), true);
   assert.equal(versionQuestionAgeMs(), 0);
   // A later question is a new one.
-  void fetchClientVersion("https://api.test");
+  const later = fetchClientVersion("https://api.test");
   assert.equal(fetch.mock.callCount(), 2);
+  reply(answer({ latest: "6.2.0" }));
+  await later;
 });
 
 test("the login screen waits only for what is left of 3 s", async () => {

@@ -1,7 +1,7 @@
 import { DISPLAY_NOTE_ONLY, rememberAllowances } from "../../../lib/contest-allowances.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import ts from "typescript";
 import { ENDED_MESSAGE } from "./entry-gate.ts";
 import { assertSetupAuthorization } from "./setup-authorization.ts";
@@ -86,6 +86,10 @@ async function flushUntil(predicate) {
   assert.ok(predicate(), "expected async flow to reach checkpoint");
 }
 
+/** What `finalize` set with the real clock; it runs out by itself in the app. */
+const deadlines = [];
+afterEach(() => deadlines.splice(0).forEach(clearTimeout));
+
 function fixture({ enumerateDevices, collectDeviceState, overrides = {} }) {
   const time = fakeClock();
   const attempts = createEntryAttemptController(time.clock);
@@ -149,7 +153,7 @@ function fixture({ enumerateDevices, collectDeviceState, overrides = {} }) {
     setCurrentStage() {},
     setReadyForStart() {},
     router: { push: (path) => state.navigation.push(path) },
-    setTimeout,
+    setTimeout: (...args) => deadlines[deadlines.push(setTimeout(...args)) - 1],
     ENTRY_TIMEOUT_MS: 75_000,
     serverNow: () => 0,
     DISPLAY_NOTE_ONLY,

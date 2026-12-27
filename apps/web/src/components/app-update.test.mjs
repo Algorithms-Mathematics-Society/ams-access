@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import ts from "typescript";
 import { createAppUpdater } from "../lib/app-update.ts";
 import * as appUpdate from "../lib/app-update.ts";
@@ -42,6 +42,13 @@ const summary = (startsIn, over = {}) => ({
   ...over,
 });
 
+/** Takes the screens of a test away: each may have a timer of its own. */
+const shown = [];
+afterEach(() => {
+  for (const instances of shown.splice(0))
+    for (const { hooks } of instances.values()) for (const cell of hooks) cell.undo?.();
+});
+
 function screen(name, props, { native = {}, server = {}, store = {}, latest = "6.1.0" } = {}) {
   const calls = [];
   const opened = [];
@@ -68,6 +75,7 @@ function screen(name, props, { native = {}, server = {}, store = {}, latest = "6
 
   // One component instance per path in the tree, each with its own hooks.
   const instances = new Map();
+  shown.push(instances);
   let instance;
   const hook = (make) => {
     const i = instance.index++;
