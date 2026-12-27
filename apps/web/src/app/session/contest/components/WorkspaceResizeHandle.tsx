@@ -2,7 +2,13 @@ import { observeWorkspaceGeometry } from "../workspace-geometry-observer";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ResizeHandle, useResizable } from "@astryxdesign/core/Resizable";
 
-/** Keep persisted proportions responsive while Astryx owns pointer/keyboard drag. */
+/**
+ * Keep persisted proportions responsive while Astryx owns pointer/keyboard drag.
+ *
+ * `value` is what the student chose, and only a drag or a key changes it. When the page
+ * has no room for it, the output panel is shown smaller by `--contest-output-limit`, and
+ * is back at the chosen height as soon as there is room again.
+ */
 export function WorkspaceResizeHandle({
   direction,
   value,
@@ -44,8 +50,8 @@ export function WorkspaceResizeHandle({
       const code = container.querySelector(".cm-editor");
       // Reserve three spacing-10 units of code, in addition to the editor's
       // measured toolbars and notices. Output can never consume that space.
-      // The room's notices are left out: they go again, and the height of the
-      // output that the student chose would stay changed.
+      // The room's notices are left out: the output would move each time one
+      // comes or goes.
       const minimumCode =
         parseFloat(getComputedStyle(container).getPropertyValue("--spacing-10")) * 3 || 120;
       const passing = editor?.querySelector("[data-room-notices]");
@@ -91,11 +97,19 @@ export function WorkspaceResizeHandle({
   }, []);
   const effectiveMax = Math.min(max, (outputCeiling / extent) * 100);
   const effectiveMin = Math.min(Math.max(min, (outputFloor / extent) * 100), effectiveMax);
+  const bounded = Math.min(effectiveMax, Math.max(effectiveMin, value));
+  const shownRef = useRef(bounded);
+  shownRef.current = bounded;
   const changed = useCallback(
     (pixels: number) => {
       // Collapse keeps the last expanded height for the header toggle to restore.
       if (pixels === 0 && onCollapse) return;
-      callbackRef.current(Math.min(effectiveMax, Math.max(effectiveMin, (pixels / extent) * 100)));
+      const next = Math.min(effectiveMax, Math.max(effectiveMin, (pixels / extent) * 100));
+      // Only what moves the panel is a choice. Astryx also reports a size that it was
+      // given to follow the page, and a key or a drag against the limit.
+      if (Math.abs(next - shownRef.current) < 0.01) return;
+      shownRef.current = next;
+      callbackRef.current(next);
     },
     [extent, effectiveMin, effectiveMax, onCollapse]
   );
@@ -111,11 +125,14 @@ export function WorkspaceResizeHandle({
     },
   });
   useEffect(() => {
-    const bounded = Math.min(effectiveMax, Math.max(effectiveMin, value));
-    if (Math.abs(bounded - value) > 0.01) callbackRef.current(bounded);
     const pixels = (extent * bounded) / 100;
     if (Math.abs(region.size - pixels) > 0.5) region.resize(pixels);
-  }, [value, extent, effectiveMin, effectiveMax, region.size, region.resize]);
+  }, [bounded, extent, region.size, region.resize]);
+  useEffect(() => {
+    if (direction !== "vertical") return;
+    const container = ref.current?.closest<HTMLElement>(containerSelector);
+    container?.style.setProperty("--contest-output-limit", `${effectiveMax}%`);
+  }, [containerSelector, direction, effectiveMax]);
   return (
     <ResizeHandle
       ref={ref}
@@ -134,7 +151,7 @@ export function WorkspaceResizeHandle({
       }}
       isReversed={reversed}
       label={label}
-      aria-valuetext={`${Math.round(value)} percent`}
+      aria-valuetext={`${Math.round(bounded)} percent`}
       hasDivider
       pillPlacement="center"
     />

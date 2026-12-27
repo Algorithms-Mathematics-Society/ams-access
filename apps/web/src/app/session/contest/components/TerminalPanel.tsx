@@ -235,7 +235,10 @@ export function TerminalPanel({
       aria-label="Test results and custom cases"
       onCopy={(event) => copyFromOutput(event.target, window.getSelection())}
       style={{
-        height: terminalCollapsed ? "var(--spacing-10)" : `${outputHeightPercent}%`,
+        // The limit is what the page has room for: WorkspaceResizeHandle.
+        height: terminalCollapsed
+          ? "var(--spacing-10)"
+          : `min(${outputHeightPercent}%, var(--contest-output-limit, 100%))`,
         minHeight: terminalCollapsed ? "var(--spacing-10)" : "calc(var(--spacing-10) * 3)",
         flexShrink: 0,
         minWidth: 0,

@@ -54,7 +54,7 @@ test("the notices about the code stand below the toolbar, above the editor", () 
   const slot = panel.search(/<RoomNotices>\s*\{children\}/);
   assert.ok(slot > panel.indexOf('aria-label="Workspace files"'));
   assert.ok(slot > panel.indexOf("for scoring`") && slot < panel.indexOf("<EditorPane\n"));
-  // The output panel does not shrink for them: it would stay small when they are gone.
+  // The output panel does not shrink for them: it would move when one comes or goes.
   const handle = new URL("./components/WorkspaceResizeHandle.tsx", import.meta.url);
   assert.match(readFileSync(handle, "utf8"), /querySelector\("\[data-room-notices\]"\)/);
   const start = clientSource.indexOf("<EditorPanel\n");

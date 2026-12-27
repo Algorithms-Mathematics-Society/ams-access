@@ -579,6 +579,28 @@ const WORK = {
 /** A draw of this many components is one of the whole room (about 150 to 200; the clock alone: 7). */
 const WHOLE_ROOM = 100;
 
+const OUTPUT_KEY = `ams_contest_output_height:${CONTEST}`;
+/** How high the student wants the output panel, and how that was said. */
+const OUTPUT_CHOICES = {
+  "never touched": {},
+  "larger than a low window has room for": { stored: "55" },
+  "by keys": {
+    async choose(page, handle) {
+      await handle.focus();
+      for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowDown");
+    },
+  },
+  "by dragging": {
+    async choose(page, handle) {
+      const { x, y, width } = await handle.boundingBox();
+      await page.mouse.move(x + width / 2, y);
+      await page.mouse.down();
+      for (const by of [10, 25, 40, 55, 70]) await page.mouse.move(x + width / 2, y - by);
+      await page.mouse.up();
+    },
+  },
+};
+
 /** What the native side answers when the computer is locked and can be given back. */
 const LOCKED = { is_lockdown_engaged: true, ...UNLOCKS };
 
@@ -1667,6 +1689,68 @@ const SCENES = [
       assert.equal(await notices.count(), 0, "a stop for the keyboard where nothing scrolls");
     },
   })),
+  ...Object.entries(OUTPUT_CHOICES).map(([name, { stored, choose }]) => ({
+    name: `the output panel keeps the student's share when the window grows (${name})`,
+    async run(open) {
+      const room = await open(new ExamServer(), {
+        storage: stored ? { [OUTPUT_KEY]: stored } : {},
+      });
+      const { page } = room;
+      const share = async () => {
+        // The parts slide to their place, and the choice is saved a moment later.
+        await delay(700);
+        await room.pass(1_000);
+        return page.evaluate((OUTPUT_KEY) => {
+          const height = (one) => document.querySelector(one).getBoundingClientRect().height;
+          const panel = height(".contest-terminal-panel") / height(".contest-editor-output");
+          return { panel: 100 * panel, kept: Number(localStorage.getItem(OUTPUT_KEY)) };
+        }, OUTPUT_KEY);
+      };
+      const near = (a, b) => Math.abs(a - b) < 0.5;
+      const handle = page.getByRole("separator", { name: "Resize output panel" });
+      await choose?.(page, handle);
+      const chosen = await share();
+      if (choose) assert(!near(chosen.panel, 34), `nothing was chosen: ${chosen.panel}`);
+      else assert(near(chosen.panel, Number(stored ?? 34)), `at first: ${chosen.panel}`);
+      assert(near(chosen.kept, chosen.panel), JSON.stringify(chosen));
+      const big = { width: 1366, height: 768 };
+      const steps = Array.from({ length: 12 }, (_, i) => ({
+        width: 840 + i * 45,
+        height: 520 + i * 21,
+      }));
+      for (const [way, sizes] of [
+        ["at once", []],
+        ["in small steps", steps],
+      ]) {
+        await page.setViewportSize({ width: 800, height: 500 });
+        await share();
+        // The app may also have been opened in the small window.
+        await page.reload();
+        await room.editor.waitFor({ timeout: 30_000 });
+        await share();
+        for (const size of [...sizes, big]) {
+          await page.setViewportSize(size);
+          await delay(60);
+        }
+        const now = await share();
+        console.log(`       ${way}: ${chosen.panel.toFixed(1)}, then ${now.panel.toFixed(1)}`);
+        assert(near(now.panel, chosen.panel), `${way}: ${chosen.panel} became ${now.panel}`);
+        assert(near(now.kept, chosen.kept), `${way}: ${now.kept} is saved`);
+      }
+      // Too low for a high panel: it is shown smaller, and a key that moves nothing chooses nothing.
+      await page.setViewportSize({ width: 1024, height: 480 });
+      const low = await share();
+      if (stored) {
+        assert(low.panel < chosen.panel - 1, `it fits: ${low.panel}`);
+        await handle.focus();
+        await page.keyboard.press("ArrowUp");
+        assert(near((await share()).panel, low.panel), "a key moves it over the code");
+      }
+      assert(near((await share()).kept, chosen.kept), "the limit is saved");
+      await page.setViewportSize(big);
+      assert(near((await share()).panel, chosen.panel), "it does not come back");
+    },
+  })),
   {
     // The student has drawn the output panel as high as it goes.
     name: "in the lowest editor the notices and the code share the room, also after the end",
@@ -1674,7 +1758,7 @@ const SCENES = [
       const server = new ExamServer();
       server.endsAt = server.now + 6 * MINUTE;
       const room = await open(server, {
-        storage: { [`ams_contest_output_height:${CONTEST}`]: "55" },
+        storage: { [OUTPUT_KEY]: "55" },
       });
       await room.page.setViewportSize({ width: 1024, height: 600 });
       await offerCopy(room, "// only on this computer", HOURS_OF_WORK.repeat(6));

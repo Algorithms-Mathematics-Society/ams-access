@@ -9,8 +9,7 @@ export const TOOLBAR_SIZES = [
 ];
 /**
  * So narrow that the parts of the room stand below each other, and the room scrolls. A scene
- * of its own: when the window grows from here, the editor is a small strip for a moment, and
- * the output panel gives way to it and stays smaller. The window of an exam does not grow.
+ * of its own, so that every size of a scene has the parts beside each other.
  */
 export const TOOLBAR_NARROW = [{ width: 800, height: 500 }];
 
