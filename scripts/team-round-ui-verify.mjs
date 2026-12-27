@@ -13,7 +13,7 @@ import { runCameraBindingScenes } from "./camera-binding-ui.mjs";
 import { PASS, runNeutralHelpScenes } from "./neutral-help-ui.mjs";
 import { runNeutralAnnouncementScenes } from "./neutral-announcement-ui.mjs";
 import { runEditorNoticeScenes } from "./editor-notice-ui.mjs";
-import { reconnecting, TOOLBAR_SIZES, toolbarStays } from "./toolbar-place.mjs";
+import { reconnecting, TOOLBAR_NARROW, TOOLBAR_SIZES, toolbarStays } from "./toolbar-place.mjs";
 import { parseTeamLobby } from "../apps/web/src/lib/team-lobby.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -833,7 +833,7 @@ async function lobbyFeedback(page, text) {
 }
 const RAW_FETCH = /Failed to fetch|Load failed|NetworkError/;
 /** The connection is lost in the workspace and comes back: the toolbar stays where it is. */
-const toolbarScene = (theme) => {
+const toolbarScene = (theme, sizes) => {
   let lost = false;
   const beat = `/sessions/${SESSION}/heartbeat`;
   return {
@@ -845,7 +845,7 @@ const toolbarScene = (theme) => {
       const notice = reconnecting(page);
       const first = {};
       const places = async (when, open) => {
-        for (const size of TOOLBAR_SIZES) {
+        for (const size of sizes) {
           await page.setViewportSize(size);
           await page.waitForTimeout(300);
           await toolbarStays(page, { first, when, notice: open });
@@ -869,9 +869,9 @@ const toolbarScene = (theme) => {
   };
 };
 export const SCENES = {
-  EditorPanel: ["dark", "light"].map((theme) => [
-    `toolbar-keeps-its-place-${theme}`,
-    toolbarScene(theme),
+  EditorPanel: ["dark", "light"].flatMap((theme) => [
+    [`toolbar-keeps-its-place-${theme}`, toolbarScene(theme, TOOLBAR_SIZES)],
+    [`toolbar-keeps-its-place-narrow-${theme}`, toolbarScene(theme, TOOLBAR_NARROW)],
   ]),
   VoiceEndedNotice: [
     [

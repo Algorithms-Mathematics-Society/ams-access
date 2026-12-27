@@ -19,7 +19,7 @@ import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ATTEMPT, CONTEST, ExamServer, SESSION } from "./exam-room-server.mjs";
-import { reconnecting, TOOLBAR_SIZES, toolbarStays } from "./toolbar-place.mjs";
+import { reconnecting, TOOLBAR_NARROW, TOOLBAR_SIZES, toolbarStays } from "./toolbar-place.mjs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const base = new URL(process.argv[2] || "http://127.0.0.1:3210");
@@ -1047,8 +1047,13 @@ const SCENES = [
     },
   },
   // They stood above the toolbar, and Submit moved by their height just when it was pressed.
-  ...["dark", "light"].map((theme) => ({
-    name: `the toolbar keeps its place while notices come and go (${theme})`,
+  ...[
+    ["dark", TOOLBAR_SIZES, ""],
+    ["light", TOOLBAR_SIZES, ""],
+    ["dark", TOOLBAR_NARROW, ", narrow"],
+    ["light", TOOLBAR_NARROW, ", narrow"],
+  ].map(([theme, sizes, narrow]) => ({
+    name: `the toolbar keeps its place while notices come and go (${theme}${narrow})`,
     async run(open) {
       const server = new ExamServer();
       const room = await open(server, { storage: { ams_theme: theme } });
@@ -1063,7 +1068,7 @@ const SCENES = [
       const lost = reconnecting(room.page);
       const first = {};
       const places = async (when, notice) => {
-        for (const size of TOOLBAR_SIZES) {
+        for (const size of sizes) {
           await room.page.setViewportSize(size);
           await room.pass(100, 100);
           const { code } = await toolbarStays(room.page, { first, when, notice });

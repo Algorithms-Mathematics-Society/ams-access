@@ -6,9 +6,13 @@ export const TOOLBAR_SIZES = [
   { width: 1366, height: 768 },
   { width: 1280, height: 720 },
   { width: 1024, height: 600 },
-  // So narrow that the parts of the room stand below each other, and the room scrolls.
-  { width: 800, height: 500 },
 ];
+/**
+ * So narrow that the parts of the room stand below each other, and the room scrolls. A scene
+ * of its own: when the window grows from here, the editor is a small strip for a moment, and
+ * the output panel gives way to it and stays smaller. The window of an exam does not grow.
+ */
+export const TOOLBAR_NARROW = [{ width: 800, height: 500 }];
 
 /** The notice, not the title of the dialog that is ready behind it for a long outage. */
 export const reconnecting = (page) =>
