@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { sameAnswer } from "../answer-buffer.ts";
 
 // Review blocker on 0c4d255: when a newer server copy opens over different
 // code this device held, that code is offered back, not dropped. Review of
@@ -22,19 +23,26 @@ globalThis.requestAnimationFrame = noFrame;
 let asked;
 new Function("require", "exports", js)((name) => {
   if (name === "react")
-    return { useState: (first) => [asked === undefined ? first : asked, (next) => (asked = next)] };
+    return {
+      useState: (first) => [asked === undefined ? first : asked, (next) => (asked = next)],
+      // What the effects do, and the focus: questions-give-way.test.mjs.
+      useEffect() {},
+      useRef: (first) => ({ current: first }),
+      useCallback: (fn) => fn,
+    };
   if (name === "react/jsx-runtime")
     return {
       jsx: (type, props, key) => ({ type, props, key }),
       jsxs: (type, props, key) => ({ type, props, key }),
       Fragment: "Fragment",
     };
+  if (name.endsWith("answer-buffer")) return { sameAnswer };
   return new Proxy({}, { get: (_, key) => String(key) });
 }, exported);
 
 // The notice's Banner, inside its focus wrapper and the provider that
 // names the details toggle.
-const COPY = {};
+const COPY = { language: "cpp17", files: [{ name: "main.cpp", content: "kept" }] };
 const render = (props = {}) =>
   exported.KeptDraftNotice({ onRestore: () => {}, onDismiss: () => {}, copy: COPY, ...props });
 const notice = (props = {}) => {
@@ -238,7 +246,7 @@ test("discarding a copy asks first, and deletes only the copy it asked about", (
     "It is deleted and cannot be brought back. The code in the editor stays."
   );
   // Another copy is offered meanwhile: the question was not about that one.
-  assert.equal(question({ ...props, copy: {} }).props.open, false);
+  assert.equal(question({ ...props, copy: { ...COPY, language: "python3" } }).props.open, false);
   answer(props, "Cancel").props.onClick();
   assert.equal(question(props).props.open, false);
   assert.deepEqual(calls, []);

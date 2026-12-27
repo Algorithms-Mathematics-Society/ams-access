@@ -54,6 +54,8 @@ export interface TerminalPanelProps {
   onRunSampleAsCustom?: (input: string, expected: string | null) => void;
   /** Editing is locked (session ended, or the heartbeat said so). */
   readOnly: boolean;
+  /** Something lies over the room: no question of this panel may lie over it. */
+  suspended?: boolean;
   /** Why judging is unavailable, if it is. Disables Run custom with a reason. */
   judgingUnavailableReason: string | null;
   compilerDiagnostic?: CompilerDiagnostic | null;
@@ -141,6 +143,7 @@ export function TerminalPanel({
   onRunCustom,
   onRunSampleAsCustom,
   readOnly,
+  suspended = false,
   judgingUnavailableReason,
   compilerDiagnostic,
   onJumpToCompilerError,
@@ -367,6 +370,7 @@ export function TerminalPanel({
             interactive={cpInteractive}
             isRunning={isRunning}
             readOnly={readOnly}
+            suspended={suspended}
             runDisabledReason={
               judgingUnavailableReason ??
               (runBusy && !isRunning ? "A run is still in progress on another problem." : null)

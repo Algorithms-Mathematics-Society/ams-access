@@ -161,6 +161,7 @@ function renderNotice(state, calls) {
     "editorLocked",
     "hiddenKeptNotices",
     "setHiddenKeptNotices",
+    "panelsSuspended",
     `${notice}; return element;`
   )(
     { createElement: (type, props) => ({ type, props }) },
@@ -174,7 +175,8 @@ function renderNotice(state, calls) {
     state.hidden,
     (update) => {
       state.hidden = update(state.hidden);
-    }
+    },
+    false
   );
 }
 

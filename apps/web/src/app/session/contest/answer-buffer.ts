@@ -336,7 +336,7 @@ type KeptList = { copies: BufferedAnswer[]; droppedOldest?: true };
  * could not be stored (see `restoreProblem`), it exists only in this window. */
 export type KeptAnswer = BufferedAnswer & { more?: number; droppedOldest?: true; inMemory?: true };
 
-function sameAnswer(a: BufferedAnswer, b: BufferedAnswer): boolean {
+export function sameAnswer(a: BufferedAnswer, b: BufferedAnswer): boolean {
   const files = (answer: BufferedAnswer) =>
     JSON.stringify(answer.files.map((file) => [file.name, file.content]));
   return a.language === b.language && a.entrypoint === b.entrypoint && files(a) === files(b);

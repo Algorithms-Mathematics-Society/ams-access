@@ -139,7 +139,13 @@ test("removing a case asks first when something is typed in it", async () => {
   new Function("require", "exports", js)((name) => {
     if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "Fragment" };
     if (name === "react")
-      return { useState: (first) => [asked === undefined ? first : asked, (id) => (asked = id)] };
+      return {
+        useState: (first) => [asked === undefined ? first : asked, (id) => (asked = id)],
+        // What the effects do, and the focus: components/questions-give-way.test.mjs.
+        useEffect() {},
+        useRef: (first) => ({ current: first }),
+        useCallback: (fn) => fn,
+      };
     if (name.endsWith("custom-cases")) return { MAX_CUSTOM_CASES, canRun, hasContent, newCase };
     return new Proxy({}, { get: (_, key) => String(key) });
   }, exported);

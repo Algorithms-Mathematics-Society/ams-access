@@ -6951,6 +6951,7 @@ export default function ContestPageClient() {
                         more={keptDrafts[currentQId]?.more ?? 0}
                         droppedOldest={keptDrafts[currentQId]?.droppedOldest === true}
                         locked={editorLocked}
+                        suspended={panelsSuspended}
                       />
                     )}
                     {earlierCodeUnread && (
@@ -7023,6 +7024,7 @@ export default function ContestPageClient() {
                     onRunCustom={runCustom}
                     onRunSampleAsCustom={runSample}
                     readOnly={editorLocked}
+                    suspended={panelsSuspended}
                     judgingUnavailableReason={judgingUnavailableReason}
                     compilerDiagnostic={compilerDiagnostic}
                     onJumpToCompilerError={canJumpToCompilerError ? jump : undefined}
