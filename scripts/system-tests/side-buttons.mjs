@@ -56,6 +56,9 @@ const PLAN = {
     "both presses reach the page of the test program during a lockdown, or the app holds them back from it",
   "program.stays": "and nothing else happens there: the same page, and the computer locked",
 };
+// All parts, or for repeats only those named, as in "waiting,program".
+const parts = (process.env.SIDE_BUTTONS_PARTS || "room,waiting,program").split(",");
+for (const id of Object.keys(PLAN)) if (!parts.includes(id.split(".")[0])) delete PLAN[id];
 const idsOf = (group) => Object.keys(PLAN).filter((id) => id.startsWith(`${group}.`));
 
 const [installer, testProgram] = process.argv.slice(2);
@@ -247,7 +250,7 @@ await runSuite({
       });
       await submissions({ app, screen });
     };
-    await attempt("the exam room", room, idsOf("room"));
+    if (parts.includes("room")) await attempt("the exam room", room, idsOf("room"));
 
     const waiting = async () => {
       let app;
@@ -261,20 +264,32 @@ await runSuite({
       const stays = (seen) => shows(seen, WAITING);
       await pressSide({ app, buttons: ["back"], group: "waiting.back", stays });
     };
-    await attempt("the wait before the start", waiting, idsOf("waiting"));
+    if (parts.includes("waiting"))
+      await attempt("the wait before the start", waiting, idsOf("waiting"));
 
     const program = async () => {
       await system.stopAll();
       const channel = await openProbeChannel();
       defer("close the channel to the test program", channel.close);
+      defer("keep what went over the channel", () =>
+        writeFileSync(path.join(artefacts, "channel.json"), JSON.stringify(channel.notes(), null, 1))
+      );
       const app = await system.startTest(testProgram);
+      // The page itself writes what it does last, and why it lost the channel.
+      const whenSilent = async (error) => {
+        keepScreen("silent", await system.look(app).catch(({ message }) => message));
+        const later = await channel.lastPress(20_000).catch(({ message }) => message);
+        throw new Error(
+          `${error.message}; asked once more: ${JSON.stringify(later)}, ${channel.pageCount()} pages`
+        );
+      };
       await channel.nextPage(0);
       expect(await channel.invoke("lock_desktop"), "the app reports no lockdown");
       await sleep(3_000); // The window takes a moment to cover the screen.
       const place = await placeIn(app);
       await checks.run("program.arrives", async () => {
         const got = {};
-        const lastButton = async () => (await channel.lastPress())?.button;
+        const lastButton = async () => (await channel.lastPress().catch(whenSilent))?.button;
         for (const [button, number] of [
           ["back", 3],
           ["forward", 4],
@@ -298,6 +313,6 @@ await runSuite({
         return isLocked(app);
       });
     };
-    await attempt("the test program", program, idsOf("program"));
+    if (parts.includes("program")) await attempt("the test program", program, idsOf("program"));
   },
 });

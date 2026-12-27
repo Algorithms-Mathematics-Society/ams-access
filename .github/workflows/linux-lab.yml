@@ -22,7 +22,7 @@ on:
         description: Names and digests of the files in the draft, as JSON
         type: string
       lab:
-        description: "Run only this instead: side-buttons (needs ci_run alone), program-repeated (ci_run and compare_run), installers-repeated or lost-on-purpose"
+        description: "Run only this instead: side-buttons (needs ci_run alone), program-repeated or program-after-app (ci_run and compare_run), installers-repeated or lost-on-purpose"
         type: string
       compare_run:
         description: Number of an earlier CI run to compare the test program with
@@ -579,6 +579,88 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: program-repeated-${{ matrix.machine }}
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+
+  # The same after the real app, as in the whole suite: once the page was silent there.
+  program-after-app:
+    if: ${{ inputs.lab == 'program-after-app' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: windows-latest
+    name: Test program after the app (${{ matrix.machine }})
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/evidence
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Download the test program
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-test-program
+          path: this
+          run-id: ${{ inputs.ci_run }}
+          github-token: ${{ github.token }}
+
+      - name: Download the one to compare it with
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-test-program
+          path: other
+          run-id: ${{ inputs.compare_run }}
+          github-token: ${{ github.token }}
+
+      - name: Download the app
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-installers
+          path: this-app
+          run-id: ${{ inputs.ci_run }}
+          github-token: ${{ github.token }}
+
+      - name: Download the app to compare it with
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-installers
+          path: other-app
+          run-id: ${{ inputs.compare_run }}
+          github-token: ${{ github.token }}
+
+      - name: Press in both, in turn
+        timeout-minutes: 42
+        shell: bash
+        env:
+          SIDE_BUTTONS_PARTS: waiting,program
+        run: |
+          for round in 1 2 3; do
+            for one in this other; do
+              export SYSTEM_TEST_ARTEFACTS="$GITHUB_WORKSPACE/evidence/$one-$round"
+              node scripts/system-tests/side-buttons.mjs "$(find $one-app -name "*-setup.exe")" $one/ams-access.exe || true
+            done
+          done
+
+      - name: Keep the evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: program-after-app-${{ matrix.machine }}
           path: evidence
           if-no-files-found: warn
           retention-days: 7
