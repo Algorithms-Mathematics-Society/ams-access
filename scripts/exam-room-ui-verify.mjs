@@ -9,18 +9,20 @@
  * Run: serve `apps/web/out` (or start `next dev`), then
  *   PLAYWRIGHT_MODULE=<playwright> node scripts/exam-room-ui-verify.mjs http://127.0.0.1:3210
  * `--only <text>` runs the scenes whose name contains the text.
+ * EXAM_ROOM_BROWSER=webkit uses the engine family of the Mac and Linux apps.
  *
  * A scene with `knownFault` shows a fault that is not fixed yet: it is expected
  * to fail with that message, and the run fails as soon as it does not, so that
  * the mark goes with the fix. Nothing here reaches a real server.
  */
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { ATTEMPT, CONTEST, ExamServer, SESSION } from "./exam-room-server.mjs";
+import { ATTEMPT, CONTEST, ExamServer, SESSION, T0 } from "./exam-room-server.mjs";
 
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+const playwright = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+const engine = process.env.EXAM_ROOM_BROWSER || "chromium";
 const base = new URL(process.argv[2] || "http://127.0.0.1:3210");
 assert(["127.0.0.1", "localhost"].includes(base.hostname), "Local preview required");
 const only = process.argv.includes("--only")
@@ -30,6 +32,7 @@ const out = process.env.EXAM_ROOM_EVIDENCE_DIR || path.join(tmpdir(), "ams-exam-
 await mkdir(out, { recursive: true });
 
 const PLATFORMS = { windows: "Win32", linux: "Linux x86_64", macos: "MacIntel" };
+const SETUP = new URL("../apps/web/src/app/session/onboarding/", import.meta.url);
 const MINUTE = 60_000;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -133,7 +136,26 @@ class Room {
           invoke,
           metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
         };
-        window.__TAURI__ = { core: { invoke }, event: { listen: async () => () => {} } };
+        window.__TAURI__ = {
+          core: { invoke },
+          event: { listen: async () => () => {} },
+          // Without these commands the window stays unknown, as in the other scenes.
+          ...("unlock_desktop" in desktop && {
+            window: {
+              availableMonitors: async () => [{}],
+              getCurrentWindow: () =>
+                new Proxy(
+                  {},
+                  {
+                    get: (_, name) => async (value) => {
+                      window.__native.push(JSON.stringify([`window.${String(name)}`, value]));
+                      return false;
+                    },
+                  }
+                ),
+            },
+          }),
+        };
       },
       {
         ...{ CONTEST, SESSION, ATTEMPT, camera, monitors, desktop, storage },
@@ -184,6 +206,81 @@ class Room {
   async enter() {
     await this.page.goto(`${base.origin}/session/contest/?contestId=${CONTEST}`);
     await this.editor.waitFor({ timeout: 30_000 });
+  }
+
+  /** Home, or setup, opens and finds the lock on: it is one that a page which ended has
+   * left, so the computer is given back. */
+  async givesBack(shown) {
+    await this.until(() => this.gaveBack(), 10_000, `${shown} keeps a lock that was left on`);
+    if (shown === "setup")
+      await this.until(() => this.server.count("entry") > 0, 10_000, "setup asks for no session");
+    await delay(1_000);
+  }
+  /** From Home into setup, and there to the first step. */
+  async openSetup() {
+    await this.page.goto(`${base.origin}/home/`);
+    await this.givesBack("Home");
+    await this.page.evaluate((CONTEST) => {
+      window.__native.length = 0;
+      window.next.router.push(`/session/onboarding?contestId=${CONTEST}`);
+    }, CONTEST);
+    await this.page.waitForURL(/onboarding/);
+    await this.givesBack("setup");
+    await this.page.getByRole("button", { name: "Begin setup" }).click();
+    await this.pass(3_000);
+    await this.page.locator("[data-onboarding-stage]").waitFor({ timeout: 5_000 });
+  }
+  /** Every step is done, the lock is on, and the exam has not begun. The steps need a
+   * camera and a face, so the page is told that they are done. */
+  async waitForTheStart() {
+    await this.openSetup();
+    const source = (name) => readFile(new URL(name, SETUP), "utf8");
+    const names = (await source("page.tsx"))
+      .split("function OnboardingPage")[1]
+      .matchAll(/const \[(\w+)(?:,\s*\w+)?\]\s*=\s*useState/g);
+    const steps = (await source("support.ts")).split("export const STAGES")[1].split("];")[0];
+    await this.page.evaluate(
+      ({ names, done }) => {
+        const shown = document.querySelector("[data-onboarding-page]");
+        const states = (fiber) => {
+          const found = [];
+          if (typeof fiber.type === "function")
+            for (let hook = fiber.memoizedState; hook; hook = hook.next)
+              if (hook.queue?.dispatch) found.push(hook.queue);
+          return found;
+        };
+        let fiber = shown[Object.keys(shown).find((key) => key.startsWith("__reactFiber$"))];
+        while (fiber && states(fiber).length < 10) fiber = fiber.return;
+        for (const [name, value] of Object.entries(done))
+          states(fiber)[names.indexOf(name)].dispatch(value);
+      },
+      {
+        names: [...names].map(([, name]) => name),
+        done: { currentStage: steps.match(/\{ id: \d+,/g).length, readyForStart: true },
+      }
+    );
+    await this.page.getByText("Ready for the start.").waitFor({ timeout: 5_000 });
+  }
+  /** From setup into the room. From here on the lock is the one of this exam. */
+  async enterFromSetup() {
+    await this.page.goto(`${base.origin}/session/onboarding/?contestId=${CONTEST}`);
+    await this.givesBack("setup");
+    await this.page.evaluate(
+      ({ CONTEST, SESSION, ATTEMPT }) => {
+        const attempt = { contestId: CONTEST, id: ATTEMPT };
+        const handoff = { contestId: CONTEST, sessionId: SESSION, entryAttemptId: ATTEMPT };
+        sessionStorage.setItem("ams_setup_entry_attempt", JSON.stringify(attempt));
+        sessionStorage.setItem("ams_completed_setup_handoff", JSON.stringify(handoff));
+        window.__native.length = 0;
+        window.next.router.push(`/session/contest?contestId=${CONTEST}`);
+      },
+      { CONTEST, SESSION, ATTEMPT }
+    );
+    await this.editor.waitFor({ timeout: 30_000 });
+  }
+  /** Whether the page asked the native side to unlock the computer. */
+  async gaveBack() {
+    return (await this.asked("unlock_desktop")).length > 0;
   }
 
   get editor() {
@@ -313,7 +410,227 @@ const look = (locator) =>
  */
 const STEP = 2_400;
 
+/** What the native side answers when the computer is locked and can be given back. */
+const LOCKED = {
+  is_lockdown_engaged: true,
+  get_platform: { os: "linux" },
+  unlock_desktop: null,
+  disable_keyboard_intercept: null,
+  disable_network_lockdown: null,
+  get_lockdown_restore_status: { pending: false, items: [] },
+};
+
+/** The ways back and forward: what the window library runs for the button of a mouse on
+ * Linux and macOS, a real press as on Windows, and the same without the page's own say
+ * in it, which stands for a key, a gesture or a menu. */
+const press = (button) => (room) =>
+  room.page.evaluate((button) => {
+    for (const name of ["mousedown", "mouseup"]) {
+      const target = document.elementFromPoint(700, 300) ?? document.documentElement;
+      const event = new MouseEvent(name, {
+        ...{ view: window, button, bubbles: true, cancelable: true, composed: true },
+        ...{ clientX: 700, clientY: 300 },
+      });
+      target.dispatchEvent(event);
+      if (event.defaultPrevented || name === "mousedown") continue;
+      if (button === 3) window.history.back();
+      if (button === 4) window.history.forward();
+    }
+  }, button);
+const realPress = (button) => async (room) => {
+  const session = await room.context.newCDPSession(room.page);
+  for (const type of ["mousePressed", "mouseReleased"])
+    await session.send("Input.dispatchMouseEvent", {
+      ...{ type, button, x: 700, y: 300, clickCount: 1 },
+    });
+  await session.detach();
+};
+const WAYS = {
+  "the button of a mouse": press(3),
+  "the other button of a mouse": press(4),
+  "a key or a gesture": (room) => room.page.evaluate(() => window.history.back()),
+  ...(engine === "chromium" && {
+    "a real press": realPress("back"),
+    "a real press forward": realPress("forward"),
+    "a real press that the page does not see": async (room) => {
+      await room.page.evaluate(() => {
+        const { preventDefault } = Event.prototype;
+        window.__heard = () => Object.assign(Event.prototype, { preventDefault });
+        Event.prototype.preventDefault = function () {
+          // The release is what goes back.
+          if (!/up$/.test(this.type)) preventDefault.call(this);
+        };
+      });
+      await realPress("back")(room);
+      await delay(300);
+      await room.page.evaluate(() => window.__heard());
+    },
+  }),
+};
+
+/** Goes back or forward some times. The page that shows stays, as it is, and keeps the lock. */
+async function stays(room, way, shows) {
+  await room.page.evaluate((shows) => {
+    window.__native.length = 0;
+    window.__shown = document.querySelector(shows);
+  }, shows);
+  const address = room.page.url();
+  for (let time = 1; time <= 3; time++) {
+    await way(room);
+    await delay(700);
+    await room.pass(2_000);
+    const asked = await room.page.evaluate(() => window.__native.map((e) => JSON.parse(e)[0]));
+    const unlocks = asked.filter((name) => /^(unlock|disable)_|^window\.set/.test(name));
+    assert.deepEqual([...new Set(unlocks)], [], `time ${time}, now at ${room.page.url()}`);
+    assert.equal(room.page.url(), address, `time ${time}`);
+    assert(await room.page.evaluate(() => window.__shown?.isConnected), `time ${time}: rebuilt`);
+  }
+}
+
 const SCENES = [
+  ...Object.entries(WAYS).map(([name, way]) => ({
+    name: `no way back: ${name}, in the room`,
+    async run(open) {
+      const server = serverWithWork();
+      server.drafts.A.source += "// a line\n".repeat(100);
+      const options = { camera: "drawn", desktop: LOCKED };
+      const room = await open(server, options, "enterFromSetup");
+      await room.type("// first");
+      await room.type("// second");
+      for (let i = 0; i < 60; i++) await room.page.keyboard.press("ArrowDown");
+      await room.page.keyboard.press("ArrowRight");
+      await room.pass(1_000);
+      const state = () =>
+        room.page.evaluate(() => ({
+          caret: [getSelection().anchorNode?.textContent, getSelection().anchorOffset],
+          inEditor: document.activeElement?.classList.contains("cm-content"),
+          camera: [...document.querySelectorAll("video")].map(
+            (video) => video.srcObject?.getVideoTracks()[0]?.readyState
+          ),
+          scrolled: document.querySelector(".cm-scroller").scrollTop,
+          asked: window.__camera.asked,
+        }));
+      const before = await state();
+      assert(before.inEditor && before.caret[0] && before.scrolled, JSON.stringify(before));
+      await stays(room, way, ".cm-content");
+      assert.deepEqual(await state(), before);
+      // The caret and the steps to undo are where they were.
+      await room.page.keyboard.type("here");
+      assert((await room.code()).includes("here"), "the caret is gone");
+      await room.page.keyboard.press("Control+z");
+      await room.page.keyboard.press("Control+z");
+      const code = await room.code();
+      assert(!code.includes("here"), "nothing to undo");
+      assert(code.includes("three hours of work"));
+      // It is still the room: time passes and code is kept.
+      await room.type("// after");
+      await room.pass(MINUTE);
+      assert(room.server.drafts.A.source.includes("// after"), "no longer kept on the server");
+    },
+  })),
+  {
+    name: "no way back: in setup with the lock on",
+    async run(open) {
+      const room = await open(new ExamServer(), { camera: false, desktop: LOCKED }, "openSetup");
+      for (const way of Object.values(WAYS)) await stays(room, way, "[data-onboarding-page]");
+    },
+  },
+  ...Object.entries(WAYS).map(([name, way]) => ({
+    name: `no way back: ${name}, while the app waits for the start`,
+    async run(open) {
+      const server = new ExamServer();
+      server.now = T0 - 5 * MINUTE;
+      const options = { camera: false, desktop: LOCKED };
+      const room = await open(server, options, "waitForTheStart");
+      await stays(room, way, "[data-onboarding-stage]");
+      assert.match(await room.text(), /Ready for the start\./);
+    },
+  })),
+  {
+    name: "no way back: in a room that was loaded again, and in one behind another document",
+    async run(open) {
+      const options = { camera: "drawn", desktop: LOCKED };
+      const room = await open(serverWithWork(), options, "enterFromSetup");
+      await room.page.reload();
+      await room.editor.waitFor({ timeout: 30_000 });
+      await stays(room, WAYS["a key or a gesture"], ".cm-content");
+      await room.page.goto(`${base.origin}/privacy/`);
+      await room.enter();
+      for (const way of Object.values(WAYS)) await stays(room, way, ".cm-content");
+      await workSurvives(room);
+    },
+  },
+  {
+    name: "no way back: before the page's own code is there",
+    async run(open) {
+      const room = await open(new ExamServer(), { desktop: LOCKED }, "openSetup");
+      await room.page.route("**/_next/static/chunks/**", (route) => route.abort());
+      await room.page.goto(`${base.origin}/session/contest/?contestId=${CONTEST}`);
+      assert(!(await room.page.evaluate(() => window.next?.router)), "the code is there");
+      for (const way of Object.values(WAYS)) await stays(room, way, "body > *");
+    },
+  },
+  {
+    name: "no way back: in a dialog, and in what follows the end of the exam",
+    async run(open) {
+      const options = { camera: "drawn", desktop: LOCKED };
+      const room = await open(serverWithWork(), options, "enterFromSetup");
+      await room.pass(5_000);
+      const press = (name) => room.page.getByRole("button", { name, exact: true }).click();
+      await press("Review and finish contest");
+      for (const way of Object.values(WAYS)) await stays(room, way, "#finish-review-title");
+      await press("Finish and exit");
+      const home = room.page.getByRole("button", { name: "Back to home", exact: true });
+      await room.until(() => home.isVisible(), MINUTE, "the exam cannot be finished");
+      assert(await room.gaveBack(), "finished with the lock on");
+      await room.desktop({ is_lockdown_engaged: false });
+      await home.click();
+      await room.page.waitForURL(/\/home/, { timeout: 10_000 });
+      await room.pass(5_000);
+      for (const way of Object.values(WAYS)) await stays(room, way, "h1");
+    },
+  },
+  {
+    name: "no way back: the app's own ways lead where they should, one after the other",
+    async run(open) {
+      const server = serverWithWork();
+      server.now = T0 + 3 * 60 * MINUTE - 2 * MINUTE;
+      const options = { camera: "drawn", desktop: LOCKED };
+      const room = await open(server, options, "enterFromSetup");
+      const button = (name) => room.page.getByRole("button", { name }).first();
+      const click = async (name, address) => {
+        await button(name).click();
+        const there = () => address.test(room.page.url());
+        await room.until(there, MINUTE, `${name} does not lead to ${address}`);
+        await room.pass(3_000);
+        await stays(room, WAYS["a key or a gesture"], "h1");
+      };
+      const show = (address) =>
+        room.page.evaluate((address) => window.next.router.push(address), address);
+      // The time ends in the room, and ten minutes later the app finishes by itself.
+      const ended = async () => /The contest has ended/.test(await room.text());
+      await room.until(ended, 5 * MINUTE, "no end");
+      await stays(room, WAYS["a key or a gesture"], ".cm-content");
+      await room.until(() => button("Back to home").isVisible(), 12 * MINUTE, "not finished");
+      assert(await room.gaveBack(), "the time is over and the lock is on");
+      await room.desktop({ is_lockdown_engaged: false });
+      await click("Back to home", /\/home/);
+      await show(`/results?contestId=${CONTEST}`);
+      await room.page.waitForURL(/\/results/);
+      await click("Back to home", /\/home/);
+      await show(`/session/onboarding?contestId=${CONTEST}`);
+      await room.page.waitForURL(/onboarding/);
+      await room.pass(3_000);
+      await click(/^Exit setup/, /\/home/);
+      // A room that this session does not open, and the way out of it.
+      await show(`/session/contest?contestId=${CONTEST}`);
+      await room.page.waitForURL(/contest\//);
+      await room.pass(3_000);
+      await click("Exit to contests", /\/home/);
+      await room.desktop({ flush_event_stream: null, configure_event_stream: null });
+      await click("Sign out", /\/login/);
+    },
+  },
   {
     name: "drafts cannot be read on a spare computer",
     async run(open) {
@@ -821,11 +1138,19 @@ const SCENES = [
   })),
 ];
 
-const browser = await chromium.launch({
-  headless: true,
-  executablePath: process.env.CHROMIUM_PATH || "/usr/bin/google-chrome",
-  args: ["--no-sandbox", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-});
+const browser = await playwright[engine].launch(
+  engine === "chromium"
+    ? {
+        headless: true,
+        executablePath: process.env.CHROMIUM_PATH || "/usr/bin/google-chrome",
+        args: [
+          "--no-sandbox",
+          "--use-fake-device-for-media-stream",
+          "--use-fake-ui-for-media-stream",
+        ],
+      }
+    : {}
+);
 let failed = 0;
 try {
   for (const { name, knownFault, run } of SCENES.filter((scene) => scene.name.includes(only))) {
@@ -833,9 +1158,9 @@ try {
     let problem = null;
     const started = Date.now();
     try {
-      await run(async (server, options) => {
+      await run(async (server, options, enter = "enter") => {
         room = await Room.create(browser, server, options);
-        await room.enter();
+        await room[enter]();
         return room;
       });
       assert.deepEqual(room.errors, [], "errors in the page");

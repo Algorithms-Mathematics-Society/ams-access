@@ -322,6 +322,7 @@ jobs:
         run: |
           export EXAM_ROOM_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/exam-room"
           node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          EXAM_ROOM_BROWSER=webkit node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT" --only "no way back"
 
       # A real pointer and real keys on the problem list, in both engines.
       - name: Check that no hint of the problem list lies over a button

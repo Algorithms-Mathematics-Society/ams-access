@@ -80,6 +80,8 @@ export function shouldRunChecks(decision: EntryDecision): boolean {
 export const ENDED_MESSAGE = "This contest has ended.";
 export const TOO_EARLY_MESSAGE =
   "Check-in has not opened yet. This screen will let you in automatically.";
+/** The server or the network gave no answer about the times. */
+export const WINDOW_UNREAD_MESSAGE = "Unable to validate contest entry window.";
 
 /** What to tell a candidate who cannot proceed, or null when they can. */
 export function blockedMessage(decision: EntryDecision): string | null {

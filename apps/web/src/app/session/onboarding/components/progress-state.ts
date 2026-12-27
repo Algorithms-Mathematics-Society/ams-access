@@ -1,4 +1,4 @@
-import { ENDED_MESSAGE, TOO_EARLY_MESSAGE } from "../entry-gate.ts";
+import { ENDED_MESSAGE, TOO_EARLY_MESSAGE, WINDOW_UNREAD_MESSAGE } from "../entry-gate.ts";
 import type { StageStatus } from "../support";
 
 /** Display only: a retry starts a new pass through the current and later steps.
@@ -19,8 +19,9 @@ export function setupProgress(
   return { step, completed };
 }
 
-/** "contest": it ended or moved, and the student has nothing to fix. */
-export type BlockedBy = "contest" | "device" | null;
+/** "contest": it ended or moved, and the student has nothing to fix. "server": its
+ * times could not be read, and only asking again helps. */
+export type BlockedBy = "contest" | "server" | "device" | null;
 
 /** What stops the entry, and where the student reads it. `policyBlock` is the
  * refusal of an entry, `entryBlockedMessage` what the contest's times say now;
@@ -41,6 +42,7 @@ export function entryBlock({
   const reason = policyBlock || entryBlockedMessage || null;
   let by: BlockedBy = null;
   if (entryBlockedMessage || reason === ENDED_MESSAGE || reason === TOO_EARLY_MESSAGE) by = "contest";
+  else if (reason === WINDOW_UNREAD_MESSAGE) by = "server";
   else if (reason) by = "device";
   // The step's card says that the contest ended, with the way home, as soon as the
   // contest's times say it, so a refused entry does not repeat it above. Without a
@@ -53,7 +55,7 @@ export function entryBlock({
     shownIn,
     // The review has its own. A retry does not open an ended contest, and the page
     // asks by itself again when check-in is not open yet.
-    retryInBanner: shownIn === "banner" && by === "device",
+    retryInBanner: shownIn === "banner" && by !== "contest",
   };
 }
 
@@ -97,7 +99,8 @@ export function setupPhase(
   const warned = statuses.some(status => status === "warn");
   const allResolved = statuses.every(status => status === "pass" || status === "warn");
   if (active && blocked === "contest") return { active, label: "Cannot continue", variant: "error" as const };
-  if ((active && blocked) || failed) return { active, label: "Must fix", variant: "error" as const };
+  if ((active && blocked === "device") || failed) return { active, label: "Must fix", variant: "error" as const };
+  if (active && blocked === "server") return { active, label: "Try again", variant: "error" as const };
   if (active) return {
     active,
     label: (waiting ? "Waiting for the start" : "In progress") + (warned ? " · warning recorded" : ""),
