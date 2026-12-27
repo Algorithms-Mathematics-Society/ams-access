@@ -36,7 +36,10 @@ function harness({ geometry } = {}) {
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "react")
         return {
+          // What the effects do, and the focus: questions-give-way.test.mjs.
           useEffect() {},
+          useRef: (first) => ({ current: first }),
+          useCallback: (fn) => fn,
           useLayoutEffect(fn, deps) {
             if (!layoutDeps || deps.some((value, i) => value !== layoutDeps[i])) layoutEffect = fn;
             layoutDeps = deps;

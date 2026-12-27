@@ -1,7 +1,9 @@
 import type { DiagnosticNavigation } from "../compiler-diagnostics";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
   type Dispatch,
   type ReactNode,
@@ -86,6 +88,8 @@ export interface EditorPanelProps {
   judgingUnavailableReason: string | null;
   readOnly: boolean;
   allowReadOnlyRun?: boolean;
+  /** A screen that has to be seen lies over the room: no question over it. */
+  suspended?: boolean;
   teamSubmissionBlock?: string | null;
   teamRevisionWarning?: boolean;
   submitButton: SubmitButtonView;
@@ -130,6 +134,7 @@ export function EditorPanel({
   judgingUnavailableReason,
   readOnly,
   allowReadOnlyRun = false,
+  suspended = false,
   teamSubmissionBlock,
   teamRevisionWarning = false,
   submitButton,
@@ -161,9 +166,16 @@ export function EditorPanel({
   const [resetTarget, setResetTarget] = useState<string | null>(null);
   const resetContext = JSON.stringify([sessionId, currentQId, activeFileId, selectedLanguage]);
   const resetOpen = resetTarget === resetContext && !readOnly;
+  // A question that closes for another reason than its answer is over: it must
+  // not come back by itself, or be about something else.
   useEffect(() => {
     setResetTarget(null);
-  }, [resetContext, readOnly]);
+    setRemoveTarget(null);
+    setNewFileOpen(false);
+  }, [resetContext, readOnly, suspended]);
+  const suspendedRef = useRef(suspended);
+  suspendedRef.current = suspended;
+  const shouldRestoreFocus = useCallback(() => !suspendedRef.current, []);
   const [preferences, setPreferences] = useState<EditorPreferences>(DEFAULT_EDITOR_PREFERENCES);
   const [preferencesLoaded, setPreferencesLoaded] = useState(false);
   const [preferencesStorageUnavailable, setPreferencesStorageUnavailable] = useState(false);
@@ -692,96 +704,103 @@ export function EditorPanel({
           Organizer reference · Read only · Excluded from Run and Submit
         </Text>
       )}
-      <AccessDialog
-        open={newFileOpen && !readOnly}
-        onClose={() => setNewFileOpen(false)}
-        title="Add source file"
-        subtitle="Use a relative C++ source or header path."
-        width="min(100%, calc(var(--spacing-10) * 12))"
-        labelId="add-source-file-dialog"
-      >
-        <VStack gap={3}>
-          <label htmlFor="new-source-path">
-            <Text type="supporting">File path</Text>
-          </label>
-          <input
-            id="new-source-path"
-            value={newFilePath}
-            onChange={(event) => setNewFilePath(event.target.value)}
-            maxLength={160}
-            autoFocus
-            style={{
-              width: "100%",
-              color: "var(--color-text-primary)",
-              background: "var(--color-background-surface)",
-              border: "var(--border-width) solid var(--color-border)",
-              borderRadius: "var(--radius-element)",
-              padding: "var(--spacing-2)",
-            }}
-          />
-          {newFileError && (
-            <Text type="supporting" role="alert" color="secondary">
-              {newFileError}
-            </Text>
-          )}
-          <HStack gap={2} justify="end">
-            <Button label="Cancel" onClick={() => setNewFileOpen(false)} />
-            <Button
-              label="Add file"
-              variant="primary"
-              onClick={() => {
-                const error = onAddFile?.(newFilePath) ?? null;
-                if (error) setNewFileError(error);
-                else {
-                  setActiveReferencePath(null);
-                  setNewFileOpen(false);
-                }
-              }}
-            />
-          </HStack>
-        </VStack>
-      </AccessDialog>
-      <AccessDialog
-        open={Boolean(removeTarget) && !readOnly}
-        onClose={() => setRemoveTarget(null)}
-        title={`Delete ${removeTarget?.name ?? "file"}?`}
-        subtitle="This removes the file from your current workspace. You can restore it only from a saved copy."
-        width="min(100%, calc(var(--spacing-10) * 12))"
-        labelId="delete-source-file-dialog"
-      >
-        <HStack gap={2} justify="end">
-          <Button label="Cancel" onClick={() => setRemoveTarget(null)} />
-          <Button
-            label="Delete file"
-            variant="destructive"
-            onClick={() => {
-              if (removeTarget) onRemoveFile?.(removeTarget.id);
-              setRemoveTarget(null);
-            }}
-          />
-        </HStack>
-      </AccessDialog>
-      <AccessDialog
-        open={resetOpen}
-        onClose={() => setResetTarget(null)}
-        title="Reset code to template?"
-        subtitle="This replaces your code for the current question with its starter template. Your submissions and other questions are kept."
-        width="min(100%, calc(var(--spacing-10) * 12))"
-        labelId="reset-code-dialog"
-      >
-        <HStack gap={3} justify="end" wrap="wrap">
-          <Button label="Cancel" onClick={() => setResetTarget(null)} />
-          <Button
-            label="Reset code"
-            variant="destructive"
-            onClick={() => {
-              if (!resetOpen) return;
-              handleResetCode();
-              setResetTarget(null);
-            }}
-          />
-        </HStack>
-      </AccessDialog>
+      {!suspended && (
+        <>
+          <AccessDialog
+            open={newFileOpen && !readOnly}
+            onClose={() => setNewFileOpen(false)}
+            title="Add source file"
+            subtitle="Use a relative C++ source or header path."
+            width="min(100%, calc(var(--spacing-10) * 12))"
+            labelId="add-source-file-dialog"
+            shouldRestoreFocus={shouldRestoreFocus}
+          >
+            <VStack gap={3}>
+              <label htmlFor="new-source-path">
+                <Text type="supporting">File path</Text>
+              </label>
+              <input
+                id="new-source-path"
+                value={newFilePath}
+                onChange={(event) => setNewFilePath(event.target.value)}
+                maxLength={160}
+                autoFocus
+                style={{
+                  width: "100%",
+                  color: "var(--color-text-primary)",
+                  background: "var(--color-background-surface)",
+                  border: "var(--border-width) solid var(--color-border)",
+                  borderRadius: "var(--radius-element)",
+                  padding: "var(--spacing-2)",
+                }}
+              />
+              {newFileError && (
+                <Text type="supporting" role="alert" color="secondary">
+                  {newFileError}
+                </Text>
+              )}
+              <HStack gap={2} justify="end">
+                <Button label="Cancel" onClick={() => setNewFileOpen(false)} />
+                <Button
+                  label="Add file"
+                  variant="primary"
+                  onClick={() => {
+                    const error = onAddFile?.(newFilePath) ?? null;
+                    if (error) setNewFileError(error);
+                    else {
+                      setActiveReferencePath(null);
+                      setNewFileOpen(false);
+                    }
+                  }}
+                />
+              </HStack>
+            </VStack>
+          </AccessDialog>
+          <AccessDialog
+            open={Boolean(removeTarget) && !readOnly}
+            onClose={() => setRemoveTarget(null)}
+            title={`Delete ${removeTarget?.name ?? "file"}?`}
+            subtitle="This removes the file from your current workspace. You can restore it only from a saved copy."
+            width="min(100%, calc(var(--spacing-10) * 12))"
+            labelId="delete-source-file-dialog"
+            shouldRestoreFocus={shouldRestoreFocus}
+          >
+            <HStack gap={2} justify="end">
+              <Button label="Cancel" onClick={() => setRemoveTarget(null)} />
+              <Button
+                label="Delete file"
+                variant="destructive"
+                onClick={() => {
+                  if (removeTarget) onRemoveFile?.(removeTarget.id);
+                  setRemoveTarget(null);
+                }}
+              />
+            </HStack>
+          </AccessDialog>
+          <AccessDialog
+            open={resetOpen}
+            onClose={() => setResetTarget(null)}
+            title="Reset code to template?"
+            subtitle="This replaces your code for the current question with its starter template. Your submissions and other questions are kept."
+            width="min(100%, calc(var(--spacing-10) * 12))"
+            labelId="reset-code-dialog"
+            shouldRestoreFocus={shouldRestoreFocus}
+          >
+            <HStack gap={3} justify="end" wrap="wrap">
+              <Button label="Cancel" onClick={() => setResetTarget(null)} />
+              <Button
+                label="Reset code"
+                variant="destructive"
+                onClick={() => {
+                  if (!resetOpen) return;
+                  handleResetCode();
+                  setResetTarget(null);
+                }}
+              />
+            </HStack>
+          </AccessDialog>
+        </>
+      )}
     </VStack>
   );
 }

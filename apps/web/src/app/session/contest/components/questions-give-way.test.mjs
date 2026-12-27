@@ -17,11 +17,29 @@ const COPY = {
   savedAtMs: 5,
   revision: 3,
 };
+const FILES = [code("A:main", "main.cpp"), code("A:helper", "helper.cpp")];
 const CASES = [
   { id: "c1", input: "3\n1 2 3", expected: null },
   { id: "c2", input: "7", expected: null },
 ];
 const nothing = { result: null, error: null, timedOut: false, tests: null, status: null };
+
+const SELECTION = { source: "run" };
+const editor = (did) => ({
+  sessionId: "s1",
+  currentQId: "A",
+  activeQ: 0,
+  selectedLanguage: "C++23",
+  editorFiles: FILES,
+  activeFileId: "A:main",
+  activeFile: FILES[0],
+  multiFile: true,
+  entrypoint: "main.cpp",
+  submitButton: {},
+  handleResetCode: () => did.push("reset"),
+  onRemoveFile: (id) => did.push(id),
+  onAddFile: (path) => void did.push(path),
+});
 
 /** Each question: how it comes up, and what a yes does. */
 const QUESTIONS = [
@@ -51,12 +69,36 @@ const QUESTIONS = [
       runProgressSteps: [],
     }),
   },
+  {
+    title: "Delete main.cpp?",
+    file: "EditorPanel.tsx",
+    lockedBy: "readOnly",
+    ask: "Delete main.cpp",
+    yes: "Delete file",
+    props: editor,
+  },
+  {
+    title: "Reset code to template?",
+    file: "EditorPanel.tsx",
+    lockedBy: "readOnly",
+    ask: "Reset code",
+    yes: "Reset code",
+    props: editor,
+  },
+  {
+    title: "Add source file",
+    file: "EditorPanel.tsx",
+    lockedBy: "readOnly",
+    ask: "Add source file",
+    yes: "Add file",
+    props: editor,
+  },
 ];
-const SELECTION = { source: "run" };
 
 /** The question's own part of the room, with the screen that comes over it. */
 function room({ file, props }) {
-  const page = livePage();
+  // CodeMirror needs a real page, and none of the questions is about it.
+  const page = livePage({ "../editor-pane": { CONTEST_EDITOR_THEMES: [] } });
   const component = page.load(`${ROOM}/components/${file}`);
   const Part = component[file.replace(".tsx", "")];
   // As the room's screens do (`useFocusTrap`): the focus is taken when the screen comes.
@@ -193,7 +235,7 @@ const inRoom = (expression, state) =>
     ...Object.values({ ...RESTING, ...state })
   );
 
-for (const tag of ["KeptDraftNotice", "TerminalPanel"])
+for (const tag of ["KeptDraftNotice", "TerminalPanel", "EditorPanel"])
   test(`the room tells ${tag} about every screen that has to be seen`, () => {
     const element = find(
       (node) =>

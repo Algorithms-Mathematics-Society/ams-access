@@ -6875,6 +6875,7 @@ export default function ContestPageClient() {
                     judgingUnavailableReason={judgingUnavailableReason}
                     readOnly={editorLocked || teamPartReadOnly}
                     allowReadOnlyRun={teamPartReadOnly && !editorLocked}
+                    suspended={panelsSuspended}
                     teamSubmissionBlock={teamSubmitBlock}
                     teamRevisionWarning={inTeamWorkspace && !teamPartReadOnly}
                     submitButton={submitButton}
