@@ -107,6 +107,16 @@ const SUMMARY = new RegExp(
   "g"
 );
 
+const ownWords = (message: string) => message.replace(SUMMARY, "\n\n").trim();
+
+/** What a student may write so that the longest lines still fit behind it. */
+const MAX_OWN_WORDS = 3500;
+
+/** How long this text may be with the lines still to come. Lines of the try before,
+ * which the text shows, do not count. */
+export const messageLimit = (message: string) =>
+  Math.min(MAX_MESSAGE, MAX_OWN_WORDS + message.length - ownWords(message).length);
+
 /**
  * The student's words, then `lines`: once, and never cut to make room.
  *
@@ -114,7 +124,7 @@ const SUMMARY = new RegExp(
  * take their place; whatever the student wrote around them stays.
  */
 export function withAttached(message: string, lines: string): string {
-  const own = message.replace(SUMMARY, "\n\n").trim();
+  const own = ownWords(message);
   const tail = `\n\n${lines}`;
   return own.slice(0, MAX_MESSAGE - tail.length) + tail;
 }

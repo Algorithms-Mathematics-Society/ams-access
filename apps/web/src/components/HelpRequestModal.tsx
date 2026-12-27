@@ -10,7 +10,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { Banner } from "@astryxdesign/core/Banner";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { startSupportPolling } from "@/lib/support-poll";
-import { MAX_MESSAGE, withAttached } from "@/lib/login-help";
+import { MAX_MESSAGE, messageLimit, withAttached } from "@/lib/login-help";
 import { resolveApiBase } from "@/lib/api-base";
 import {
   currentToken,
@@ -467,6 +467,7 @@ export function HelpRequestModal({
   }
 
   if (!open) return null;
+  const limit = guestRequest && attached ? messageLimit(query) : MAX_MESSAGE;
   const composing = !receipt || Boolean(receipt.pendingStart || receipt.pendingParticipantStart);
   const locked =
     busy || Boolean(guestIssue || receipt?.pendingStart || receipt?.pendingParticipantStart);
@@ -563,11 +564,16 @@ export function HelpRequestModal({
               value={query}
               onChange={setQuery}
               rows={3}
-              maxLength={4000}
+              maxLength={limit}
               isRequired
               isDisabled={locked}
               ref={(el) => {
-                if (el) el.required = true;
+                if (!el) return;
+                el.required = true;
+                // The field only counts. What is over the limit would be cut without a word.
+                el.setCustomValidity(
+                  query.length > limit ? `Please shorten this to ${limit} characters.` : ""
+                );
               }}
             />
             {pendingStart && error !== SUPPORT_REVOKED_MESSAGE && (

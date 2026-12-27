@@ -296,7 +296,7 @@ test("signed-out form has required contact fields in requested order and native 
     ["Email", "Phone number", "Name"]
   );
   for (const field of [...h.all("TextInput").slice(0, 3), h.all("TextArea")[0]]) {
-    const input = {};
+    const input = { setCustomValidity() {} };
     field.props.ref(input);
     assert.equal(input.required, true);
   }
@@ -782,6 +782,47 @@ test("the lines never push a long message over the limit, and are there once", (
   const once = withAttached(" hi ", lines);
   assert.equal(once, `hi\n\n${lines}`);
   assert.equal(withAttached(once, lines), once);
+});
+test("a message that leaves no room for the lines is refused, never cut", () => {
+  const { messageLimit, withAttached, MAX_MESSAGE } = loginHelp;
+  const longest = Object.keys(loginHelp.LOGIN_HELP_TOPICS).flatMap((topic) =>
+    ["TIMEOUT", "UNREACHABLE", "BAD_RESPONSE", null].map((diagnostic) =>
+      helpLines({ topic, diagnostic, status: 500, version: `1234.1234.1234-${"x".repeat(40)}` })
+    )
+  );
+  const limit = messageLimit("");
+  for (const lines of longest) {
+    const words = `${"x".repeat(limit - 10)}IMPORTANT!`;
+    const sent = withAttached(words, lines);
+    assert.equal(sent, `${words}\n\n${lines}`);
+    assert.ok(sent.length <= MAX_MESSAGE);
+    // The lines of the try before, which the field shows, take nothing from the student.
+    assert.ok(sent.length <= messageLimit(sent));
+  }
+  for (const [attached, max] of [
+    [() => "lines", limit],
+    [undefined, MAX_MESSAGE],
+  ]) {
+    const h = harness({ attached });
+    const field = () => h.all("TextArea")[0].props;
+    assert.equal(field().maxLength, max);
+    const said = () => {
+      const el = { setCustomValidity: (text) => (el.text = text) };
+      field().ref(el);
+      return el.text;
+    };
+    h.field("Your issue", "x".repeat(max));
+    assert.equal(said(), "");
+    h.field("Your issue", "x".repeat(max + 1));
+    assert.match(said(), new RegExp(`${max} characters`));
+    h.unmount();
+  }
+});
+test("the form says what is sent along with a request at sign-in", () => {
+  const h = harness({ attached: () => "lines" });
+  for (const fact of ["app version", "your system", "time on this computer", "last sign-in result"])
+    assert.ok(h.text().includes(fact), fact);
+  h.unmount();
 });
 const helpLines = ({ status = null, diagnostic = null, topic = "other", version = "6.2.1" }) =>
   loginHelp.buildLoginHelpSummary({
