@@ -167,12 +167,17 @@ class Room {
         };
         window.__desktop = answers;
         window.__native = [];
+        // What the page listens for, so that a scene can be the desktop side.
+        window.__listens = {};
+        const handlers = [];
         const invoke = (command, args) => {
           window.__native.push(JSON.stringify([command, args ?? null]));
+          if (command === "plugin:event|listen")
+            (window.__listens[args.event] ??= []).push(handlers[args.handler - 1]);
           return command in answers ? Promise.resolve(answers[command]) : new Promise(() => {});
         };
         window.__TAURI_INTERNALS__ = {
-          transformCallback: () => 1,
+          transformCallback: (handler) => handlers.push(handler),
           invoke,
           metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
         };
@@ -370,6 +375,15 @@ class Room {
   desktop(answers) {
     return this.page.evaluate((next) => void Object.assign(window.__desktop, next), answers);
   }
+  /** The desktop side reports something. */
+  happens(payload, event = "lockdown-event") {
+    return this.page.evaluate(
+      ({ event, payload }) => {
+        for (const hear of window.__listens[event] ?? []) hear({ event, id: 1, payload });
+      },
+      { event, payload }
+    );
+  }
   /** What the page asked of the native side with this command. */
   async asked(command) {
     const all = await this.page.evaluate(() => window.__native.map((entry) => JSON.parse(entry)));
@@ -507,6 +521,72 @@ const look = (locator) =>
       red: theme("--color-text-red"),
       yellow: theme("--color-text-yellow"),
     };
+  });
+
+/** The notices nobody can put away: where each stands, and what it lies over. */
+const noticesNow = (room, titles) =>
+  room.page.evaluate((titles) => {
+    const box = (element) => element.getBoundingClientRect();
+    const meet = (a, b) =>
+      Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+      Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+    const seen = (element) =>
+      element.checkVisibility({ visibilityProperty: true }) && box(element).width > 1;
+    const lines = [...document.querySelectorAll("div, span, p")].filter(
+      (one) => titles.includes(one.textContent) && !one.children.length && seen(one)
+    );
+    const notices = lines.map((line) => {
+      const banner = line.closest(".astryx-banner");
+      return { title: line.textContent, element: banner, at: box(banner) };
+    });
+    const others = document.querySelectorAll(
+      "button, select, a[href], textarea, [role=tab], [role=status], [role=alert], h1, h2"
+    );
+    /** The part of it that is on the screen: the rest has scrolled out of its column. */
+    const onScreen = (element) => {
+      let { left, top, right, bottom } = box(element);
+      for (let up = element.parentElement; up; up = up.parentElement) {
+        if (getComputedStyle(up).overflowY === "visible") continue;
+        const around = box(up);
+        [left, top] = [Math.max(left, around.left), Math.max(top, around.top)];
+        [right, bottom] = [Math.min(right, around.right), Math.min(bottom, around.bottom)];
+      }
+      return { left, top, right, bottom };
+    };
+    const { bottom, right } = box(document.documentElement);
+    return notices.map(({ title, element, at }) => ({
+      title,
+      place: element.closest("[data-room-notices]")?.dataset.roomNotices,
+      cut: at.top < 0 || at.left < 0 || at.bottom > bottom + 1 || at.right > right + 1,
+      over: [...others, ...notices.map((one) => one.element)]
+        .filter((other) => !other.contains(element) && !element.contains(other))
+        .filter((other) => seen(other) && meet(onScreen(other), at))
+        .map((other) => other.getAttribute("aria-label") || other.innerText.slice(0, 40)),
+    }));
+  }, titles);
+/** Counts what a screen reader is given to read: texts that are new in a live region. */
+const listenIn = (room) =>
+  room.page.evaluate(() => {
+    window.__read = [];
+    const LIVE = "[role=status], [role=alert], [aria-live]";
+    const watch = new MutationObserver((changes) => {
+      for (const { target, addedNodes } of changes) {
+        const element = target.nodeType === 1 ? target : target.parentElement;
+        const added = [...addedNodes].filter((node) => node.textContent);
+        for (const node of added) {
+          const own = node.nodeType === 1 ? node : null;
+          const regions = own
+            ? [...own.querySelectorAll(LIVE), ...(own.matches(LIVE) ? [own] : [])]
+            : [];
+          const region = element?.closest(LIVE);
+          if (region || regions.length)
+            if (!(own ?? element).closest("[aria-hidden=true]"))
+              for (const _ of regions.length ? regions : [region])
+                window.__read.push(node.textContent);
+        }
+      }
+    });
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
   });
 
 const BELL = [
@@ -1822,6 +1902,63 @@ const SCENES = [
       await room.type("// typing");
     },
   },
+  ...["dark", "light"].map((theme) => ({
+    name: `a notice nobody can put away covers nothing (${theme})`,
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server, { camera: false, storage: { ams_theme: theme } });
+      const CAMERA = "Camera not responding";
+      const LEFT = "You left the exam window: 4s logged";
+      const wrong = [];
+      await room.until(async () => (await room.text()).includes(CAMERA), 20_000, "no notice");
+      await listenIn(room);
+      let told = 0;
+      const look = async (when, place) => {
+        await room.happens({ kind: "focus_resumed", duration_ms: 4_000, ever_locked: false });
+        told += 1;
+        // The parts of the room take their new width within a fifth of a second.
+        await delay(300);
+        const notices = await noticesNow(room, [CAMERA, LEFT]);
+        await room.picture(`notices-${when.replaceAll(" ", "-")}-${theme}`);
+        if (notices.length !== 2) wrong.push(`${when}: ${JSON.stringify(notices)}`);
+        for (const { title, cut, over, ...at } of notices) {
+          if (cut) wrong.push(`${when}: "${title}" is cut off`);
+          if (over.length) wrong.push(`${when}: "${title}" lies over ${over.join(", ")}`);
+          if (at.place !== place) wrong.push(`${when}: "${title}" stands at ${at.place}`);
+        }
+      };
+      const size = async (width, height) => {
+        await room.page.setViewportSize({ width, height });
+        await delay(300);
+      };
+      const bar = () => room.page.locator("#contest-language").boundingBox();
+      const before = await bar();
+      await look("the room", "statement");
+      assert.deepEqual(await bar(), before, "the editor moves when a notice comes");
+      await size(1024, 640);
+      await look("a small window", "statement");
+      await room.page.getByRole("button", { name: /^B\b/ }).first().click();
+      await look("the other problem", "statement");
+      await room.button("C++ reference").click();
+      await look("the reference is open", "room");
+      await room.button("Back to contest").click();
+      await size(911, 512);
+      await look("one column", "room");
+      await size(1366, 768);
+      server.fail("heartbeat", "lost");
+      await room.until(
+        async () => (await room.text()).includes("Reconnecting to the exam server"),
+        2 * MINUTE,
+        "the lost connection is not told"
+      );
+      await look("the connection is lost", "statement");
+      const read = await room.page.evaluate(() => window.__read);
+      const times = (words) => read.filter((text) => text.includes(words)).length;
+      if (times(LEFT) !== told) wrong.push(`told ${told} times, read out ${times(LEFT)} times`);
+      if (times(CAMERA)) wrong.push("the camera notice is read again when it moves");
+      assert.deepEqual(wrong, []);
+    },
+  })),
   {
     name: "events go through the desktop app once it is ready for them",
     async run(open) {

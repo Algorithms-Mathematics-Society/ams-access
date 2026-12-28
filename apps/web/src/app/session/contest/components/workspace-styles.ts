@@ -1,3 +1,6 @@
+/** Up to this width the parts of the room stand below each other. */
+export const NARROW_ROOM = "(max-width:1000px)";
+
 /** Scoped styles for responsive composition and the existing sanitized HTML renderer. */
 export const CONTEST_STYLES = `
 /* Older WKWebView ignores the overlay's inline dvh height; modern engines
@@ -141,7 +144,7 @@ export const CONTEST_STYLES = `
 [data-contest-page] .pb-body .katex { color:var(--color-text-primary); }
 [data-contest-page] .pb-body .katex-display { margin:var(--spacing-3) 0; overflow-x:auto; overflow-y:hidden; padding:var(--spacing-0-5) 0; }
 [data-contest-page] .pb-body .pb-math-error { color:var(--color-text-red); background:var(--color-background-red); }
-@media(max-width:1000px) {
+@media${NARROW_ROOM} {
  [data-contest-page] .contest-body[data-editor-focus="true"] .contest-problem-pane { display:none; }
  [data-contest-page] .contest-topbar { flex-wrap:wrap; gap:var(--spacing-3); padding:var(--spacing-3) var(--spacing-4); }
  [data-contest-page] .contest-topbar-actions { flex:none !important; flex-wrap:wrap !important; }
