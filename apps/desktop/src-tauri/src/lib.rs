@@ -4729,6 +4729,31 @@ mod event_integration_tests {
         configure_event_stream_now(String::new(), None, None, None, false);
     }
 
+    /// A server that would answer gets nothing when it is not the exam server.
+    #[test]
+    fn events_for_another_server_stay_on_this_computer() {
+        let _globals = uploader_globals();
+        tauri::async_runtime::block_on(async {
+            let (url, requests) = events_endpoint().await;
+            let store = spooled_store("elsewhere");
+            let config = arm(&format!("{url}/elsewhere"), "flush-elsewhere");
+            spool(store, &config, 3);
+            let client = reqwest::Client::new();
+            assert_eq!(
+                upload_next_batch(&client, store, &config).await,
+                BatchOutcome::Retry
+            );
+            assert_eq!(requests.load(Ordering::SeqCst), 0);
+            let left = store
+                .next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES)
+                .unwrap()
+                .unwrap();
+            assert_eq!(left.events.len(), 3);
+        });
+        configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
     #[test]
     fn a_flush_that_times_out_keeps_the_spool_and_the_disarm_keeps_delivering_it() {
         let _globals = uploader_globals();
