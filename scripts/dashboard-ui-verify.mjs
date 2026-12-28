@@ -47,6 +47,26 @@ function installCamera(config) {
     return document.createElement("canvas").captureStream(1);
   };
 }
+/** Sessions and contests that only Home knows, and the schedule the page was given. */
+function installHomeStates(config) {
+  if (location.origin !== config.origin) return;
+  if (config.mode === "no-session") localStorage.removeItem("ams_active_session");
+  const fixtureFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input, location.href);
+    if (config.mode === "unverified" && /\/participant\/sessions\/[^/]+$/.test(url.pathname))
+      return new Promise(() => {});
+    const result = await fixtureFetch(input, init);
+    if (!url.pathname.endsWith("/participant/contests") || !result.ok) return result;
+    const contests = await result.clone().json();
+    window.__homeContests = contests;
+    return config.mode === "draft"
+      ? Response.json([
+          { ...contests[0], uid: "draft", title: "Unpublished contest", status: "DRAFT" },
+        ])
+      : result;
+  };
+}
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws,
   seq = 0,
@@ -115,7 +135,7 @@ async function navigate(
   const config = { origin, theme, mode };
   scriptId = (
     await send("Page.addScriptToEvaluateOnNewDocument", {
-      source: `(${installFixtures.toString()})(${JSON.stringify(config)});(${installDashboardFixtures.toString()})(${JSON.stringify(config)});(${installCamera.toString()})(${JSON.stringify(config)})`,
+      source: `(${installFixtures.toString()})(${JSON.stringify(config)});(${installDashboardFixtures.toString()})(${JSON.stringify(config)});(${installCamera.toString()})(${JSON.stringify(config)});(${installHomeStates.toString()})(${JSON.stringify(config)})`,
     })
   ).identifier;
   const navigation = await send("Page.navigate", { url: origin + route });
@@ -176,14 +196,18 @@ async function key(key, shift = false) {
     key,
     code: key,
     modifiers: shift ? 8 : 0,
-    windowsVirtualKeyCode: key === "Escape" ? 27 : key === "Tab" ? 9 : 13,
+    windowsVirtualKeyCode: { Escape: 27, Tab: 9, ArrowRight: 39 }[key] ?? 13,
     ...(key === "Enter" ? { text: "\r", unmodifiedText: "\r" } : {}),
   });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key });
   await delay(100);
 }
-async function contrastAudit(selector = ".astryx-app-shell *") {
-  await delay(350); // Wait for overlay fade-in before sampling effective opacity.
+async function contrastAudit(selector = ".astryx-app-shell *", minimumSamples = 11) {
+  // Wait for overlay fade-in before sampling effective opacity.
+  await delay(50);
+  await evaluate(
+    "Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().endTime<2000).map(a=>a.finished.catch(()=>{}))).then(()=>true)"
+  );
   const results = await evaluate(`(()=>{
     const ctx=document.createElement('canvas').getContext('2d');
     function rgba(color){ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].map((v,i)=>i===3?v/255:v)}
@@ -203,10 +227,68 @@ async function contrastAudit(selector = ".astryx-app-shell *") {
   })()`);
   manifest.contrast ??= [];
   manifest.contrast.push({ viewport, selector, results });
-  assert(results.length > 10, "Contrast audit found text");
+  assert(results.length >= minimumSamples, "Contrast audit found text");
   assert(
     results.every((r) => r.ratio >= r.minimum),
     JSON.stringify(results.filter((r) => r.ratio < r.minimum))
+  );
+}
+/** The fixture's contest started a few minutes ago. At noon that is today, at any hour of the run. */
+const toNoon = 12 - new Date().getUTCHours();
+const timezoneId = `Etc/GMT${toNoon > 0 ? "-" : "+"}${Math.abs(toNoon)}`;
+const CALENDAR = "[aria-labelledby=contest-calendar-heading]";
+const chosenDate = `document.querySelector('${CALENDAR} [aria-selected=true] button').dataset.date`;
+const agenda = `document.querySelector('[aria-label="Selected date schedule"]')`;
+const recovery = `document.querySelector('[aria-label="Session recovery"]')`;
+const HELP = "[data-dialog-id=help-request-title]";
+const requests = "(window.__p0Requests||[])";
+/** The calendar, its schedule and the way from there to a contest ask no data. */
+async function calendarChecks() {
+  const requestsBefore = await evaluate(`${requests}.length`);
+  await recordCheck(
+    "Calendar is present once and fits its panel",
+    `(()=>{const c=document.querySelector('${CALENDAR}');return document.querySelectorAll('#contest-calendar-heading').length===1&&c.scrollWidth<=c.clientWidth})()`
+  );
+  const today = await evaluate(chosenDate);
+  await click(
+    await evaluate(
+      `[...document.querySelectorAll('${CALENDAR} button[data-date]')].find(b=>b.parentElement.getAttribute('aria-selected')!=='true'&&b.getAttribute('aria-disabled')!=='true').getAttribute('aria-label')`
+    )
+  );
+  await recordCheck(
+    "Selecting a date changes the local calendar selection",
+    `${chosenDate}!==${JSON.stringify(today)}`
+  );
+  await recordCheck(
+    "Date without a contest has an explicit empty agenda",
+    `${agenda}.innerText.includes('No contests start on this day.')`
+  );
+  const clicked = await evaluate(chosenDate);
+  await key("ArrowRight");
+  await key("Enter");
+  await recordCheck(
+    "Calendar keyboard navigation selects the focused date",
+    `document.activeElement.dataset.date===${chosenDate}&&${chosenDate}!==${JSON.stringify(clicked)}`
+  );
+  await click("Today");
+  await recordCheck(
+    "Today restores the schedule with practice left untimed",
+    `${chosenDate}===${JSON.stringify(today)}&&${agenda}.innerText.includes('P0 Preview')&&!${agenda}.innerText.includes('Practice environment')`
+  );
+  await fill("input", "no-matching-contest");
+  await click(await evaluate(`${agenda}.querySelector('button').textContent.trim()`), {
+    prefix: true,
+  });
+  await until("document.activeElement.id==='home-contest-p0-contest'", 5000).catch(() => {});
+  await recordCheck(
+    "Calendar agenda clears hiding search and focuses highlighted contest",
+    "document.querySelector('input').value===''&&document.activeElement.id==='home-contest-p0-contest'&&document.activeElement.dataset.highlighted==='true'"
+  );
+  await contrastAudit("[data-highlighted=true] *", 5);
+  await capture("calendar-target");
+  await recordCheck(
+    "Calendar neither enters a contest nor requests data",
+    `${requests}.length===${requestsBefore}&&location.pathname==='/home/'&&!document.querySelector('dialog[open]')`
   );
 }
 try {
@@ -261,6 +343,7 @@ try {
   await send("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-color-scheme", value: "dark" }],
   });
+  await send("Emulation.setTimezoneOverride", { timezoneId });
   for (viewport of [
     { width: 1440, height: 1000 },
     { width: 1280, height: 800 },
@@ -308,6 +391,32 @@ try {
       "document.body.innerText.includes('Practice · untimed')&&!/NaN|Invalid Date/.test(document.body.innerText)"
     );
     await contrastAudit();
+    await calendarChecks();
+    await until(`${recovery}?.innerText.includes('Verified')`);
+    await recordCheck(
+      "Verified resumable session is before assigned contests",
+      `Boolean(${recovery}.compareDocumentPosition(document.querySelector('[aria-label=Contests]'))&Node.DOCUMENT_POSITION_FOLLOWING)`
+    );
+    await recordCheck(
+      "Refresh is in assigned contests header",
+      "(()=>{const s=document.querySelector('[aria-label=Contests]');const b=[...s.querySelectorAll('button')].find(b=>b.textContent.trim()==='Refresh');return b&&Boolean(b.compareDocumentPosition(s.querySelector('input'))&Node.DOCUMENT_POSITION_FOLLOWING)})()"
+    );
+    await recordCheck(
+      "Scheduled contest displays exact local start and timezone",
+      "(()=>{const c=window.__homeContests.find(c=>c.uid==='p0-contest');const expected=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(c.starts_at));return document.getElementById('home-contest-p0-contest').textContent.includes(expected)})()"
+    );
+    await click("Get help");
+    await until(`document.querySelector('${HELP}')`);
+    await recordCheck(
+      "Home Help opens one focused dialog",
+      `document.querySelectorAll('dialog[open]').length===1&&document.activeElement.closest('dialog')===document.querySelector('${HELP}')`
+    );
+    await capture("home-help");
+    await key("Escape");
+    await recordCheck(
+      "Home Help closes and restores its launcher without sending",
+      `!document.querySelector('dialog[open]')&&document.activeElement.textContent.includes('Get help')&&!${requests}.some(r=>r.method==='POST')`
+    );
     const requestsBefore = await evaluate(
       "window.__p0Requests.filter(r=>r.path.endsWith('/participant/contests')).length"
     );
@@ -335,6 +444,10 @@ try {
       "Search must not fetch contests"
     );
     if (viewport.width > 1024) {
+      await recordCheck(
+        "Desktop navigation uses visible labels",
+        "(()=>{const n=document.querySelector('.astryx-side-nav');return ['Home','Settings','Device'].every(t=>n.innerText.includes(t))&&!document.querySelector('[aria-label=\"Expand sidebar\"]')})()"
+      );
       await click("Settings");
       await recordCheck(
         "Settings destination works",
@@ -361,6 +474,24 @@ try {
     await until("document.querySelector('[data-dialog-id=resolve-modal-title]')");
     await contrastAudit("[data-dialog-id=resolve-modal-title] *");
     await capture("resolve-camera");
+    await click("Get help");
+    await until(`document.querySelector('${HELP}')`);
+    await recordCheck(
+      "Help opens above recovery without replacing its dialog",
+      `document.querySelectorAll('dialog[open]').length===2&&document.activeElement.closest('dialog')===document.querySelector('${HELP}')`
+    );
+    await key("Tab");
+    await recordCheck(
+      "Help keyboard focus stays in the top dialog",
+      `document.activeElement.closest('dialog')===document.querySelector('${HELP}')`
+    );
+    await contrastAudit(`${HELP} *`, 5);
+    await capture("resolve-help");
+    await key("Escape");
+    await recordCheck(
+      "Help Escape closes only the top recovery layer",
+      "document.querySelectorAll('dialog[open]').length===1&&document.activeElement.textContent.includes('Get help')"
+    );
     await key("Escape");
     await recordCheck(
       "Recovery Escape closes and restores focus",
@@ -391,6 +522,9 @@ try {
     ["long", "Contest-"],
     ["resume-pending", "Check approval status"],
     ["resume-rejected", "Organizer rejected"],
+    ["no-session", "Enter Contest"],
+    ["draft", "Unpublished contest"],
+    ["unverified", "Validating..."],
   ]) {
     await navigate("/home/", {
       mode,
@@ -412,6 +546,28 @@ try {
         "['Not open yet','Unavailable'].every(t=>[...document.querySelectorAll('button')].filter(b=>b.textContent.includes(t)).every(b=>b.disabled||b.getAttribute('aria-disabled')==='true'))"
       );
     }
+    if (mode === "states")
+      await recordCheck(
+        "Live and nearest scheduled contests precede untimed practice",
+        "JSON.stringify([...document.querySelectorAll('[data-dashboard-contest]')].map(e=>e.id).slice(0,4))===JSON.stringify(['home-contest-p0-contest','home-contest-verification','home-contest-scheduled','home-contest-p0-practice'])"
+      );
+    if (["resume-pending", "unverified"].includes(mode))
+      await recordCheck(
+        "Non-actionable recovery remains below assigned contests",
+        `Boolean(document.querySelector('[aria-label=Contests]').compareDocumentPosition(${recovery})&Node.DOCUMENT_POSITION_FOLLOWING)`
+      );
+    if (mode === "unverified")
+      await recordCheck(
+        "Unverified resume remains disabled",
+        `(()=>{const b=[...${recovery}.querySelectorAll('button')].find(b=>b.textContent.includes('Validating'));return b&&(b.disabled||b.getAttribute('aria-disabled')==='true')})()`
+      );
+    if (mode === "no-session")
+      await recordCheck("Nothing to resume leaves no recovery section", `!${recovery}`);
+    if (mode === "draft")
+      await recordCheck(
+        "Unpublished copy replaces Draft while keeping entry disabled",
+        "(()=>{const s=document.querySelector('[data-dashboard-contest]');const b=[...s.querySelectorAll('button')].find(b=>b.textContent.includes('Not published yet'));return !/draft/i.test(s.textContent)&&b&&(b.disabled||b.getAttribute('aria-disabled')==='true')})()"
+      );
     if (mode === "resume-pending") {
       await click("Check approval status");
       await recordCheck(
@@ -434,8 +590,56 @@ try {
     "(()=>{const p=document.querySelector('[data-dialog-id=resolve-modal-title] .astryx-layout-content');const r=p.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&getComputedStyle(p).overflowY==='auto'})()"
   );
   await key("Escape");
+  await key("Enter");
+  await until("document.querySelector('[data-dialog-id=resolve-modal-title]')", 5000).catch(
+    () => {}
+  );
+  await recordCheck(
+    "Full readiness row activates with Enter after focus restoration",
+    "document.querySelector('[data-dialog-id=resolve-modal-title]')?.textContent.toLowerCase().includes('camera')"
+  );
+  await key("Escape");
+  await send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "prefers-color-scheme", value: "dark" },
+      { name: "prefers-reduced-motion", value: "reduce" },
+    ],
+  });
+  // Watch the scrolling that is asked for, without replacing it.
+  await evaluate(
+    "(()=>{window.__homeScrollCalls=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(options){if(this.matches('[data-dashboard-contest]'))window.__homeScrollCalls.push(options);return original.call(this,options)}})()"
+  );
+  const requestsBefore = await evaluate(`${requests}.length`);
+  for (const attempt of [1, 2]) {
+    await fill("input", "hidden-again");
+    await evaluate(`${agenda}.querySelector('button').focus()`);
+    await key("Enter");
+    await until("document.activeElement.id==='home-contest-p0-contest'", 5000).catch(() => {});
+    await recordCheck(
+      `Repeated keyboard agenda navigation restores row ${attempt}`,
+      "document.activeElement.id==='home-contest-p0-contest'&&document.querySelector('input').value===''&&document.activeElement.dataset.highlighted==='true'&&!document.querySelector('dialog[open]')"
+    );
+  }
+  await recordCheck(
+    "Reduced motion uses instant calendar navigation without requests",
+    `${requests}.length===${requestsBefore}&&window.__homeScrollCalls.length===2&&window.__homeScrollCalls.every(o=>o.behavior==='auto')`
+  );
+  await until("!document.querySelector('[data-highlighted=true]')", 5000).catch(() => {});
+  await recordCheck(
+    "Temporary calendar highlight clears while preserving row focus",
+    "document.activeElement.id==='home-contest-p0-contest'&&!document.activeElement.dataset.highlighted"
+  );
+  const contestReads = `${requests}.filter(r=>r.path.endsWith('/participant/contests')).length`;
+  const readsBefore = await evaluate(contestReads);
+  await click("Refresh");
+  await until(`${contestReads}>${readsBefore}`, 5000).catch(() => {});
+  await recordCheck(
+    "Header Refresh reads the contests again and changes nothing",
+    `${contestReads}>${readsBefore}&&!${requests}.some(r=>r.method==='POST')`
+  );
   await click("Sign out");
-  await until("location.pathname==='/'");
+  // The start page goes on to the sign-in by itself, at once with reduced motion.
+  await until("['/','/login/'].includes(location.pathname)");
   await recordCheck(
     "Sign out leaves only the device ID and the theme",
     "Object.keys(localStorage).filter(k=>k.startsWith('ams_')).every(k=>['ams_device_id','ams_theme'].includes(k))"

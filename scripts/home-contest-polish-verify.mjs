@@ -1,5 +1,5 @@
 /** Home usability regression runner; Node 24 + installed Chrome; no extra dependencies.
- * Run: node scripts/dashboard-home-usability-verify.mjs http://127.0.0.1:3000
+ * Run: node scripts/home-contest-polish-verify.mjs http://127.0.0.1:3000
  * Fixtures exist exclusively in this disposable browser, never in the live app.
  */
 import { spawn, execFileSync } from "node:child_process";

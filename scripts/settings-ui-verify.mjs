@@ -306,7 +306,11 @@ async function key(key, shift = false) {
   await delay(100);
 }
 async function contrastAudit(selector = ".astryx-app-shell *", minimumSamples = 10) {
-  await delay(350); // Wait for overlay fade-in before sampling effective opacity.
+  // Wait for overlay fade-in before sampling effective opacity.
+  await delay(50);
+  await evaluate(
+    "Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().endTime<2000).map(a=>a.finished.catch(()=>{}))).then(()=>true)"
+  );
   const results = await evaluate(`(()=>{
     const ctx=document.createElement('canvas').getContext('2d');
     function rgba(color){ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].map((v,i)=>i===3?v/255:v)}
