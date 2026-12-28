@@ -59,7 +59,8 @@ export function UpdateRequiredDialog({
       <VStack gap={4}>
         <Text>This version is no longer supported. Install the update to continue.</Text>
         <Text type="supporting" color="secondary">
-          Installed: {currentVersion} · Available: {latestVersion}
+          Installed: {currentVersion}
+          {latestVersion && ` · Available: ${latestVersion}`}
         </Text>
         {window.__TAURI__ && (
           <Suspense fallback={null}>

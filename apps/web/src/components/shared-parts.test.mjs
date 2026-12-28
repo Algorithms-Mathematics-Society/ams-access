@@ -83,12 +83,17 @@ const update = (props) =>
 
 test("the needed update is the shared window, and nobody can put it away", () => {
   globalThis.window = {};
-  const { node, page } = update();
+  const { node, page, draw } = update();
   assert.equal(node("dialog").props["aria-label"], "Update AMS Access");
   assert.equal(node("dialog").props.purpose, "required");
-  const lines = page.nodes().filter(({ type }) => type === "Text");
-  const versions = lines.map(text).filter((line) => line.includes("6.0.0"));
-  assert.deepEqual(versions, ["Installed: 6.0.0 · Available: 6.2.3"]);
+  const versions = () => {
+    const lines = page.nodes().filter(({ type }) => type === "Text");
+    return lines.map(text).filter((line) => line.includes("6.0.0"));
+  };
+  assert.deepEqual(versions(), ["Installed: 6.0.0 · Available: 6.2.3"]);
+  // The server refused the app without saying which version it wants.
+  draw({ latestVersion: "" });
+  assert.deepEqual(versions(), ["Installed: 6.0.0"]);
   delete globalThis.window;
 });
 
