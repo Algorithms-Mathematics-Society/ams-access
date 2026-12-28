@@ -203,8 +203,7 @@ export function Stage7_CameraInit({
 
   return (
     <VStack gap={5} width="100%">
-      <VStack gap={phase === "fail" ? 4 : 2}>
-        <StageHeader label="Set up your camera" />
+      <StageHeader label="Set up your camera">
         {phase === "fail" && (
           <VStack ref={failureRef} role="alert" gap={3} hAlign="start">
             <Text
@@ -325,7 +324,7 @@ export function Stage7_CameraInit({
             Allow camera access when prompted. Use the preview to find a clear, well-lit position.
           </Text>
         )}
-      </VStack>
+      </StageHeader>
 
       <SetupPermissionInfo kind="camera" />
       <Selector

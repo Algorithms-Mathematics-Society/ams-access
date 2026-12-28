@@ -156,7 +156,7 @@ export const QuestionRail = memo(function QuestionRail({
             {toggles}
           </VStack>
         ) : (
-          <HStack gap={1} padding={2} style={{ flexShrink: 0, paddingTop: 0 }}>
+          <HStack gap={1} padding={2} style={{ flexShrink: 0, paddingBottom: 0 }}>
             {toggles}
           </HStack>
         );

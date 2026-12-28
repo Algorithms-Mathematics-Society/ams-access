@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import { livePage } from "../lib/live-component.mjs";
 
@@ -134,6 +135,35 @@ const part = (name, component, props) => {
   return page.nodes();
 };
 const blank = () => livePage();
+
+test("every step of setup has the shared title", () => {
+  const nodes = part("app/session/onboarding/components/ui.tsx", "StageHeader", {
+    label: "Camera",
+    children: "Look into it.",
+  });
+  assert.equal(nodes[0].props.gap, 2);
+  assert.equal(text(nodes[0]), "CameraLook into it.");
+  assert.equal(nodes[1].props.level, 2);
+  const folder = new URL("../app/session/onboarding/components/stages/", import.meta.url);
+  const own = readdirSync(folder)
+    .filter((name) => name.endsWith(".tsx"))
+    .filter((name) =>
+      /<Heading\b[^>]*level=\{2\}/.test(readFileSync(new URL(name, folder), "utf8"))
+    );
+  assert.deepEqual(own, []);
+});
+
+test("an empty list says so where its rows would start", () => {
+  const [empty] = part("app/home/components/ListEmpty.tsx", "ListEmpty", {
+    title: "No contests yet",
+    style: { minHeight: 9 },
+  });
+  assert.equal(empty.type, "EmptyState");
+  assert.equal(empty.props.title, "No contests yet");
+  assert.equal(empty.props.className, "list-empty");
+  assert.equal(empty.props.style.alignItems, "flex-start");
+  assert.equal(empty.props.style.minHeight, 9);
+});
 
 test("a verdict is as large as the text around it, in the same font", () => {
   for (const variant of ["full", "chip"])

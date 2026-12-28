@@ -113,10 +113,11 @@ export function Stage2_MonitorDetection({
 
   return (
     <VStack gap={6} width="100%">
-      <StageHeader label="Display check" />
-      <Text color="secondary">
-        Use one screen for your contest. Disconnect extra monitors and wireless displays.
-      </Text>
+      <StageHeader label="Display check">
+        <Text color="secondary">
+          Use one screen for your contest. Disconnect extra monitors and wireless displays.
+        </Text>
+      </StageHeader>
       <MetadataList>
         <MetadataListItem label="Primary display">
           {monitors?.[0]?.name ??

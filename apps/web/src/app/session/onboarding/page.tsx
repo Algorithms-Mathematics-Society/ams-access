@@ -26,7 +26,7 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { SetupContestContext } from "./components/SetupContestContext";
-import { Spinner } from "./components/ui";
+import { Spinner, StageHeader } from "./components/ui";
 
 import {
   collectDeviceState,
@@ -2014,11 +2014,12 @@ export default function OnboardingPage() {
                         <>
                           {currentStage === FINAL_STAGE && dryRun && (
                             <VStack gap={4} role="status">
-                              <Heading level={2}>Finishing your practice setup.</Heading>
-                              <Text color="secondary">
-                                Keep this window open while the app finishes its checks and restores
-                                your device settings.
-                              </Text>
+                              <StageHeader label="Finishing your practice setup.">
+                                <Text color="secondary">
+                                  Keep this window open while the app finishes its checks and
+                                  restores your device settings.
+                                </Text>
+                              </StageHeader>
                               <HStack gap={3} align="center">
                                 <Spinner />
                                 <Text type="supporting" color="secondary">

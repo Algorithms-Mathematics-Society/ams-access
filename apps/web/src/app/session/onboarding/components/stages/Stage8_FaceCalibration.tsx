@@ -1030,13 +1030,12 @@ function FaceCalibrationAttempt({
 
   return (
     <VStack gap={4} width="100%">
-      <VStack gap={2}>
-        <StageHeader label="Position your face" />
+      <StageHeader label="Position your face">
         <Text color="secondary">
           Face the camera in good light. Hold still when the guide is centered to capture a clear
           reference image. Your face position is checked on this device.
         </Text>
-      </VStack>
+      </StageHeader>
 
       {/* A scan that stopped says so once, in place of everything that reports a
           running one. */}

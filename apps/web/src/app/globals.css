@@ -1363,3 +1363,10 @@ html.light:not(.theme-dark-locked) .contest-question-button {
   height: fit-content;
   animation: none;
 }
+
+/* EmptyState centres its own two lines, whatever its box says (ListEmpty.tsx). */
+@layer components {
+  .list-empty > div {
+    align-items: flex-start;
+  }
+}

@@ -161,11 +161,12 @@ export function Stage5_RestrictedApps({
 
   return (
     <VStack gap={6} width="100%">
-      <StageHeader label="Application check" />
-      <Text color="secondary">
-        Close screen recorders, remote access tools and other restricted applications before your
-        contest.
-      </Text>
+      <StageHeader label="Application check">
+        <Text color="secondary">
+          Close screen recorders, remote access tools and other restricted applications before your
+          contest.
+        </Text>
+      </StageHeader>
       {outcome === "scanning" ? (
         <CheckLine label="Checking for restricted applications..." status="checking" />
       ) : outcome === "unknown" ? (

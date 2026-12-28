@@ -69,7 +69,7 @@ export function SessionActionsPanel({
       as="section"
       aria-label="Session recovery"
       gap={4}
-      padding={5}
+      padding={6}
       style={{
         background: "var(--color-background-card)",
         borderRadius: "var(--radius-container)",

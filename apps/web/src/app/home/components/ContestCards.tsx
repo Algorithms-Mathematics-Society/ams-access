@@ -175,7 +175,7 @@ export const ActiveContestCard = memo(
         aria-label={c.title}
         data-highlighted={isHighlighted || undefined}
         gap={5}
-        padding={5}
+        padding={6}
         style={{
           minWidth: 0,
           scrollMarginBlock: "var(--spacing-6)",

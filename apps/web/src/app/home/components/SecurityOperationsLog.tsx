@@ -2,12 +2,12 @@
 
 import { memo, useState } from "react";
 import type { ReactNode } from "react";
-import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { List, ListItem } from "@astryxdesign/core/List";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
+import { ListEmpty } from "./ListEmpty";
 import type { SecurityLogEntry } from "./types";
 
 export function parseLogLine(text: string, statusColor: string): ReactNode {
@@ -110,15 +110,13 @@ export const SecurityOperationsLog = memo(function SecurityOperationsLog({
           </List>
         </VStack>
       ) : (
-        <EmptyState
-          isCompact
+        <ListEmpty
           title={logs.length ? "No events need attention" : "No activity yet"}
           description={
             logs.length
               ? "No warnings or errors in the available activity. Device readiness is shown above."
               : "Local device and setup events will appear here."
           }
-          style={{ alignItems: "flex-start", textAlign: "start", paddingInline: 0 }}
         />
       )}
     </VStack>

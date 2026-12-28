@@ -5,11 +5,11 @@ import { VStack, HStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { List } from "@astryxdesign/core/List";
-import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Skeleton } from "@astryxdesign/core/Skeleton";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { ActiveContestCard } from "./ContestCards";
+import { ListEmpty } from "./ListEmpty";
 import { serverNow } from "@/lib/proctor-api";
 import { getContestEntryState, getScheduledContestTickDelay } from "./utils";
 import { sortHomeContests } from "./home-contest-presentation";
@@ -134,7 +134,7 @@ export const ContestsPanel = memo(function ContestsPanel({
       )}
       {loading ? (
         // The size of one ordinary contest (ActiveContestCard), so that little moves when it comes.
-        <VStack gap={5} padding={5} style={LIST_FRAME}>
+        <VStack gap={5} padding={6} style={LIST_FRAME}>
           <VStack gap={2} paddingBlock={1.5} role="status">
             <Text>Loading your contests</Text>
             <Text type="supporting">Checking the latest schedule.</Text>
@@ -179,8 +179,7 @@ export const ContestsPanel = memo(function ContestsPanel({
           description="Use Refresh above to try again."
         />
       ) : (
-        <EmptyState
-          isCompact
+        <ListEmpty
           title={query ? "No matching contests" : "No contests yet"}
           description={
             query
@@ -192,12 +191,7 @@ export const ContestsPanel = memo(function ContestsPanel({
               <Button label="Clear search" variant="secondary" onClick={() => onSearchChange("")} />
             ) : undefined
           }
-          style={{
-            paddingBlock: "var(--spacing-8)",
-            paddingInline: 0,
-            alignItems: "flex-start",
-            textAlign: "start",
-          }}
+          style={{ paddingBlock: "var(--spacing-8)" }}
         />
       )}
     </VStack>
