@@ -128,7 +128,7 @@ test("every test run ends by itself and names the test or the file that hangs", 
 
 for (const [job, count] of [
   ["team-round-ui", 7],
-  ["setup-ui", 2],
+  ["setup-ui", 3],
 ])
   test(`the browser tests of ${job} find Playwright where it is installed`, () => {
     const steps = [...stepsOf(ci.get(job))];

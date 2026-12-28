@@ -1,5 +1,5 @@
-/** Home usability regression runner; Node 24 + installed Chrome; no extra dependencies.
- * Run: node scripts/dashboard-home-usability-verify.mjs http://127.0.0.1:3000
+/** Results page regression runner; Node 24 + installed Chrome; no extra dependencies.
+ * Run: node scripts/results-briefing-verify.mjs http://127.0.0.1:3000
  * Fixtures exist exclusively in this disposable browser, never in the live app.
  */
 import { spawn, execFileSync } from "node:child_process";
@@ -22,7 +22,7 @@ const output = path.resolve(evidenceRoot, new Date().toISOString().replace(/[:.]
 await mkdir(output, { recursive: true });
 const profile = await mkdtemp(path.join(tmpdir(), "ams-theme-p0-"));
 const chrome = spawn(
-  "/usr/bin/google-chrome",
+  process.env.CHROMIUM_PATH || "/usr/bin/google-chrome",
   [
     "--headless=new",
     "--no-sandbox",
@@ -54,6 +54,12 @@ function installHomeUsabilityFixtures(config) {
       typeof input === "string" || input instanceof URL ? input : input.url,
       location.href
     );
+    // Without a saved session the page asks the server for this participant's session.
+    if (url.pathname.endsWith("/participant/contests/unknown/session"))
+      return new Response(JSON.stringify({ detail: "No session" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
     const response = await fixtureFetch(input, init);
     if (url.pathname.endsWith("/submissions")) {
       if (window.__resultsMode === "error")

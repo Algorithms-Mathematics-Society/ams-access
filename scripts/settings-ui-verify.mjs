@@ -24,7 +24,7 @@ const layoutOnly = process.env.AMS_SETTINGS_LAYOUT_ONLY === "1";
 await mkdir(output, { recursive: true });
 const profile = await mkdtemp(path.join(tmpdir(), "ams-theme-p0-"));
 const chrome = spawn(
-  "/usr/bin/google-chrome",
+  process.env.CHROMIUM_PATH || "/usr/bin/google-chrome",
   [
     "--headless=new",
     "--no-sandbox",
@@ -100,7 +100,16 @@ function installSettingsFixtures(config) {
       return stream;
     },
   });
+  // "Restore system settings" puts the window back as well as the desktop.
+  window.__settingsWindow = [];
+  const shell = Object.fromEntries(
+    ["setFullscreen", "setAlwaysOnTop", "setDecorations"].map((name) => [
+      name,
+      async (value) => void window.__settingsWindow.push([name, value]),
+    ])
+  );
   window.__TAURI__ = {
+    window: { getCurrentWindow: () => shell },
     core: {
       invoke: async (command, args) => {
         window.__settingsCommands.push({ command, args });
@@ -498,10 +507,20 @@ try {
     );
     await tab("Permissions");
     await click("Restore system settings");
-    await until("document.body.innerText.includes('have been restored')");
+    await until("document.body.innerText.includes('Device settings restored')");
     await recordCheck(
       "Restore invokes original three commands once",
       "['unlock_desktop','disable_keyboard_intercept','disable_network_lockdown'].every(cmd=>window.__settingsCommands.filter(c=>c.command===cmd).length===1)"
+    );
+    await recordCheck(
+      "Restore puts the window back",
+      `JSON.stringify(window.__settingsWindow)===${JSON.stringify(
+        JSON.stringify([
+          ["setFullscreen", false],
+          ["setAlwaysOnTop", false],
+          ["setDecorations", true],
+        ])
+      )}`
     );
     await capture("restore-success");
     await settings("restore-error");
@@ -591,14 +610,12 @@ try {
     await until("document.body.innerText.includes('Stop microphone')");
     await tab("Permissions");
     await recordCheck(
-      "Running microphone stays visible on other tabs",
-      "document.body.innerText.includes('Microphone is running')&&window.__settingsTracks.some(t=>t.kind==='audio'&&t.readyState==='live')"
+      "Leaving hardware stops the microphone",
+      "window.__settingsTracks.some(t=>t.kind==='audio')&&window.__settingsTracks.filter(t=>t.kind==='audio').every(t=>t.readyState==='ended')"
     );
-    await click("Manage microphone");
-    await recordCheck(
-      "Manage microphone restores its stop control and focus",
-      "document.activeElement.id==='settings-microphone-control'&&document.activeElement.textContent.includes('Stop microphone')"
-    );
+    await tab("Hardware");
+    await click("Start microphone");
+    await until("document.body.innerText.includes('Stop microphone')");
     await click("Stop microphone");
     await recordCheck(
       "Stopping microphone releases tracks",

@@ -1,5 +1,5 @@
-/** Device UI regression runner; Node 24 + installed Chrome; no extra dependencies.
- * Run: node scripts/device-ui-verify.mjs http://127.0.0.1:3000
+/** Start screen regression runner; Node 24 + installed Chrome; no extra dependencies.
+ * Run: node scripts/welcome-ui-verify.mjs http://127.0.0.1:3000
  * Fixtures exist exclusively in this disposable browser, never in the live app.
  */
 import { spawn, execFileSync } from "node:child_process";
@@ -21,7 +21,7 @@ const output = path.resolve(evidenceRoot, new Date().toISOString().replace(/[:.]
 await mkdir(output, { recursive: true });
 const profile = await mkdtemp(path.join(tmpdir(), "ams-theme-p0-"));
 const chrome = spawn(
-  "/usr/bin/google-chrome",
+  process.env.CHROMIUM_PATH || "/usr/bin/google-chrome",
   [
     "--headless=new",
     "--no-sandbox",
@@ -54,7 +54,7 @@ function installLoginFixtures(config) {
     core: {
       invoke: async (command, args) => {
         window.__loginCommands.push({ command, args });
-        return null;
+        return command === "get_platform" ? { os: "linux", arch: "x86_64", family: "unix" } : null;
       },
     },
   };
@@ -63,6 +63,13 @@ function installLoginFixtures(config) {
       typeof input === "string" || input instanceof URL ? input : input.url,
       location.href
     );
+    if (config.mode === "ended" && /participant\/(contests|sessions\/[^/]+)$/.test(url.pathname)) {
+      await previous(input, init);
+      return new Response(JSON.stringify({ detail: "Token expired" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     if (!/participant\/(login|support-incidents)$/.test(url.pathname)) return previous(input, init);
     const body = JSON.parse(init.body || "{}");
     window.__loginRequests.push({ path: url.pathname, method: init.method, body });
@@ -344,7 +351,10 @@ try {
   await send("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-color-scheme", value: "dark" }],
   });
-  const baseline = process.env.AMS_WELCOME_BASELINE === "1";
+  // The intro lies over the page and keeps it inert.
+  const ready = (text) =>
+    `!document.querySelector('[aria-label="Access startup"]')&&document.body.innerText.includes(${JSON.stringify(text)})`;
+  const loginOpen = "location.pathname.startsWith('/login')&&document.querySelector('#login-id')";
   for (viewport of [
     { width: 1440, height: 1000 },
     { width: 1280, height: 800 },
@@ -360,12 +370,8 @@ try {
       mobile: false,
     });
     for (const theme of ["dark", "light"]) {
-      await navigate("/", {
-        theme,
-        ready: "document.body.innerText.toLowerCase().includes('enter workspace')",
-      });
+      await navigate("/", { theme, mode: "ended", ready: ready("Continue to sign in") });
       await capture("welcome-" + theme);
-      if (baseline) continue;
       await contrastAudit("[role=main] *", 5);
       await recordCheck(
         "Hero has responsive display scale " + theme,
@@ -389,61 +395,69 @@ try {
         "!document.body.innerText.includes('System ready')"
       );
       await recordCheck(
-        "Landing has no API or native operations " + theme,
-        "window.__p0Requests.length===0&&window.__loginRequests.length===0&&window.__loginCommands.length===0"
+        "An ended sign-in is explained " + theme,
+        "document.querySelector('[data-welcome-page]').innerText.includes('Work saved on this device is kept.')&&!Object.keys(localStorage).some(k=>k.startsWith('ams_participant_token'))"
+      );
+      await recordCheck(
+        "Landing only asks the server and changes nothing " + theme,
+        "window.__p0Requests.every(r=>r.method==='GET')&&window.__loginRequests.length===0&&window.__loginCommands.every(c=>c.command==='get_platform')"
       );
       await recordCheck(
         "Expected theme applies " + theme,
         `document.documentElement.dataset.theme===${JSON.stringify(theme)}`
       );
       await evaluate(
-        "[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Enter workspace').focus()"
+        "[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Continue to sign in').focus()"
       );
       await recordCheck(
         "Entry reachable without clipping " + theme,
         "(()=>{const r=document.activeElement.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()"
       );
       await key("Enter");
-      await until("location.pathname.startsWith('/login')&&document.querySelector('#login-id')");
+      await until(loginOpen);
       await recordCheck(
         "Keyboard entry reaches real Login " + theme,
-        "location.pathname.startsWith('/login')&&document.querySelector('#login-id').value===''"
+        "document.querySelector('#login-id').value===''"
       );
     }
   }
-  if (!baseline) {
-    viewport = { width: 1280, height: 800 };
-    await send("Emulation.setDeviceMetricsOverride", {
-      ...viewport,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await navigate("/", {
-      theme: "dark",
-      ready: "document.body.innerText.toLowerCase().includes('enter workspace')",
-    });
-    await click("Switch to light theme");
-    await recordCheck(
-      "Theme toggle updates preference",
-      "document.documentElement.dataset.theme==='light'&&localStorage.getItem('ams_theme')==='light'"
-    );
-    await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId });
-    scriptId = null;
-    await send("Page.reload");
-    await until(
-      "document.readyState==='complete'&&document.body.innerText.toLowerCase().includes('enter workspace')"
-    );
-    await recordCheck(
-      "Saved theme survives reload",
-      "document.documentElement.dataset.theme==='light'"
-    );
-    await click("Enter workspace");
-    await until("location.pathname.startsWith('/login')&&document.querySelector('#login-id')");
-    await recordCheck(
-      "Pointer entry preserves theme",
-      "document.documentElement.dataset.theme==='light'"
-    );
-  }
+  viewport = { width: 1280, height: 800 };
+  await send("Emulation.setDeviceMetricsOverride", {
+    ...viewport,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await navigate("/", { theme: "dark", mode: "ended", ready: ready("Continue to sign in") });
+  await click("Switch to light theme");
+  await recordCheck(
+    "Theme toggle updates preference",
+    "document.documentElement.dataset.theme==='light'&&localStorage.getItem('ams_theme')==='light'"
+  );
+  await click("Continue to sign in");
+  await until(loginOpen);
+  await recordCheck(
+    "Pointer entry preserves theme",
+    "document.documentElement.dataset.theme==='light'"
+  );
+  // Without a sign-in, a launch shows the intro and then Login.
+  await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId });
+  scriptId = null;
+  await send("Page.navigate", { url: origin + "/" });
+  await until(loginOpen);
+  await recordCheck(
+    "A signed-out launch reaches Login in the saved theme",
+    "document.documentElement.dataset.theme==='light'"
+  );
+  // A stored sign-in is offered by name and never opened by itself.
+  await navigate("/", { theme: "dark", ready: ready("Continue as Preview Candidate?") });
+  await capture("continue");
+  await contrastAudit("[role=main] *", 4);
+  await click("Not you? Sign out");
+  await until(ready("Continue to sign in"));
+  await recordCheck(
+    "Another person signs the last one out",
+    "!Object.keys(localStorage).some(k=>k.startsWith('ams_participant_token'))&&document.body.innerText.includes('Sign in to see your assigned contests')"
+  );
 } catch (err) {
   manifest.failures.push(err.stack);
   console.error(err);

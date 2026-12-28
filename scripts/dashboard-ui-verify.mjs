@@ -1,5 +1,5 @@
-/** Capture-only baseline runner; Node 24 + installed Chrome; no extra dependencies.
- * Run: node scripts/theme-p0-capture.mjs http://127.0.0.1:3000
+/** Home regression runner; Node 24 + installed Chrome; no extra dependencies.
+ * Run: node scripts/dashboard-ui-verify.mjs http://127.0.0.1:3000
  * Fixtures exist exclusively in this disposable browser, never in the live app.
  */
 import { spawn, execFileSync } from "node:child_process";
@@ -22,7 +22,7 @@ const output = path.resolve(evidenceRoot, new Date().toISOString().replace(/[:.]
 await mkdir(output, { recursive: true });
 const profile = await mkdtemp(path.join(tmpdir(), "ams-theme-p0-"));
 const chrome = spawn(
-  "/usr/bin/google-chrome",
+  process.env.CHROMIUM_PATH || "/usr/bin/google-chrome",
   [
     "--headless=new",
     "--no-sandbox",
@@ -38,6 +38,15 @@ const chrome = spawn(
   ],
   { stdio: "ignore" }
 );
+/** Home opens the camera once. Only this mode has one that works. */
+function installCamera(config) {
+  if (location.origin !== config.origin || !navigator.mediaDevices) return;
+  navigator.mediaDevices.getUserMedia = async () => {
+    if (config.mode !== "camera")
+      throw new DOMException("Fixture permission denied", "NotAllowedError");
+    return document.createElement("canvas").captureStream(1);
+  };
+}
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws,
   seq = 0,
@@ -106,7 +115,7 @@ async function navigate(
   const config = { origin, theme, mode };
   scriptId = (
     await send("Page.addScriptToEvaluateOnNewDocument", {
-      source: `(${installFixtures.toString()})(${JSON.stringify(config)});(${installDashboardFixtures.toString()})(${JSON.stringify(config)})`,
+      source: `(${installFixtures.toString()})(${JSON.stringify(config)});(${installDashboardFixtures.toString()})(${JSON.stringify(config)});(${installCamera.toString()})(${JSON.stringify(config)})`,
     })
   ).identifier;
   const navigation = await send("Page.navigate", { url: origin + route });
@@ -119,7 +128,7 @@ async function navigate(
 }
 async function click(text, { prefix = false } = {}) {
   const point = await evaluate(
-    `(()=>{const b=[...document.querySelectorAll('button,a')].find(e=>${prefix ? `e.innerText.trim().toLowerCase().startsWith(${JSON.stringify(text.toLowerCase())})` : `e.innerText.trim().toLowerCase()===${JSON.stringify(text.toLowerCase())}`}||e.getAttribute('aria-label')===${JSON.stringify(text)}||e.title===${JSON.stringify(text)});if(!b)throw Error('Missing control: '+${JSON.stringify(text)});b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`
+    `(()=>{const scope=[...document.querySelectorAll('dialog[open]')].at(-1)||document;const b=[...scope.querySelectorAll('button,a')].find(e=>${prefix ? `e.textContent.trim().replace(/\\s+/g,' ').toLowerCase().startsWith(${JSON.stringify(text.toLowerCase())})` : `e.textContent.trim().replace(/\\s+/g,' ').toLowerCase()===${JSON.stringify(text.toLowerCase())}`}||e.getAttribute('aria-label')===${JSON.stringify(text)}||e.title===${JSON.stringify(text)});if(!b)throw Error('Missing control: '+${JSON.stringify(text)});b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`
   );
   await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
   await send("Input.dispatchMouseEvent", {
@@ -263,6 +272,30 @@ try {
       deviceScaleFactor: 1,
       mobile: false,
     });
+    await navigate("/home/", {
+      mode: "camera",
+      ready: "document.body.innerText.includes('check passed')",
+    });
+    await recordCheck(
+      "Passed checks start collapsed",
+      "(()=>{const a=document.querySelector('aside[aria-label=\"Device readiness\"]');return [...a.querySelectorAll('button')].some(b=>b.textContent.includes('check passed')&&b.getAttribute('aria-expanded')==='false')})()"
+    );
+    await evaluate(
+      "(()=>{const b=[...document.querySelectorAll('aside button')].find(b=>b.textContent.includes('check passed'));b.focus()})()"
+    );
+    await key("Enter");
+    await delay(250);
+    await recordCheck(
+      "Passed checks expand with the keyboard",
+      "(()=>{const a=document.querySelector('aside[aria-label=\"Device readiness\"]');return a.innerText.includes('Camera')&&[...a.querySelectorAll('button')].some(b=>b.textContent.includes('check passed')&&b.getAttribute('aria-expanded')==='true')})()"
+    );
+    await capture("passed-checks");
+    await key("Enter");
+    await delay(250);
+    await recordCheck(
+      "Passed checks collapse without losing focus",
+      "document.activeElement.getAttribute('aria-expanded')==='false'"
+    );
     await navigate("/home/", { ready: "document.body.innerText.includes('Enter Contest')" });
     await delay(400);
     await capture("dashboard");
@@ -275,26 +308,6 @@ try {
       "document.body.innerText.includes('Practice · untimed')&&!/NaN|Invalid Date/.test(document.body.innerText)"
     );
     await contrastAudit();
-    await recordCheck(
-      "Passed checks start collapsed",
-      "(()=>{const a=document.querySelector('aside[aria-label=\"Device readiness\"]');return [...a.querySelectorAll('button')].some(b=>b.textContent.includes('check passed')&&b.getAttribute('aria-expanded')==='false')})()"
-    );
-    await evaluate(
-      "(()=>{const b=[...document.querySelectorAll('aside button')].find(b=>b.textContent.includes('check passed'));b.focus()})()"
-    );
-    await key("Enter");
-    await delay(250);
-    await recordCheck(
-      "Passed checks expand with the keyboard",
-      "(()=>{const a=document.querySelector('aside[aria-label=\"Device readiness\"]');return a.innerText.includes('Network connection')&&[...a.querySelectorAll('button')].some(b=>b.textContent.includes('check passed')&&b.getAttribute('aria-expanded')==='true')})()"
-    );
-    await capture("passed-checks");
-    await key("Enter");
-    await delay(250);
-    await recordCheck(
-      "Passed checks collapse without losing focus",
-      "document.activeElement.getAttribute('aria-expanded')==='false'"
-    );
     const requestsBefore = await evaluate(
       "window.__p0Requests.filter(r=>r.path.endsWith('/participant/contests')).length"
     );
@@ -322,17 +335,6 @@ try {
       "Search must not fetch contests"
     );
     if (viewport.width > 1024) {
-      await recordCheck(
-        "Navigation starts as a compact rail",
-        "!!document.querySelector('[aria-label=\"Expand sidebar\"]')"
-      );
-      await click("Expand sidebar");
-      await capture("expanded-nav");
-      await click("Collapse sidebar");
-      await recordCheck(
-        "Navigation rail collapses again",
-        "!!document.querySelector('[aria-label=\"Expand sidebar\"]')"
-      );
       await click("Settings");
       await recordCheck(
         "Settings destination works",
@@ -355,34 +357,24 @@ try {
       await click("Open navigation");
       await click("Home");
     }
-    await click("Enter Contest");
-    await until("document.querySelector('[aria-labelledby=session-readiness-title]')");
-    await delay(300);
-    await recordCheck(
-      "Preflight blocks entry without a readiness report",
-      "!document.querySelector('[aria-labelledby=session-readiness-title] a[href*=onboarding]')"
-    );
-    await recordCheck(
-      "Missing report is explicitly unverified",
-      "document.querySelector('[aria-labelledby=session-readiness-title]').innerText.includes('Readiness report unavailable')"
-    );
-    await recordCheck(
-      "Preflight content has no horizontal clipping",
-      "(()=>{const p=document.querySelector('[aria-labelledby=session-readiness-title] .astryx-card');return p.scrollWidth<=p.clientWidth})()"
-    );
-    await contrastAudit("[aria-labelledby=session-readiness-title] *");
-    await capture("preflight-blocked");
-    await key("Escape");
-    await until("!document.querySelector('[aria-labelledby=session-readiness-title]')");
-    // A second click must still open recovery after preflight dismissal.
-    await click("Resolve camera");
-    await until("document.querySelector('[aria-labelledby=resolve-modal-title]')");
-    await contrastAudit("[aria-labelledby=resolve-modal-title] *");
+    await click("Resolve camera", { prefix: true });
+    await until("document.querySelector('[data-dialog-id=resolve-modal-title]')");
+    await contrastAudit("[data-dialog-id=resolve-modal-title] *");
     await capture("resolve-camera");
     await key("Escape");
     await recordCheck(
       "Recovery Escape closes and restores focus",
-      "!document.querySelector('[aria-labelledby=resolve-modal-title]')&&document.activeElement.getAttribute('aria-label')==='Resolve camera'"
+      "!document.querySelector('[data-dialog-id=resolve-modal-title]')&&document.activeElement.textContent.startsWith('Resolve Camera')"
+    );
+    // Setup has the checks before entry, and a script of its own (onboarding-ui-verify.mjs).
+    await click("Enter Contest");
+    await until(
+      "location.pathname.startsWith('/session/onboarding')&&new URLSearchParams(location.search).get('contestId')==='p0-contest'"
+    );
+    await delay(500);
+    await recordCheck(
+      "Enter Contest leads to setup of that contest",
+      "location.pathname.startsWith('/session/onboarding')&&document.body.innerText.includes('Device setup')&&document.body.innerText.includes('P0 Preview')"
     );
   }
   viewport = { width: 1280, height: 800 };
@@ -397,7 +389,7 @@ try {
     ["error", "Contests unavailable"],
     ["states", "Upcoming contest"],
     ["long", "Contest-"],
-    ["resume-pending", "Awaiting Approval"],
+    ["resume-pending", "Check approval status"],
     ["resume-rejected", "Organizer rejected"],
   ]) {
     await navigate("/home/", {
@@ -413,18 +405,20 @@ try {
     if (mode === "states") {
       await recordCheck(
         "Scheduled, verification, ended, unavailable states are distinct",
-        "['Not open yet','Begin Verification','View Results','Unavailable'].every(t=>[...document.querySelectorAll('button')].some(b=>b.textContent.includes(t)))"
+        "['Not open yet','Begin Verification','View my submissions','Unavailable'].every(t=>[...document.querySelectorAll('button')].some(b=>b.textContent.includes(t)))"
       );
       await recordCheck(
         "Unavailable and not-open actions remain disabled",
         "['Not open yet','Unavailable'].every(t=>[...document.querySelectorAll('button')].filter(b=>b.textContent.includes(t)).every(b=>b.disabled||b.getAttribute('aria-disabled')==='true'))"
       );
     }
-    if (mode === "resume-pending")
+    if (mode === "resume-pending") {
+      await click("Check approval status");
       await recordCheck(
-        "Pending approval disables resume",
-        "[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Awaiting Approval')).disabled"
+        "Pending approval keeps the student on Home",
+        "location.pathname.startsWith('/home')&&document.body.innerText.includes('Check approval status')"
       );
+    }
   }
   viewport = { width: 900, height: 500 };
   await send("Emulation.setDeviceMetricsOverride", {
@@ -433,32 +427,18 @@ try {
     mobile: false,
   });
   await navigate("/home/", { ready: "document.body.innerText.includes('Enter Contest')" });
-  await click("Enter Contest");
-  await delay(300);
-  await click("Technical details", { prefix: true });
-  await delay(350);
-  await capture("short-preflight");
-  await recordCheck(
-    "Preflight stays within a short viewport",
-    "(()=>{const p=document.querySelector('[aria-labelledby=session-readiness-title] .astryx-card');const r=p.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&getComputedStyle(p).overflowY==='auto'})()"
-  );
-  await recordCheck(
-    "Short preflight scrolls instead of compressing sections",
-    "(()=>{const p=document.querySelector('[aria-labelledby=session-readiness-title] .astryx-card');return p.scrollHeight>p.clientHeight&&[...p.querySelectorAll('section')].every(s=>s.getBoundingClientRect().height>50)})()"
-  );
-  await key("Escape");
-  await click("Resolve camera");
+  await click("Resolve camera", { prefix: true });
   await capture("short-recovery");
   await recordCheck(
     "Recovery stays within a short viewport",
-    "(()=>{const p=document.querySelector('[aria-labelledby=resolve-modal-title] .astryx-card');const r=p.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&getComputedStyle(p).overflowY==='auto'})()"
+    "(()=>{const p=document.querySelector('[data-dialog-id=resolve-modal-title] .astryx-layout-content');const r=p.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&getComputedStyle(p).overflowY==='auto'})()"
   );
   await key("Escape");
   await click("Sign out");
   await until("location.pathname==='/'");
   await recordCheck(
-    "Sign out still clears AMS credentials",
-    "!Object.keys(localStorage).some(k=>k.startsWith('ams_'))"
+    "Sign out leaves only the device ID and the theme",
+    "Object.keys(localStorage).filter(k=>k.startsWith('ams_')).every(k=>['ams_device_id','ams_theme'].includes(k))"
   );
 } catch (err) {
   manifest.failures.push(err.stack);

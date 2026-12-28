@@ -442,6 +442,16 @@ jobs:
           node scripts/practice-flow-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
           node scripts/home-contest-polish-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
 
+      - name: The start, sign-in, Home, Settings, Device and the results page
+        run: |
+          export AMS_THEME_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/screens"
+          node scripts/welcome-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/login-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/dashboard-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/settings-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/device-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/results-briefing-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+
       # Serves the export by itself.
       - name: The in-app update
         run: node apps/web/scripts/app-update-ui-verify.mjs "$RUNNER_TEMP/team-round-ui/update"

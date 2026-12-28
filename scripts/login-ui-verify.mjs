@@ -1,5 +1,5 @@
-/** Device UI regression runner; Node 24 + installed Chrome; no extra dependencies.
- * Run: node scripts/device-ui-verify.mjs http://127.0.0.1:3000
+/** Sign-in regression runner; Node 24 + installed Chrome; no extra dependencies.
+ * Run: node scripts/login-ui-verify.mjs http://127.0.0.1:3000
  * Fixtures exist exclusively in this disposable browser, never in the live app.
  */
 import { spawn, execFileSync } from "node:child_process";
@@ -21,7 +21,7 @@ const output = path.resolve(evidenceRoot, new Date().toISOString().replace(/[:.]
 await mkdir(output, { recursive: true });
 const profile = await mkdtemp(path.join(tmpdir(), "ams-theme-p0-"));
 const chrome = spawn(
-  "/usr/bin/google-chrome",
+  process.env.CHROMIUM_PATH || "/usr/bin/google-chrome",
   [
     "--headless=new",
     "--no-sandbox",
@@ -54,7 +54,7 @@ function installLoginFixtures(config) {
     core: {
       invoke: async (command, args) => {
         window.__loginCommands.push({ command, args });
-        return null;
+        return command === "get_platform" ? { os: "linux", arch: "x86_64", family: "unix" } : null;
       },
     },
   };
@@ -63,7 +63,7 @@ function installLoginFixtures(config) {
       typeof input === "string" || input instanceof URL ? input : input.url,
       location.href
     );
-    if (!/participant\/(login|support-incidents)$/.test(url.pathname)) return previous(input, init);
+    if (!/(participant\/login|support\/issues)$/.test(url.pathname)) return previous(input, init);
     const body = JSON.parse(init.body || "{}");
     window.__loginRequests.push({ path: url.pathname, method: init.method, body });
     const response = (data, status = 200) =>
@@ -71,8 +71,7 @@ function installLoginFixtures(config) {
         status,
         headers: { "Content-Type": "application/json" },
       });
-    if (url.pathname.endsWith("support-incidents"))
-      return response({ id: "fixture-help-reference" });
+    if (url.pathname.endsWith("support/issues")) return response({ received: true });
     if (config.mode === "loading") return new Promise(() => {});
     if (config.mode === "unreachable") throw new TypeError("Fixture unavailable");
     if (config.mode === "success")
@@ -354,6 +353,12 @@ try {
       "[...document.querySelectorAll('input,button')].filter(e=>e.getClientRects().length).every(e=>{const r=e.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1})"
     );
   }
+  async function fillLabel(label, value) {
+    await evaluate(
+      `document.querySelectorAll('[data-fill]').forEach(e=>e.removeAttribute('data-fill'));[...document.querySelectorAll('dialog[open] label')].find(l=>l.textContent.trim().startsWith(${JSON.stringify(label)})).control.dataset.fill=''`
+    );
+    await fill("[data-fill]", value);
+  }
   async function submit() {
     await fill("#login-id", "Ayush.S-KQMWD@access");
     await fill("#login-password", "abcd-efgh-jklm");
@@ -388,7 +393,7 @@ try {
       );
       await recordCheck(
         "Suffix stays vertically centered",
-        "(()=>{const p=document.querySelector('#login-id').parentElement;const s=p.querySelector('[aria-hidden=true]');const a=p.getBoundingClientRect(),b=s.getBoundingClientRect();return Math.abs((a.top+a.bottom)/2-(b.top+b.bottom)/2)<2})()"
+        "(()=>{const p=document.querySelector('#login-id').parentElement;const s=p.querySelector('#login-id-suffix');const a=p.getBoundingClientRect(),b=s.getBoundingClientRect();return Math.abs((a.top+a.bottom)/2-(b.top+b.bottom)/2)<2})()"
       );
     }
     await recordCheck(
@@ -403,8 +408,8 @@ try {
       "document.querySelector('#login-id').value==='ayush.s-kqmwd'&&document.querySelector('#login-password').value==='ABCD-EFGH-JKLM'"
     );
     await recordCheck(
-      "Password stays visible as before",
-      "document.querySelector('#login-password').type==='text'"
+      "Password stays private until it is shown",
+      "document.querySelector('#login-password').type==='password'"
     );
     await key("Enter");
     await until("document.querySelector('[role=alert]')");
@@ -412,12 +417,12 @@ try {
     await capture("login-error");
     await recordCheck(
       "Enter submits exact existing API credentials",
-      "window.__loginRequests.length===1&&window.__loginRequests[0].body.login_id==='AYUSH.S-KQMWD'&&window.__loginRequests[0].body.password==='ABCD-EFGH-JKLM'"
+      "window.__loginRequests.length===1&&window.__loginRequests[0].body.login_id==='ayush.s-kqmwd'&&window.__loginRequests[0].body.password==='ABCD-EFGH-JKLM'"
     );
     if (!baseline)
       await recordCheck(
         "Error is associated with both inputs",
-        "['login-id','login-password'].every(id=>document.getElementById(id).getAttribute('aria-describedby')==='login-error')"
+        "['login-id','login-password'].every(id=>document.getElementById(id).getAttribute('aria-describedby').split(' ').includes('login-error'))"
       );
     await recordCheck(
       "Server error text preserved",
@@ -455,6 +460,11 @@ try {
           "window.__loginRequests.length===1"
         );
       }
+      if (mode === "upgrade")
+        await recordCheck(
+          "A refused version gets the update dialog",
+          "document.querySelector('dialog[open]').innerText.includes('Open official download')"
+        );
       if (mode === "unreachable")
         await recordCheck(
           "Network diagnostic is retained",
@@ -482,12 +492,14 @@ try {
     );
     await click("Can't sign in? Get help");
     await fill("dialog input[type=email]", "fixture@example.invalid");
+    await fillLabel("Phone number", "+91 00000 00000");
+    await fillLabel("Name", "Fixture Candidate");
     await fill("dialog textarea", "Fixture support request");
-    await click("Send to organizer");
-    await until("document.body.innerText.includes('fixture-help-reference')");
+    await click("Send request");
+    await until("document.querySelector('dialog[open]').innerText.includes('Request sent')");
     await recordCheck(
       "Support keeps context and excludes password",
-      "(()=>{const r=window.__loginRequests.find(r=>r.path.endsWith('support-incidents'));return r.body.kind==='LOGIN'&&r.body.details.attempted_login_id==='ayush.s-kqmwd'&&r.body.details.last_diagnostic.includes('UNREACHABLE')&&!JSON.stringify(r.body).includes('ABCD-EFGH-JKLM')})()"
+      "(()=>{const r=window.__loginRequests.find(r=>r.path.endsWith('support/issues'));return r.body.category==='LOGIN'&&r.body.email==='fixture@example.invalid'&&r.body.body.startsWith('Fixture support request')&&r.body.body.includes('(UNREACHABLE)')&&!JSON.stringify(r.body).includes('ABCD-EFGH-JKLM')})()"
     );
     await capture("help-sent");
     await click("Done");
