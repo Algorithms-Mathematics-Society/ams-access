@@ -17,7 +17,8 @@ export function AccessDialog({
   shouldRestoreFocus,
 }: {
   open: boolean;
-  onClose: () => void;
+  /** Without it nobody can put the dialog away: no cross, no Escape, no click beside it. */
+  onClose?: () => void;
   title: string;
   subtitle?: string;
   width: string;
@@ -51,13 +52,23 @@ export function AccessDialog({
     };
   }, [open, labelId, shouldRestoreFocus]);
 
+  // A browser may close a dialog on a second Escape without asking the page.
+  const stays = open && !onClose;
+  useLayoutEffect(() => {
+    if (!stays) return;
+    const dialog = document.querySelector<HTMLDialogElement>(`[data-dialog-id="${labelId}"]`);
+    const again = () => dialog?.showModal();
+    dialog?.addEventListener("close", again);
+    return () => dialog?.removeEventListener("close", again);
+  }, [stays, labelId]);
+
   return (
     <Dialog
       isOpen={open}
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next) onClose?.();
       }}
-      purpose="form"
+      purpose={onClose ? "form" : "required"}
       padding={6}
       width={width}
       maxHeight={height ?? "calc(100dvh - var(--spacing-8))"}
@@ -71,9 +82,12 @@ export function AccessDialog({
             id={labelId}
             title={title}
             subtitle={subtitle}
-            onOpenChange={(next) => {
-              if (!next) onClose();
-            }}
+            onOpenChange={
+              onClose &&
+              ((next) => {
+                if (!next) onClose();
+              })
+            }
             hasDivider
           />
         }

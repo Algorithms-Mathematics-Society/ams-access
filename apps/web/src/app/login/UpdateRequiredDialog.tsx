@@ -24,9 +24,9 @@ import type { RequiredUpdate as RequiredSteps } from "@/components/AppUpdate";
  */
 
 import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
-import { VStack } from "@astryxdesign/core/Stack";
-import { Heading, Text } from "@astryxdesign/core/Text";
+import { HStack, VStack } from "@astryxdesign/core/Stack";
+import { Text } from "@astryxdesign/core/Text";
+import { AccessDialog } from "@/components/AccessDialog";
 
 // Only the desktop app can update itself; without it the download page leads.
 const RequiredUpdate = lazy<typeof RequiredSteps>(() =>
@@ -50,60 +50,36 @@ export function UpdateRequiredDialog({
   const [opened, setOpened] = useState(false);
   const [offered, setOffered] = useState(false);
   return (
-    <VStack
-      align="center"
-      justify="center"
-      gap={0}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="update-required-title"
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 1000,
-        padding: "var(--spacing-5)",
-        background: "color-mix(in srgb, var(--color-background-body) 88%, transparent)",
-      }}
+    <AccessDialog
+      open
+      title="Update AMS Access"
+      labelId="update-required"
+      width="min(calc(100vw - var(--spacing-8)), 28rem)"
     >
-      <Card
-        padding={5}
-        style={{
-          maxWidth: "28rem",
-          width: "100%",
-          maxHeight: "100%",
-          minHeight: 0,
-          overflowY: "auto",
-        }}
-      >
-        <VStack gap={4}>
-          <Heading level={2} id="update-required-title">
-            Update AMS Access
-          </Heading>
-          <Text>This version is no longer supported. Install the update to continue.</Text>
-          <Text type="supporting" color="secondary">
-            {currentVersion} &rarr; {latestVersion}
+      <VStack gap={4}>
+        <Text>This version is no longer supported. Install the update to continue.</Text>
+        <Text type="supporting" color="secondary">
+          Installed: {currentVersion} · Available: {latestVersion}
+        </Text>
+        {window.__TAURI__ && (
+          <Suspense fallback={null}>
+            <RequiredUpdate onOffered={setOffered} />
+          </Suspense>
+        )}
+        <Text type="supporting">
+          Opening the page does not install the update. Use the official download page, not an
+          installer shared in a group chat.
+        </Text>
+        <Text type="code" style={{ overflowWrap: "anywhere", userSelect: "text" }}>
+          {downloadUrl}
+        </Text>
+        {opened && (
+          <Text role="status">
+            If the page did not open, copy the address into your browser. No download or
+            installation has been confirmed by this app.
           </Text>
-          <Text type="supporting" color="secondary">
-            Installed: {currentVersion} · Available: {latestVersion}
-          </Text>
-          {window.__TAURI__ && (
-            <Suspense fallback={null}>
-              <RequiredUpdate onOffered={setOffered} />
-            </Suspense>
-          )}
-          <Text type="supporting">
-            Opening the page does not install the update. Use the official download page, not an
-            installer shared in a group chat.
-          </Text>
-          <Text type="code" style={{ overflowWrap: "anywhere", userSelect: "text" }}>
-            {downloadUrl}
-          </Text>
-          {opened && (
-            <Text role="status">
-              If the page did not open, copy the address into your browser. No download or
-              installation has been confirmed by this app.
-            </Text>
-          )}
+        )}
+        <HStack gap={3} wrap="wrap" justify="end">
           <CloseAppButton />
           <Button
             label="Open official download"
@@ -112,10 +88,9 @@ export function UpdateRequiredDialog({
               setOpened(true);
               onInstall(downloadUrl);
             }}
-            style={{ alignSelf: "flex-start" }}
           />
-        </VStack>
-      </Card>
-    </VStack>
+        </HStack>
+      </VStack>
+    </AccessDialog>
   );
 }
