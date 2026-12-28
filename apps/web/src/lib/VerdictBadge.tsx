@@ -74,8 +74,7 @@ export function VerdictBadge({ code, variant = "full", style, reveal = false }: 
   const base: CSSProperties = {
     display: "inline-flex",
     alignItems: "center",
-    gap: "4px",
-    fontFamily: "Inter, system-ui, sans-serif",
+    gap: "var(--spacing-1)",
     fontWeight: 600,
     lineHeight: 1,
     color,
@@ -94,7 +93,12 @@ export function VerdictBadge({ code, variant = "full", style, reveal = false }: 
       <span
         role="img"
         aria-label={label}
-        style={{ ...base, fontSize: "10px", padding: "2px 6px", letterSpacing: "0.02em" }}
+        style={{
+          ...base,
+          fontSize: "var(--font-size-sm)",
+          padding: "var(--spacing-0-5) var(--spacing-1-5)",
+          letterSpacing: "0.02em",
+        }}
         title={label}
       >
         <Icon size={11} strokeWidth={2.5} aria-hidden="true" style={iconStyle} />
@@ -106,7 +110,12 @@ export function VerdictBadge({ code, variant = "full", style, reveal = false }: 
     <span
       role="img"
       aria-label={label}
-      style={{ ...base, gap: "6px", fontSize: "11px", padding: "3px 9px" }}
+      style={{
+        ...base,
+        gap: "var(--spacing-1-5)",
+        fontSize: "var(--font-size-sm)",
+        padding: "var(--spacing-1) var(--spacing-2)",
+      }}
     >
       <Icon size={12} strokeWidth={2.5} aria-hidden="true" style={iconStyle} />
       <span style={{ opacity: 0.85, letterSpacing: "0.02em" }}>{verdictShort(code)}</span>
