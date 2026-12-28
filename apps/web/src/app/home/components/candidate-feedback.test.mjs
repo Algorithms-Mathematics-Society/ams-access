@@ -622,3 +622,54 @@ test("resolve support copy reports unavailable or denied clipboard and only ackn
       assert.match(state.notice, mode === "missing" ? /unavailable/ : /denied/);
   }
 });
+
+test("a setting without a command of its own has no box, no Copy and no word about pasting", () => {
+  const notice = (platform, ...commands) => {
+    const items = commands.map((fix_command, i) => ({ label: `Setting ${i}`, fix_command }));
+    const { SettingsPermissions } = component("./SettingsDetails.tsx", {
+      react: {
+        memo: (fn) => fn,
+        useState: (value) => [typeof value === "function" ? value() : value, () => {}],
+        useRef: (value) => ({ current: value }),
+        useEffect() {},
+      },
+      "@/lib/release-device-controls": {
+        getLastReleaseResult: () => ({}),
+        recoveryIsPending: () => false,
+        releaseRestoreStatus: () => ({ pending: true, items }),
+      },
+      "./readiness-status": states,
+    });
+    const page = nodes(SettingsPermissions({ readiness: {}, platform }));
+    const card = page.find((node) => node.props?.platform === platform);
+    const all = nodes(card.type(card.props));
+    return {
+      says: all.find((node) => node.props?.title === "Some settings are still changed").props
+        .description,
+      list: all
+        .filter((node) => node.type === "ListItem")
+        .map(({ props }) => [
+          nodes(props.label)[0].props.children,
+          props.description?.props.code,
+          props.description?.props.hasCopyButton,
+        ]),
+    };
+  };
+  const COMMAND = "gsettings reset org.gnome.mutter overlay-key";
+  const none = notice("linux", "", "");
+  assert.deepEqual(none.list, [
+    ["Setting 0", undefined, undefined],
+    ["Setting 1", undefined, undefined],
+  ]);
+  assert.equal(none.says, "AMS Access keeps retrying in the background.");
+  // One that has a command keeps it, with the way to use it.
+  const mixed = notice("linux", "", COMMAND);
+  assert.deepEqual(mixed.list, [
+    ["Setting 0", undefined, undefined],
+    ["Setting 1", COMMAND, true],
+  ]);
+  assert.match(mixed.says, /paste its command into Terminal\.$/);
+  // Discarding a record can leave work without a list.
+  assert.doesNotMatch(notice("macos").says, /paste/);
+  assert.match(notice("windows", "").says, /^Some Windows settings could not be restored\./);
+});

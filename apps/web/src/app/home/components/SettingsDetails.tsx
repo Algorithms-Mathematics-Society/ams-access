@@ -254,7 +254,11 @@ const RestoreLockdownCard = memo(function RestoreLockdownCard({
               description={
                 platform === "windows"
                   ? "Some Windows settings could not be restored. Select Try again to retry. Changes made outside AMS Access will not be overwritten."
-                  : "AMS Access keeps retrying in the background. To fix one yourself, paste its command into Terminal."
+                  : `AMS Access keeps retrying in the background.${
+                      unrestored.items.some((item) => item.fix_command)
+                        ? " To fix one yourself, paste its command into Terminal."
+                        : ""
+                    }`
               }
             />
             <List hasDividers aria-label="Settings not yet restored">
@@ -263,16 +267,19 @@ const RestoreLockdownCard = memo(function RestoreLockdownCard({
                   key={item.label + item.fix_command}
                   style={{ paddingInline: 0 }}
                   label={<Text weight="medium">{item.label}</Text>}
+                  // What the last release could not confirm comes without a command.
                   description={
-                    <CodeBlock
-                      code={item.fix_command}
-                      language="plaintext"
-                      hasCopyButton
-                      isWrapped
-                      size="sm"
-                      width="100%"
-                      style={{ userSelect: "text" }}
-                    />
+                    item.fix_command ? (
+                      <CodeBlock
+                        code={item.fix_command}
+                        language="plaintext"
+                        hasCopyButton
+                        isWrapped
+                        size="sm"
+                        width="100%"
+                        style={{ userSelect: "text" }}
+                      />
+                    ) : undefined
                   }
                 />
               ))}

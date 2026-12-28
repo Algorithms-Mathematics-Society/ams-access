@@ -541,6 +541,11 @@ try {
       "document.querySelector('[role=tabpanel]:not([hidden])').innerText.includes('sudo')"
     );
     await capture("restore-error");
+    // A control that could not be restored comes without a command of its own.
+    await recordCheck(
+      "A setting without a command has no box, no Copy and no word about pasting",
+      "(()=>{const rows=[...document.querySelectorAll('[aria-labelledby=settings-recovery-heading] li')];return rows.length>0&&!rows.some(r=>r.querySelector('pre,code,button'))&&!document.body.innerText.includes('paste its command')&&document.body.innerText.includes('AMS Access keeps retrying in the background.')})()"
+    );
     await settings("recovery-pending-other");
     await tab("Permissions");
     await until("document.body.innerText.includes('Discard saved keyboard recovery')");
