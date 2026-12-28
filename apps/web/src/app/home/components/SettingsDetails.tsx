@@ -20,6 +20,7 @@ import {
   releaseRestoreStatus,
 } from "@/lib/release-device-controls";
 import { DiscardKeyboardRecoveryDialog } from "@/components/DiscardKeyboardRecoveryDialog";
+import { deviceStateLabel } from "./readiness-status";
 import type { ReadinessState, SecurityLogLevel, TelemetryQueryState } from "./types";
 
 const groupStyle = { border: 0, borderRadius: "var(--radius-container)", minWidth: 0 };
@@ -41,8 +42,10 @@ function PermissionLine({
         <HStack as="span" gap={2} justify="between" align="center" wrap="wrap">
           <Text weight="medium">{label}</Text>
           <Token
-            label={status === "ok" ? "Ready" : status === "fail" ? "Check access" : "Checking"}
-            color={status === "ok" ? "green" : status === "fail" ? "yellow" : "gray"}
+            label={deviceStateLabel(status, { ok: "Ready", problem: "Check access" })}
+            color={
+              status === "ok" ? "green" : status === "fail" || status === "warn" ? "yellow" : "gray"
+            }
             size="sm"
           />
         </HStack>
@@ -340,9 +343,7 @@ export function SettingsPermissions({
           <List hasDividers density="spacious" aria-label="Device access checks">
             <PermissionLine
               label="Camera"
-              // Home's scan opens the camera, so its warning is a result. It
-              // does not open the microphone.
-              status={readiness.camera === "warn" ? "fail" : readiness.camera}
+              status={readiness.camera}
               description="Used for the camera checks during a proctored contest."
             />
             <PermissionLine

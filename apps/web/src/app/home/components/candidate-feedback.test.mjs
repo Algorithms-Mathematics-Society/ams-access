@@ -5,6 +5,7 @@ import ts from "typescript";
 import { approvalMessage, approvalLabel, acceptedRequestTime } from "./approval-feedback.ts";
 import { deriveContestantReadiness } from "./readiness-context.ts";
 import { fixLabel, readinessFindings } from "./readiness-advisories.ts";
+import * as states from "./readiness-status.ts";
 import { mergeResumeRequestIntoSession } from "./resume-polling.ts";
 
 function extract(path, names, bindings) {
@@ -203,6 +204,7 @@ test("a finished graded contest opens submissions, while a finished practice con
 test("readiness rows expose actual outcome visibly, not only in aria labels", () => {
   const { ReadinessItem } = component("./ReadinessPanel.tsx", {
     "./readiness-advisories": { fixLabel },
+    "./readiness-status": states,
   });
   for (const [status, label] of [
     ["ok", "Passed"],
@@ -219,6 +221,7 @@ test("readiness rows expose actual outcome visibly, not only in aria labels", ()
 test("a failed check that does not keep the student out is a warning, and only that one", () => {
   const { ReadinessItem, ReadinessWidget } = component("./ReadinessPanel.tsx", {
     "./readiness-advisories": { fixLabel, readinessFindings },
+    "./readiness-status": states,
   });
   const says = (props) => {
     const row = ReadinessItem({ label: "Microphone", status: "fail", onResolve() {}, ...props });

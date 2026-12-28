@@ -25,6 +25,27 @@ export function readinessStatusForOutcome(outcome: Outcome): ReadinessStatus {
   return "fail";
 }
 
+export const NOT_VERIFIED = "Not verified on this device";
+
+/**
+ * What a page calls a device in this state.
+ *
+ * Each page has its own words for a result: Home "Passed", Settings "Ready". The
+ * two states without a result read the same everywhere. "Checking..." is only
+ * for a check that still runs: one this machine cannot run, or that nobody has
+ * run yet, says so instead of standing at "Checking..." for ever.
+ */
+export function deviceStateLabel(
+  status: ReadinessStatus,
+  /** `problem` is for "fail" and "warn": the check ran and found something. */
+  words: { ok: string; problem: string }
+): string {
+  if (status === "ok") return words.ok;
+  if (status === "checking") return "Checking...";
+  if (status === "unavailable") return NOT_VERIFIED;
+  return words.problem;
+}
+
 /** Whether the native bridge exists at all. */
 export function hasNativeBridge(globals: unknown = globalThis): boolean {
   return Boolean(

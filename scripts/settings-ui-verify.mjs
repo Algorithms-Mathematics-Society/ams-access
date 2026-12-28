@@ -523,6 +523,17 @@ try {
       )}`
     );
     await capture("restore-success");
+    // No scan opens the microphone, and this student has not tested it.
+    await settings("normal");
+    await tab("Permissions");
+    // Home's own scan may still run for a moment.
+    await until("document.body.innerText.includes('Not verified on this device')", 10000).catch(
+      () => {}
+    );
+    await recordCheck(
+      "A microphone nobody has tested is not called Checking",
+      "(()=>{const l=document.querySelector('[aria-labelledby=settings-permissions-heading]').innerText;return l.includes('Not verified on this device')&&!l.includes('Checking')})()"
+    );
     await settings("restore-error");
     await tab("Permissions");
     await click("Restore system settings");

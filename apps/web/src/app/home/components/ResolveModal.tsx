@@ -11,13 +11,16 @@ import { List, ListItem } from "@astryxdesign/core/List";
 import { Banner } from "@astryxdesign/core/Banner";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { HelpRequestModal } from "@/components/HelpRequestModal";
-import type { TelemetryQueryState } from "./types";
+import { deviceStateLabel } from "./readiness-status";
+import type { ReadinessStatus, TelemetryQueryState } from "./types";
 import { appList, trayHint } from "@/app/session/contest/restricted-apps";
 
 interface ResolveModalProps {
   isOpen: boolean;
   onClose: () => void;
   checkKey: string | null;
+  /** The state of its row on Home. */
+  status?: ReadinessStatus;
   /** The check is a warning here: it does not keep the candidate out. */
   advisory?: boolean;
   /** What Home's scan found, for as long as no later scan has looked. */
@@ -48,11 +51,13 @@ function formatValue(value: unknown, fallback = "Not available") {
 
 function buildFlow(
   checkKey: string,
+  status: ReadinessStatus = "unavailable",
   telemetry?: TelemetryQueryState,
   advisory = false,
   reported: ResolveModalProps["reported"] = null,
   cameraChosen = false
 ): ResolveFlow {
+  const deviceState = (problem: string) => deviceStateLabel(status, { ok: "Passed", problem });
   const processes = telemetry?.processes;
   const network = telemetry?.network;
   const platform = telemetry?.platform;
@@ -127,7 +132,7 @@ function buildFlow(
         primaryLabel: winCamera ? "Open Windows camera settings" : "Open Settings",
         primaryAction: winCamera ? "privacy-camera" : "settings",
         details: [
-          { label: "Device check", value: "Camera failed readiness" },
+          { label: "Device check", value: deviceState("Camera failed readiness") },
           { label: "Latest scan", value: lastScanned },
           {
             label: "Suggested fix",
@@ -156,7 +161,7 @@ function buildFlow(
         primaryLabel: winMic ? "Open Windows microphone settings" : "Open Settings",
         primaryAction: winMic ? "privacy-microphone" : "settings",
         details: [
-          { label: "Device check", value: "Microphone failed readiness" },
+          { label: "Device check", value: deviceState("Microphone failed readiness") },
           { label: "Latest scan", value: lastScanned },
           { label: "Suggested fix", value: "Permission, mute, or missing input device" },
         ],
@@ -174,7 +179,6 @@ function buildFlow(
         primaryLabel: "Run network check again",
         primaryAction: "retry",
         details: [
-          { label: "Connectivity", value: "Disabled for now" },
           { label: "Reachable", value: formatValue(network?.reachable, "Unknown") },
           {
             label: "Latency",
@@ -294,6 +298,7 @@ export function ResolveModal({
   isOpen,
   onClose,
   checkKey,
+  status,
   advisory,
   reported,
   cameraChosen,
@@ -309,8 +314,9 @@ export function ResolveModal({
   const [checked, setChecked] = useState<{ passed: boolean; text: string } | null>(null);
   const c = getThemeColors(theme);
   const flow = useMemo(
-    () => (checkKey ? buildFlow(checkKey, telemetry, advisory, reported, cameraChosen) : null),
-    [checkKey, telemetry, advisory, reported, cameraChosen]
+    () =>
+      checkKey ? buildFlow(checkKey, status, telemetry, advisory, reported, cameraChosen) : null,
+    [checkKey, status, telemetry, advisory, reported, cameraChosen]
   );
 
   if (!isOpen || !checkKey || !flow) return null;

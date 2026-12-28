@@ -1111,6 +1111,7 @@ export default function HomePage() {
           isOpen={true}
           onClose={() => setActiveResolveModal(null)}
           checkKey={activeResolveModal}
+          status={readiness[activeResolveModal as keyof ReadinessState]}
           advisory={!blocks(activeResolveModal)}
           reported={reported}
           cameraChosen={cameraSession.preferredVideoDevice() !== null}

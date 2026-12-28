@@ -7,7 +7,7 @@ import ts from "typescript";
 import * as blocking from "./readiness-blocking.ts";
 import * as advisories from "./readiness-advisories.ts";
 import { deriveContestantReadiness } from "./readiness-context.ts";
-import { readinessStatusForOutcome } from "./readiness-status.ts";
+import * as states from "./readiness-status.ts";
 
 // Written by core-rs itself, see policy-parity.test.mjs in @ams/api-client.
 const rules = JSON.parse(
@@ -76,6 +76,7 @@ function component(path, useState = firstState) {
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "./readiness-advisories": advisories,
     "./readiness-blocking": blocking,
+    "./readiness-status": states,
     "./utils": {
       readinessCheckCopy: (kind) => ({ label: `label of ${kind}`, fail: "Failed" }),
       getThemeColors: () => ({}),
@@ -110,7 +111,7 @@ function home(platform, made, later = {}) {
   const readiness = Object.fromEntries(
     Object.entries(blocking.CHECK_KINDS).map(([key, kind]) => [
       key,
-      readinessStatusForOutcome(made.checks.find((check) => check.kind === kind).outcome),
+      states.readinessStatusForOutcome(made.checks.find((check) => check.kind === kind).outcome),
     ])
   );
   Object.assign(readiness, later);
@@ -432,7 +433,7 @@ test("only a finding without a guide gets Check again", () => {
   const buttons = (found) => {
     const made = report("windows", found);
     const status = (kind) =>
-      readinessStatusForOutcome(made.checks.find((check) => check.kind === kind).outcome);
+      states.readinessStatusForOutcome(made.checks.find((check) => check.kind === kind).outcome);
     return nodes(
       ReadinessWidget({
         readiness: { restrictedApps: status("restricted_apps") },
@@ -566,6 +567,31 @@ test("the guide knows what the first scan found, before any scan of Settings", (
   assert.equal(guide({}).Status, "Unknown");
 });
 
+// Home opens this guide for a microphone that nobody has tested yet.
+test("the guide does not call a device failed that nobody has checked", () => {
+  const { ResolveModal } = component("./ResolveModal.tsx");
+  const guide = (checkKey, status) =>
+    Object.fromEntries(
+      nodes(ResolveModal({ isOpen: true, onClose() {}, checkKey, status, theme: "light" }))
+        .filter((node) => node.type === "MetadataListItem")
+        .map(({ props: item }) => [item.label, item.children.props.children])
+    );
+  for (const [key, failed] of [
+    ["mic", "Microphone failed readiness"],
+    ["camera", "Camera failed readiness"],
+  ]) {
+    assert.equal(guide(key, "unavailable")["Device check"], "Not verified on this device");
+    assert.equal(guide(key, "warn")["Device check"], failed);
+    assert.equal(guide(key, "fail")["Device check"], failed);
+    assert.equal(guide(key, "ok")["Device check"], "Passed");
+  }
+  // The connection is measured since ce22cbb3, so no guide may say it is not.
+  const network = Object.values(guide("network", "warn"));
+  assert.ok(network.length > 0 && !network.some((value) => /disabled/i.test(value)));
+  const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
+  assert.match(page, /<ResolveModal\s(?:(?!\/>)[^])*?\sstatus=\{readiness\[/);
+});
+
 /** The Device page beside what Home shows. */
 function device({ readiness, fixes }, telemetry = {}) {
   const { DiagnosticsPanel } = component("./DiagnosticsPanel.tsx");
@@ -652,7 +678,7 @@ test("the Device page and Settings do not say less than Home about the camera", 
   const { all, title, open } = device(home("windows", report("windows", NO_CAMERA)));
   assert.deepEqual([title, open], ["1 item needs attention", ["Camera access"]]);
   const linux = device(home("linux", report("linux", NO_CAMERA)));
-  assert.equal(linux.rows.find((row) => row.label === "Camera access").token, "Not available");
+  assert.deepEqual([linux.title, linux.open], ["1 item needs attention", ["Camera access"]]);
   // The exported file keeps what was measured.
   let file;
   const real = [globalThis.Blob, globalThis.document, URL.createObjectURL];
@@ -672,15 +698,65 @@ test("the Device page and Settings do not say less than Home about the camera", 
   const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
   assert.match(page, /<DiagnosticsPanel\s(?:(?!\/>)[^])*?\sfixes=\{fixes\}/);
   assert.match(page, /<ResolveModal\s(?:(?!\/>)[^])*?\sreported=\{reported\}/);
+  assert.equal(permission("camera", "warn"), "Check access");
+});
+
+/** What Settings, Permissions says about a device in this state. */
+function permission(device, status) {
   const { SettingsPermissions } = component("./SettingsDetails.tsx");
   const line = nodes(
-    SettingsPermissions({ readiness: { camera: "warn", mic: "warn" }, platform: "windows" })
-  ).filter((node) => typeof node.type === "function" && node.props.label);
-  const token = (label) => {
-    const { type, props } = line.find((node) => node.props.label === label);
-    return nodes(type(props).props.label).find((node) => node.type === "Token").props.label;
-  };
-  assert.equal(token("Camera"), "Check access");
-  // Home's scan does not open the microphone.
-  assert.equal(token("Microphone"), "Checking");
+    SettingsPermissions({
+      readiness: { camera: "ok", mic: "ok", [device]: status },
+      platform: "windows",
+    })
+  ).find(
+    (node) =>
+      typeof node.type === "function" &&
+      node.props.label === (device === "mic" ? "Microphone" : "Camera")
+  );
+  return nodes(line.type(line.props).props.label).find((node) => node.type === "Token").props.label;
+}
+
+// Home's scan does not open the microphone, so it stays "unavailable" until the
+// student tests it. Settings and the Device page called that "Checking", for ever.
+test("a device nobody has checked is not called Checking on any page", () => {
+  const { ReadinessItem } = component("./ReadinessPanel.tsx");
+  const onHome = (status) =>
+    nodes(ReadinessItem({ label: "Microphone", status }).props.description)[0].props.children;
+  const NO_RESULT = "Not verified on this device";
+  for (const [key, label, row] of [
+    ["mic", "Microphone", "Microphone access"],
+    ["camera", "Camera", "Camera access"],
+  ]) {
+    const page = (status, telemetry) => {
+      const shown = device({ readiness: { [key]: status }, fixes: [] }, telemetry);
+      return { title: shown.title, token: shown.rows.find((item) => item.label === row).token };
+    };
+    assert.equal(onHome("unavailable"), NO_RESULT, label);
+    assert.equal(permission(key, "unavailable"), NO_RESULT, label);
+    assert.deepEqual(page("unavailable"), {
+      title: "Some checks are not available yet",
+      token: NO_RESULT,
+    });
+    // The device scan opens neither of them.
+    assert.equal(page("unavailable", { isLoading: true }).token, NO_RESULT, label);
+    // While a check runs, and only then.
+    assert.equal(onHome("checking"), "Checking...");
+    assert.equal(permission(key, "checking"), "Checking...");
+    assert.equal(page("checking").token, "Checking...");
+    // A result is never lost in one of the two.
+    for (const status of ["warn", "fail"]) {
+      assert.equal(permission(key, status), "Check access", `${label} ${status}`);
+      assert.equal(page(status).token, "Needs attention", `${label} ${status}`);
+    }
+    assert.equal(permission(key, "ok"), "Ready");
+    assert.equal(page("ok").token, "Ready");
+  }
+  // A check of the scan itself has no result yet, and one is on the way.
+  const apps = (telemetry) =>
+    device({ readiness: {}, fixes: [] }, { processes: null, ...telemetry }).rows.find(
+      (item) => item.label === "Restricted apps"
+    ).token;
+  assert.equal(apps({ isLoading: true }), "Checking...");
+  assert.equal(apps({}), "Not available");
 });

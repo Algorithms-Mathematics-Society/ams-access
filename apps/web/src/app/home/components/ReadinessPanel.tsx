@@ -14,6 +14,7 @@ import type { ReadinessReport } from "@ams/api-client";
 import { readinessCheckCopy } from "./utils";
 import { fixLabel, readinessFindings } from "./readiness-advisories";
 import { CHECK_KINDS } from "./readiness-blocking";
+import { deviceStateLabel, NOT_VERIFIED } from "./readiness-status";
 import type { ReadinessState, ReadinessStatus, ContestantReadinessContext } from "./types";
 
 const checks = [
@@ -189,7 +190,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
                     description={
                       check.detail ||
                       (check.outcome === "unknown"
-                        ? "Not verified on this device"
+                        ? NOT_VERIFIED
                         : readinessCheckCopy(check.kind).fail)
                     }
                     aria-label={open ? `Resolve ${label.toLowerCase()}: Warning` : undefined}
@@ -318,19 +319,13 @@ export const ReadinessItem = memo(function ReadinessItem({
 }) {
   // Advisory rows open the same guide: they do not block entry, but the
   // candidate still needs a way to see what was found and to fix it.
-  // "Checking..." is only for a scan still running. A check this machine
-  // cannot run says so instead of sitting at "Checking..." for ever with the
-  // real failure visible in the log underneath it.
-  const statusLabel =
-    status === "ok"
-      ? "Passed"
-      : status === "fail" && blocks
+  const statusLabel = deviceStateLabel(status, {
+    ok: "Passed",
+    problem:
+      status === "fail" && blocks
         ? fixLabel(contestDecides)
-        : status === "fail" || status === "warn"
-          ? "Warning: review contest requirements"
-          : status === "unavailable"
-            ? "Not verified on this device"
-            : "Checking...";
+        : "Warning: review contest requirements",
+  });
   const canResolve =
     (status === "fail" || status === "warn" || status === "unavailable") && !!onResolve;
   return (

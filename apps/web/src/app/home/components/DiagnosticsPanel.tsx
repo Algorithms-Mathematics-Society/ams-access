@@ -14,8 +14,12 @@ import { Token } from "@astryxdesign/core/Token";
 import { useAppVersion } from "@/lib/use-app-version";
 import type { CheckKind } from "@ams/api-client";
 import { fixLabel, type ReadinessFix } from "./readiness-advisories";
+import { deviceStateLabel } from "./readiness-status";
 import type { ReadinessState, ReadinessStatus, TelemetryQueryState } from "./types";
 import { readinessCheckCopy } from "./utils";
+
+const foundProblem = (status: ReadinessStatus | "unknown") =>
+  status === "fail" || status === "warn";
 
 export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   readiness,
@@ -67,8 +71,8 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   }
 
   // `unknown` here means "no native result reached this panel at all", which
-  // is distinct from the report's own `unavailable` ("this machine cannot run
-  // the probe"). Both render the same way; only the first is this panel's.
+  // is distinct from `unavailable`: nobody has checked the device yet, or this
+  // machine cannot run the probe. Only the first can end with a device scan.
   const measured: {
     kind: CheckKind | "startup_integrity";
     label: string;
@@ -143,6 +147,14 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
     ),
   ];
 
+  const stateLabel = (status: ReadinessStatus | "unknown") =>
+    status === "unknown" && !checkingNetwork
+      ? "Not available"
+      : deviceStateLabel(status === "unknown" ? "checking" : status, {
+          ok: "Ready",
+          problem: "Needs attention",
+        });
+
   const copySupportSummary = useCallback(() => {
     setCopyError(null);
     if (!navigator.clipboard?.writeText) {
@@ -156,8 +168,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
       `Platform: ${platformInfo ? `${platformInfo.os} ${platformInfo.arch}` : "unknown"}`,
       `Network quality: ${networkQuality}${latency !== null ? ` (${latency}ms latency` : ""}${jitter !== null ? `, ${jitter}ms jitter)` : latency !== null ? ")" : ""}`,
       ...rows.map(
-        (row) =>
-          `${row.label}: ${row.status === "ok" ? "Ready" : row.status === "fail" ? "Needs attention" : row.status === "checking" ? "Checking" : "Not available"}. ${row.detail}`
+        (row) => `${row.label}: ${stateLabel(row.status).replace(/\.+$/, "")}. ${row.detail}`
       ),
       "",
       `Client version: ${appVersion ?? "Not available"}`,
@@ -182,6 +193,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
         setCopyError("Clipboard access was denied. Export the diagnostic report instead.");
       });
   }, [
+    checkingNetwork,
     platformInfo,
     networkQuality,
     latency,
@@ -236,9 +248,9 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
   }
 
   const attentionCount =
-    rows.filter((row) => row.status === "fail").length + (network && !network.reachable ? 1 : 0);
+    rows.filter((row) => foundProblem(row.status)).length + (network && !network.reachable ? 1 : 0);
   const pendingCount = rows.filter(
-    (row) => row.status === "unknown" || row.status === "checking"
+    (row) => row.status !== "ok" && !foundProblem(row.status)
   ).length;
   const snapshotTitle = checkingNetwork
     ? "Updating your device snapshot"
@@ -333,17 +345,9 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
                     <Text weight="medium">{row.label}</Text>
                     <Token
                       size="sm"
-                      label={
-                        row.status === "ok"
-                          ? "Ready"
-                          : row.status === "fail"
-                            ? "Needs attention"
-                            : checkingNetwork || row.status === "checking"
-                              ? "Checking"
-                              : "Not available"
-                      }
+                      label={stateLabel(row.status)}
                       color={
-                        row.status === "ok" ? "green" : row.status === "fail" ? "yellow" : "gray"
+                        row.status === "ok" ? "green" : foundProblem(row.status) ? "yellow" : "gray"
                       }
                     />
                   </HStack>
