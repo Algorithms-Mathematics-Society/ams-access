@@ -422,6 +422,7 @@ test("actual hardware-tab effect releases microphone resources", async (t) => {
   }).outputText;
 
   const micOpeningRef = { current: true };
+  const micActive = [];
   const effect = new Function(
     "activeTab",
     "cameraRequestOwner",
@@ -445,7 +446,7 @@ test("actual hardware-tab effect releases microphone resources", async (t) => {
     micOpeningRef,
     () => {},
     () => {},
-    () => {},
+    (value) => micActive.push(value),
     () => {},
     () => {},
     () => {},
@@ -460,6 +461,9 @@ test("actual hardware-tab effect releases microphone resources", async (t) => {
   assert.equal(stopped, 1);
   assert.equal(closed, 1);
   assert.equal(micOpeningRef.current, false);
+  // So no other page of Settings needs a bar that says it runs.
+  assert.deepEqual(micActive, [false]);
+  assert.doesNotMatch(componentSource, /Microphone is running|Manage microphone/);
 });
 
 test("missing mediaDevices produces an unavailable report rather than an unhandled rejection", async (t) => {

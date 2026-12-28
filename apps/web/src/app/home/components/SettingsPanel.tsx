@@ -10,7 +10,6 @@ import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList"
 import { Selector } from "@astryxdesign/core/Selector";
 import { Slider } from "@astryxdesign/core/Slider";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
-import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
@@ -446,25 +445,6 @@ export const SettingsPanel = memo(function SettingsPanel({
         ))}
       </TabList>
 
-      {micActive && activeTab !== "hardware" && (
-        <HStack gap={3} wrap="wrap" justify="between" align="center">
-          <HStack gap={2} align="center" role="status">
-            <StatusDot variant="success" label="Microphone is running" />
-            <Text type="supporting">Microphone is running</Text>
-          </HStack>
-          <Button
-            label="Manage microphone"
-            variant="secondary"
-            onClick={() => {
-              setActiveTab("hardware");
-              requestAnimationFrame(() =>
-                document.getElementById("settings-microphone-control")?.focus()
-              );
-            }}
-          />
-        </HStack>
-      )}
-
       {settingsTabs.map((tab) => (
         <VStack
           key={tab.value}
@@ -716,7 +696,6 @@ export const SettingsPanel = memo(function SettingsPanel({
                     )}
                     <HStack style={{ marginTop: "auto" }}>
                       <Button
-                        id="settings-microphone-control"
                         label={
                           micActive
                             ? "Stop microphone"
