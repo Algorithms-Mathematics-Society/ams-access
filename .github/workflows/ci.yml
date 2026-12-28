@@ -342,6 +342,14 @@ jobs:
           node scripts/question-rail-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
           QUESTION_RAIL_BROWSER=webkit node scripts/question-rail-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
 
+      # Nothing cut, covered or unreadable at 1366x768, 1024x640 and 911x512, dark and light.
+      - name: Look at the student's screens in small windows
+        run: |
+          export LAYOUT_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/layout"
+          node scripts/layout-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          export LAYOUT_BROWSER=webkit LAYOUT_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/layout-webkit"
+          node scripts/layout-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+
       - name: Stop the static server
         if: always()
         run: |

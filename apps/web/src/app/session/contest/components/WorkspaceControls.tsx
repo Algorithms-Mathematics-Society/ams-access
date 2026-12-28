@@ -77,7 +77,7 @@ export function WorkspaceControls({
             left: `clamp(var(--spacing-4), ${trigger.current?.getBoundingClientRect().left ?? 0}px, calc(100vw - var(--spacing-10) * 6 - var(--spacing-4)))`,
             maxHeight: `calc(100dvh - ${trigger.current?.getBoundingClientRect().bottom ?? 0}px - var(--spacing-6))`,
             overflowY: "auto",
-            zIndex: 30,
+            zIndex: "var(--layer-panel)",
             width: "calc(var(--spacing-10) * 6)",
             maxWidth: "calc(100vw - var(--spacing-8))",
             border: "var(--border-width) solid var(--color-border)",

@@ -2,10 +2,11 @@
 
 import type { CSSProperties } from "react";
 import { useRouter } from "next/navigation";
+import { Button } from "@astryxdesign/core/Button";
 import { exitToHome } from "@/lib/exit-to-home";
 
 // Shared with error.tsx and global-error.tsx, which can show without the theme:
-// hence the system colours. Plain markup keeps all inside the screen size budget.
+// hence the system colours and the values beside the tokens.
 export const stuckScreenStyle: CSSProperties = {
   minHeight: "100vh",
   background: "var(--surface-0, Canvas)",
@@ -14,23 +15,21 @@ export const stuckScreenStyle: CSSProperties = {
   flexDirection: "column",
   alignItems: "center",
   justifyContent: "center",
-  gap: 16,
-  padding: 24,
+  gap: "var(--spacing-4, 1rem)",
+  padding: "var(--spacing-6, 1.5rem)",
   textAlign: "center",
-  fontFamily: "system-ui, sans-serif",
+  fontFamily: "var(--font-sans, system-ui, sans-serif)",
 };
 
 export default function NotFound() {
   const router = useRouter();
   return (
     <main style={stuckScreenStyle}>
-      <h1 style={{ fontSize: 20, margin: 0 }}>Page not found</h1>
+      <h1 style={{ fontSize: "var(--font-size-xl)", margin: 0 }}>Page not found</h1>
       <p style={{ margin: 0, color: "var(--text-soft)" }}>
         This screen does not exist. Going home puts your settings back first.
       </p>
-      <button onClick={() => void exitToHome(router)} className="results-btn results-btn-primary">
-        Back to Home
-      </button>
+      <Button label="Back to Home" variant="primary" onClick={() => void exitToHome(router)} />
     </main>
   );
 }

@@ -132,7 +132,7 @@ export function livePage(stubs = {}) {
       const inside = Object.entries(props).filter(([, one]) => list(one).some((it) => it.type));
       const drawn = inside.map(([name, one]) => [name, expand(one, `${here}.${name}`, seen)]);
       const { children = props.children, ...beside } = Object.fromEntries(drawn);
-      return { type, props: { ...props, children: [Object.values(beside), children] } };
+      return { type, key, props: { ...props, children: [Object.values(beside), children] } };
     }
     const id = `${here}<${type.name}>`;
     const instance = instances.get(id) ?? { type, slots: [] };
@@ -195,6 +195,8 @@ export function livePage(stubs = {}) {
     }
   }
   return {
+    /** The page itself, as the components see it. */
+    document: page,
     load: (file) => load(new URL(file, SRC)),
     react,
     jsx,

@@ -73,10 +73,11 @@ export function Stage1_Fullscreen({ onPass, onWarn }: { onPass(): void; onWarn()
 
   return (
     <VStack gap={6} width="100%">
-      <StageHeader label="Secure full-screen" />
-      <Text color="secondary">
-        We’re preparing your contest window so you can focus on your work.
-      </Text>
+      <StageHeader label="Secure full-screen">
+        <Text color="secondary">
+          We’re preparing your contest window so you can focus on your work.
+        </Text>
+      </StageHeader>
       <MetadataList>
         <MetadataListItem label="Window mode">
           {!done ? "Switching to full-screen" : engaged ? "Full-screen" : "Not confirmed"}

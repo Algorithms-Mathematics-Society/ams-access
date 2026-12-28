@@ -19,15 +19,15 @@ export function ErrorScreen({ error, fetchResults, router }: ErrorScreenProps) {
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "center",
-        gap: 16,
-        fontFamily: "system-ui, sans-serif",
+        gap: "var(--spacing-4)",
+        fontFamily: "var(--font-sans)",
       }}
     >
       <div
         style={{
           display: "flex",
           alignItems: "center",
-          gap: 10,
+          gap: "var(--spacing-2)",
           animation: "slideDown var(--transition-slow) both",
         }}
       >
@@ -41,7 +41,9 @@ export function ErrorScreen({ error, fetchResults, router }: ErrorScreenProps) {
             strokeLinejoin="round"
           />
         </svg>
-        <span style={{ fontSize: 15, color: "var(--theme-error-text)" }}>{error}</span>
+        <span style={{ fontSize: "var(--font-size-base)", color: "var(--theme-error-text)" }}>
+          {error}
+        </span>
       </div>
       <Button label="Retry" variant="primary" onClick={() => void fetchResults()} />
       <Button label="Back to Home" variant="secondary" onClick={() => void exitToHome(router)} />

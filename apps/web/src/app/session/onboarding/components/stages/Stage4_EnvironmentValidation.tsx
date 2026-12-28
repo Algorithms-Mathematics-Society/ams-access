@@ -115,10 +115,11 @@ export function Stage4_EnvironmentValidation({
 
   return (
     <VStack gap={6} width="100%">
-      <StageHeader label="Setup verification" />
-      <Text color="secondary">
-        We’re confirming your window {readsKeyboard && "and keyboard "}settings before continuing.
-      </Text>
+      <StageHeader label="Setup verification">
+        <Text color="secondary">
+          We’re confirming your window {readsKeyboard && "and keyboard "}settings before continuing.
+        </Text>
+      </StageHeader>
       <VStack gap={2}>
         {checks.map((c) => (
           <CheckLine key={c.label} label={c.label} status={c.status} />

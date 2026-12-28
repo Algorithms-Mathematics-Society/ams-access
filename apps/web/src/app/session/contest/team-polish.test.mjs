@@ -202,6 +202,20 @@ test("a part card names its part, its holder and its authored summary as text", 
   assert.match(flat(old), /P1/);
   assert.match(flat(old), /Alice/);
 
+  // A long name ends inside its card: it is cut there, and has the whole name to show.
+  const holder = "Venkatanarasimharajuvaripeta Subramaniam";
+  const nameOf = (card) =>
+    card.props.children[0].props.children.find((n) => n?.props?.variant).props;
+  const badge = nameOf(render({ holder }));
+  assert.equal(badge.style.minWidth, 0, "the badge may become narrower than the name");
+  assert.equal(badge.label.props.title, holder);
+  assert.equal(badge.label.props.children, holder);
+  const { overflow, textOverflow, whiteSpace, minWidth } = badge.label.props.style;
+  assert.deepEqual(
+    [overflow, textOverflow, whiteSpace, minWidth],
+    ["hidden", "ellipsis", "nowrap", 0]
+  );
+
   const title = "VeryLongUnbrokenAuthoredTitle".repeat(8);
   const summary = "<b>Authored text, not HTML</b>";
   const next = render({ title, summary });
@@ -214,7 +228,9 @@ test("a part card names its part, its holder and its authored summary as text", 
   const open = render({ holder: null });
   assert.equal(open.props["data-state"], "open");
   assert.match(open.props["aria-label"], /^Claim part 1$/);
+  assert.equal(nameOf(open).label, "Open");
   const own = render({ holder: "You", holder_is_me: true });
+  assert.equal(nameOf(own).label, "Yours");
   assert.equal(own.props["data-state"], "mine");
   assert.match(own.props["aria-label"], /^Release part 1$/);
   assert.equal(own.props["aria-pressed"], true);

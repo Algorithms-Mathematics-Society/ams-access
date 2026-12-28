@@ -915,18 +915,17 @@ export default function EditorPane({
           aria-live="polite"
           style={{
             position: "absolute",
-            top: "10px",
+            top: "var(--spacing-2)",
             left: "50%",
             transform: "translateX(-50%)",
-            zIndex: 20,
-            padding: "8px 14px",
-            borderRadius: "8px",
-            background: "rgba(15,15,15,0.96)",
-            border: "1px solid rgb(var(--accent-rgb) / 0.4)",
-            color: "#e2e8f0",
-            fontSize: "12px",
-            fontFamily: "Inter, system-ui, sans-serif",
-            boxShadow: "0 6px 20px rgba(0,0,0,0.45)",
+            zIndex: 9,
+            padding: "var(--spacing-2) var(--spacing-3)",
+            borderRadius: "var(--radius-container)",
+            background: "var(--color-background-popover)",
+            border: "var(--border-width) solid var(--color-border)",
+            color: "var(--color-text-primary)",
+            fontSize: "var(--font-size-sm)",
+            boxShadow: "var(--shadow-high)",
             pointerEvents: "none",
             // Bounded by the editor pane and wrapped, so a longer notice (the
             // format refusal) never runs past the window (V29).

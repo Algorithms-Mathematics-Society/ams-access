@@ -104,7 +104,7 @@ test("cached data plus failed refresh and search miss keeps stale notice and Cle
   });
   assert.equal(nodes.find((n) => n.type === "Banner").props.title, "Refresh failed");
   assert.match(nodes.find((n) => n.type === "Banner").props.description, /last available/);
-  const empty = nodes.find((n) => n.type === "EmptyState");
+  const empty = nodes.find((n) => n.type === "ListEmpty");
   assert.equal(empty.props.title, "No matching contests");
   empty.props.actions.props.onClick();
   assert.equal(search, "");
@@ -115,7 +115,7 @@ test("cached matches remain visible with stale notice", () => {
   assert.ok(nodes.some((n) => n.type === "ActiveContestCard"));
   assert.ok(nodes.some((n) => n.type === "Banner"));
   assert.equal(
-    nodes.some((n) => n.type === "EmptyState"),
+    nodes.some((n) => n.type === "ListEmpty"),
     false
   );
 });
@@ -123,14 +123,14 @@ test("source without data plus error shows unavailable, not a search miss", () =
   const nodes = render({ error: "Refresh failed", searchQuery: "nothing" });
   assert.equal(nodes.find((n) => n.type === "Banner").props.title, "Contests unavailable");
   assert.equal(
-    nodes.some((n) => n.type === "EmptyState"),
+    nodes.some((n) => n.type === "ListEmpty"),
     false
   );
 });
 test("successful empty source and ordinary search miss retain distinct empty states", () => {
-  assert.equal(render().find((n) => n.type === "EmptyState").props.title, "No contests yet");
+  assert.equal(render().find((n) => n.type === "ListEmpty").props.title, "No contests yet");
   assert.equal(
-    render({ contests, searchQuery: "nothing" }).find((n) => n.type === "EmptyState").props.title,
+    render({ contests, searchQuery: "nothing" }).find((n) => n.type === "ListEmpty").props.title,
     "No matching contests"
   );
 });

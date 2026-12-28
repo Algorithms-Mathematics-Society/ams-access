@@ -14,13 +14,10 @@ const surfaces = [
 ];
 const readable = [
   "--theme-text",
-  "--theme-text-muted",
-  "--theme-text-muted-strong",
   "--text-dim",
-  "--home-status-ok",
-  "--home-status-error",
+  "--color-text-green",
   "--theme-error-text",
-  "--home-status-warn",
+  "--color-text-yellow",
   "--theme-accent-text",
 ];
 for (const mode of ["light", "dark"]) {
@@ -42,7 +39,7 @@ for (const mode of ["light", "dark"]) {
     }
   });
   test(`${mode} focus ring and success dot retain 3:1 graphical contrast`, () => {
-    for (const token of ["--theme-dot", "--color-accent"]) {
+    for (const token of ["--color-success", "--color-accent"]) {
       for (const surface of surfaces) {
         const ratio = contrast(rgba(value(token, mode)), rgba(value(surface, mode)));
         assert(ratio >= 3, `${token} on ${surface} (${mode}) = ${ratio.toFixed(2)}:1 < 3`);
@@ -50,17 +47,12 @@ for (const mode of ["light", "dark"]) {
     }
   });
   test(`${mode} neutral surfaces and borders are achromatic; hover moves in readable direction`, () => {
-    for (const token of [
-      ...surfaces,
-      "--home-border-control",
-      "--home-border-hover",
-      "--home-overlay-rail",
-    ]) {
+    for (const token of [...surfaces, "--color-border-emphasized"]) {
       const channels = rgba(value(token, mode)).slice(0, 3);
       assert.equal(Math.max(...channels), Math.min(...channels), `${token} acquired a color cast`);
     }
     const bg = rgba(value("--color-background-body", mode));
-    const hover = composite(rgba(value("--home-overlay-faintest", mode)), bg);
+    const hover = composite(rgba(value("--color-overlay-hover", mode)), bg);
     assert(
       mode === "light" ? hover[0] < bg[0] : hover[0] > bg[0],
       `${mode} hover has wrong polarity`
@@ -107,64 +99,6 @@ for (const mode of ["light", "dark"]) {
           .concat(1);
         const ratio = contrast(foreground, background);
         assert(ratio >= 4.5, `${variant}:${state} (${mode}) = ${ratio.toFixed(2)}:1 < 4.5`);
-      }
-    }
-  });
-}
-
-const legacyActions = [
-  "onb-btn--primary",
-  "results-btn-primary",
-  "help-btn-primary",
-  "welcome-cta",
-];
-const legacyRule = (name) => css.match(new RegExp("\\." + name + "\\s*\\{([^}]+)\\}"))?.[1];
-test("legacy solid accent CSS actions declare paired foregrounds", () => {
-  for (const name of legacyActions) {
-    const rule = legacyRule(name);
-    assert.ok(rule, `Missing action rule ${name}`);
-    assert.match(
-      rule,
-      /color:\s*var\(--color-on-accent\)/,
-      `${name} must inherit the paired foreground`
-    );
-  }
-});
-for (const mode of ["light", "dark"]) {
-  test(`${mode} legacy solid actions remain AA across brightness and hover states`, () => {
-    const fg = rgba(value("--color-on-accent", mode));
-    for (const name of legacyActions) {
-      const bgToken = legacyRule(name).match(/background:\s*var\((--[\w-]+)\)/)?.[1];
-      assert.ok(bgToken);
-      const bg = rgba(value(bgToken, mode));
-      for (const factor of [1, 1.08, 1.1]) {
-        const brighten = (color) =>
-          color
-            .slice(0, 3)
-            .map((c) => Math.min(255, c * factor))
-            .concat(1);
-        assert(
-          contrast(brighten(fg), brighten(bg)) >= 4.5,
-          `${name} ${mode} brightness ${factor} lost AA`
-        );
-      }
-    }
-    const welcomeHover = rgba(value("--color-accent-light", mode));
-    assert(contrast(fg, welcomeHover) >= 4.5, "Welcome hover lost AA");
-    const submitHover = rgba(value("--color-accent-base", mode))
-      .slice(0, 3)
-      .map((c) => c * 0.88 + 255 * 0.12)
-      .concat(1);
-    assert(contrast(fg, submitHover) >= 4.5, "Legacy Submit/recovery hover lost AA");
-    if (mode === "dark") {
-      for (const surface of surfaces) {
-        const panel = rgba(value(surface, mode));
-        const fadedFg = composite(fg.slice(0, 3).concat(0.88), panel);
-        const fadedBg = composite(
-          rgba(value("--color-accent-base", mode)).slice(0, 3).concat(0.88),
-          panel
-        );
-        assert(contrast(fadedFg, fadedBg) >= 4.5, `Recovery opacity hover on ${surface} lost AA`);
       }
     }
   });

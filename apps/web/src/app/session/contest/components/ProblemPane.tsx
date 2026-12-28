@@ -4,6 +4,7 @@ import {
   type Dispatch,
   type SetStateAction,
   type MouseEvent as ReactMouseEvent,
+  type Ref,
 } from "react";
 import { copyFromProblem } from "../clipboard-provenance";
 import { HStack, VStack, StackItem } from "@astryxdesign/core/Stack";
@@ -37,6 +38,8 @@ export interface ProblemPaneProps {
   penaltyMinutes?: number | null;
   /** Some of this problem's images are still on their way. */
   imagesPending?: boolean;
+  /** Below the part that scrolls: where the room's notices stand. */
+  footRef?: Ref<HTMLDivElement>;
 }
 
 export const ProblemPane = memo(function ProblemPane({
@@ -54,6 +57,7 @@ export const ProblemPane = memo(function ProblemPane({
   rulesConfirmed,
   penaltyMinutes,
   imagesPending = false,
+  footRef,
 }: ProblemPaneProps) {
   // One object for one text: React builds the statement again for a new object.
   const statementHtml = useMemo(() => ({ __html: problemBodyHtml }), [problemBodyHtml]);
@@ -225,6 +229,7 @@ export const ProblemPane = memo(function ProblemPane({
             ))}
         </VStack>
       </StackItem>
+      <VStack ref={footRef} gap={0} style={{ flexShrink: 0 }} />
     </VStack>
   );
 });

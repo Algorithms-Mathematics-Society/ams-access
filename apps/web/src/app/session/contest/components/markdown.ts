@@ -229,7 +229,9 @@ export function parseDescription(
   html = html
     .replace(/\uE000C(\d+)\uE001/g, (_m, n: string) => codeFragments[Number(n)] ?? "")
     .replace(/\uE000M(\d+)\uE001/g, (_m, n: string) => mathFragments[Number(n)] ?? "")
-    .replaceAll(DOLLAR_TOKEN, () => "$");
+    .replaceAll(DOLLAR_TOKEN, () => "$")
+    // A style sheet reads the type "A" and the type "a" as the same.
+    .replace(/<ol(?=[^>]* type="[AI]")/g, '<ol class="pb-capitals"');
 
   return clean(html);
 }

@@ -175,13 +175,12 @@ export function Stage9_PresenceVerification({
 
   return (
     <VStack gap={5} width="100%">
-      <VStack gap={2}>
-        <StageHeader label="Check your presence" />
+      <StageHeader label="Check your presence">
         <Text color="secondary">
           Stay in view while we take a few brief samples. Keep your face visible and look toward the
           camera.
         </Text>
-      </VStack>
+      </StageHeader>
 
       <VStack
         width="100%"

@@ -25,7 +25,7 @@ import {
   type DiagnosticNavigation,
 } from "./compiler-diagnostics";
 import { ContestOverlay } from "./components/ContestOverlay";
-import { FaceToast } from "./room/FaceToast";
+import { type RoomNotice, RoomNotices } from "./room/RoomNotices";
 import { FinishReceipt } from "./room/FinishReceipt";
 import { IncidentReport } from "./room/IncidentReport";
 import { LeaveDialog } from "./room/LeaveDialog";
@@ -197,7 +197,6 @@ import { teamRoundUnresolved, teamRoundWaitCopy } from "./team-entry-view";
 import { finishLockNotice } from "./finish-lock";
 import { escapeReachesPage, watchDialogEscape } from "./escape-ownership";
 import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay";
-import { KioskBanner } from "./components/KioskBanner";
 import { FooterTrustStrip as FooterTrustStripView } from "./components/FooterTrustStrip";
 import { footerCameraStatus } from "./camera-status";
 import { createFocusLeave, type NativeWord } from "./focus-leave";
@@ -1150,6 +1149,7 @@ export default function ContestPageClient() {
   // of it: swapping it in would unmount the editor, and an unmounted
   // CodeMirror is unsaved code waiting to be lost.
   const [referenceOpen, setReferenceOpen] = useState(false);
+  const [statementFoot, setStatementFoot] = useState<HTMLElement | null>(null);
   const closeReference = useCallback(() => setReferenceOpen(false), []);
   // Once the reference has been opened it stays mounted, hidden, for the
   // rest of the session. Unmounting it threw away the book, the page, the
@@ -6251,11 +6251,25 @@ export default function ContestPageClient() {
             : objectWarning
               ? "Move it out of view of the camera. An invigilator will review the frame."
               : "The camera can see you, but not clearly enough to check.";
+  const cameraNotice: RoomNotice | null = shouldShowFaceBlock
+    ? {
+        id: "camera",
+        status: displayWarning
+          ? "error"
+          : framingWarning || cameraWaiverNews
+            ? "info"
+            : objectWarning || presenceStatus === "multiple_faces"
+              ? "warning"
+              : "error",
+        title: faceBlockTitle,
+        message: faceBlockMessage,
+      }
+    : null;
   // The camera warning is not critical and never was. It paused the
   // workspace behind a modal for a candidate who had looked down at their
   // keyboard, and the only button on it was Exit contest -- so a two-second
-  // inconvenience offered abandoning the paper as its remedy. It is a toast
-  // now: it says what to do and goes away when they do it.
+  // inconvenience offered abandoning the paper as its remedy. It is a
+  // notice now: it says what to do and goes away when they do it.
   // The oldest announcement this candidate has not acknowledged, if any.
   // Oldest first so a burst reads in the order it was issued.
   const pendingAnnouncement = sessionId ? nextToShow(announcements, localStorage, sessionId) : null;
@@ -6647,7 +6661,6 @@ export default function ContestPageClient() {
         gap={0}
         style={{ height: "100%", minHeight: 0, overflow: "hidden", paddingTop: topSafeInset }}
       >
-        <KioskBanner />
         {inTeamWorkspace && teamWorkspaceReady && (
           <TeamActivityNotices board={lobbyState.board} suspended={panelsSuspended} />
         )}
@@ -6832,6 +6845,7 @@ export default function ContestPageClient() {
                   </>
                 )}
                 <ProblemPane
+                  footRef={setStatementFoot}
                   imagesPending={imagesPending.includes(currentQId)}
                   markedQuestionIds={markedQuestionIds}
                   toggleQuestionMark={toggleQuestionMark}
@@ -7122,6 +7136,11 @@ export default function ContestPageClient() {
             </VStack>
           )}
         </VStack>
+        <RoomNotices
+          camera={cameraNotice}
+          statementFoot={statementFoot}
+          statementInView={!renderTeamLobby && !editorFocused && !referenceOpen && !assistantOpen}
+        />
         {!renderTeamLobby && (
           <FooterTrustStrip
             proctoringOk={proctoringOk}
@@ -7154,22 +7173,6 @@ export default function ContestPageClient() {
           requestPending={isSubmitting || (timeUpState === "submitting" && !finishAnswered)}
           onStay={() => setLeaveConfirm(false)}
           onLeave={() => void redirectAfterRelease("/home", true)}
-        />
-      )}
-
-      {shouldShowFaceBlock && (
-        <FaceToast
-          status={
-            displayWarning
-              ? "error"
-              : framingWarning || cameraWaiverNews
-                ? "info"
-                : objectWarning || presenceStatus === "multiple_faces"
-                  ? "warning"
-                  : "error"
-          }
-          title={faceBlockTitle}
-          message={faceBlockMessage}
         />
       )}
 

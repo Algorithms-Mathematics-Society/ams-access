@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { HStack } from "@astryxdesign/core/Stack";
+import { type ReactNode, useEffect, useState } from "react";
+import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Spinner as AstryxSpinner } from "@astryxdesign/core/Spinner";
@@ -68,14 +68,18 @@ export function Spinner({ size = 20 }: { size?: number }) {
   );
 }
 
-export function StageHeader({ label }: { label: string }) {
+/** The title of a step, and what the step is about: both at the same distance in every step. */
+export function StageHeader({ label, children }: { label: string; children?: ReactNode }) {
   return (
-    <Heading
-      level={2}
-      style={{ fontSize: "var(--font-size-2xl)", lineHeight: "var(--text-heading-2-leading)" }}
-    >
-      {label}
-    </Heading>
+    <VStack gap={2}>
+      <Heading
+        level={2}
+        style={{ fontSize: "var(--font-size-2xl)", lineHeight: "var(--text-heading-2-leading)" }}
+      >
+        {label}
+      </Heading>
+      {children}
+    </VStack>
   );
 }
 
