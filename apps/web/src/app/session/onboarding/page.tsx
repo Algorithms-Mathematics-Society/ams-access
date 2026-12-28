@@ -606,6 +606,8 @@ export default function OnboardingPage() {
   const [presentationReady, setPresentationReady] = useState(false);
   useEffect(() => setPresentationReady(true), []);
   const wideLayout = useMediaQuery("(min-width: 960px)");
+  // 1366 x 768 with the display at 150 %: what the step is about comes into view.
+  const lowWindow = useMediaQuery("(max-height: 640px)");
 
   // Keep ref in sync with state so the unmount cleanup below sees the latest stream.
   useEffect(() => {
@@ -1731,7 +1733,7 @@ export default function OnboardingPage() {
     <AppShell height="fill" variant="section" contentPadding={0} style={{ height: "100dvh" }}>
       <VStack
         data-onboarding-page
-        gap={8}
+        gap={lowWindow ? 4 : 8}
         style={{
           width: "100%",
           maxWidth: "calc(var(--spacing-10) * 28)",
@@ -1741,7 +1743,9 @@ export default function OnboardingPage() {
           minHeight: "100%",
           minWidth: 0,
           marginInline: "auto",
-          padding: "clamp(var(--spacing-4), 4vw, var(--spacing-10))",
+          padding: lowWindow
+            ? "var(--spacing-4)"
+            : "clamp(var(--spacing-4), 4vw, var(--spacing-10))",
           fontFamily: "var(--font-sans)",
           color: "var(--color-text-primary)",
         }}
@@ -1914,7 +1918,7 @@ export default function OnboardingPage() {
 
             {setupAccessReady && currentStage > 0 && !dryRunComplete && (
               <HStack
-                gap={10}
+                gap={lowWindow && !wideLayout ? 5 : 10}
                 align="stretch"
                 style={{
                   flexDirection: wideLayout ? "row" : "column",

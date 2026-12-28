@@ -153,12 +153,18 @@ export const CONTEST_STYLES = `
  [data-contest-page] .contest-footer-summary { white-space:normal; }
  [data-contest-page] .contest-question-rail nav { padding-bottom:var(--spacing-2) !important; }
 
- [data-contest-page] .contest-body { flex-direction:column; overflow-y:auto !important; }
+ /* The parts and the camera share one grid, so that the camera stands at the end of the
+    question list instead of taking a row from everything below it. Each part has the
+    height it needs: left alone, a grid gives a part that scrolls inside no height at all. */
+ [data-contest-page] .contest-camera-region:not([data-team-lobby]) { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-auto-rows:max-content; align-content:start; overflow-y:auto !important; }
+ [data-contest-page] .contest-body { display:contents; }
+ [data-contest-page] .contest-body > * { grid-column:1 / -1; }
+ [data-contest-page] .contest-body > .contest-question-rail { grid-area:1 / 1; }
  [data-contest-page] .contest-question-rail { width:100% !important; min-width:0 !important; max-height:calc(var(--spacing-10) * 6); flex-shrink:0; padding-bottom:0 !important; }
  [data-contest-page] .contest-problem-pane { width:100% !important; min-width:0 !important; flex:none !important; min-height:calc(var(--spacing-10) * 8); max-height:none; max-width:none !important; overflow:visible; }
  [data-contest-page] .contest-splitter { display:none; }
  [data-contest-page] .contest-editor-output { flex:none !important; width:100%; height:calc(var(--spacing-10) * 19); min-height:calc(var(--spacing-10) * 15) !important; border-top:var(--border-width) solid var(--color-border); }
- [data-contest-page] .contest-camera-tile { position:relative !important; flex-shrink:0; align-self:flex-start; margin:var(--spacing-4); }
+ [data-contest-page] .contest-camera-tile:not([data-lobby-preview]) { position:relative !important; left:auto !important; z-index:auto !important; grid-area:1 / 2; align-self:start; margin:var(--spacing-4); }
 }
 @media(max-width:600px) {
  [data-contest-page] .contest-topbar > :first-child { flex-basis:100% !important; }

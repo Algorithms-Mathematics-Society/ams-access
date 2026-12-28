@@ -35,7 +35,8 @@ export async function toolbarStays(page, { first, when, notice }) {
     )
   );
   const seen = await page.evaluate(() => {
-    const room = document.querySelector(".contest-body");
+    // In a narrow window the whole region scrolls, and the body has no box of its own.
+    const room = document.querySelector(".contest-camera-region");
     const place = (element) => {
       const { left, top, right, bottom } = element.getBoundingClientRect();
       return [left, top, right, bottom].map(Math.round);
