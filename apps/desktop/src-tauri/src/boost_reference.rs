@@ -82,26 +82,7 @@ fn client() -> Result<&'static reqwest::Client, String> {
         .ok_or_else(|| "Unable to initialize reference client".into())
 }
 fn api_origin(raw: &str) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid API origin")?;
-    let prod = url.scheme() == "https"
-        && url.host_str() == Some("api.amsaccess.com")
-        && url.port().is_none();
-    #[cfg(debug_assertions)]
-    let dev = (url.scheme() == "http" || url.scheme() == "https")
-        && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
-        && url.port() == Some(8080);
-    #[cfg(not(debug_assertions))]
-    let dev = false;
-    if !prod && !dev
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("Unsupported reference API origin".into());
-    }
-    Ok(url)
+    crate::exam_server::origin(raw).ok_or_else(|| "Unsupported reference API origin".into())
 }
 fn valid_name(name: &str) -> bool {
     name == "index.json"
