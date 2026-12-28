@@ -170,7 +170,13 @@ export function P({ children }: { children: ReactNode }) {
 
 export function LegalList({ items }: { items: ReactNode[] }) {
   return (
-    <ul style={{ paddingLeft: "var(--spacing-5)", margin: "var(--spacing-2) 0 var(--spacing-3)" }}>
+    <ul
+      style={{
+        listStyle: "disc",
+        paddingLeft: "var(--spacing-5)",
+        margin: "var(--spacing-2) 0 var(--spacing-3)",
+      }}
+    >
       {items.map((item, index) => (
         <li key={index} style={{ marginBottom: "var(--spacing-2)" }}>
           {item}

@@ -95,6 +95,20 @@ export function layoutProbe() {
       add("no-height", part, `${part.clientHeight} of ${part.scrollHeight} px`);
   }
 
+  // A list that is set in shows marks, or its items bring their own.
+  for (const list of all("ul,ol")) {
+    const style = getComputedStyle(list);
+    const side = (name) => parseFloat(style[`padding${name}`]) + parseFloat(style[`margin${name}`]);
+    const item = [...list.children].find((one) => one.tagName === "LI" && visible(one));
+    if (!item || side("Left") - side("Right") < 16) continue;
+    const { display, listStyleType, listStyleImage } = getComputedStyle(item);
+    const marks =
+      display === "list-item" && (listStyleType !== "none" || listStyleImage !== "none");
+    const drawn = !/^(none|normal)$/.test(getComputedStyle(item, "::before").content);
+    if (!marks && !drawn && !item.querySelector("svg,img"))
+      add("no-marks", list, `${list.children.length} items`);
+  }
+
   const CONTROLS =
     "button,a[href],input:not([type=hidden]),select,textarea,[role=button],[role=switch],[role=tab],[role=combobox]";
   const big = (element) => {
