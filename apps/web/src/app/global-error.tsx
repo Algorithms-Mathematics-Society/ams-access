@@ -14,7 +14,9 @@ export default function GlobalError({ error }: { error: Error & { digest?: strin
     <html lang="en">
       <body>
         <main style={stuckScreenStyle}>
-          <h1 style={{ fontSize: 20, margin: 0 }}>Something went wrong</h1>
+          <h1 style={{ fontSize: "var(--font-size-xl, 1.25rem)", margin: 0 }}>
+            Something went wrong
+          </h1>
           <p style={{ margin: 0 }}>Going home puts your settings back first.</p>
           <button onClick={() => void exitToHome(router)}>Back to Home</button>
         </main>

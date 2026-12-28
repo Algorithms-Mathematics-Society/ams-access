@@ -1098,7 +1098,7 @@ function FaceCalibrationAttempt({
             style={{
               position: "absolute",
               inset: 0,
-              zIndex: 20,
+              zIndex: 2,
               background: "var(--color-background-body)",
               borderRadius: "var(--radius-lg)",
               opacity: 0.6,
@@ -1116,7 +1116,7 @@ function FaceCalibrationAttempt({
               transform: "translate(-50%, -50%)",
               width: "var(--spacing-8)",
               height: "var(--spacing-8)",
-              zIndex: 15,
+              zIndex: 1,
               pointerEvents: "none",
 
               display: "flex",

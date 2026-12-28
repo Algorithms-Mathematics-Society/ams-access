@@ -42,6 +42,7 @@ test("compact toolbar keeps battery state accessible and preserves dialog button
   const css = read("./components/workspace-styles.ts");
   assert.ok(css.includes('button:not([role="dialog"] button, [role="alertdialog"] button)'));
   assert.ok(css.includes(':not([aria-pressed="true"])'));
+  const globals = read("../../globals.css");
   const toolbar = css.slice(
     css.indexOf("/* Keep toolbar controls"),
     css.indexOf("[data-contest-page] { font-family")
@@ -55,5 +56,8 @@ test("compact toolbar keeps battery state accessible and preserves dialog button
       )
     );
   assert.match(css, /contest-topbar-actions \{ flex:none !important; flex-wrap:wrap !important;/);
-  for (const state of [":hover", ":active", ":focus-visible"]) assert.ok(css.includes(state));
+  for (const state of [":hover", ":active"]) assert.ok(css.includes(state));
+  // The ring around what has the focus is drawn in one place, for every screen.
+  assert.ok(!css.includes(":focus-visible"));
+  assert.match(globals, /summary:focus-visible[^{]*\{\s*outline: var\(--spacing-0-5\) solid/);
 });

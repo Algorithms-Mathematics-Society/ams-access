@@ -64,7 +64,6 @@ export const CONTEST_STYLES = `
 [data-contest-page] .team-lobby-feedback { min-height:var(--spacing-6); justify-content:center; }
 [data-contest-page] .team-lobby-readiness { padding-block:var(--spacing-2); }
 [data-contest-page] .team-lobby-part-summary summary { cursor:pointer; color:var(--color-text-secondary); }
-[data-contest-page] .team-lobby-part-summary summary:focus-visible { outline:var(--border-width) solid var(--color-text-accent); outline-offset:var(--spacing-1); }
 [data-contest-page] .team-lobby-content .astryx-list-item { padding-block:var(--spacing-2); }
 @media(max-width:900px) {
  [data-contest-page] .contest-camera-region[data-team-lobby="true"] {
@@ -87,10 +86,6 @@ export const CONTEST_STYLES = `
 }
 [data-contest-page] .contest-topbar-actions button:not([role="dialog"] button, [role="alertdialog"] button):not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true"]):active {
  background:linear-gradient(var(--color-overlay-pressed),var(--color-overlay-pressed)),var(--color-background-muted) !important;
-}
-[data-contest-page] .contest-topbar-actions button:not([role="dialog"] button, [role="alertdialog"] button):focus-visible {
- outline:var(--border-width) solid var(--color-text-accent) !important;
- outline-offset:var(--spacing-0-5) !important;
 }
 [data-contest-page] { font-family: var(--font-family-body); }
 /* Override Astryx's high-specificity backdrop only for connection loss. */
@@ -131,7 +126,6 @@ export const CONTEST_STYLES = `
 [data-contest-page] .pb-sample-block pre { margin:0; padding-top:var(--spacing-10); }
 [data-contest-page] .pb-copy-button { position:absolute; top:var(--spacing-2); right:var(--spacing-2); min-height:var(--spacing-6); padding:var(--spacing-1) var(--spacing-2); border-radius:var(--radius-element); border:var(--border-width) solid transparent; background:var(--color-background-muted); color:var(--color-text-primary); font-family:var(--font-family-body); font-size:var(--font-size-xs); cursor:pointer; }
 [data-contest-page] .pb-copy-button:hover { background:linear-gradient(var(--color-overlay-hover),var(--color-overlay-hover)),var(--color-background-muted); }
-[data-contest-page] .pb-copy-button:focus-visible { outline:var(--border-width) solid var(--color-text-primary); outline-offset:var(--spacing-0-5); }
 [data-contest-page] .pb-body ul,[data-contest-page] .pb-body ol { padding-left:var(--spacing-5); margin:0 0 var(--spacing-4); }
 [data-contest-page] .pb-body li { margin-bottom:var(--spacing-1); }
 [data-contest-page] .pb-body a { color:var(--color-text-primary); text-decoration:underline; }

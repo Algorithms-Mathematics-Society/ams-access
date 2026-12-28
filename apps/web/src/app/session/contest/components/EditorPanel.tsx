@@ -377,7 +377,7 @@ export function EditorPanel({
                   position: "fixed",
                   top: settingsTop,
                   right: "var(--spacing-4)",
-                  zIndex: 30,
+                  zIndex: "var(--layer-panel)",
                   width: "calc(var(--spacing-10) * 8)",
                   maxWidth: "calc(100vw - var(--spacing-8))",
                   maxHeight: `calc(100dvh - ${settingsTop} - var(--spacing-4))`,
