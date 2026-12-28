@@ -900,6 +900,7 @@ const SCENES = [
   },
   {
     name: "one key press costs a bounded amount of drawing",
+    chromiumOnly: true,
     async run(open) {
       const room = await open(serverWithWork());
       await room.pass(6_000, 1_000);
@@ -929,6 +930,7 @@ const SCENES = [
   },
   {
     name: "a quiet minute does not draw the whole room again and again",
+    chromiumOnly: true,
     async run(open) {
       const room = await open(serverWithWork());
       await room.pass(20_000, 1_000);
@@ -1115,7 +1117,7 @@ const SCENES = [
       const server = new ExamServer();
       const room = await open(server, { platform: "windows", camera: false });
       await room.pass(3 * MINUTE);
-      await room.page.evaluate(() => (window.__camera.there = true));
+      await room.page.evaluate(() => (window.__camera.there = "drawn"));
       await room.pass(MINUTE);
       assert(
         await room.page.evaluate(() => Boolean(document.querySelector("video")?.srcObject)),
@@ -2104,7 +2106,14 @@ const browser = await playwright[engine].launch(
 );
 let failed = 0;
 try {
-  for (const { name, knownFault, run } of SCENES.filter((scene) => scene.name.includes(only))) {
+  for (const { name, knownFault, chromiumOnly, run } of SCENES.filter((scene) =>
+    scene.name.includes(only)
+  )) {
+    // These measure with a tool that only Chromium has.
+    if (chromiumOnly && engine !== "chromium") {
+      console.log(`LEFT   ${name} (Chromium only)`);
+      continue;
+    }
     let room;
     let problem = null;
     const started = Date.now();

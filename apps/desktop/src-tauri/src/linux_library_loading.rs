@@ -1,7 +1,8 @@
 //! Keeps libraries of other programs out of the exam app.
 //!
 //! The linker, GTK, GLib and GStreamer load libraries that the environment
-//! names, and code in one of them is code in the exam app. What only the
+//! or a file in the home folder names, and code in one of them is code in the
+//! exam app. What only the
 //! administrator could have put there stays: distributions, NixOS and some
 //! graphics workarounds need it. So does what is inside our own AppImage. The
 //! rest is left out, and the app starts without it. Accessibility and input
@@ -24,8 +25,9 @@ const LINKER_FOLDERS: &str = "LD_LIBRARY_PATH";
 /// Names of extra modules. GTK runs without any.
 const MODULES: [&str; 2] = ["GTK_MODULES", "GTK3_MODULES"];
 
-/// Folders, and lists of files, that modules are loaded from.
-const FOLDERS: [&str; 13] = [
+/// Folders, and lists of files, that modules and graphics drivers are loaded
+/// from. The list of plugins that GStreamer remembers belongs here too.
+const FOLDERS: [&str; 29] = [
     "GTK_PATH",
     "GTK_EXE_PREFIX",
     "GTK_IM_MODULE_FILE",
@@ -39,7 +41,27 @@ const FOLDERS: [&str; 13] = [
     "GST_PLUGIN_SYSTEM_PATH_1_0",
     "GST_PLUGIN_SCANNER",
     "GST_PLUGIN_SCANNER_1_0",
+    "GST_REGISTRY",
+    "GST_REGISTRY_1_0",
+    "GST_REGISTRY_UPDATE",
+    "ALSA_CONFIG_DIR",
+    "ALSA_CONFIG_PATH",
+    "ALSA_PLUGIN_DIR",
+    "GBM_BACKENDS_PATH",
+    "GCONV_PATH",
+    "LIBGL_DRIVERS_PATH",
+    "LIBVA_DRIVERS_PATH",
+    "SPA_PLUGIN_DIR",
+    "VK_ADD_LAYER_PATH",
+    "VK_LAYER_PATH",
+    "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS",
+    "__EGL_VENDOR_LIBRARY_DIRS",
+    "__EGL_VENDOR_LIBRARY_FILENAMES",
 ];
+
+/// Where GStreamer looks when no variable says otherwise: first in the home
+/// folder. Newer versions read the first name before the second.
+const MEDIA_FOLDERS: [&str; 2] = ["GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH"];
 
 /// Set for the one restart, so that there is never a second.
 const RESTARTED: &str = "AMS_ACCESS_WITHOUT_PRELOAD";
@@ -207,6 +229,76 @@ fn folder_may_stay(folder: &Path, here: &Path, image: Option<&Path>) -> bool {
     may_stay(folder, image) || missing_in_image()
 }
 
+/// GTK and GStreamer also load what the home folder names, without any variable.
+/// Must run after [`refuse`], before the first thread starts and before GTK.
+pub(crate) fn only_modules_of_the_system() {
+    ignore_modules_in_settings();
+    // The start program of an AppImage names the folder inside the image.
+    if MEDIA_FOLDERS
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    {
+        return;
+    }
+    let loaded = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    // Not found: a system that arranges its files differently. The app goes on
+    // as before, because without media plugins there is no camera.
+    if let Some(folder) = media_plugins_beside(&loaded) {
+        // WebKit's processes inherit it.
+        std::env::set_var(MEDIA_FOLDERS[0], folder);
+    }
+}
+
+/// The plugins that came with the GStreamer this program has loaded.
+fn media_plugins_beside(loaded: &str) -> Option<PathBuf> {
+    let library = loaded
+        .lines()
+        .filter_map(|line| line.find('/').map(|start| Path::new(&line[start..])))
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.as_bytes().starts_with(b"libgstreamer-1.0.so"))
+        })?;
+    let folder = library.with_file_name("gstreamer-1.0");
+    (folder.is_dir() && may_stay(&folder, None)).then_some(folder)
+}
+
+/// `gtk-modules` in the settings file of the home folder, or in the settings of
+/// the desktop, names libraries that GTK loads into this program. GTK is told
+/// that there are none; every other setting stays as it is.
+fn ignore_modules_in_settings() {
+    use gtk::ffi::gtk_settings_get_type;
+    use gtk::glib::gobject_ffi::{
+        g_type_class_ref, g_value_set_string, GObject, GObjectClass, GParamSpec, GValue,
+    };
+    use std::sync::OnceLock;
+
+    type Read = unsafe extern "C" fn(*mut GObject, u32, *mut GValue, *mut GParamSpec);
+    static READ: OnceLock<Read> = OnceLock::new();
+
+    unsafe extern "C" fn read(
+        settings: *mut GObject,
+        id: u32,
+        value: *mut GValue,
+        property: *mut GParamSpec,
+    ) {
+        if std::ffi::CStr::from_ptr((*property).name) == c"gtk-modules" {
+            g_value_set_string(value, std::ptr::null());
+        } else if let Some(read) = READ.get() {
+            read(settings, id, value, property);
+        }
+    }
+    // SAFETY: a class can be looked at without a display. It starts with
+    // GObjectClass and is kept for good, and nothing reads a setting yet.
+    unsafe {
+        let class = g_type_class_ref(gtk_settings_get_type()).cast::<GObjectClass>();
+        if let Some(before) = (*class).get_property {
+            if READ.set(before).is_ok() {
+                (*class).get_property = Some(read);
+            }
+        }
+    }
+}
+
 /// GTK's inspector shows and changes everything in a window. Two keys open it
 /// when a setting of the desktop says so, in release builds too. Every kind of
 /// window gets a handler that ignores them; the keys go to the page then.
@@ -339,6 +431,57 @@ mod tests {
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
         assert!(!finds_its_libraries(&path));
+    }
+
+    #[test]
+    fn media_plugins_come_from_beside_the_loaded_library() {
+        let line = |path: &str| format!("7f00-7f01 r-xp 00000000 08:01 42    {path}\n");
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().to_str().unwrap();
+        std::fs::create_dir(format!("{home}/gstreamer-1.0")).unwrap();
+        // A folder that the candidate can change is no folder of the system.
+        let own = line(&format!("{home}/libgstreamer-1.0.so.0"));
+        assert_eq!(media_plugins_beside(&own), None);
+        assert_eq!(
+            media_plugins_beside(&line("/gone/libgstreamer-1.0.so.0")),
+            None
+        );
+        assert_eq!(media_plugins_beside(&line("/usr/lib/libc.so.6")), None);
+        assert_eq!(media_plugins_beside(""), None);
+        // This program has GStreamer loaded, as the app does through WebKit.
+        let loaded = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let found = media_plugins_beside(&loaded).expect("the plugins of this computer");
+        assert!(found.join("libgstcoreelements.so").is_file(), "{found:?}");
+    }
+
+    #[test]
+    fn gtk_is_told_that_there_are_no_modules() {
+        use gtk::ffi::gtk_settings_get_type;
+        use gtk::glib::gobject_ffi::{
+            g_object_class_find_property, g_type_class_ref, g_value_get_string, g_value_init,
+            g_value_set_string, GObjectClass, GValue, G_TYPE_STRING,
+        };
+        // SAFETY: the answer for this property does not look at the object.
+        unsafe {
+            let class = g_type_class_ref(gtk_settings_get_type()).cast::<GObjectClass>();
+            let before = (*class).get_property.map(|read| read as usize);
+            ignore_modules_in_settings();
+            let read = (*class).get_property.unwrap();
+            assert_ne!(Some(read as usize), before);
+            let property = g_object_class_find_property(class, c"gtk-modules".as_ptr());
+            assert!(!property.is_null());
+            let mut value: GValue = std::mem::zeroed();
+            g_value_init(&mut value, G_TYPE_STRING);
+            g_value_set_string(&mut value, c"/home/x/other.so".as_ptr());
+            read(std::ptr::null_mut(), 0, &mut value, property);
+            assert!(g_value_get_string(&value).is_null());
+            // A second call must not make it ask itself.
+            ignore_modules_in_settings();
+            assert_eq!(
+                (*class).get_property.map(|read| read as usize),
+                Some(read as usize)
+            );
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod cppref;
 mod event_chain_examples;
 mod event_recorder;
 mod event_store;
+mod exam_server;
 mod exam_watch;
 mod face_check;
 mod held_events;
@@ -836,10 +837,12 @@ fn upload_verdict(status: u16) -> UploadVerdict {
     }
 }
 
+/// `None` when the page named another server than the exam's.
 fn event_upload_request(
     client: &reqwest::Client,
     config: &EventSyncConfig,
-) -> reqwest::RequestBuilder {
+) -> Option<reqwest::RequestBuilder> {
+    exam_server::origin(&config.api_url)?;
     let url = format!(
         "{}/participant/sessions/{}/events",
         config.api_url, config.session_id
@@ -848,10 +851,10 @@ fn event_upload_request(
         .post(url)
         .bearer_auth(&config.token)
         .header(reqwest::header::CONTENT_TYPE, "application/json");
-    match &config.device_id {
+    Some(match &config.device_id {
         Some(device_id) => request.header("X-Device-Id", device_id.clone()),
         None => request,
-    }
+    })
 }
 
 fn spawn_event_sync_task(app: tauri::AppHandle) {
@@ -990,9 +993,12 @@ async fn upload_next_batch(
         // event is falsely acknowledged and no empty POST is needed.
         UploadVerdict::Delivered
     } else {
-        let request = event_upload_request(client, config)
-            .body(std::mem::take(&mut batch.body))
-            .send();
+        let Some(request) = event_upload_request(client, config) else {
+            // They stay on this computer, as without a connection.
+            note_event_error("upload event batch", "not the exam server");
+            return BatchOutcome::Retry;
+        };
+        let request = request.body(std::mem::take(&mut batch.body)).send();
         match while_event_lease_active(config, request).await {
             None => return BatchOutcome::Revoked,
             Some(Ok(response)) => {
@@ -1731,7 +1737,7 @@ async fn deliver_readiness_report(
     let Some(api) = api_url
         .as_deref()
         .map(|u| u.trim().trim_end_matches('/'))
-        .filter(|u| !u.is_empty())
+        .filter(|u| exam_server::origin(u).is_some())
     else {
         return;
     };
@@ -3868,6 +3874,7 @@ pub fn run() {
     // Even the startup error below starts GTK.
     #[cfg(target_os = "linux")]
     {
+        linux_library_loading::only_modules_of_the_system();
         linux_display_backend::select();
         linux_display_backend::allow_x11_threads();
         linux_display_backend::require_x11();
@@ -4722,6 +4729,31 @@ mod event_integration_tests {
         configure_event_stream_now(String::new(), None, None, None, false);
     }
 
+    /// A server that would answer gets nothing when it is not the exam server.
+    #[test]
+    fn events_for_another_server_stay_on_this_computer() {
+        let _globals = uploader_globals();
+        tauri::async_runtime::block_on(async {
+            let (url, requests) = events_endpoint().await;
+            let store = spooled_store("elsewhere");
+            let config = arm(&format!("{url}/elsewhere"), "flush-elsewhere");
+            spool(store, &config, 3);
+            let client = reqwest::Client::new();
+            assert_eq!(
+                upload_next_batch(&client, store, &config).await,
+                BatchOutcome::Retry
+            );
+            assert_eq!(requests.load(Ordering::SeqCst), 0);
+            let left = store
+                .next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES)
+                .unwrap()
+                .unwrap();
+            assert_eq!(left.events.len(), 3);
+        });
+        configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
+    }
+
     #[test]
     fn a_flush_that_times_out_keeps_the_spool_and_the_disarm_keeps_delivering_it() {
         let _globals = uploader_globals();
@@ -5324,10 +5356,16 @@ mod event_integration_tests {
         );
         let first = event_sync_config().lock().unwrap().clone().unwrap();
         let request = event_upload_request(&reqwest::Client::new(), &first)
+            .unwrap()
             .build()
             .unwrap();
         assert_eq!(request.headers()["X-Device-Id"], "device-one");
         assert_eq!(request.url().path(), "/participant/sessions/one/events");
+        let elsewhere = EventSyncConfig {
+            api_url: "https://api.amsaccess.com.example.org".into(),
+            ..first.clone()
+        };
+        assert!(event_upload_request(&reqwest::Client::new(), &elsewhere).is_none());
         let root = std::env::temp_dir().join(format!(
             "ams-config-switch-{}-{}",
             std::process::id(),
