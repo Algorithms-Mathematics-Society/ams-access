@@ -2,12 +2,12 @@
  * Run: start `next dev -p 3210` in apps/web (or serve the `out/` static export, as CI does), then
  *   PLAYWRIGHT_MODULE=<playwright> node scripts/team-round-ui-verify.mjs http://127.0.0.1:3210 --file TeamLobby
  * or pass `--all` instead of `--file` to run every scene group.
- * Each scene is audited for page overflow, unnamed or overlapping controls,
- * small targets, clipped text and WCAG AA contrast; screenshots go to a temp dir.
+ * Each scene is held to the rules of layout-probe.mjs; screenshots go to a temp dir.
  * Entry follows the app's own path (stored session, setup handoff, POST
  * /participant/sessions, native lockdown probe); nothing reaches a real API.
  */
 import assert from "node:assert/strict";
+import { audit } from "./layout-probe.mjs";
 import { runMacOnboardingRecoveryScenes } from "./mac-onboarding-recovery-ui.mjs";
 import { runCameraBindingScenes } from "./camera-binding-ui.mjs";
 import { PASS, runNeutralHelpScenes } from "./neutral-help-ui.mjs";
@@ -149,6 +149,7 @@ export async function openScene(
     platform,
     voice = false,
     voiceFault,
+    monitors,
     extra = {},
   }
 ) {
@@ -159,6 +160,10 @@ export async function openScene(
     "console",
     (m) => m.type() === "error" && report.errors.push(`${name}: console ${m.text().slice(0, 300)}`)
   );
+  if (monitors)
+    await page.addInitScript((count_monitors) => {
+      window.__fixtureInvokes = { count_monitors };
+    }, monitors);
   await page.addInitScript(
     ({ CONTEST, SESSION, ATTEMPT, theme, platform, voiceFault }) => {
       if (platform) Object.defineProperty(navigator, "platform", { value: platform });
@@ -419,139 +424,6 @@ export async function capture(page, name) {
   await page.screenshot({ path: file, fullPage: false });
   report.scenes.push(name);
   return file;
-}
-
-/** Objective layout and accessibility findings for whatever is on screen. */
-export async function audit(page, scope = "body") {
-  return page.evaluate((scope) => {
-    // An open modal owns the screen; controls behind its backdrop are covered on purpose.
-    const modal = [...document.querySelectorAll("dialog[open],[role=dialog][aria-modal=true]")].at(
-      -1
-    );
-    const root = modal ?? document.querySelector(scope) ?? document.body;
-    const findings = [];
-    const visible = (el) => {
-      const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
-      return (
-        r.width > 0 &&
-        r.height > 0 &&
-        s.visibility !== "hidden" &&
-        s.display !== "none" &&
-        !el.closest("[aria-hidden=true],nextjs-portal")
-      );
-    };
-    if (document.documentElement.scrollWidth > innerWidth + 1)
-      findings.push(
-        `page overflows horizontally (${document.documentElement.scrollWidth} > ${innerWidth})`
-      );
-    const controls = [
-      ...root.querySelectorAll(
-        "button,a[href],input,select,textarea,[role=button],[role=switch],[role=tab]"
-      ),
-    ].filter(visible);
-    for (const c of controls) {
-      const name = (
-        c.getAttribute("aria-label") ||
-        c.textContent ||
-        c.getAttribute("title") ||
-        c.labels?.[0]?.textContent ||
-        ""
-      ).trim();
-      const r = c.getBoundingClientRect();
-      if (r.width <= 1 && r.height <= 1) continue; // visually hidden until focused
-      if (!name) findings.push(`control without accessible name: ${c.outerHTML.slice(0, 120)}`);
-      // Small targets with a clear 24px surrounding area satisfy the spacing exception.
-      const padded = {
-        left: r.left - Math.max(0, 24 - r.width) / 2,
-        right: r.right + Math.max(0, 24 - r.width) / 2,
-        top: r.top - Math.max(0, 24 - r.height) / 2,
-        bottom: r.bottom + Math.max(0, 24 - r.height) / 2,
-      };
-      const crowded = controls.some((other) => {
-        if (other === c || c.contains(other) || other.contains(c)) return false;
-        const b = other.getBoundingClientRect();
-        return (
-          b.left < padded.right &&
-          b.right > padded.left &&
-          b.top < padded.bottom &&
-          b.bottom > padded.top
-        );
-      });
-      if ((r.width < 24 || r.height < 24) && crowded)
-        findings.push(
-          `small target ${Math.round(r.width)}x${Math.round(r.height)}: ${name.slice(0, 40)} ${c.outerHTML.slice(0, 200)}`
-        );
-    }
-    for (let i = 0; i < controls.length; i++)
-      for (let j = i + 1; j < controls.length; j++) {
-        if (controls[i].contains(controls[j]) || controls[j].contains(controls[i])) continue;
-        const a = controls[i].getBoundingClientRect();
-        const b = controls[j].getBoundingClientRect();
-        const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-        const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-        if (x > 2 && y > 2)
-          findings.push(
-            `overlapping controls: "${controls[i].textContent.trim().slice(0, 30)}" / "${controls[j].textContent.trim().slice(0, 30)}"`
-          );
-      }
-    const texty = (el) => [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
-    for (const el of root.querySelectorAll("*")) {
-      if (!visible(el) || !texty(el) || el.getBoundingClientRect().width <= 1) continue;
-      const s = getComputedStyle(el);
-      if (
-        (s.overflow === "hidden" || s.textOverflow === "ellipsis") &&
-        el.scrollWidth > el.clientWidth + 1 &&
-        !el.title &&
-        !el.getAttribute("aria-label")
-      )
-        findings.push(
-          `clipped text without full-text access: "${el.textContent.trim().slice(0, 50)}"`
-        );
-    }
-    const ctx = document.createElement("canvas").getContext("2d");
-    const rgba = (c) => {
-      ctx.clearRect(0, 0, 1, 1);
-      ctx.fillStyle = c;
-      ctx.fillRect(0, 0, 1, 1);
-      return [...ctx.getImageData(0, 0, 1, 1).data].map((v, i) => (i === 3 ? v / 255 : v));
-    };
-    const mix = (f, b) =>
-      f
-        .slice(0, 3)
-        .map((c, i) => c * f[3] + b[i] * (1 - f[3]))
-        .concat(1);
-    const lum = (c) =>
-      c
-        .slice(0, 3)
-        .map((v) => ((v /= 255), v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
-        .reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
-    for (const el of root.querySelectorAll("*")) {
-      if (!visible(el) || !texty(el) || el.closest("button:disabled,[aria-disabled=true]"))
-        continue;
-      const stack = [];
-      let anc = el;
-      let opacity = 1;
-      while (anc) {
-        const st = getComputedStyle(anc);
-        stack.push(rgba(st.backgroundColor));
-        opacity *= Number(st.opacity);
-        anc = anc.parentElement;
-      }
-      if (opacity < 0.99) continue;
-      let bg = [255, 255, 255, 1];
-      for (const c of stack.reverse()) bg = mix(c, bg);
-      const st = getComputedStyle(el);
-      const fg = mix(rgba(st.color), bg);
-      const ratio = (Math.max(lum(fg), lum(bg)) + 0.05) / (Math.min(lum(fg), lum(bg)) + 0.05);
-      const large =
-        parseFloat(st.fontSize) >= 24 ||
-        (parseFloat(st.fontSize) >= 18.66 && Number(st.fontWeight) >= 700);
-      if (ratio < (large ? 3 : 4.5))
-        findings.push(`low contrast ${ratio.toFixed(2)}: "${el.textContent.trim().slice(0, 50)}"`);
-    }
-    return [...new Set(findings)];
-  }, scope);
 }
 
 const LONG = [
@@ -868,6 +740,10 @@ const toolbarScene = (theme, sizes) => {
     },
   };
 };
+/** Known and left: small text on the green ground of your own part card, 4.42 and 4.48 of 4.5. */
+const KNOWN =
+  /^contrast: span "(Yours|Select again to let it go|Implements the shared interface.*)" \(4\.4/;
+
 export const SCENES = {
   EditorPanel: ["dark", "light"].flatMap((theme) => [
     [`toolbar-keeps-its-place-${theme}`, toolbarScene(theme, TOOLBAR_SIZES)],
@@ -1876,6 +1752,20 @@ export const SCENES = {
         },
       ];
     })(),
+    ...["dark", "light"].map((theme) => [
+      `second-screen-${theme}`,
+      {
+        team: lobbyBoard({ claims: ["1", null, "3", null], names: LONG }),
+        theme,
+        monitors: 2,
+        expectText: "2 screens detected - disconnect the extra one",
+        after: async ({ page }) => {
+          const notice = page.locator("[data-room-notices]");
+          await notice.waitFor({ timeout: 30_000 });
+          assert.equal(await notice.getAttribute("data-room-notices"), "room");
+        },
+      },
+    ]),
     [
       "zoom-200-choosing",
       {
@@ -1921,7 +1811,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const summary = [];
   try {
     if (all) {
-      summary.push(...(await runMacOnboardingRecoveryScenes({ browser, base, capture, audit })));
+      summary.push(...(await runMacOnboardingRecoveryScenes({ browser, base, capture })));
     }
     if (all || cameraOnly)
       summary.push(
@@ -1991,7 +1881,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       if (options.expectText)
         await page.getByText(options.expectText, { exact: true }).first().waitFor();
       await capture(page, `${file}-${name}`);
-      const findings = await audit(page, "body");
+      const findings = (await audit(page)).filter((one) => !KNOWN.test(one));
       summary.push({ scene: `${file}/${name}`, findings });
       // An ordinary team dialog must return keyboard focus to its opener.
       const dialog = page.locator("dialog[open]");

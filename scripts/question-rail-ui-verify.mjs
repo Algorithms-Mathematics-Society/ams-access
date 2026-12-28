@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { ATTEMPT, CONTEST, ExamServer, SESSION } from "./exam-room-server.mjs";
+import { letter, openRoom } from "./long-paper-room.mjs";
 
 const playwright = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const engine = process.env.QUESTION_RAIL_BROWSER || "chromium";
@@ -19,86 +19,6 @@ const TITLES = [
   ...["Sums", LONG, "Paths", "Trees", LONG, "Queues", "Strings", LONG, "Games", "Flows"],
   ...["Primes", LONG],
 ];
-const letter = (i) => String.fromCharCode(65 + i);
-
-/** The fixture's two problems, as many as there are titles. */
-function widen(body) {
-  const paper = body?.contest ?? body;
-  if (!Array.isArray(paper?.problems)) return body;
-  const [first] = paper.problems;
-  const all = (one) =>
-    TITLES.map((title, i) => ({ ...one, label: letter(i), title: `${letter(i)}. ${title}` }));
-  const contest = { ...paper, problems: all(first) };
-  if (!body.contest) return contest;
-  const [{ problem }] = body.problems;
-  return { contest, problems: all(problem).map((one) => ({ label: one.label, problem: one })) };
-}
-
-async function openRoom(browser, viewport) {
-  const server = new ExamServer();
-  const page = await (await browser.newContext({ viewport })).newPage();
-  await page.addInitScript(
-    ({ CONTEST, SESSION, ATTEMPT }) => {
-      Object.defineProperty(navigator, "platform", { value: "Linux x86_64" });
-      localStorage.setItem("ams_participant_token_v5", "fixture-not-a-real-token");
-      localStorage.setItem(
-        "ams_participant_token_expires_at_v5",
-        String(Date.now() + 12 * 3600_000)
-      );
-      const attempt = { contestId: CONTEST, id: ATTEMPT };
-      const handoff = { contestId: CONTEST, sessionId: SESSION, entryAttemptId: ATTEMPT };
-      localStorage.setItem(
-        "ams_active_session",
-        JSON.stringify({ id: SESSION, contest_id: CONTEST, contest_title: "Fixture" })
-      );
-      sessionStorage.setItem("ams_setup_entry_attempt", JSON.stringify(attempt));
-      sessionStorage.setItem("ams_completed_setup_handoff", JSON.stringify(handoff));
-      const native = {
-        is_lockdown_engaged: true,
-        set_escape_blocked: null,
-        get_check_coverage: [],
-        count_monitors: 1,
-      };
-      const invoke = (command) =>
-        command in native ? Promise.resolve(native[command]) : new Promise(() => {});
-      window.__TAURI_INTERNALS__ = {
-        transformCallback: () => 1,
-        invoke,
-        metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
-      };
-      window.__TAURI__ = { core: { invoke }, event: { listen: async () => () => {} } };
-    },
-    { CONTEST, SESSION, ATTEMPT }
-  );
-  await page.route("**/*", async (route) => {
-    const request = route.request();
-    const { origin, pathname } = new URL(request.url());
-    if (/^\/(mediapipe|models|tfjs-wasm)\//.test(pathname)) return route.abort();
-    const at = pathname.indexOf("/participant/");
-    if (at < 0) return origin === base.origin ? route.continue() : route.abort();
-    const headers = {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "*",
-      "Access-Control-Allow-Methods": "*",
-    };
-    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
-    let body = null;
-    try {
-      body = request.postDataJSON();
-    } catch {
-      // A photo.
-    }
-    const path = pathname.slice(at + "/participant".length);
-    const reply = await server.answer(request.method(), path, body);
-    await route.fulfill({ status: reply.status, headers, json: widen(reply.body) }).catch(() => {});
-  });
-  await page.routeWebSocket("**/*", (socket) => socket.close());
-  await page.clock.install({ time: server.now });
-  await page.goto(`${base.origin}/session/contest/?contestId=${CONTEST}`);
-  await page.locator(".cm-content").first().waitFor({ timeout: 30_000 });
-  return page;
-}
-
 const rail = (page) => page.locator(".contest-question-rail");
 /** The hint that is open, and the buttons it lies over, but its own. */
 const look = (page) =>
@@ -278,7 +198,7 @@ try {
     { width: 1366, height: 768 },
     { width: 1024, height: 600 },
   ]) {
-    const page = await openRoom(browser, viewport);
+    const page = await openRoom(browser, base, { viewport, titles: TITLES });
     for (const list of ["wide", "narrow"]) {
       if (list === "narrow") {
         await rail(page).getByRole("button", { name: "Collapse questions list" }).click();
