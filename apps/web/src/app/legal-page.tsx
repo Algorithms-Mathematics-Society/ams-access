@@ -15,25 +15,13 @@ type LegalPageProps = {
 };
 
 const pageStyle: CSSProperties = {
-  width: "min(960px, calc(100% - 40px))",
+  width: "min(960px, calc(100% - var(--spacing-10)))",
   margin: "0 auto",
-  padding: "56px 0 72px",
+  padding: "var(--spacing-12) 0",
 };
 
-function getLegalThemeColors() {
-  return {
-    shellBg: "radial-gradient(circle at 50% -10%, rgba(124,58,237,0.10), transparent 34%), #f7f4ee",
-    panelBg: "linear-gradient(135deg, rgba(255,255,255,0.96), rgba(250,248,245,0.98))",
-    border: "rgba(124,58,237,0.12)",
-    divider: "rgba(48,42,59,0.08)",
-    text: "#302a3b",
-    muted: "rgba(48,42,59,0.66)",
-    faint: "rgba(48,42,59,0.48)",
-    accent: "#6d28d9",
-    link: "#6d28d9",
-    shadow: "0 24px 70px rgba(80,70,55,0.12)",
-  };
-}
+const COPY: CSSProperties = { fontSize: "var(--font-size-base)", lineHeight: 1.7 };
+const BORDER = "var(--border-width) solid var(--color-border)";
 
 function slugifySectionTitle(title: string) {
   return title
@@ -49,21 +37,15 @@ export function LegalPage({
   effectiveDate,
   sections,
 }: LegalPageProps) {
-  const c = getLegalThemeColors();
-  const mutedStyle: CSSProperties = {
-    color: c.muted,
-    lineHeight: 1.7,
-  };
-
   return (
     <main
       className="legal-shell"
       style={{
         minHeight: "100vh",
         overflowY: "auto",
-        background: c.shellBg,
-        color: c.text,
-        fontFamily: "var(--font-sans, Inter, system-ui, sans-serif)",
+        background: "var(--color-background-body)",
+        color: "var(--color-text-primary)",
+        fontFamily: "var(--font-sans)",
         transition: "background 260ms var(--ease-cinematic), color 260ms var(--ease-cinematic)",
       }}
     >
@@ -73,17 +55,17 @@ export function LegalPage({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: "16px",
-            marginBottom: "24px",
+            gap: "var(--spacing-4)",
+            marginBottom: "var(--spacing-6)",
           }}
         >
           <LegalBackLink
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: "8px",
-              color: c.link,
-              fontSize: "13px",
+              gap: "var(--spacing-2)",
+              color: "var(--color-text-accent)",
+              fontSize: "var(--font-size-sm)",
               textDecoration: "none",
             }}
           >
@@ -94,56 +76,57 @@ export function LegalPage({
 
         <article
           style={{
-            border: `1px solid ${c.border}`,
-            background: c.panelBg,
-            borderRadius: "8px",
-            boxShadow: c.shadow,
+            border: BORDER,
+            background: "var(--color-background-card)",
+            borderRadius: "var(--radius-container)",
+            boxShadow: "var(--shadow-high)",
           }}
         >
           <header
             style={{
-              padding: "36px",
-              borderBottom: `1px solid ${c.border}`,
+              padding: "var(--spacing-9)",
+              borderBottom: BORDER,
             }}
           >
             <p
               style={{
-                color: c.accent,
-                fontFamily: "var(--font-mono, monospace)",
-                fontSize: "12px",
+                color: "var(--color-text-accent)",
+                fontFamily: "var(--font-mono)",
+                fontSize: "var(--font-size-sm)",
                 letterSpacing: "0.16em",
                 textTransform: "uppercase",
-                marginBottom: "12px",
+                marginBottom: "var(--spacing-3)",
               }}
             >
               {eyebrow}
             </p>
             <h1
               style={{
-                fontSize: "clamp(30px, 5vw, 48px)",
+                fontSize: "var(--font-size-4xl)",
                 lineHeight: 1.05,
                 fontWeight: 600,
                 letterSpacing: "0",
-                marginBottom: "18px",
-                color: c.text,
+                marginBottom: "var(--spacing-4)",
               }}
             >
               {title}
             </h1>
-            <p style={{ ...mutedStyle, fontSize: "16px", maxWidth: "760px" }}>{description}</p>
+            <p style={{ ...COPY, color: "var(--color-text-secondary)", maxWidth: "760px" }}>
+              {description}
+            </p>
             <p
               style={{
-                marginTop: "22px",
-                color: c.faint,
-                fontFamily: "var(--font-mono, monospace)",
-                fontSize: "12px",
+                marginTop: "var(--spacing-6)",
+                color: "var(--color-text-secondary)",
+                fontFamily: "var(--font-mono)",
+                fontSize: "var(--font-size-sm)",
               }}
             >
               Effective date: {effectiveDate}
             </p>
           </header>
 
-          <div style={{ padding: "10px 36px 36px" }}>
+          <div style={{ padding: "var(--spacing-2) var(--spacing-9) var(--spacing-9)" }}>
             {sections.map((section, index) => {
               const sectionId = slugifySectionTitle(section.title);
 
@@ -152,24 +135,23 @@ export function LegalPage({
                   id={sectionId}
                   key={section.title}
                   style={{
-                    paddingTop: "28px",
-                    marginTop: index === 0 ? 0 : "4px",
-                    borderTop: index === 0 ? "none" : `1px solid ${c.divider}`,
-                    scrollMarginTop: "24px",
+                    paddingTop: "var(--spacing-7)",
+                    marginTop: index === 0 ? 0 : "var(--spacing-1)",
+                    borderTop: index === 0 ? "none" : BORDER,
+                    scrollMarginTop: "var(--spacing-6)",
                   }}
                 >
                   <h2
                     style={{
-                      color: c.text,
-                      fontSize: "18px",
+                      fontSize: "var(--font-size-lg)",
                       fontWeight: 600,
                       letterSpacing: "0",
-                      marginBottom: "10px",
+                      marginBottom: "var(--spacing-2)",
                     }}
                   >
                     {section.title}
                   </h2>
-                  <div className="legal-copy" style={mutedStyle}>
+                  <div className="legal-copy" style={COPY}>
                     {section.body}
                   </div>
                 </section>
@@ -183,14 +165,14 @@ export function LegalPage({
 }
 
 export function P({ children }: { children: ReactNode }) {
-  return <p style={{ marginBottom: "12px" }}>{children}</p>;
+  return <p style={{ marginBottom: "var(--spacing-3)" }}>{children}</p>;
 }
 
 export function LegalList({ items }: { items: ReactNode[] }) {
   return (
-    <ul style={{ paddingLeft: "20px", margin: "10px 0 14px" }}>
+    <ul style={{ paddingLeft: "var(--spacing-5)", margin: "var(--spacing-2) 0 var(--spacing-3)" }}>
       {items.map((item, index) => (
-        <li key={index} style={{ marginBottom: "8px" }}>
+        <li key={index} style={{ marginBottom: "var(--spacing-2)" }}>
           {item}
         </li>
       ))}
