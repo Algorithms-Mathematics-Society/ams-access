@@ -1,4 +1,5 @@
 import { roomSource } from "./room-source.mjs";
+import { CONTEST_STYLES } from "./components/workspace-styles.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -39,8 +40,16 @@ test("compact toolbar keeps battery state accessible and preserves dialog button
   assert.match(battery, /tabIndex=\{0\}/);
   assert.match(battery, /\{battery.percentage\}%/);
   assert.doesNotMatch(battery, /\{state\}|>Charging</);
-  const css = read("./components/workspace-styles.ts");
-  assert.ok(css.includes('button:not([role="dialog"] button, [role="alertdialog"] button)'));
+  const css = CONTEST_STYLES;
+  // A native dialog has no role attribute. While it was not named here, the main button
+  // of the Team window had dark letters on the dark ground of the bar.
+  const rules = css.match(/\.contest-topbar-actions button[^{]*/g);
+  assert.equal(rules.length, 4);
+  for (const rule of rules)
+    assert.match(
+      rule,
+      /button:not\(dialog button, \[role="dialog"\] button, \[role="alertdialog"\] button\)/
+    );
   assert.ok(css.includes(':not([aria-pressed="true"])'));
   const globals = read("../../globals.css");
   const toolbar = css.slice(

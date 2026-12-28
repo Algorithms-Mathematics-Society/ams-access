@@ -1,6 +1,14 @@
 /** Up to this width the parts of the room stand below each other. */
 export const NARROW_ROOM = "(max-width:1000px)";
 
+/**
+ * A button of the top bar itself. A window that was opened from there stands inside the bar
+ * in the document, and its buttons keep their own colours. A native dialog has no role
+ * attribute, so it is named by its tag.
+ */
+const BAR_BUTTON =
+  '[data-contest-page] .contest-topbar-actions button:not(dialog button, [role="dialog"] button, [role="alertdialog"] button)';
+
 /** Scoped styles for responsive composition and the existing sanitized HTML renderer. */
 export const CONTEST_STYLES = `
 /* Older WKWebView ignores the overlay's inline dvh height; modern engines
@@ -74,17 +82,17 @@ export const CONTEST_STYLES = `
 }
 
 /* Keep toolbar controls distinct without changing buttons inside their dialogs. */
-[data-contest-page] .contest-topbar-actions button:not([role="dialog"] button, [role="alertdialog"] button) {
+${BAR_BUTTON} {
  border:var(--border-width) solid transparent !important;
  border-radius:var(--radius-element);
 }
-[data-contest-page] .contest-topbar-actions button:not([role="dialog"] button, [role="alertdialog"] button):not([aria-pressed="true"]) {
+${BAR_BUTTON}:not([aria-pressed="true"]) {
  background:var(--color-background-muted) !important;
 }
-[data-contest-page] .contest-topbar-actions button:not([role="dialog"] button, [role="alertdialog"] button):not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true"]):hover {
+${BAR_BUTTON}:not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true"]):hover {
  background:linear-gradient(var(--color-overlay-hover),var(--color-overlay-hover)),var(--color-background-muted) !important;
 }
-[data-contest-page] .contest-topbar-actions button:not([role="dialog"] button, [role="alertdialog"] button):not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true"]):active {
+${BAR_BUTTON}:not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true"]):active {
  background:linear-gradient(var(--color-overlay-pressed),var(--color-overlay-pressed)),var(--color-background-muted) !important;
 }
 [data-contest-page] { font-family: var(--font-family-body); }
