@@ -75,6 +75,10 @@ const MORE = [
     "samples as HTML",
     '<pre><code class="language-text">1 2\n3</code></pre>\n\n<pre>plain</pre>\n\n<pre class="x"><code>4</code></pre>',
   ],
+  [
+    "lists with letters",
+    '<ol type="A" class="x" start="3"><li>a</li></ol><ol type="a"><li>b</li></ol>\n\n`<ol type="A">`',
+  ],
   ["tables", "| Item | Cost |\n|:-:|--:|\n| $a_1$ | \\$5 |\n| `x` | **2** |"],
   [
     "HTML of the author",

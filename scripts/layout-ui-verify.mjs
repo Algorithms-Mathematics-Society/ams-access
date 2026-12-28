@@ -39,6 +39,60 @@ const SIZES = [
 const LONG = "The very long and winding name of a problem about shortest paths in weighted graphs";
 const TITLES = Array.from({ length: 26 }, (_, i) => (i % 3 === 1 ? LONG : `Problem ${i + 1}`));
 
+// Lists as authors write them, and as they come out of a converted statement.
+const LISTS = `Given are:
+
+- the boxes,
+  - each with a weight,
+    - in grams.
+
+Do this:
+
+1. Read the input.
+2. Sort it:
+   - by weight,
+   - then by name.
+3. Repeat step 2.
+
+Then go on:
+
+5. Print the sum.
+6. Stop.
+
+The last steps:
+
+98. Close the file.
+99. Flush.
+100. End.
+
+<ol type="A"><li>Alpha</li><li>Beta</li></ol>
+<ol type="a"><li>alpha</li></ol>
+<ol type="I"><li>One</li></ol>
+<ol type="i"><li>one</li></ol>`;
+const MARKS =
+  "disc circle square decimal circle decimal decimal upper-alpha lower-alpha upper-roman lower-roman";
+
+/** Every list of the statement has the marks its author meant, and none is cut off. */
+const listMarks = (page) =>
+  page.evaluate((marks) => {
+    const lists = [...document.querySelectorAll(".pb-body :is(ul,ol)")];
+    const pane = document.querySelector(".pb-body").parentElement.closest(".contest-problem-pane");
+    const pen = document.createElement("canvas").getContext("2d");
+    const wrong = [];
+    const seen = lists.map((list) => getComputedStyle(list.firstElementChild).listStyleType);
+    if (seen.join(" ") !== marks) wrong.push(`the lists have ${seen.join(" ")}`);
+    if (lists[5]?.start !== 5) wrong.push(`the second numbered list starts at ${lists[5]?.start}`);
+    for (const list of lists.filter((one) => one.tagName === "OL")) {
+      const { font } = getComputedStyle(list);
+      pen.font = font;
+      const last = `${list.start + list.children.length - 1}. `;
+      const left = list.firstElementChild.getBoundingClientRect().left;
+      const room = left - pane.getBoundingClientRect().left;
+      if (pen.measureText(last).width > room) wrong.push(`"${last}" has ${Math.round(room)} px`);
+    }
+    return wrong;
+  }, MARKS);
+
 /** A page outside the exam room, with the made-up answers of a normal day. */
 async function openPage(browser, theme, route, { before, fixtures = [] } = {}) {
   const page = await (await browser.newContext({ viewport: SIZES[0] })).newPage();
@@ -135,6 +189,13 @@ const SCENES = {
     const page = await openPage(browser, theme, "/404.html");
     await page.getByRole("heading", { level: 1 }).waitFor();
     return { page };
+  },
+  "lists in a statement": async (browser, theme) => {
+    const server = new ExamServer();
+    server.statement = LISTS;
+    const page = await room(browser, theme, { server });
+    await text(page, "Repeat step 2.");
+    return { page, check: () => listMarks(page) };
   },
   "26 problems": async (browser, theme) => ({
     page: await room(browser, theme, { titles: TITLES }),

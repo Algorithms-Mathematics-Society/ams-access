@@ -135,6 +135,16 @@ ${BAR_BUTTON}:not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true
 [data-contest-page] .pb-copy-button { position:absolute; top:var(--spacing-2); right:var(--spacing-2); min-height:var(--spacing-6); padding:var(--spacing-1) var(--spacing-2); border-radius:var(--radius-element); border:var(--border-width) solid transparent; background:var(--color-background-muted); color:var(--color-text-primary); font-family:var(--font-family-body); font-size:var(--font-size-xs); cursor:pointer; }
 [data-contest-page] .pb-copy-button:hover { background:linear-gradient(var(--color-overlay-hover),var(--color-overlay-hover)),var(--color-background-muted); }
 [data-contest-page] .pb-body ul,[data-contest-page] .pb-body ol { padding-left:var(--spacing-5); margin:0 0 var(--spacing-4); }
+/* The reset takes the marks off every list. In written text they are part of the text:
+   "repeat step 2" needs a 2. The letters are what the author asked for with a type. */
+[data-contest-page] .pb-body ul { list-style:disc; }
+[data-contest-page] .pb-body :is(ul,ol) ul { list-style:circle; }
+[data-contest-page] .pb-body :is(ul,ol) :is(ul,ol) ul { list-style:square; }
+[data-contest-page] .pb-body ol { list-style:decimal; }
+[data-contest-page] .pb-body ol[type="a"] { list-style:lower-alpha; }
+[data-contest-page] .pb-body ol[type="i"] { list-style:lower-roman; }
+[data-contest-page] .pb-body ol.pb-capitals[type="a"] { list-style:upper-alpha; }
+[data-contest-page] .pb-body ol.pb-capitals[type="i"] { list-style:upper-roman; }
 [data-contest-page] .pb-body li { margin-bottom:var(--spacing-1); }
 [data-contest-page] .pb-body a { color:var(--color-text-primary); text-decoration:underline; }
 [data-contest-page] .pb-body img { max-width:100%; height:auto; border-radius:var(--radius-element); margin:var(--spacing-2) 0; }
