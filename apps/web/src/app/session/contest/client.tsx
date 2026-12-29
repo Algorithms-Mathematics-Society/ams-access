@@ -323,6 +323,7 @@ import {
   keepWouldDrop,
   read as readAnswerBuffer,
   readKept as readKeptDraft,
+  sameDraft,
   swapKept as swapKeptDraft,
   write as writeAnswerBuffer,
   type BufferedAnswer,
@@ -977,6 +978,8 @@ export default function ContestPageClient() {
     files: EditorFile[];
     entrypoint?: string;
   } | null>(null);
+  /** What the last key press stored, until that is drawn. */
+  const storedByKeyRef = useRef<typeof latestActiveDraftRef.current>(null);
   const screenDraftRef = useRef<(id: string) => ScreenDraft | null>(() => null);
   // Bumped on a failed save so the debounced autosave effect re-arms and retries
   // even when the candidate has stopped typing (e.g. a transient network blip).
@@ -2614,7 +2617,7 @@ export default function ContestPageClient() {
           ? (latest.entrypoint ?? questionEntrypoints[qId])
           : questionEntrypoints[qId],
     };
-    writeLocalAnswerBuffer();
+    storedByKeyRef.current = writeLocalAnswerBuffer() ? latestActiveDraftRef.current : null;
     setQuestionFiles((prev) => ({
       ...prev,
       [qId]: (prev[qId] ?? []).map((f) =>
@@ -5661,10 +5664,12 @@ export default function ContestPageClient() {
   }
 
   // The local buffer is the only persistence. Written on every change rather
-  // than debounced: a localStorage write costs nothing, and the debounce only
-  // ever existed to rate-limit the network call that no longer happens.
+  // than debounced: the debounce only ever existed to rate-limit the network
+  // call that no longer happens. A key press has stored its text already.
   useEffect(() => {
-    if (sessionId && currentQId) writeLocalAnswerBuffer();
+    const stored = sameDraft(storedByKeyRef.current, latestActiveDraftRef.current);
+    storedByKeyRef.current = null;
+    if (sessionId && currentQId && !stored) writeLocalAnswerBuffer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     questionFiles,

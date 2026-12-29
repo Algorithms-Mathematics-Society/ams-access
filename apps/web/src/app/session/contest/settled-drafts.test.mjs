@@ -124,6 +124,7 @@ function open(
     runExitTeardown: async () => {},
     latestActiveDraftRef: { current: null },
     unsavedOnDeviceRef: { current: [] },
+    storedByKeyRef: { current: null },
     heldDraftsRef: { current: new Set() },
     settledDraftsRef: { current: new Set() },
     exitInFlightRef: { current: false },
