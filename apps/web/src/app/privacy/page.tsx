@@ -14,7 +14,7 @@ export default function PrivacyPage() {
       eyebrow="AMS Access Legal"
       title="Privacy Policy"
       description="This policy explains what the AMS Access desktop shell may collect while preparing for or running a secured contest session."
-      effectiveDate="December 18, 2026"
+      effectiveDate="December 29, 2026"
       sections={[
         {
           title: "Scope",
