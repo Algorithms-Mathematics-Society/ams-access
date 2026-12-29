@@ -136,6 +136,51 @@ const inView = (page, what, selector, pixels) =>
     { what, selector, pixels }
   );
 
+/** The wheel and the keyboard both lead to the end of a page with much text. */
+async function reachesTheEnd(page, end) {
+  const gap = () =>
+    page.locator(end).last().evaluate((one) => {
+      const { top, bottom } = one.getBoundingClientRect();
+      return Math.round(top < 0 ? top : Math.max(0, bottom - innerHeight));
+    });
+  const settled = async () => {
+    for (let i = 0; i < 20 && (await gap()); i++) await delay(150);
+    return gap();
+  };
+  const wrong = [];
+  await page.locator("main").evaluate((main) => main.scrollTo({ top: 0, behavior: "instant" }));
+  await page.mouse.move(200, 300);
+  await page.mouse.wheel(0, 50_000);
+  if (await settled()) wrong.push(`the wheel stops ${await gap()} px before the end`);
+  await page.locator("main").evaluate((main) => main.scrollTo({ top: 0, behavior: "instant" }));
+  await page.locator("main").focus();
+  await page.keyboard.press("End");
+  if (await settled()) wrong.push(`the End key stops ${await gap()} px before the end`);
+  return wrong;
+}
+
+/** With more text than the window has room for, its first and its last part can be reached. */
+async function tallerStillFits(frame) {
+  const seen = (end) =>
+    frame.evaluate(
+      (box, end) => {
+        const more = document.createElement("div");
+        more.style.cssText = "flex:none;height:150vh";
+        box.insertBefore(more, box.children[1]);
+        box.scrollTo({ top: end ? box.scrollHeight : 0, behavior: "instant" });
+        const part = end ? box.lastElementChild : box.firstElementChild;
+        const { top, bottom } = part.getBoundingClientRect();
+        more.remove();
+        return top >= 0 && bottom <= innerHeight;
+      },
+      end
+    );
+  return [
+    ...((await seen(false)) ? [] : ["the first line is out of reach"]),
+    ...((await seen(true)) ? [] : ["the last button is out of reach"]),
+  ];
+}
+
 /** name -> opens the screen. `check` looks at one more thing in every size. */
 const SCENES = {
   home: async (browser, theme) => {
@@ -181,14 +226,14 @@ const SCENES = {
       async (browser, theme) => {
         const page = await openPage(browser, theme, `/${name}/`);
         await page.getByRole("heading", { level: 1 }).waitFor();
-        return { page };
+        return { page, check: () => reachesTheEnd(page, "main section") };
       },
     ])
   ),
   "a page that does not exist": async (browser, theme) => {
     const page = await openPage(browser, theme, "/404.html");
     await page.getByRole("heading", { level: 1 }).waitFor();
-    return { page };
+    return { page, check: () => tallerStillFits(page.locator("main")) };
   },
   "lists in a statement": async (browser, theme) => {
     const server = new ExamServer();
