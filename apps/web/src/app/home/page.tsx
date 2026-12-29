@@ -95,6 +95,9 @@ const HomeUpdateOffer = lazy<typeof HomeOffer>(() =>
   )
 );
 
+/** For the moment of signing out, when the list still shows. */
+const ignoreEntry = async () => "ignored" as const;
+
 /** An update that is waiting must not hold up setup, and setup never waits for this. */
 function cancelWaitingUpdate() {
   void import("@/lib/setup-open")
@@ -916,17 +919,25 @@ export default function HomePage() {
   // A token that expired, was revoked or is missing (a signed-out exit lands
   // here too) made Refresh fail for ever with no way to sign in. Drafts and
   // the saved session stay on the device for after sign-in.
-  const signInExpired =
-    identityHydrated &&
-    (!hasToken() ||
-      (invitedContestsQuery.error instanceof ProctorApiError &&
-        invitedContestsQuery.error.status === 401));
+  // Signing out drops the token a moment before the page changes: that is no expiry.
+  const wasExpired = useRef(false);
+  const signInExpired = signingOut
+    ? wasExpired.current
+    : identityHydrated &&
+      (!hasToken() ||
+        (invitedContestsQuery.error instanceof ProctorApiError &&
+          invitedContestsQuery.error.status === 401));
+  wasExpired.current = signInExpired;
   // The update offer needs the server's own list and no exam session that may
   // still be open. Anything less counts as no answer, and hides it.
   const openSession =
     activeSession && !contests.some((c) => c.id === activeSession.contest_id && c.is_practice);
   const contestsForUpdate =
-    signInExpired || openSession || !invitedContestsQuery.data || invitedContestsQuery.error
+    signingOut ||
+    signInExpired ||
+    openSession ||
+    !invitedContestsQuery.data ||
+    invitedContestsQuery.error
       ? null
       : contests;
   // The Wi-Fi sign-in page of a college answers everything: the student can do something about it.
@@ -968,7 +979,7 @@ export default function HomePage() {
       onSearchChange={setContestSearch}
       error={sessionsError ?? (invitedContestsQuery.error ? "Could not load your contests." : null)}
       errorReason={listErrorReason}
-      onPreflight={openPreflight}
+      onPreflight={signingOut ? ignoreEntry : openPreflight}
       readinessContext={contestantReadiness}
     />
   );
