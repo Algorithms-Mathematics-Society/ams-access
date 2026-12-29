@@ -91,19 +91,43 @@ function withAttributes(html: string, change = (value: string) => value): string
   );
 }
 
+// Roots, long arrows, braces and tall brackets are small drawings of KaTeX. This is
+// all they are made of: nothing in it can load, link, run or hold text.
+const DRAWING_TAGS = ["svg", "path", "line"];
+const DRAWING_ATTRIBUTES = [
+  ...["width", "height", "style", "viewbox", "preserveaspectratio"],
+  ...["d", "x1", "x2", "y1", "y2", "stroke-width"],
+];
+/** Every drawing that `renderMath` has made, as the page writes it. */
+const drawings = new Set<string>();
+
+/** Any other drawing is taken out, whole. */
+function onlyOurDrawings(node: Node) {
+  const element = node as Element;
+  if (element.localName === "svg" && !drawings.has(element.outerHTML)) element.remove();
+}
+
 /** The last step before HTML goes to the page, whatever was put together before
  * it. `blob:` is the address of a picture that came with the paper. */
 function clean(html: string): string {
-  return DOMPurify.sanitize(html, {
-    USE_PROFILES: { html: true },
-    ALLOWED_URI_REGEXP:
-      /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|blob):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
-  });
+  DOMPurify.addHook("uponSanitizeElement", onlyOurDrawings);
+  try {
+    return DOMPurify.sanitize(html, {
+      USE_PROFILES: { html: true },
+      ADD_TAGS: DRAWING_TAGS,
+      ADD_ATTR: (attribute: string, tag: string) =>
+        DRAWING_TAGS.includes(tag) && DRAWING_ATTRIBUTES.includes(attribute),
+      ALLOWED_URI_REGEXP:
+        /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|blob):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
+    });
+  } finally {
+    DOMPurify.removeHook("uponSanitizeElement", onlyOurDrawings);
+  }
 }
 
 // Render a single LaTeX fragment to HTML with KaTeX. With output:"html" KaTeX
-// emits <span> elements carrying class/style; whatever else a tampered LaTeX
-// payload may produce ends here.
+// emits <span> elements carrying class/style, and its drawings; whatever else a
+// tampered LaTeX payload may produce ends here.
 export function renderMath(tex: string, displayMode: boolean): string {
   // Not an error of the statement, so without the mark of one.
   if (!katex) return `<code>${escapeHtml(tex)}</code>`;
@@ -120,10 +144,12 @@ export function renderMath(tex: string, displayMode: boolean): string {
     // against unexpected exceptions so a bad statement never blanks the view.
     return `<code class="pb-math-error">${escapeHtml(tex)}</code>`;
   }
-  return DOMPurify.sanitize(html, {
-    ALLOWED_TAGS: ["span"],
-    ALLOWED_ATTR: ["class", "style", "aria-hidden"],
+  const safe = DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: ["span", ...DRAWING_TAGS],
+    ALLOWED_ATTR: ["class", "style", "aria-hidden", ...DRAWING_ATTRIBUTES],
   });
+  for (const [drawing] of safe.matchAll(/<svg[\s\S]*?<\/svg>/g)) drawings.add(drawing);
+  return safe;
 }
 
 export function resolveProblemAssetURL(
