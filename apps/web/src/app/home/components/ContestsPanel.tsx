@@ -37,6 +37,7 @@ export const ContestsPanel = memo(function ContestsPanel({
   searchQuery = "",
   onSearchChange,
   error,
+  errorReason,
   onRefresh,
   refreshing = false,
   highlightedContestId,
@@ -50,6 +51,8 @@ export const ContestsPanel = memo(function ContestsPanel({
   searchQuery?: string;
   onSearchChange: (value: string) => void;
   error?: string | null;
+  /** Why, when it is known. */
+  errorReason?: string | null;
   onRefresh?: () => void;
   refreshing?: boolean;
   highlightedContestId?: string | null;
@@ -129,7 +132,7 @@ export const ContestsPanel = memo(function ContestsPanel({
         <Banner
           status="error"
           title={error}
-          description="Showing the last available contests. Use Refresh above to try again."
+          description={`${errorReason ? `${errorReason} ` : ""}Showing the last available contests. Use Refresh above to try again.`}
         />
       )}
       {loading ? (
@@ -176,7 +179,7 @@ export const ContestsPanel = memo(function ContestsPanel({
         <Banner
           status="error"
           title="Contests unavailable"
-          description="Use Refresh above to try again."
+          description={errorReason ?? "Use Refresh above to try again."}
         />
       ) : (
         <ListEmpty

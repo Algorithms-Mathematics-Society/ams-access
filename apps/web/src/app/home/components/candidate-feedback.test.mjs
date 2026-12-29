@@ -451,12 +451,14 @@ test("the card of the contest that Resume leads to is not a second main button",
 test("Home shows no recovery section when there is nothing to resume", () => {
   const nothing = { activeSession: null, resumeVerification: "none" };
   assert.equal(sessionPanel(nothing), null);
+  // The list says itself that it could not be refreshed: no Resume that nobody can press.
+  assert.equal(sessionPanel({ ...nothing, sessionsError: "Could not refresh sessions." }), null);
   // Anything there is to say still has its section.
   for (const props of [
+    { ...nothing, resumeStatus: "Stored session has expired.", resumeVerification: "invalid" },
     { sessionsError: "Could not refresh sessions." },
-    { resumeStatus: "Stored active session has expired.", resumeVerification: "invalid" },
   ])
-    assert.equal(sessionPanel({ ...nothing, ...props }).props["aria-label"], "Session recovery");
+    assert.equal(sessionPanel(props).props["aria-label"], "Session recovery");
 });
 
 test("the app check says must fix only when the open apps block entry", () => {

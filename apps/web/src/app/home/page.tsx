@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 
 import { invoke } from "@ams/api-client";
 import { clearQueryCache, useApiQuery } from "@/lib/api-client";
+import { describeUnreachable } from "@/lib/network-error";
 import { useTheme } from "@/lib/theme";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { supportsTeamDesktopWebView, TEAM_PLATFORM_MESSAGE } from "@/lib/team-platform";
@@ -920,6 +921,14 @@ export default function HomePage() {
     signInExpired || openSession || !invitedContestsQuery.data || invitedContestsQuery.error
       ? null
       : contests;
+  // The Wi-Fi sign-in page of a college answers everything: the student can do something about it.
+  const listErrorReason =
+    invitedContestsQuery.error instanceof ProctorApiError && invitedContestsQuery.error.status === 0
+      ? describeUnreachable({
+          code: invitedContestsQuery.error.code,
+          apiBase: invitedContestsQuery.error.detail?.api_base,
+        }).message
+      : null;
   const contestsPanel = signInExpired ? (
     <Banner
       key="contests"
@@ -950,6 +959,7 @@ export default function HomePage() {
       searchQuery={contestSearch}
       onSearchChange={setContestSearch}
       error={sessionsError ?? (invitedContestsQuery.error ? "Could not load your contests." : null)}
+      errorReason={listErrorReason}
       onPreflight={openPreflight}
       readinessContext={contestantReadiness}
     />
@@ -964,7 +974,7 @@ export default function HomePage() {
       resumeStatus={resumeStatus}
       approvalUnavailable={approvalUnavailable}
       resumeVerification={resumeVerification}
-      sessionsError={sessionsError}
+      sessionsError={signInExpired ? null : sessionsError}
       theme={theme}
     />
   );

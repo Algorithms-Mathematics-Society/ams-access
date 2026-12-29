@@ -56,8 +56,8 @@ export function SessionActionsPanel({
         ? "Validating..."
         : "Resume Active Session";
 
-  const hasQuietEmptyState =
-    !activeSession && !resumeBusy && !resumeChecking && !sessionsError && !resumeStatus;
+  // Not for `sessionsError` alone: the list of contests says it, and there is nothing to resume.
+  const hasQuietEmptyState = !activeSession && !resumeBusy && !resumeChecking && !resumeStatus;
   if (hasQuietEmptyState) return null;
 
   const statusText =
