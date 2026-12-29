@@ -27,7 +27,7 @@ const MODULES: [&str; 2] = ["GTK_MODULES", "GTK3_MODULES"];
 
 /// Folders, and lists of files, that modules and graphics drivers are loaded
 /// from. The list of plugins that GStreamer remembers belongs here too.
-const FOLDERS: [&str; 29] = [
+const FOLDERS: [&str; 32] = [
     "GTK_PATH",
     "GTK_EXE_PREFIX",
     "GTK_IM_MODULE_FILE",
@@ -51,8 +51,11 @@ const FOLDERS: [&str; 29] = [
     "GCONV_PATH",
     "LIBGL_DRIVERS_PATH",
     "LIBVA_DRIVERS_PATH",
+    "PIPEWIRE_MODULE_DIR",
     "SPA_PLUGIN_DIR",
     "VK_ADD_LAYER_PATH",
+    "VK_DRIVER_FILES",
+    "VK_ICD_FILENAMES",
     "VK_LAYER_PATH",
     "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS",
     "__EGL_VENDOR_LIBRARY_DIRS",
@@ -296,6 +299,18 @@ fn ignore_modules_in_settings() {
                 (*class).get_property = Some(read);
             }
         }
+    }
+}
+
+/// On X11 GTK also asks the display itself for modules, each time it sees one
+/// open. It only looks from its own start on, and takes a display that is open
+/// already, so this one is opened before. Must run after everything that chooses
+/// the display or changes the environment. A display that cannot be opened is left
+/// to GTK's own start, which reports it.
+pub(crate) fn open_the_display_before_gtk() {
+    // SAFETY: on the first thread, with the arguments that GTK passes on itself.
+    unsafe {
+        gtk::gdk::ffi::gdk_init_check(std::ptr::null_mut(), std::ptr::null_mut());
     }
 }
 

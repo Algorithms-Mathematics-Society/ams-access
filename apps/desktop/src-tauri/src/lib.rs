@@ -3880,6 +3880,7 @@ pub fn run() {
         linux_display_backend::require_x11();
         linux_media_scan::share_one_helper();
         linux_wasm_interpreter::avoid();
+        linux_library_loading::open_the_display_before_gtk();
     }
     // Hold ownership before any startup or shutdown recovery. A second GUI
     // must never undo a first instance's live desktop/firewall protections.

@@ -59,17 +59,30 @@ mod tests {
         }
     }
 
-    /// A new command that sends the token has to ask this module as well.
+    /// A new command that sends the token has to ask this module as well, in
+    /// whatever file it stands.
     #[test]
     fn every_token_is_sent_by_a_place_that_asks_first() {
-        let source = include_str!("lib.rs");
-        for (at, _) in source.match_indices(".bearer_auth(") {
-            let function = source[..at]
-                .rfind("\nasync fn ")
-                .max(source[..at].rfind("\nfn "));
-            let body = &source[function.unwrap()..at];
-            let name = body.trim_start().lines().next().unwrap();
-            assert!(body.contains("exam_server::origin("), "{name}");
+        let mut found = 0;
+        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let path = file.unwrap().path();
+            if path.ends_with("exam_server.rs") || path.extension().is_none_or(|end| end != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            // By hand it would not be found below.
+            assert!(!source.contains("AUTHORIZATION"), "{path:?}");
+            assert!(!source.contains("\"Authorization\""), "{path:?}");
+            for (at, _) in source.match_indices(".bearer_auth(") {
+                let function = source[..at]
+                    .rfind("\nasync fn ")
+                    .max(source[..at].rfind("\nfn "));
+                let body = &source[function.unwrap()..at];
+                let name = body.trim_start().lines().next().unwrap();
+                assert!(body.contains("exam_server::origin("), "{path:?}: {name}");
+                found += 1;
+            }
         }
+        assert!(found >= 2, "the search finds the places there are");
     }
 }
