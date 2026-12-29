@@ -92,6 +92,8 @@ const MAX_INSERTED_CHARS = 1_000_000;
 /** What the candidate is told when a file is not formatted (never silently). */
 export const FORMAT_TOO_LARGE =
   "This code is too deeply nested or too large to format. Your code was not changed.";
+/** Said when the Format button is pressed. Ctrl+S stays silent: it is a habit. */
+export const FORMAT_NOT_PYTHON = "Format is not available for Python.";
 
 /** Whatever may hold a quote, so that a quote inside it opens nothing: comments,
  *  a Java text block, a C++ raw string, names, numbers (1'000), strings and
@@ -167,14 +169,15 @@ export function indentWithin(
   return state.changes(changes);
 }
 
+/** In Python the indentation is the program. */
+const isPython = (state: EditorState) => state.facet(language)?.name === "python";
+
 /** Indentation changes for a whole document, grammar rules plus the one
  *  correction above, composed so they land as a single undo step. Null when
  *  the file is too large to format within the limits above. */
 function formatChanges(state: EditorState, unbudgetedChars: number): ChangeSet | null {
   // No grammar (plain text) means no parse to wait for and nothing to format.
-  // In Python the indentation is the program.
-  const grammar = state.facet(language);
-  if (!grammar || grammar.name === "python") return state.changes([]);
+  if (!state.facet(language) || isPython(state)) return state.changes([]);
   if (state.doc.length > MAX_FORMAT_CHARS) return null;
   const budgeted = state.doc.length > unbudgetedChars;
   const deadline = performance.now() + FORMAT_BUDGET_MS;
@@ -201,9 +204,11 @@ function formatChanges(state: EditorState, unbudgetedChars: number): ChangeSet |
  *
  * Returns false when nothing needed changing, so a caller can stay quiet
  * rather than announce work it did not do, and "too-large" when the file was
- * left unchanged because it is too large to format (FORMAT_TOO_LARGE).
+ * left unchanged because it is too large to format (FORMAT_TOO_LARGE), or
+ * "python" because no Python file is formatted (FORMAT_NOT_PYTHON).
  */
-export function formatView(view: EditorView): boolean | "too-large" {
+export function formatView(view: EditorView): boolean | "too-large" | "python" {
+  if (isPython(view.state)) return "python";
   const changes = formatChanges(view.state, EDITOR_UNBUDGETED_CHARS);
   if (!changes) return "too-large";
   if (changes.empty) return false;

@@ -140,7 +140,7 @@ for (const [name, source] of [
 
 // Review round 2, item 3. Format in the editor is budgeted above 8,000
 // characters; starters (seed, Reset) keep the always-format path to 32,000.
-import { formatView } from "./format-code.ts";
+import { FORMAT_NOT_PYTHON, formatView } from "./format-code.ts";
 import { EditorState as FormatState } from "@codemirror/state";
 import { indentUnit as formatIndentUnit } from "@codemirror/language";
 import { CONTEST_INDENT_UNIT as UNIT } from "./format-code.ts";
@@ -225,13 +225,14 @@ test("a Python program comes back exactly as it was written", () => {
   assert.equal(formatSource("if 1:\n  x = 1\n", [python()]), "if 1:\n  x = 1\n");
 });
 
-test("the editor's Format leaves a Python program and its undo history alone", () => {
+test("the editor's Format leaves a Python program and its undo history alone, and says why", () => {
   const extensions = [formatIndentUnit.of(UNIT), python()];
   const view = {
     state: FormatState.create({ doc: unfinished, extensions }),
     dispatch: () => assert.fail("nothing to change"),
   };
-  assert.equal(formatView(view), false);
+  assert.equal(formatView(view), "python");
+  assert.equal(FORMAT_NOT_PYTHON, "Format is not available for Python.");
 });
 
 const inside = (open, body, close) => ({
