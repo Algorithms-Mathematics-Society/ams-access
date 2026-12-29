@@ -17,8 +17,10 @@ missing, run `sudo apt update && sudo apt --fix-broken install`.
 
 In the exam:
 
-- Run and Submit keep their place. Notices about your code stand below the toolbar and no
-  longer lie over a button or over your code.
+- Run and Submit keep their place. Notices about your code and your submission stand below
+  the toolbar and no longer move or cover the buttons.
+- Notices about the camera, a second screen or leaving the window stand below the problem
+  statement, and no longer lie over the top of the room.
 - When you open a problem again, undo, the cursor and your place in the code are back.
 - The exam opens when the first problem is complete. Pictures of the other problems arrive
   afterwards, and a problem that still waits for one says so.
@@ -34,9 +36,10 @@ In setup and on Home:
 - The face scan says when you are too near, too far away or beside the guide.
 - Home shows each device check as soon as it has a result, and tests the camera that setup
   will open. "Check again" says when it has checked. A device that nobody has checked is
-  called "Not verified" and no longer "Checking".
+  called "Not verified on this device" and no longer "Checking".
 - The guides are the ones for your own system.
-- In a low window the camera picture comes into view. Long names stay inside their cards.
+- In a low window the camera picture comes into view.
+- Before a team round, a long name stays inside its card.
 - The privacy, terms and licences pages can be read in the dark theme.
 
 At the start and when you sign in:
@@ -44,12 +47,13 @@ At the start and when you sign in:
 - The start waits for a shorter time on a slow network. The opening plays to its end.
 - When your sign-in has ended, the app says why.
 - A help request from the sign-in screen carries the app version, the time on your computer
-  and the result of your last try. The privacy page names them.
+  and the result of your last try. The privacy page names them, and what you enter in the
+  form.
 
 On single systems:
 
-- Windows: more system shortcuts stay closed during the exam.
-- Linux: the app uses only parts that come with the system or with the app itself.
+- Windows: Alt+Esc stays closed during the exam, also while you write code.
+- Linux: the app no longer starts add-ons that are set up for all programs of your account.
 
 # Also in this release: 6.2.3
 
