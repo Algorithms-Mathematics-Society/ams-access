@@ -360,6 +360,7 @@ import {
 import {
   AUTO_FINISH_AFTER_BELL_MS,
   bellNotice,
+  endedNotice,
   isBell,
   paperIsOpen,
   type ClockPhase,
@@ -5772,9 +5773,7 @@ export default function ContestPageClient() {
     bellRung || Boolean(sessionEnded) || timeUpState !== "idle" || sessionReopen !== "idle";
 
   const judgingUnavailableReason = sessionEnded
-    ? sessionEnded === "terminated"
-      ? "An invigilator ended this session."
-      : "This session has already been submitted."
+    ? endedNotice(sessionEnded, bellRung)
     : sessionReopen !== "idle"
       ? reopenNotice(sessionReopen, unsavedOnDevice.length === 0)
       : bellRung
