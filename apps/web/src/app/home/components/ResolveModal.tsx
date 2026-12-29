@@ -27,6 +27,8 @@ interface ResolveModalProps {
   reported?: { detail: string | null; at: number } | null;
   /** A camera was chosen in Settings: Home and setup open that one and no other. */
   cameraChosen?: boolean;
+  /** The last look found no camera at all on this computer. */
+  cameraMissing?: boolean;
   theme: "dark" | "light";
   telemetry?: TelemetryQueryState;
   onOpenSettings?: () => void;
@@ -55,7 +57,8 @@ function buildFlow(
   telemetry?: TelemetryQueryState,
   advisory = false,
   reported: ResolveModalProps["reported"] = null,
-  cameraChosen = false
+  cameraChosen = false,
+  cameraMissing = false
 ): ResolveFlow {
   const deviceState = (problem: string) => deviceStateLabel(status, { ok: "Passed", problem });
   const processes = telemetry?.processes;
@@ -108,6 +111,23 @@ function buildFlow(
       };
     }
     case "camera": {
+      if (cameraMissing)
+        return {
+          title: "Camera needs attention",
+          problem: "No camera was found on this computer.",
+          steps: [
+            "If it has a built-in camera, turn it on with its switch or key.",
+            "If not, connect a USB webcam. Then run the checks again.",
+            "If you cannot get a webcam, tell your organizer before the exam day.",
+          ],
+          primaryLabel: "Run checks again",
+          primaryAction: "retry",
+          details: [
+            { label: "Device check", value: deviceState("Camera failed readiness") },
+            { label: "Latest scan", value: lastScanned },
+            { label: "Suggested fix", value: "Connect a camera" },
+          ],
+        };
       // On Windows the usual cause is the OS privacy toggle, deep-link
       // straight to it so fixing it is one click, not a Settings scavenger hunt.
       const winCamera = platform?.os?.toLowerCase().startsWith("windows") ?? false;
@@ -302,6 +322,7 @@ export function ResolveModal({
   advisory,
   reported,
   cameraChosen,
+  cameraMissing,
   theme,
   telemetry,
   onOpenSettings,
@@ -315,8 +336,10 @@ export function ResolveModal({
   const c = getThemeColors(theme);
   const flow = useMemo(
     () =>
-      checkKey ? buildFlow(checkKey, status, telemetry, advisory, reported, cameraChosen) : null,
-    [checkKey, status, telemetry, advisory, reported, cameraChosen]
+      checkKey
+        ? buildFlow(checkKey, status, telemetry, advisory, reported, cameraChosen, cameraMissing)
+        : null,
+    [checkKey, status, telemetry, advisory, reported, cameraChosen, cameraMissing]
   );
 
   if (!isOpen || !checkKey || !flow) return null;

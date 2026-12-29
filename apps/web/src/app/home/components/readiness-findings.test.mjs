@@ -421,6 +421,32 @@ test("the camera guide names the chosen camera only when there is one", () => {
   }
 });
 
+test("the guide of a computer without a camera says that, and nothing about permissions", () => {
+  const { ResolveModal } = component("./ResolveModal.tsx");
+  for (const os of ["windows", "macos", "linux"]) {
+    const all = nodes(
+      ResolveModal({
+        ...{ isOpen: true, onClose() {}, checkKey: "camera", theme: "light", cameraMissing: true },
+        telemetry: { platform: { os, arch: "x", family: "f" } },
+      })
+    );
+    const dialog = all.find((node) => node.props?.labelId === "resolve-modal-title").props;
+    assert.equal(dialog.subtitle, "No camera was found on this computer.");
+    const steps = all
+      .filter((node) => node.type === "ListItem")
+      .map((node) => node.props.label.props.children)
+      .join(" ");
+    assert.match(steps, /connect a USB webcam/);
+    assert.match(steps, /tell your organizer before the exam day/);
+    assert.doesNotMatch(steps, /permission|access|Zoom/i);
+    assert.ok(all.some((node) => node.props?.children === "Run checks again"));
+  }
+  assert.match(
+    readFileSync(new URL("../page.tsx", import.meta.url), "utf8"),
+    /cameraMissing=\{cameraMissing\}/
+  );
+});
+
 test("while the camera is still opening, what must be fixed is not called a warning", () => {
   const made = report("windows", { ...OBS, ...NO_CAMERA });
   const shown = home("windows", made, { camera: "checking" });

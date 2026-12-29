@@ -239,6 +239,7 @@ export default function HomePage() {
     readiness,
     setReadiness,
     readinessReport,
+    cameraMissing,
     telemetryQuery,
     refreshTelemetry,
     rescan,
@@ -1115,6 +1116,7 @@ export default function HomePage() {
           advisory={!blocks(activeResolveModal)}
           reported={reported}
           cameraChosen={cameraSession.preferredVideoDevice() !== null}
+          cameraMissing={cameraMissing}
           theme={theme}
           telemetry={telemetryQuery}
           onOpenSettings={() => {
