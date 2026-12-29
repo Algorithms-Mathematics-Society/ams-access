@@ -6,7 +6,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type Ref,
 } from "react";
-import { copyFromProblem } from "../clipboard-provenance";
+import { copyFromProblem, dragFromProblem } from "../clipboard-provenance";
 import { HStack, VStack, StackItem } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TabList, Tab } from "@astryxdesign/core/TabList";
@@ -82,6 +82,7 @@ export const ProblemPane = memo(function ProblemPane({
     <VStack
       className="contest-problem-pane"
       onCopy={(event) => copyFromProblem(event, window.getSelection())}
+      onDragStart={(event) => dragFromProblem(event, window.getSelection())}
       width={`${problemPaneWidth}%`}
       style={{
         minWidth: "calc(var(--spacing-10) * 6 + var(--spacing-5))",

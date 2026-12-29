@@ -234,6 +234,7 @@ export function TerminalPanel({
       role="region"
       aria-label="Test results and custom cases"
       onCopy={(event) => copyFromOutput(event.target, window.getSelection())}
+      onDragStart={(event) => copyFromOutput(event.target, window.getSelection())}
       style={{
         // The limit is what the page has room for: WorkspaceResizeHandle.
         height: terminalCollapsed

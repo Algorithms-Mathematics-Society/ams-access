@@ -606,6 +606,21 @@ function createEditorExtensions(
       blur: () => {
         setEditorEscapeFocused(false);
       },
+      // The same rule for text that comes with the mouse. The editor's own text
+      // goes through the filter below when a drag starts, so it can still be moved.
+      drop: (event, view): boolean => {
+        const data = event.dataTransfer;
+        if (!data || view.state.readOnly) return false;
+        const text = data.getData("text/plain");
+        if (data.files.length === 0 && (!text || isAllowedClipboard(text))) return false;
+        event.preventDefault();
+        reportBlockedPaste(
+          { ...metaPayload, external: true, len: text.length, lines: text.split("\n").length },
+          text
+        );
+        onBlockedPaste?.();
+        return true;
+      },
       paste: (event, _view): boolean => {
         const text = event.clipboardData?.getData("text/plain") ?? "";
         if (!text) return false;
@@ -628,7 +643,7 @@ function createEditorExtensions(
         return true;
       },
     }),
-    // CodeMirror's own text for the clipboard, copied or cut: also the whole line
+    // CodeMirror's own text for the clipboard, copied, cut or dragged: also the whole line
     // when nothing is selected, and all parts of a selection with several.
     EditorView.clipboardOutputFilter.of((text) => {
       registerAllowedClipboard(text);

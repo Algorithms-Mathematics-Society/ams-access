@@ -115,7 +115,7 @@ export function copyFromReference(page: string | null | undefined): void {
 }
 
 /**
- * Something was copied from the output or an input field of the test panel. It may
+ * Something was copied or dragged from the output or an input field of the test panel. It may
  * have come from outside before, so it is still kept out of the editor. But staff
  * are told where it was copied.
  */
@@ -136,17 +136,36 @@ export function isFromOutput(text: string): boolean {
   return outputs.includes(fingerprint(text));
 }
 
+/** What is selected in `pane`. A selection that reaches out of it is not only its text. */
+function selectedIn(pane: Node, selection: Selection | null): string {
+  const text = selection?.toString();
+  if (!selection || !text) return "";
+  for (let i = 0; i < selection.rangeCount; i++)
+    if (!pane.contains(selection.getRangeAt(i).commonAncestorContainer)) return "";
+  return text;
+}
+
 /** Text selected in the problem, an announcement or the contest's sheet. The clipboard gets exactly what is remembered. */
 export function copyFromProblem(
   event: { clipboardData: DataTransfer; preventDefault(): void; currentTarget: Node },
   selection: Selection | null
 ): void {
-  const text = selection?.toString();
-  if (!selection || !text) return;
-  // A selection that reaches out of the problem is not only the problem's text.
-  for (let i = 0; i < selection.rangeCount; i++)
-    if (!event.currentTarget.contains(selection.getRangeAt(i).commonAncestorContainer)) return;
+  const text = selectedIn(event.currentTarget, selection);
+  if (!text) return;
   event.clipboardData.setData("text/plain", text);
   event.preventDefault();
   registerAllowedClipboard(text);
+}
+
+/** The same with the mouse. Without selected text it is a link or a picture, whose
+ * address nobody wants in the code: it stays where it is. */
+export function dragFromProblem(
+  event: { dataTransfer: DataTransfer; preventDefault(): void; currentTarget: Node },
+  selection: Selection | null
+): void {
+  const text = selectedIn(event.currentTarget, selection);
+  if (text) {
+    event.dataTransfer.setData("text/plain", text);
+    registerAllowedClipboard(text);
+  } else if (!selection?.toString()) event.preventDefault();
 }
