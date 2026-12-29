@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { reviewDetails, WITHOUT_CAMERA } from "../../without-camera.ts";
 import { entryBlock } from "../progress-state.ts";
 
 const require = createRequire(import.meta.url);
@@ -293,6 +294,19 @@ test("Mac advisory review preserves the exact warning without claiming entry is 
   assert.equal(
     repaired.find((node) => node.type === "Banner").props.title,
     "Your setup checks passed"
+  );
+});
+
+test("a permitted exam without a camera is not told to sit in front of one", () => {
+  const known = { 6: "Camera unavailable (missing): none", 9: "No microphone" };
+  assert.deepEqual(reviewDetails(known, false), known);
+  const shown = reviewDetails(known, true);
+  for (const stage of [6, 7, 8]) assert.equal(shown[stage], WITHOUT_CAMERA);
+  assert.equal(shown[9], "No microphone");
+  assert.equal(known[6], "Camera unavailable (missing): none", "the record itself stays");
+  assert.match(
+    pageSource,
+    /warningDetails=\{reviewDetails\(\s*warningDetails,\s*cameraOverride && !cameraStream\s*\)\}/
   );
 });
 

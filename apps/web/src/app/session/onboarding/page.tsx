@@ -77,6 +77,7 @@ import {
 } from "./components/labels";
 import { engageNetworkProtection } from "./entry-network";
 import { forgetStoppedReports } from "./stopped-report";
+import { reviewDetails } from "./without-camera";
 import { finishPractice } from "./practice-finish";
 import { SetupIntro } from "./components/SetupIntro";
 import { VerifyingEntry, WaitingForStart } from "./components/EntryProgress";
@@ -2127,6 +2128,7 @@ export default function OnboardingPage() {
                               dryRun={dryRun}
                               onFaceFallback={handleFaceFallback}
                               adviceFirst={shortWindow}
+                              permitted={cameraOverride}
                             />
                           )}
                           {currentStage === 8 && reusedFaceScan && (
@@ -2138,6 +2140,7 @@ export default function OnboardingPage() {
                           {currentStage === 8 && (
                             <Stage9_PresenceVerification
                               stream={cameraStream}
+                              permitted={cameraOverride}
                               onReferencePhoto={
                                 reusedFaceScan ? saveResumeReferencePhoto : undefined
                               }
@@ -2161,7 +2164,10 @@ export default function OnboardingPage() {
                           {reviewOnScreen && (
                             <Stage12_IntegrityConfirmation
                               results={results}
-                              warningDetails={warningDetails}
+                              warningDetails={reviewDetails(
+                                warningDetails,
+                                cameraOverride && !cameraStream
+                              )}
                               onPass={advancePass}
                               blocked={block.by !== null}
                               blockReason={block.reason}

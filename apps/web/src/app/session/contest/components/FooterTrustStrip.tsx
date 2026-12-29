@@ -3,6 +3,7 @@ import { ShieldCheck, Shield, Wifi, WifiOff, Save, UserRound, Keyboard } from "l
 import { HStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { footerSaveView, type SaveIndicator } from "../save-indicator";
+import { WITHOUT_CAMERA_LABEL, type FooterCameraStatus } from "../camera-status";
 import { type Question } from "./questions";
 
 export interface FooterTrustStripProps {
@@ -11,7 +12,7 @@ export interface FooterTrustStripProps {
   /** Whether the camera is *working*, which is the candidate's problem to
    *  fix. Deliberately not whether a face is currently detected -- see the
    *  comment on the indicator below. */
-  cameraStatus: "on" | "off" | "starting";
+  cameraStatus: FooterCameraStatus;
   online: boolean;
   saveIndicator: SaveIndicator;
   draftStatusLabel?: string;
@@ -56,7 +57,9 @@ export function FooterTrustStrip({
       ? "Camera on"
       : cameraStatus === "off"
         ? "Camera unavailable: reconnect it to continue"
-        : "Camera starting";
+        : cameraStatus === "permitted"
+          ? WITHOUT_CAMERA_LABEL
+          : "Camera starting";
   const saveLabel = draftStatusLabel
     ? `Draft: ${draftStatusLabel}`
     : footerSaveView(saveIndicator.icon).label;
@@ -122,7 +125,9 @@ export function FooterTrustStrip({
               ? "Camera on"
               : cameraStatus === "off"
                 ? "Camera off"
-                : "Camera starting"}
+                : cameraStatus === "permitted"
+                  ? WITHOUT_CAMERA_LABEL
+                  : "Camera starting"}
           </Text>
         </HStack>
         <HStack role="status" aria-live="polite" gap={2} align="center">

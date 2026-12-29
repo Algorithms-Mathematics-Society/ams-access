@@ -198,7 +198,7 @@ import { finishLockNotice } from "./finish-lock";
 import { escapeReachesPage, watchDialogEscape } from "./escape-ownership";
 import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay";
 import { FooterTrustStrip as FooterTrustStripView } from "./components/FooterTrustStrip";
-import { footerCameraStatus } from "./camera-status";
+import { footerCameraStatus, WITHOUT_CAMERA_LABEL } from "./camera-status";
 import { createFocusLeave, type NativeWord } from "./focus-leave";
 import {
   closeSignals,
@@ -6169,13 +6169,6 @@ export default function ContestPageClient() {
 
   // A camera that hangs still has its stream and its last picture.
   const cameraHealthy = Boolean(cameraStream && cameraVideoReady && !cameraError) && !cameraFailed;
-  const cameraStatusLabel = !cameraEnabled
-    ? "Camera off"
-    : cameraHealthy
-      ? "Camera active"
-      : cameraError || cameraFailed
-        ? "Camera issue"
-        : "Camera starting";
   // Driven by the five-second BlazeFace sample, not only by the older
   // faceStatus path -- that one needs its own detector to report "away" and
   // then a five-second grace on top, which is why an empty chair sat there
@@ -6188,7 +6181,18 @@ export default function ContestPageClient() {
   // Nothing about the camera to somebody whom staff permitted without one: they
   // read once that it is permitted.
   const withoutCamera = cameraWaived && !cameraHealthy;
+  // Not while a camera still opens: one that works is shown as one.
+  const cameraNotNeeded = withoutCamera && (!cameraEnabled || cameraFailed || cameraError !== null);
   const cameraWatched = cameraEnabled && !withoutCamera;
+  const cameraStatusLabel = cameraNotNeeded
+    ? WITHOUT_CAMERA_LABEL
+    : !cameraEnabled
+      ? "Camera off"
+      : cameraHealthy
+        ? "Camera active"
+        : cameraError || cameraFailed
+          ? "Camera issue"
+          : "Camera starting";
   const presenceWarning = cameraWatched && presenceStatus !== "presence_ok";
   // Framing shares the same banner. It lived inside the camera tile, where
   // it overlapped the buttons and truncated mid-word -- a thumbnail in the
@@ -6504,6 +6508,7 @@ export default function ContestPageClient() {
       cameraCollapsed={cameraCollapsed}
       cameraHealthy={cameraHealthy}
       cameraEnabled={cameraEnabled}
+      cameraNotNeeded={cameraNotNeeded}
       micEnabled={micEnabled}
       micUnavailable={micUnavailable}
       handleToggleMedia={toggleMedia}
@@ -7145,7 +7150,12 @@ export default function ContestPageClient() {
           <FooterTrustStrip
             proctoringOk={proctoringOk}
             footerStatusDot={footerStatusDot}
-            cameraStatus={footerCameraStatus(cameraEnabled, cameraHealthy, cameraError)}
+            cameraStatus={footerCameraStatus(
+              cameraEnabled,
+              cameraHealthy,
+              cameraError,
+              cameraNotNeeded
+            )}
             online={browserOnline && connection === "online"}
             saveIndicator={saveIndicator}
             draftStatusLabel={activeDraftStatus.label}

@@ -19,6 +19,8 @@ export interface CameraTileProps {
   cameraStatusLabel: string;
   cameraHealthy: boolean;
   cameraEnabled: boolean;
+  /** Staff permitted the exam without a camera, and there is none that works. */
+  cameraNotNeeded?: boolean;
   micEnabled: boolean;
   /** No microphone could be opened, or the one in use went away. */
   micUnavailable?: boolean;
@@ -69,6 +71,7 @@ export function CameraTile({
   cameraStatusLabel,
   cameraHealthy,
   cameraEnabled,
+  cameraNotNeeded = false,
   micEnabled,
   micUnavailable = false,
   handleToggleMedia,
@@ -277,7 +280,7 @@ export function CameraTile({
         <StatusDot
           label={cameraStatusLabel}
           variant={
-            !cameraEnabled
+            !cameraEnabled || cameraNotNeeded
               ? "neutral"
               : cameraHealthy
                 ? "success"

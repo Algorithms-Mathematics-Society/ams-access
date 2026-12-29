@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { letGo } from "../../../../../lib/let-go.ts";
+import * as withoutCamera from "../../without-camera.ts";
 import { decidePresence, isPresencePass } from "../../presence-check.ts";
 
 // Execute the shipped sampling effect, with a deterministic WebView frame clock.
@@ -181,4 +182,30 @@ test("a passed check goes on after the short pause, a warning keeps its longer o
   unknown.rejectPreview(new Error("Camera preview timed out"));
   await unknown.tick(2000);
   assert.deepEqual(unknown.ends, [["warn", 900]]);
+});
+
+test("without a camera that is permitted, the presence step says only that", () => {
+  const exports = {};
+  const jsx = (type, props) => ({ type, props });
+  new Function(
+    "require",
+    "exports",
+    ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText
+  )((name) => {
+    if (name === "react")
+      return { useEffect() {}, useRef: (current) => ({ current }), useState: (v) => [v, () => {}] };
+    if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
+    if (name === "../../without-camera") return withoutCamera;
+    return new Proxy({}, { get: (_, key) => key });
+  }, exports);
+  const draw = (props) => JSON.stringify(exports.Stage9_PresenceVerification(props));
+  const permitted = draw({ stream: null, permitted: true });
+  assert.match(permitted, /Your organizer permitted this exam without a camera\./);
+  assert.doesNotMatch(permitted, /Stay in view|CameraVideo|Looking for you|Recorded/);
+  for (const props of [{ stream: null }, { stream: {}, permitted: true }]) {
+    assert.match(draw(props), /Stay in view/);
+    assert.doesNotMatch(draw(props), /permitted this exam/);
+  }
 });

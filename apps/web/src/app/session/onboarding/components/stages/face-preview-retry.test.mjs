@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import * as withoutCamera from "../../without-camera.ts";
 
 const source = readFileSync(new URL("./Stage8_FaceCalibration.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
@@ -212,6 +213,7 @@ function step(state, props = { onFaceFallback() {} }) {
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "@/lib/camera-session": { cameraSession: { preferredVideoDevice: () => null } },
     "@/lib/use-camera-devices": { useCameraDevices: () => ({ state: { devices: [] } }) },
+    "../../without-camera": withoutCamera,
     "../../face-scan-attempt": { createFaceScanAttempt: () => ({ generation: 0 }) },
   };
   const output = {};
@@ -340,6 +342,30 @@ test("a face scan that stopped says so once, above the preview, with the two way
   for (const reason of CAMERA_REASONS) stoppedSays(reason, "The camera is not working. Try again");
   for (const reason of DETECTION_REASONS)
     stoppedSays(reason, "Face detection is not working. Try again");
+});
+
+test("a student who may take the exam without a camera reads that, and has one way on", () => {
+  for (const reason of ["camera_unavailable", "camera_acquisition_failed"]) {
+    const { state, logged } = stopFor(reason);
+    assert.deepEqual(logged, [["face_detection_fallback", reason]], "the record stays");
+    const parts = step(state, { permitted: true, onFaceFallback() {} });
+    assert.equal(
+      said(parts).trim(),
+      "Position your face Your organizer permitted this exam without a camera. Continue"
+    );
+    const wayOn = (list, label) => list.find((part) => part.props?.label === label).props.onClick;
+    assert.equal(
+      wayOn(parts, "Continue").toString(),
+      wayOn(step(state), "Continue and ask for an invigilator review").toString(),
+      "the same way on, with the same record"
+    );
+  }
+  // A camera that works, or a detection that does not run, stays as it is.
+  for (const reason of ["preview_failed", ...DETECTION_REASONS, "scan_deadline"]) {
+    const parts = step(stopFor(reason).state, { permitted: true, onFaceFallback() {} });
+    assert.doesNotMatch(said(parts), /permitted/, reason);
+    assert.match(said(parts), /Retry face scan/, reason);
+  }
 });
 
 test("a scan that ran its time without a clear picture does not blame the detection", () => {

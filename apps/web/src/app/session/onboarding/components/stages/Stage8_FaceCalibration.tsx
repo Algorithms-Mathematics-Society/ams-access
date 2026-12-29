@@ -18,6 +18,7 @@ import {
   showsBlack,
 } from "../../face-frame";
 import { watchScanCamera } from "../../face-camera-watch";
+import { endedWithoutCamera, WITHOUT_CAMERA } from "../../without-camera";
 import { faceQuality, insideGuide, moveIntoGuide } from "../../face-position";
 import { cameraSession } from "@/lib/camera-session";
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
@@ -60,6 +61,8 @@ type FaceCalibrationProps = {
   onCameraReady?: (stream: MediaStream) => void;
   /** A short window: the advice stands above the preview. */
   adviceFirst?: boolean;
+  /** The organizer permitted this exam without a camera. */
+  permitted?: boolean;
 };
 
 export function Stage8_FaceCalibration(props: FaceCalibrationProps) {
@@ -88,6 +91,7 @@ function FaceCalibrationAttempt({
   cameraUnavailable = false,
   onCameraReady,
   adviceFirst = false,
+  permitted = false,
   onRetry,
 }: {
   stream: MediaStream | null;
@@ -103,6 +107,7 @@ function FaceCalibrationAttempt({
   cameraUnavailable?: boolean;
   onCameraReady?: (stream: MediaStream) => void;
   adviceFirst?: boolean;
+  permitted?: boolean;
 }) {
   type FaceKeypointLike = { x: number; y: number; label?: string };
   type FacePredictionLike = {
@@ -361,8 +366,7 @@ function FaceCalibrationAttempt({
                 // save_face_image already recorded face_capture_rejected (C-05).
                 const reason = result?.rejection_reason ?? "save_failed";
                 setCaptureRejections((n) => n + 1);
-                if (!fallbackStartedRef.current)
-                  resetCaptureAttempt(refusedPictureAdvice(reason));
+                if (!fallbackStartedRef.current) resetCaptureAttempt(refusedPictureAdvice(reason));
                 return; // do not advance stage
               }
               captureAccepted = true;
@@ -1018,6 +1022,12 @@ function FaceCalibrationAttempt({
     minHeight: "var(--spacing-10)",
     paddingBlock: "var(--spacing-2)",
   } as const;
+  const askForReview = () => {
+    if (!onFaceFallback || !owns(attemptRef.current.generation)) return;
+    outcomeRef.current = "review";
+    invalidateAttempt();
+    onFaceFallback(reviewContext(reviewReasonRef.current));
+  };
   const retryOrReview = (
     <>
       <Button
@@ -1041,17 +1051,25 @@ function FaceCalibrationAttempt({
           type="button"
           variant="secondary"
           label="Continue and ask for an invigilator review"
-          onClick={() => {
-            if (!owns(attemptRef.current.generation)) return;
-            outcomeRef.current = "review";
-            invalidateAttempt();
-            onFaceFallback(reviewContext(reviewReasonRef.current));
-          }}
+          onClick={askForReview}
           style={wayOnStyle}
         />
       )}
     </>
   );
+
+  // Nothing is wrong and there is nothing to scan. The same way on, with the same record.
+  if (stopped && onFaceFallback && endedWithoutCamera(permitted, stopReason)) {
+    return (
+      <VStack gap={4} width="100%">
+        <StageHeader label="Position your face" />
+        <VStack ref={stoppedRef} role="status" gap={3} hAlign="start">
+          <Text>{WITHOUT_CAMERA}</Text>
+          <Button type="button" variant="primary" label="Continue" onClick={askForReview} />
+        </VStack>
+      </VStack>
+    );
+  }
 
   // What to do now. Under the preview it is out of sight in a short window.
   const advice = (
