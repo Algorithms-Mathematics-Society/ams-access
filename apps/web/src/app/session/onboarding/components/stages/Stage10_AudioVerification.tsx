@@ -33,8 +33,9 @@ export function Stage10_AudioVerification({
   const retryQueuedRef = useRef(true);
   const pendingWarning =
     "Microphone access has not been confirmed. Continuing records this warning; contest entry requirements still apply.";
-  const warning =
-    "Microphone access is unavailable. Allow microphone access in your system or browser settings, close other apps using it, then try again. If access remains unavailable, ask an invigilator. Continuing keeps this warning; contest entry requirements still apply.";
+  const warning = missing
+    ? "No microphone was found. Connect a microphone and try again, or continue without it."
+    : "Microphone access is unavailable. Allow microphone access in your system or browser settings, close other apps using it, then try again. If access remains unavailable, ask an invigilator. Continuing keeps this warning; contest entry requirements still apply.";
   const analyserRef = useRef<AnalyserNode | null>(null);
   const rafRef = useRef<number>(0);
   const streamRef = useRef<MediaStream | null>(null);
@@ -253,14 +254,12 @@ export function Stage10_AudioVerification({
         <VStack gap={3}>
           <CheckLine label="Microphone access unavailable" status="warn" />
           <Text color="secondary">
-            {isMac
-              ? missing
-                ? "No microphone was found. Connect a microphone and try again, or continue without it."
-                : unanswered
-                  ? "Answer the macOS microphone prompt, then choose Try microphone again."
-                  : permissionDenied
-                    ? "Microphone access is unavailable. Allow microphone access in System Settings and try again, or continue without it."
-                    : warning
+            {isMac && !missing
+              ? unanswered
+                ? "Answer the macOS microphone prompt, then choose Try microphone again."
+                : permissionDenied
+                  ? "Microphone access is unavailable. Allow microphone access in System Settings and try again, or continue without it."
+                  : warning
               : warning}
           </Text>
           {isMac && permissionDenied && !missing && !unanswered && (
