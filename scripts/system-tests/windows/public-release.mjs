@@ -11,6 +11,11 @@ const DOWNLOADS = "https://github.com/Algorithms-Mathematics-Society/ams-access/
  */
 const PUBLISHED = [
   {
+    version: "6.2.3",
+    nsis: "9c3f4a8cb20c062c21873bb1343c2c213b6d2d0d5c8dec55c2302b6bdbc3b0e8",
+    msi: "516d1ffbcba46b1e7c12acc6cd7c795a706e19a26b04d3965f214d5832503dd6",
+  },
+  {
     version: "6.1.2",
     nsis: "619b175a90480a3a44b6270623a3c8dd529525022d90acef53b6c407fb6910d2",
     msi: "feae1be104cf911d6c1d8dfcd4625f557dcbca0913f72d0d4dce2690b6674154",

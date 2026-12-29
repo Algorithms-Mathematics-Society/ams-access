@@ -16,8 +16,8 @@ import { repository, workspaceVersion } from "../lib/version.mjs";
 
 /** A public release. Whoever signed it has to have signed the draft. */
 const PUBLIC = {
-  url: "https://github.com/Algorithms-Mathematics-Society/ams-access/releases/download/v6.1.2/AMS.Access_6.1.2_aarch64.dmg",
-  sha256: "fdb9b99f6abc8e0566f3ed71e9bd86624d4a54bcf269cf91df15a032448c3f06",
+  url: "https://github.com/Algorithms-Mathematics-Society/ams-access/releases/download/v6.2.3/AMS.Access_6.2.3_aarch64.dmg",
+  sha256: "fbd39dec7bb41fe3637cdfde2f15e65391ea3a7744b9ccc1665482988aa70054",
 };
 const IMAGES = { aarch64: "arm64", x64: "x86_64" };
 const QUESTIONS = {
@@ -26,7 +26,7 @@ const QUESTIONS = {
   architecture: "the program is for this processor and no other",
   helper: "the network helper in the app runs on both processors",
   signature: "codesign --verify --deep --strict accepts the app",
-  signer: "Developer ID, hardened runtime, and the same team as the public 6.1.2",
+  signer: "Developer ID, hardened runtime, and the same team as the public 6.2.3",
   notarized: "codesign finds the app notarized",
   gatekeeper: "spctl lets the app start as notarized",
   ticket: "stapler finds the ticket inside the app, which a Mac without network needs",
