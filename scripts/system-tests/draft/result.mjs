@@ -85,7 +85,10 @@ function main([folder]) {
     process.env;
   const ask = (question) =>
     JSON.parse(
-      execFileSync("gh", ["api", `repos/${GITHUB_REPOSITORY}/${question}`], { encoding: "utf8" })
+      execFileSync("gh", ["api", `repos/${GITHUB_REPOSITORY}/${question}`], {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      })
     );
   const readReport = (job, suite) => {
     try {

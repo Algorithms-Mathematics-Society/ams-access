@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { jobsOf } from "../../workflow-files.mjs";
 import { readSums } from "./files.mjs";
 import { JOBS, page, rowsOf, sourceRows, whyNothing } from "./result.mjs";
@@ -60,4 +64,33 @@ test("a run of another commit or workflow is noticed", () => {
   const outcomes = (release, ci) => sourceRows({ commit: "a", release, ci }).map((row) => row[2]);
   assert.deepEqual(outcomes(run("release.yml", "a"), run("ci.yml", "a")), ["passed", "passed"]);
   assert.deepEqual(outcomes(run("ci.yml", "a"), run("ci.yml", "b")), ["failed", "failed"]);
+});
+
+test("a long answer of GitHub is read to its end", { skip: process.platform === "win32" }, () => {
+  // The commit of a big merge names every changed file and is longer than 1 MB.
+  const folder = mkdtempSync(path.join(tmpdir(), "draft-result-"));
+  try {
+    const answer = JSON.stringify({ sha: "abc", jobs: [], files: "x".repeat(3 * 1024 * 1024) });
+    writeFileSync(path.join(folder, "answer.json"), answer);
+    writeFileSync(path.join(folder, "gh"), `#!/bin/sh\ncat "${folder}/answer.json"\n`, {
+      mode: 0o755,
+    });
+    const result = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL("result.mjs", import.meta.url)), folder],
+      {
+        encoding: "utf8",
+        maxBuffer: 1 << 28,
+        env: {
+          ...process.env,
+          PATH: `${folder}${path.delimiter}${process.env.PATH}`,
+          GITHUB_STEP_SUMMARY: "",
+        },
+      }
+    );
+    assert.doesNotMatch(result.stderr, /ENOBUFS/);
+    assert.match(result.stdout, /Draft files \(macOS\)/);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
