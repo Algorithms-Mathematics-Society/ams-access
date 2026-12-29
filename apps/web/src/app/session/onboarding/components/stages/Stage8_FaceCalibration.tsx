@@ -47,6 +47,8 @@ type FaceCalibrationProps = {
   onFaceFallback?: (context?: FaceReviewContext) => void;
   cameraUnavailable?: boolean;
   onCameraReady?: (stream: MediaStream) => void;
+  /** A short window: the advice stands above the preview. */
+  adviceFirst?: boolean;
 };
 
 export function Stage8_FaceCalibration(props: FaceCalibrationProps) {
@@ -74,6 +76,7 @@ function FaceCalibrationAttempt({
   onFaceFallback,
   cameraUnavailable = false,
   onCameraReady,
+  adviceFirst = false,
   onRetry,
 }: {
   stream: MediaStream | null;
@@ -88,6 +91,7 @@ function FaceCalibrationAttempt({
   onRetry(): void;
   cameraUnavailable?: boolean;
   onCameraReady?: (stream: MediaStream) => void;
+  adviceFirst?: boolean;
 }) {
   type FaceKeypointLike = { x: number; y: number; label?: string };
   type FacePredictionLike = {
@@ -1039,6 +1043,48 @@ function FaceCalibrationAttempt({
     </>
   );
 
+  // What to do now. Under the preview it is out of sight in a short window.
+  const advice = (
+    <>
+      <Text
+        style={{
+          fontSize: "var(--font-size-base)",
+          fontFamily: "var(--font-family-body)",
+          color: qualityOk
+            ? "var(--color-text-primary)"
+            : lostTracking
+              ? "var(--color-error)"
+              : facePresent
+                ? "var(--color-text-primary)"
+                : "var(--color-text-secondary)",
+
+          textAlign: "center",
+          minHeight: "var(--spacing-5)",
+          transition: "color var(--transition-standard)",
+          lineHeight: 1.5,
+        }}
+      >
+        {guidance}
+      </Text>
+
+      {runtimeNote && (
+        <Text
+          style={{
+            fontSize: "var(--font-size-sm)",
+            fontFamily: "var(--font-family-body)",
+            color: "var(--color-warning)",
+
+            textAlign: "center",
+            maxWidth: "100%",
+            lineHeight: 1.6,
+          }}
+        >
+          {runtimeNote}
+        </Text>
+      )}
+    </>
+  );
+
   return (
     <VStack gap={4} width="100%">
       <StageHeader label="Position your face">
@@ -1099,6 +1145,7 @@ function FaceCalibrationAttempt({
         </VStack>
       )}
 
+      {!stopped && adviceFirst && advice}
       <VStack
         width="100%"
         maxWidth={320}
@@ -1234,44 +1281,7 @@ function FaceCalibrationAttempt({
               {displayedLockPct}%
             </Text>
           </VStack>
-
-          {/* Guidance text */}
-          <Text
-            style={{
-              fontSize: "var(--font-size-base)",
-              fontFamily: "var(--font-family-body)",
-              color: qualityOk
-                ? "var(--color-text-primary)"
-                : lostTracking
-                  ? "var(--color-error)"
-                  : facePresent
-                    ? "var(--color-text-primary)"
-                    : "var(--color-text-secondary)",
-
-              textAlign: "center",
-              minHeight: "var(--spacing-5)",
-              transition: "color var(--transition-standard)",
-              lineHeight: 1.5,
-            }}
-          >
-            {guidance}
-          </Text>
-
-          {runtimeNote && (
-            <Text
-              style={{
-                fontSize: "var(--font-size-sm)",
-                fontFamily: "var(--font-family-body)",
-                color: "var(--color-warning)",
-
-                textAlign: "center",
-                maxWidth: "100%",
-                lineHeight: 1.6,
-              }}
-            >
-              {runtimeNote}
-            </Text>
-          )}
+          {!adviceFirst && advice}
         </>
       )}
 

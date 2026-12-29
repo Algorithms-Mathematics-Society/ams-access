@@ -134,7 +134,12 @@ test("a camera pulled out during the scan is told at once, and a new one starts 
   const devices = new EventTarget();
   let plugged = true;
   const open = () =>
-    Object.assign(new EventTarget(), { kind: "video", readyState: "live", muted: false, stop() {} });
+    Object.assign(new EventTarget(), {
+      kind: "video",
+      readyState: "live",
+      muted: false,
+      stop() {},
+    });
   const createStream = (tracks) => ({
     getTracks: () => tracks,
     getVideoTracks: () => tracks,
@@ -180,7 +185,10 @@ test("a camera pulled out during the scan is told at once, and a new one starts 
 });
 
 test("the face scan follows its camera", () => {
-  const init = source.slice(source.indexOf("const recheck = "), source.indexOf("async function init()"));
+  const init = source.slice(
+    source.indexOf("const recheck = "),
+    source.indexOf("async function init()")
+  );
   assert.match(init, /onLost: \(\) => makeReviewAvailable\(generation, "camera_unavailable"\)/);
   assert.match(source, /cancelled = true;\n\s+unwatchCamera\(\);/);
 });
@@ -365,6 +373,23 @@ test("a scan that still runs after rejected captures keeps its display and offer
   assert.match(text, /Continue and ask for an invigilator review/);
   assert.doesNotMatch(text, /not working|proctor/);
   assert.doesNotMatch(said(step({ ...running, captureRejections: 2 })), /Retry face scan/);
+});
+
+test("in a short window the advice stands above the preview, and only once", () => {
+  const running = { detectorReady: true, scanState: "ready", guidance: "Move a bit closer" };
+  const at = (adviceFirst) => {
+    const parts = step({ ...running, runtimeNote: "A note" }, { adviceFirst });
+    const video = parts.findIndex((part) => part.type === "CameraVideo");
+    return ["Move a bit closer", "A note"].map((text) => {
+      const places = parts.flatMap((part, i) => (part.text === text ? [i] : []));
+      assert.equal(places.length, 1, text);
+      return places[0] < video;
+    });
+  };
+  assert.deepEqual(at(true), [true, true]);
+  assert.deepEqual(at(false), [false, false]);
+  const stopped = said(step({ ...STOPPED, guidance: "Move a bit closer" }, { adviceFirst: true }));
+  assert.doesNotMatch(stopped, /Move a bit closer/);
 });
 
 test("the two ways on after a stopped scan look alike and may take two lines", () => {

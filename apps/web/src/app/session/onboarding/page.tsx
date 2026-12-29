@@ -611,6 +611,7 @@ export default function OnboardingPage() {
   const wideLayout = useMediaQuery("(min-width: 960px)");
   // 1366 x 768 with the display at 150 %: what the step is about comes into view.
   const lowWindow = useMediaQuery("(max-height: 640px)");
+  const shortWindow = useMediaQuery("(max-height: 800px)");
 
   // Keep ref in sync with state so the unmount cleanup below sees the latest stream.
   useEffect(() => {
@@ -2125,6 +2126,7 @@ export default function OnboardingPage() {
                               onPass={advancePass}
                               dryRun={dryRun}
                               onFaceFallback={handleFaceFallback}
+                              adviceFirst={shortWindow}
                             />
                           )}
                           {currentStage === 8 && reusedFaceScan && (
