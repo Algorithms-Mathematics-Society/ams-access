@@ -54,6 +54,7 @@ On single systems:
 
 - Windows: Alt+Esc stays closed during the exam, also while you write code.
 - Linux: the app no longer starts add-ons that are set up for all programs of your account.
+  Where an X11 desktop still loads one into the page of the app, the Device screen says so.
 
 # Also in this release: 6.2.3
 
