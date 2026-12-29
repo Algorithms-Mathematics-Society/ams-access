@@ -879,7 +879,8 @@ export default function ContestPageClient() {
       ...previous,
       [runQuestionKey]: { ...previous[runQuestionKey], [mode]: snapshot },
     }));
-  const [problemTab, setProblemTab] = useState<ProblemSectionKey>("statement");
+  /** The section that is open in each problem. */
+  const [problemTabs, setProblemTabs] = useState<Record<string, ProblemSectionKey>>({});
   // A sample run and a custom run are two different questions, so they keep
   // two different answers. They used to share one set of slots with `runMode`
   // saying who wrote last, which meant running custom cases destroyed the
@@ -5680,6 +5681,11 @@ export default function ContestPageClient() {
     () => getAvailableProblemTabs(problemSections),
     [problemSections]
   );
+  const problemTab = problemTabs[currentQId] ?? "statement";
+  const setProblemTab = useCallback(
+    (tab: ProblemSectionKey) => setProblemTabs((tabs) => ({ ...tabs, [currentQId]: tab })),
+    [currentQId]
+  );
   const activeProblemTab = availableProblemTabs.includes(problemTab) ? problemTab : "statement";
   // Loaded as soon as the page is there, long before there is a paper. If that
   // failed, the next problem tries again.
@@ -6165,7 +6171,7 @@ export default function ContestPageClient() {
   const remainingQuestionCount = Math.max(questions.length - attemptedQuestionCount, 0);
   useEffect(() => {
     if (!availableProblemTabs.includes(problemTab)) setProblemTab("statement");
-  }, [activeQ, availableProblemTabs, problemTab]);
+  }, [activeQ, availableProblemTabs, problemTab, setProblemTab]);
 
   // A camera that hangs still has its stream and its last picture.
   const cameraHealthy = Boolean(cameraStream && cameraVideoReady && !cameraError) && !cameraFailed;

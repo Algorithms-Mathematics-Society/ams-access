@@ -1665,6 +1665,48 @@ const SCENES = [
       assert.equal(await question.inputValue(), "Thanks", "the field has lost the focus");
     },
   },
+  {
+    name: "a problem opens at its title, and again where it was left",
+    async run(open) {
+      const server = new ExamServer();
+      const long = (label) =>
+        `${`A long line of ${label}.\n\n`.repeat(80)}\n## Examples\n\n${`One of ${label}.\n\n`.repeat(60)}`;
+      server.statements = { A: long("A"), B: long("B") };
+      const room = await open(server);
+      const pane = room.page.locator(".contest-problem-article").locator("xpath=..");
+      const now = async () => ({
+        at: await pane.evaluate((it) => Math.round(it.scrollTop)),
+        tab: await room.page.locator(".contest-problem-article [aria-current=page]").innerText(),
+      });
+      const problem = async (label) => {
+        await room.page.locator(".contest-question-button").nth("AB".indexOf(label)).click();
+        await room.page.getByText(`${"AB".indexOf(label) + 1} of 2`, { exact: true }).waitFor();
+        await delay(200);
+      };
+      const tab = (name) => room.page.locator(".contest-problem-article").getByRole("button", { name, exact: true }).click();
+      const read = async (to) => {
+        await pane.evaluate((it, to) => (it.scrollTop = to), to);
+        await delay(100);
+      };
+      await read(1_500);
+      await problem("B");
+      assert.deepEqual(await now(), { at: 0, tab: "Statement" });
+      await tab("Examples");
+      await read(400);
+      await problem("A");
+      assert.deepEqual(await now(), { at: 1_500, tab: "Statement" });
+      await problem("B");
+      assert.deepEqual(await now(), { at: 400, tab: "Examples" });
+      // Staff correct the text of the open problem: the place stays.
+      server.statements.B = `Corrected. ${long("B")}`;
+      server.statementRevision += 1;
+      await tab("Statement");
+      await read(700);
+      const corrected = async () => (await room.text()).includes("Corrected.");
+      await room.until(corrected, 3 * MINUTE, "the corrected statement never came");
+      assert.deepEqual(await now(), { at: 700, tab: "Statement" });
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },

@@ -50,6 +50,8 @@ export class ExamServer {
   #attempt = ATTEMPT;
   statementRevision = 1;
   statement = "Add the two numbers.";
+  /** label -> its own statement. */
+  statements = {};
   /** label -> { source, language, client_revision } */
   drafts = {};
   /** Every backup that was sent, and whether it was taken. */
@@ -170,7 +172,7 @@ export class ExamServer {
       language: "cpp",
       standard: "c++23",
       limits: { cpu_time_ms: 1000, wall_time_ms: 2000, memory_mb: 256 },
-      statement: { markdown: this.statement, sha256: "fixture", size_bytes: 80 },
+      statement: { markdown: this.statements[label] ?? this.statement, sha256: "fixture", size_bytes: 80 },
       starter: {
         source: `// starter of ${label}\nint main() {\n    return 0;\n}\n`,
         filename: "main.cpp",
