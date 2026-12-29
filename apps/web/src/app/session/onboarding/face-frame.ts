@@ -148,3 +148,12 @@ export function refusedPictureAdvice(code: string): string {
     ? REFUSED[code]
     : "The picture could not be checked. Hold still for the next one.";
 }
+
+/** The desktop side takes 2 MB, and a PNG can come close to four bytes a pixel. */
+export const MAX_CAPTURE_PIXELS = 500_000;
+
+/** The camera is asked for 640x480 and may send more. Smaller pictures stay as they are. */
+export function captureSize(width: number, height: number) {
+  const scale = Math.min(1, Math.sqrt(MAX_CAPTURE_PIXELS / (width * height)));
+  return { width: Math.floor(width * scale), height: Math.floor(height * scale) };
+}

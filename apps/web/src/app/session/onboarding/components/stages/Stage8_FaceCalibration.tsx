@@ -10,6 +10,7 @@ import type { FaceReviewContext } from "../../face-review";
 import {
   BLACK_AFTER_MS,
   blackPictureAdvice,
+  captureSize,
   decideCapture,
   lumaStats,
   refusedPictureAdvice,
@@ -288,10 +289,9 @@ function FaceCalibrationAttempt({
       // reduces exactly the variance and edge density the backend validator
       // thresholds on, the client was degrading the frame and then failing it
       // on the degradation.
-      const sourceW = video.videoWidth || cap.width;
-      const sourceH = video.videoHeight || cap.height;
-      if (cap.width !== sourceW) cap.width = sourceW;
-      if (cap.height !== sourceH) cap.height = sourceH;
+      const size = captureSize(video.videoWidth || cap.width, video.videoHeight || cap.height);
+      if (cap.width !== size.width) cap.width = size.width;
+      if (cap.height !== size.height) cap.height = size.height;
 
       const ctx = cap.getContext("2d");
       if (ctx) {

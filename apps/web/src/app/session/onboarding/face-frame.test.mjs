@@ -16,6 +16,7 @@ import {
   lumaStats,
   decideCapture,
   settlingMessage,
+  captureSize,
   refusedPictureAdvice,
   MIN_STD_DEV,
   MAX_SETTLING_ATTEMPTS,
@@ -121,4 +122,26 @@ test("no reason of the desktop side reaches the screen as a code", () => {
   assert.equal(notes.length, 3);
   for (const note of notes) assert.match(note, /^refusedPictureAdvice\(/);
   assert.doesNotMatch(stage, /setRuntimeNote\([^)]*error/);
+});
+
+test("a very large camera picture fits what the desktop side takes, others stay as they are", () => {
+  for (const [width, height] of [
+    [640, 480],
+    [320, 240],
+    [160, 120],
+    [480, 640],
+    [800, 600],
+  ])
+    assert.deepEqual(captureSize(width, height), { width, height });
+  for (const [width, height] of [
+    [1280, 720],
+    [1920, 1080],
+    [1080, 1920],
+    [3840, 2160],
+  ]) {
+    const size = captureSize(width, height);
+    assert.ok(size.width * size.height * 4 < 2 * 1024 * 1024);
+    assert.ok(size.width * size.height > 640 * 480, "not smaller than the usual picture");
+    assert.ok(Math.abs(size.width / size.height - width / height) < 0.01);
+  }
 });
