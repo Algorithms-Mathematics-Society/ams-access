@@ -125,6 +125,7 @@ function open(
     latestActiveDraftRef: { current: null },
     unsavedOnDeviceRef: { current: [] },
     storedByKeyRef: { current: null },
+    forgetCases: () => (s.casesForgotten = true),
     heldDraftsRef: { current: new Set() },
     settledDraftsRef: { current: new Set() },
     exitInFlightRef: { current: false },
@@ -304,6 +305,7 @@ test("a finish that is settled closes the question whether to leave, another one
     r.s.setLeaveConfirm = (next) => (asked = next);
     await r.finish();
     assert.equal(asked, !settled, status);
+    assert.equal(Boolean(r.s.casesForgotten), settled, "the own cases go with it");
   }
 });
 

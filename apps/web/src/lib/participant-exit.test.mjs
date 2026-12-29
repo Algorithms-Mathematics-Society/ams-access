@@ -498,13 +498,16 @@ test("a retry key a full device kept in the window follows the same rule", () =>
   sessionStorage.setItem("ams_pending_submission:session-of-B:P1", "B's");
   const events = "ams_proctor_pending_events:session-of-A";
   sessionStorage.setItem(events, "[]");
+  sessionStorage.setItem("ams_own_cases", "{}");
   endParticipantSession("expired", clearCache);
   assert.equal(sessionStorage.getItem(PENDING_A), pendingOfA);
   assert.equal(sessionStorage.getItem(events), "[]");
+  assert.equal(sessionStorage.getItem("ams_own_cases"), "{}");
   candidateAFinished();
   endParticipantSession("replaced", clearCache);
   assert.equal(sessionStorage.getItem(PENDING_A), pendingOfA);
   assert.equal(sessionStorage.getItem(events), null, "as the ones on the disk");
+  assert.equal(sessionStorage.getItem("ams_own_cases"), null, "nobody else sees them");
   candidateAFinished();
   endParticipantSession("signed-out", clearCache);
   assert.equal(sessionStorage.getItem(PENDING_A), null);

@@ -29,6 +29,8 @@ export const STORAGE_KEYS = {
   // Why the room signed the participant out (sessionStorage, read once by
   // the login page), e.g. "revoked" when staff revoked this login.
   LOGIN_NOTICE: "ams_login_notice",
+  /** The student's own test cases, in the window's storage: see `kept-cases.ts`. */
+  OWN_CASES: "ams_own_cases",
 } as const;
 
 /** Presentation only. The server still authorizes any new exam entry. */

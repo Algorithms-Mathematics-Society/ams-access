@@ -165,6 +165,7 @@ export function endParticipantSession(
       for (const key of Object.keys(sessionStorage))
         if (
           key.startsWith("ams_proctor_") ||
+          key === STORAGE_KEYS.OWN_CASES ||
           (kind === "signed-out" && isSessionWorkKey(key) && own.has(draftSessionId(key) ?? ""))
         )
           sessionStorage.removeItem(key);

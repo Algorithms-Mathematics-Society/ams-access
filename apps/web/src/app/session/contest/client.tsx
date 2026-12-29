@@ -411,6 +411,7 @@ import {
   newCase,
   toWire,
 } from "./custom-cases";
+import { useKeptCases } from "./kept-cases";
 
 const API_URL = resolveApiBase();
 const ACTIVE_SESSION_KEY = STORAGE_KEYS.ACTIVE_SESSION;
@@ -933,10 +934,10 @@ export default function ContestPageClient() {
   const runTimedOut = runSlices[runMode].timedOut;
   // Set when the judge hasn't returned a verdict within the polling window, the
   // submission is still queued (distinct from a hard connection error).
-  // The candidate's own cases, per question. Local only, exactly like the
-  // code itself -- there is no server copy of a draft any more, and a test
-  // case someone typed is no more worth persisting than the code it tests.
+  // The candidate's own cases, per question. Local only: the window keeps them
+  // for when the page loads again, until the exam is finished.
   const [questionCustomCases, setQuestionCustomCases] = useState<Record<string, CustomCase[]>>({});
+  const forgetCases = useKeptCases(sessionId, questionCustomCases, setQuestionCustomCases);
   const [loading, setLoading] = useState(true);
   // What the organizers have told this contest, and which of it this
   // candidate has not yet read. `seenRevision` is the integer the heartbeat
@@ -3799,6 +3800,7 @@ export default function ContestPageClient() {
       setFinishAnswered(true);
       // Nothing is left to leave: the question would lie over the answer.
       setLeaveConfirm(false);
+      forgetCases();
     }
     let draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
     // Over for certain: starter code nobody changed need not stay on this
