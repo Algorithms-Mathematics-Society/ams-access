@@ -30,7 +30,12 @@ const code = ts.transpileModule(`const retry = ${handler.getText(ast)};`, {
 }).outputText;
 
 test("face scan retry releases an unusable preview handle but retains a working detector-retry camera", () => {
-  for (const reason of ["preview_failed", "detector_failed", "scan_deadline"]) {
+  for (const reason of [
+    "preview_failed",
+    "camera_unavailable",
+    "detector_failed",
+    "scan_deadline",
+  ]) {
     const incoming = {};
     const local = {};
     const released = [];
@@ -56,7 +61,7 @@ test("face scan retry releases an unusable preview handle but retains a working 
       () => retries++
     );
     retry();
-    assert.deepEqual(released, reason === "preview_failed" ? [local] : []);
+    assert.deepEqual(released, /^(preview|camera)_/.test(reason) ? [local] : []);
     assert.equal(retries, 1);
   }
 });
@@ -120,6 +125,64 @@ test("retry stops the failed shared handle and the next scan opens a fresh camer
   retry(); // An old retry cannot stop a newer shared owner.
   assert.equal(replacement.readyState, "live");
   session.release();
+});
+
+test("a camera pulled out during the scan is told at once, and a new one starts the scan again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { createCameraSession } = await import("../../../../../lib/camera-session.ts");
+  const { watchScanCamera } = await import("../../face-camera-watch.ts");
+  const devices = new EventTarget();
+  let plugged = true;
+  const open = () =>
+    Object.assign(new EventTarget(), { kind: "video", readyState: "live", muted: false, stop() {} });
+  const createStream = (tracks) => ({
+    getTracks: () => tracks,
+    getVideoTracks: () => tracks,
+    getAudioTracks: () => [],
+  });
+  devices.getUserMedia = async () => {
+    if (!plugged) throw new DOMException("none", "NotFoundError");
+    return createStream([open()]);
+  };
+  const session = createCameraSession({ createStream, mediaDevices: devices });
+  const [shown] = (await session.ensure()).getVideoTracks();
+  const said = [];
+  const stop = watchScanCamera(session, () => shown, {
+    onLost: () => said.push("lost"),
+    onBack: (stream) => said.push(stream.getVideoTracks()[0] === shown ? "same" : "new"),
+  });
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  // A short pause of the same camera is nothing to talk about.
+  shown.muted = true;
+  shown.dispatchEvent(new Event("mute"));
+  t.mock.timers.tick(1000);
+  shown.muted = false;
+  shown.dispatchEvent(new Event("unmute"));
+  t.mock.timers.tick(5000);
+  assert.deepEqual(said, []);
+
+  plugged = false;
+  shown.readyState = "ended";
+  shown.dispatchEvent(new Event("ended"));
+  t.mock.timers.tick(1999);
+  assert.deepEqual(said, ["lost"]);
+
+  plugged = true;
+  devices.dispatchEvent(new Event("devicechange"));
+  await flush();
+  assert.deepEqual(said, ["lost", "new"]);
+
+  session.current().getVideoTracks()[0].dispatchEvent(new Event("ended"));
+  stop();
+  t.mock.timers.tick(5000);
+  assert.equal(said.length, 2, "nothing after the step is over");
+});
+
+test("the face scan follows its camera", () => {
+  const init = source.slice(source.indexOf("const recheck = "), source.indexOf("async function init()"));
+  assert.match(init, /onLost: \(\) => makeReviewAvailable\(generation, "camera_unavailable"\)/);
+  assert.match(source, /cancelled = true;\n\s+unwatchCamera\(\);/);
 });
 
 /** The real step with its state given, from top to bottom. */

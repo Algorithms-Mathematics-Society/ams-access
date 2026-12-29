@@ -8,6 +8,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { useEffect, useRef, useState } from "react";
 import type { FaceReviewContext } from "../../face-review";
 import { lumaStats, decideCapture, settlingMessage } from "../../face-frame";
+import { watchScanCamera } from "../../face-camera-watch";
 import { faceQuality, insideGuide, moveIntoGuide } from "../../face-position";
 import { cameraSession } from "@/lib/camera-session";
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
@@ -564,6 +565,15 @@ function FaceCalibrationAttempt({
     startupStartedAtRef.current = performance.now();
     startupTimerRef.current = setTimeout(() => checkDeadline(generation), STARTUP_WATCHDOG_MS);
     const recheck = () => checkDeadline(generation);
+    const unwatchCamera = watchScanCamera(
+      cameraSession,
+      () => (videoRef.current?.srcObject as MediaStream | null)?.getVideoTracks()[0],
+      {
+        onLost: () => makeReviewAvailable(generation, "camera_unavailable"),
+        // A new stream starts the scan again.
+        onBack: (stream) => owns(generation) && onCameraReady?.(stream),
+      }
+    );
     document.addEventListener("visibilitychange", recheck);
     window.addEventListener("pageshow", recheck);
 
@@ -651,6 +661,7 @@ function FaceCalibrationAttempt({
     void init();
     return () => {
       cancelled = true;
+      unwatchCamera();
       activeRef.current = false;
       invalidateAttempt();
       document.removeEventListener("visibilitychange", recheck);
@@ -1004,7 +1015,7 @@ function FaceCalibrationAttempt({
           invalidateAttempt();
           // A live handle can still have no decodable preview. Retrying
           // that same handle repeats the timeout instead of reopening it.
-          if (reviewReasonRef.current === "preview_failed") {
+          if (["preview_failed", "camera_unavailable"].includes(reviewReasonRef.current)) {
             cameraSession.releaseVideo(localStreamRef.current ?? stream ?? undefined);
           }
           onRetry();
