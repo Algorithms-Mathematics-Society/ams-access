@@ -1162,6 +1162,19 @@ export default function ContestPageClient() {
   useEffect(() => {
     if (referenceOpen) setReferenceMounted(true);
   }, [referenceOpen]);
+  // What it covers takes no keys: they went into code that nobody could see.
+  const referenceCoverRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const cover = referenceCoverRef.current;
+    if (!referenceOpen || !cover) return;
+    const covered = [...(cover.parentElement?.children ?? [])].filter(
+      (part): part is HTMLElement => part instanceof HTMLElement && part !== cover && !part.inert
+    );
+    for (const part of covered) part.inert = true;
+    return () => {
+      for (const part of covered) part.inert = false;
+    };
+  }, [referenceOpen, referenceMounted]);
   // Fetched in a quiet moment, so that the first opening shows it at once.
   const paperOnScreen = questions.length > 0;
   useEffect(() => {
@@ -2513,6 +2526,8 @@ export default function ContestPageClient() {
   }
 
   function switchQuestion(idx: number) {
+    // From the finish review: the problem is behind an open reference.
+    setReferenceOpen(false);
     // Already open: loading it again would bring back the language it was opened with.
     if (idx === activeQ) return;
     if (questions[activeQ] && sessionId) {
@@ -6396,9 +6411,16 @@ export default function ContestPageClient() {
   const checkRunAgain = useStableCallback(recheckRun);
   const jump = useStableCallback(jumpToCompilerError);
   const finishNow = useStableCallback(handleSubmitConfirmed);
-  const focusEditor = useStableCallback(toggleEditorFocus);
+  // These lead to a part of the room, and an open reference covers all of it.
+  const focusEditor = useStableCallback(() => {
+    setReferenceOpen(false);
+    toggleEditorFocus();
+  });
   const resetLayout = useStableCallback(resetWorkspaceLayout);
-  const navigate = useStableCallback(navigateWorkspace);
+  const navigate = useStableCallback((region: Parameters<typeof navigateWorkspace>[0]) => {
+    setReferenceOpen(false);
+    navigateWorkspace(region);
+  });
   const workspaceControls = useMemo(
     () => (
       <>
@@ -7118,6 +7140,7 @@ export default function ContestPageClient() {
                 </VStack>
                 {referenceMounted && (
                   <VStack
+                    ref={referenceCoverRef}
                     gap={0}
                     className="contest-reference-cover"
                     style={{

@@ -1798,6 +1798,47 @@ const SCENES = [
       }
     },
   },
+  {
+    name: "nobody types into code behind the open reference",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const { page } = room;
+      const article = page.getByRole("region", { name: "C++ reference article" });
+      const inRoom = () =>
+        page.evaluate(() =>
+          Boolean(document.activeElement.closest(".contest-question-rail, .contest-problem-pane, .contest-editor-output, .contest-splitter"))
+        );
+      const workspace = async (name) => {
+        await room.button("Workspace").click();
+        await room.button(name).click();
+        await room.until(async () => !(await article.isVisible()), 3_000, `${name}: still covered`);
+        await delay(300);
+      };
+      await openReference(room);
+      for (const key of ["Shift+Tab", "Tab"])
+        for (let i = 0; i < 30; i++) {
+          await page.keyboard.press(key);
+          assert(!(await inRoom()), `${key} ${i + 1} went behind the reference`);
+        }
+      await workspace("Go to code");
+      await page.keyboard.type("// seen ");
+      assert.match(await room.code(), /\/\/ seen /, "the code does not have the focus");
+      for (const name of ["Go to problem", "Go to output", "Focus editor"]) {
+        if (name === "Focus editor") await delay(200);
+        await room.button("C++ reference").click();
+        await article.waitFor();
+        await workspace(name);
+      }
+      await room.button("Workspace").click();
+      await room.button("Restore workspace").click();
+      // The finish review leads to a problem, too.
+      await room.button("C++ reference").click();
+      await article.waitFor();
+      await room.button("Review and finish contest").click();
+      await room.button("Review question 2: Problem B").click();
+      await room.until(async () => !(await article.isVisible()), 3_000, "problem B is covered");
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },
