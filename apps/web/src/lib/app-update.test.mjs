@@ -158,7 +158,8 @@ test("a download whose command is slow but whose events arrive goes on", async (
   h.stop();
 });
 
-test("Cancel works at once, even when its command never answers", async () => {
+test("Cancel works at once, even when its command never answers", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const h = await offered({ update_cancel: NEVER });
   await h.updater.start();
   h.updater.cancel();

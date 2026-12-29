@@ -216,25 +216,25 @@ jobs:
           # Without this the tests that need the tool would skip themselves.
           REQUIRE_UPDATER_SIGNER: "1"
         run: |
-          node --test --test-timeout=120000 --test-force-exit scripts/updater-manifest.test.mjs scripts/updater-release-state.test.mjs \
+          node --test --test-timeout=120000 --import ./scripts/test-file-ends.mjs scripts/updater-manifest.test.mjs scripts/updater-release-state.test.mjs \
             scripts/check-windows-packages.test.mjs scripts/release-workflow.test.mjs
           python3 scripts/pack-macos-update.test.py
 
       - name: Rules for the workflows and the release gate
         run: >-
-          node --test --test-timeout=120000 --test-force-exit scripts/workflow-rules.test.mjs scripts/release-gate.test.mjs
+          node --test --test-timeout=120000 --import ./scripts/test-file-ends.mjs scripts/workflow-rules.test.mjs scripts/release-gate.test.mjs
           scripts/ci-workflow.test.mjs
 
       - name: TURN DNS gate regression tests
-        run: node --test --test-timeout=120000 --test-force-exit scripts/check-turn-dns.test.mjs
+        run: node --test --test-timeout=120000 --import ./scripts/test-file-ends.mjs scripts/check-turn-dns.test.mjs
 
       - name: Version check regression tests
-        run: node --test --test-timeout=120000 --test-force-exit scripts/check-versions.test.mjs
+        run: node --test --test-timeout=120000 --import ./scripts/test-file-ends.mjs scripts/check-versions.test.mjs
 
       - name: System test tooling regression tests
         # The system tests themselves need a Mac or Windows machine (see the
         # system-* jobs). Their parsers, reports and safety net do not.
-        run: node --test --test-timeout=120000 --test-force-exit "scripts/system-tests/**/*.test.mjs"
+        run: node --test --test-timeout=120000 --import ./scripts/test-file-ends.mjs "scripts/system-tests/**/*.test.mjs"
 
       - name: Versions agree
         run: pnpm check:versions
@@ -317,12 +317,17 @@ jobs:
       - name: Check what a problem statement may put into the page
         run: node scripts/statement-html-verify.mjs
 
-      # The same export, with a server that stops answering at a bad moment.
-      - name: Run the exam room with a failing server
+      # Start, sign-in, Home, the door of setup, the room, a crash, finish, results, Home.
+      - name: Walk the student's way through the screens
         run: |
-          export EXAM_ROOM_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/exam-room"
-          node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
-          EXAM_ROOM_BROWSER=webkit node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT" --only "no way back"
+          export STUDENT_PATH_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/student-path"
+          node scripts/student-path-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+
+      # The Mac and Linux apps run in WebKit. This one is close to theirs, not the same.
+      - name: Walk the same way in WebKit
+        run: |
+          export STUDENT_PATH_BROWSER=webkit STUDENT_PATH_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/student-path"
+          node scripts/student-path-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
 
       # A real pointer and real keys on the problem list, in both engines.
       - name: Check that no hint of the problem list lies over a button
@@ -344,6 +349,211 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: team-round-ui-evidence
+          path: ${{ runner.temp }}/team-round-ui
+          if-no-files-found: warn
+          retention-days: 7
+
+  exam-room-ui:
+    # A job of its own: together with the team round it needs more time than one
+    # job has, and the scenes that came last did not run.
+    runs-on: ubuntu-latest
+    name: Exam room and small windows UI
+    timeout-minutes: 25
+    env:
+      TEAM_UI_PORT: 3210
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-webkit-${{ runner.os }}-${{ hashFiles('scripts/browser-tests/package-lock.json') }}
+
+      # With a lock file of its own: the app does not need it.
+      - name: Install Playwright and Chromium
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/browser-tests
+          scripts/browser-tests/node_modules/.bin/playwright install --with-deps chromium webkit
+
+      - name: Build the static export
+        run: pnpm --filter @ams/web build
+
+      - name: Serve the static export
+        run: |
+          nohup python3 -m http.server "$TEAM_UI_PORT" --bind 127.0.0.1 --directory apps/web/out \
+            > "$RUNNER_TEMP/team-ui-server.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/team-ui-server.pid"
+          for _ in $(seq 1 60); do
+            if curl -fsS -o /dev/null "http://127.0.0.1:$TEAM_UI_PORT/session/contest/"; then
+              echo "server ready"; exit 0
+            fi
+            sleep 0.5
+          done
+          echo "static server did not become ready within 30s" >&2
+          cat "$RUNNER_TEMP/team-ui-server.log" >&2
+          exit 1
+
+      # The one place that says where the browser tests find Playwright.
+      - name: Say where Playwright is
+        run: |
+          chromium="$(cd scripts/browser-tests && node -e 'console.log(require("playwright").chromium.executablePath())')"
+          {
+            echo "PLAYWRIGHT_MODULE=$PWD/scripts/browser-tests/node_modules/playwright/index.mjs"
+            echo "CHROMIUM_PATH=$chromium"
+          } >> "$GITHUB_ENV"
+
+      # The same export, with a server that stops answering at a bad moment.
+      - name: Run the exam room with a failing server
+        run: |
+          export EXAM_ROOM_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/exam-room"
+          node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          EXAM_ROOM_BROWSER=webkit node scripts/exam-room-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT" --only "no way back"
+
+      # Nothing cut, covered or unreadable at 1366x768, 1024x640 and 911x512, dark and light.
+      - name: Look at the student's screens in small windows
+        run: |
+          export LAYOUT_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/layout"
+          node scripts/layout-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          export LAYOUT_BROWSER=webkit LAYOUT_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/layout-webkit"
+          node scripts/layout-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+
+      - name: Stop the static server
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/team-ui-server.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/team-ui-server.pid")" 2>/dev/null || true
+          fi
+
+      # Always uploaded (screenshots plus report.json, a few MB); short
+      # retention keeps it cheap. On failure this is the evidence to read.
+      - name: Upload screenshots and report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: exam-room-ui-evidence
+          path: ${{ runner.temp }}/team-round-ui
+          if-no-files-found: warn
+          retention-days: 7
+
+  setup-ui:
+    # Setup has the most rules of all screens. Its browser check, the one of a practice
+    # round, of Home and of the in-app update ran only by hand, and others like them
+    # died unseen. A job of its own: together with the team round it would be the slowest.
+    runs-on: ubuntu-latest
+    name: Setup, Home and update UI
+    timeout-minutes: 20
+    env:
+      TEAM_UI_PORT: 3210
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('scripts/browser-tests/package-lock.json') }}
+
+      # With a lock file of its own: the app does not need it.
+      - name: Install Playwright and Chromium
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/browser-tests
+          scripts/browser-tests/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Build the static export
+        run: pnpm --filter @ams/web build
+
+      - name: Serve the static export
+        run: |
+          nohup python3 -m http.server "$TEAM_UI_PORT" --bind 127.0.0.1 --directory apps/web/out \
+            > "$RUNNER_TEMP/team-ui-server.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/team-ui-server.pid"
+          for _ in $(seq 1 60); do
+            if curl -fsS -o /dev/null "http://127.0.0.1:$TEAM_UI_PORT/session/contest/"; then
+              echo "server ready"; exit 0
+            fi
+            sleep 0.5
+          done
+          echo "static server did not become ready within 30s" >&2
+          cat "$RUNNER_TEMP/team-ui-server.log" >&2
+          exit 1
+
+      # The one place that says where the browser tests find Playwright.
+      - name: Say where Playwright is
+        run: |
+          chromium="$(cd scripts/browser-tests && node -e 'console.log(require("playwright").chromium.executablePath())')"
+          {
+            echo "PLAYWRIGHT_MODULE=$PWD/scripts/browser-tests/node_modules/playwright/index.mjs"
+            echo "CHROMIUM_PATH=$chromium"
+          } >> "$GITHUB_ENV"
+
+      - name: Every stage of setup, a practice round and Home
+        run: |
+          export AMS_THEME_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/screens"
+          node scripts/onboarding-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/practice-flow-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/home-contest-polish-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+
+      - name: The start, sign-in, Home, Settings, Device and the results page
+        run: |
+          export AMS_THEME_EVIDENCE_DIR="$RUNNER_TEMP/team-round-ui/screens"
+          node scripts/welcome-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/login-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/dashboard-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/settings-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/device-ui-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+          node scripts/results-briefing-verify.mjs "http://127.0.0.1:$TEAM_UI_PORT"
+
+      # Serves the export by itself.
+      - name: The in-app update
+        run: node apps/web/scripts/app-update-ui-verify.mjs "$RUNNER_TEMP/team-round-ui/update"
+
+      - name: Stop the static server
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/team-ui-server.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/team-ui-server.pid")" 2>/dev/null || true
+          fi
+
+      # Always uploaded (screenshots plus report.json, a few MB); short
+      # retention keeps it cheap. On failure this is the evidence to read.
+      - name: Upload screenshots and report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: setup-ui-evidence
           path: ${{ runner.temp }}/team-round-ui
           if-no-files-found: warn
           retention-days: 7

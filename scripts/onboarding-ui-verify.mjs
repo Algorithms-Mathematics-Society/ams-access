@@ -21,7 +21,7 @@ const output = path.resolve(evidenceRoot, new Date().toISOString().replace(/[:.]
 await mkdir(output, { recursive: true });
 const profile = await mkdtemp(path.join(tmpdir(), "ams-theme-p0-"));
 const chrome = spawn(
-  "/usr/bin/google-chrome",
+  process.env.CHROMIUM_PATH || "/usr/bin/google-chrome",
   [
     "--headless=new",
     "--no-sandbox",

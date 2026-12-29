@@ -1,6 +1,10 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { InternationalizationProvider } from "@astryxdesign/core/i18n";
+import { HStack } from "@astryxdesign/core/Stack";
+import { AccessDialog } from "@/components/AccessDialog";
+import { type BufferedAnswer, sameAnswer } from "../answer-buffer";
 
 // The details toggle says what it opens (its default name is "Expand").
 const DETAILS_NAMES = {
@@ -30,7 +34,8 @@ function focusNext(selector: string) {
  *
  * One line with Restore and Hide; the details fold away (at 1024x640 the
  * full text left the editor under 120 px). Hide keeps every copy and leaves a
- * small button to bring the notice back; only "Discard this copy" deletes.
+ * small button to bring the notice back; only "Discard this copy" deletes,
+ * and asks first.
  *
  * `onlyInMemory`: setting it aside failed (storage full or blocked), so the
  * problem is not saved on this device until the candidate chooses.
@@ -38,9 +43,13 @@ function focusNext(selector: string) {
  * it stays kept and Restore retries. Both open the details, and say that
  * discarding kept copies frees space. `more`, `droppedOldest`: older kept
  * copies (see `keep`). `locked`: after the bell the editor cannot be changed,
- * so there is no restore; the code stays kept.
+ * so there is no restore; the code stays kept. `copy`: the copy offered, so
+ * that the question about discarding is about that one and no other.
+ * `suspended`: a screen that has to be seen lies over the room, and the
+ * question, which would lie over that screen, is taken back.
  */
 export function KeptDraftNotice({
+  copy,
   onRestore,
   onDismiss,
   onHide,
@@ -52,7 +61,9 @@ export function KeptDraftNotice({
   more = 0,
   droppedOldest = false,
   locked = false,
+  suspended = false,
 }: {
+  copy: BufferedAnswer;
   onRestore: () => void;
   onDismiss: () => void;
   onHide?: () => void;
@@ -69,7 +80,19 @@ export function KeptDraftNotice({
   /** The oldest kept copy was dropped to stay within the cap. */
   droppedOldest?: boolean;
   locked?: boolean;
+  suspended?: boolean;
 }) {
+  // The copy the candidate is asked about. Anything that closes the question
+  // ends it, so that it never comes back by itself.
+  const [asked, setAsked] = useState<BufferedAnswer | null>(null);
+  const asking = asked !== null && !suspended && sameAnswer(asked, copy);
+  useEffect(() => {
+    if (!asking) setAsked(null);
+  }, [asking]);
+  useEffect(() => setAsked(null), [locked]);
+  const suspendedRef = useRef(suspended);
+  suspendedRef.current = suspended;
+  const shouldRestoreFocus = useCallback(() => !suspendedRef.current, []);
   const copies = more + 1;
   if (hidden)
     return (
@@ -161,15 +184,36 @@ export function KeptDraftNotice({
               label="Discard this copy"
               variant="ghost"
               size="sm"
+              onClick={() => setAsked(copy)}
+            />
+          </div>
+        </Banner>
+      </InternationalizationProvider>
+      {!suspended && (
+        <AccessDialog
+          open={asking}
+          onClose={() => setAsked(null)}
+          title="Discard this copy?"
+          subtitle="It is deleted and cannot be brought back. The code in the editor stays."
+          width="min(100%, calc(var(--spacing-10) * 12))"
+          labelId="discard-kept-copy-dialog"
+          shouldRestoreFocus={shouldRestoreFocus}
+        >
+          <HStack gap={2} justify="end">
+            <Button label="Cancel" onClick={() => setAsked(null)} />
+            <Button
+              label="Discard copy"
+              variant="destructive"
               onClick={() => {
+                setAsked(null);
                 onDismiss();
                 // The next copy is offered in place; after the last, the editor.
                 focusNext("[data-kept-notice=shown] button");
               }}
             />
-          </div>
-        </Banner>
-      </InternationalizationProvider>
+          </HStack>
+        </AccessDialog>
+      )}
     </div>
   );
 }

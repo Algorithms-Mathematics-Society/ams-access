@@ -226,6 +226,32 @@ test("different attempts, reordered or shortened cases retain distinct identitie
   assert.equal(mergeAttemptTestResults(previous, [{ id: "b", testcases: other }]).b, other);
 });
 
+test("two attempt lists are the same only if every field and every test is", async () => {
+  const { mergeAttemptTestResults, sameAttempts } = await import("./attempt-adapter.ts");
+  const row = (more = {}, test = {}) => ({
+    id: "s1",
+    status: "RUNNING",
+    score: 0,
+    testcases: [{ kind: "io", testcase_no: 1, label: null, verdict: "WA", ...test }],
+    ...more,
+  });
+  const results = { s1: row().testcases };
+  assert.equal(mergeAttemptTestResults(results, [row()]), results, "no news, no new object");
+  assert.notEqual(mergeAttemptTestResults(results, [row({}, { verdict: "AC" })]), results);
+  assert.equal(sameAttempts([row()], [row()]), true);
+  for (const other of [
+    [],
+    [row(), row({ id: "s2" })],
+    [row({ status: "COMPLETED" })],
+    [row({ score: 10 })],
+    [row({}, { verdict: "AC" })],
+    [row({}, { stdout_text: "1" })],
+    [row({ testcases: [] })],
+    [row({ added_later: 1 })],
+  ])
+    assert.equal(sameAttempts([row()], other), false, JSON.stringify(other));
+});
+
 // B-08. ams-api `session_submissions` (api/routes/participant.py): newest
 // first, `limit` default 100 and capped at 200, optional `problem_label`, no
 // offset. AC on A, then 250 attempts on B, is more than one reply can hold.

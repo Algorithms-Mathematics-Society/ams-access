@@ -81,12 +81,60 @@ export function createMediaRequestOwner() {
   };
 }
 
+/** What names the microphone of the last good test in the browser's list. */
+let testedMicrophone: { key: "groupId" | "deviceId"; value: string } | null = null;
+
+/** Null without an answer. */
+async function listMicrophones(): Promise<MediaDeviceInfo[] | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const devices = await Promise.race([
+      navigator.mediaDevices.enumerateDevices(),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 2_000);
+      }),
+    ]);
+    return devices?.filter(({ kind }) => kind === "audioinput") ?? null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Call it with the track of a test that went well, while it runs. */
+export async function rememberMicrophone(track: MediaStreamTrack): Promise<void> {
+  const settings = track.getSettings();
+  const microphones = (await listMicrophones()) ?? [];
+  testedMicrophone = null;
+  // The group counts most: "default" names another device once this one is pulled out.
+  for (const key of ["deviceId", "groupId"] as const) {
+    const value = settings[key];
+    if (value && microphones.some((device) => device[key] === value))
+      testedMicrophone = { key, value };
+  }
+}
+
+/** True only when the browser's list shows it: without an answer, or without names, false. */
+export async function testedMicrophoneGone(): Promise<boolean> {
+  const microphones = await listMicrophones();
+  if (!microphones) return false;
+  if (microphones.length === 0) return true;
+  if (!testedMicrophone) return false;
+  const { key, value } = testedMicrophone;
+  return microphones.every((device) => device[key] && device[key] !== value);
+}
+
 type MediaAvailability = { cameraAvailable: boolean; microphoneAvailable: boolean | null };
-let availabilityInFlight: Promise<MediaAvailability> | null = null;
+let availabilityInFlight: { deviceId: string | null; result: Promise<MediaAvailability> } | null =
+  null;
 
 /** Share overlapping baseline/preflight probes; never cache a finished hardware check. */
-export function getBrowserMediaAvailability(): Promise<MediaAvailability> {
-  if (availabilityInFlight) return availabilityInFlight;
+export function getBrowserMediaAvailability(
+  /** The camera chosen in Settings, which setup opens and no other. */
+  deviceId: string | null = null
+): Promise<MediaAvailability> {
+  if (availabilityInFlight?.deviceId === deviceId) return availabilityInFlight.result;
   // Only camera is checked here. Microphone permission belongs to its explicit
   // onboarding step (or the user-initiated Settings test). Allow
   // 30s for the candidate to answer. Release each successful stream immediately.
@@ -99,10 +147,14 @@ export function getBrowserMediaAvailability(): Promise<MediaAvailability> {
       return false;
     }
   };
-  availabilityInFlight = probe({ video: true })
-    .then((cameraAvailable) => ({ cameraAvailable, microphoneAvailable: null }))
-    .finally(() => {
-      availabilityInFlight = null;
-    });
-  return availabilityInFlight;
+  const request = {
+    deviceId,
+    result: probe({ video: deviceId ? { deviceId: { exact: deviceId } } : true })
+      .then((cameraAvailable) => ({ cameraAvailable, microphoneAvailable: null }))
+      .finally(() => {
+        if (availabilityInFlight === request) availabilityInFlight = null;
+      }),
+  };
+  availabilityInFlight = request;
+  return request.result;
 }

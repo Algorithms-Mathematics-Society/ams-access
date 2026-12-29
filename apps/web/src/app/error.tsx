@@ -29,7 +29,7 @@ export default function AppError({ error, reset }: { error: Error; reset: () => 
   useEffect(() => console.error("[app-error]", error), [error]);
   return (
     <main style={stuckScreenStyle}>
-      <h1 style={{ fontSize: 20, margin: 0 }}>Something went wrong</h1>
+      <h1 style={{ fontSize: "var(--font-size-xl, 1.25rem)", margin: 0 }}>Something went wrong</h1>
       <p style={{ margin: 0, color: "var(--text-soft, CanvasText)" }}>
         Try again, or go back home. Going home puts your settings back first.
       </p>
@@ -40,16 +40,16 @@ export default function AppError({ error, reset }: { error: Error; reset: () => 
           maxWidth: "min(680px, 90vw)",
           maxHeight: "30vh",
           overflow: "auto",
-          padding: 12,
+          padding: "var(--spacing-3, 0.75rem)",
           textAlign: "left",
           whiteSpace: "pre-wrap",
           wordBreak: "break-word",
-          fontSize: 12,
+          fontSize: "var(--font-size-sm, 0.75rem)",
           lineHeight: 1.5,
           color: "var(--text-soft, CanvasText)",
           background: "var(--surface-1, Canvas)",
           border: "1px solid var(--color-border, GrayText)",
-          borderRadius: 8,
+          borderRadius: "var(--radius-container, 0.5rem)",
           userSelect: "text",
         }}
       >

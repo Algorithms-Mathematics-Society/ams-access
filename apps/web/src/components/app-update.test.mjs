@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import ts from "typescript";
 import { createAppUpdater } from "../lib/app-update.ts";
 import * as appUpdate from "../lib/app-update.ts";
@@ -42,6 +42,13 @@ const summary = (startsIn, over = {}) => ({
   ...over,
 });
 
+/** Takes the screens of a test away: each may have a timer of its own. */
+const shown = [];
+afterEach(() => {
+  for (const instances of shown.splice(0))
+    for (const { hooks } of instances.values()) for (const cell of hooks) cell.undo?.();
+});
+
 function screen(name, props, { native = {}, server = {}, store = {}, latest = "6.1.0" } = {}) {
   const calls = [];
   const opened = [];
@@ -68,6 +75,7 @@ function screen(name, props, { native = {}, server = {}, store = {}, latest = "6
 
   // One component instance per path in the tree, each with its own hooks.
   const instances = new Map();
+  shown.push(instances);
   let instance;
   const hook = (make) => {
     const i = instance.index++;
@@ -124,7 +132,10 @@ function screen(name, props, { native = {}, server = {}, store = {}, latest = "6
     "@/lib/proctor-api": {
       serverNow: () => world.now,
       clockIsSynchronised: () => world.clock,
-      noteListServerTime: () => world.clock,
+      noteListServerTime: () => {
+        world.clockSets = (world.clockSets ?? 0) + 1;
+        return world.clock;
+      },
       listContests: async () => {
         calls.push("contests");
         if (world.list instanceof Error) throw world.list;
@@ -342,6 +353,14 @@ test("one session was asked about at launch, so the list is asked for the offer"
   const s = await launch({ server: { list: [summary(9 * HOUR)] } }, "ask");
   assert.equal(s.calls.filter((call) => call === "contests").length, 1);
   assert.deepEqual(s.buttons(), ["Update now", "Later"]);
+});
+
+test("a list the launch screen hands over does not put the clock back", async () => {
+  const known = await launch({}, [summary(9 * HOUR)]);
+  assert.equal(known.world.clockSets, undefined);
+  assert.ok(known.banner());
+  const asked = await launch({ server: { list: [summary(9 * HOUR)] } }, "ask");
+  assert.equal(asked.world.clockSets, 1);
 });
 
 test("a click is judged by the time of the click", async () => {

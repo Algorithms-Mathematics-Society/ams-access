@@ -54,6 +54,8 @@ export interface TerminalPanelProps {
   onRunSampleAsCustom?: (input: string, expected: string | null) => void;
   /** Editing is locked (session ended, or the heartbeat said so). */
   readOnly: boolean;
+  /** Something lies over the room: no question of this panel may lie over it. */
+  suspended?: boolean;
   /** Why judging is unavailable, if it is. Disables Run custom with a reason. */
   judgingUnavailableReason: string | null;
   compilerDiagnostic?: CompilerDiagnostic | null;
@@ -141,6 +143,7 @@ export function TerminalPanel({
   onRunCustom,
   onRunSampleAsCustom,
   readOnly,
+  suspended = false,
   judgingUnavailableReason,
   compilerDiagnostic,
   onJumpToCompilerError,
@@ -232,7 +235,10 @@ export function TerminalPanel({
       aria-label="Test results and custom cases"
       onCopy={(event) => copyFromOutput(event.target, window.getSelection())}
       style={{
-        height: terminalCollapsed ? "var(--spacing-10)" : `${outputHeightPercent}%`,
+        // The limit is what the page has room for: WorkspaceResizeHandle.
+        height: terminalCollapsed
+          ? "var(--spacing-10)"
+          : `min(${outputHeightPercent}%, var(--contest-output-limit, 100%))`,
         minHeight: terminalCollapsed ? "var(--spacing-10)" : "calc(var(--spacing-10) * 3)",
         flexShrink: 0,
         minWidth: 0,
@@ -367,6 +373,7 @@ export function TerminalPanel({
             interactive={cpInteractive}
             isRunning={isRunning}
             readOnly={readOnly}
+            suspended={suspended}
             runDisabledReason={
               judgingUnavailableReason ??
               (runBusy && !isRunning ? "A run is still in progress on another problem." : null)

@@ -5,6 +5,7 @@ import ts from "typescript";
 import { approvalMessage, approvalLabel, acceptedRequestTime } from "./approval-feedback.ts";
 import { deriveContestantReadiness } from "./readiness-context.ts";
 import { fixLabel, readinessFindings } from "./readiness-advisories.ts";
+import * as states from "./readiness-status.ts";
 import { mergeResumeRequestIntoSession } from "./resume-polling.ts";
 
 function extract(path, names, bindings) {
@@ -98,37 +99,6 @@ test("approved background read never consumes approval", async () => {
   assert.equal(h.state.unavailable, false);
   assert.match(h.state.message, /Choose Resume/);
   assert.deepEqual(h.calls, []);
-});
-
-test("preflight rescan has one owner and recovers after rejection", async () => {
-  let reject;
-  let calls = 0;
-  const state = {};
-  const bindings = {
-    rescanInFlightRef: { current: false },
-    setIsRescanning: (value) => {
-      state.busy = value;
-    },
-    setRescanError: (value) => {
-      state.error = value;
-    },
-    setEntryWindowRefreshIndex() {},
-    onRescan: () => {
-      calls++;
-      return new Promise((_, r) => {
-        reject = r;
-      });
-    },
-  };
-  const { handleRescan } = extract("./SessionReadinessModal.tsx", ["handleRescan"], bindings);
-  const first = handleRescan();
-  await handleRescan();
-  assert.equal(calls, 1);
-  reject(Error("offline"));
-  await first;
-  assert.equal(state.busy, false);
-  assert.match(state.error, /could not complete/);
-  assert.equal(bindings.rescanInFlightRef.current, false);
 });
 
 test("unavailable baseline check does not assert device eligibility", () => {
@@ -234,6 +204,7 @@ test("a finished graded contest opens submissions, while a finished practice con
 test("readiness rows expose actual outcome visibly, not only in aria labels", () => {
   const { ReadinessItem } = component("./ReadinessPanel.tsx", {
     "./readiness-advisories": { fixLabel },
+    "./readiness-status": states,
   });
   for (const [status, label] of [
     ["ok", "Passed"],
@@ -250,6 +221,7 @@ test("readiness rows expose actual outcome visibly, not only in aria labels", ()
 test("a failed check that does not keep the student out is a warning, and only that one", () => {
   const { ReadinessItem, ReadinessWidget } = component("./ReadinessPanel.tsx", {
     "./readiness-advisories": { fixLabel, readinessFindings },
+    "./readiness-status": states,
   });
   const says = (props) => {
     const row = ReadinessItem({ label: "Microphone", status: "fail", onResolve() {}, ...props });
@@ -302,7 +274,8 @@ test("Settings calls open restricted apps what Home calls them", () => {
 test("Home, its guide and Settings get the same answer about a check", () => {
   const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
   const panel = readFileSync(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
-  assert.match(page, /checkBlocksEntry\(key, readinessReport, devicePlatform \?\?/);
+  const owner = readFileSync(new URL("./use-device-readiness.ts", import.meta.url), "utf8");
+  assert.match(owner, /checkBlocksEntry\(key, readinessReport, devicePlatform \?\?/);
   assert.match(page, /<ReadinessWidget[^>]*?\sblocks=\{blocks\}/);
   assert.match(page, /advisory=\{!blocks\(activeResolveModal\)\}/);
   assert.match(page, /<SettingsPanel[^>]*?\srestrictedAppsBlock=\{blocks\("restrictedApps"\)\}/);
@@ -650,9 +623,53 @@ test("resolve support copy reports unavailable or denied clipboard and only ackn
   }
 });
 
-test("the keyboard-permission hint names the minus and plus buttons without a dash", () => {
-  const modal = readFileSync(new URL("./SessionReadinessModal.tsx", import.meta.url), "utf8");
-  assert.ok(!modal.includes("–"), "no en dash in the readiness modal");
-  assert.match(modal, /click\s+the\s+minus\s+button/);
-  assert.match(modal, /add\s+it\s+again\s+with\s+the\s+plus\s+button/);
+test("a setting without a command of its own has no box, no Copy and no word about pasting", () => {
+  const notice = (platform, ...commands) => {
+    const items = commands.map((fix_command, i) => ({ label: `Setting ${i}`, fix_command }));
+    const { SettingsPermissions } = component("./SettingsDetails.tsx", {
+      react: {
+        memo: (fn) => fn,
+        useState: (value) => [typeof value === "function" ? value() : value, () => {}],
+        useRef: (value) => ({ current: value }),
+        useEffect() {},
+      },
+      "@/lib/release-device-controls": {
+        getLastReleaseResult: () => ({}),
+        recoveryIsPending: () => false,
+        releaseRestoreStatus: () => ({ pending: true, items }),
+      },
+      "./readiness-status": states,
+    });
+    const page = nodes(SettingsPermissions({ readiness: {}, platform }));
+    const card = page.find((node) => node.props?.platform === platform);
+    const all = nodes(card.type(card.props));
+    return {
+      says: all.find((node) => node.props?.title === "Some settings are still changed").props
+        .description,
+      list: all
+        .filter((node) => node.type === "ListItem")
+        .map(({ props }) => [
+          nodes(props.label)[0].props.children,
+          props.description?.props.code,
+          props.description?.props.hasCopyButton,
+        ]),
+    };
+  };
+  const COMMAND = "gsettings reset org.gnome.mutter overlay-key";
+  const none = notice("linux", "", "");
+  assert.deepEqual(none.list, [
+    ["Setting 0", undefined, undefined],
+    ["Setting 1", undefined, undefined],
+  ]);
+  assert.equal(none.says, "AMS Access keeps retrying in the background.");
+  // One that has a command keeps it, with the way to use it.
+  const mixed = notice("linux", "", COMMAND);
+  assert.deepEqual(mixed.list, [
+    ["Setting 0", undefined, undefined],
+    ["Setting 1", COMMAND, true],
+  ]);
+  assert.match(mixed.says, /paste its command into Terminal\.$/);
+  // Discarding a record can leave work without a list.
+  assert.doesNotMatch(notice("macos").says, /paste/);
+  assert.match(notice("windows", "").says, /^Some Windows settings could not be restored\./);
 });

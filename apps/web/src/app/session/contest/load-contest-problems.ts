@@ -253,6 +253,25 @@ export async function patiently<T>(
   }
 }
 
+type StatementAssets = NonNullable<CandidateQuestion["cxxprobe"]>["assets"];
+export type WholePaper = {
+  index: ContestIndex;
+  questions: CandidateQuestion[];
+  /** Problems whose images are not all here yet, by label. */
+  imagesPending: string[];
+  /**
+   * Reads the missing images, a few at a time, while `wanted` says so. Call it
+   * once, when the room has the questions. `show` gets every image a problem has
+   * by now, or null when none came with this try, and whether it was the last try.
+   */
+  loadLateImages: (
+    show: (label: string, assets: StatementAssets | null, last: boolean) => void,
+    wanted: () => boolean
+  ) => Promise<void>;
+};
+/** How often an image that never arrived is asked for again: about four minutes. */
+const LATE_IMAGE_ROUNDS = 10;
+
 /**
  * The whole paper in one reply, for the first load of a solo contest.
  *
@@ -261,22 +280,25 @@ export async function patiently<T>(
  * reply, and a link too slow to bring it all inside one request twice over.
  * The caller then reads the index and each problem as before.
  *
+ * The room opens with the images of the first problem, the one on screen. The
+ * others follow (`loadLateImages`): one slow image must not hold a contest back.
+ *
  * The reply carries no reference sheet; see `referenceDueRef` in the room.
  */
 export async function loadWholePaper(
   contestUid: string,
   { isCurrent = () => true, onProgress }: PaperOptions = {}
-): Promise<{ index: ContestIndex; questions: CandidateQuestion[] } | null> {
+): Promise<WholePaper | null> {
   let loaded = 0;
   let timeouts = 0;
-  type WholePaper = {
+  type Reply = {
     contest?: ContestIndex;
     problems?: { label: string; problem: ProblemProjection }[];
   };
-  const paper = await patiently<WholePaper | null>(
+  const paper = await patiently<Reply | null>(
     async () => {
       try {
-        return await request<WholePaper>(
+        return await request<Reply>(
           "GET",
           `/participant/contests/${encodeURIComponent(contestUid)}/paper`,
           undefined,
@@ -296,20 +318,57 @@ export async function loadWholePaper(
   const { contest: index, problems } = paper;
   const report = () => onProgress?.({ loaded, total: problems.length, trouble: null });
   report();
-  const questions: CandidateQuestion[] = [];
-  const show = async (at: number) => {
-    if (!isCurrent()) return;
-    const { problem } = problems[at];
-    const urls = await loadStatementAssets(contestUid, problem);
-    questions[at] = toCandidateQuestion(problem, at, contestUid, urls);
-    loaded += 1;
-    report();
+  const all = problems.map(({ problem }) => ({
+    problem,
+    urls: new Map<string, string>(),
+    lost: false,
+  }));
+  const read = async (one: (typeof all)[number]) => {
+    one.lost = false;
+    await loadStatementAssets(contestUid, one.problem, one.urls, () => (one.lost = true));
   };
-  if (problems.length) await show(0);
-  // The images are the only requests left, a few at a time as before.
-  await inLanes(problems.length - 1, (at) => show(at + 1));
-  // Left half way: hand back what was read, so the caller releases its images.
-  return { index, questions: questions.filter(Boolean) };
+  if (all.length && isCurrent()) await read(all[0]);
+  loaded = all.length;
+  report();
+  const late = all.filter((one, at) => one.lost || (at > 0 && one.problem.assets?.length));
+  return {
+    index,
+    // Left half way: the caller releases the images that came.
+    questions: all.map(({ problem, urls }, at) =>
+      toCandidateQuestion(problem, at, contestUid, urls)
+    ),
+    imagesPending: late.map(({ problem }) => problem.label),
+    loadLateImages: async (show, wanted) => {
+      let left = late;
+      for (let round = 1; left.length && wanted(); round++) {
+        await inLanes(left.length, async (i) => {
+          if (!wanted()) return;
+          const one = left[i];
+          const had = new Set(one.urls.values());
+          await read(one);
+          const came = Array.from(one.urls.values()).filter((url) => !had.has(url));
+          if (!wanted()) return came.forEach((url) => URL.revokeObjectURL(url));
+          const last = !one.lost || round === LATE_IMAGE_ROUNDS;
+          const { cxxprobe } = toCandidateQuestion(one.problem, 0, contestUid, one.urls);
+          if (came.length || last)
+            show(one.problem.label, came.length ? (cxxprobe?.assets ?? []) : null, last);
+        });
+        left = round === LATE_IMAGE_ROUNDS ? [] : left.filter((one) => one.lost);
+        if (left.length)
+          await new Promise((resume) =>
+            setTimeout(
+              resume,
+              jitteredDelayMs(round, {
+                baseMs: 5000,
+                capMs: 60_000,
+                floorMs: 3000,
+                random: Math.random,
+              })
+            )
+          );
+      }
+    },
+  };
 }
 
 /** The whole paper: the contest index, and every problem in label order.
@@ -406,19 +465,21 @@ export async function loadContestPaper(
  * image would turn a cosmetic problem into an exam-stopping one. The
  * remaining images still load, because each is settled independently.
  *
+ * `urls` may already hold images from an earlier try: only the others are read.
  * Revoke these with `releaseCandidateQuestionAssets` when the room unmounts.
  */
 export async function loadStatementAssets(
   contestUid: string,
-  projection: ProblemProjection
+  projection: ProblemProjection,
+  urls = new Map<string, string>(),
+  onLost?: () => void
 ): Promise<Map<string, string>> {
-  const urls = new Map<string, string>();
-  const assets = projection.assets ?? [];
+  const assets = (projection.assets ?? []).filter(({ sha256 }) => !urls.has(sha256));
   if (assets.length === 0) return urls;
 
   await inLanes(assets.length, async (i) => {
     const { sha256 } = assets[i];
-    const blob = await fetchProblemAsset(contestUid, projection.label, sha256);
+    const blob = await fetchProblemAsset(contestUid, projection.label, sha256, onLost);
     if (blob) urls.set(sha256, URL.createObjectURL(blob));
   });
   return urls;

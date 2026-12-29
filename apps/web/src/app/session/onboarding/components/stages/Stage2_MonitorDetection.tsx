@@ -8,6 +8,7 @@ import type { OrganizerOverride, SessionPolicy } from "@ams/api-client";
 import { displayObservation, screenHint } from "../../display-check";
 import { readinessAction, type ReadinessObservation } from "../../readiness-action";
 import { CheckLine, StageHeader } from "../ui";
+import { PASS_PAUSE_MS } from "../../setup-pace";
 import { availableMonitors, invoke, type MonitorInfo } from "../../support";
 import { useWaiverWatch } from "../../use-waiver-watch";
 
@@ -93,7 +94,7 @@ export function Stage2_MonitorDetection({
           return;
         advancedRef.current = true;
         onPass();
-      }, 1200);
+      }, PASS_PAUSE_MS);
     }
   }, [onPass, policy]);
 
@@ -112,10 +113,11 @@ export function Stage2_MonitorDetection({
 
   return (
     <VStack gap={6} width="100%">
-      <StageHeader label="Display check" />
-      <Text color="secondary">
-        Use one screen for your contest. Disconnect extra monitors and wireless displays.
-      </Text>
+      <StageHeader label="Display check">
+        <Text color="secondary">
+          Use one screen for your contest. Disconnect extra monitors and wireless displays.
+        </Text>
+      </StageHeader>
       <MetadataList>
         <MetadataListItem label="Primary display">
           {monitors?.[0]?.name ??

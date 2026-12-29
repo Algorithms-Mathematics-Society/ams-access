@@ -14,6 +14,7 @@ import { startCameraPreview } from "@/lib/camera-readiness";
 import type { OrganizerOverride, SessionPolicy } from "@ams/api-client";
 import { classifyCameraFailure, type CameraFailure } from "../../camera-failure";
 import { readinessAction } from "../../readiness-action";
+import { PASS_PAUSE_MS } from "../../setup-pace";
 import { useWaiverWatch } from "../../use-waiver-watch";
 import { useCameraDevices } from "@/lib/use-camera-devices";
 import { isSavedCameraUnavailable, missingCameraGuidance } from "@/lib/camera-selection";
@@ -136,7 +137,7 @@ export function Stage7_CameraInit({
       if (readinessAction(policyRef.current, "camera", "pass").decision !== "pass") return;
       completedRef.current = true;
       onPass();
-    }, 1000);
+    }, PASS_PAUSE_MS);
     return cancelPass;
   }, [phase, policy, onPass]);
 
@@ -202,8 +203,7 @@ export function Stage7_CameraInit({
 
   return (
     <VStack gap={5} width="100%">
-      <VStack gap={phase === "fail" ? 4 : 2}>
-        <StageHeader label="Set up your camera" />
+      <StageHeader label="Set up your camera">
         {phase === "fail" && (
           <VStack ref={failureRef} role="alert" gap={3} hAlign="start">
             <Text
@@ -324,7 +324,7 @@ export function Stage7_CameraInit({
             Allow camera access when prompted. Use the preview to find a clear, well-lit position.
           </Text>
         )}
-      </VStack>
+      </StageHeader>
 
       <SetupPermissionInfo kind="camera" />
       <Selector

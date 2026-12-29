@@ -1,4 +1,4 @@
-# AMS Access 6.2.3
+# AMS Access 6.3.0
 
 Windows, Linux and macOS. Check the SHA-256 of your installer against the
 `SHA256SUMS-*.txt` file for your platform before running it.
@@ -6,14 +6,57 @@ Windows, Linux and macOS. Check the SHA-256 of your installer against the
 On Windows the installer is unsigned, so SmartScreen may show "Windows
 protected your PC". Choose **More info**, then **Run anyway**.
 
-6.2.3 makes it much less likely that the exam page ends on Linux, and brings it back if it
-does. On every system, the back button of a mouse no longer leaves the exam. It also repairs
-a few ways in which a press, a language or a saved copy could get lost. 6.2.0, 6.2.1 and
-6.2.2 were not published on their own, so their changes are part of this release. Install it
-by hand, as before. The app does not announce it by itself.
+6.3.0 makes the exam room, setup and Home steadier and easier to read, above all in small
+windows and on a slow network. Install it by hand, as before. The app does not announce it by
+itself.
 
 On Ubuntu, install all system updates first. If the `.deb` then says that something is
 missing, run `sudo apt update && sudo apt --fix-broken install`.
+
+## New in 6.3.0
+
+In the exam:
+
+- Run and Submit keep their place. Notices about your code and your submission stand below
+  the toolbar and no longer move or cover the buttons.
+- Notices about the camera, a second screen or leaving the window stand below the problem
+  statement, and no longer lie over the top of the room.
+- When you open a problem again, undo, the cursor and your place in the code are back.
+- The exam opens when the first problem is complete. Pictures of the other problems arrive
+  afterwards, and a problem that still waits for one says so.
+- Lists in a problem statement show their numbers and marks.
+- The app asks before it deletes a kept copy of your code or a test case with content.
+- The problem list says "Saved" and "Not saved" only when it is so.
+- The output panel keeps the height you have chosen.
+- When you finish, the screen says that your session is over as soon as the server has
+  answered. After that the app gives your computer back to you.
+
+In setup and on Home:
+
+- The face scan says when you are too near, too far away or beside the guide.
+- Home shows each device check as soon as it has a result, and tests the camera that setup
+  will open. "Check again" says when it has checked. A device that nobody has checked is
+  called "Not verified on this device" and no longer "Checking".
+- The guides are the ones for your own system.
+- In a low window the camera picture comes into view.
+- Before a team round, a long name stays inside its card.
+- The privacy, terms and licences pages can be read in the dark theme.
+
+At the start and when you sign in:
+
+- The start waits for a shorter time on a slow network. The opening plays to its end.
+- When your sign-in has ended, the app says why.
+- A help request from the sign-in screen carries the app version, the time on your computer
+  and the result of your last try. The privacy page names them, and what you enter in the
+  form.
+
+On single systems:
+
+- Windows: Alt+Esc stays closed during the exam, also while you write code.
+- Linux: the app no longer starts add-ons that are set up for all programs of your account.
+  Where an X11 desktop still loads one into the page of the app, the Device screen says so.
+
+# Also in this release: 6.2.3
 
 ## New in 6.2.3
 

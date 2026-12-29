@@ -1,5 +1,6 @@
 "use client";
 
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Plus, Play, Trash2 } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
@@ -7,7 +8,8 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { Spinner } from "@astryxdesign/core/Spinner";
 
-import { type CustomCase, MAX_CUSTOM_CASES, canRun, newCase } from "../custom-cases";
+import { AccessDialog } from "@/components/AccessDialog";
+import { type CustomCase, MAX_CUSTOM_CASES, canRun, hasContent, newCase } from "../custom-cases";
 
 /**
  * The candidate's own test cases for the active problem.
@@ -25,6 +27,7 @@ export function CustomCasesPanel({
   onRun,
   isRunning,
   readOnly,
+  suspended = false,
   runDisabledReason,
   interactive = false,
 }: {
@@ -33,6 +36,8 @@ export function CustomCasesPanel({
   onRun: () => void;
   isRunning: boolean;
   readOnly: boolean;
+  /** A screen that has to be seen lies over the room: no question over it. */
+  suspended?: boolean;
   runDisabledReason: string | null;
   /** An interactive problem: the input goes to the judge's interactor. */
   interactive?: boolean;
@@ -42,6 +47,19 @@ export function CustomCasesPanel({
 
   const update = (id: string, patch: Partial<CustomCase>) =>
     onChange((previous) => previous.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+
+  const remove = (id: string) => onChange((previous) => previous.filter((c) => c.id !== id));
+  // The case the candidate is asked about before it is removed. Anything that
+  // closes the question ends it, so that it never comes back by itself.
+  const [asked, setAsked] = useState<string | null>(null);
+  const askedIndex = cases.findIndex((c) => c.id === asked);
+  const asking = askedIndex >= 0 && !readOnly && !suspended;
+  useEffect(() => {
+    if (!asking) setAsked(null);
+  }, [asking]);
+  const suspendedRef = useRef(suspended);
+  suspendedRef.current = suspended;
+  const shouldRestoreFocus = useCallback(() => !suspendedRef.current, []);
 
   return (
     <VStack
@@ -113,7 +131,7 @@ export function CustomCasesPanel({
                   isDisabled={readOnly}
                   icon={<Trash2 size={14} aria-hidden="true" />}
                   onClick={() =>
-                    onChange((previous) => previous.filter((c) => c.id !== testCase.id))
+                    hasContent(testCase) ? setAsked(testCase.id) : remove(testCase.id)
                   }
                 />
               </HStack>
@@ -164,6 +182,29 @@ export function CustomCasesPanel({
             </VStack>
           ))}
         </VStack>
+      )}
+      {!suspended && (
+        <AccessDialog
+          open={asking}
+          onClose={() => setAsked(null)}
+          title={`Remove case ${askedIndex + 1}?`}
+          subtitle="What is typed in it is deleted and cannot be brought back."
+          width="min(100%, calc(var(--spacing-10) * 12))"
+          labelId="remove-case-dialog"
+          shouldRestoreFocus={shouldRestoreFocus}
+        >
+          <HStack gap={2} justify="end">
+            <Button label="Cancel" onClick={() => setAsked(null)} />
+            <Button
+              label="Remove case"
+              variant="destructive"
+              onClick={() => {
+                if (asked) remove(asked);
+                setAsked(null);
+              }}
+            />
+          </HStack>
+        </AccessDialog>
       )}
     </VStack>
   );

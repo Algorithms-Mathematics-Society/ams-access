@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -275,7 +276,7 @@ test("editor paste handler prevents insertion and shows notice for short externa
     false
   );
   assert.equal(prevented, 1);
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   assert.match(
     client,
     /openAllowedClipboard\(sessionId, ownStorage\(\)\);\s+setViolationSession\(sessionId\)/

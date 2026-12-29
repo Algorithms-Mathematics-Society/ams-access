@@ -21,6 +21,7 @@ function nameOf(method, path) {
   if (path === `/contests/${CONTEST}`) return "contest";
   if (path === `/contests/${CONTEST}/overrides`) return "waivers";
   if (path === `/contests/${CONTEST}/announcements`) return "announcements";
+  if (path.startsWith(`/contests/${CONTEST}/announcements/`)) return "acknowledged";
   if (path === `/contests/${CONTEST}/reference-sheet`) return "reference";
   if (path.startsWith(`/contests/${CONTEST}/problems/`)) return "problem";
   if (path === "/contests") return "contests";
@@ -30,6 +31,7 @@ function nameOf(method, path) {
   if (path === `/sessions/${SESSION}/finish`) return "finish";
   if (path === `/sessions/${SESSION}/resume-request` && method === "GET") return "approval";
   if (path === `/sessions/${SESSION}/events`) return "events";
+  if (path === `/sessions/${SESSION}/incidents`) return "incident";
   if (path === `/sessions/${SESSION}/drafts`) return "drafts";
   if (path.startsWith(`/sessions/${SESSION}/drafts/`)) return "draft";
   if (path.startsWith(`/sessions/${SESSION}/submissions`)) return "submissions";
@@ -40,6 +42,8 @@ function nameOf(method, path) {
 
 export class ExamServer {
   now = T0 + 5 * 60_000;
+  /** From here on the contest is over: no drafts and no submissions any more. */
+  endsAt = T0 + 3 * 3600_000;
   sessionStatus = "active";
   /** The attempt that setup asked to enter with. */
   #attempt = ATTEMPT;
@@ -47,11 +51,17 @@ export class ExamServer {
   statement = "Add the two numbers.";
   /** label -> { source, language, client_revision } */
   drafts = {};
+  /** Every backup that was sent, and whether it was taken. */
+  saves = [];
   waivers = [];
+  /** What staff have told everybody. The next heartbeat says that there is something new. */
+  announcements = [];
   /** Every event that reached staff. */
   events = [];
   /** Every submission, newest first. All code here is right. */
   submissions = [];
+  /** The judge has not answered: submissions stay without a verdict. */
+  verdictsOut = false;
   /** What the judge says about the next Runs instead of "every test passes". */
   runResult = null;
   #runs = [];
@@ -73,6 +83,15 @@ export class ExamServer {
   count(name) {
     return this.requests[name] ?? 0;
   }
+  announce(title) {
+    this.announcements.push({
+      uid: `announcement-${this.announcements.length + 1}`,
+      title,
+      body: "Please read this before you go on.",
+      created_at: iso(this.now),
+      acknowledged: false,
+    });
+  }
 
   /** `path` starts after `/participant`. Null: the connection is lost. */
   async answer(method, path, body) {
@@ -89,6 +108,7 @@ export class ExamServer {
     // Nobody has asked to come back in.
     if (name === "approval") return { status: 200, body: null };
     const reply = this.#reply(name, path, body, method);
+    if (typeof reply === "string") return { status: 409, body: { detail: reply } };
     if (reply) return { status: 200, body: reply };
     this.unknown.add(name);
     return { status: 503, body: { detail: "No fixture for this request" } };
@@ -105,16 +125,19 @@ export class ExamServer {
       violation_count: 0,
       resume_count: 0,
       statement_revision: this.statementRevision,
+      announcement_revision: this.announcements.length,
       ...this.#clock(),
     };
   }
+  #over() {
+    return this.now >= this.endsAt;
+  }
   #clock() {
-    const endsAt = T0 + 3 * 3600_000;
     return {
       server_time: iso(this.now),
-      remaining_ms: endsAt - this.now,
-      ends_at: iso(endsAt),
-      phase: this.now < T0 ? "verification" : "running",
+      remaining_ms: Math.max(0, this.endsAt - this.now),
+      ends_at: iso(this.endsAt),
+      phase: this.#over() ? "ended" : this.now < T0 ? "verification" : "running",
     };
   }
   #contest() {
@@ -186,6 +209,7 @@ export class ExamServer {
       max_memory_kb: 4096,
       compile_output: "",
       testcases: [{ testcase_no: 1, kind: "io", verdict: "AC", runtime_ms: 12, memory_kb: 4096 }],
+      ...(this.verdictsOut ? { status: "running", verdict: null, score: 0, testcases: [] } : {}),
     };
   }
   /** As in ams-api: one key makes one submission, however often it is sent. */
@@ -196,6 +220,7 @@ export class ExamServer {
     return known ?? this.submissions[0];
   }
 
+  /** A text is a refusal: ams-api answers 409 with it. */
   #reply(name, path, body, method) {
     switch (name) {
       case "paper":
@@ -208,10 +233,17 @@ export class ExamServer {
       case "problem":
         return { problem: this.#problem(path.split("/").at(-1)) };
       case "contests":
-      case "announcements":
         return [];
+      case "announcements":
+        return this.announcements;
+      case "acknowledged":
+        this.announcements.find(({ uid }) => uid === path.split("/").at(-2)).acknowledged = true;
+        return {};
+      case "incident":
+        return {};
       case "submissions":
-        return method === "POST" ? this.submit(body) : this.submissions;
+        if (method !== "POST") return this.submissions;
+        return this.#over() ? "this contest has ended" : this.submit(body);
       case "runs":
         if (method === "POST")
           this.#runs.push({
@@ -223,14 +255,15 @@ export class ExamServer {
         return this.waivers;
       case "reference":
         return { revision: 0, reference_sheet: null };
-      case "finish":
-        this.sessionStatus = "submitted";
-        return this.#session();
       case "entry":
         this.#attempt = body.entry_attempt_id;
         return this.#session();
       case "session":
       case "heartbeat":
+        return this.#session();
+      case "finish":
+        // As in ams-api: this ends a running session, and a closed one stays as it is.
+        if (this.sessionStatus === "active") this.sessionStatus = "submitted";
         return this.#session();
       case "events":
         this.events.push(...body.events);
@@ -244,6 +277,9 @@ export class ExamServer {
         // As in ams-api: only a higher revision replaces the stored copy, and
         // the answer is what is stored afterwards.
         const label = path.split("/").at(-1);
+        const taken = this.sessionStatus === "active" && !this.#over();
+        this.saves.push({ label, source: body.source, at: this.now, taken });
+        if (!taken) return "the contest has ended: drafts are closed";
         const stored = this.drafts[label];
         if (!stored || body.client_revision > stored.client_revision)
           this.drafts[label] = {

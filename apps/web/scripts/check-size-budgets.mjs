@@ -5,7 +5,8 @@ import { fileURLToPath } from "url";
 import { dirname } from "path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const root = join(__dirname, "..");
+// Another folder only for this script's own test.
+const root = process.env.AMS_WEB_ROOT ?? join(__dirname, "..");
 
 function readBudget(name, fallback, unitBytes) {
   const value = Number(process.env[name] ?? fallback);
@@ -21,6 +22,10 @@ const budgets = {
   publicMediaPipeBytes: readBudget("AMS_BUDGET_MEDIAPIPE_MB", 40, 1024 * 1024),
   maxJsChunkBytes: readBudget("AMS_BUDGET_JS_CHUNK_KB", 500, 1024),
   defaultRouteJsBytes: readBudget("AMS_BUDGET_ROUTE_JS_KB", 460, 1024),
+  // Each screen loads every style sheet: 257 KiB, measured 2026-12-26.
+  routeCssBytes: readBudget("AMS_BUDGET_ROUTE_CSS_KB", 265, 1024),
+  // Also what a screen loads later, which no page names: 3907 KiB, measured 2026-12-26.
+  allJsBytes: readBudget("AMS_BUDGET_ALL_JS_KB", 4050, 1024),
 };
 
 // JS each exported screen executes on load, in KiB. Measured 2026-10-02 plus
@@ -103,6 +108,11 @@ checks.push({
   actual: largestChunk.size,
   budget: budgets.maxJsChunkBytes,
 });
+checks.push({
+  label: "all JS in _next/static",
+  actual: jsChunks.reduce((sum, path) => sum + statSync(path).size, 0),
+  budget: budgets.allJsBytes,
+});
 
 // Per screen: every <script src> the page loads, excluding noModule polyfills
 // (a modern webview skips them). Shared chunks count once per screen.
@@ -116,6 +126,14 @@ for (const page of pages) {
   const route =
     rel === "index.html" ? "/" : rel.endsWith("/index.html") ? `/${rel.slice(0, -10)}` : `/${rel}`;
   const html = readFileSync(page, "utf8");
+  const styles = new Set(
+    [...html.matchAll(/\bhref="(\/_next\/static\/[^"]+\.css)"/g)].map(([, href]) => href)
+  );
+  checks.push({
+    label: `screen CSS ${route}`,
+    actual: [...styles].reduce((sum, href) => sum + statSync(join(outDir, href)).size, 0),
+    budget: budgets.routeCssBytes,
+  });
   const scripts = new Set();
   for (const tag of html.match(/<script\b[^>]*>/g) ?? []) {
     if (/\bnomodule\b/i.test(tag)) continue;

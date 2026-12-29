@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 // The computer slept during the exam. It used to be sent as a request for help, by
 // the page, with retries of its own. The desktop side has always recorded it as
 // well, on the disk and with its own retries, so staff read it once from there.
@@ -7,7 +8,7 @@ import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const start = source.indexOf(
   "  useEffect(() => {",
   source.indexOf("// The computer slept mid-exam")
@@ -65,7 +66,8 @@ test("the desktop side records a sleep on both systems that report one", () => {
     readFileSync(new URL(`../../../../../../${path}`, import.meta.url), "utf8");
   const app = rust("apps/desktop/src-tauri/src/lib.rs");
   // Windows, after the wake; macOS, on the disk before the computer sleeps.
-  assert.match(app, /Change::Slept \{ secs \} => \{[\s\S]{0,900}?"system_sleep",/);
+  const watch = rust("apps/desktop/src-tauri/src/windows_watch.rs");
+  assert.match(watch, /Change::Slept \{ secs \} => \{[\s\S]{0,900}?"system_sleep",/);
   assert.match(app, /set_power_event_callback\([\s\S]{0,500}?record_watcher_event\(/);
   assert.match(rust("packages/platform-rs/src/macos/power.rs"), /"system_sleep"/);
 });

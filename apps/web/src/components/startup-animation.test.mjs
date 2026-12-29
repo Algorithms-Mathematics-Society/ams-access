@@ -77,14 +77,14 @@ function harness(reduced = false) {
     listeners,
     media,
     document,
-    render(fresh = false) {
+    render(fresh = false, onFinished) {
       if (fresh) {
         states = [];
         refs = [];
       }
       stateIndex = refIndex = 0;
       effects = [];
-      return context.exports.StartupAnimation({ children: "Welcome" }).props.children;
+      return context.exports.StartupAnimation({ children: "Welcome", onFinished }).props.children;
     },
     effect: () => effects[0](),
   };
@@ -170,4 +170,21 @@ test("child animation completion does not prematurely end the startup sequence",
   const overlay = {};
   intro.props.onAnimationEnd({ target: overlay, currentTarget: overlay });
   assert.equal(h.render()[1], false);
+});
+
+test("the screen is told once the intro is over, and at once when there is none", () => {
+  for (const reduced of [false, true]) {
+    const h = harness(reduced);
+    let finished = 0;
+    const done = () => finished++;
+    h.render(false, done);
+    h.effect();
+    if (!reduced) {
+      assert.equal(finished, 0);
+      [...h.timers.values()][0].callback();
+    }
+    h.render(false, done);
+    h.effect();
+    assert.equal(finished, 1);
+  }
 });

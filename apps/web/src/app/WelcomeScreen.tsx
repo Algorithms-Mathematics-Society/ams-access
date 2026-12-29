@@ -13,6 +13,8 @@ interface WelcomeScreenProps {
   onEnter: () => void;
   /** An advisory notice, such as a newer release to install after the exam. */
   banner?: React.ReactNode;
+  /** Why the sign-in this computer had is over. */
+  signInEnded?: string | null;
 }
 
 const steps = [
@@ -21,7 +23,7 @@ const steps = [
   { number: "03", title: "Enter your contest", detail: "Review the schedule and entry checks." },
 ];
 
-export default function WelcomeScreen({ onEnter, banner }: WelcomeScreenProps) {
+export default function WelcomeScreen({ onEnter, banner, signInEnded }: WelcomeScreenProps) {
   // Astryx centered-hero composition: 640px hero, 800px preparation guide,
   // and 16–40px outer gutters. All regions stay in normal document flow.
   return (
@@ -82,7 +84,7 @@ export default function WelcomeScreen({ onEnter, banner }: WelcomeScreenProps) {
                 textWrap="balance"
                 style={{ maxWidth: "44ch", fontWeight: "var(--font-weight-normal)" }}
               >
-                Sign in to see your assigned contests and prepare your device.
+                {signInEnded ?? "Sign in to see your assigned contests and prepare your device."}
               </Text>
             </VStack>
             <VStack gap={3} align="center" style={{ width: "100%" }}>

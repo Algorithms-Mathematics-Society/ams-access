@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -7,7 +8,7 @@ import { DraftSync } from "./draft-sync.ts";
 
 // Review F5 (M4): the room's own restore and dismiss handlers, and the
 // notice's wiring into the editor, not only the notice component.
-const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const client = roomSource();
 const from = client.indexOf("  function offerKeptDraft(");
 const to = client.indexOf("  function clearLocalAnswerBuffer(", from);
 assert.ok(from >= 0 && to > from);
@@ -160,6 +161,7 @@ function renderNotice(state, calls) {
     "editorLocked",
     "hiddenKeptNotices",
     "setHiddenKeptNotices",
+    "panelsSuspended",
     `${notice}; return element;`
   )(
     { createElement: (type, props) => ({ type, props }) },
@@ -173,7 +175,8 @@ function renderNotice(state, calls) {
     state.hidden,
     (update) => {
       state.hidden = update(state.hidden);
-    }
+    },
+    false
   );
 }
 

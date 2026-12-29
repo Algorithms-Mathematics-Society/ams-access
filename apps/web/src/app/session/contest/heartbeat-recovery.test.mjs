@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -11,7 +12,7 @@ import {
   onSuccess,
 } from "../../../lib/heartbeat-policy.ts";
 
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const ast = ts.createSourceFile(
   "client.tsx",
   source,
@@ -104,6 +105,7 @@ function harness(random = 0.5) {
     state[key] = typeof update === "function" ? update(state[key]) : update;
   };
   const bindings = {
+    heartbeatOver: false,
     sessionId: "session-A",
     contestId: "contest-A",
     retryBeatRef,
@@ -194,8 +196,8 @@ function harness(random = 0.5) {
     clock,
     wall,
     state,
-    start(browserOnline) {
-      const scope = { ...bindings, browserOnline, contest: state.contest };
+    start(browserOnline, overrides = {}) {
+      const scope = { ...bindings, browserOnline, contest: state.contest, ...overrides };
       return new Function(...Object.keys(scope), `${effectJs}; return effect();`)(
         ...Object.values(scope)
       );
@@ -233,6 +235,21 @@ test("device handoff leaves the workspace once and stops the heartbeat", async (
   assert.equal(h.requests.length, 1);
   assert.deepEqual(h.redirects, []);
   stop();
+});
+test("a settled finish sends no more heartbeats, except where a team may be waiting", () => {
+  const over = harness();
+  assert.equal(over.start(true, { heartbeatOver: true }), undefined);
+  assert.deepEqual([over.requests.length, over.intervals.length], [0, 0]);
+  assert.match(heartbeatDependencies, /\bheartbeatOver\b/);
+  const rule = /const heartbeatOver =([\s\S]*?);/.exec(source)[1];
+  const isOver = new Function("lobbyState", "timeUpState", `return (${rule});`);
+  for (const state of ["submitted", "closed", "terminated"]) {
+    assert.equal(isOver({ status: "solo" }, state), true, state);
+    for (const status of ["team", "loading", "error"])
+      assert.equal(isOver({ status }, state), false, `${state}, ${status}`);
+  }
+  for (const state of ["idle", "submitting", "running", "error"])
+    assert.equal(isOver({ status: "solo" }, state), false, state);
 });
 const live = (status = "active") => ({
   phase: "coding",

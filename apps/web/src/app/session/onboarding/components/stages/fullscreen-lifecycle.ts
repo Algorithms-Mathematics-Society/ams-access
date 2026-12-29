@@ -66,3 +66,16 @@ export function createFullscreenLifecycle() {
     };
   };
 }
+
+/**
+ * Whether the exam window fills the screen. `isFullscreen()` knows native
+ * full-screen only, so macOS (simple full-screen) is measured by the viewport.
+ * The tolerance is for the few pixels some window managers keep.
+ */
+export async function fillsTheScreen(
+  win: Pick<SetupWindow, "isFullscreen"> | null,
+  macos: boolean
+): Promise<boolean> {
+  if (win && !macos && (await win.isFullscreen().catch(() => false))) return true;
+  return Boolean(document.fullscreenElement) || window.innerHeight >= window.screen.height * 0.94;
+}

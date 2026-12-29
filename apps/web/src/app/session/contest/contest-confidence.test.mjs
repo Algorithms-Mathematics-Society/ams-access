@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -25,6 +26,51 @@ test("connection reassurance warns when any local draft write failed", () => {
   assert.match(message, /could not be saved on this device/i);
   assert.match(message, /keep this app open/i);
   assert.doesNotMatch(message, /draft is saved|will be synced|will be uploaded/i);
+});
+test("after the end of the contest nobody is told to go on or to submit", () => {
+  const message = connectionDraftAssurance(true, true);
+  assert.doesNotMatch(message, /go on writing|submit|before the contest ends/i);
+  assert.match(message, /code is saved on this device/i);
+  assert.match(message, /once the connection is back/i);
+  assert.match(message, /ask an invigilator/i);
+  assert.doesNotMatch(message, /saved on the server|is confirmed|has been confirmed/i);
+});
+test("after the end, code that this device refused is still told and never called saved", () => {
+  assert.equal(connectionDraftAssurance(false, true), connectionDraftAssurance(false));
+});
+test("the banner about a lost connection knows that the contest has ended", () => {
+  const title = clientSource.indexOf('title="Reconnecting to the exam server"');
+  assert.ok(title > 0);
+  const banner = clientSource.slice(title, clientSource.indexOf("</EditorPanel>", title));
+  assert.match(
+    banner,
+    /^[^<]*description=\{connectionDraftAssurance\(\s*unsavedOnDevice\.length === 0,\s*bellRung\s*\)\}/
+  );
+  assert.match(banner, /label="Check again"/);
+});
+// Above the toolbar they moved Run and Submit by their height when they came and went.
+test("the notices about the code stand below the toolbar, above the editor", () => {
+  const panel = readFileSync(new URL("./components/EditorPanel.tsx", import.meta.url), "utf8");
+  const slot = panel.search(/<RoomNotices>\s*\{children\}/);
+  assert.ok(slot > panel.indexOf('aria-label="Workspace files"'));
+  assert.ok(slot > panel.indexOf("for scoring`") && slot < panel.indexOf("<EditorPane\n"));
+  // The output panel does not shrink for them: it would move when one comes or goes.
+  const handle = new URL("./components/WorkspaceResizeHandle.tsx", import.meta.url);
+  assert.match(readFileSync(handle, "utf8"), /querySelector\("\[data-room-notices\]"\)/);
+  const start = clientSource.indexOf("<EditorPanel\n");
+  const inside = clientSource.slice(start, clientSource.indexOf("</EditorPanel>", start));
+  const outside = clientSource.replace(inside, "");
+  for (const notice of [
+    'title="Draft restored from this device"',
+    "<KeptDraftNotice",
+    'title="Earlier code has not been checked yet"',
+    'title="Reconnecting to the exam server"',
+    'title="Your code is not saved"',
+    "<SubmitReminder",
+  ]) {
+    assert.ok(inside.includes(notice), notice);
+    assert.ok(!outside.includes(notice), `${notice} outside`);
+  }
 });
 // Drafts no longer go to the server, so there is no in-flight or failed state
 // to describe: the write is a synchronous localStorage put on every change.
@@ -116,7 +162,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { DraftSync } from "./draft-sync.ts";
 const ts = createRequire(import.meta.url)("typescript");
-const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const clientSource = roomSource();
 const clientAst = ts.createSourceFile(
   "client.tsx",
   clientSource,
@@ -175,6 +221,9 @@ function finishHarness({
     setTimeUpState(value) {
       state.phase = value;
     },
+    setFinishAnswered(value) {
+      finalDraft.answered = value;
+    },
     unsavedOnDeviceRef: { current: unsaved },
     handleSave: async () => true,
     authHeaders: () => ({}),
@@ -222,6 +271,7 @@ function finishHarness({
       return { status: "active" };
     },
     runExitTeardown: async (preserve) => {
+      finalDraft.answeredAtRelease = finalDraft.answered;
       state.releases++;
       if (!preserve) {
         state.last = state.active;
@@ -254,6 +304,29 @@ test("finish cannot close a session while the solution POST is unresolved", asyn
   await h.run();
   assert.equal(h.state.phase, "submitted");
   assert.equal(h.state.calls, 1);
+});
+test("the screen knows of the confirmed finish before the device is released", async () => {
+  const h = finishHarness();
+  await h.run();
+  assert.equal(h.finalDraft.answeredAtRelease, true);
+  const refused = finishHarness({ finish: async () => ({ ok: false, json: async () => ({}) }) });
+  await refused.run();
+  assert.equal(refused.finalDraft.answeredAtRelease, false);
+});
+test("while the device is given back the screen no longer waits for the server", () => {
+  const [answered, waiting] = [
+    'timeUpState === "submitting" && finishAnswered && (',
+    'timeUpState === "submitting" && !finishAnswered && (',
+  ].map((condition) => clientSource.indexOf(condition));
+  assert.ok(answered > 0 && waiting > answered);
+  const screen = clientSource.slice(answered, waiting);
+  assert.match(screen, /id="contest-ended-title"/);
+  assert.doesNotMatch(screen, /<Button|not yet confirmed|Waiting for the server/);
+  // Whoever has the question "Leave?" open is not told of a pending request either.
+  assert.match(
+    clientSource,
+    /isSubmitting \|\| \(timeUpState === "submitting" && !finishAnswered\)/
+  );
 });
 test("failed finish releases controls, preserves recovery, and allows a bounded explicit retry", async () => {
   let offline = true;

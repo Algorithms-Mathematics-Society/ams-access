@@ -57,13 +57,17 @@ test("a Store package has no updater of its own", async () => {
 });
 
 test("release lockdown adds the native reviewed relay in every platform branch", async () => {
-  const [desktop, linux, allowlist, onboarding, macos] = await Promise.all([
+  const setup = "apps/web/src/app/session/onboarding";
+  const [desktop, linux, allowlist, macos, ...entry] = await Promise.all([
     read("apps/desktop/src-tauri/src/lib.rs"),
     read("apps/desktop/src-tauri/src/linux_allowlist.rs"),
     read("apps/desktop/src-tauri/src/network_allowlist.rs"),
-    read("apps/web/src/app/session/onboarding/page.tsx"),
     read("packages/platform-rs/src/macos/allowlist.rs"),
+    read(`${setup}/page.tsx`),
+    read(`${setup}/entry-network.ts`),
+    read(`${setup}/practice-finish.ts`),
   ]);
+  const onboarding = entry.join("\n");
   assert.match(desktop, /^mod network_allowlist;/m);
   const enable = desktop.slice(
     desktop.indexOf("async fn enable_network_lockdown("),
@@ -209,9 +213,10 @@ test("Windows restricted-process handling is detection-only", async () => {
 });
 
 test("MSIX keeps proctor lockdown but does not write virtualized Windows policies", async () => {
-  const [windows, desktop, manifest, hookLifecycle, keyboardPolicy] = await Promise.all([
+  const [windows, desktop, watch, manifest, hookLifecycle, keyboardPolicy] = await Promise.all([
     read("packages/platform-rs/src/windows/mod.rs"),
     read("apps/desktop/src-tauri/src/lib.rs"),
+    read("apps/desktop/src-tauri/src/windows_watch.rs"),
     read("apps/desktop/msix/AppxManifest.xml"),
     read("packages/platform-rs/src/windows/hook_lifecycle.rs"),
     read("packages/platform-rs/src/windows/keyboard_policy.rs"),
@@ -243,7 +248,7 @@ test("MSIX keeps proctor lockdown but does not write virtualized Windows policie
   assert.match(desktop, /set_always_on_top\(true\)/);
   assert.match(desktop, /set_fullscreen\(true\)/);
   assert.match(desktop, /apply_capture_protection/);
-  assert.match(desktop, /spawn_virtual_desktop_guard/);
+  assert.match(watch, /spawn_virtual_desktop_guard/);
   assert.match(desktop, /is_lockdown_engaged/);
 
   assert.match(manifest, /<rescap:Capability Name="runFullTrust"\s*\/>/);
@@ -347,19 +352,18 @@ test("unelevated Windows entry records what was not applied without waiving keyb
 });
 
 test("Windows capture affinity outcomes are recorded and remain advisory", async () => {
-  const [engine, desktop, stage] = await Promise.all([
+  const [engine, desktop, watch, stage] = await Promise.all([
     read("packages/platform-rs/src/windows/capture_protection.rs"),
     read("apps/desktop/src-tauri/src/lib.rs"),
+    read("apps/desktop/src-tauri/src/windows_watch.rs"),
     read("apps/web/src/app/session/onboarding/components/stages/Stage4_EnvironmentValidation.tsx"),
   ]);
   assert.match(engine, /fn exclusion_accepted_does_not_try_monitor/);
   assert.match(engine, /fn exclusion_failure_uses_monitor_fallback/);
   assert.match(engine, /fn both_requests_fail_with_both_reasons/);
   assert.match(engine, /Windows 10 before 2004 may use monitor behavior/);
-  const monitors = desktop.slice(
-    desktop.indexOf("fn start_windows_monitors("),
-    desktop.indexOf("async fn unlock_desktop(")
-  );
+  assert.match(desktop, /windows_watch::start_windows_monitors\(&app, state\.generation\)/);
+  const monitors = watch.slice(watch.indexOf("fn start_windows_monitors("));
   assert.match(monitors, /request_windows_capture_protection\(app, "monitor_start"\)/);
   assert.doesNotMatch(monitors, /platform_rs::windows::apply_capture_protection/);
   const request = desktop.slice(
@@ -530,12 +534,18 @@ test("macOS relaunch arranges the reopening before it quits", async () => {
 // waits for the answer. A command without `async` runs on the main thread, so
 // waiting for that lock there would freeze an exam at its start or its end.
 test("commands on the main thread never wait for the lockdown lock", async () => {
-  const source = await read("apps/desktop/src-tauri/src/lib.rs");
+  const files = ["lib.rs", "face_check.rs"].map((name) =>
+    read(`apps/desktop/src-tauri/src/${name}`)
+  );
+  const source = (await Promise.all(files)).join("\n");
   const commands = [...source.matchAll(/#\[tauri::command\]\n(?:pub(?:\(crate\))? )?fn (\w+)/g)];
   assert.ok(commands.some(([, name]) => name === "quit_macos_when_idle"));
+  assert.ok(commands.some(([, name]) => name === "verify_face_model_assets"));
   for (const { index, 1: name } of commands) {
     const body = source.slice(index, source.indexOf("\n}\n", index));
     assert.doesNotMatch(body, /lockdown_lifecycle\(\)\s*\.lock\(\)/, name);
+    // The restore holds the saved settings for up to 18 s, and this asks for them.
+    assert.doesNotMatch(body, /[^_]lockdown_restore_status\(\)|protections_active\(\)/, name);
   }
 });
 
@@ -554,7 +564,7 @@ test("macOS helper install creates its folder before it copies the helper", asyn
 
 // The platform trust policy must never become an accept-invalid fallback.
 test("the picture of the face check stays in memory", async () => {
-  const native = await read("apps/desktop/src-tauri/src/lib.rs");
+  const native = await read("apps/desktop/src-tauri/src/face_check.rs");
   const start = native.indexOf("async fn save_face_image(");
   assert.ok(start > 0);
   const command = native.slice(start, native.indexOf("\n}\n", start));

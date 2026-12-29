@@ -274,7 +274,7 @@ try {
     await click('Review and finish contest');await capture('finish-review');
     await recordCheck('Finish review fits viewport',"document.body.scrollWidth<=innerWidth&&[...document.querySelectorAll('[role=dialog] button')].every(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})");
     await click('Back to contest');
-    if(w<=900){const point=await evaluate("(()=>{const r=document.querySelector('.contest-body').getBoundingClientRect();return{x:r.x+10,y:r.y+30}})()");await send('Input.dispatchMouseEvent',{type:'mouseWheel',...point,deltaY:3000,deltaX:0});await delay(300);await recordCheck('Narrow editor remains reachable',"document.querySelector('.contest-body').scrollTop>0");await capture('workspace-editor');}
+    if(w<=900){const point=await evaluate("(()=>{const r=document.querySelector('.contest-camera-region').getBoundingClientRect();return{x:r.x+10,y:r.y+30}})()");await send('Input.dispatchMouseEvent',{type:'mouseWheel',...point,deltaY:3000,deltaX:0});await delay(300);await recordCheck('Narrow editor remains reachable',"document.querySelector('.contest-camera-region').scrollTop>0");await capture('workspace-editor');}
   }
   await size(1440,1000);await navigate(route,{mode:'recovery',ready:"document.querySelector('.cm-editor')&&document.body.innerText.includes('Binary Search')"});await delay(500);
   await recordCheck('Device buffer restoration reaches editor',"document.querySelector('.cm-content').innerText.includes('RECOVERED_DEVICE_WORK')");

@@ -5,6 +5,7 @@ import {
   readinessStatusForOutcome,
   nativeCheckFallback,
   hasNativeBridge,
+  deviceStateLabel,
 } from "./readiness-status.ts";
 
 // The report has four outcomes. The UI had three, and the collapse lost two
@@ -102,4 +103,15 @@ test("only a blocking outcome maps to fail", () => {
     outcomes.filter((o) => readinessStatusForOutcome(o) === "fail"),
     ["fail"]
   );
+});
+
+// ── the words ──────────────────────────────────────────────────────────────
+
+test("one place has the words of a device state, and no state falls into another's", () => {
+  const words = { ok: "Passed", problem: "Must fix" };
+  assert.equal(deviceStateLabel("ok", words), "Passed");
+  assert.equal(deviceStateLabel("warn", words), "Must fix");
+  assert.equal(deviceStateLabel("fail", words), "Must fix");
+  assert.equal(deviceStateLabel("unavailable", words), "Not verified on this device");
+  assert.equal(deviceStateLabel("checking", words), "Checking...");
 });

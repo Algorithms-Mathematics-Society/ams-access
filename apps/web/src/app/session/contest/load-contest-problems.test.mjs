@@ -458,3 +458,146 @@ test("a screen that no longer wants the paper does not ask again", async (t) => 
   assert.deepEqual(run.reads, [WHOLE]);
   assert.deepEqual(run.waits, []);
 });
+
+// ── the first problem opens the room, the other images follow ─────────────
+
+const picture = (name) => ({
+  path: `statement/${name}.png`,
+  sha256: name,
+  content_type: "image/png",
+  size_bytes: 1,
+});
+/** Problems B and A with one image each, C without; B is the first on screen. */
+const illustrated = {
+  ...reply,
+  problems: ["B", "A", "C"].map((label) => ({
+    label,
+    problem: projection({ label, assets: label === "C" ? [] : [picture(label)] }),
+  })),
+};
+/** `files.open.A("image" | "refused" | "lost")` answers the read of A's image. */
+function pictures(t) {
+  const files = { asked: [], open: {}, revoked: [] };
+  let made = 0;
+  api.fetchProblemAsset = (_uid, label, _sha256, onLost) => {
+    files.asked.push(label);
+    return new Promise((resolve) => {
+      files.open[label] = (how = "image") => {
+        if (how === "lost") onLost?.();
+        resolve(how === "image" ? { label } : null);
+      };
+    });
+  };
+  t.after(() => delete api.fetchProblemAsset);
+  t.mock.method(URL, "createObjectURL", (blob) => `blob:${blob.label}${++made}`);
+  t.mock.method(URL, "revokeObjectURL", (url) => files.revoked.push(url));
+  return files;
+}
+const settled = async () => {
+  for (let i = 0; i < 5; i++) await flush();
+};
+/** The paper with B's image answered, and what the room is shown afterwards. */
+async function opened(t, how) {
+  const files = pictures(t);
+  const run = wholePaper(t, illustrated);
+  const loading = run.whole();
+  await settled();
+  files.open.B(how);
+  const whole = await loading;
+  const shown = [];
+  const room = { here: true };
+  const start = () =>
+    whole.loadLateImages(
+      (label, assets, last) =>
+        shown.push([label, assets && assets.map((asset) => asset.object_url), last]),
+      () => room.here
+    );
+  return { files, run, whole, shown, room, start };
+}
+
+test("only the first problem's images hold the room back", async (t) => {
+  const files = pictures(t);
+  const run = wholePaper(t, illustrated);
+  let whole = null;
+  const loading = run.whole().then((read) => (whole = read));
+  await settled();
+  assert.deepEqual(files.asked, ["B"]);
+  assert.equal(whole, null, "the problem on screen is complete before the room opens");
+  files.open.B();
+  await loading;
+  assert.deepEqual(files.asked, ["B"], "no other image was asked for yet");
+  assert.equal(whole.questions[0].cxxprobe.assets[0].object_url, "blob:B1");
+  assert.deepEqual(whole.imagesPending, ["A"], "a problem without images is not waiting");
+  assert.equal(whole.questions.map((q) => q.id).join(""), "BAC");
+});
+
+test("the other images follow, each problem once", async (t) => {
+  const { files, shown, start } = await opened(t);
+  const late = start();
+  await settled();
+  files.open.A();
+  await late;
+  assert.deepEqual(shown, [["A", ["blob:A2"], true]]);
+  assert.deepEqual(files.asked, ["B", "A"]);
+  assert.deepEqual(files.revoked, []);
+});
+
+test("an image lost with the connection is asked for again, a refused one is not", async (t) => {
+  const { files, run, shown, start } = await opened(t);
+  const late = start();
+  await settled();
+  files.open.A("lost");
+  await settled();
+  assert.deepEqual(shown, [], "nothing came: nothing is drawn, and the note stays");
+  assert.equal(run.waits.length, 1);
+  assert.ok(run.waits[0] >= 3000);
+  files.open.A();
+  await late;
+  assert.deepEqual(shown, [["A", ["blob:A2"], true]]);
+
+  t.mock.restoreAll();
+  const other = await opened(t);
+  const refused = other.start();
+  await settled();
+  other.files.open.A("refused");
+  await refused;
+  assert.deepEqual(other.shown, [["A", null, true]], "the note goes, the gap stays");
+  assert.deepEqual(other.files.asked, ["B", "A"]);
+});
+
+test("a first problem whose image was lost opens the room and gets it later", async (t) => {
+  const { files, whole, shown, start } = await opened(t, "lost");
+  assert.deepEqual(whole.imagesPending, ["B", "A"]);
+  assert.deepEqual(whole.questions[0].cxxprobe.assets, []);
+  const late = start();
+  await settled();
+  files.open.B();
+  files.open.A();
+  await late;
+  assert.deepEqual(shown.map(([label]) => label).sort(), ["A", "B"]);
+});
+
+test("a lost image is given up after ten tries", async (t) => {
+  const { files, run, shown, start } = await opened(t);
+  const late = start();
+  for (let i = 0; i < 10; i++) {
+    await settled();
+    files.open.A("lost");
+  }
+  await late;
+  assert.equal(files.asked.length, 11);
+  assert.equal(run.waits.length, 9);
+  assert.ok(Math.max(...run.waits) <= 63_000);
+  assert.deepEqual(shown, [["A", null, true]]);
+});
+
+test("an image that arrives after the room was left is released, not shown", async (t) => {
+  const { files, shown, room, start } = await opened(t);
+  const late = start();
+  await settled();
+  room.here = false;
+  files.open.A();
+  await late;
+  assert.deepEqual(shown, []);
+  assert.deepEqual(files.revoked, ["blob:A2"]);
+});

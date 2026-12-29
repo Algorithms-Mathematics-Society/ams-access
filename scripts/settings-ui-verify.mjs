@@ -24,7 +24,7 @@ const layoutOnly = process.env.AMS_SETTINGS_LAYOUT_ONLY === "1";
 await mkdir(output, { recursive: true });
 const profile = await mkdtemp(path.join(tmpdir(), "ams-theme-p0-"));
 const chrome = spawn(
-  "/usr/bin/google-chrome",
+  process.env.CHROMIUM_PATH || "/usr/bin/google-chrome",
   [
     "--headless=new",
     "--no-sandbox",
@@ -100,7 +100,16 @@ function installSettingsFixtures(config) {
       return stream;
     },
   });
+  // "Restore system settings" puts the window back as well as the desktop.
+  window.__settingsWindow = [];
+  const shell = Object.fromEntries(
+    ["setFullscreen", "setAlwaysOnTop", "setDecorations"].map((name) => [
+      name,
+      async (value) => void window.__settingsWindow.push([name, value]),
+    ])
+  );
   window.__TAURI__ = {
+    window: { getCurrentWindow: () => shell },
     core: {
       invoke: async (command, args) => {
         window.__settingsCommands.push({ command, args });
@@ -297,7 +306,11 @@ async function key(key, shift = false) {
   await delay(100);
 }
 async function contrastAudit(selector = ".astryx-app-shell *", minimumSamples = 10) {
-  await delay(350); // Wait for overlay fade-in before sampling effective opacity.
+  // Wait for overlay fade-in before sampling effective opacity.
+  await delay(50);
+  await evaluate(
+    "Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().endTime<2000).map(a=>a.finished.catch(()=>{}))).then(()=>true)"
+  );
   const results = await evaluate(`(()=>{
     const ctx=document.createElement('canvas').getContext('2d');
     function rgba(color){ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].map((v,i)=>i===3?v/255:v)}
@@ -498,12 +511,33 @@ try {
     );
     await tab("Permissions");
     await click("Restore system settings");
-    await until("document.body.innerText.includes('have been restored')");
+    await until("document.body.innerText.includes('Device settings restored')");
     await recordCheck(
       "Restore invokes original three commands once",
       "['unlock_desktop','disable_keyboard_intercept','disable_network_lockdown'].every(cmd=>window.__settingsCommands.filter(c=>c.command===cmd).length===1)"
     );
+    await recordCheck(
+      "Restore puts the window back",
+      `JSON.stringify(window.__settingsWindow)===${JSON.stringify(
+        JSON.stringify([
+          ["setFullscreen", false],
+          ["setAlwaysOnTop", false],
+          ["setDecorations", true],
+        ])
+      )}`
+    );
     await capture("restore-success");
+    // No scan opens the microphone, and this student has not tested it.
+    await settings("normal");
+    await tab("Permissions");
+    // Home's own scan may still run for a moment.
+    await until("document.body.innerText.includes('Not verified on this device')", 10000).catch(
+      () => {}
+    );
+    await recordCheck(
+      "A microphone nobody has tested is not called Checking",
+      "(()=>{const l=document.querySelector('[aria-labelledby=settings-permissions-heading]').innerText;return l.includes('Not verified on this device')&&!l.includes('Checking')})()"
+    );
     await settings("restore-error");
     await tab("Permissions");
     await click("Restore system settings");
@@ -511,6 +545,11 @@ try {
       "document.querySelector('[role=tabpanel]:not([hidden])').innerText.includes('sudo')"
     );
     await capture("restore-error");
+    // A control that could not be restored comes without a command of its own.
+    await recordCheck(
+      "A setting without a command has no box, no Copy and no word about pasting",
+      "(()=>{const rows=[...document.querySelectorAll('[aria-labelledby=settings-recovery-heading] li')];return rows.length>0&&!rows.some(r=>r.querySelector('pre,code,button'))&&!document.body.innerText.includes('paste its command')&&document.body.innerText.includes('AMS Access keeps retrying in the background.')})()"
+    );
     await settings("recovery-pending-other");
     await tab("Permissions");
     await until("document.body.innerText.includes('Discard saved keyboard recovery')");
@@ -591,14 +630,12 @@ try {
     await until("document.body.innerText.includes('Stop microphone')");
     await tab("Permissions");
     await recordCheck(
-      "Running microphone stays visible on other tabs",
-      "document.body.innerText.includes('Microphone is running')&&window.__settingsTracks.some(t=>t.kind==='audio'&&t.readyState==='live')"
+      "Leaving hardware stops the microphone",
+      "window.__settingsTracks.some(t=>t.kind==='audio')&&window.__settingsTracks.filter(t=>t.kind==='audio').every(t=>t.readyState==='ended')"
     );
-    await click("Manage microphone");
-    await recordCheck(
-      "Manage microphone restores its stop control and focus",
-      "document.activeElement.id==='settings-microphone-control'&&document.activeElement.textContent.includes('Stop microphone')"
-    );
+    await tab("Hardware");
+    await click("Start microphone");
+    await until("document.body.innerText.includes('Stop microphone')");
     await click("Stop microphone");
     await recordCheck(
       "Stopping microphone releases tracks",

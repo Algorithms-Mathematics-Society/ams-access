@@ -37,6 +37,11 @@ export function sendable(cases: CustomCase[]): CustomCase[] {
   return cases.filter((c) => c.input.length > 0);
 }
 
+/** Something is typed in it, so removing it loses work. */
+export function hasContent({ input, expected }: CustomCase): boolean {
+  return Boolean(input.trim() || expected?.trim());
+}
+
 export function canRun(cases: CustomCase[]): boolean {
   return sendable(cases).length > 0;
 }

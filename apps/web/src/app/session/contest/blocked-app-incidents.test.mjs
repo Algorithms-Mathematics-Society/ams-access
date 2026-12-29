@@ -1,10 +1,15 @@
+import { roomSource } from "./room-source.mjs";
 // V-16: programs seen before the room knows its session are recorded once that
 // session exists, under it, and never under another. Staff are asked to look only
 // when a program is still there after the candidate was asked to close it.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ASK_STAFF_AFTER_MS, createBlockedAppIncidents } from "./blocked-app-incidents.ts";
+import {
+  ASK_STAFF_AFTER_MS,
+  createBlockedAppIncidents,
+  keepSameList,
+} from "./blocked-app-incidents.ts";
 import { createStaffEvents } from "../../../lib/staff-events.ts";
 
 function room({ fail = 0 } = {}) {
@@ -158,7 +163,19 @@ test("one request at a time", async () => {
 });
 
 test("the room never posts to a session it does not have", () => {
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   assert.doesNotMatch(client, /sessionId \?\? "unregistered"\}\/incidents/);
   assert.match(client, /void blockedAppIncidentsRef\.current\?\.\(\s*sessionId,/);
+});
+
+test("a scan that finds the same programs keeps the same list, so that the room is not drawn again", () => {
+  const none = [];
+  assert.equal(keepSameList([])(none), none);
+  const two = ["OBS Studio", "Zoom"];
+  assert.equal(keepSameList(["OBS Studio", "Zoom"])(two), two);
+  for (const next of [[], ["Zoom"], ["Zoom", "OBS Studio"], ["OBS Studio", "Zoom", "Discord"]])
+    assert.equal(keepSameList(next)(two), next);
+  const client = roomSource();
+  assert.match(client, /putBlockedApps\(keepSameList\(next\)\)/);
+  assert.match(client, /diagnostics: \{ \.\.\.supportTelemetry, timestamp: new Date\(\)/);
 });

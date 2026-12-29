@@ -37,6 +37,7 @@ function fixture({
   };
   return {
     calls,
+    bridge,
     release: createDeviceRelease(() => bridge, stepMs),
     settle: () => resolveHang?.(),
   };
@@ -62,13 +63,35 @@ test("release verifies desktop and all independent commands", async () => {
 
 test("slow keyboard and network restore beyond the base step limit still confirm", async () => {
   // Base limit 20 ms, each takes 150 ms (scaled stand-in for 7.5 s vs 1 s).
-  for (const slow of ["disable_keyboard_intercept", "disable_network_lockdown"]) {
+  for (const slow of ["unlock_desktop", "disable_keyboard_intercept", "disable_network_lockdown"]) {
     const f = fixture({ slow, stepMs: 20 });
     assert.equal((await f.release()).outcome, "confirmed", slow);
   }
   // Other steps keep the base limit and still report unknown.
   const g = fixture({ slow: "setDecorations", stepMs: 20 });
   assert.equal((await g.release()).outcome, "unknown");
+});
+
+// unlock_desktop does the restore, and disable_keyboard_intercept waits for it.
+// The waits asked for are compared, not the time that passed: a busy computer
+// must not fail this.
+test("a desktop restore that never answers uses up the keyboard's wait as well", async (t) => {
+  const asked = [];
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (work, ms) => {
+    asked.push(ms);
+    return real(work, ms);
+  });
+  const f = fixture({ hang: "unlock_desktop", stepMs: 10 });
+  const invoke = f.bridge.core.invoke;
+  f.bridge.core.invoke = (id) =>
+    id === "disable_keyboard_intercept" ? new Promise(() => {}) : invoke(id);
+  assert.equal((await f.release()).outcome, "unknown");
+  const longest = asked.indexOf(220);
+  assert.ok(longest > 0, `waits: ${asked}`);
+  assert.deepEqual(asked.slice(longest, longest + 3), [220, 10, 120]);
+  assert.ok(f.calls.includes("disable_network_lockdown"));
+  f.settle();
 });
 
 test("every failure preserves independent release and identifies uncertainty", async () => {
@@ -179,5 +202,31 @@ test("home navigation is single-flight and uncertainty selects recovery", async 
     assert.deepEqual(paths, [
       outcome === "confirmed" || outcome === "browser" ? "/login" : "/home?restore=pending",
     ]);
+  }
+});
+
+test("Settings opens where the notice about the computer's settings is, only while it has one", async () => {
+  const { opensOnRestoreNotice, releaseDeviceControls } =
+    await import("./release-device-controls.ts");
+  const visit = (search, bridge) => {
+    globalThis.window = { location: { search }, __TAURI__: bridge };
+    return opensOnRestoreNotice();
+  };
+  try {
+    assert.equal(visit(""), false, "a usual visit");
+    assert.equal(visit("?restore=pending"), true, "the exam was left with settings still changed");
+    // Home itself released a lock that was left on, and something stayed.
+    const kept = fixture({ fail: "unlock_desktop" });
+    visit("", kept.bridge);
+    await releaseDeviceControls();
+    assert.equal(visit(""), true);
+    await new Promise(setImmediate); // the first release is over
+    // Try again worked: the address still says pending, the notice is gone.
+    const freed = fixture();
+    visit("?restore=pending", freed.bridge);
+    await releaseDeviceControls();
+    assert.equal(visit("?restore=pending"), false);
+  } finally {
+    delete globalThis.window;
   }
 });

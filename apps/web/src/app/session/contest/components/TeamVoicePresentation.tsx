@@ -4,7 +4,7 @@ import { Mic, MicOff, ChevronDown } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import { Popover } from "@astryxdesign/core/Popover";
 import { HStack } from "@astryxdesign/core/Stack";
-import { Text } from "@astryxdesign/core/Text";
+import { CutText } from "@/components/CutText";
 import type { TeamVoiceSnapshot } from "@/lib/team-voice-engine";
 import { voiceErrorAdvice } from "@/lib/team-voice-presentation";
 import { acquireOrdinaryEscape } from "../escape-ownership";
@@ -33,6 +33,7 @@ export function TeamVoicePresentation({
   notice,
   onToggleMute,
   onDismiss,
+  onShown,
   children,
 }: {
   compact: boolean;
@@ -45,6 +46,8 @@ export function TeamVoicePresentation({
   onToggleMute: () => void;
   onRequestJoin: () => void;
   onDismiss: () => void;
+  /** The settings are on screen, or no longer. */
+  onShown?: (shown: boolean) => void;
   canJoin: boolean;
   children: ReactNode;
 }) {
@@ -77,6 +80,10 @@ export function TeamVoicePresentation({
       releaseEscape();
     };
   }, [expanded, suspended, compact, toolbarTarget, cameraTarget]);
+  const shown = compact ? expanded && !suspended : Boolean(lobbyTarget);
+  useEffect(() => {
+    onShown?.(shown);
+  }, [shown, onShown]);
   if (!compact) return lobbyTarget ? createPortal(children, lobbyTarget) : null;
   const target = cameraTarget || toolbarTarget;
   if (!target) return null;
@@ -105,9 +112,9 @@ export function TeamVoicePresentation({
       {cameraTarget &&
         toolbarTarget &&
         createPortal(
-          <Text role="status" aria-live="polite" maxLines={1}>
+          <CutText role="status" aria-live="polite" maxLines={1}>
             {speakers?.length ? `Speaking: ${speakers.join(", ")}` : ""}
-          </Text>,
+          </CutText>,
           toolbarTarget
         )}
       {createPortal(

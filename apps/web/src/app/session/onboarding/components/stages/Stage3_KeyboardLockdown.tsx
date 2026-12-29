@@ -261,11 +261,12 @@ export function Stage3_KeyboardLockdown({
 
   return (
     <VStack gap={6} width="100%">
-      <StageHeader label="Keyboard setup" />
-      <Text color="secondary">
-        We’re checking shortcut controls for this desktop. The contest applies available controls
-        again when secure entry starts.
-      </Text>
+      <StageHeader label="Keyboard setup">
+        <Text color="secondary">
+          We’re checking shortcut controls for this desktop. The contest applies available controls
+          again when secure entry starts.
+        </Text>
+      </StageHeader>
       {detail && <Banner status="warning" title={detail.title} description={detail.description} />}
       <MetadataList>
         {controlledKeys().map((label) => (

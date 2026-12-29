@@ -74,6 +74,8 @@ export type TeamVoiceSession = {
   resumeInputMeter(): void;
   setInputDevice(deviceId: string): Promise<void>;
   setOutputDevice(deviceId: string): Promise<void>;
+  /** While held, the listeners hear of a microphone level that reads differently. */
+  watchInputLevel(): () => void;
   subscribe(listener: () => void): () => void;
   getSnapshot(): TeamVoiceSnapshot;
 };
@@ -276,6 +278,19 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     return pending
       ? "Volume change is pending. Sliders show requested levels; playback is not yet confirmed."
       : null;
+  }
+  let levelWatchers = 0;
+  /** What the settings panel shows for a level: the percentage, and "You are muted". */
+  const levelReads = (level: number | null | undefined) =>
+    level == null ? null : Math.round(level * 100) * 2 + Number(level > 0.02);
+  function noteInputLevel(inputLevel: number | null) {
+    const before = snapshot.inputLevel ?? null;
+    if (before === inputLevel) return;
+    const tell =
+      (before === null) !== (inputLevel === null) ||
+      (levelWatchers > 0 && levelReads(before) !== levelReads(inputLevel));
+    if (tell) emit({ inputLevel });
+    else snapshot = { ...snapshot, inputLevel };
   }
   function emit(patch: Partial<TeamVoiceSnapshot> = {}) {
     if (patch.error !== undefined) error = patch.error;
@@ -674,7 +689,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
     if (event.event === "level") {
       const inputLevel =
         typeof event.level === "number" && event.level >= 0 ? Math.min(event.level, 1) : null;
-      if (snapshot.inputLevel !== inputLevel) emit({ inputLevel });
+      noteInputLevel(inputLevel);
       return;
     }
     if (event.event === "ended" && !event.peer)
@@ -1254,8 +1269,7 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
         }
         function sampleInput() {
           if (!valid(g)) return;
-          const inputLevel = inputMeter?.read() ?? null;
-          if (snapshot.inputLevel !== inputLevel) emit({ inputLevel });
+          noteInputLevel(inputMeter?.read() ?? null);
           later(sampleInput, 250);
         }
         if (inputMeter) sampleInput();
@@ -1798,6 +1812,16 @@ export function createTeamVoiceSession(options: TeamVoiceOptions): TeamVoiceSess
       if (options.nativeVoice)
         return Promise.reject(new Error("Use the system audio output setting."));
       return queueOutput(device);
+    },
+    watchInputLevel() {
+      levelWatchers++;
+      emit();
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        levelWatchers--;
+      };
     },
     subscribe(listener) {
       listeners.add(listener);

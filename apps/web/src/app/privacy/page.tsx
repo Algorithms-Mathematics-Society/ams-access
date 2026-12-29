@@ -14,7 +14,7 @@ export default function PrivacyPage() {
       eyebrow="AMS Access Legal"
       title="Privacy Policy"
       description="This policy explains what the AMS Access desktop shell may collect while preparing for or running a secured contest session."
-      effectiveDate="December 18, 2026"
+      effectiveDate="December 29, 2026"
       sections={[
         {
           title: "Scope",
@@ -46,7 +46,8 @@ export default function PrivacyPage() {
                   "Security signals such as restricted process names, keyboard lockdown capability, local injection checks, and session violation events.",
                   "Media permission results, live camera or microphone streams, and local face calibration snapshots used for readiness checks and proctoring features.",
                   "Photos from your camera, sent to the contest service during a proctored session as described under Camera, Microphone, and Proctoring.",
-                  "Diagnostic report data that you choose to export or send through support flows, including OS, architecture, display server, media availability, latency, jitter, security scan results, and keyboard readiness.",
+                  "The name, email address, phone number and message that you enter in a help request.",
+                  "Diagnostic report data that you choose to export or send through support flows, including app version, the time on your computer, the result of your last sign-in attempt, OS, architecture, display server, media availability, latency, jitter, security scan results, and keyboard readiness.",
                 ]}
               />
               <P>

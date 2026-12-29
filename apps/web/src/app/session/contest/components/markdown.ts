@@ -229,20 +229,21 @@ export function parseDescription(
   html = html
     .replace(/\uE000C(\d+)\uE001/g, (_m, n: string) => codeFragments[Number(n)] ?? "")
     .replace(/\uE000M(\d+)\uE001/g, (_m, n: string) => mathFragments[Number(n)] ?? "")
-    .replaceAll(DOLLAR_TOKEN, () => "$");
+    .replaceAll(DOLLAR_TOKEN, () => "$")
+    // A style sheet reads the type "A" and the type "a" as the same.
+    .replace(/<ol(?=[^>]* type="[AI]")/g, '<ol class="pb-capitals"');
 
   return clean(html);
 }
 /** A Copy button for each sample. It has no text of its own to copy: the page
  * takes what the block beside it shows. */
-export function enhanceSampleBlocks(html: string, copiedSampleKey: string | null): string {
+export function enhanceSampleBlocks(html: string): string {
   let index = 0;
   const samples = withAttributes(html).replace(
     /<pre><code[^>]*>[\s\S]*?<\/code><\/pre>/g,
     (block) => {
       const key = `sample-${index++}`;
-      const label = copiedSampleKey === key ? "Copied" : "Copy";
-      return `<div class="pb-sample-block"><button type="button" class="pb-copy-button" data-copy-key="${key}">${label}</button>${block}</div>`;
+      return `<div class="pb-sample-block"><button type="button" class="pb-copy-button" data-copy-key="${key}">Copy</button>${block}</div>`;
     }
   );
   return clean(samples);

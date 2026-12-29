@@ -124,7 +124,7 @@ test("the sanitiser is the last step, after formulas, code and Copy buttons", ()
   const html = parseDescription("<img src=x onerror=alert(1)> \\$5 $n$ `x`");
   assert.equal(sanitized.at(-1), html);
   assert.match(html, /onerror.*\$5 <span class="katex.*<code>x<\/code>/);
-  const samples = enhanceSampleBlocks("<pre><code>1</code></pre>", null);
+  const samples = enhanceSampleBlocks("<pre><code>1</code></pre>");
   assert.equal(sanitized.at(-1), samples);
   assert.match(samples, /<button[^>]*>Copy<\/button><pre><code>1<\/code><\/pre>/);
 });
@@ -137,7 +137,7 @@ test("an attribute has what the author wrote, and no element", () => {
   // As older WebKit writes it back.
   const title = '<a title="<pre><code>1</code></pre>">x</a>';
   assert.equal(
-    enhanceSampleBlocks(title, null),
+    enhanceSampleBlocks(title),
     '<a title="&lt;pre&gt;&lt;code&gt;1&lt;/code&gt;&lt;/pre&gt;">x</a>'
   );
 });

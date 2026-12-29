@@ -5,7 +5,9 @@ mod cppref;
 mod event_chain_examples;
 mod event_recorder;
 mod event_store;
+mod exam_server;
 mod exam_watch;
+mod face_check;
 mod held_events;
 #[cfg(any(target_os = "linux", test))]
 mod keyboard_probe;
@@ -52,10 +54,11 @@ mod webview_automation;
 mod windows_firewall;
 #[cfg(any(target_os = "windows", test))]
 mod windows_media_origin;
+#[cfg(target_os = "windows")]
+mod windows_watch;
 #[cfg(any(target_os = "windows", test))]
 mod windows_webview;
 
-use base64::Engine as _;
 use core_rs::exam::{
     evaluate_readiness, CheckOutcome, DeviceState, EnforcementDecision, KeyboardInterceptResult,
     LockdownConfig, NetworkCheckResult, ProcessScanResult, ReadinessReport, SessionPolicy,
@@ -66,26 +69,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future as _;
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 use std::net::ToSocketAddrs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
-const MAX_FACE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_FACE_IMAGE_PIXELS: u64 = 2_000_000;
-const EXPECTED_BLAZEFACE_ASSETS: &[(&str, &str, u64)] = &[
-    (
-        "group1-shard1of1.bin",
-        "60b481ab6c19352673cdb21e02e639f90883db1393ac52d07c7ea4e1e11cb2cd",
-        401768,
-    ),
-    (
-        "model.json",
-        "7b6bb6f35e5a7899232de51dda8bf514ef9664ca7ec58388c9fecc088c883b58",
-        64036,
-    ),
-];
 // ── Violation log ─────────────────────────────────────────────────────────────
 
 // SEC-4: every event carries a number and a link to the one before it. See
@@ -848,10 +837,12 @@ fn upload_verdict(status: u16) -> UploadVerdict {
     }
 }
 
+/// `None` when the page named another server than the exam's.
 fn event_upload_request(
     client: &reqwest::Client,
     config: &EventSyncConfig,
-) -> reqwest::RequestBuilder {
+) -> Option<reqwest::RequestBuilder> {
+    exam_server::origin(&config.api_url)?;
     let url = format!(
         "{}/participant/sessions/{}/events",
         config.api_url, config.session_id
@@ -860,10 +851,10 @@ fn event_upload_request(
         .post(url)
         .bearer_auth(&config.token)
         .header(reqwest::header::CONTENT_TYPE, "application/json");
-    match &config.device_id {
+    Some(match &config.device_id {
         Some(device_id) => request.header("X-Device-Id", device_id.clone()),
         None => request,
-    }
+    })
 }
 
 fn spawn_event_sync_task(app: tauri::AppHandle) {
@@ -1002,9 +993,12 @@ async fn upload_next_batch(
         // event is falsely acknowledged and no empty POST is needed.
         UploadVerdict::Delivered
     } else {
-        let request = event_upload_request(client, config)
-            .body(std::mem::take(&mut batch.body))
-            .send();
+        let Some(request) = event_upload_request(client, config) else {
+            // They stay on this computer, as without a connection.
+            note_event_error("upload event batch", "not the exam server");
+            return BatchOutcome::Retry;
+        };
+        let request = request.body(std::mem::take(&mut batch.body)).send();
         match while_event_lease_active(config, request).await {
             None => return BatchOutcome::Revoked,
             Some(Ok(response)) => {
@@ -1326,117 +1320,6 @@ fn write_proctoring_event(
     };
     let persisted = persist_jsonl(app, event_store::EventStream::Proctoring, &entry);
     remember_after_persist(proctoring_log(), entry, persisted)
-}
-
-#[cfg(target_os = "windows")]
-fn execute_kiosk_action(
-    app: &tauri::AppHandle,
-    exam_hwnd: isize,
-    action: platform_rs::kiosk::Action,
-) {
-    use platform_rs::kiosk::Action;
-    use tauri::{Emitter, Manager};
-    match action {
-        // `FocusWatch` has told those to the record.
-        Action::Left { .. } | Action::Back => {}
-        Action::ReassertFullscreen => {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_fullscreen(true);
-            }
-            // Without effect while the window counts as full screen, also when
-            // the display has another size by now.
-            platform_rs::windows::cover_display(exam_hwnd);
-        }
-        Action::ReassertAlwaysOnTop => {
-            // The window library does nothing when it believes the window is on
-            // top already.
-            platform_rs::windows::put_on_top(exam_hwnd);
-        }
-        Action::NudgeForeground => platform_rs::windows::set_exam_foreground(exam_hwnd),
-        Action::Report { event, detail } => {
-            // One record per incident. Both streams upload to the same
-            // route, so writing to both sent every report twice.
-            record_watcher_event(
-                Some(app),
-                event,
-                detail,
-                serde_json::json!({ "severity": "info", "source": "kiosk" }),
-            );
-            let _ = app.emit(
-                "lockdown-event",
-                serde_json::json!({ "kind": event, "detail": detail }),
-            );
-        }
-    }
-}
-
-/// Records a change around the exam. Nothing here stops the candidate.
-#[cfg(target_os = "windows")]
-fn record_surroundings_change(app: &tauri::AppHandle, change: platform_rs::surroundings::Change) {
-    use platform_rs::surroundings::Change;
-    use tauri::Emitter;
-    let (kind, detail, payload) = match change {
-        // The Mac app tells the page the same way: it shows a notice, reports
-        // the incident and asks the server for the time.
-        Change::Slept { secs } => {
-            let detail = format!("The computer was asleep for {secs}s during the exam");
-            let _ = app.emit(
-                "lockdown-event",
-                serde_json::json!({
-                    "kind": "system_woke",
-                    "detail": detail,
-                    "payload": { "slept_secs": secs, "computer": "The Windows computer" },
-                }),
-            );
-            (
-                "system_sleep",
-                detail,
-                serde_json::json!({ "slept_secs": secs, "source": "platform_power" }),
-            )
-        }
-        Change::Displays { before, now } => (
-            "display_configuration_changed",
-            format!("Displays connected: {before} before, {now} now"),
-            serde_json::json!({
-                "severity": if now > before { "warning" } else { "info" },
-                "before": before,
-                "now": now,
-            }),
-        ),
-        Change::Mirrored {
-            before,
-            now,
-            certain,
-        } => {
-            let doubt = match certain {
-                true => "",
-                false => ". Windows is not sure that they are there",
-            };
-            let detail = format!(
-                "Screens that repeat the picture of another one: {before} before, {now} now{doubt}"
-            );
-            (
-                "display_configuration_changed",
-                detail,
-                serde_json::json!({
-                    "severity": if now > before && certain { "warning" } else { "info" },
-                    "mirrored_before": before,
-                    "mirrored": now,
-                }),
-            )
-        }
-        Change::RemoteStarted => (
-            "remote_session_started",
-            "The exam is shown on another computer through Remote Desktop".to_owned(),
-            serde_json::json!({ "severity": "high" }),
-        ),
-        Change::RemoteEnded => (
-            "remote_session_ended",
-            "The exam is shown on this computer again".to_owned(),
-            serde_json::json!({ "severity": "info" }),
-        ),
-    };
-    record_watcher_event(Some(app), kind, &detail, payload);
 }
 
 /// Whether this build asks for elevation, decided at compile time by
@@ -1854,7 +1737,7 @@ async fn deliver_readiness_report(
     let Some(api) = api_url
         .as_deref()
         .map(|u| u.trim().trim_end_matches('/'))
-        .filter(|u| !u.is_empty())
+        .filter(|u| exam_server::origin(u).is_some())
     else {
         return;
     };
@@ -2614,9 +2497,13 @@ fn lockdown_restore_status() -> LockdownRestoreStatus {
     }
 }
 
+/// Off the main thread: a restore that is still at work holds the saved settings,
+/// for up to 18 s on Linux, and waiting for them there would freeze the window.
 #[tauri::command]
-fn get_lockdown_restore_status() -> LockdownRestoreStatus {
-    lockdown_restore_status()
+async fn get_lockdown_restore_status() -> Result<LockdownRestoreStatus, String> {
+    tauri::async_runtime::spawn_blocking(lockdown_restore_status)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Try the restore again now, rather than waiting for the background retry.
@@ -3224,7 +3111,7 @@ async fn engage_desktop(
                 set_contest_menu(&app, true);
                 #[cfg(target_os = "windows")]
                 if started {
-                    start_windows_monitors(&app, state.generation);
+                    windows_watch::start_windows_monitors(&app, state.generation);
                 }
                 #[cfg(target_os = "linux")]
                 if started {
@@ -3288,215 +3175,6 @@ fn set_contest_menu(app: &tauri::AppHandle, locked: bool) {
     };
     if let Ok(menu) = menu {
         let _ = app.set_menu(menu);
-    }
-}
-
-/// The record for a change of the keyboard hook during an exam.
-#[cfg(target_os = "windows")]
-fn keyboard_hook_event(
-    before: platform_rs::windows::KeyboardHookHealth,
-    now: platform_rs::windows::KeyboardHookHealth,
-) -> (&'static str, &'static str) {
-    use platform_rs::windows::KeyboardHookHealth::{KeysPassed, Ready, Unavailable};
-    match (before, now) {
-        (_, Unavailable) => (
-            "keyboard_hook_degraded",
-            "Keyboard hook unavailable or renewal failed; protection is degraded",
-        ),
-        (_, KeysPassed) => (
-            "keyboard_hook_degraded",
-            "Windows does not call the keyboard hook: keys pressed in the exam window passed it, also after it was installed again",
-        ),
-        (KeysPassed, Ready) => (
-            "keyboard_hook_recovered",
-            "Windows calls the keyboard hook again",
-        ),
-        (_, Ready) => (
-            "keyboard_hook_recovered",
-            "Keyboard hook installed again; callback delivery remains unverified",
-        ),
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
-    // Capture affinity is advisory; log and publish its result even without an HWND.
-    request_windows_capture_protection(app, "monitor_start");
-    let policies = platform_rs::windows::other_policies();
-    if !policies.is_empty() {
-        record_watcher_event(
-            Some(app),
-            "webview_policy_present",
-            "Policies on this computer change the webview of the exam",
-            serde_json::json!({ "severity": "low", "policies": policies }),
-        );
-    }
-    let kept = platform_rs::windows::take_kept_settings();
-    if !kept.is_empty() {
-        record_watcher_event(
-            Some(app),
-            "desktop_setting_kept",
-            "Settings an earlier exam had changed were changed again by somebody, and stay so",
-            serde_json::json!({ "severity": "info", "settings": kept }),
-        );
-    }
-    // Start the virtual desktop guard for the exam window when an HWND exists.
-    if let Some(win) = app.get_webview_window("main") {
-        if let Ok(hwnd) = win.hwnd() {
-            platform_rs::windows::spawn_virtual_desktop_guard(hwnd.0 as isize);
-            platform_rs::windows::block_edge_swipes(hwnd.0 as isize);
-            // Brings the exam back within moments. The watch below looks up what was
-            // in front of it.
-            let left_for = platform_rs::windows::spawn_front_watch(hwnd.0 as isize);
-
-            // F6: native clipboard monitor. Subscribes to WM_CLIPBOARDUPDATE and
-            // emits classified clipboard events (image capture / external write /
-            // write) as proctoring audit events. Metadata only, never reads
-            // clipboard contents. Register the callback once, then start the
-            // message-only-window monitor for the exam HWND.
-            let cb_app = app.clone();
-            platform_rs::windows::set_clipboard_event_callback(move |kind, detail, payload| {
-                let payload: serde_json::Value =
-                    serde_json::from_str(&payload).unwrap_or_else(|_| serde_json::json!({}));
-                record_watcher_event(Some(&cb_app), kind, detail, payload);
-            });
-            platform_rs::windows::start_clipboard_monitor(hwnd.0 as isize);
-
-            // F11: injected-keystroke rejection. The LL keyboard hook swallows any
-            // synthetic (SendInput/keybd_event) keystroke during lockdown and raises
-            // this callback so the blocked attempt is recorded as a proctoring
-            // violation. Emission is throttled (once/sec) inside platform-rs.
-            let inj_app = app.clone();
-            platform_rs::windows::set_injected_input_callback(move |kind, detail| {
-                when_watching(|| {
-                    record_violation(Some(&inj_app), kind, detail);
-                    // An on-screen keyboard counts too. Without a word, whoever
-                    // uses one only sees that nothing is typed. Not on this
-                    // thread: Windows waits for it at every key.
-                    let app = inj_app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        use tauri::Emitter;
-                        let _ = app.emit(
-                            "lockdown-event",
-                            serde_json::json!({ "kind": "injected_input", "detail": "" }),
-                        );
-                    });
-                });
-            });
-
-            // F1 + kiosk: native focus watchdog. Re-asserts fullscreen/foreground
-            // (drift-checked, flicker-safe) and says who has the keyboard.
-            // Posture is DETECT-AND-REPORT: CAD/Win+L are unblockable from user
-            // mode (see windows-fullscreen-kiosk spec §1); we never claim to block
-            // them and never auto-end a contest. What is due and what has to be
-            // done is decided in platform_rs::focus_watch, what is recorded in
-            // platform_rs::leaving; this thread only observes and executes.
-            // Each watchdog belongs to exactly one lifecycle generation.
-            let app_handle = app.clone();
-            let hwnd_raw = hwnd.0 as isize;
-            std::thread::spawn(move || {
-                use platform_rs::focus_watch::{FocusWatch, BETWEEN_LOOKS};
-                use platform_rs::leaving::{changes, steady_ms, Change};
-                use tauri::Manager;
-                let clock = || steady_ms(Instant::now());
-                let mut focus = FocusWatch::new(clock());
-                let mut hook_health = platform_rs::windows::KeyboardHookHealth::Ready;
-                let mut windows = platform_rs::windows::WindowWatch::new(hwnd_raw);
-                let mut around = platform_rs::surroundings::Surroundings::new(
-                    platform_rs::windows::surroundings(),
-                );
-                loop {
-                    let paused_at = platform_rs::windows::surroundings().up_ms;
-                    left_for.wait(focus.pause(clock()));
-                    let due = focus.due(clock());
-                    let changed = due.focus.then(|| {
-                        let moment = platform_rs::windows::surroundings();
-                        around.look(moment, moment.up_ms.saturating_sub(paused_at))
-                    });
-                    if !LOCKDOWN_ENGAGED.load(Ordering::SeqCst)
-                        || LOCKDOWN_GENERATION.load(Ordering::SeqCst) != generation
-                    {
-                        break;
-                    }
-                    let input = due.focus.then(|| {
-                        let now_ms = clock();
-                        let (exam, null, window, secure, name) =
-                            platform_rs::windows::observe_foreground(hwnd_raw);
-                        let is_fullscreen = app_handle
-                            .get_webview_window("main")
-                            .map(|w| w.is_fullscreen().unwrap_or(true))
-                            .unwrap_or(true)
-                            && platform_rs::windows::exam_covers_display(hwnd_raw);
-                        platform_rs::kiosk::TickInput {
-                            now_ms,
-                            exam_is_foreground: exam,
-                            exam_has_keyboard: platform_rs::windows::exam_has_keyboard(hwnd_raw),
-                            foreground_is_null: null,
-                            foreground_hwnd: window,
-                            foreground_is_secure_system: secure,
-                            foreground_process: name,
-                            is_fullscreen,
-                            is_always_on_top: platform_rs::windows::is_on_top(hwnd_raw),
-                        }
-                    });
-                    // What the exam was left for since the last time, then what is there now.
-                    let left = FocusWatch::to_look_up(left_for.take());
-                    let was_left = !left.is_empty();
-                    let looks: Vec<_> = left
-                        .iter()
-                        .map(Some)
-                        .chain(due.windows.then_some(None))
-                        .map(|left| {
-                            let began = Instant::now();
-                            let seen = windows.look(clock(), left);
-                            (began, left.map(|left| left.at), seen)
-                        })
-                        .collect();
-                    // Serialize the final ownership check and mutations with
-                    // teardown. An earlier observation may outlive its session.
-                    let owner = lockdown_lifecycle()
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if !owner.active || owner.generation != generation {
-                        break;
-                    }
-                    for change in changed.into_iter().flatten() {
-                        record_surroundings_change(&app_handle, change);
-                    }
-                    let to_do = input.map(|input| focus.focus(input, changes()));
-                    for (began, about, seen) in looks {
-                        windows.put(seen.order);
-                        let (programs, other) = (seen.programs, seen.other_account);
-                        let wants =
-                            exam_watch::look(Some(&app_handle), programs, other, began, about);
-                        focus.looked(clock(), wants);
-                    }
-                    for action in to_do.into_iter().flatten() {
-                        execute_kiosk_action(&app_handle, hwnd_raw, action);
-                    }
-                    let health = platform_rs::windows::keyboard_hook_health();
-                    if health != hook_health {
-                        let (kind, detail) = keyboard_hook_event(hook_health, health);
-                        record_watcher_event(
-                            Some(&app_handle),
-                            kind,
-                            detail,
-                            serde_json::json!({
-                                "required": LOCKDOWN_REQUIRES_KEYBOARD.load(Ordering::SeqCst),
-                                "diagnostics": platform_rs::windows::keyboard_hook_delivery_diagnostics(),
-                            }),
-                        );
-                        hook_health = health;
-                    }
-                    drop(owner);
-                    if was_left {
-                        // A program that fights for the front does not keep this busy.
-                        std::thread::sleep(BETWEEN_LOOKS);
-                    }
-                }
-                changes().push(Change::Over { at: clock() });
-            });
-        }
     }
 }
 
@@ -4012,423 +3690,6 @@ async fn disable_network_lockdown(keep_trying: Option<bool>) -> Result<bool, Str
     }
 }
 
-/// Result returned by `save_face_image`, includes backend image validation outcome.
-#[derive(Serialize)]
-struct FaceSaveResult {
-    face_verified: bool,
-    rejection_reason: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct ModelManifest {
-    files: Vec<ModelManifestFile>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct ModelManifestFile {
-    path: String,
-    sha256: String,
-    bytes: u64,
-}
-
-#[derive(Serialize)]
-struct ModelAssetVerification {
-    ok: bool,
-    base_dir: Option<String>,
-    checked_files: usize,
-    error: Option<String>,
-}
-
-fn candidate_model_dirs(app: &tauri::AppHandle) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(resource_dir) = app.path().resource_dir() {
-        dirs.push(resource_dir.join("models").join("blazeface"));
-    }
-    #[cfg(debug_assertions)]
-    if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd.join("apps/web/public/models/blazeface"));
-        dirs.push(cwd.join("../../web/public/models/blazeface"));
-    }
-    dirs
-}
-
-fn sha256_file(path: &Path) -> Result<(String, u64), String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let size = bytes.len() as u64;
-    let digest = Sha256::digest(&bytes);
-    Ok((hex::encode(digest), size))
-}
-
-fn safe_relative_manifest_path(path: &str) -> Option<&Path> {
-    let relative = Path::new(path);
-    if path.trim().is_empty()
-        || relative.is_absolute()
-        || relative
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return None;
-    }
-    Some(relative)
-}
-
-fn manifest_file_set(manifest: &ModelManifest) -> Option<HashSet<String>> {
-    let mut files = HashSet::new();
-    for file in &manifest.files {
-        let relative = safe_relative_manifest_path(&file.path)?;
-        files.insert(relative.to_string_lossy().replace('\\', "/"));
-    }
-    Some(files)
-}
-
-fn verify_blazeface_model_shape(base: &Path, manifest: &ModelManifest) -> Result<(), String> {
-    let manifest_files =
-        manifest_file_set(manifest).ok_or_else(|| "invalid_manifest_path".to_string())?;
-    let expected_files: HashSet<String> = EXPECTED_BLAZEFACE_ASSETS
-        .iter()
-        .map(|(path, _, _)| (*path).to_string())
-        .collect();
-    if manifest_files != expected_files {
-        return Err("manifest_assets_do_not_match_pinned_set".to_string());
-    }
-
-    for (expected_path, expected_hash, expected_bytes) in EXPECTED_BLAZEFACE_ASSETS {
-        let Some(file) = manifest
-            .files
-            .iter()
-            .find(|file| file.path == *expected_path)
-        else {
-            return Err(format!("missing_expected_asset: {expected_path}"));
-        };
-        if file.sha256 != *expected_hash || file.bytes != *expected_bytes {
-            return Err(format!("unexpected_manifest_digest: {expected_path}"));
-        }
-    }
-
-    let model_path = base.join("model.json");
-    let raw =
-        std::fs::read_to_string(&model_path).map_err(|e| format!("model_json_read_failed: {e}"))?;
-    let model_json: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("model_json_parse_failed: {e}"))?;
-    if model_json.get("format").and_then(|v| v.as_str()) != Some("graph-model") {
-        return Err("unexpected_model_format".to_string());
-    }
-
-    let mut referenced_weights = HashSet::new();
-    let groups = model_json
-        .get("weightsManifest")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| "weights_manifest_missing".to_string())?;
-    for group in groups {
-        let paths = group
-            .get("paths")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| "weights_paths_missing".to_string())?;
-        for path_value in paths {
-            let path = path_value
-                .as_str()
-                .ok_or_else(|| "weights_path_not_string".to_string())?;
-            let relative = safe_relative_manifest_path(path)
-                .ok_or_else(|| format!("invalid_weight_path: {path}"))?;
-            let normalized = relative.to_string_lossy().replace('\\', "/");
-            if !manifest_files.contains(&normalized) {
-                return Err(format!("weight_missing_from_manifest: {normalized}"));
-            }
-
-            let bytes = std::fs::read(base.join(relative))
-                .map_err(|e| format!("weight_read_failed: {normalized}: {e}"))?;
-            let prefix_len = bytes.len().min(256);
-            let prefix = String::from_utf8_lossy(&bytes[..prefix_len]).to_ascii_lowercase();
-            if prefix.contains("<html") || prefix.contains("<!doctype") {
-                return Err(format!("weight_asset_is_html: {normalized}"));
-            }
-            referenced_weights.insert(normalized);
-        }
-    }
-
-    if referenced_weights.is_empty() {
-        return Err("no_weight_assets_referenced".to_string());
-    }
-
-    Ok(())
-}
-
-#[tauri::command]
-fn verify_face_model_assets(app: tauri::AppHandle) -> ModelAssetVerification {
-    for base in candidate_model_dirs(&app) {
-        let manifest_path = base.join("manifest.json");
-        if !manifest_path.exists() {
-            continue;
-        }
-
-        let raw = match std::fs::read_to_string(&manifest_path) {
-            Ok(raw) => raw,
-            Err(e) => {
-                return ModelAssetVerification {
-                    ok: false,
-                    base_dir: Some(base.display().to_string()),
-                    checked_files: 0,
-                    error: Some(format!("manifest_read_failed: {e}")),
-                };
-            }
-        };
-        let manifest: ModelManifest = match serde_json::from_str(&raw) {
-            Ok(manifest) => manifest,
-            Err(e) => {
-                return ModelAssetVerification {
-                    ok: false,
-                    base_dir: Some(base.display().to_string()),
-                    checked_files: 0,
-                    error: Some(format!("manifest_parse_failed: {e}")),
-                };
-            }
-        };
-
-        if manifest.files.is_empty() {
-            return ModelAssetVerification {
-                ok: false,
-                base_dir: Some(base.display().to_string()),
-                checked_files: 0,
-                error: Some("manifest_empty".to_string()),
-            };
-        }
-
-        for file in &manifest.files {
-            let relative = match safe_relative_manifest_path(&file.path) {
-                Some(relative) => relative,
-                None => {
-                    return ModelAssetVerification {
-                        ok: false,
-                        base_dir: Some(base.display().to_string()),
-                        checked_files: 0,
-                        error: Some(format!("invalid_manifest_path: {}", file.path)),
-                    };
-                }
-            };
-            let path = base.join(relative);
-            let (actual_hash, actual_size) = match sha256_file(&path) {
-                Ok(result) => result,
-                Err(e) => {
-                    return ModelAssetVerification {
-                        ok: false,
-                        base_dir: Some(base.display().to_string()),
-                        checked_files: 0,
-                        error: Some(format!("asset_read_failed: {}: {e}", file.path)),
-                    };
-                }
-            };
-            if actual_size != file.bytes || actual_hash != file.sha256 {
-                return ModelAssetVerification {
-                    ok: false,
-                    base_dir: Some(base.display().to_string()),
-                    checked_files: 0,
-                    error: Some(format!("asset_integrity_failed: {}", file.path)),
-                };
-            }
-        }
-
-        if let Err(error) = verify_blazeface_model_shape(&base, &manifest) {
-            return ModelAssetVerification {
-                ok: false,
-                base_dir: Some(base.display().to_string()),
-                checked_files: manifest.files.len(),
-                error: Some(error),
-            };
-        }
-
-        return ModelAssetVerification {
-            ok: true,
-            base_dir: Some(base.display().to_string()),
-            checked_files: manifest.files.len(),
-            error: None,
-        };
-    }
-
-    ModelAssetVerification {
-        ok: false,
-        base_dir: None,
-        checked_files: 0,
-        error: Some("face_model_manifest_missing".to_string()),
-    }
-}
-
-/// Validate a decoded PNG image to defend against blank/dark/uniform captures.
-///
-/// Uses Welford's online algorithm for a single-pass mean/variance over luma,
-/// plus a dark-pixel ratio check.  Thresholds are conservative enough not to
-/// reject a real face under poor lighting, but will reject a black canvas, a
-/// covered camera, or any near-uniform image that cannot contain a face.
-fn validate_face_image_bytes(bytes: &[u8]) -> (bool, Option<String>) {
-    if bytes.len() > MAX_FACE_IMAGE_BYTES {
-        return (false, Some("image_too_large".to_string()));
-    }
-
-    let img = match image::load_from_memory(bytes) {
-        Ok(img) => img,
-        Err(_) => return (false, Some("corrupt_image".to_string())),
-    };
-
-    let rgb = img.to_rgb8();
-    let (w, h) = rgb.dimensions();
-    if (w as u64) * (h as u64) > MAX_FACE_IMAGE_PIXELS {
-        return (false, Some("image_dimensions_too_large".to_string()));
-    }
-
-    // Must be at least the size of our capture canvas (320x240), with margin.
-    if w < 160 || h < 120 {
-        return (false, Some("image_too_small".to_string()));
-    }
-
-    let total_pixels = (w as usize) * (h as usize);
-    let total = total_pixels as f64;
-    let mut lumas = Vec::with_capacity(total_pixels);
-    let mut dark_count: u64 = 0;
-    let mut clipped_count: u64 = 0;
-    let center_x1 = w / 4;
-    let center_x2 = (w * 3) / 4;
-    let center_y1 = h / 5;
-    let center_y2 = (h * 4) / 5;
-
-    let mut mean: f64 = 0.0;
-    let mut m2: f64 = 0.0;
-    let mut n: f64 = 0.0;
-    let mut center_mean: f64 = 0.0;
-    let mut center_m2: f64 = 0.0;
-    let mut center_n: f64 = 0.0;
-
-    for (x, y, p) in rgb.enumerate_pixels() {
-        let luma = 0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64;
-        lumas.push(luma as f32);
-
-        n += 1.0;
-        let delta = luma - mean;
-        mean += delta / n;
-        m2 += delta * (luma - mean);
-
-        if x >= center_x1 && x <= center_x2 && y >= center_y1 && y <= center_y2 {
-            center_n += 1.0;
-            let center_delta = luma - center_mean;
-            center_mean += center_delta / center_n;
-            center_m2 += center_delta * (luma - center_mean);
-        }
-
-        if luma < 20.0 {
-            dark_count += 1;
-        }
-        if luma > 245.0 {
-            clipped_count += 1;
-        }
-    }
-
-    if (dark_count as f64) / total > 0.85 {
-        return (false, Some("image_too_dark".to_string()));
-    }
-    if (clipped_count as f64) / total > 0.85 {
-        return (false, Some("image_overexposed".to_string()));
-    }
-
-    let std_dev = if n > 1.0 { (m2 / n).sqrt() } else { 0.0 };
-    if std_dev < 15.0 {
-        return (false, Some("blank_or_uniform_image".to_string()));
-    }
-
-    let center_std_dev = if center_n > 1.0 {
-        (center_m2 / center_n).sqrt()
-    } else {
-        0.0
-    };
-    if center_std_dev < 10.0 {
-        return (false, Some("center_region_uniform".to_string()));
-    }
-
-    let idx = |x: u32, y: u32| -> usize { (y as usize) * (w as usize) + (x as usize) };
-    let mut edge_count: u64 = 0;
-    let mut center_edge_count: u64 = 0;
-    let mut center_pixels: u64 = 0;
-    for y in 0..h.saturating_sub(1) {
-        for x in 0..w.saturating_sub(1) {
-            let current = lumas[idx(x, y)] as f64;
-            let dx = (current - lumas[idx(x + 1, y)] as f64).abs();
-            let dy = (current - lumas[idx(x, y + 1)] as f64).abs();
-            let edge_like = dx + dy > 35.0;
-            if edge_like {
-                edge_count += 1;
-            }
-            if x >= center_x1 && x <= center_x2 && y >= center_y1 && y <= center_y2 {
-                center_pixels += 1;
-                if edge_like {
-                    center_edge_count += 1;
-                }
-            }
-        }
-    }
-
-    let edge_density = (edge_count as f64) / total;
-    let center_edge_density = if center_pixels > 0 {
-        (center_edge_count as f64) / (center_pixels as f64)
-    } else {
-        0.0
-    };
-
-    // A valid calibration capture should contain a structured subject in the
-    // center. This is intentionally image-statistical, not skin-tone based.
-    if edge_density < 0.004 || center_edge_density < 0.008 {
-        return (false, Some("no_structured_face_region".to_string()));
-    }
-
-    (true, None)
-}
-
-/// Check a base64-encoded face image, and record the outcome.
-///
-/// Rejects corrupt, blank, near-uniform, or predominantly dark images so the
-/// frontend cannot advance the stage without a real face present in the capture.
-/// The name is from the time when it also wrote the image to a file. Nothing
-/// read that file, so the image stays in memory now.
-#[tauri::command]
-async fn save_face_image(
-    app: tauri::AppHandle,
-    image_data: String,
-    index: u8,
-) -> Result<FaceSaveResult, String> {
-    let b64 = image_data.split(',').nth(1).unwrap_or(image_data.as_str());
-    let bytes = base64::prelude::BASE64_STANDARD.decode(b64).map_err(|e| {
-        record_violation(
-            Some(&app),
-            "face_capture_rejected",
-            &format!("base64_decode_failed: {e}"),
-        );
-        e.to_string()
-    })?;
-
-    let (face_verified, rejection_reason) = validate_face_image_bytes(&bytes);
-    if !face_verified {
-        let reason = rejection_reason
-            .clone()
-            .unwrap_or_else(|| "invalid_capture".to_string());
-        record_proctoring_event(
-            Some(&app),
-            "face_capture_rejected",
-            &reason,
-            serde_json::json!({ "index": index, "reason": reason.clone() }),
-        );
-        return Err(reason);
-    }
-
-    // The console of the invigilators knows the event by this name.
-    record_proctoring_event(
-        Some(&app),
-        "face_capture_saved",
-        "backend_face_validation_passed",
-        serde_json::json!({ "index": index }),
-    );
-
-    Ok(FaceSaveResult {
-        face_verified,
-        rejection_reason,
-    })
-}
-
 // ── App entry point ───────────────────────────────────────────────────────────
 
 // Concurrent normal/signal exits wait for the same completed cleanup.
@@ -4613,11 +3874,13 @@ pub fn run() {
     // Even the startup error below starts GTK.
     #[cfg(target_os = "linux")]
     {
+        linux_library_loading::only_modules_of_the_system();
         linux_display_backend::select();
         linux_display_backend::allow_x11_threads();
         linux_display_backend::require_x11();
         linux_media_scan::share_one_helper();
         linux_wasm_interpreter::avoid();
+        linux_library_loading::open_the_display_before_gtk();
     }
     // Hold ownership before any startup or shutdown recovery. A second GUI
     // must never undo a first instance's live desktop/firewall protections.
@@ -4865,8 +4128,8 @@ pub fn run() {
             quit_macos_when_idle,
             request_macos_microphone_permission,
             get_security_environment,
-            save_face_image,
-            verify_face_model_assets,
+            face_check::save_face_image,
+            face_check::verify_face_model_assets,
             enable_network_lockdown,
             disable_network_lockdown,
             check_accessibility_permission,
@@ -5465,6 +4728,31 @@ mod event_integration_tests {
                 .is_none());
         });
         configure_event_stream_now(String::new(), None, None, None, false);
+    }
+
+    /// A server that would answer gets nothing when it is not the exam server.
+    #[test]
+    fn events_for_another_server_stay_on_this_computer() {
+        let _globals = uploader_globals();
+        tauri::async_runtime::block_on(async {
+            let (url, requests) = events_endpoint().await;
+            let store = spooled_store("elsewhere");
+            let config = arm(&format!("{url}/elsewhere"), "flush-elsewhere");
+            spool(store, &config, 3);
+            let client = reqwest::Client::new();
+            assert_eq!(
+                upload_next_batch(&client, store, &config).await,
+                BatchOutcome::Retry
+            );
+            assert_eq!(requests.load(Ordering::SeqCst), 0);
+            let left = store
+                .next_batch(&config.binding, 200, event_store::MAX_BATCH_BYTES)
+                .unwrap()
+                .unwrap();
+            assert_eq!(left.events.len(), 3);
+        });
+        configure_event_stream_now(String::new(), None, None, None, false);
+        EVENT_DRAINS.lock().unwrap().clear();
     }
 
     #[test]
@@ -6069,10 +5357,16 @@ mod event_integration_tests {
         );
         let first = event_sync_config().lock().unwrap().clone().unwrap();
         let request = event_upload_request(&reqwest::Client::new(), &first)
+            .unwrap()
             .build()
             .unwrap();
         assert_eq!(request.headers()["X-Device-Id"], "device-one");
         assert_eq!(request.url().path(), "/participant/sessions/one/events");
+        let elsewhere = EventSyncConfig {
+            api_url: "https://api.amsaccess.com.example.org".into(),
+            ..first.clone()
+        };
+        assert!(event_upload_request(&reqwest::Client::new(), &elsewhere).is_none());
         let root = std::env::temp_dir().join(format!(
             "ams-config-switch-{}-{}",
             std::process::id(),
@@ -6246,11 +5540,24 @@ mod event_integration_tests {
     // every row, so an incident written to both was two flags.
     #[test]
     fn no_incident_is_recorded_in_both_streams() {
+        for (file, source) in [
+            ("lib.rs", include_str!("lib.rs")),
+            ("face_check.rs", include_str!("face_check.rs")),
+            ("windows_watch.rs", include_str!("windows_watch.rs")),
+        ] {
+            recorded_once(file, source);
+        }
+    }
+    fn recorded_once(file: &str, source: &str) {
         // A Windows checkout has CRLF line endings.
-        let source = include_str!("lib.rs").replace("\r\n", "\n");
-        let source = &source[..source.find("mod event_integration_tests").unwrap()];
+        let source = source.replace("\r\n", "\n");
+        let source = source.split("mod event_integration_tests").next().unwrap();
         let violation = concat!("record_", "violation(");
         let proctoring = concat!("record_", "proctoring_event(");
+        assert!(
+            source.contains(violation),
+            "{file} records nothing any more"
+        );
         let mut twins = Vec::new();
         for (at, _) in source.match_indices(violation) {
             let line = source[..at].lines().count();
@@ -6265,7 +5572,7 @@ mod event_integration_tests {
         }
         assert!(
             twins.is_empty(),
-            "recorded twice near lib.rs lines {twins:?}"
+            "recorded twice near {file} lines {twins:?}"
         );
         // Sleep is the one with statements between its two records.
         assert!(!source.contains(concat!(

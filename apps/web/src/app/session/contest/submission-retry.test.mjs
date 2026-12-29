@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -39,7 +40,7 @@ import { write as writeAnswerBuffer } from "./answer-buffer.ts";
 import { DraftSync } from "./draft-sync.ts";
 import * as api from "../../../lib/proctor-api.ts";
 
-const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const client = roomSource();
 const start = client.indexOf("  async function handleSubmitSolution()");
 const end = client.indexOf("  // Exit teardown:", start);
 assert.ok(start >= 0 && end > start);
@@ -145,6 +146,7 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
       removeItem: (key) => shared.store.delete(key),
     },
     setIsSubmitting: () => {},
+    setSubmittingFor: () => {},
     setSubmissionError: (error, _clearOnRun, outcome = "failed") => {
       state.error = error;
       state.outcome = outcome;
@@ -1107,6 +1109,61 @@ test("B-02 Submit stays busy while the replay waits", async () => {
   assert.equal(api.posts.length, 2);
   assert.deepEqual(busy, [true, false]);
   assert.equal(api.live().length, 1);
+});
+
+// The output panel is drawn when a state changes, and by nothing else: what a
+// ref holds later is not on the screen. So this looks at the last drawing.
+test("the output panel says Submitting from the press on, also while the history is read", async () => {
+  const shown = client.match(/<TerminalPanel\b[^]*?submissionPending=\{([^]*?)\}\n\s+runBusy/)?.[1];
+  assert.ok(shown, "the output panel must be told of a submission under way");
+  for (const kept of [false, true]) {
+    const f = fixture();
+    f.state.loseResponse = kept;
+    if (kept) {
+      await f.submit();
+      f.shared.perf = 0;
+      f.shared.now = f.state.serverNow() + 60 * 60_000;
+      f.state.submitKeyRef.current = null; // as after a restart: read from the device
+    }
+    Object.assign(f.state, { isSubmitting: false, submittingFor: null });
+    const drawn = { A: false, B: false, later: false };
+    const draw = () => {
+      const see = (currentQId, sessionId) => {
+        const names = { ...f.state, currentQId, sessionId };
+        return new Function(...Object.keys(names), `return Boolean(${shown});`)(
+          ...Object.values(names)
+        );
+      };
+      drawn.A = see("A", "session-1");
+      drawn.B = see("B", "session-1");
+      drawn.later = see("A", "session-2");
+    };
+    // The states set in one go are drawn once, when the handler lets go.
+    const set = (name) => (value) => {
+      f.state[name] = value;
+      queueMicrotask(draw);
+    };
+    f.state.setIsSubmitting = set("isSubmitting");
+    f.state.setSubmittingFor = set("submittingFor");
+    const history = deferred();
+    const reply = deferred();
+    let asked = 0;
+    let sent = 0;
+    f.state.listMySubmissions = () => (asked++, history.promise);
+    f.state.submitSolution = () => (sent++, reply.promise);
+    const pending = f.submit();
+    await settle();
+    assert.equal(asked, kept ? 1 : 0);
+    assert.deepEqual(drawn, { A: true, B: false, later: false }, "right after the press");
+    history.resolve([]);
+    await settle();
+    assert.equal(sent, 1);
+    assert.deepEqual(drawn, { A: true, B: false, later: false }, "while the code is sent");
+    reply.resolve({ uid: "s-1", status: "queued", problem_label: "A", testcases: [] });
+    await pending;
+    await settle();
+    assert.deepEqual(drawn, { A: false, B: false, later: false }, "after the answer");
+  }
 });
 
 test("B-02 an unmount during the wait sends nothing and sets no message", async () => {

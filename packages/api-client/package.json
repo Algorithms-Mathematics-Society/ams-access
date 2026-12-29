@@ -1,6 +1,6 @@
 {
   "name": "@ams/api-client",
-  "version": "6.2.3",
+  "version": "6.3.0",
   "private": true,
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "clean": "rm -rf dist",
-    "test": "node --test --test-timeout=120000 --test-force-exit --experimental-strip-types src/browser-device-state.test.mjs src/metadata-timeout.test.mjs src/policy-parity.test.mjs"
+    "test": "node --test --test-timeout=120000 --import ../../scripts/test-file-ends.mjs --experimental-strip-types src/browser-device-state.test.mjs src/metadata-timeout.test.mjs src/policy-parity.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0"

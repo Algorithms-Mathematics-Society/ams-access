@@ -5,11 +5,11 @@ import { VStack, HStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { List } from "@astryxdesign/core/List";
-import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Skeleton } from "@astryxdesign/core/Skeleton";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { ActiveContestCard } from "./ContestCards";
+import { ListEmpty } from "./ListEmpty";
 import { serverNow } from "@/lib/proctor-api";
 import { getContestEntryState, getScheduledContestTickDelay } from "./utils";
 import { sortHomeContests } from "./home-contest-presentation";
@@ -19,6 +19,13 @@ const contestColors = {
   dot: "var(--color-success)",
   bg: "var(--color-success-muted)",
   border: "var(--color-success)",
+};
+
+/** Around the contests, and around the gray shapes while they load. */
+const LIST_FRAME = {
+  border: "var(--border-width) solid var(--color-border)",
+  borderRadius: "var(--radius-container)",
+  background: "var(--color-background-surface)",
 };
 
 export const ContestsPanel = memo(function ContestsPanel({
@@ -126,28 +133,32 @@ export const ContestsPanel = memo(function ContestsPanel({
         />
       )}
       {loading ? (
-        <VStack paddingBlock={6} gap={6}>
-          <VStack gap={2} role="status">
+        // The size of one ordinary contest (ActiveContestCard), so that little moves when it comes.
+        <VStack gap={5} padding={6} style={LIST_FRAME}>
+          <VStack gap={2} paddingBlock={1.5} role="status">
             <Text>Loading your contests</Text>
             <Text type="supporting">Checking the latest schedule.</Text>
           </VStack>
-          <VStack gap={3} aria-hidden="true">
-            <Skeleton width="30%" height="var(--spacing-5)" radius={1} />
-            <Skeleton width="72%" height="var(--spacing-8)" radius={1} index={1} />
-            <Skeleton width="90%" height="var(--spacing-4)" radius={1} index={2} />
-            <Skeleton width="50%" height="var(--spacing-4)" radius={1} index={3} />
+          <VStack gap={5} aria-hidden="true">
+            <HStack gap={4}>
+              <Skeleton height="var(--spacing-10)" radius={1} />
+              <Skeleton height="var(--spacing-10)" radius={1} />
+              <Skeleton height="var(--spacing-10)" radius={1} />
+            </HStack>
+            <Skeleton width="30%" height="var(--spacing-4)" radius={1} index={1} />
+            <HStack
+              justify="end"
+              style={{
+                borderTop: "var(--border-width) solid var(--color-border)",
+                paddingTop: "var(--spacing-4)",
+              }}
+            >
+              <Skeleton width="7rem" height="var(--spacing-8)" radius={1} index={2} />
+            </HStack>
           </VStack>
         </VStack>
       ) : visible.length ? (
-        <List
-          density="spacious"
-          className="dashboard-contest-list"
-          style={{
-            border: "var(--border-width) solid var(--color-border)",
-            borderRadius: "var(--radius-container)",
-            background: "var(--color-background-surface)",
-          }}
-        >
+        <List density="spacious" className="dashboard-contest-list" style={LIST_FRAME}>
           {visible.map((c) => (
             <ActiveContestCard
               key={c.id}
@@ -168,8 +179,7 @@ export const ContestsPanel = memo(function ContestsPanel({
           description="Use Refresh above to try again."
         />
       ) : (
-        <EmptyState
-          isCompact
+        <ListEmpty
           title={query ? "No matching contests" : "No contests yet"}
           description={
             query
@@ -181,12 +191,7 @@ export const ContestsPanel = memo(function ContestsPanel({
               <Button label="Clear search" variant="secondary" onClick={() => onSearchChange("")} />
             ) : undefined
           }
-          style={{
-            paddingBlock: "var(--spacing-8)",
-            paddingInline: 0,
-            alignItems: "flex-start",
-            textAlign: "start",
-          }}
+          style={{ paddingBlock: "var(--spacing-8)" }}
         />
       )}
     </VStack>

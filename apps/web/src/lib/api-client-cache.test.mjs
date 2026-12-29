@@ -72,7 +72,9 @@ function harness(path) {
   return {
     requests,
     clear: api.clearQueryCache,
+    seed: (data, at = Date.now()) => api.seedQuery("shared", data, at),
     observe: () => hook(false, true),
+    open: () => hook(true, true),
     snapshot: () => hook().states[0],
     start:
       path === "fetchJson"
@@ -172,3 +174,30 @@ for (const path of ["fetchJson", "useApiQuery"]) {
     listener.cleanup();
   });
 }
+
+test("seeded data is there for the next screen, never over a request that is out, and goes on sign-out", async () => {
+  const h = harness("useApiQuery");
+  h.seed(["c1"]);
+  assert.deepEqual(h.snapshot().data, ["c1"]);
+  const pending = h.start();
+  h.seed(["old"]);
+  h.requests[0].resolve(["c2"]);
+  await pending;
+  assert.deepEqual(h.snapshot().data, ["c2"]);
+  h.clear();
+  assert.equal(h.snapshot(), undefined);
+});
+
+test("a screen that opens on fresh seeded data asks nothing; without it, it asks once", async () => {
+  const cold = harness("useApiQuery");
+  cold.open();
+  assert.equal(cold.requests.length, 1);
+  const warm = harness("useApiQuery");
+  warm.seed(["c1"]);
+  warm.open();
+  assert.equal(warm.requests.length, 0);
+  const old = harness("useApiQuery");
+  old.seed(["c1"], Date.now() - 31_000);
+  old.open();
+  assert.equal(old.requests.length, 1);
+});

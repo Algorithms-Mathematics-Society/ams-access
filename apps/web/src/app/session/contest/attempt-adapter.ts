@@ -269,34 +269,48 @@ export function expectRejudge(owner: { fullAt: number | null; history: Submissio
   return true;
 }
 
+const sameRow = (a: TestcaseResult, b: TestcaseResult) =>
+  a.kind === b.kind &&
+  a.testcase_no === b.testcase_no &&
+  a.label === b.label &&
+  a.verdict === b.verdict &&
+  a.runtime_ms === b.runtime_ms &&
+  a.memory_kb === b.memory_kb &&
+  a.checker_message === b.checker_message &&
+  a.stdout_text === b.stdout_text &&
+  a.stderr_text === b.stderr_text;
+const sameRows = (a: readonly TestcaseResult[], b: readonly TestcaseResult[]) =>
+  a.length === b.length && a.every((row, i) => sameRow(row, b[i]));
+
+type ShownAttempt = SubmissionAttemptRecord & { testcases?: TestcaseResult[] };
+/** Whether two attempt lists look the same on screen. Every field counts, also
+ * one that is added later. */
+export function sameAttempts(a: readonly ShownAttempt[], b: readonly ShownAttempt[]): boolean {
+  const same = (one: ShownAttempt, other: ShownAttempt) =>
+    ([...Object.keys(one), ...Object.keys(other)] as (keyof ShownAttempt)[]).every((key) =>
+      key === "testcases"
+        ? sameRows(one.testcases ?? [], other.testcases ?? [])
+        : one[key] === other[key]
+    );
+  return a.length === b.length && a.every((one, i) => same(one, b[i]));
+}
+
 /** Reuse results from list refreshes without discarding separately polled runs. */
 export function mergeAttemptTestResults(
   previous: Record<string, TestcaseResult[]>,
   attempts: AttemptRecord[]
 ): Record<string, TestcaseResult[]> {
   const next = { ...previous };
+  let changed = false;
   for (const attempt of attempts) {
     const cached = previous[attempt.id];
     const incoming = attempt.testcases;
     // Preserve selection in ResultsPanel on equivalent polling snapshots, but
     // publish changes to diagnostics, ordering or any displayed result field.
-    const unchanged =
-      cached?.length === incoming.length &&
-      incoming.every((row, index) => {
-        const old = cached[index];
-        return (
-          old.kind === row.kind &&
-          old.testcase_no === row.testcase_no &&
-          old.label === row.label &&
-          old.verdict === row.verdict &&
-          old.runtime_ms === row.runtime_ms &&
-          old.memory_kb === row.memory_kb &&
-          old.checker_message === row.checker_message &&
-          old.stdout_text === row.stdout_text &&
-          old.stderr_text === row.stderr_text
-        );
-      });
-    next[attempt.id] = unchanged ? cached : incoming;
+    if (cached && sameRows(cached, incoming)) continue;
+    next[attempt.id] = incoming;
+    changed = true;
   }
-  return next;
+  // The same object when nothing is new, so that nothing is drawn for it.
+  return changed ? next : previous;
 }
