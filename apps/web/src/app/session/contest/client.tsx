@@ -6308,7 +6308,9 @@ export default function ContestPageClient() {
   const networkDialogRef = useFocusTrap<HTMLDialogElement>(networkOverlayActive && !leaveConfirm);
 
   const lockViolationDialogRef = useFocusTrap<HTMLDivElement>(
-    lockGraceActive && lockGraceCountdown === 0 && timeUpState === "idle" && !leaveConfirm
+    lockGraceActive && lockGraceCountdown === 0 && timeUpState === "idle" && !leaveConfirm,
+    undefined,
+    "window"
   );
   // No focus trap: the candidate is still typing, and this must not take
   // the keyboard away to tell them to look up.
@@ -6354,7 +6356,9 @@ export default function ContestPageClient() {
   // No dismissal callback: Escape must not close an announcement. The only
   // way out is the acknowledgement, which is the record staff rely on.
   const announcementDialogRef = useFocusTrap<HTMLDivElement>(
-    announcementActive && timeUpState === "idle"
+    announcementActive && timeUpState === "idle",
+    undefined,
+    "window"
   );
   useEffect(() => {
     if (

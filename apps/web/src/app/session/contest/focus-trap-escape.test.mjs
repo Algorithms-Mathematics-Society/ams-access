@@ -82,6 +82,44 @@ test("a trap without a dismiss callback (announcement, receipt) is not marked", 
     assert.deepEqual(owners, []);
   }));
 
+// An announcement comes while somebody types: the next Space pressed its button.
+test("a window that comes by itself takes the focus, not its first button", () => {
+  const previous = globalThis.document;
+  let press;
+  globalThis.document = {
+    activeElement: null,
+    addEventListener: (_, handler) => (press = handler),
+    removeEventListener() {},
+    body: {},
+  };
+  try {
+    const place = (name, more) => ({
+      name,
+      ...more,
+      focus() {
+        document.activeElement = this;
+      },
+    });
+    const button = place("button", { hasAttribute: () => false, getAttribute: () => null });
+    const windowRoot = place("window", { ...root(), querySelectorAll: () => [button] });
+    const open = (startAt) => {
+      const { effects, useFocusTrap } = load();
+      useFocusTrap(true, undefined, startAt).current = windowRoot;
+      effects[0]();
+      return document.activeElement.name;
+    };
+    assert.equal(open(undefined), "button", "as before for a window that the student opened");
+    assert.equal(open("window"), "window");
+    // From there Shift+Tab would leave the window for the room behind it.
+    let stopped = false;
+    press({ key: "Tab", shiftKey: true, preventDefault: () => (stopped = true) });
+    assert.ok(stopped);
+    assert.equal(document.activeElement.name, "button");
+  } finally {
+    globalThis.document = previous;
+  }
+});
+
 test("focus inside an open native dialog lets the native hook pass Escape; leaving it re-blocks", async () => {
   const { dialogEscapeFocus } = await import("./escape-ownership.ts");
   const previousWindow = globalThis.window;

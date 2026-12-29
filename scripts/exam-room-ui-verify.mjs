@@ -1563,6 +1563,69 @@ const SCENES = [
       assert.equal(await room.code(), code, "the code in the editor has changed");
     },
   })),
+  // Both windows come by themselves. The next Space of somebody writing code pressed
+  // their first button: the news was gone unread, and staff saw it as read.
+  {
+    name: "typing on does not close an announcement, and the keyboard can",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      const { keyboard } = room.page;
+      const news = room.page.locator("#announcement-title");
+      const code = "for (int i = 0; i < n; i++) {\n\tsum += a[i];\n}\n";
+      await room.editor.click();
+      await keyboard.press("Control+End");
+      server.announce("Problem B is cancelled");
+      let sinceNews = 0;
+      for (let i = 0; sinceNews < 3 * code.length; i++) {
+        assert(i < 1_500, "the announcement never came");
+        const key = code[i % code.length];
+        await keyboard.press({ " ": "Space", "\n": "Enter", "\t": "Tab" }[key] ?? key);
+        await room.pass(150, 150);
+        if (sinceNews || (await news.count())) sinceNews += 1;
+      }
+      assert.equal(await news.count(), 1, "typing has closed the announcement");
+      assert.equal(server.announcements[0].acknowledged, false, "staff see it as read");
+      const inside = () =>
+        room.page.evaluate(
+          () => document.activeElement.closest("[role=alertdialog]")?.getAttribute("aria-labelledby")
+        );
+      assert.equal(await inside(), "announcement-title", "the focus has left the window");
+      await room.picture("announcement-typed-on");
+
+      // Without a mouse, once it has been read.
+      await room.pass(2_000);
+      await keyboard.press("Tab");
+      if (!(await room.button("I understand").evaluate((it) => it === document.activeElement)))
+        await keyboard.press("Tab");
+      await keyboard.press("Enter");
+      await room.until(async () => !(await news.count()), 2_000, "Enter does not close it");
+      await room.until(() => server.announcements[0].acknowledged, 5_000, "staff do not know");
+      await keyboard.type("// typing again");
+      assert.match(await room.code(), /typing again/, "the code has the focus again");
+    },
+  },
+  {
+    name: "typing on does not press a button of the restricted application window",
+    async run(open) {
+      const room = await open(new ExamServer(), {
+        unlocks: true,
+        desktop: { scan_processes: { clean: true, found: [] } },
+      });
+      const { keyboard } = room.page;
+      const heading = (name) => room.page.getByRole("heading", { name });
+      await room.editor.click();
+      await room.desktop({ scan_processes: { clean: false, found: ["obs"] } });
+      const stopped = heading("Restricted application detected");
+      await room.until(() => stopped.isVisible(), MINUTE, "the window never came");
+      for (const key of ["i", "Space", "Enter", "Space"]) await keyboard.press(key);
+      await delay(300);
+      assert.equal(await heading("Leave this workspace?").count(), 0, "a key asked to leave");
+      await keyboard.press("Tab");
+      await keyboard.press("Enter");
+      await heading("Leave this workspace?").waitFor({ timeout: 2_000 });
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },

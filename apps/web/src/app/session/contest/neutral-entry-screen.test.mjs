@@ -52,7 +52,7 @@ test("a pending announcement has one keyed slot on every screen", () => {
   // Required: no dismiss callback, so Escape never reaches it (escape-ownership.ts).
   assert.match(
     source,
-    /useFocusTrap<HTMLDivElement>\(\s*announcementActive && timeUpState === "idle"\s*\)/
+    /useFocusTrap<HTMLDivElement>\(\s*announcementActive && timeUpState === "idle",\s*undefined,\s*"window"\s*\)/
   );
 });
 
