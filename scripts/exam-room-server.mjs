@@ -50,6 +50,8 @@ export class ExamServer {
   #attempt = ATTEMPT;
   statementRevision = 1;
   statement = "Add the two numbers.";
+  /** The organizer's reference sheet, if the contest has one. */
+  sheet = null;
   /** label -> its own statement. */
   statements = {};
   /** label -> { source, language, client_revision } */
@@ -153,6 +155,7 @@ export class ExamServer {
       is_practice: false,
       frozen: false,
       organization_name: "AMS",
+      ...(this.sheet && { reference_sheet: this.sheet }),
       problems: LABELS.map((label) => ({
         label,
         title: `Problem ${label}`,

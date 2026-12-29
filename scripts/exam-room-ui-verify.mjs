@@ -1937,6 +1937,32 @@ const SCENES = [
       assert.equal(server.count("acknowledged"), asked, "told again without a need");
     },
   },
+  {
+    name: "the buttons of the top bar do not lie over the clock",
+    async run(open) {
+      const server = new ExamServer();
+      server.sheet = { revision: 1, title: "Formulas", body: "a", published_at: "2026-12-01T09:00:00Z" };
+      const room = await open(server, {
+        desktop: { get_battery_status: { percentage: 100, charging: false, plugged_in: false } },
+      });
+      await room.page.locator("[aria-label^=Battery]").waitFor();
+      await room.button("Reference").waitFor();
+      for (let width = 1001; width <= 1400; width += 21) {
+        await room.page.setViewportSize({ width, height: 700 });
+        await delay(50);
+        const [over, right] = await room.page.evaluate(() => {
+          const box = (name) => document.querySelector(name).getBoundingClientRect();
+          return [
+            Math.round(box(".contest-countdown").right - box("[aria-label^=Battery]").left),
+            Math.round(box("[aria-label='Review and finish contest']").right),
+          ];
+        });
+        assert(over <= 0, `the battery lies ${over} px over the clock at ${width}`);
+        assert(right <= width, `Finish contest ends at ${right} in a window of ${width}`);
+        if (width === 1022) await room.picture("top-bar-1022");
+      }
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },

@@ -159,6 +159,11 @@ ${BAR_BUTTON}:not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true
 [data-contest-page] .pb-body .katex { color:var(--color-text-primary); }
 [data-contest-page] .pb-body .katex-display { margin:var(--spacing-3) 0; overflow-x:auto; overflow-y:hidden; padding:var(--spacing-0-5) 0; }
 [data-contest-page] .pb-body .pb-math-error { color:var(--color-text-red); background:var(--color-background-red); }
+/* In one line the buttons keep their room, and a long title gives way: they lay over the
+   clock when the contest has a sheet of its own and the computer a battery. */
+@media(min-width:1001px) {
+ [data-contest-page] .contest-topbar-actions { min-width:max-content !important; }
+}
 @media${NARROW_ROOM} {
  [data-contest-page] .contest-body[data-editor-focus="true"] .contest-problem-pane { display:none; }
  [data-contest-page] .contest-topbar { flex-wrap:wrap; gap:var(--spacing-3); padding:var(--spacing-3) var(--spacing-4); }
