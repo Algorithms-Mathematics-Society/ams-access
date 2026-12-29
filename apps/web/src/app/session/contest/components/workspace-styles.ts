@@ -177,6 +177,7 @@ ${BAR_BUTTON}:not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true
     question list instead of taking a row from everything below it. Each part has the
     height it needs: left alone, a grid gives a part that scrolls inside no height at all. */
  [data-contest-page] .contest-camera-region:not([data-team-lobby]) { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-auto-rows:max-content; align-content:start; overflow-y:auto !important; }
+ [data-contest-page] .contest-camera-region[data-reference-open]:not([data-team-lobby]) { overflow-y:hidden !important; }
  [data-contest-page] .contest-body { display:contents; }
  [data-contest-page] .contest-body > * { grid-column:1 / -1; }
  [data-contest-page] .contest-body > .contest-question-rail { grid-area:1 / 1; }

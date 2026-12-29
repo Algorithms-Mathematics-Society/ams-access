@@ -1193,8 +1193,13 @@ export default function ContestPageClient() {
       (part): part is HTMLElement => part instanceof HTMLElement && part !== cover && !part.inert
     );
     for (const part of covered) part.inert = true;
+    // Below each other, the parts scroll as one, and the reference lies over their top.
+    const room = cover.closest(".contest-camera-region");
+    const place = room?.scrollTop ?? 0;
+    if (room) room.scrollTop = 0;
     return () => {
       for (const part of covered) part.inert = false;
+      if (room) room.scrollTop = place;
     };
   }, [referenceOpen, referenceMounted]);
   // Fetched in a quiet moment, so that the first opening shows it at once.
@@ -6795,6 +6800,7 @@ export default function ContestPageClient() {
           gap={0}
           className="contest-camera-region"
           data-team-lobby={renderTeamLobby ? "true" : undefined}
+          data-reference-open={referenceOpen ? "true" : undefined}
           style={{ flex: 1, minHeight: 0, minWidth: 0, position: "relative", overflow: "hidden" }}
         >
           {renderTeamLobby ? (

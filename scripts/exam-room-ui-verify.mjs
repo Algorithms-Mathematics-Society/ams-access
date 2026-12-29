@@ -1987,6 +1987,37 @@ const SCENES = [
       }
     },
   },
+  {
+    name: "in a narrow window the open reference does not scroll away",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const { page } = room;
+      await page.setViewportSize({ width: 911, height: 512 });
+      const region = page.locator(".contest-camera-region");
+      await region.evaluate((it) => (it.scrollTop = 60));
+      await room.button("C++ reference").scrollIntoViewIfNeeded();
+      const scrolled = () => region.evaluate((it) => Math.round(it.scrollTop));
+      const left = await scrolled();
+      assert(left > 0, "the room does not scroll");
+      await openReference(room, "vector::push_back");
+      await room.picture("reference-911");
+      const field = page.getByRole("textbox", { name: /^Search the/ });
+      const before = await field.boundingBox();
+      await page.mouse.move(before.x + before.width / 2, before.y - 4);
+      await page.mouse.wheel(0, 500);
+      await delay(300);
+      assert.deepEqual(await field.boundingBox(), before, "the bar of the reference has moved");
+      const covered = await region.evaluate((it) => {
+        const at = it.getBoundingClientRect();
+        const found = document.elementFromPoint(at.left + 40, at.bottom - 8);
+        return Boolean(found.closest(".contest-reference-cover"));
+      });
+      assert(covered, "the room comes up below the reference");
+      await room.button("Back to contest").click();
+      await delay(200);
+      assert.equal(await scrolled(), left, "the room is not where it was left");
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },
