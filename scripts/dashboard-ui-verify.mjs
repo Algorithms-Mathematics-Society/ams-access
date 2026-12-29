@@ -60,6 +60,15 @@ function installHomeStates(config) {
     if (!url.pathname.endsWith("/participant/contests") || !result.ok) return result;
     const contests = await result.clone().json();
     window.__homeContests = contests;
+    if (config.mode === "full-device") {
+      const live = contests.find((contest) => !contest.is_practice);
+      Storage.prototype.setItem = () => {
+        throw new DOMException("Fixture storage is full", "QuotaExceededError");
+      };
+      return Response.json(
+        Array.from({ length: 8 }, (_, i) => ({ ...live, uid: `full-${i}`, title: `Contest ${i}` }))
+      );
+    }
     return config.mode === "draft"
       ? Response.json([
           { ...contests[0], uid: "draft", title: "Unpublished contest", status: "DRAFT" },
@@ -525,6 +534,7 @@ try {
     ["no-session", "Enter Contest"],
     ["draft", "Unpublished contest"],
     ["unverified", "Validating..."],
+    ["full-device", "Contest 7"],
   ]) {
     await navigate("/home/", {
       mode,
@@ -568,6 +578,21 @@ try {
         "Unpublished copy replaces Draft while keeping entry disabled",
         "(()=>{const s=document.querySelector('[data-dashboard-contest]');const b=[...s.querySelectorAll('button')].find(b=>b.textContent.includes('Not published yet'));return !/draft/i.test(s.textContent)&&b&&(b.disabled||b.getAttribute('aria-disabled')==='true')})()"
       );
+    if (mode === "full-device") {
+      const seen =
+        "[...document.querySelectorAll('[role=alert]')].some(e=>{const r=e.getBoundingClientRect();return e.textContent.includes('Could not start a new setup attempt')&&r.top>=0&&r.bottom<=innerHeight})";
+      for (const [which, at] of [
+        ["first", "0"],
+        ["last", "7"],
+      ]) {
+        await evaluate(
+          `[...document.querySelectorAll('[data-dashboard-contest] button')].filter(b=>b.textContent.includes('Enter Contest'))[${at}].click()`
+        );
+        await delay(500);
+        await recordCheck(`A refused entry of the ${which} contest says so on the screen`, seen);
+      }
+      await capture("full-device-refused");
+    }
     if (mode === "resume-pending") {
       await click("Check approval status");
       await recordCheck(

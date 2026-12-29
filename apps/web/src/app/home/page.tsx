@@ -393,6 +393,13 @@ export default function HomePage() {
     }
   }, [contests, identityHydrated]);
   const [teamEntryMessage, setTeamEntryMessage] = useState<string | null>(null);
+  const [entryProblem, setEntryProblem] = useState<{ title: string; help: string } | null>(null);
+  const entryMessageRef = useRef<HTMLDivElement>(null);
+  // They stand above the list, and the button may be far down in it.
+  useEffect(() => {
+    if (entryProblem || teamEntryMessage)
+      entryMessageRef.current?.scrollIntoView({ block: "nearest" });
+  }, [entryProblem, teamEntryMessage]);
   const [unsupportedTeamDevice, setUnsupportedTeamDevice] = useState(false);
   const teamEntryProbe = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -466,9 +473,10 @@ export default function HomePage() {
         return "navigating" as const;
       } catch {
         entryNavigationRef.current = false;
-        setResumeStatus(
-          "Could not start a new setup attempt on this device. Ask your invigilator for help before rejoining."
-        );
+        setEntryProblem({
+          title: "Could not start a new setup attempt on this device.",
+          help: "Ask your invigilator for help before rejoining.",
+        });
         return "blocked" as const;
       }
     },
@@ -1048,12 +1056,24 @@ export default function HomePage() {
                 description="Use the device approved by your organizer to continue."
               />
             )}
-            {(unsupportedTeamDevice || teamEntryMessage) && (
-              <Banner
-                status="warning"
-                title="Team round compatibility"
-                description={teamEntryMessage ?? TEAM_PLATFORM_MESSAGE}
-              />
+            {(unsupportedTeamDevice || teamEntryMessage || entryProblem) && (
+              <VStack ref={entryMessageRef} gap={6}>
+                {entryProblem && (
+                  <Banner
+                    status="error"
+                    role="alert"
+                    title={entryProblem.title}
+                    description={entryProblem.help}
+                  />
+                )}
+                {(unsupportedTeamDevice || teamEntryMessage) && (
+                  <Banner
+                    status="warning"
+                    title="Team round compatibility"
+                    description={teamEntryMessage ?? TEAM_PLATFORM_MESSAGE}
+                  />
+                )}
+              </VStack>
             )}
             {prioritizeRecovery ? [recoveryPanel, contestsPanel] : [contestsPanel, recoveryPanel]}
           </DashboardColumns>

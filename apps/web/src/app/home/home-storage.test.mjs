@@ -641,7 +641,7 @@ test("entering at the bell resumes the attempt the candidate armed with", () => 
     crypto: { randomUUID: () => "attempt" },
     cancelWaitingUpdate() {},
     router: { push: (path) => calls.push(path) },
-    setResumeStatus: (message) => calls.push(message),
+    setEntryProblem: (problem) => problem && calls.push(problem.title),
   };
   const enter = new Function(...Object.keys(context), `${enterCode}; return openPreflight;`)(
     ...Object.values(context)
@@ -682,7 +682,7 @@ test("Enter owns one navigation and cannot reuse an old attempt when fresh persi
       crypto: { randomUUID: () => "fresh-attempt" },
       cancelWaitingUpdate() {},
       router: { push: (path) => calls.push(path) },
-      setResumeStatus: (message) => calls.push(message),
+      setEntryProblem: (problem) => problem && calls.push(problem.title),
     };
     const enter = new Function(...Object.keys(context), `${enterCode}; return openPreflight;`)(
       ...Object.values(context)
@@ -696,6 +696,15 @@ test("Enter owns one navigation and cannot reuse an old attempt when fresh persi
     assert.equal(context.entryNavigationRef.current, !deny);
     if (deny) assert.match(calls.at(-1), /Could not start a new setup attempt/);
   }
+});
+
+test("why a contest cannot be entered stands above the list, and comes into view", () => {
+  const above = source.slice(source.indexOf("<DashboardColumns"), source.indexOf("[contestsPanel,"));
+  assert.match(above, /ref=\{entryMessageRef\}[\s\S]*\{entryProblem && /);
+  const effect = source.match(/useEffect\(\(\) => \{[^}]*entryMessageRef[\s\S]*?\}, \[(.*?)\]\);/);
+  assert.match(effect[0], /scrollIntoView/);
+  // A new object for each press: the same sentence comes into view again.
+  assert.equal(effect[1], "entryProblem, teamEntryMessage");
 });
 
 function signOutHarness() {
