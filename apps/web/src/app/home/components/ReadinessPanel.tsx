@@ -4,7 +4,7 @@ import { memo, useState } from "react";
 import { Card } from "@astryxdesign/core/Card";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import { List, ListItem } from "@astryxdesign/core/List";
+import { ListItem } from "@astryxdesign/core/List";
 import { Button } from "@astryxdesign/core/Button";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
@@ -16,6 +16,7 @@ import { fixLabel, readinessFindings } from "./readiness-advisories";
 import { CHECK_KINDS } from "./readiness-blocking";
 import { deviceStateLabel, NOT_VERIFIED } from "./readiness-status";
 import type { ReadinessState, ReadinessStatus, ContestantReadinessContext } from "./types";
+import { NamedList } from "@/components/NamedList";
 
 const checks = [
   ["network", "Network connection"],
@@ -106,7 +107,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
 
         {attentionCount > 0 && (
           <VStack as="section" gap={2} aria-label="Checks needing attention">
-            <List density="compact" aria-label="Checks needing attention">
+            <NamedList density="compact" name="Checks needing attention">
               {fixes.map(({ key, kind, detail, contestDecides }) => (
                 <ReadinessItem
                   key={kind}
@@ -128,7 +129,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
                   onResolve={onResolve ? () => onResolve(key) : undefined}
                 />
               ))}
-            </List>
+            </NamedList>
           </VStack>
         )}
 
@@ -167,7 +168,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
         {warnings.length > 0 && (
           <VStack as="section" gap={2} aria-label="Policy warnings">
             <Text type="supporting">Warnings to review</Text>
-            <List density="compact" aria-label="Policy warnings">
+            <NamedList density="compact" name="Policy warnings">
               {warnings.map((check) => {
                 const label = readinessCheckCopy(check.kind).label;
                 // Only the checks with a row of their own have a guide.
@@ -199,7 +200,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
                   />
                 );
               })}
-            </List>
+            </NamedList>
           </VStack>
         )}
 
@@ -209,7 +210,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
               <StatusDot variant="warning" label="Advisory" />
               <Text type="supporting">Warnings to review: contest policy determines entry</Text>
             </HStack>
-            <List density="compact" aria-label="Advisory checks">
+            <NamedList density="compact" name="Advisory checks">
               {advisoryChecks.map(([key, label]) => (
                 <ReadinessItem
                   key={key}
@@ -219,7 +220,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
                   onResolve={onResolve ? () => onResolve(key) : undefined}
                 />
               ))}
-            </List>
+            </NamedList>
           </VStack>
         )}
 
@@ -228,7 +229,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
             <Text type="supporting">
               Not verified: review the contest’s required checks before entry
             </Text>
-            <List density="compact" aria-label="Unverified checks">
+            <NamedList density="compact" name="Unverified checks">
               {unavailableChecks.map(([key, label]) => (
                 <ReadinessItem
                   key={key}
@@ -238,7 +239,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
                   onResolve={onResolve ? () => onResolve(key) : undefined}
                 />
               ))}
-            </List>
+            </NamedList>
           </VStack>
         )}
 
@@ -248,11 +249,11 @@ export const ReadinessWidget = memo(function ReadinessWidget({
               <StatusDot variant="neutral" label="Checking" />
               <Text type="supporting">Checking</Text>
             </HStack>
-            <List density="compact" aria-label="Checks in progress">
+            <NamedList density="compact" name="Checks in progress">
               {pendingChecks.map(([key, label]) => (
                 <ReadinessItem key={key} label={label} status={readiness[key]} theme={theme} />
               ))}
-            </List>
+            </NamedList>
           </VStack>
         )}
 
@@ -268,11 +269,11 @@ export const ReadinessWidget = memo(function ReadinessWidget({
               </HStack>
             }
           >
-            <List density="compact" aria-label="Passed checks">
+            <NamedList density="compact" name="Passed checks">
               {passedChecks.map(([key, label]) => (
                 <ReadinessItem key={key} label={label} status={readiness[key]} theme={theme} />
               ))}
-            </List>
+            </NamedList>
           </Collapsible>
         )}
 

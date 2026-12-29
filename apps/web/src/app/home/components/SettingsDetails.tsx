@@ -8,7 +8,7 @@ import { Card } from "@astryxdesign/core/Card";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import { List, ListItem } from "@astryxdesign/core/List";
+import { ListItem } from "@astryxdesign/core/List";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { Token } from "@astryxdesign/core/Token";
 import { useAppVersion } from "@/lib/use-app-version";
@@ -20,6 +20,7 @@ import {
   releaseRestoreStatus,
 } from "@/lib/release-device-controls";
 import { DiscardKeyboardRecoveryDialog } from "@/components/DiscardKeyboardRecoveryDialog";
+import { NamedList } from "@/components/NamedList";
 import { deviceStateLabel } from "./readiness-status";
 import type { ReadinessState, SecurityLogLevel, TelemetryQueryState } from "./types";
 
@@ -261,7 +262,7 @@ const RestoreLockdownCard = memo(function RestoreLockdownCard({
                     }`
               }
             />
-            <List hasDividers aria-label="Settings not yet restored">
+            <NamedList hasDividers name="Settings not yet restored">
               {unrestored.items.map((item) => (
                 <ListItem
                   key={item.label + item.fix_command}
@@ -283,7 +284,7 @@ const RestoreLockdownCard = memo(function RestoreLockdownCard({
                   }
                 />
               ))}
-            </List>
+            </NamedList>
             <HStack>
               <Button
                 label={retrying ? "Retrying..." : "Try again"}
@@ -347,7 +348,7 @@ export function SettingsPermissions({
               microphone.
             </Text>
           </VStack>
-          <List hasDividers density="spacious" aria-label="Device access checks">
+          <NamedList hasDividers density="spacious" name="Device access checks">
             <PermissionLine
               label="Camera"
               status={readiness.camera}
@@ -368,7 +369,7 @@ export function SettingsPermissions({
                 </Text>
               }
             />
-          </List>
+          </NamedList>
         </VStack>
       </Card>
       <RestoreLockdownCard platform={platform} onSecurityEvent={onSecurityEvent} />
@@ -516,7 +517,7 @@ export function SettingsSecurity({
                 <Text style={wrapText}>{securityEnv?.display_server ?? unavailable}</Text>
               </MetadataListItem>
             </MetadataList>
-            <List hasDividers density="spacious" aria-label="Security environment results">
+            <NamedList hasDividers density="spacious" name="Security environment results">
               <SecurityInfoRow
                 label={isWindows ? "Debugger/injection profile" : "Startup injection check"}
                 value={
@@ -552,7 +553,7 @@ export function SettingsSecurity({
                 loading={securityBusy}
                 unavailableLabel={networkNotChecked ? "Not checked" : undefined}
               />
-            </List>
+            </NamedList>
           </VStack>
         </Card>
         <Card
@@ -587,7 +588,7 @@ export function SettingsSecurity({
               />
             </HStack>
             {!!processScan?.found.length && (
-              <List hasDividers density="balanced" aria-label="Restricted apps found">
+              <NamedList hasDividers density="balanced" name="Restricted apps found">
                 {processScan.found.map((name, i) => (
                   <ListItem
                     key={`${name}-${i}`}
@@ -595,7 +596,7 @@ export function SettingsSecurity({
                     label={<Text style={wrapText}>{name}</Text>}
                   />
                 ))}
-              </List>
+              </NamedList>
             )}
             <Text type="supporting">
               {processScan
@@ -637,7 +638,7 @@ export function SettingsAbout() {
         <MetadataList>
           <MetadataListItem label="App version">{version ?? "Not available"}</MetadataListItem>
         </MetadataList>
-        <List hasDividers density="spacious" aria-label="Policies and licenses">
+        <NamedList hasDividers density="spacious" name="Policies and licenses">
           {[
             {
               label: "Privacy Policy",
@@ -663,7 +664,7 @@ export function SettingsAbout() {
               style={{ paddingInline: 0 }}
             />
           ))}
-        </List>
+        </NamedList>
       </VStack>
     </Card>
   );

@@ -179,3 +179,24 @@ test("a verdict is as large as the text around it, in the same font", () => {
         assert.match(badge.props.style.animation, /^verdict-reveal/);
     }
 });
+
+test("a list with a name says it to a screen reader", () => {
+  const page = livePage();
+  const { NamedList } = page.load("components/NamedList.tsx");
+  page.draw(page.jsx(NamedList, { name: "Passed checks", density: "compact", children: "x" }));
+  const list = page.nodes().find((one) => one.type === "List");
+  assert.equal(list.props.density, "compact");
+  assert.equal(list.props.name, undefined);
+  const written = [];
+  list.props.ref({ setAttribute: (...pair) => written.push(pair) });
+  list.props.ref(null);
+  assert.deepEqual(written, [["aria-label", "Passed checks"]]);
+});
+
+test("no screen gives its name to the library's list, which would lose it", () => {
+  const src = new URL("../", import.meta.url);
+  const lost = readdirSync(src, { recursive: true })
+    .filter((file) => file.endsWith(".tsx"))
+    .filter((file) => /<List\b[^>]*aria-label/.test(readFileSync(new URL(file, src), "utf8")));
+  assert.deepEqual(lost, []);
+});

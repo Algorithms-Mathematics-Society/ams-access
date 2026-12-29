@@ -6,7 +6,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
-import { List, ListItem } from "@astryxdesign/core/List";
+import { ListItem } from "@astryxdesign/core/List";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
@@ -17,6 +17,7 @@ import { fixLabel, type ReadinessFix } from "./readiness-advisories";
 import { deviceStateLabel } from "./readiness-status";
 import type { ReadinessState, ReadinessStatus, TelemetryQueryState } from "./types";
 import { readinessCheckCopy } from "./utils";
+import { NamedList } from "@/components/NamedList";
 
 const foundProblem = (status: ReadinessStatus | "unknown") =>
   status === "fail" || status === "warn";
@@ -335,7 +336,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
           <Heading level={4} accessibilityLevel={2} id="device-checks-heading">
             Setup checks
           </Heading>
-          <List hasDividers density="spacious" aria-label="Device setup checks">
+          <NamedList hasDividers density="spacious" name="Device setup checks">
             {rows.map((row) => (
               <ListItem
                 key={row.kind}
@@ -359,7 +360,7 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel({
                 }
               />
             ))}
-          </List>
+          </NamedList>
         </VStack>
         <VStack gap={6} style={{ flex: "2 1 calc(var(--spacing-10) * 8)", minWidth: 0 }}>
           <Card padding={6} style={cardStyle} aria-labelledby="device-environment-heading">
