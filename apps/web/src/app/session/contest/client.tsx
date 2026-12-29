@@ -3547,7 +3547,8 @@ export default function ContestPageClient() {
   // candidate inside the locked-down shell. Every step is failure-tolerant.
   async function runExitTeardown(
     preserveSession = false,
-    startedExitPhoto?: Promise<void>
+    startedExitPhoto?: Promise<void>,
+    ended?: string
   ): Promise<boolean> {
     // The sitting ends here, before anything is released: a detector that
     // fires during or after the release must not flag a finished candidate.
@@ -3578,7 +3579,7 @@ export default function ContestPageClient() {
         if (participant)
           localStorage.setItem(
             finishedContestKey(participant, stored.contest_id),
-            JSON.stringify({ id: stored.id, confirmed_at: Date.now() })
+            JSON.stringify({ id: stored.id, confirmed_at: Date.now(), ended })
           );
       }
     } catch {
@@ -3832,7 +3833,7 @@ export default function ContestPageClient() {
         "The latest draft could not be saved on this device. Previously acknowledged submissions are separate from draft saves."
       );
     try {
-      await runExitTeardown(!settled);
+      await runExitTeardown(!settled, undefined, view);
     } finally {
       // Keep the workspace locked, but allow an explicit bounded finish retry.
       // An unconfirmed request must retain Home's Resume recovery record.

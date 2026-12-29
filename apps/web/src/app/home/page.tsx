@@ -12,7 +12,7 @@ import { useTheme } from "@/lib/theme";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { supportsTeamDesktopWebView, TEAM_PLATFORM_MESSAGE } from "@/lib/team-platform";
 import { probeTeamRound, TEAM_WRONG_CONTEST_MESSAGE } from "@/lib/team-lobby";
-import { STORAGE_KEYS, finishedContestKey } from "@/constants/storage-keys";
+import { STORAGE_KEYS, closedWithContest, finishedContestKey } from "@/constants/storage-keys";
 import {
   authGeneration,
   currentParticipantUid,
@@ -386,11 +386,14 @@ export default function HomePage() {
     const participant = identityHydrated ? currentParticipantUid() : null;
     if (!participant) return contests;
     try {
-      return contests.map((contest) =>
-        !contest.is_practice && localStorage.getItem(finishedContestKey(participant, contest.id))
-          ? { ...contest, session_finished: true }
-          : contest
-      );
+      return contests.map((contest) => {
+        const mark = contest.is_practice
+          ? null
+          : localStorage.getItem(finishedContestKey(participant, contest.id));
+        return mark
+          ? { ...contest, session_finished: true, session_closed: closedWithContest(mark) }
+          : contest;
+      });
     } catch {
       return contests;
     }

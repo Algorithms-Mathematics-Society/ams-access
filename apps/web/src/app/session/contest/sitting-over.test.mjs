@@ -5,6 +5,12 @@ import { roomSource } from "./room-source.mjs";
 // the receipt's state.
 // C-05: while the sitting is on, one incident makes one server-bound record.
 import test from "node:test";
+import {
+  STORAGE_KEYS,
+  closedWithContest,
+  finishedContestKey,
+} from "../../../constants/storage-keys.ts";
+import { finishReceiptView } from "./contest-confidence.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -483,6 +489,60 @@ test("the exit teardown ends the sitting before it releases the camera or the de
     "camera:over=true",
     "release:over=true",
   ]);
+});
+
+test("the finished mark for Home says how the session ended", async () => {
+  // As the finish answers it, through to what Home reads.
+  for (const [receipt, ended, closed] of [
+    [{ confirmed: true }, "submitted", false],
+    [{ closedByServer: true }, "closed", true],
+    [{ terminated: true }, "terminated", false],
+  ]) {
+    const { view, settled } = finishReceiptView(receipt);
+    const active = JSON.stringify({ id: "session-1", contest_id: "contest" });
+    const store = new Map([["active", active]]);
+    const runExitTeardown = run(
+      findFunction("runExitTeardown"),
+      {
+        sittingOverRef: { current: true },
+        setViolationSession() {},
+        setNativeStreamSession() {},
+        endNativeWatchers: async () => {},
+        window: {},
+        clearSetupHandoff() {},
+        sessionStorage: {},
+        readStoredSession: () => JSON.parse(active),
+        sessionId: "session-1",
+        ACTIVE_SESSION_KEY: "active",
+        STORAGE_KEYS,
+        finishedContestKey,
+        currentParticipantUid: () => "asha",
+        localStorage: {
+          getItem: (key) => store.get(key) ?? null,
+          setItem: (key, value) => store.set(key, value),
+          removeItem: (key) => store.delete(key),
+        },
+        exitPhotoRef: { current: async () => {} },
+        cameraClosedRef: { current: false },
+        cameraSession: { release() {} },
+        cameraStreamRef: { current: null },
+        setCameraStream() {},
+        releaseDeviceControls: async () => ({ outcome: "confirmed" }),
+        releaseRestoreStatus: () => null,
+        setRestoreStatus() {},
+      },
+      "return runExitTeardown;"
+    );
+    await runExitTeardown(!settled, undefined, view);
+    const mark = store.get(finishedContestKey("asha", "contest"));
+    assert.equal(JSON.parse(mark).id, "session-1");
+    assert.equal(JSON.parse(mark).ended, ended);
+    assert.equal(closedWithContest(mark), closed);
+  }
+  assert.match(findFunction("handleSubmitConfirmed"), /runExitTeardown\(!settled, undefined, view\)/);
+  // The marks of 6.3.0 and older do not say it, and a damaged one says nothing.
+  for (const mark of ['{"id":"s","confirmed_at":1}', "{}", "null", "x", ""])
+    assert.equal(closedWithContest(mark), false, mark);
 });
 
 test("finishing stops native recording only after the device is released, confirmed or not", () => {

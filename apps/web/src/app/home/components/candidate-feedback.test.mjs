@@ -201,6 +201,61 @@ test("a finished graded contest opens submissions, while a finished practice con
   assert.deepEqual(paths, ["/results?contestId=live"]);
   assert.deepEqual(entries, ["live"]);
 });
+/** What the card of a graded contest offers in this phase. */
+function gradedCard(phase, contest) {
+  const live = phase === "live";
+  const { ActiveContestCard } = component("./ContestCards.tsx", {
+    react: {
+      memo: (fn) => fn,
+      useState: (value) => [typeof value === "function" ? value() : value, () => {}],
+      useMemo: (compute) => compute(),
+      useRef: (value) => ({ current: value }),
+      useEffect() {},
+    },
+    "next/navigation": { useRouter: () => ({ push() {} }) },
+    "@/lib/proctor-api": { serverNow: () => 0 },
+    "@/lib/date-time-format": { dateTimeFormatter: () => ({ format: () => "1 June" }) },
+    "./utils": {
+      getContestEntryState: () => ({
+        phase,
+        canEnter: live,
+        ctaLabel: live ? "Enter Contest" : "Ended",
+        statusLabel: phase.toUpperCase(),
+        sessionType: "resume",
+      }),
+      formatDurationUntil: () => "1 hour",
+    },
+  });
+  const entries = [];
+  const shown = nodes(
+    ActiveContestCard({
+      c: { id: "c", title: "Algorithms", ...contest },
+      onPreflight: async (...entry) => entries.push(entry),
+    })
+  );
+  const buttons = shown.filter((node) => node.type === "Button").map((node) => node.props);
+  return { entries, buttons, status: shown.find((node) => node.type === "Token").props.label };
+}
+
+test("a session the server closed is finished only while its contest is over", () => {
+  const closed = { session_finished: true, session_closed: true };
+  const over = gradedCard("ended", closed);
+  assert.equal(over.status, "Finished");
+  assert.deepEqual(
+    over.buttons.map(({ label }) => label),
+    ["View my submissions"]
+  );
+  // The organizer added time: the server goes on with this session, without approval.
+  const extended = gradedCard("live", closed);
+  assert.equal(extended.status, "LIVE");
+  assert.deepEqual(
+    extended.buttons.map(({ label, isDisabled }) => [label, isDisabled]),
+    [["Enter Contest", false]]
+  );
+  extended.buttons[0].onClick();
+  assert.deepEqual(extended.entries, [["c", "resume"]]);
+});
+
 test("readiness rows expose actual outcome visibly, not only in aria labels", () => {
   const { ReadinessItem } = component("./ReadinessPanel.tsx", {
     "./readiness-advisories": { fixLabel },

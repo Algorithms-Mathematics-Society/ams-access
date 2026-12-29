@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { approvalMessage, STORAGE_FULL_NOTE } from "./components/approval-feedback.ts";
-import { finishedContestKey } from "../../constants/storage-keys.ts";
+import { closedWithContest, finishedContestKey } from "../../constants/storage-keys.ts";
 import { endParticipantSession } from "../../lib/participant-exit.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8").replaceAll(
   "\r\n",
@@ -97,6 +97,45 @@ test("a superseded account refresh stops receipt reads even if its last lookup r
   assert.deepEqual(h.reads, ["finished"]);
   assert.deepEqual(h.applied, []);
   assert.equal(h.receipts.has(h.key("finished")), true);
+});
+test("Home hands the finished mark on, and how the session ended", () => {
+  const from = source.indexOf("  const contestsWithFinishStatus = useMemo(");
+  const code = ts.transpileModule(
+    source.slice(from, source.indexOf("\n  const [teamEntryMessage", from)),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
+  ).outputText;
+  const marks = {
+    "of-6.3.0": '{"id":"a","confirmed_at":1}',
+    submitted: '{"id":"b","confirmed_at":1,"ended":"submitted"}',
+    closed: '{"id":"c","confirmed_at":1,"ended":"closed"}',
+    practice: '{"id":"d","confirmed_at":1,"ended":"closed"}',
+  };
+  const contests = [...Object.keys(marks), "new"].map((id) => ({
+    id,
+    is_practice: id === "practice",
+  }));
+  const context = {
+    useMemo: (compute) => compute(),
+    identityHydrated: true,
+    currentParticipantUid: () => "asha",
+    contests,
+    closedWithContest,
+    finishedContestKey: (_who, id) => id,
+    localStorage: { getItem: (id) => marks[id] ?? null },
+  };
+  const result = new Function(...Object.keys(context), `${code}; return contestsWithFinishStatus;`)(
+    ...Object.values(context)
+  );
+  assert.deepEqual(
+    result.map((one) => [one.id, one.session_finished, one.session_closed]),
+    [
+      ["of-6.3.0", true, false],
+      ["submitted", true, false],
+      ["closed", true, true],
+      ["practice", undefined, undefined],
+      ["new", undefined, undefined],
+    ]
+  );
 });
 const start = source.lastIndexOf(
   "  useEffect(() => {",

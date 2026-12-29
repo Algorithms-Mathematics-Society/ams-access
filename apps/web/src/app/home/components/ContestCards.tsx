@@ -68,10 +68,11 @@ export const ActiveContestCard = memo(
     }
 
     const entryState = useMemo(() => getContestEntryState(c, now), [c, now]);
+    // A session that the server closed goes on when the contest gets more time.
     const finished =
       c.session_finished === true &&
       !c.is_practice &&
-      (entryState.phase === "live" || entryState.phase === "ended");
+      (entryState.phase === "ended" || (entryState.phase === "live" && !c.session_closed));
     const canEnter = entryState.canEnter && !finished;
 
     // Preserve organizer-facing release timing on Home. The results page
