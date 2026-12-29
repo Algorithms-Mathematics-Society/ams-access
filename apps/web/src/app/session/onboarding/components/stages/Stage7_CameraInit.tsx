@@ -17,7 +17,11 @@ import { readinessAction } from "../../readiness-action";
 import { PASS_PAUSE_MS } from "../../setup-pace";
 import { useWaiverWatch } from "../../use-waiver-watch";
 import { useCameraDevices } from "@/lib/use-camera-devices";
-import { isSavedCameraUnavailable, missingCameraGuidance } from "@/lib/camera-selection";
+import {
+  isSavedCameraUnavailable,
+  isWantedCameraListed,
+  missingCameraGuidance,
+} from "@/lib/camera-selection";
 
 export function Stage7_CameraInit({
   onPass,
@@ -194,6 +198,26 @@ export function Stage7_CameraInit({
   useEffect(() => {
     if (phase === "fail") revealFailure(failureRef.current);
   }, [phase, stopped]);
+  // A camera that was missing is connected now: opened without a click.
+  const cameraListed = isWantedCameraListed(
+    preferredCamera || null,
+    cameraDevices.status,
+    cameraDevices.devices.map((device) => device.deviceId)
+  );
+  const wasMissingRef = useRef(false);
+  useEffect(() => {
+    const missing = phase === "fail" && errorCode === "missing";
+    if (missing && cameraListed && wasMissingRef.current) {
+      generationRef.current += 1;
+      completedRef.current = true;
+      setPhase("checking");
+      setError(null);
+      setRetryKey((key) => key + 1);
+    }
+    // No answer from the list changes nothing.
+    if (!missing) wasMissingRef.current = false;
+    else if (cameraListed !== null) wasMissingRef.current = !cameraListed;
+  }, [phase, errorCode, cameraListed]);
   const selectableCameraDevices = cameraDevices.devices.filter((device) => device.deviceId);
   const cameraIdentitiesHidden =
     cameraDevices.status === "available" &&

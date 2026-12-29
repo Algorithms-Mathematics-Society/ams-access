@@ -220,7 +220,10 @@ function step(stage, state, policy) {
     "@/lib/use-camera-devices": {
       useCameraDevices: () => ({ state: { devices: [], status: "empty" }, refresh() {} }),
     },
-    "@/lib/camera-selection": { isSavedCameraUnavailable: () => false },
+    "@/lib/camera-selection": {
+      isSavedCameraUnavailable: () => false,
+      isWantedCameraListed: () => null,
+    },
     "../../readiness-action": { readinessAction },
     "../../display-check": { displayObservation, screenHint },
     "../../use-waiver-watch": {

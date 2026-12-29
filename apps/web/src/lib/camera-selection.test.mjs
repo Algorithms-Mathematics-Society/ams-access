@@ -5,6 +5,7 @@ import {
   CAMERA_PREFERENCE_KEY,
   LEGACY_CAMERA_PREFERENCE_KEY,
   isSavedCameraUnavailable,
+  isWantedCameraListed,
   missingCameraGuidance,
 } from "./camera-selection.ts";
 
@@ -112,4 +113,16 @@ test("missing-camera guidance identifies an unavailable exact choice", () => {
   assert.match(missingCameraGuidance(true), /selected camera is unavailable/i);
   assert.match(missingCameraGuidance(true), /choose another camera/i);
   assert.doesNotMatch(missingCameraGuidance(false), /selected camera/i);
+});
+
+test("the camera that setup waits for counts as there only when it can be opened", () => {
+  const listed = isWantedCameraListed;
+  assert.equal(listed(null, "empty", []), false);
+  assert.equal(listed(null, "available", ["usb"]), true);
+  assert.equal(listed(null, "available", [""]), true, "its name may still be hidden");
+  assert.equal(listed("usb", "available", ["built-in"]), false, "another one is no help");
+  assert.equal(listed("usb", "available", ["built-in", "usb"]), true);
+  assert.equal(listed("usb", "available", [""]), null);
+  assert.equal(listed(null, "loading", []), null);
+  assert.equal(listed(null, "unavailable", []), null);
 });

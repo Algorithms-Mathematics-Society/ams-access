@@ -200,7 +200,10 @@ function step(state, props = {}, cameras = "empty") {
     "@/lib/use-camera-devices": {
       useCameraDevices: () => ({ state: { devices: [], status: cameras }, refresh() {} }),
     },
-    "@/lib/camera-selection": { isSavedCameraUnavailable: () => false },
+    "@/lib/camera-selection": {
+      isSavedCameraUnavailable: () => false,
+      isWantedCameraListed: () => null,
+    },
     "../../readiness-action": { readinessAction },
     "../../use-waiver-watch": { useWaiverWatch() {} },
   };
@@ -379,6 +382,29 @@ function effectWith(file, name) {
     watched: watched.elements.map((element) => element.getText(tree)),
   };
 }
+
+test("a camera that is plugged in at a missing camera is opened without a click", () => {
+  const { effect, watched } = effectWith("./Stage7_CameraInit.tsx", "setRetryKey");
+  assert.deepEqual(watched, ["phase", "errorCode", "cameraListed"]);
+  /** Each visit: phase, reason, and what the list of cameras says. */
+  const opened = (...visits) => {
+    const refs = { wasMissingRef: false, generationRef: 0, completedRef: false };
+    for (const name in refs) refs[name] = { current: refs[name] };
+    let count = 0;
+    for (const [phase, errorCode, cameraListed] of visits) {
+      const scope = { ...refs, phase, errorCode, cameraListed, setPhase() {}, setError() {} };
+      scope.setRetryKey = (next) => (count = next(count));
+      new Function(...Object.keys(scope), `(${effect})()`)(...Object.values(scope));
+    }
+    return count;
+  };
+  const fail = (listed, reason = "missing") => ["fail", reason, listed];
+  assert.equal(opened(fail(null), fail(false), fail(null), fail(true)), 1);
+  assert.equal(opened(fail(false), fail(true), fail(true), fail(null), fail(true)), 1, "once");
+  assert.equal(opened(fail(true)), 0, "a listed camera that is not found needs the button");
+  assert.equal(opened(fail(false, "busy"), fail(true, "busy")), 0);
+  assert.equal(opened(fail(false), ["checking", "missing", false], fail(true)), 0);
+});
 
 test("while the names of the cameras are hidden, the list says when they appear", () => {
   const text = readFileSync(new URL("./Stage7_CameraInit.tsx", import.meta.url), "utf8");
