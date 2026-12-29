@@ -7,7 +7,14 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { Text } from "@astryxdesign/core/Text";
 import { useEffect, useRef, useState } from "react";
 import type { FaceReviewContext } from "../../face-review";
-import { lumaStats, decideCapture, settlingMessage } from "../../face-frame";
+import {
+  BLACK_AFTER_MS,
+  blackPictureAdvice,
+  decideCapture,
+  lumaStats,
+  settlingMessage,
+  showsBlack,
+} from "../../face-frame";
 import { watchScanCamera } from "../../face-camera-watch";
 import { faceQuality, insideGuide, moveIntoGuide } from "../../face-position";
 import { cameraSession } from "@/lib/camera-session";
@@ -37,6 +44,8 @@ const WHY_STOPPED: Record<string, string> = {
   camera_unavailable: "The camera is not working. Try again",
   camera_acquisition_failed: "The camera is not working. Try again",
   preview_failed: "The camera is not working. Try again",
+  black_picture:
+    "The picture is black. Open the lens cover, press the camera key, or turn on a light. Then try again",
   scan_deadline: "No clear picture of your face was taken. Move into better light and try again",
 };
 
@@ -130,6 +139,8 @@ function FaceCalibrationAttempt({
   const poseRef = useRef({ yaw: 0, pitch: 0, roll: 0 });
   /** What a face outside the guide has to do; null when no face was found. */
   const outsideRef = useRef<string | null>(null);
+  /** Since when the picture is black; null while there is something in it. */
+  const blackSinceRef = useRef<number | null>(null);
   const lastDetectMs = useRef(0);
   const holdMsRef = useRef(0);
   const facePresentRef = useRef(false);
@@ -199,6 +210,8 @@ function FaceCalibrationAttempt({
   // nothing on screen to say the camera itself is the problem.
   const { state: cameraDevices } = useCameraDevices();
   const cameras = cameraDevices.devices.filter((device) => device.deviceId);
+  const severalCamerasRef = useRef(false);
+  severalCamerasRef.current = cameras.length > 1;
   const [chosenCamera, setChosenCamera] = useState(
     () => cameraSession.preferredVideoDevice() ?? ""
   );
@@ -483,7 +496,8 @@ function FaceCalibrationAttempt({
     setReviewAvailable(true);
     setScanState("blocked");
     setStageBlocked(true);
-    setStopReason(reason);
+    const black = reason === "scan_deadline" && blackSinceRef.current !== null;
+    setStopReason(black ? "black_picture" : reason);
     // The scan is over: nothing on the preview may look tracked any more.
     setFacePresent(false);
     setQualityOk(false);
@@ -732,6 +746,9 @@ function FaceCalibrationAttempt({
 
           detectionErrorsRef.current = 0;
           const detection = res[0];
+          const black = !detection && showsBlack(dctx, sourceWidth, sourceHeight);
+          blackSinceRef.current = black ? (blackSinceRef.current ?? performance.now()) : null;
+          const blackFor = black ? performance.now() - blackSinceRef.current! : 0;
 
           if (detection?.topLeft && detection?.bottomRight) {
             const [x1, y1] = detection.topLeft;
@@ -780,7 +797,9 @@ function FaceCalibrationAttempt({
           const ok = quality.ok;
           const hint = facePresentRef.current
             ? quality.hint
-            : (outsideRef.current ?? "Please come back into frame");
+            : blackFor >= BLACK_AFTER_MS
+              ? blackPictureAdvice(severalCamerasRef.current)
+              : (outsideRef.current ?? "Please come back into frame");
           qualityOkRef.current = facePresentRef.current && ok;
           const nextPoseLabel = facePresentRef.current ? getPoseLabel(poseRef.current) : "SCANNING";
 

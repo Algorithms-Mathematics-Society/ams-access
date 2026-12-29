@@ -283,7 +283,7 @@ test("rendered camera stays unobscured while detector loads or needs review", ()
 });
 
 /** What the step's own stop does for a reason: the state it sets, what it logs. */
-function stopFor(reason) {
+function stopFor(reason, black = false) {
   const from = source.indexOf("function makeReviewAvailable(");
   const body = source.slice(from, source.indexOf("\n  }\n", from) + 4);
   const state = {};
@@ -293,6 +293,7 @@ function stopFor(reason) {
     fallbackStartedRef: { current: false },
     clearAttemptTimers() {},
     reviewReasonRef: {},
+    blackSinceRef: { current: black ? 1 : null },
     invoke: async (_command, event) => logged.push([event.kind, event.detail]),
     reviewContext: () => ({}),
   };
@@ -304,14 +305,14 @@ function stopFor(reason) {
   )(1, reason);
   return { state, logged };
 }
-function stoppedSays(reason, why) {
+function stoppedSays(reason, why, black) {
   // What was on the screen when it stopped must not stay beside the message.
   const leftover = {
     guidance: "Please come back into frame",
     runtimeNote: "Detector inference failed: fixture",
     captureRejections: 5,
   };
-  const { state, logged } = stopFor(reason);
+  const { state, logged } = stopFor(reason, black);
   assert.deepEqual(logged, [["face_detection_fallback", reason]]);
   const parts = step({ ...leftover, ...state });
   const alert = parts.findIndex((part) => part.props?.role === "alert");
@@ -346,6 +347,15 @@ test("a scan that ran its time without a clear picture does not blame the detect
     "scan_deadline",
     "No clear picture of your face was taken. Move into better light and try again"
   );
+});
+
+test("a scan that saw only black until its end says that, and a broken camera stays one", () => {
+  stoppedSays(
+    "scan_deadline",
+    "The picture is black. Open the lens cover, press the camera key, or turn on a light. Then try again",
+    true
+  );
+  stoppedSays("preview_failed", "The camera is not working. Try again", true);
 });
 
 test("these are all the reasons a scan stops for", () => {

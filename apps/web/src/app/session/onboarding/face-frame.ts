@@ -77,6 +77,35 @@ export function lumaStats(rgba: ArrayLike<number>): FrameStats {
   };
 }
 
+/** Nothing but black, or the faint noise of a covered lens. A dark room in the
+ * light of a screen has more in it than this. */
+export function isBlackPicture(stats: FrameStats): boolean {
+  return stats.meanLuma < 12 && stats.stdDev < 4;
+}
+
+/** The same for what is drawn on a canvas. Pixels that cannot be read say nothing. */
+export function showsBlack(
+  context: Pick<CanvasRenderingContext2D, "getImageData">,
+  width: number,
+  height: number
+): boolean {
+  try {
+    return isBlackPicture(lumaStats(context.getImageData(0, 0, width, height).data));
+  } catch {
+    return false;
+  }
+}
+
+/** A picture is black for a moment while a camera starts. */
+export const BLACK_AFTER_MS = 3000;
+
+export function blackPictureAdvice(severalCameras: boolean): string {
+  const ways = severalCameras
+    ? "turn on a light, or choose another camera"
+    : "or turn on a light";
+  return `The picture is black. Open the lens cover, press the camera key, ${ways}.`;
+}
+
 export type CaptureAction =
   /** Good enough to submit. */
   | { action: "send" }

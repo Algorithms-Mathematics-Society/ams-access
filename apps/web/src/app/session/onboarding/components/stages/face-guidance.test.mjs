@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import * as position from "../../face-position.ts";
+import * as frame from "../../face-frame.ts";
 
 const source = readFileSync(new URL("./Stage8_FaceCalibration.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile("s.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -22,9 +23,16 @@ const code = ts.transpileModule(
 
 /** One running scan. Each look gets a box in pixels of the 128 x 128 picture. */
 function scan() {
+  const clock = { now: 0 };
   const shown = {};
   const ref = (current) => ({ current });
   let box = null;
+  let picture = { luma: 120 };
+  // Every second pixel is brighter by `spread`: noise, or things in a dark room.
+  const pixels = () =>
+    Uint8ClampedArray.from({ length: 64 * 4 }, (_, i) =>
+      i % 4 === 3 ? 255 : picture.luma + ((i >> 2) % 2) * (picture.spread ?? 0)
+    );
   const detector = {
     estimateFaces: async () =>
       box ? [{ topLeft: box.slice(0, 2), bottomRight: box.slice(2), landmarks: [] }] : [],
@@ -32,8 +40,12 @@ function scan() {
   const captured = [];
   const scope = {
     ...position,
+    ...frame,
+    performance: { now: () => clock.now },
+    blackSinceRef: ref(null),
+    severalCamerasRef: ref(false),
     detectorRef: ref(detector),
-    detectCanvasRef: ref({ getContext: () => ({ drawImage() {} }) }),
+    detectCanvasRef: ref({ getContext: () => ({ drawImage() {}, getImageData: () => ({ data: pixels() }) }) }),
     detectionBusyRef: ref(false),
     fallbackStartedRef: ref(false),
     inferenceRef: ref(null),
@@ -69,8 +81,10 @@ function scan() {
     scope,
     shown,
     captured,
-    async look(next) {
+    async look(next, shows = picture) {
       box = next;
+      picture = shows;
+      clock.now += 250;
       run({});
       for (let i = 0; i < 20; i++) await Promise.resolve();
       return { shown, held: scope.holdMsRef.current };
@@ -113,4 +127,54 @@ test("a face that left during a capture is told so when the capture ends", async
   shown.guidance = "Adjusting to the light. Hold still";
   await look(null);
   assert.equal(shown.guidance, "Please come back into frame");
+});
+
+const BLACK =
+  "The picture is black. Open the lens cover, press the camera key, or turn on a light.";
+async function looks(it, seconds, picture, box = null) {
+  for (let i = 0; i < seconds * 4; i++) await it.look(box, picture);
+  return it.shown.guidance;
+}
+
+test("a black picture says what to do about it, and stops saying it in the light", async () => {
+  for (const covered of [{ luma: 0 }, { luma: 5, spread: 6 }]) {
+    const it = scan();
+    assert.equal(await looks(it, 2, covered), "Please come back into frame", "the camera may start");
+    assert.equal(await looks(it, 2, covered), BLACK);
+    assert.equal(await looks(it, 0.25, { luma: 90, spread: 40 }), "Please come back into frame");
+    assert.equal(await looks(it, 2, covered), "Please come back into frame", "counted from anew");
+    assert.equal(await looks(it, 2, covered), BLACK);
+    assert.equal(await looks(it, 0.25, { luma: 90 }, [42, 30, 86, 94]), "Hold still...");
+  }
+});
+
+test("another camera is offered when there is one", async () => {
+  const it = scan();
+  it.scope.severalCamerasRef.current = true;
+  assert.equal(
+    await looks(it, 4, { luma: 0 }),
+    "The picture is black. Open the lens cover, press the camera key, turn on a light, or choose another camera."
+  );
+});
+
+test("a dark room is not a covered camera", async () => {
+  for (const room of [
+    { luma: 8, spread: 14 },
+    { luma: 16, spread: 2 },
+  ])
+    assert.equal(await looks(scan(), 10, room), "Please come back into frame");
+  const face = scan();
+  assert.equal(await looks(face, 1, { luma: 3 }, [42, 30, 86, 94]), "Hold still...");
+});
+
+test("pixels that cannot be read change nothing", async () => {
+  const it = scan();
+  const refused = () => {
+    throw new DOMException("tainted", "SecurityError");
+  };
+  it.scope.detectCanvasRef.current = {
+    getContext: () => ({ drawImage() {}, getImageData: refused }),
+  };
+  assert.equal(await looks(it, 5, { luma: 0 }), "Please come back into frame");
+  assert.equal(it.scope.detectionErrorsRef.current, 0);
 });
