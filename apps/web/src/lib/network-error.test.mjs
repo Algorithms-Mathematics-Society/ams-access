@@ -90,3 +90,31 @@ test("an answer that is not the server's sends the student to this computer's ne
   assert.match(message, /did not come from the exam server.*connected to the network/);
   assert.equal(diagnostic, "api.amsaccess.com · BAD_RESPONSE");
 });
+
+// An old lab computer with an empty clock battery starts in 2015. No secure connection
+// works then: the server's certificate is "not yet valid".
+const at = (now, built = "2026-12-30") => ({ now: Date.parse(now), built });
+const says = (code, clock) => describeUnreachable({ code, apiBase: "https://x.test" }, clock).message;
+
+test("a date before this app was built is wrong for certain, and is named", () => {
+  assert.match(
+    says("UNREACHABLE", at("2015-01-01T12:00:00")),
+    /^This computer's date is wrong: it says .*1.*2015\. Set the date and time/
+  );
+});
+
+test("a date that can be right is never blamed", () => {
+  const usual = says("UNREACHABLE", at("2027-02-01T12:00:00Z"));
+  assert.match(usual, /cannot reach the exam server/i);
+  // The day of the build, in the zone where it begins last, and years later.
+  for (const now of ["2026-12-30T00:00:00Z", "2030-01-01T00:00:00Z"])
+    assert.equal(says("UNREACHABLE", at(now)), usual, now);
+  // A build that does not know its own day.
+  for (const built of [undefined, ""])
+    assert.equal(says("UNREACHABLE", { now: 0, built }), usual);
+});
+
+test("an answer or a slow server is not the fault of the date", () => {
+  for (const code of ["TIMEOUT", "BAD_RESPONSE"])
+    assert.equal(says(code, at("2015-01-01T12:00:00")), says(code, at("2027-02-01T12:00:00Z")));
+});

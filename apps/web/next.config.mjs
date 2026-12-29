@@ -16,10 +16,14 @@ const APP_VERSION = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8")
 ).version;
 
+// The day of this build (UTC). A computer whose date lies before it has a wrong date,
+// see src/lib/network-error.ts. Only the day, so that builds of one day are the same.
+const BUILD_DATE = new Date().toISOString().slice(0, 10);
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: "export",
-  env: { NEXT_PUBLIC_APP_VERSION: APP_VERSION },
+  env: { NEXT_PUBLIC_APP_VERSION: APP_VERSION, NEXT_PUBLIC_BUILD_DATE: BUILD_DATE },
   experimental: {
     // Our custom chunk splitting disables this memory-saving worker by default.
     webpackBuildWorker: true,
