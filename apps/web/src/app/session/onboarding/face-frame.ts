@@ -133,3 +133,18 @@ export function settlingMessage(reason: "settling" | "too_dark"): string {
     ? "It's quite dark: try turning on a light"
     : "Adjusting to the light. Hold still";
 }
+
+const REFUSED: Record<string, string> = {
+  image_too_dark: "The picture is too dark. Turn on a light or face a window.",
+  image_overexposed: "The picture is too bright. Turn away from the strong light.",
+  blank_or_uniform_image: "Your face is not clear in the picture. Move into better light.",
+  center_region_uniform: "Your face is not clear in the picture. Move into better light.",
+  no_structured_face_region: "Your face is not clear in the picture. Move into better light.",
+};
+
+/** What a refused picture means for the person. The code itself is in the event for staff. */
+export function refusedPictureAdvice(code: string): string {
+  return Object.hasOwn(REFUSED, code)
+    ? REFUSED[code]
+    : "The picture could not be checked. Hold still for the next one.";
+}

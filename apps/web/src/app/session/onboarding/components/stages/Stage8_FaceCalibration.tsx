@@ -12,6 +12,7 @@ import {
   blackPictureAdvice,
   decideCapture,
   lumaStats,
+  refusedPictureAdvice,
   settlingMessage,
   showsBlack,
 } from "../../face-frame";
@@ -361,7 +362,7 @@ function FaceCalibrationAttempt({
                 const reason = result?.rejection_reason ?? "save_failed";
                 setCaptureRejections((n) => n + 1);
                 if (!fallbackStartedRef.current)
-                  resetCaptureAttempt(`Capture rejected: ${reason.replace(/_/g, " ")}`);
+                  resetCaptureAttempt(refusedPictureAdvice(reason));
                 return; // do not advance stage
               }
               captureAccepted = true;
@@ -374,14 +375,8 @@ function FaceCalibrationAttempt({
           }
         } catch (error) {
           if (!owns(generation) || fallbackStartedRef.current) return;
-          const message =
-            error instanceof Error
-              ? error.message
-              : typeof error === "string"
-                ? error
-                : "capture_validation_failed";
           setCaptureRejections((n) => n + 1);
-          resetCaptureAttempt(`Capture validation failed: ${message}`, "Capture failed: try again");
+          resetCaptureAttempt(refusedPictureAdvice(String(error)), "Capture failed: try again");
           return;
         }
       }
@@ -391,7 +386,7 @@ function FaceCalibrationAttempt({
     if (!captureAccepted) {
       if (fallbackStartedRef.current) return;
       setCaptureRejections((n) => n + 1);
-      resetCaptureAttempt("Capture could not be validated.", "Capture failed: try again");
+      resetCaptureAttempt(refusedPictureAdvice(""), "Capture failed: try again");
       return;
     }
 
@@ -869,11 +864,7 @@ function FaceCalibrationAttempt({
             return;
           }
           if (detectionErrorsRef.current >= 4) {
-            setRuntimeNote(
-              error instanceof Error
-                ? `Detector inference failed: ${error.message}`
-                : "Detector inference failed in this runtime."
-            );
+            setRuntimeNote("The face check has a problem. It tries again by itself.");
           }
           if (detectionErrorsRef.current >= 15) {
             makeReviewAvailable(generation, "inference_failed");

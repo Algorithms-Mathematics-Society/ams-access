@@ -10,11 +10,13 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   lumaStats,
   decideCapture,
   settlingMessage,
+  refusedPictureAdvice,
   MIN_STD_DEV,
   MAX_SETTLING_ATTEMPTS,
 } from "./face-frame.ts";
@@ -97,4 +99,26 @@ test("the threshold matches the backend's", () => {
   // If the backend moves and this does not, the client resumes submitting
   // frames it knows will be refused.
   assert.equal(MIN_STD_DEV, 15);
+});
+
+test("no reason of the desktop side reaches the screen as a code", () => {
+  const rust = readFileSync(
+    new URL("../../../../../desktop/src-tauri/src/face_check.rs", import.meta.url),
+    "utf8"
+  );
+  const check = rust.split("fn validate_face_image_bytes")[1].split("\n}\n")[0];
+  const codes = [...check.matchAll(/Some\("(\w+)"\.to_string\(\)\)/g)].map((match) => match[1]);
+  assert.ok(codes.length >= 9, codes.join());
+  for (const code of [...codes, "invalid_capture", "save_failed", "Error: x_y", ""])
+    assert.match(refusedPictureAdvice(code), /^[A-Z][^_]+\.$/, code);
+  assert.match(refusedPictureAdvice("image_too_dark"), /too dark\. Turn on a light/);
+  assert.match(refusedPictureAdvice("image_too_large"), /could not be checked/);
+  const stage = readFileSync(
+    new URL("./components/stages/Stage8_FaceCalibration.tsx", import.meta.url),
+    "utf8"
+  );
+  const notes = [...stage.matchAll(/resetCaptureAttempt\((?!\s*note)([^;]+);/g)].map(([, a]) => a);
+  assert.equal(notes.length, 3);
+  for (const note of notes) assert.match(note, /^refusedPictureAdvice\(/);
+  assert.doesNotMatch(stage, /setRuntimeNote\([^)]*error/);
 });

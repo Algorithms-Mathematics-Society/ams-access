@@ -374,10 +374,10 @@ test("a scan that still runs after rejected captures keeps its display and offer
   const running = {
     detectorReady: true,
     scanState: "ready",
-    runtimeNote: "Capture rejected: dark",
+    runtimeNote: "The picture is too dark.",
   };
   const text = said(step({ ...running, captureRejections: 3 }));
-  for (const part of ["SCANNING", "Progress", "Capture rejected: dark", "Retry face scan"])
+  for (const part of ["SCANNING", "Progress", "The picture is too dark.", "Retry face scan"])
     assert.ok(text.includes(part), part);
   assert.match(text, /Retry the scan or request a manual invigilator review\. The remaining/);
   assert.match(text, /Continue and ask for an invigilator review/);
