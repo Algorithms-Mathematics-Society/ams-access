@@ -352,11 +352,21 @@ test("submitRefusal retires a key only on an answer that is final for that key",
   assert.match(SUBMIT_UNKNOWN_MESSAGE, /not be counted twice/);
   assert.doesNotMatch(SUBMIT_UNKNOWN_MESSAGE, /judge/i);
   for (const status of [400, 403, 404, 409, 413, 422])
-    assert.deepEqual(submitRefusal({ status, message: "contest is not running" }), {
+    assert.deepEqual(submitRefusal({ status, message: "the server's sentence" }), {
       retireKey: true,
       probe: false,
-      message: "contest is not running",
+      message: "the server's sentence",
     });
+  // Pressed in the last second: what the candidate needs to know is whether it counts.
+  for (const message of ["contest is not running", "this contest has ended"]) {
+    assert.deepEqual(submitRefusal({ status: 409, message }), {
+      retireKey: true,
+      probe: false,
+      message: "The contest ended before your code arrived. It was not counted.",
+    });
+    // An earlier send of it may have arrived in time.
+    assert.equal(submitRefusal({ status: 409, message }, true).message, SUBMIT_UNKNOWN_MESSAGE);
+  }
   // Anything else is uncertain: the key stays and nothing is replayed unasked.
   // Without an answer the candidate reads that pressing again is safe.
   for (const [status, message] of [

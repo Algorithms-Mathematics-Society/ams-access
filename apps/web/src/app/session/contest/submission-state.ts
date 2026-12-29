@@ -190,6 +190,8 @@ export const SUBMIT_NOT_COUNTED_MESSAGE =
   "The judge could not take that submission, and it was not counted. Press Submit to send your code again. If this repeats, contact an invigilator.";
 export const SUBMIT_NOT_STORED_MESSAGE =
   "Your code could not be stored, so nothing was submitted. Press Submit to try again.";
+export const SUBMIT_TOO_LATE_MESSAGE =
+  "The contest ended before your code arrived. It was not counted.";
 export const SUBMIT_UNKNOWN_MESSAGE =
   "The exam server did not confirm this submission. Press Submit again in a moment: it will not be counted twice.";
 
@@ -474,14 +476,17 @@ export function submitRefusal(
           // the key.
           retireKey: [400, 403, 404, 409, 413, 422, 429].includes(error.status ?? 0),
           probe: false,
-          // 409 is a closed session and carries a sentence written for a
-          // candidate, so it is passed through.
+          // 409 is a contest that is over, or a closed session with a sentence
+          // written for a candidate, which is passed through.
           message:
             error.status === 429
               ? `${rateLimitWait(error)} Your code is still in the editor.`
               : unanswered
                 ? SUBMIT_UNKNOWN_MESSAGE
-                : error.message || "The submission was not accepted.",
+                : error.status === 409 &&
+                    /contest (is not running|has ended)/.test(error.message ?? "")
+                  ? SUBMIT_TOO_LATE_MESSAGE
+                  : error.message || "The submission was not accepted.",
         };
   return refusal.retireKey && earlierUnknown
     ? { retireKey: false, probe: false, message: SUBMIT_UNKNOWN_MESSAGE, resolve: true }
