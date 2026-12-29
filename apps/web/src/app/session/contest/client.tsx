@@ -2829,15 +2829,19 @@ export default function ContestPageClient() {
         // Stops when the candidate runs again or switches problem.
         const until = performance.now() + (caught.retryAfterSeconds || 5) * 1000;
         const code = caught.code;
+        let said = "";
         const tick = () => {
           const left = (until - performance.now()) / 1000;
-          if (runVisit !== runVisitRef.current) return clearInterval(timer);
-          if (left <= 0) {
+          if (left <= 0 || runVisit !== runVisitRef.current) {
             clearInterval(timer);
-            patchRun(mode, { error: null });
+            // Only this sentence goes, not what a newer run has said here.
+            setRunSlices((prev) =>
+              prev[mode].error === said ? { ...prev, [mode]: { ...prev[mode], error: null } } : prev
+            );
             return;
           }
-          patchRun(mode, { error: runCooldownMessage(code, left) });
+          said = runCooldownMessage(code, left);
+          patchRun(mode, { error: said });
         };
         const timer = setInterval(tick, 1000);
         tick();
