@@ -18,6 +18,7 @@ import {
   emailProblem,
   initialEmailSignIn,
   isWholeCode,
+  plainEmail,
   reduceEmailSignIn,
   secondsLeft,
   waitLabel,
@@ -119,7 +120,7 @@ export function EmailSignIn({
       return;
     }
     void attempt("send", async () => {
-      const request = await requestEmailCode(state.email);
+      const request = await requestEmailCode(plainEmail(state.email));
       inFlight.current = false;
       if (!mounted.current) return;
       const time = performance.now();
@@ -242,7 +243,7 @@ export function EmailSignIn({
             <>
               <HStack gap={2} align="center" justify="between" wrap="wrap">
                 <Text weight="medium" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-                  {state.email.trim()}
+                  {plainEmail(state.email)}
                 </Text>
                 <Button
                   type="button"

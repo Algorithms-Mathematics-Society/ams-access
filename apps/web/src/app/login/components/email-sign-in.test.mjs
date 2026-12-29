@@ -7,6 +7,7 @@ import {
   emailProblem,
   initialEmailSignIn,
   isWholeCode,
+  plainEmail,
   reduceEmailSignIn,
   secondsLeft,
   waitLabel,
@@ -225,6 +226,24 @@ test("an address is only questioned when it cannot be one", () => {
   assert.match(emailProblem("ada.college.test"), /full email address/);
   assert.match(emailProblem("ada@"), /full email address/);
   assert.equal(emailProblem(" Ada.L+x@College.test\n"), null);
+  for (const address of [
+    "asha@college,edu",
+    "asha@college",
+    "asha@college.edu.",
+    "asha@college.edu;",
+    "mailto:asha@college.edu",
+    "<asha@college.edu>",
+    "asha\u200b@college.edu",
+  ])
+    assert.match(emailProblem(address), /full email address/, address);
+  for (const address of ["a.b+c@cse.iitb.ac.in", "o'neil_x@a-b.in", "asha@xn--p1b6ci4b4b3a.xn--h2brj9c"])
+    assert.equal(emailProblem(address), null, address);
+});
+
+test("an invisible mark pasted around an address goes away, and nothing else does", () => {
+  assert.equal(emailProblem("\u200easha@college.edu\u200b "), null);
+  assert.equal(plainEmail("\u200e Asha@college.edu\u200b "), "Asha@college.edu");
+  assert.equal(plainEmail("as\u200bha@college.edu"), "as\u200bha@college.edu");
 });
 
 test("waits read as minutes when they are long", () => {
