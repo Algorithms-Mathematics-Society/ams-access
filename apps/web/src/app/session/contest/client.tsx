@@ -1749,15 +1749,18 @@ export default function ContestPageClient() {
     if (!button) return;
 
     const sample = (button.nextElementSibling?.textContent ?? "").replace(/\n$/, "");
-    void navigator.clipboard?.writeText(sample).catch(() => {});
     // Mark this sample as an allowed clipboard source so pasting it back into the
     // editor is classified internal (F6), not flagged as an external code dump.
     registerAllowedClipboard(sample);
-    // On the button itself: as room state it would build the statement again.
-    button.textContent = "Copied";
-    window.setTimeout(() => {
-      button.textContent = "Copy";
-    }, 1400);
+    // Only once it is there: a clipboard can refuse. On the button itself: as room
+    // state it would build the statement again.
+    const copied = () => {
+      button.textContent = "Copied";
+      window.setTimeout(() => {
+        button.textContent = "Copy";
+      }, 1400);
+    };
+    void navigator.clipboard?.writeText(sample).then(copied, () => {});
   }, []);
 
   // Monitor faceStatus to trigger face grace period countdown
