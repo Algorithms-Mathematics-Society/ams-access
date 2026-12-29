@@ -23,6 +23,7 @@ function nameOf(method, path) {
   if (path === `/contests/${CONTEST}/announcements`) return "announcements";
   if (path.startsWith(`/contests/${CONTEST}/announcements/`)) return "acknowledged";
   if (path === `/contests/${CONTEST}/reference-sheet`) return "reference";
+  if (path.startsWith(`/contests/${CONTEST}/docs-assistant`)) return "docs";
   if (path.startsWith(`/contests/${CONTEST}/problems/`)) return "problem";
   if (path === "/contests") return "contests";
   if (path === "/sessions" && method === "POST") return "entry";
@@ -239,6 +240,9 @@ export class ExamServer {
       case "acknowledged":
         this.announcements.find(({ uid }) => uid === path.split("/").at(-2)).acknowledged = true;
         return {};
+      case "docs":
+        if (method === "GET") return [];
+        return { exchange_uid: "docs-1", outcome: "answered", text: "See `std::sort`.", images: [] };
       case "incident":
         return {};
       case "submissions":

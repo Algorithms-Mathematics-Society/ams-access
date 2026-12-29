@@ -78,10 +78,13 @@ function ContestAssistantPanel({
   const refocus = useRef(false);
   // The textarea is disabled while sending, which drops focus to <body>. Put
   // it back once it is enabled again, so the shortcut works without a click.
+  // Not when the student went on elsewhere: the code would land in here.
   useEffect(() => {
     if (hidden || sending || !refocus.current) return;
     refocus.current = false;
-    input.current?.focus();
+    const active = document.activeElement;
+    // An older WebKit leaves the focus on the disabled field.
+    if (active === document.body || active === input.current) input.current?.focus();
   }, [hidden, sending]);
 
   useEffect(() => {

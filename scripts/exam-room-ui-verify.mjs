@@ -1626,6 +1626,45 @@ const SCENES = [
       await heading("Leave this workspace?").waitFor({ timeout: 2_000 });
     },
   },
+  {
+    name: "the answer of the docs assistant leaves the keyboard with the code",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      const { page } = room;
+      const question = page.getByRole("textbox", { name: "Question" });
+      const ask = async (text) => {
+        let answer;
+        const held = new Promise((resolve) => (answer = resolve));
+        server.fail("docs", ({ method }) => (method === "POST" ? held : null));
+        await question.fill(text);
+        await page.keyboard.press("Control+Enter");
+        await room.until(() => question.isDisabled(), 5_000, "the question is not sent");
+        return async (value = null) => {
+          answer(value);
+          await room.until(() => question.isEnabled(), 5_000, "no answer");
+          await delay(200);
+        };
+      };
+      await room.button("Docs assistant").click();
+      for (const [value, word] of [
+        [null, "answered"],
+        [503, "refused"],
+      ]) {
+        const answered = await ask("What does std::sort do?");
+        await room.editor.click({ position: { x: 200, y: 8 } });
+        await page.keyboard.press("Control+Home");
+        await page.keyboard.type(`// ${word} `);
+        await answered(value);
+        await page.keyboard.type("later ");
+        assert.match(await room.code(), new RegExp(`// ${word} later `), "the code lost its keys");
+      }
+      // Who only waited goes on asking.
+      await (await ask("And std::stable_sort?"))();
+      await page.keyboard.type("Thanks");
+      assert.equal(await question.inputValue(), "Thanks", "the field has lost the focus");
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },
