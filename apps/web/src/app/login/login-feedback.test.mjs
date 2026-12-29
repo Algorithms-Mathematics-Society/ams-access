@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { belowMinimum } from "../../lib/client-update.ts";
 import { formatHandle, formatPassword, HANDLE_SUFFIX } from "./components/slip-format.ts";
 const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const start = page.indexOf("  async function handleSubmit(");
@@ -48,6 +49,7 @@ function harness({
     password,
     loading,
     loginInFlightRef: { current: false },
+    slipBegun: { current: false },
     performance: { now: () => 0 },
     cooldownUntil: { current: 0 },
     ProctorApiError,
@@ -56,6 +58,9 @@ function harness({
     },
     setError: (value) => {
       state.error = value;
+    },
+    setLastStatus: (value) => {
+      state.lastStatus = value;
     },
     setDiagnostic: (value) => {
       state.diagnostic = value;
@@ -179,6 +184,34 @@ test("a 426 opens the update dialog with the server's download link", async () =
   const bare = harness({ failure: new ProctorApiError("Too old", 426) });
   await bare.submit();
   assert.deepEqual({ ...bare.state.upgrade }, { version: "", url: "https://default.test" });
+});
+test("a late answer that this build is too old shows the update before anybody signs in", () => {
+  const from = page.indexOf("  // The start screen does not wait");
+  const effect = page.slice(
+    from,
+    page.indexOf("\n  useEffect(", page.indexOf("useEffect(", from) + 1)
+  );
+  assert.ok(from > 0);
+  const shown = (known, version = "6.2.3") => {
+    let upgrade = null;
+    vm.runInNewContext(compile(effect), {
+      emailOffered: known && true,
+      process: { env: { NEXT_PUBLIC_APP_VERSION: version } },
+      belowMinimum,
+      knownClientVersion: () => known,
+      setUpgrade: (value) => (upgrade = { ...value }),
+      useEffect: (run, inputs) => {
+        assert.deepEqual([...inputs], [known && true], "asked again when the answer comes");
+        run();
+      },
+    });
+    return upgrade;
+  };
+  const answer = { minimum: "6.3.0", latest: "6.4.0", download_url: "https://server.test/get" };
+  assert.deepEqual(shown(answer), { version: "6.4.0", url: "https://server.test/get" });
+  assert.equal(shown(null), null, "no answer yet");
+  assert.equal(shown({ ...answer, minimum: "6.2.3" }), null, "a newer version alone never blocks");
+  assert.equal(shown(answer, ""), null, "a build without a version");
 });
 test("a rapid keyboard/click burst sends only one pending sign-in request", async () => {
   let reject;
@@ -376,3 +409,14 @@ for (const status of [0, 429, 503, 401, 403]) {
     assert.deepEqual(h.routes, []);
   });
 }
+
+test("a help request hears the status of the last failed try, and forgets it on a new one", async () => {
+  for (const status of [0, 401, 429, 503]) {
+    const h = harness({ failure: new ProctorApiError("No", status) });
+    await h.submit();
+    assert.equal(h.state.lastStatus, status);
+  }
+  const empty = harness({ loginId: "" });
+  await empty.submit();
+  assert.equal(empty.state.lastStatus, null);
+});

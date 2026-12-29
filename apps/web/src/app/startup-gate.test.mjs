@@ -6,6 +6,7 @@ import ts from "typescript";
 import * as answerBuffer from "./session/contest/answer-buffer.ts";
 import { endParticipantSession } from "../lib/participant-exit.ts";
 import * as launchSession from "../lib/launch-session.ts";
+import * as authExpired from "../lib/auth-expired-message.ts";
 const source = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const code = ts.transpileModule(source, {
   compilerOptions: {
@@ -38,6 +39,10 @@ function harness(token = true, record = null) {
     sessionAsks = [],
     states = [],
     routes = [],
+    prefetched = [],
+    seeded = [],
+    waits = [],
+    delays = [],
     cleanup = [],
     timers = [];
   let index = 0,
@@ -67,7 +72,11 @@ function harness(token = true, record = null) {
   const context = {
     exports: {},
     localStorage: store,
-    setTimeout: (fn) => timers.push(fn),
+    // The screen's own clock: a test can move it.
+    Date: class extends Date {
+      static now = () => api.now;
+    },
+    setTimeout: (fn, ms) => (delays.push(ms), timers.push(fn)),
     clearTimeout: () => {},
     process: { env: { NEXT_PUBLIC_APP_VERSION: "4.1.0" } },
     window: {},
@@ -80,7 +89,7 @@ function harness(token = true, record = null) {
           lazy: () => "UpdateRequiredDialog",
           useState: (initial) => {
             const i = index++;
-            if (!(i in states)) states[i] = initial;
+            if (!(i in states)) states[i] = typeof initial === "function" ? initial() : initial;
             return [
               states[i],
               (value) => {
@@ -98,6 +107,7 @@ function harness(token = true, record = null) {
           useRouter: () => ({
             replace: (path) => routes.push(path),
             push: (path) => routes.push(path),
+            prefetch: (path) => prefetched.push(path),
           }),
         };
       if (name.endsWith("client-update"))
@@ -117,12 +127,14 @@ function harness(token = true, record = null) {
       if (name.endsWith("proctor-api"))
         return {
           currentToken: () => token,
-          listContests: () => {
+          listContests: (ms) => {
             calls++;
+            waits.push(ms);
             return contests.promise;
           },
-          getSession: (id) => {
+          getSession: (id, ms) => {
             sessionAsks.push(id);
+            waits.push(ms);
             return session.promise;
           },
           // The real shared cleanup, against this harness's store.
@@ -131,10 +143,16 @@ function harness(token = true, record = null) {
             endParticipantSession(kind, clearCache, store);
           },
           ProctorApiError,
+          noteListServerTime: (items) => {
+            const timed = Boolean(items[0]?.server_time);
+            if (timed) cleanup.push("clock");
+            return timed;
+          },
         };
       if (name.endsWith("api-client"))
         return {
           clearQueryCache: () => cleanup.push("cache"),
+          seedQuery: (key, data, at) => seeded.push([key, data, at]),
           invoke: (command, args) => {
             cleanup.push([command, args.sessionId]);
             return Promise.resolve();
@@ -156,17 +174,26 @@ function harness(token = true, record = null) {
           recordedSession: () => launchSession.recordedSession(store),
         };
       if (name.endsWith("draft-keys")) return answerBuffer;
+      if (name.endsWith("auth-expired-message")) return authExpired;
+      if (name.endsWith("invited-contests"))
+        return { INVITED_CONTESTS_KEY: "contests:invited", toInvitedContest: (c) => c.uid };
       if (name.endsWith("api-base")) return { resolveApiBase: () => "fixture" };
       return new Proxy({}, { get: (_, key) => (key === "default" ? name : key) });
     },
   };
   vm.runInNewContext(code, context);
-  return {
+  const api = {
+    now: 1_000_000,
+    waits,
+    delays,
     version,
     contests,
     session,
     sessionAsks,
     routes,
+    prefetched,
+    seeded,
+    introOver: () => api.render().props.onFinished(),
     calls: () => calls,
     store,
     cleanup,
@@ -177,6 +204,7 @@ function harness(token = true, record = null) {
       return context.exports.default();
     },
   };
+  return api;
 }
 function find(node, label) {
   if (!node || typeof node !== "object") return null;
@@ -200,7 +228,7 @@ test("startup has visible status while version and token gates wait, then while 
   const h = harness();
   status(h.render(), "Checking your access…");
   h.mount();
-  assert.equal(h.calls(), 0);
+  assert.equal(h.calls(), 1, "both questions leave together");
   h.version.resolve({ latest: "4.1.0" });
   await flush();
   status(h.render(), "Checking your access…");
@@ -243,7 +271,11 @@ test("required update takes precedence over token and welcome", async () => {
   await flush();
   assert.equal(h.render().type, "Suspense");
   assert.equal(h.render().props.children.type, "UpdateRequiredDialog");
-  assert.equal(h.calls(), 0);
+  // Asked, but the answer is not used: nobody is signed in or out.
+  h.contests.reject(new ProctorApiError(401));
+  await flush();
+  assert.deepEqual(h.cleanup, []);
+  assert.deepEqual(h.prefetched, []);
   assert.deepEqual(h.routes, []);
 });
 test("a newer advisory release is a dismissible notice that never blocks", async () => {
@@ -258,6 +290,8 @@ test("a newer advisory release is a dismissible notice that never blocks", async
     assert.notEqual(tree.type, "Suspense");
     assert.equal(h.calls(), token ? 1 : 0);
     if (!token) {
+      h.introOver();
+      await flush();
       assert.deepEqual(h.routes, ["/login"]);
       continue;
     }
@@ -306,7 +340,11 @@ test("no token routes to login only after version gate", async () => {
   const h = harness(false);
   status(h.render(), "Checking your access…");
   h.mount();
+  assert.deepEqual(h.prefetched, ["/login"]);
   h.version.resolve(null);
+  await flush();
+  assert.deepEqual(h.routes, [], "the intro is not cut off");
+  h.introOver();
   await flush();
   assert.deepEqual(h.routes, ["/login"]);
   assert.equal(h.calls(), 0);
@@ -396,4 +434,126 @@ test("a refused token mid-contest signs in again and keeps the drafts and the se
   assert.equal(h.render().props.children.type, "./WelcomeScreen");
   assert.equal(h.store["ams_contest_answer_buffer:session-A:p1"], "draft");
   assert.ok(h.store.ams_active_session);
+});
+
+test("a silent server keeps a signed-out student for 3 s, not longer", async () => {
+  const h = harness(false);
+  h.render();
+  h.mount();
+  h.introOver();
+  await flush();
+  assert.deepEqual(h.routes, []);
+  assert.deepEqual(
+    h.delays.filter((ms) => ms !== 5_000),
+    [3_000]
+  );
+  h.timers[h.delays.indexOf(3_000)]();
+  await flush();
+  assert.deepEqual(h.routes, ["/login"]);
+});
+test("a signed-in student waits for the version answer as long as it takes", async () => {
+  const h = harness();
+  h.render();
+  h.mount();
+  h.contests.resolve([]);
+  h.introOver();
+  await flush();
+  // The short wait is for the signed-out: here a build that is too old must not get past.
+  assert.ok(!h.delays.includes(3_000), `waits: ${h.delays}`);
+  for (const timer of h.timers.splice(0)) timer();
+  await flush();
+  status(h.render(), "Still checking your access. The exam server is slow to answer…");
+  h.version.resolve({ minimum: "4.2.0", latest: "4.2.0", download_url: "fixture" });
+  await flush();
+  assert.equal(h.render().type, "Suspense");
+});
+test("a refused token waits for the version answer: a build that is too old is told so first", async () => {
+  const h = harness();
+  h.render();
+  h.mount();
+  h.contests.reject(new ProctorApiError(401));
+  await flush();
+  assert.deepEqual(h.cleanup, []);
+  h.version.resolve({ minimum: "4.2.0", latest: "4.2.0", download_url: "fixture" });
+  await flush();
+  assert.equal(h.render().type, "Suspense");
+  assert.deepEqual(h.cleanup, []);
+});
+test("Home gets the list on Continue, only with the server's time and only while it is new", async () => {
+  const timed = [{ uid: "c1", server_time: "2026-12-26T00:00:00Z" }];
+  for (const [list, later, seeded] of [
+    [timed, 29_000, [["contests:invited", ["c1"], 1_000_000]]],
+    [timed, 31_000, []],
+    // The computer's clock was put back meanwhile.
+    [timed, -60_000, []],
+    [[{ uid: "c1" }], 0, []],
+    [[], 0, []],
+  ]) {
+    const h = harness();
+    h.render();
+    h.mount();
+    h.version.resolve(null);
+    h.contests.resolve(list);
+    await flush();
+    const button = find(h.render(), "Continue");
+    assert.deepEqual(h.seeded, [], "nothing before the student says who they are");
+    h.now += later;
+    button.props.onClick();
+    assert.deepEqual(JSON.parse(JSON.stringify(h.seeded)), seeded);
+    assert.deepEqual(h.routes, ["/home"]);
+  }
+});
+test("Home is fetched ahead once the intro is over", async () => {
+  const h = harness();
+  h.render();
+  h.mount();
+  h.version.resolve(null);
+  h.contests.resolve([]);
+  await flush();
+  assert.deepEqual(h.prefetched, []);
+  h.introOver();
+  await flush();
+  assert.deepEqual(h.prefetched, ["/home"]);
+});
+test("a sign-in that is over says why", async () => {
+  for (const [detail, text] of [
+    [
+      "Not signed in",
+      "Your sign-in has expired. Sign in again. Work saved on this device is kept.",
+    ],
+    ["This login has been revoked.", "Your login was revoked. Contact the organisers."],
+  ]) {
+    const h = harness();
+    h.render();
+    h.mount();
+    h.version.resolve(null);
+    const refused = new ProctorApiError(401);
+    refused.message = detail;
+    h.contests.reject(refused);
+    await flush();
+    assert.equal(h.render().props.children.props.signInEnded, text);
+  }
+});
+
+test("the clock is set when the list arrives, not when the version answer lets it be read", async () => {
+  const h = harness();
+  h.render();
+  h.mount();
+  h.contests.resolve([{ uid: "c1", server_time: "2026-12-26T00:00:00Z" }]);
+  await flush();
+  assert.deepEqual(h.cleanup, ["clock"]);
+  h.now += 5_000;
+  h.version.resolve(null);
+  await flush();
+  assert.deepEqual(h.cleanup, ["clock"]);
+  find(h.render(), "Continue").props.onClick();
+  assert.equal(h.seeded[0][2], 1_000_000, "its age counts from its arrival");
+});
+test("either token question gives up after 8 s", async () => {
+  for (const record of [null, { id: "session-A", updated_at: new Date().toISOString() }]) {
+    const h = harness(true, record);
+    h.render();
+    h.mount();
+    assert.deepEqual(h.waits, [8_000]);
+  }
 });

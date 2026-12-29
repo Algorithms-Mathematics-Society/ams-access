@@ -4,6 +4,7 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { CheckLine, StageHeader } from "../ui";
+import { PASS_PAUSE_MS } from "../../setup-pace";
 import { invoke, withNullableTimeout } from "../../support";
 import {
   HONEST_TRIES,
@@ -105,7 +106,7 @@ export function Stage5_RestrictedApps({
         setPrograms(scan);
         if (again && !clean) setTries((count) => count + 1);
         setOutcome(clean ? "clean" : "found");
-        if (clean) scheduleAdvance(onPass, 800);
+        if (clean) scheduleAdvance(onPass, PASS_PAUSE_MS);
       } finally {
         if (generation === generationRef.current) inFlightRef.current = false;
       }
@@ -160,11 +161,12 @@ export function Stage5_RestrictedApps({
 
   return (
     <VStack gap={6} width="100%">
-      <StageHeader label="Application check" />
-      <Text color="secondary">
-        Close screen recorders, remote access tools and other restricted applications before your
-        contest.
-      </Text>
+      <StageHeader label="Application check">
+        <Text color="secondary">
+          Close screen recorders, remote access tools and other restricted applications before your
+          contest.
+        </Text>
+      </StageHeader>
       {outcome === "scanning" ? (
         <CheckLine label="Checking for restricted applications..." status="checking" />
       ) : outcome === "unknown" ? (

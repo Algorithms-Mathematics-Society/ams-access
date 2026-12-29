@@ -5,13 +5,7 @@ import { CloseAppButton } from "@/components/CloseAppButton";
 import { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 
-import {
-  applyOrganizerOverrides,
-  fetchOrganizerOverrides,
-  invoke,
-  runSessionReadiness,
-  sessionPolicy,
-} from "@ams/api-client";
+import { invoke } from "@ams/api-client";
 import { clearQueryCache, useApiQuery } from "@/lib/api-client";
 import { useTheme } from "@/lib/theme";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
@@ -22,7 +16,6 @@ import {
   authGeneration,
   currentParticipantUid,
   subscribeAuthChanges,
-  type ContestSummary,
   ProctorApiError,
   getContest,
   getMyContestSession,
@@ -46,32 +39,15 @@ import {
 import type {
   InvitedContest,
   ReadinessState,
-  ReadinessStatus,
   SecurityLogEntry,
   SecurityLogLevel,
-  TelemetryQueryState,
-  FullTelemetry,
-  SecurityScanSnapshot,
-  TelemetrySnapshot,
   ActiveSession,
   ResumeVerificationState,
 } from "./components/types";
 
 // ── Utils / hooks ──────────────────────────────────────────────
-import {
-  API_URL,
-  TELEMETRY_STALE_MS,
-  ACTIVE_SESSION_KEY,
-  EMPTY_TELEMETRY,
-  getContestEntryState,
-  getOrCreateDeviceId,
-  getBrowserMediaAvailability,
-  fetchWithTimeout,
-  getNetworkProbeHost,
-  readinessFromReport,
-  getVerificationWindowMinutes,
-} from "./components/utils";
-import { hasNativeBridge, nativeCheckFallback } from "./components/readiness-status";
+import { API_URL, ACTIVE_SESSION_KEY, getContestEntryState } from "./components/utils";
+import { hasNativeBridge } from "./components/readiness-status";
 import { withTelemetryTimeout } from "./components/telemetry-timeout";
 
 // ── Components ─────────────────────────────────────────────────
@@ -101,9 +77,11 @@ import {
   releaseWindowSetupAttempt,
   setupAttemptId,
 } from "@/app/session/onboarding/setup-authorization";
+import { useDeviceReadiness } from "./components/use-device-readiness";
+import { cameraSession } from "@/lib/camera-session";
+import { INVITED_CONTESTS_KEY, toInvitedContest } from "./components/invited-contests";
 import { deriveContestantReadiness } from "./components/readiness-context";
-import { CHECK_KINDS, checkBlocksEntry } from "./components/readiness-blocking";
-import { readinessFindings } from "./components/readiness-advisories";
+import { CHECK_KINDS } from "./components/readiness-blocking";
 import { flushNativeEvents } from "@/lib/native-events";
 import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 import type { HomeUpdateOffer as HomeOffer } from "@/components/AppUpdate";
@@ -121,28 +99,6 @@ function cancelWaitingUpdate() {
   void import("@/lib/setup-open")
     .then((setup) => setup.cancelWaitingUpdate(window.__TAURI__))
     .catch(() => {});
-}
-
-/** The participant API's contest shape, in the one the home UI already reads.
- *
- * An adapter rather than a rewrite: `ContestCards` and its siblings are
- * ~7,000 lines of working UI whose only problem was where the data came
- * from. Changing that in one function is a much smaller thing to get wrong. */
-function toInvitedContest(contest: ContestSummary): InvitedContest {
-  return {
-    id: contest.uid,
-    title: contest.title,
-    description: contest.description || null,
-    start_at: contest.starts_at,
-    end_at: contest.ends_at,
-    status: contest.status,
-    org_name: contest.organization_name,
-    question_count: contest.problems.length,
-    verification_window_minutes: contest.verification_window_minutes,
-    // Dropped here until now, so the practice card and the graded card were
-    // indistinguishable, a candidate had no way to tell which one counted.
-    is_practice: contest.is_practice,
-  };
 }
 
 export default function HomePage() {
@@ -258,26 +214,7 @@ export default function HomePage() {
   const resumePollInFlightRef = useRef(false);
   // Invalidate responses that started before sign-out or this Home visit ended.
   const recoveryEpochRef = useRef(0);
-  const scanGenerationRef = useRef(0);
-  const [readiness, setReadiness] = useState<ReadinessState>({
-    camera: "checking",
-    mic: "checking",
-    network: "checking",
-    networkLockdown: "checking",
-    keyboard: "checking",
-    restrictedApps: "checking",
-    platform: "checking",
-  });
-  const [readinessReport, setReadinessReport] = useState<
-    import("@ams/api-client").ReadinessReport | null
-  >(null);
-  // As the policy knows it: "windows_no_firewall", not only "windows".
-  const [devicePlatform, setDevicePlatform] = useState<string>();
   const [securityLogs, setSecurityLogs] = useState<SecurityLogEntry[]>([]);
-  const [telemetryQuery, setTelemetryQuery] = useState<TelemetryQueryState>(EMPTY_TELEMETRY);
-  const telemetryInFlightRef = useRef<Promise<TelemetrySnapshot | null> | null>(null);
-  const lastScannedAtRef = useRef<number | null>(null);
-
   const appendSecurityEvent = useCallback((event: string, level: SecurityLogLevel = "info") => {
     const time = dateTimeFormatter({
       hour: "numeric",
@@ -298,119 +235,17 @@ export default function HomePage() {
     });
   }, []);
 
-  const refreshTelemetry = useCallback(
-    async (force = false, source = "TELEMETRY") => {
-      if (!hasNativeBridge()) {
-        setTelemetryQuery((prev) => ({
-          ...prev,
-          isLoading: false,
-          error: "Native device checks are unavailable in this browser. Use the desktop app.",
-        }));
-        return;
-      }
+  const {
+    readiness,
+    setReadiness,
+    readinessReport,
+    telemetryQuery,
+    refreshTelemetry,
+    rescan,
+    blocks,
+    fixes,
+  } = useDeviceReadiness({ ready: identityHydrated, onEvent: appendSecurityEvent });
 
-      const now = Date.now();
-      const cachedIsFresh =
-        !force &&
-        lastScannedAtRef.current !== null &&
-        now - lastScannedAtRef.current < TELEMETRY_STALE_MS;
-      if (cachedIsFresh) {
-        appendSecurityEvent(source + ": Reused shared native telemetry snapshot");
-        return;
-      }
-
-      if (telemetryInFlightRef.current) {
-        appendSecurityEvent(source + ": Joined in-flight native telemetry scan");
-        await telemetryInFlightRef.current;
-        return;
-      }
-
-      setTelemetryQuery((prev) => ({ ...prev, isLoading: true, error: null }));
-      appendSecurityEvent(source + ": Native telemetry scan started");
-
-      const request = withTelemetryTimeout(
-        invoke<FullTelemetry>("get_full_telemetry", {
-          networkHost: API_URL,
-          apiUrl: API_URL,
-        })
-      ).then((telemetry) => {
-        if (!telemetry) return null;
-        return {
-          platform: telemetry.platform ?? null,
-          env: telemetry.env ?? null,
-          processes: telemetry.processes ?? null,
-          network: telemetry.network ?? null,
-          // Carried separately from `error`: the scan as a whole succeeded,
-          // and these name the individual probes that did not.
-          scanErrors: telemetry.scan_errors ?? [],
-        } satisfies TelemetrySnapshot;
-      });
-
-      // The owning scan reports failures below. Joined callers must not reject
-      // independently when a Settings effect or another panel requests the scan.
-      telemetryInFlightRef.current = request.catch(() => null);
-      try {
-        const snapshot = await request;
-        if (!snapshot) throw new Error("Native telemetry unavailable");
-        lastScannedAtRef.current = Date.now();
-        setTelemetryQuery({
-          ...snapshot,
-          lastScannedAt: lastScannedAtRef.current,
-          isLoading: false,
-          error: null,
-        });
-        // The readiness report is the verdict: it knows the policy it was made
-        // with and the real keyboard permission. This scan only fills checks the
-        // report has not reached yet and refreshes what it measured, without
-        // changing severity, and overwriting the report said that keyboard
-        // lockdown had passed without Accessibility. Whether a finding keeps the
-        // candidate out is `checkBlocksEntry`, not the status stored here.
-        const supported =
-          snapshot.platform &&
-          (snapshot.platform.os === "linux" ||
-            snapshot.platform.os.toLowerCase().startsWith("windows") ||
-            snapshot.platform.os === "macos");
-        const flagged = (current: ReadinessStatus) =>
-          current === "warn" || current === "fail" ? current : "fail";
-        setReadiness((r) => ({
-          ...r,
-          platform: r.platform === "checking" ? (supported ? "ok" : "fail") : r.platform,
-          keyboard: r.keyboard === "checking" ? (supported ? "ok" : "fail") : r.keyboard,
-          restrictedApps: snapshot.processes?.clean ? "ok" : flagged(r.restrictedApps),
-          network: snapshot.network ? (snapshot.network.reachable ? "ok" : "warn") : "unavailable",
-        }));
-        appendSecurityEvent(
-          source +
-            ": Native scan completed; restricted_apps=" +
-            (snapshot.processes ? (snapshot.processes.clean ? "clear" : "flagged") : "unknown") +
-            ", network=" +
-            (snapshot.network ? snapshot.network.quality : "unchecked")
-        );
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        setTelemetryQuery((prev) => ({
-          ...prev,
-          isLoading: false,
-          error: detail || "Native telemetry unavailable",
-        }));
-        appendSecurityEvent(source + ": Native telemetry scan failed: " + detail, "error");
-      } finally {
-        telemetryInFlightRef.current = null;
-      }
-    },
-    [appendSecurityEvent]
-  );
-
-  // One answer for the readiness panel, its guide and Settings.
-  const blocks = useCallback(
-    (key: string) =>
-      checkBlocksEntry(key, readinessReport, devicePlatform ?? telemetryQuery.platform?.os),
-    [readinessReport, devicePlatform, telemetryQuery.platform?.os]
-  );
-  const { fixes } = useMemo(
-    () => readinessFindings(readiness, readinessReport, blocks),
-    [readiness, readinessReport, blocks]
-  );
   // For the guide, until a later scan has looked.
   const reported = useMemo(() => {
     const kind = CHECK_KINDS[activeResolveModal as keyof ReadinessState];
@@ -431,7 +266,7 @@ export default function HomePage() {
     [readiness, readinessReport, activeSession, blocks]
   );
 
-  const contestsQueryKey = identityHydrated ? "contests:invited" : null;
+  const contestsQueryKey = identityHydrated ? INVITED_CONTESTS_KEY : null;
   const invitedContestsQuery = useApiQuery<InvitedContest[]>(
     contestsQueryKey,
     async () => {
@@ -638,159 +473,6 @@ export default function HomePage() {
     },
     [router]
   );
-
-  async function runIntegrityScan(cancelledRef?: { current: boolean }, contestId?: string | null) {
-    const generation = ++scanGenerationRef.current;
-    const isCancelled = () =>
-      Boolean(cancelledRef?.current) || generation !== scanGenerationRef.current;
-
-    if (!isCancelled()) {
-      setReadinessReport(null);
-      setReadiness({
-        camera: "checking",
-        mic: "checking",
-        network: "checking",
-        networkLockdown: "checking",
-        keyboard: "checking",
-        restrictedApps: "checking",
-        platform: "checking",
-      });
-      appendSecurityEvent("READINESS: Local integrity scan started");
-    }
-
-    const media = await getBrowserMediaAvailability();
-    if (isCancelled()) return;
-    appendSecurityEvent(
-      "HARDWARE: Media availability camera=" +
-        (media.cameraAvailable ? "available" : "missing") +
-        ", microphone=" +
-        (media.microphoneAvailable === null
-          ? "not checked"
-          : media.microphoneAvailable
-            ? "available"
-            : "missing")
-    );
-
-    try {
-      const strict = Boolean(contestId);
-      const deviceId = getOrCreateDeviceId();
-
-      // Live proctor "resolve" channel: organizer-issued override grants
-      // loosen specific checks for this device. Without an answer the base
-      // policy applies: this report only informs, and setup asks again.
-      const overrides =
-        (contestId &&
-          (await fetchOrganizerOverrides(
-            API_URL,
-            contestId,
-            deviceId,
-            participantToken() ?? ""
-          ))) ||
-        [];
-      if (isCancelled()) return;
-      // Pass the OS so platform-conditioned policy applies, without it the gate
-      // used the platform-less defaults and hard-blocked macOS keyboard lockdown
-      // (which is meant to be advisory on macOS). Also lets the Windows-only
-      // display/RDP checks enforce here, matching the onboarding gate.
-      // `label`, not `os`. `os` is the bare "windows", which cannot say
-      // whether this build was meant to raise a firewall, so the policy left
-      // the platform check required+blocking and every ordinary unelevated
-      // contestant saw a red "Platform compatibility" in Required checks.
-      // Falls back to `os` for an older shell that has no `label`.
-      const devicePlatform = await invoke<{ label?: string; os?: string }>("get_platform")
-        .then((p) => p?.label ?? p?.os)
-        .catch(() => undefined);
-      if (isCancelled()) return;
-      setDevicePlatform(devicePlatform);
-      const basePolicy = sessionPolicy(
-        strict ? "strict_contest" : "internal_pilot",
-        devicePlatform
-      );
-      const policy = applyOrganizerOverrides(basePolicy, overrides);
-      if (overrides.length > 0) {
-        const kinds = overrides.map((grant) => grant.check_kind).join(", ");
-        appendSecurityEvent(`READINESS: Organizer overrides active for ${kinds}`, "warn");
-        void invoke("log_proctoring_event", {
-          kind: "organizer_override_applied",
-          detail: `organizer overrides active: ${kinds}`,
-          timestamp: Date.now(),
-          payload: { contest_id: contestId, device_id: deviceId, overrides },
-        }).catch(() => {});
-      }
-
-      const report = await runSessionReadiness({
-        // Run it. Skipping the probe did not make network readiness advisory,
-        // the policy already does that: it only meant the check had no result,
-        // which the report then recorded as a failure and the log printed as
-        // "FAIL - readiness probe did not return a result". Advisory means it
-        // must not *block*, not that it must not be *measured*.
-        networkHost: getNetworkProbeHost(),
-        apiUrl: API_URL,
-        contestId: contestId ?? null,
-        deviceId,
-        cameraAvailable: media.cameraAvailable,
-        microphoneAvailable: media.microphoneAvailable,
-        activateKeyboard: true,
-        policy,
-      });
-      if (isCancelled()) return;
-      setReadinessReport(report);
-      // No network override any more. It was there because the probe above was
-      // skipped, so the honest value would have been a red that meant nothing;
-      // now the probe runs, the real result is the right thing to show, and
-      // "advisory" is expressed by the status being `warn` rather than `fail`.
-      setReadiness({
-        ...readinessFromReport(report),
-      });
-      appendSecurityEvent(
-        "READINESS: Policy report " +
-          report.decision.toUpperCase() +
-          " for " +
-          (strict ? "contest preflight" : "hub baseline")
-      );
-    } catch (error) {
-      if (isCancelled()) return;
-      // An update or a recovery ended this scan early, which says nothing about
-      // the computer. Measure again.
-      if (/superseded/.test(String(error))) return runIntegrityScan(cancelledRef);
-      setReadinessReport(null);
-      // Camera and microphone come from the browser, so they are real results
-      // either way. The rest are native probes: in a browser they do not exist
-      // rather than fail, and saying "fix 4 required checks" about probes that
-      // cannot run there is advice nobody can act on.
-      const native = nativeCheckFallback(hasNativeBridge());
-      setReadiness({
-        camera: media.cameraAvailable ? "ok" : "fail",
-        mic:
-          media.microphoneAvailable === null
-            ? "unavailable"
-            : media.microphoneAvailable
-              ? "ok"
-              : "fail",
-        // The scan threw, so nothing was measured. "ok" was a guess that
-        // happened to be green; `unavailable` says we do not know, which is
-        // the only true thing available here.
-        network: "unavailable",
-        networkLockdown: "unavailable",
-        keyboard: native,
-        restrictedApps: native,
-        platform: native,
-      });
-      appendSecurityEvent("READINESS: Local integrity scan failed", "error");
-    }
-  }
-
-  useEffect(() => {
-    if (!identityHydrated) return;
-    const cancelled = { current: false };
-    // Home readiness is informational; entry checks belong behind onboarding authorization.
-    void runIntegrityScan(cancelled);
-    return () => {
-      cancelled.current = true;
-      // Invalidate any manual scan when this Home visit ends.
-      scanGenerationRef.current += 1;
-    };
-  }, [identityHydrated]);
 
   function clearStoredActiveSession(reason: string) {
     localStorage.removeItem(ACTIVE_SESSION_KEY);
@@ -1102,7 +784,6 @@ export default function HomePage() {
 
     return () => {
       recoveryEpochRef.current += 1;
-      scanGenerationRef.current += 1;
     };
   }, []);
 
@@ -1337,6 +1018,7 @@ export default function HomePage() {
                 theme={theme}
                 onResolve={(key) => setActiveResolveModal(key)}
                 context={contestantReadiness}
+                onCheckAgain={rescan}
                 onPracticeRun={() => {
                   cancelWaitingUpdate();
                   router.push("/session/onboarding?mode=dry-run");
@@ -1429,8 +1111,10 @@ export default function HomePage() {
           isOpen={true}
           onClose={() => setActiveResolveModal(null)}
           checkKey={activeResolveModal}
+          status={readiness[activeResolveModal as keyof ReadinessState]}
           advisory={!blocks(activeResolveModal)}
           reported={reported}
+          cameraChosen={cameraSession.preferredVideoDevice() !== null}
           theme={theme}
           telemetry={telemetryQuery}
           onOpenSettings={() => {
@@ -1438,7 +1122,14 @@ export default function HomePage() {
             setActiveNav("settings");
           }}
           onRetry={async (key) => {
-            await refreshTelemetry(true, `RESOLVE_${key}`);
+            // These two are measured by themselves, and the guide shows the result.
+            if (key === "restrictedApps" || key === "network") {
+              await refreshTelemetry(true, `RESOLVE_${key}`);
+              return;
+            }
+            const rows = await rescan();
+            const passed = rows?.[key as keyof ReadinessState] === "ok";
+            return { passed, finished: rows !== null };
           }}
         />
       )}

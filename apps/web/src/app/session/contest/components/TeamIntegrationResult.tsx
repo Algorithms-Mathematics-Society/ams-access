@@ -133,7 +133,7 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
             })()}
           </HStack>
           {checks.length > 0 && (
-            <details style={{ marginTop: "0.25rem" }}>
+            <details style={{ marginTop: "var(--spacing-1)" }}>
               <summary style={{ cursor: "pointer" }}>
                 <Text type="supporting" as="span">
                   {failed.length === 0
@@ -141,7 +141,7 @@ export function TeamIntegrationResult({ result }: { result: TeamIntegrationSumma
                     : `${failed.length} of ${checks.length} checks failed`}
                 </Text>
               </summary>
-              <VStack gap={2} style={{ marginTop: "0.5rem" }}>
+              <VStack gap={2} style={{ marginTop: "var(--spacing-2)" }}>
                 {checks.map((test, index) => (
                   // Not the name alone: a parameterised suite repeats it.
                   <VStack key={`${index}-${test.name}`} gap={1}>

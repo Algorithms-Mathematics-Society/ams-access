@@ -332,6 +332,10 @@
     "html": "<div class=\"pb-sample-block\"><button type=\"button\" class=\"pb-copy-button\" data-copy-key=\"sample-0\">Copy</button><pre><code class=\"language-text\">1 2\n3</code></pre></div><pre>plain</pre><pre class=\"x\"><code>4</code></pre>"
   },
   {
+    "name": "lists with letters",
+    "html": "<ol class=\"pb-capitals\" type=\"A\" start=\"3\"><li>a</li></ol><ol type=\"a\"><li>b</li></ol><p><code>&lt;ol type=\"A\"&gt;</code></p>\n"
+  },
+  {
     "name": "tables",
     "html": "<table>\n<thead>\n<tr>\n<th align=\"center\">Item</th>\n<th align=\"right\">Cost</th>\n</tr>\n</thead>\n<tbody><tr>\n<td align=\"center\"><span class=\"katex\"><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"base\"><span class=\"strut\" style=\"height:0.5806em;vertical-align:-0.15em;\"></span><span class=\"mord\"><span class=\"mord mathnormal\">a</span><span class=\"msupsub\"><span class=\"vlist-t vlist-t2\"><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.3011em;\"><span style=\"top:-2.55em;margin-left:0em;margin-right:0.05em;\"><span class=\"pstrut\" style=\"height:2.7em;\"></span><span class=\"sizing reset-size6 size3 mtight\"><span class=\"mord mtight\">1</span></span></span></span><span class=\"vlist-s\">​</span></span><span class=\"vlist-r\"><span class=\"vlist\" style=\"height:0.15em;\"><span></span></span></span></span></span></span></span></span></span></td>\n<td align=\"right\">$5</td>\n</tr>\n<tr>\n<td align=\"center\"><code>x</code></td>\n<td align=\"right\"><strong>2</strong></td>\n</tr>\n</tbody></table>\n"
   },

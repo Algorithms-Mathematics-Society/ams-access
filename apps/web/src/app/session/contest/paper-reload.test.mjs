@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 // A paper that arrives again because staff corrected a problem mid contest.
 // End to end run of 2026-12-23, bugs 4 and 5.
 import test from "node:test";
@@ -14,7 +15,7 @@ import {
 } from "./attempt-adapter.ts";
 import { DraftSync } from "./draft-sync.ts";
 
-const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const client = roomSource();
 const slice = (from, to) => {
   const start = client.indexOf(from);
   const end = client.indexOf(to, start);
@@ -53,6 +54,7 @@ function room({ paperShown = true, onScreen = "A" } = {}) {
     later: 0,
     /** Pictures of the paper on screen that were given up. */
     released: [],
+    paperAssets: { current: ["blob:shown"] },
     serverDrafts: [],
     state: { questionFiles: {}, corrections: 0 },
     opened: [],
@@ -84,12 +86,12 @@ function room({ paperShown = true, onScreen = "A" } = {}) {
       contestId: "c1",
       index: { uid: "c1", title: "Finals", phase: "running", ends_at: null },
       loadedObjectUrls: [],
-      paperAssets: { current: ["blob:shown"] },
+      paperAssets: r.paperAssets,
       releaseCandidateQuestionAssets: (urls) => r.released.push(...urls),
       readReferenceSheet: () => null,
       referenceRevisionRef: { current: 0 },
       referenceDueRef: { current: false },
-      whole: null,
+      whole: r.whole ?? null,
       statementRevisionRef: r.revision,
       lastStatementRevisionRef: { current: 8 },
       ACTIVE_SESSION_KEY: "ams_active_session",
@@ -145,6 +147,10 @@ function room({ paperShown = true, onScreen = "A" } = {}) {
       setPaperCorrections: set("corrections"),
       setLoadError: set("error"),
       setLoading: set("loading"),
+      setLateImages: set("lateImages"),
+      setImagesPending: set("imagesPending"),
+      leavingWorkspaceRef: { current: false },
+      earlyDrafts: null,
     };
     await new Function(...Object.keys(scope), `return (async () => {${applyPaper}})();`)(
       ...Object.values(scope)
@@ -329,6 +335,33 @@ test("the paper is as new as the session that was read before it, not as the las
   r.live = { uid: "s1" };
   await r.load(paper("A"));
   assert.equal(r.revision.current, 8);
+});
+
+test("images that come after the paper are shown, until a correction brings its own", async () => {
+  const r = room({ paperShown: false });
+  let show, wanted;
+  r.whole = {
+    imagesPending: ["B"],
+    loadLateImages: async (...given) => void ([show, wanted] = given),
+  };
+  await r.load([problem("A"), problem("B")]);
+  assert.deepEqual(r.state.imagesPending, ["B"]);
+  assert.equal(wanted(), true);
+  const image = { object_url: "blob:b" };
+  show("B", [image], false);
+  assert.deepEqual(r.state.lateImages, { B: [image] });
+  assert.deepEqual(r.state.imagesPending, ["B"], "one of its images is still missing");
+  show("B", null, true);
+  assert.deepEqual(r.state.lateImages, { B: [image] });
+  assert.deepEqual(r.state.imagesPending, []);
+  assert.deepEqual(r.paperAssets.current, ["blob:b"], "released with the paper");
+
+  r.whole = null;
+  r.released.length = 0;
+  await r.load([problem("A"), problem("B")]);
+  assert.equal(wanted(), false, "an image of the old paper is not shown on the new one");
+  assert.deepEqual(r.state.lateImages, {});
+  assert.deepEqual(r.released, ["blob:b"]);
 });
 
 test("a corrected paper with nothing in it does not empty the room", async () => {

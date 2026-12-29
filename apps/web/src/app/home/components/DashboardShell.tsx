@@ -11,6 +11,7 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { Button } from "@astryxdesign/core/Button";
 import { Icon } from "@astryxdesign/core/Icon";
+import { CutText } from "@/components/CutText";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { BoostReferenceManager } from "@/components/BoostReferenceManager";
 import { AccessLogo, AccessMark } from "@/components/AccessLogo";
@@ -84,9 +85,9 @@ export function DashboardShell({
               flex: activeNav === "settings" ? "1 1 calc(var(--spacing-10) * 6)" : 1,
             }}
           >
-            <Text type="supporting" maxLines={1}>
+            <CutText type="supporting" maxLines={1}>
               {displayName || "Your workspace"}
-            </Text>
+            </CutText>
             <Heading level={1} type={activeNav === "overview" ? "display-2" : undefined}>
               {activeNav === "overview"
                 ? "Your contests"

@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -16,7 +17,7 @@ test("404 and 401 are definitive, everything else may still finish", () => {
 });
 
 test("pollRun stops on a refusal and reuses the room's sign-in check", () => {
-  const src = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const src = roomSource();
   const body = src.slice(
     src.indexOf("async function pollRun("),
     src.indexOf("function recheckRun(")

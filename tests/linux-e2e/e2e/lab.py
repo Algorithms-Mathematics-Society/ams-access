@@ -21,4 +21,5 @@ CONTROL_PORT = 8099
 CANDIDATE_EMAIL = "candidate@example.test"
 CANDIDATE_NAME = "Lab Candidate"
 SIGN_IN_CODE = "12345678"
-LOGIN_ID, PASSWORD = "lab-candidate", "lab-password"
+# The form writes a password as it stands on the slip: capitals, XXXX-XXXX-XXXX.
+LOGIN_ID, PASSWORD = "lab-candidate", "FAKE-SLIP-PASS"

@@ -10,7 +10,7 @@
  * proves what the page does and how it looks, not that an update installs.
  */
 import assert from "node:assert/strict";
-import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,9 @@ assert(existsSync(path.join(root, "index.html")), "Run the build first: out/ is 
 assert(process.argv[2], "Name a folder for the pictures");
 const pictures = path.resolve(process.argv[2]);
 mkdirSync(pictures, { recursive: true });
+/** The version this build has, and a newer one that the made-up server offers. */
+const APP = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+const NEXT = `${Number(APP.split(".")[0]) + 1}.0.0`;
 
 const TYPES = {
   ".html": "text/html",
@@ -45,7 +48,7 @@ const server = createServer((request, response) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch({
-  executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined,
+  executablePath: process.env.CHROMIUM_PATH || undefined,
   args: ["--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"],
 });
 
@@ -54,8 +57,8 @@ const iso = (ms) => new Date(ms).toISOString();
 const status = (state, over = {}) => ({
   state,
   reason: null,
-  current: "6.0.1",
-  version: "6.1.0",
+  current: APP,
+  version: NEXT,
   kind: "appimage",
   size_bytes: 24_300_000,
   downloaded_bytes: null,
@@ -63,7 +66,7 @@ const status = (state, over = {}) => ({
 });
 
 /** Runs in the page before the app: the desktop shell, as far as it matters. */
-function shell({ native, theme, token, browserOnly }) {
+function shell({ native, theme, token, browserOnly, version }) {
   localStorage.setItem("ams_theme", theme);
   if (token) {
     localStorage.setItem("ams_participant_token_v5", "fixture");
@@ -99,7 +102,7 @@ function shell({ native, theme, token, browserOnly }) {
       return answers[command];
     }
     if (command === "get_platform") return { os: "linux", arch: "x86_64", family: "unix" };
-    if (command === "plugin:app|version") return "6.0.1";
+    if (command === "plugin:app|version") return version;
     if (command === "is_lockdown_engaged") return false;
     if (command === "get_lockdown_restore_status") return { pending: false, items: [] };
     if (command === "scan_processes") return { found: [], clean: true };
@@ -162,13 +165,7 @@ const contest = (startsIn, over = {}) => ({
 const errors = [];
 const refused = [];
 async function open(where, options = {}) {
-  const {
-    theme = "light",
-    native = {},
-    width = 1280,
-    minimum = "6.0.0",
-    latest = "6.1.0",
-  } = options;
+  const { theme = "light", native = {}, width = 1280, minimum = "6.0.0", latest = NEXT } = options;
   const { contests = [contest(26 * HOUR)], token = true, browserOnly = false } = options;
   const context = await browser.newContext({
     viewport: { width, height: 800 },
@@ -205,6 +202,7 @@ async function open(where, options = {}) {
     theme,
     token,
     browserOnly,
+    version: APP,
   });
   await page.goto(origin + where);
   return Object.assign(page, {
@@ -244,7 +242,7 @@ const quiet = async (page) => {
 const SCREENS = [
   ["launch", "/", {}, () => {}],
   ["home", "/home/", {}, () => {}],
-  ["required", "/", { minimum: "6.1.0" }, () => {}],
+  ["required", "/", { minimum: NEXT }, () => {}],
 ];
 
 for (const theme of ["light", "dark"]) {
@@ -252,7 +250,7 @@ for (const theme of ["light", "dark"]) {
     await check(`${name}, ${theme}: offer, download, ready, install`, async () => {
       const page = await open(where, { theme, ...options });
       await page.button("Update now").waitFor();
-      await page.getByText("Version 6.1.0 is available", { exact: true }).waitFor();
+      await page.getByText(`Version ${NEXT} is available`, { exact: true }).waitFor();
       await page.shot(`${name}-1-offer`);
       await page.button("Update now").click();
       await page.button("Cancel").waitFor();
@@ -306,7 +304,7 @@ for (const theme of ["light", "dark"]) {
         } else {
           await page.getByText("Update available, install after your exam").waitFor();
           assert.equal(await page.button("Download").count(), 1);
-          assert.equal(await page.getByText("6.0.1 → 6.1.0", { exact: true }).count(), 1);
+          assert.equal(await page.getByText(`${APP} → ${NEXT}`, { exact: true }).count(), 1);
         }
         await page.shot(`${name}-7-${kind}`);
         await page.done();
@@ -502,7 +500,12 @@ await check("setup during a download: cancel first, open, and closed on the way 
   const calls = setupCalls(await page.calls());
   assert.equal(calls[0], "update_cancel");
   await page.shot("setup-after-download");
-  await page.goBack();
+  // By its own button: the way back through the history leaves no screen.
+  await page
+    .getByRole("button", { name: /^Exit setup/ })
+    .first()
+    .click();
+  await page.waitForURL(/\/home/);
   await page.waitForFunction(() => window.__calls.includes("set_setup_open:false"));
   await page.button("Update now").waitFor();
   await page.done();

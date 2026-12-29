@@ -136,7 +136,6 @@ function hydrate({ deniedRead, session, deniedRemoval = false } = {}) {
     },
     STORAGE_KEYS: { DISPLAY_NAME: "display" },
     ACTIVE_SESSION_KEY: "session",
-    scanGenerationRef: { current: 0 },
     recoveryEpochRef: { current: 0 },
     localStorage: {
       getItem: (key) => {
@@ -150,7 +149,7 @@ function hydrate({ deniedRead, session, deniedRemoval = false } = {}) {
     },
   };
   vm.runInNewContext(code, context);
-  return { state, removed, cleanup, generation: context.scanGenerationRef };
+  return { state, removed, cleanup, generation: context.recoveryEpochRef };
 }
 test("presentation read failure defaults name and still hydrates stored session", () => {
   const h = hydrate({ deniedRead: "display", session: JSON.stringify({ id: "saved" }) });
@@ -617,7 +616,7 @@ test("retry is actionable with a saved pending approval; pending status can be c
 
 // Execute the actual Enter handler: fresh nonce persistence is required before navigation.
 const enterStart = source.indexOf("  const openPreflight = useCallback(");
-const enterEnd = source.indexOf("\n  async function runIntegrityScan", enterStart);
+const enterEnd = source.indexOf("\n  function clearStoredActiveSession", enterStart);
 const enterCode = ts.transpileModule(source.slice(enterStart, enterEnd), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;

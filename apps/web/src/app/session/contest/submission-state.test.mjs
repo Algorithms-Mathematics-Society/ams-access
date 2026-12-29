@@ -1,11 +1,14 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   attemptsForProblem,
   isPendingSubmissionStatus,
   isUiBlockingPending,
   JUDGING_LOCKOUT_MAX_MS,
+  judgingLockLeftMs,
   normalizeAttemptForRunResult,
   normalizeSubmissionVerdict,
   resolveRunResultRefresh,
@@ -233,7 +236,7 @@ test("a Run that ends ILE keeps its verdict instead of becoming a judge failure"
   assert.equal(resultSummary(shown).title, "Idleness limit exceeded");
   assert.equal(resultSummary(shown).tone, "failure");
   for (const table of [VERDICT_COLORS, VERDICT_BG, VERDICT_BORDER]) assert.ok(table.ILE);
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   assert.match(client, /ILE: "Idleness limit exceeded",/);
   // An unknown verdict is still "judging never completed", never a pass.
   assert.equal(normalizeSubmissionVerdict(makeAttempt({ final_verdict: "??" })), "SE");
@@ -252,7 +255,7 @@ test("the Judging lock is measured on the server clock, whatever the device cloc
   const vm = await import("node:vm");
   const ts = (await import("typescript")).default;
   const { deriveSubmitButton } = await import("./submit-button.ts");
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   const from = client.indexOf("  const codeInEditor = () =>");
   const to = client.indexOf("\n  });", from) + "\n  });".length;
   assert.ok(from >= 0 && to > from);
@@ -473,7 +476,7 @@ test("the armed label shows only while an announced kept key differs from the ed
   const { deriveSubmitButton } = await import("./submit-button.ts");
   const { keptRetryRecord, replayArmed, sendableDraft } = await import("./submission-state.ts");
   const { workspaceFromFiles } = await import("./source-workspace.ts");
-  const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const client = roomSource();
   const from = client.indexOf("  const codeInEditor = () =>");
   const to = client.indexOf("\n  });", from) + "\n  });".length;
   const { outputText } = ts.transpileModule(`${client.slice(from, to)}\nsubmitButton;`, {
@@ -549,4 +552,71 @@ test("the armed label shows only while an announced kept key differs from the ed
     "Submit",
     "an acknowledged key is not replayed"
   );
+});
+
+test("the Submit lock is drawn away when it runs out, without waiting for another draw", () => {
+  const NOW = Date.parse("2026-07-04T10:00:00Z");
+  const sent = (status, secondsAgo) => ({
+    status,
+    created_at: new Date(NOW - secondsAgo * 1000).toISOString(),
+  });
+  assert.equal(judgingLockLeftMs([], NOW), 0);
+  assert.equal(judgingLockLeftMs([sent("AC", 1), sent("QUEUED", 180)], NOW), 0);
+  assert.equal(judgingLockLeftMs([sent("QUEUED", 170), sent("RUNNING", 60)], NOW), 120_000);
+  const client = roomSource();
+  assert.match(client, /const left = judgingLockLeftMs\(submissionsList, serverNow\(\)\);/);
+  assert.match(client, /setTimeout\(\(\) => drawAgain\(\(n\) => n \+ 1\), left \+ 50\)/);
+});
+
+test("a clock that a reply has put back does not leave Submit locked", () => {
+  // With whole-second Date headers the server's clock moves back a little all the
+  // time. The timer then fires too early, and a poll without news draws nothing.
+  const client = roomSource();
+  const from = client.indexOf("  const [lockDraws, drawAgain] = useState(0);");
+  assert.ok(from > 0);
+  const code = client.slice(from, client.indexOf("  const latestAttempt = ", from));
+  let clock = 0;
+  let draws = 0;
+  let last;
+  const timers = [];
+  const draw = () =>
+    new Function(
+      "useState",
+      "useEffect",
+      "judgingLockLeftMs",
+      "serverNow",
+      "submissionsList",
+      "setTimeout",
+      "clearTimeout",
+      code
+    )(
+      () => [draws, (next) => (draws = next(draws))],
+      (effect, deps) => {
+        if (last && deps.every((value, i) => Object.is(value, last[i]))) return;
+        last = deps;
+        effect();
+      },
+      (_attempts, now) => Math.max(0, 1000 - now),
+      () => clock,
+      attempts,
+      (work, ms) => timers.push({ work, ms }),
+      () => {}
+    );
+  const attempts = [];
+  draw();
+  assert.deepEqual(
+    timers.map((timer) => timer.ms),
+    [1050]
+  );
+  clock = 400; // 1,050 ms later the clock says 400
+  timers[0].work();
+  draw();
+  assert.deepEqual(
+    timers.map((timer) => timer.ms),
+    [1050, 650]
+  );
+  clock = 1050;
+  timers[1].work();
+  draw();
+  assert.equal(timers.length, 2, "over: no further timer");
 });

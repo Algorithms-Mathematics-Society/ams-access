@@ -11,21 +11,27 @@ import { List, ListItem } from "@astryxdesign/core/List";
 import { Banner } from "@astryxdesign/core/Banner";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { HelpRequestModal } from "@/components/HelpRequestModal";
-import type { TelemetryQueryState } from "./types";
+import { deviceStateLabel } from "./readiness-status";
+import type { ReadinessStatus, TelemetryQueryState } from "./types";
 import { appList, trayHint } from "@/app/session/contest/restricted-apps";
 
 interface ResolveModalProps {
   isOpen: boolean;
   onClose: () => void;
   checkKey: string | null;
+  /** The state of its row on Home. */
+  status?: ReadinessStatus;
   /** The check is a warning here: it does not keep the candidate out. */
   advisory?: boolean;
   /** What Home's scan found, for as long as no later scan has looked. */
   reported?: { detail: string | null; at: number } | null;
+  /** A camera was chosen in Settings: Home and setup open that one and no other. */
+  cameraChosen?: boolean;
   theme: "dark" | "light";
   telemetry?: TelemetryQueryState;
   onOpenSettings?: () => void;
-  onRetry?: (checkKey: string) => Promise<void> | void;
+  /** Checks again. An answer is shown; without one the details below show it. */
+  onRetry?: (checkKey: string) => Promise<{ passed: boolean; finished: boolean } | void>;
 }
 
 type ResolveFlow = {
@@ -45,15 +51,18 @@ function formatValue(value: unknown, fallback = "Not available") {
 
 function buildFlow(
   checkKey: string,
+  status: ReadinessStatus = "unavailable",
   telemetry?: TelemetryQueryState,
   advisory = false,
-  reported: ResolveModalProps["reported"] = null
+  reported: ResolveModalProps["reported"] = null,
+  cameraChosen = false
 ): ResolveFlow {
+  const deviceState = (problem: string) => deviceStateLabel(status, { ok: "Passed", problem });
   const processes = telemetry?.processes;
   const network = telemetry?.network;
   const platform = telemetry?.platform;
   const env = telemetry?.env;
-  const scannedAt = telemetry?.lastScannedAt ?? reported?.at;
+  const scannedAt = Math.max(telemetry?.lastScannedAt ?? 0, reported?.at ?? 0);
   const lastScanned = scannedAt
     ? new Date(scannedAt).toLocaleTimeString([], { hour12: false })
     : "Not scanned yet";
@@ -105,22 +114,32 @@ function buildFlow(
       return {
         title: "Camera needs attention",
         problem: "AMS Access cannot confirm a working camera for this session.",
-        steps: winCamera
-          ? [
-              "Turn on “Camera access” and “Let desktop apps access your camera”.",
-              "Close Zoom, Meet, OBS, or any other app that may be using the camera, then run the camera test again.",
-            ]
-          : [
-              "Allow camera permission in your browser or system privacy settings.",
-              "Close Zoom, Meet, OBS, or any other app that may be using the camera.",
-              "Open Settings and run the camera test again.",
-            ],
+        steps: [
+          ...(cameraChosen
+            ? ["Connect the camera that you chose in Settings, or choose another one there."]
+            : []),
+          ...(winCamera
+            ? [
+                "Turn on “Camera access” and “Let desktop apps access your camera”.",
+                "Close Zoom, Meet, OBS, or any other app that may be using the camera, then run the camera test again.",
+              ]
+            : [
+                "Allow camera permission in your browser or system privacy settings.",
+                "Close Zoom, Meet, OBS, or any other app that may be using the camera.",
+                "Open Settings and run the camera test again.",
+              ]),
+        ],
         primaryLabel: winCamera ? "Open Windows camera settings" : "Open Settings",
         primaryAction: winCamera ? "privacy-camera" : "settings",
         details: [
-          { label: "Device check", value: "Camera failed readiness" },
+          { label: "Device check", value: deviceState("Camera failed readiness") },
           { label: "Latest scan", value: lastScanned },
-          { label: "Suggested fix", value: "Permission or camera busy" },
+          {
+            label: "Suggested fix",
+            value: cameraChosen
+              ? "Connection, permission, or camera busy"
+              : "Permission or camera busy",
+          },
         ],
       };
     }
@@ -142,7 +161,7 @@ function buildFlow(
         primaryLabel: winMic ? "Open Windows microphone settings" : "Open Settings",
         primaryAction: winMic ? "privacy-microphone" : "settings",
         details: [
-          { label: "Device check", value: "Microphone failed readiness" },
+          { label: "Device check", value: deviceState("Microphone failed readiness") },
           { label: "Latest scan", value: lastScanned },
           { label: "Suggested fix", value: "Permission, mute, or missing input device" },
         ],
@@ -160,7 +179,6 @@ function buildFlow(
         primaryLabel: "Run network check again",
         primaryAction: "retry",
         details: [
-          { label: "Connectivity", value: "Disabled for now" },
           { label: "Reachable", value: formatValue(network?.reachable, "Unknown") },
           {
             label: "Latency",
@@ -212,7 +230,12 @@ function buildFlow(
       // Windows without elevation is recoverable in one click: the relaunch
       // command raises the standard UAC consent prompt, no manual
       // right-click "Run as administrator" needed.
-      if (platform?.os?.toLowerCase().startsWith("windows") && platform?.elevated === false) {
+      // Only the build that raises a firewall needs it: the ordinary one runs
+      // unelevated on purpose, and a relaunch would not repair its check.
+      const needsAdministrator = platform?.label
+        ? platform.label === "windows_no_admin"
+        : platform?.os?.toLowerCase().startsWith("windows") && platform.elevated === false;
+      if (platform && needsAdministrator) {
         return {
           title: "Administrator approval needed",
           problem:
@@ -275,8 +298,10 @@ export function ResolveModal({
   isOpen,
   onClose,
   checkKey,
+  status,
   advisory,
   reported,
+  cameraChosen,
   theme,
   telemetry,
   onOpenSettings,
@@ -286,10 +311,12 @@ export function ResolveModal({
   const [copied, setCopied] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [checked, setChecked] = useState<{ passed: boolean; text: string } | null>(null);
   const c = getThemeColors(theme);
   const flow = useMemo(
-    () => (checkKey ? buildFlow(checkKey, telemetry, advisory, reported) : null),
-    [checkKey, telemetry, advisory, reported]
+    () =>
+      checkKey ? buildFlow(checkKey, status, telemetry, advisory, reported, cameraChosen) : null,
+    [checkKey, status, telemetry, advisory, reported, cameraChosen]
   );
 
   if (!isOpen || !checkKey || !flow) return null;
@@ -334,8 +361,19 @@ export function ResolveModal({
       return;
     }
     setBusy(true);
+    setChecked(null);
     try {
-      await onRetry?.(activeCheckKey);
+      const result = await onRetry?.(activeCheckKey);
+      const at = new Date().toLocaleTimeString([], { hour12: false });
+      if (result)
+        setChecked({
+          passed: result.passed,
+          text: result.passed
+            ? `Checked at ${at}: this check passes now. You can close this window.`
+            : result.finished
+              ? `Checked at ${at}: this still needs attention.`
+              : "The check did not finish. Wait a moment, then run it again.",
+        });
     } finally {
       setBusy(false);
     }
@@ -400,6 +438,9 @@ export function ResolveModal({
             </MetadataList>
           </VStack>
           {actionNotice && <Banner status="warning" title={actionNotice} />}
+          {checked && (
+            <Banner status={checked.passed ? "success" : "warning"} title={checked.text} />
+          )}
 
           <HStack gap={3} wrap="wrap" justify="end">
             <Button theme={theme} variant="secondary" type="button" onClick={copySupportDetails}>

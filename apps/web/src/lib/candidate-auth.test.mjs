@@ -876,6 +876,7 @@ test("heartbeat 401 uses the actual release handler before redirect", async () =
   let released;
   const bindings = {
     sessionId: "active",
+    heartbeatOver: false,
     browserOnline: true,
     ProctorApiError,
     heartbeat: async () => {

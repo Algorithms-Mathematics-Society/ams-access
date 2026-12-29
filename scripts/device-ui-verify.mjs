@@ -22,7 +22,7 @@ const output = path.resolve(evidenceRoot, new Date().toISOString().replace(/[:.]
 await mkdir(output, { recursive: true });
 const profile = await mkdtemp(path.join(tmpdir(), "ams-theme-p0-"));
 const chrome = spawn(
-  "/usr/bin/google-chrome",
+  process.env.CHROMIUM_PATH || "/usr/bin/google-chrome",
   [
     "--headless=new",
     "--no-sandbox",
@@ -589,8 +589,8 @@ try {
     `window.__deviceCommands.filter(c=>c.command==='get_full_telemetry').length===${before + 1}`
   );
   await recordCheck(
-    "Scan remains same telemetry command with skipped network probe",
-    "window.__deviceCommands.filter(c=>c.command==='get_full_telemetry').every(c=>c.args.networkHost===null)"
+    "Scan remains same telemetry command and probes the exam server",
+    "window.__deviceCommands.filter(c=>c.command==='get_full_telemetry').every(c=>typeof c.args.networkHost==='string'&&c.args.networkHost.length>0&&c.args.networkHost===c.args.apiUrl)"
   );
   await evaluate("window.__deviceFailRefresh=true");
   await click("Run device scan");

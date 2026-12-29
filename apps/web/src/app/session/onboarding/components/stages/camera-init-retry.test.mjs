@@ -143,6 +143,7 @@ test("camera-stage automatic advance needs camera readiness, not Location access
       "completedRef",
       "policyRef",
       "onPass",
+      "PASS_PAUSE_MS",
       `${code}; return effect;`
     )(
       () => {},
@@ -158,7 +159,8 @@ test("camera-stage automatic advance needs camera readiness, not Location access
       { current: {} },
       () => {
         passed++;
-      }
+      },
+      500
     );
     run();
     timer?.();

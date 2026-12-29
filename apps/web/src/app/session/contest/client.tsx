@@ -13,25 +13,25 @@ import { formatSource } from "./format-code";
 import { AnimatePresence, LazyMotion, domAnimation, m, useReducedMotion } from "framer-motion";
 
 import { HelpRequestModal } from "@/components/HelpRequestModal";
-import { ContestSponsor } from "@/components/ContestSponsor";
 import { AppShell } from "@astryxdesign/core/AppShell";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text, Heading } from "@astryxdesign/core/Text";
 import { Button } from "@astryxdesign/core/Button";
 import { Banner } from "@astryxdesign/core/Banner";
-import { Dialog } from "@astryxdesign/core/Dialog";
-import { AccessDialog } from "@/components/AccessDialog";
 import { releaseDeviceControls, releaseRestoreStatus } from "@/lib/release-device-controls";
-import { List, ListItem } from "@astryxdesign/core/List";
-import { Spinner } from "@astryxdesign/core/Spinner";
-import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
-import { TextArea } from "@astryxdesign/core/TextArea";
 import {
   canNavigateDiagnostic,
   firstCompilerError,
   type DiagnosticNavigation,
 } from "./compiler-diagnostics";
 import { ContestOverlay } from "./components/ContestOverlay";
+import { type RoomNotice, RoomNotices } from "./room/RoomNotices";
+import { FinishReceipt } from "./room/FinishReceipt";
+import { IncidentReport } from "./room/IncidentReport";
+import { LeaveDialog } from "./room/LeaveDialog";
+import { NetworkDialog } from "./room/NetworkDialog";
+import { useSubmissionHistory } from "./room/use-submission-history";
+import { ASSISTANT_MAX_WIDTH, useWorkspaceLayout } from "./room/use-workspace-layout";
 import { KeptDraftNotice } from "./components/KeptDraftNotice";
 import { SubmitReminder } from "./components/SubmitReminder";
 import { problemLetter } from "./components/problem-letter";
@@ -45,7 +45,7 @@ import {
 } from "./classic-scoring";
 import { WorkspaceControls } from "./components/WorkspaceControls";
 import { WorkspaceResizeHandle } from "./components/WorkspaceResizeHandle";
-import { boundedPercent, parseQuestionMarks } from "./workspace-preferences";
+import { parseQuestionMarks } from "./workspace-preferences";
 import { CONTEST_STYLES } from "./components/workspace-styles";
 
 import {
@@ -55,6 +55,7 @@ import {
   useRef,
   useCallback,
   useMemo,
+  memo,
   Fragment,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -108,6 +109,7 @@ import {
 } from "@/lib/object-watch";
 import { letGo } from "@/lib/let-go";
 import { loadBackgroundObjectDetector, ObjectMonitorLost } from "@/lib/object-watch-client";
+import { createDetectorHold, type DetectorHold } from "@/lib/detector-hold";
 import {
   createCameraRules,
   faceHidden,
@@ -131,13 +133,11 @@ import {
   type ContestEditorThemeId,
 } from "./editor-pane";
 import {
-  attemptsForProblem,
   isPendingSubmissionStatus,
   isUiBlockingPending,
-  failedPollDelayMs,
+  judgingLockLeftMs,
   jittered,
   rateLimitWait,
-  verdictPollDelayMs,
   submitRefusal,
   submitRetryDelayMs,
   isSubmitReceipt,
@@ -161,11 +161,8 @@ import {
   SUBMIT_EARLIER_SETTLED_MESSAGE,
   signInCheckMessage,
   normalizeAttemptForRunResult,
-  normalizeSubmissionVerdict,
-  shouldAutoExpandAttempt,
   type RunAttempt,
   type RunVerdict,
-  type SubmissionAttemptRecord,
 } from "./submission-state";
 import { memoryLabel } from "./memory-label";
 import { classifyRunPollError, RUN_GONE_LABEL, RUN_GONE_MESSAGE } from "./run-poll-refusal";
@@ -200,8 +197,7 @@ import { teamRoundUnresolved, teamRoundWaitCopy } from "./team-entry-view";
 import { finishLockNotice } from "./finish-lock";
 import { escapeReachesPage, watchDialogEscape } from "./escape-ownership";
 import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay";
-import { KioskBanner } from "./components/KioskBanner";
-import { FooterTrustStrip } from "./components/FooterTrustStrip";
+import { FooterTrustStrip as FooterTrustStripView } from "./components/FooterTrustStrip";
 import { footerCameraStatus } from "./camera-status";
 import { createFocusLeave, type NativeWord } from "./focus-leave";
 import {
@@ -222,14 +218,14 @@ import { couldNotLook } from "@/lib/program-scan";
 import { createAllowances, DISPLAY_NOTE_ONLY, type Allowances } from "@/lib/contest-allowances";
 import { createSessionReopener, reopenNotice, type ReopenState } from "./session-reopen";
 import { scheduleAutoFinish } from "./auto-finish";
-import { createBlockedAppIncidents, type ProgramScan } from "./blocked-app-incidents";
-import { TopBar } from "./components/TopBar";
+import { createBlockedAppIncidents, keepSameList, type ProgramScan } from "./blocked-app-incidents";
+import { TopBar as TopBarView } from "./components/TopBar";
 import { startDisconnectGrace } from "./disconnect-grace";
 import { QuestionRail } from "./components/QuestionRail";
 import { ProblemPane } from "./components/ProblemPane";
 import { EditorPanel, type EditorFile } from "./components/EditorPanel";
-import { TerminalPanel } from "./components/TerminalPanel";
-import { CameraTile } from "./components/CameraTile";
+import { TerminalPanel as TerminalPanelView } from "./components/TerminalPanel";
+import { CameraTile as CameraTileView } from "./components/CameraTile";
 import dynamic from "next/dynamic";
 
 // Voice is optional, Windows/Linux desktop media UI. Keep its engine and controls out
@@ -264,7 +260,6 @@ const TeamVoiceControls = dynamic(
 );
 import { lazyPanel } from "./components/lazy-panel";
 import { deriveSaveIndicator } from "./save-indicator";
-import { getSnapshot as getAppThemeSnapshot, useTheme } from "@/lib/theme";
 import {
   connectionDraftAssurance,
   draftStatus,
@@ -307,16 +302,11 @@ import {
   shouldFetch,
 } from "./announcements";
 import { AnnouncementOverlay } from "./components/AnnouncementOverlay";
-import { releaseCandidateQuestionAssets } from "./candidate-question-projection";
 import {
-  expectRejudge,
-  mergeAttemptTestResults,
-  newSubmissionHistory,
-  refreshPendingSubmissions,
-  refreshSubmissionHistory,
-  toAttemptRecords,
-  type SubmissionHistory,
-} from "./attempt-adapter";
+  releaseCandidateQuestionAssets,
+  type ProjectionAsset,
+} from "./candidate-question-projection";
+import { expectRejudge, toAttemptRecords } from "./attempt-adapter";
 import {
   flush as flushViolationQueue,
   flushBeforeExit as flushViolationsBeforeExit,
@@ -345,6 +335,7 @@ import {
   finalDraftText,
   isStarterCopy,
   knownOnServer,
+  starterTexts,
 } from "./settled-drafts";
 import {
   DRAFT_LIST_WAIT_MS,
@@ -418,25 +409,10 @@ import {
   toWire,
 } from "./custom-cases";
 
-const SUPPORT_CATEGORIES = [
-  { value: "camera_not_detected", label: "Camera not detected" },
-  { value: "internet_unstable", label: "Internet unstable" },
-  { value: "app_crashed", label: "App crashed" },
-  { value: "fullscreen_issue", label: "Fullscreen issue" },
-  { value: "audio_issue", label: "Audio issue" },
-  { value: "submission_issue", label: "Submission issue" },
-  { value: "other", label: "Other issue" },
-];
-
 const API_URL = resolveApiBase();
 const ACTIVE_SESSION_KEY = STORAGE_KEYS.ACTIVE_SESSION;
 const MOVED_SESSION_HOME = "/home?handoff=complete";
-const EDITOR_THEME_KEY = "ams_contest_editor_theme";
-const ASSISTANT_WIDTH_KEY = "ams_contest_assistant_width";
 // Wide enough to read answers and code side by side with the editor.
-const ASSISTANT_MAX_WIDTH = 60;
-const PROBLEM_SPLIT_WIDTH_KEY = "ams_contest_problem_split_width";
-const DEFAULT_EDITOR_THEME: ContestEditorThemeId = "ams-terminal";
 
 // Autosave delay policy lives in ./autosave-timing (computeAutosaveDelayMs).
 // Caps the interactive submit request so it cannot hang unbounded. 10s is
@@ -533,10 +509,6 @@ function cameraFailureReason(error: string | null): string {
   if (error.includes("denied")) return "permission_missing";
   if (error.includes("in this environment")) return "not_supported";
   return /No camera|disconnected|Reconnect/.test(error) ? "device_missing" : "start_failed";
-}
-
-function isContestEditorTheme(value: string | null): value is ContestEditorThemeId {
-  return Boolean(value && CONTEST_EDITOR_THEMES.some((theme) => theme.id === value));
 }
 
 // Cmd shortcuts that leave the exam or open system UI. Mirrors the native key
@@ -645,6 +617,56 @@ const LOBBY_UNKNOWN: LobbyState = {
   sampledAt: 0,
 };
 
+// Constants, so that a panel sees at each render the same thing as before.
+const NO_CASES: CustomCase[] = [];
+const RUN_PROGRESS_STEPS = ["Queued", "Judging", "Result"];
+
+/** A starter as the editor shows it. */
+function indentStarter(source: string, language: string): string {
+  return formatSource(source, resolveLanguageBundle(language));
+}
+
+const opensWith = new WeakMap<Question, Set<string>>();
+
+/** Whether this is what the problem opened with, also the organiser's own starter. */
+function isUntouched(question: Question, content: string): boolean {
+  let texts = opensWith.get(question);
+  if (!texts) opensWith.set(question, (texts = starterTexts(question, indentStarter)));
+  return content === "" || texts.has(content);
+}
+
+/** Leaving a problem stores what the editor shows, also the opening text. Of
+ *  several files only the open one is stored here: those count as written. */
+const isWritten = (question: Question, saved: { content: string } | undefined): boolean =>
+  Boolean(saved && (question.multi_file_enabled || !isUntouched(question, saved.content)));
+
+const footerStatusDot = (color: string) => (
+  <VStack
+    as="span"
+    aria-hidden="true"
+    style={{
+      display: "inline-block",
+      width: "var(--spacing-1-5, var(--spacing-2))",
+      height: "var(--spacing-1-5, var(--spacing-2))",
+      borderRadius: "50%",
+      background: color,
+    }}
+  />
+);
+// Drawn only when something they show has changed. Wrapped here and not in their
+// files, whose tests load them with a stand-in for React that has no `memo`.
+const TopBar = memo(TopBarView);
+const TerminalPanel = memo(TerminalPanelView);
+const CameraTile = memo(CameraTileView);
+const FooterTrustStrip = memo(FooterTrustStripView);
+
+/** The same function for the room's life; it always runs the newest `handler`. */
+function useStableCallback<A extends unknown[], R>(handler: (...args: A) => R): (...args: A) => R {
+  const latest = useRef(handler);
+  latest.current = handler;
+  return useCallback((...args: A) => latest.current(...args), []);
+}
+
 export default function ContestPageClient() {
   const reduceMotion = useReducedMotion();
   const router = useRouter();
@@ -690,6 +712,10 @@ export default function ContestPageClient() {
   const [enteredTeamPart, setEnteredTeamPart] = useState(false);
   const loadedTeamWorkspace = useRef<WorkspaceIdentity | null>(null);
   const paperAssets = useRef<string[]>([]);
+  // Images that came after the room had opened, by problem: all it has by now.
+  // Never put them into `questions`: a new list there restarts the draft backup.
+  const [lateImages, setLateImages] = useState<Record<string, ProjectionAsset[]>>({});
+  const [imagesPending, setImagesPending] = useState<string[]>([]);
   useEffect(
     () => () => {
       releaseCandidateQuestionAssets(paperAssets.current);
@@ -810,18 +836,28 @@ export default function ContestPageClient() {
   const [questionFiles, setQuestionFiles] = useState<Record<string, EditorFile[]>>({});
   const [questionActiveFile, setQuestionActiveFile] = useState<Record<string, string>>({});
   const [questionEntrypoints, setQuestionEntrypoints] = useState<Record<string, string>>({});
-  const { theme: appTheme } = useTheme();
-  const [editorThemeOverride, setEditorThemeOverride] = useState<ContestEditorThemeId | null>(null);
-  const editorTheme =
-    editorThemeOverride ?? (appTheme === "light" ? "monaco-light" : DEFAULT_EDITOR_THEME);
-  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const {
+    editorTheme,
+    themeMenuOpen,
+    setThemeMenuOpen,
+    handleEditorThemeChange,
+    problemPaneWidth,
+    updateProblemWidth,
+    assistantWidth,
+    setAssistantWidth,
+    outputHeightPercent,
+    updateOutputHeight,
+    editorFocused,
+    toggleEditorFocus,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    terminalCollapsed,
+    setTerminalCollapsed,
+    resetWorkspaceLayout,
+    navigateWorkspace,
+  } = useWorkspaceLayout(contestId);
   const [selectedLanguage, setSelectedLanguage] = useState("C++17");
-  const [problemPaneWidth, setProblemPaneWidth] = useState(35);
-  const [assistantWidth, setAssistantWidth] = useState(24);
-  const [outputHeightPercent, setOutputHeightPercent] = useState(34);
-  const [editorFocused, setEditorFocused] = useState(false);
   const [markedQuestionIds, setMarkedQuestionIds] = useState<string[]>([]);
-  const previousLayoutRef = useRef({ sidebarCollapsed: false, terminalCollapsed: false });
   const [diagnosticNavigation, setDiagnosticNavigation] = useState<DiagnosticNavigation | null>(
     null
   );
@@ -844,7 +880,6 @@ export default function ContestPageClient() {
       [runQuestionKey]: { ...previous[runQuestionKey], [mode]: snapshot },
     }));
   const [problemTab, setProblemTab] = useState<ProblemSectionKey>("statement");
-  const [copiedSampleKey, setCopiedSampleKey] = useState<string | null>(null);
   // A sample run and a custom run are two different questions, so they keep
   // two different answers. They used to share one set of slots with `runMode`
   // saying who wrote last, which meant running custom cases destroyed the
@@ -864,7 +899,9 @@ export default function ContestPageClient() {
   const EMPTY_RUN: RunSlice = { result: null, attemptId: null, error: null, timedOut: false };
   type RunSlices = Record<"all" | "custom", RunSlice>;
   const [questionRuns, setQuestionRuns] = useState<Record<string, RunSlices>>({});
-  const runSlices = questionRuns[runQuestionKey] ?? { all: EMPTY_RUN, custom: EMPTY_RUN };
+  // One object for the room's life: a problem without a run is not news.
+  const [EMPTY_RUNS] = useState<RunSlices>({ all: EMPTY_RUN, custom: EMPTY_RUN });
+  const runSlices = questionRuns[runQuestionKey] ?? EMPTY_RUNS;
   const setRunSlices = (update: (previous: RunSlices) => RunSlices) =>
     setQuestionRuns((previous) => ({
       ...previous,
@@ -925,8 +962,6 @@ export default function ContestPageClient() {
   const [loadError, setLoadError] = useState<string | null>(null);
   // Bumped to re-run the load effect: by the backoff timer, or by Retry.
   const [loadAttempt, setLoadAttempt] = useState(0);
-  // How often a corrected paper has replaced one with judged attempts.
-  const [paperCorrections, setPaperCorrections] = useState(0);
   const [loadRetryable, setLoadRetryable] = useState(false);
   const autoLoadRetriesRef = useRef(0);
   // When an unconfirmed 401 arrived; see `auth-loss.ts`. Shared by the loader
@@ -1088,7 +1123,8 @@ export default function ContestPageClient() {
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
   }, []);
-  const [blockedApps, setBlockedApps] = useState<string[]>([]);
+  const [blockedApps, putBlockedApps] = useState<string[]>([]);
+  const setBlockedApps = useCallback((next: string[]) => putBlockedApps(keepSameList(next)), []);
   const cameraVideoRef = useRef<HTMLVideoElement>(null);
   // The <video> mounts only once the lobby or the paper is on screen, which a
   // slow or failing team probe delays. Kept in state so the stream is bound to
@@ -1109,21 +1145,11 @@ export default function ContestPageClient() {
   const lastStatementCopyRef = useRef(-Infinity);
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [showSupportChat, setShowSupportChat] = useState(false);
-  const [supportCategory, setSupportCategory] = useState("camera_not_detected");
-  const [customIssueDetail, setCustomIssueDetail] = useState("");
-  const [isSendingReport, setIsSendingReport] = useState(false);
-  const [reportSentSuccess, setReportSentSuccess] = useState(false);
-  const [supportReportError, setSupportReportError] = useState<string | null>(null);
-  // Local acknowledgements only: no organizer read/reply status is inferred.
-  const [sentReports, setSentReports] = useState<
-    Array<{ sessionId: string; category: string; sentAt: string }>
-  >([]);
-  const supportInFlightRef = useRef(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // The offline C++ reference, shown over the workspace rather than in place
   // of it: swapping it in would unmount the editor, and an unmounted
   // CodeMirror is unsaved code waiting to be lost.
   const [referenceOpen, setReferenceOpen] = useState(false);
+  const [statementFoot, setStatementFoot] = useState<HTMLElement | null>(null);
   const closeReference = useCallback(() => setReferenceOpen(false), []);
   // Once the reference has been opened it stays mounted, hidden, for the
   // rest of the session. Unmounting it threw away the book, the page, the
@@ -1165,6 +1191,17 @@ export default function ContestPageClient() {
   const [lockGraceActive, setLockGraceActive] = useState(false);
   const [lockGraceCountdown, setLockGraceCountdown] = useState(3);
   const [cameraCollapsed, setCameraCollapsed] = useState(true);
+  // The same functions at every render: the problem list is drawn only for news.
+  const toggleCameraPreview = useCallback(() => setCameraCollapsed((collapsed) => !collapsed), []);
+  // The reference overlay covers the assistant, so only one is open.
+  const toggleReference = useCallback(() => {
+    setAssistantOpen(false);
+    setReferenceOpen((open) => !open);
+  }, []);
+  const toggleAssistant = useCallback(() => {
+    setReferenceOpen(false);
+    setAssistantOpen((open) => !open);
+  }, []);
   const [faceGraceCountdown, setFaceGraceCountdown] = useState(5);
   const [faceGraceActive, setFaceGraceActive] = useState(false);
 
@@ -1248,21 +1285,16 @@ export default function ContestPageClient() {
   // freed height automatically. Output is NEVER silently hidden on the exam: auto-expand is the
   // primary guarantee, the unread dot is the fallback. All of this only READS run state, the
   // three renderers, isRunSubmission, and the run/submit handlers are untouched.
-  const [terminalCollapsed, setTerminalCollapsed] = useState(false);
   const [terminalUnread, setTerminalUnread] = useState(false);
   const terminalCollapsedRef = useRef(false);
   const lastResultExpandIdRef = useRef<string | null>(null);
   const lastResultStatusRef = useRef<string | null>(null);
   const prevSubmittingRef = useRef(false);
-  const [allSubmissionsList, setAllSubmissionsList] = useState<SubmissionAttemptRecord[]>([]);
-  const [loadingSubmissions, setLoadingSubmissions] = useState(false);
-  const [submissionHistoryStatus, setSubmissionHistoryStatus] = useState<
-    "loading" | "available" | "unavailable" | "stale"
-  >("loading");
-  const [expandedAttemptId, setExpandedAttemptId] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, any[]>>({});
   const [testResultFilter, setTestResultFilter] = useState<"all" | "failed" | "passed">("all");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // The session and problem of the press that is under way. A state, set with
+  // isSubmitting: a ref that is filled after a wait would draw nothing.
+  const [submittingFor, setSubmittingFor] = useState<string | null>(null);
   // Terminal-collapse effects (state/refs declared above; placed here so isSubmitting is in
   // scope). All READ run state only: no renderer/handler/isRunSubmission is touched.
   // Mirror collapsed state into a ref (so the result effect reads it without re-running on every
@@ -1325,6 +1357,14 @@ export default function ContestPageClient() {
   const [timeUpState, setTimeUpState] = useState<
     "idle" | "submitting" | "submitted" | "closed" | "terminated" | "running" | "error"
   >("idle");
+  // The server's answer to the finish, known before the device is released.
+  const [finishAnswered, setFinishAnswered] = useState(false);
+  // Nothing on the finish receipt reads a heartbeat reply. Only where the server
+  // said that this is no team round: there a member it has not heard from for 15
+  // minutes is counted as absent.
+  const heartbeatOver =
+    lobbyState.status === "solo" &&
+    (timeUpState === "submitted" || timeUpState === "closed" || timeUpState === "terminated");
   // Settings a finished exam could not put back; shown on the end screen.
   const [restoreStatus, setRestoreStatus] = useState<RestoreStatus | null>(null);
   const redirectInFlightRef = useRef(false);
@@ -1473,210 +1513,22 @@ export default function ContestPageClient() {
     };
   }, [isDryRun, contestId, router]);
 
-  const submissionRefreshRef = useRef<{
-    sessionId: string | null;
-    active: boolean;
-    pending: Promise<void> | null;
-    queued: Promise<void> | null;
-    accepted: Map<string, SubmissionAttemptRecord>;
-    history: SubmissionHistory;
-    /** The waiting refresh must read the whole history. */
-    queuedFull: boolean;
-    /** When the whole history was last read, on the monotonic clock. */
-    fullAt: number | null;
-    /** Failed reads in a row, and the last one's Retry-After. */
-    failures: number;
-    retryAfterSeconds: number;
-  } | null>(null);
-
-  useEffect(() => {
-    const owner = {
-      sessionId,
-      active: true,
-      pending: null,
-      queued: null,
-      accepted: new Map<string, SubmissionAttemptRecord>(),
-      history: newSubmissionHistory(),
-      queuedFull: false,
-      fullAt: null,
-      failures: 0,
-      retryAfterSeconds: 0,
-    };
-    submissionRefreshRef.current = owner;
-    return () => {
-      owner.active = false;
-    };
-  }, [sessionId]);
-
-  // `pendingOnly` is the verdict poll: it reads just the rows still being
-  // judged, once the whole history has been read.
-  const fetchSubmissions = useCallback(
-    (pendingOnly = false): Promise<void> => {
-      const owner = submissionRefreshRef.current;
-      if (!sessionId || !questions[activeQ] || !owner?.active || owner.sessionId !== sessionId) {
-        return Promise.resolve();
-      }
-      const isCurrent = () => owner.active && submissionRefreshRef.current === owner;
-      const refresh = (full: boolean): Promise<void> => {
-        if (!isCurrent()) return Promise.resolve();
-        setLoadingSubmissions(true);
-        // Defer execution so ownership is installed even if the API call throws.
-        owner.pending = Promise.resolve().then(async () => {
-          try {
-            if (!isCurrent()) return;
-            // This session-wide list excludes Runs. Keep their separate polling
-            // and results intact; the active problem's history is derived below.
-            const narrowed =
-              !full &&
-              owner.fullAt !== null &&
-              (await refreshPendingSubmissions(
-                owner.history,
-                [...owner.accepted.values()],
-                SUBMISSION_HISTORY_LIMIT,
-                (label, limit) => listMySubmissions(sessionId, label, limit)
-              ));
-            if (!isCurrent()) return;
-            if (!narrowed) {
-              await refreshSubmissionHistory(
-                owner.history,
-                questions.map((question) => question.id),
-                SUBMISSION_HISTORY_LIMIT,
-                (label) => listMySubmissions(sessionId, label)
-              );
-              owner.fullAt = performance.now();
-            }
-            const attempts = toAttemptRecords([...owner.history.rows.values()]);
-            if (!isCurrent()) return;
-            owner.failures = 0;
-            owner.retryAfterSeconds = 0;
-            for (const attempt of attempts) owner.accepted.delete(attempt.id);
-            // A GET started before acceptance may not contain the new attempt.
-            // Retain the POST receipt until a fresh history response includes it.
-            setAllSubmissionsList([...attempts, ...owner.accepted.values()]);
-            setTestResults((previous) => mergeAttemptTestResults(previous, attempts));
-            setSubmissionHistoryStatus("available");
-          } catch (err) {
-            if (!isCurrent()) return;
-            owner.failures += 1;
-            owner.retryAfterSeconds = err instanceof ProctorApiError ? err.retryAfterSeconds : 0;
-            setSubmissionHistoryStatus((prev) =>
-              prev === "available" || prev === "stale" ? "stale" : "unavailable"
-            );
-            console.error("Failed to fetch submissions:", err);
-          } finally {
-            owner.pending = null;
-            if (isCurrent() && !owner.queued) setLoadingSubmissions(false);
-          }
-        });
-        return owner.pending;
-      };
-      if (owner.pending && !pendingOnly) owner.queuedFull = true;
-      if (owner.queued) return owner.queued;
-      if (owner.pending) {
-        // A submission accepted during a GET needs a subsequent GET. Share that
-        // follow-up across question switches/poll ticks, and await only that GET
-        // so later poll ticks cannot keep the Submit action waiting indefinitely.
-        owner.queued ??= owner.pending.then(() => {
-          owner.queued = null;
-          const full = owner.queuedFull;
-          owner.queuedFull = false;
-          return refresh(full);
-        });
-        return owner.queued;
-      }
-      return refresh(!pendingOnly);
-    },
-    [sessionId, activeQ, questions]
-  );
-
-  /**
-   * The active problem's attempts, newest first.
-   *
-   * Derived, so it cannot disagree with the problem on screen. The old stored
-   * version needed a `submissionsListQId` beside it to say which problem it
-   * described, and that guard was only ever consulted by the Submit button,
-   * never by the panel that rendered the rows.
-   */
-  const activeQLabel = questions[activeQ]?.id ?? "";
-  const activeProblemRef = useRef(activeQLabel);
-  activeProblemRef.current = activeQLabel;
-  const submissionsList = useMemo(
-    () => attemptsForProblem(allSubmissionsList, activeQLabel),
-    [allSubmissionsList, activeQLabel]
-  );
-
-  // The room holds every problem's history, so moving between problems reads
-  // it again only if the last whole read is a minute old or something failed.
-  useEffect(() => {
-    const owner = submissionRefreshRef.current;
-    if (
-      owner?.sessionId === sessionId &&
-      owner.fullAt !== null &&
-      owner.failures === 0 &&
-      performance.now() - owner.fullAt < 60_000
-    )
-      return;
-    fetchSubmissions();
-  }, [activeQ, sessionId, fetchSubmissions]);
-
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let stopped = false;
-    // One read at a time, each scheduled after the last has answered. A read
-    // that succeeds replaces the list and so restarts this effect; one that
-    // fails is followed by a longer wait here.
-    const arm = () => {
-      const owner = submissionRefreshRef.current;
-      const every = verdictPollDelayMs(
-        allSubmissionsList,
-        activeQLabel,
-        serverNow(),
-        owner?.history.unreachable
-      );
-      if (stopped || !every) return;
-      timer = setTimeout(
-        () => void fetchSubmissions(true).then(arm),
-        owner?.failures
-          ? Math.max(every, failedPollDelayMs(owner.failures, owner.retryAfterSeconds))
-          : every
-      );
-    };
-    arm();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [allSubmissionsList, activeQLabel, fetchSubmissions]);
-
-  const toggleExpandAttempt = useCallback((attemptId: string) => {
-    setExpandedAttemptId((current) => (current === attemptId ? null : attemptId));
-  }, []);
-
-  // Rejudging starts only after the corrected paper is out, and thousands of
-  // attempts take a while to queue: the read made with the new paper can still
-  // get the old verdict, with nothing pending to poll for. Read once more.
-  const fetchSubmissionsRef = useRef(fetchSubmissions);
-  fetchSubmissionsRef.current = fetchSubmissions;
-  useEffect(() => {
-    if (!paperCorrections) return;
-    const timer = setTimeout(
-      () => void fetchSubmissionsRef.current(),
-      60_000 + Math.random() * 60_000
-    );
-    return () => clearTimeout(timer);
-  }, [paperCorrections]);
-
-  const prevSubmissionsRef = useRef<SubmissionAttemptRecord[]>([]);
-  useEffect(() => {
-    if (submissionsList.length > 0) {
-      const latest = submissionsList[0];
-      const prevLatest = prevSubmissionsRef.current[0];
-      if (shouldAutoExpandAttempt(latest, prevLatest)) {
-        setExpandedAttemptId(latest.id);
-      }
-    }
-    prevSubmissionsRef.current = submissionsList;
-  }, [submissionsList]);
+  const {
+    submissionRefreshRef,
+    activeProblemRef,
+    activeQLabel,
+    fetchSubmissions,
+    allSubmissionsList,
+    setAllSubmissionsList,
+    submissionsList,
+    submissionHistoryStatus,
+    loadingSubmissions,
+    testResults,
+    setTestResults,
+    expandedAttemptId,
+    toggleExpandAttempt,
+    setPaperCorrections,
+  } = useSubmissionHistory(sessionId, questions, activeQ);
 
   function logMediaToggle(type: "camera" | "mic", enabled: boolean, cause = "by contestant") {
     // Releasing the camera at exit also drops the microphone track.
@@ -1820,43 +1672,6 @@ export default function ContestPageClient() {
   useEffect(() => cameraSession.subscribeAudio((track) => syncMicTrackRef.current(track)), []);
 
   useEffect(() => {
-    try {
-      const storedTheme = localStorage.getItem(EDITOR_THEME_KEY);
-      // Light-mode entry takes precedence over a previous dark editor choice.
-      // Read the applied theme directly: hydration initially reports dark.
-      if (
-        isContestEditorTheme(storedTheme) &&
-        (getAppThemeSnapshot() !== "light" || storedTheme === "monaco-light")
-      ) {
-        setEditorThemeOverride(storedTheme);
-      }
-    } catch {
-      /* Without storage, the editor follows the app theme. */
-    }
-  }, []);
-
-  useEffect(() => {
-    try {
-      setProblemPaneWidth(
-        boundedPercent(
-          localStorage.getItem(`${PROBLEM_SPLIT_WIDTH_KEY}:${contestId || "default"}`),
-          35,
-          28,
-          52
-        )
-      );
-      setAssistantWidth(
-        boundedPercent(localStorage.getItem(ASSISTANT_WIDTH_KEY), 24, 18, ASSISTANT_MAX_WIDTH)
-      );
-      setOutputHeightPercent(
-        boundedPercent(localStorage.getItem(`ams_contest_output_height:${contestId}`), 34, 18, 55)
-      );
-    } catch {
-      /* Layout preferences must never block a contest. */
-    }
-  }, [contestId]);
-
-  useEffect(() => {
     if (!sessionId) return;
     try {
       setMarkedQuestionIds(
@@ -1883,95 +1698,21 @@ export default function ContestPageClient() {
     [sessionId, markedQuestionIds]
   );
 
-  function handleEditorThemeChange(value: string) {
-    if (isContestEditorTheme(value) === false) return;
-    setEditorThemeOverride(value);
-    try {
-      localStorage.setItem(EDITOR_THEME_KEY, value);
-    } catch {
-      /* In-memory preference still applies. */
-    }
-    setThemeMenuOpen(false);
-  }
-
-  function updateProblemWidth(value: number) {
-    setProblemPaneWidth(value);
-  }
-  function updateOutputHeight(value: number) {
-    setOutputHeightPercent(value);
-  }
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      try {
-        localStorage.setItem(
-          `${PROBLEM_SPLIT_WIDTH_KEY}:${contestId || "default"}`,
-          String(problemPaneWidth)
-        );
-        localStorage.setItem(ASSISTANT_WIDTH_KEY, String(assistantWidth));
-        localStorage.setItem(`ams_contest_output_height:${contestId}`, String(outputHeightPercent));
-      } catch {}
-    }, 200);
-    return () => window.clearTimeout(timer);
-  }, [contestId, problemPaneWidth, assistantWidth, outputHeightPercent]);
-  function toggleEditorFocus() {
-    if (editorFocused) {
-      setSidebarCollapsed(previousLayoutRef.current.sidebarCollapsed);
-      setTerminalCollapsed(previousLayoutRef.current.terminalCollapsed);
-    } else {
-      previousLayoutRef.current = { sidebarCollapsed, terminalCollapsed };
-      setSidebarCollapsed(true);
-      setTerminalCollapsed(true);
-    }
-    setEditorFocused((value) => !value);
-  }
-  function resetWorkspaceLayout() {
-    setEditorFocused(false);
-    setSidebarCollapsed(false);
-    setTerminalCollapsed(false);
-    updateProblemWidth(35);
-    setAssistantWidth(24);
-    updateOutputHeight(34);
-  }
-  function navigateWorkspace(region: "problem" | "code" | "output") {
-    if (region === "problem" && editorFocused) {
-      setEditorFocused(false);
-      setSidebarCollapsed(previousLayoutRef.current.sidebarCollapsed);
-      setTerminalCollapsed(previousLayoutRef.current.terminalCollapsed);
-    }
-    if (region === "output") setTerminalCollapsed(false);
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        const selector =
-          region === "problem"
-            ? ".contest-problem-pane"
-            : region === "code"
-              ? ".cm-content"
-              : "#contest-output-body";
-        const target = document.querySelector<HTMLElement>(selector);
-        if (!target) return;
-        target.scrollIntoView({ block: "start", behavior: "instant" });
-        if (region !== "code") target.tabIndex = -1;
-        target.focus({ preventScroll: true });
-      })
-    );
-  }
-
   const handleProblemBodyClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     const target = event.target instanceof HTMLElement ? event.target : null;
     const button = target?.closest<HTMLButtonElement>("[data-copy-key]");
     if (!button) return;
 
     const sample = (button.nextElementSibling?.textContent ?? "").replace(/\n$/, "");
-    const key = button.getAttribute("data-copy-key") ?? "sample";
     void navigator.clipboard?.writeText(sample).catch(() => {});
     // Mark this sample as an allowed clipboard source so pasting it back into the
     // editor is classified internal (F6), not flagged as an external code dump.
     registerAllowedClipboard(sample);
-    setCopiedSampleKey(key);
-    window.setTimeout(
-      () => setCopiedSampleKey((current) => (current === key ? null : current)),
-      1400
-    );
+    // On the button itself: as room state it would build the statement again.
+    button.textContent = "Copied";
+    window.setTimeout(() => {
+      button.textContent = "Copy";
+    }, 1400);
   }, []);
 
   // Monitor faceStatus to trigger face grace period countdown
@@ -2028,6 +1769,7 @@ export default function ContestPageClient() {
     }
   }, [lockGraceActive, lockGraceCountdown]);
 
+  const closeSupport = useCallback(() => setShowSupportModal(false), []);
   const supportTelemetry = useMemo(() => {
     return {
       timestamp: new Date().toISOString(),
@@ -2049,58 +1791,6 @@ export default function ContestPageClient() {
       },
     };
   }, [contestId, sessionId, cameraError, faceStatus, blockedApps, proctoringOk, showSupportModal]);
-
-  async function handleSendSupportReport() {
-    if (supportInFlightRef.current) return;
-    if (!sessionId) {
-      setSupportReportError("No active session is available. Ask an invigilator for help.");
-      return;
-    }
-    supportInFlightRef.current = true;
-    setIsSendingReport(true);
-    setSupportReportError(null);
-    setReportSentSuccess(false);
-    try {
-      const response = await postJsonKeepalive(
-        `${API_URL}/participant/sessions/${sessionId}/incidents`,
-        {
-          category: supportCategory,
-          message: customIssueDetail.trim(),
-          diagnostics: supportTelemetry,
-          contact: "",
-          contest_uid: contestId,
-        },
-        { headers: authHeaders() },
-        { timeoutMs: 10000 }
-      );
-      if (!response.ok) throw new Error("Report not acknowledged");
-      setSentReports((reports) =>
-        [
-          { sessionId, category: supportCategory, sentAt: new Date().toISOString() },
-          ...reports,
-        ].slice(0, 10)
-      );
-      setReportSentSuccess(true);
-    } catch {
-      setSupportReportError(
-        "Could not confirm your report was sent. Your details are still here. Retry, or ask an invigilator for help."
-      );
-    } finally {
-      supportInFlightRef.current = false;
-      setIsSendingReport(false);
-    }
-  }
-
-  const closeSupport = useCallback(() => {
-    if (supportInFlightRef.current) return;
-    setShowSupportModal(false);
-    setSupportReportError(null);
-    if (reportSentSuccess) {
-      setReportSentSuccess(false);
-      setSupportCategory("camera_not_detected");
-      setCustomIssueDetail("");
-    }
-  }, [reportSentSuccess]);
 
   // stable fallback so useCountdown's effect doesn't restart on every render
   // Whether any server clock answer has arrived. Distinguishes "no deadline"
@@ -2380,6 +2070,10 @@ export default function ContestPageClient() {
       // Never before the start, and never for a correction to a paper already
       // on screen, which keeps the reads that can answer "unchanged".
       const askWhole = firstPaper && !teamRoom && live.phase === "running";
+      // Beside the paper, not after it. Without an answer it is read again below.
+      // Not for a correction: that one often needs no list at all.
+      const earlyDrafts =
+        !paperShown && live.phase === "running" ? listDrafts(live.uid).catch(() => null) : null;
       const whole = askWhole ? await loadWholePaper(contestId, options) : null;
       if (askWhole && !whole) {
         if (!isCurrentLoad()) return;
@@ -2487,7 +2181,7 @@ export default function ContestPageClient() {
       const serverDrafts =
         paperShown && questions.every((question) => shownIds.includes(question.id))
           ? null
-          : await readServerDrafts(live, questions, () => Boolean(isCurrentLoad()));
+          : await readServerDrafts(live, questions, () => Boolean(isCurrentLoad()), earlyDrafts);
       if (!isCurrentLoad()) return;
       const restoredFiles: Record<string, EditorFile[]> = {};
       const restoredActiveFiles: Record<string, string> = {};
@@ -2563,7 +2257,6 @@ export default function ContestPageClient() {
       setSavedAnswers(answersMap);
       setRestoredFromDevice(restored);
       setKeptDrafts(keptOnDevice);
-      if (restored.length) setHasUnsavedChanges(true);
 
       const submissions = submissionRefreshRef.current;
       if (paperShown && submissions && expectRejudge(submissions))
@@ -2572,6 +2265,21 @@ export default function ContestPageClient() {
       const at = paperShown ? indexAfterReload(questions, activeProblemRef.current) : 0;
       setActiveQ(at);
       setQuestions(questions);
+      // After the new questions: the old paper's images were released above.
+      setLateImages({});
+      setImagesPending(whole?.imagesPending ?? []);
+      void whole?.loadLateImages(
+        (label, assets, last) => {
+          if (assets) {
+            loadedObjectUrls.push(...assets.map((asset) => asset.object_url));
+            setLateImages((shown) => ({ ...shown, [label]: assets }));
+          }
+          if (last) setImagesPending((labels) => labels.filter((one) => one !== label));
+        },
+        // Until another paper is on screen or the room is left. A correction that
+        // cannot be read yet does not stop them.
+        () => paperAssets.current === loadedObjectUrls && !leavingWorkspaceRef.current
+      );
       if (questions.length > 0) {
         loadedTeamWorkspace.current = workspaceIdentity;
         loadQuestionWithAnswers(questions[at], answersMap, "C++23");
@@ -2671,12 +2379,14 @@ export default function ContestPageClient() {
   async function readServerDrafts(
     live: ProctorSession,
     paper: Question[],
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    early: Promise<Draft[] | null> | null = null
   ): Promise<Draft[] | null> {
     const spare =
       !isFirstEntry(live) && paper.every(({ id }) => !readAnswerBuffer(localStorage, live.uid, id));
     const drafts = await answerWithin(
-      (wanted) =>
+      async (wanted) =>
+        (await early) ??
         patiently(
           () => listDrafts(live.uid),
           () => wanted() && isCurrent(),
@@ -2808,7 +2518,8 @@ export default function ContestPageClient() {
       handleSave();
     }
     setActiveQ(idx);
-    if (!editorLocked) setHasUnsavedChanges(true);
+    // The problem that opens has not been edited on this visit.
+    setHasUnsavedChanges(false);
     loadQuestion(questions[idx], selectedLanguage);
   }
 
@@ -3481,6 +3192,7 @@ export default function ContestPageClient() {
       Boolean(submissionOwner?.active) && submissionOwner === submissionRefreshRef.current;
 
     setIsSubmitting(true);
+    setSubmittingFor(`${sessionId}:${questions[activeQ].id}`);
     setSubmissionError(null);
     setResultSelections((previous) => ({
       ...previous,
@@ -4020,6 +3732,7 @@ export default function ContestPageClient() {
     setShowSupportModal(false);
     setSubmitError(null);
     setSubmitWarning(null);
+    setFinishAnswered(false);
     setTimeUpState("submitting");
     const lastSave = createLastSave((isOver) => lastDraftSaveRef.current(isOver));
     const finish = () =>
@@ -4073,6 +3786,7 @@ export default function ContestPageClient() {
     // Closed at the end of the contest, or ended by an invigilator: as final
     // as a confirmed finish, with nothing to retry and nothing to resume.
     const { view, settled } = finishReceiptView(receipt);
+    if (settled) setFinishAnswered(true);
     let draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
     // Over for certain: starter code nobody changed need not stay on this
     // device, nor what the server already holds. Anything else stays (see
@@ -4093,10 +3807,7 @@ export default function ContestPageClient() {
           questions,
           serverHolds,
           new Set([...heldDraftsRef.current, ...unsavedOnDeviceRef.current]),
-          (question, buffered) =>
-            isStarterCopy(question, buffered, (source, language) =>
-              formatSource(source, resolveLanguageBundle(language))
-            )
+          (question, buffered) => isStarterCopy(question, buffered, indentStarter)
         );
         for (const id of cleared) settledDraftsRef.current.add(`${sessionId}:${id}`);
         const drafts = finalDrafts(
@@ -4158,9 +3869,7 @@ export default function ContestPageClient() {
       custom: { ...prev.custom, error: null },
     }));
     setSubmissionError(null);
-    // One last draft write. If the server has already closed the window it
-    // answers 409, which `doSave` renders as "the contest ended" rather than
-    // as a save failure.
+    // One last write, to this device only. The server takes no draft after the end.
     void handleSave();
   }
 
@@ -4434,7 +4143,7 @@ export default function ContestPageClient() {
   }, [loading && !desktopTeamRoom, cameraPickKey, entryReady]);
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || heartbeatOver) return;
 
     let cancelled = false;
     let recheckTimer: ReturnType<typeof setTimeout> | null = null;
@@ -4746,7 +4455,7 @@ export default function ContestPageClient() {
       if (quickTimer) clearTimeout(quickTimer);
     };
     // Recheck immediately on reconnect; ignore the previous connection's replies.
-  }, [sessionId, contestId, contest?.id, router, browserOnline]);
+  }, [sessionId, contestId, contest?.id, router, browserOnline, heartbeatOver]);
 
   // Whose this session's drafts and retry keys are on this device, so a
   // shared machine's sign-out removes them for their owner only.
@@ -5146,6 +4855,15 @@ export default function ContestPageClient() {
     return () => clearInterval(id);
   }, [cameraError, cameraStream, contestId, sessionId]);
 
+  const faceHoldRef = useRef<DetectorHold<PresenceDetector> | null>(null);
+  faceHoldRef.current ??= createDetectorHold(loadPresenceDetector, letGo);
+  const phoneHoldRef = useRef<DetectorHold<ObjectDetector> | null>(null);
+  phoneHoldRef.current ??= createDetectorHold(loadBackgroundObjectDetector, letGo);
+  const dropDetectors = useCallback(() => {
+    faceHoldRef.current?.drop();
+    phoneHoldRef.current?.drop();
+  }, []);
+
   // ── Periodic presence verification (every 5 s) ──────────────────────
   // Samples the live camera with BlazeFace and logs presence_ok /
   // face_missing / multiple_faces proctoring events (thumbnails only on
@@ -5157,6 +4875,7 @@ export default function ContestPageClient() {
   // for the invigilation timeline and nothing else.
   useEffect(() => {
     if (!cameraStream) {
+      if (sittingOverRef.current) dropDetectors();
       return;
     }
     let cancelled = false;
@@ -5165,6 +4884,10 @@ export default function ContestPageClient() {
     let detector: PresenceDetector | null = null;
     let objectDetector: ObjectDetector | null = null;
     let objectDetectorFailed = false;
+    // Whether each detector may serve the next stream: not one that loads, looks
+    // or failed when this stream went. Such a one is freed, and loaded anew.
+    let faceWell = true;
+    let phoneWell = true;
     // The look that is running; it answers whether a person is in the picture.
     let objectLook: Promise<boolean | null> | null = null;
     let lookAgain: ReturnType<typeof setTimeout> | undefined;
@@ -5219,13 +4942,11 @@ export default function ContestPageClient() {
         staffEvents.bad("phone", reason, { error: objectMonitorFailure(error) }, true);
       };
       try {
+        phoneWell = false;
         if (!objectDetector) {
           try {
-            const loaded = await loadBackgroundObjectDetector();
-            if (cancelled) {
-              letGo(loaded);
-              return null;
-            }
+            const loaded = await phoneHoldRef.current!.get();
+            if (cancelled) return null;
             objectDetector = loaded;
           } catch (error) {
             if (!cancelled) unavailable(error, "start_failed");
@@ -5233,13 +4954,17 @@ export default function ContestPageClient() {
           }
         }
         // Switched off while the detector was loading.
-        if (!cameraEnabledRef.current) return null;
+        if (!cameraEnabledRef.current) {
+          phoneWell = true;
+          return null;
+        }
         // Drawn fresh at the detector's own resolution rather than
         // reusing the 128px presence canvas, which is what kept
         // this from ever detecting anything.
         const startedAt = eventClock().ms;
         const drawn = drawForObjects(video, objectCanvas);
         const frame = drawn ? await sampleObjects(objectCanvas, objectDetector) : null;
+        phoneWell = true;
         if (cancelled || sittingOverRef.current) return null;
         if (!frame) return null;
         staffEvents.good("phone");
@@ -5282,13 +5007,11 @@ export default function ContestPageClient() {
     const mayNotLook = () => cancelled || !cameraEnabledRef.current;
 
     async function lookForFaces(objects: Promise<boolean | null> | null) {
+      faceWell = false;
       if (!detector && !detectorFailed) {
         try {
-          const loaded = await loadPresenceDetector();
-          if (cancelled) {
-            letGo(loaded);
-            return;
-          }
+          const loaded = await faceHoldRef.current!.get();
+          if (cancelled) return;
           detector = loaded;
         } catch {
           if (cancelled || sittingOverRef.current) return;
@@ -5296,7 +5019,11 @@ export default function ContestPageClient() {
           staffEvents.bad("face", "start_failed", {}, true);
         }
       }
-      if (!detector || mayNotLook()) return;
+      if (!detector) return;
+      if (mayNotLook()) {
+        faceWell = true;
+        return;
+      }
       let sample: Awaited<ReturnType<typeof samplePresence>>;
       try {
         sample = await samplePresence(video, detector, canvas);
@@ -5304,6 +5031,7 @@ export default function ContestPageClient() {
         if (!cancelled && !sittingOverRef.current) staffEvents.bad("face", "timed_out");
         return;
       }
+      faceWell = true;
       // Null: there was no picture. The camera check says so.
       if (!sample || mayNotLook()) return;
       // Somebody bent over their paper has no face for the camera but is
@@ -5379,13 +5107,14 @@ export default function ContestPageClient() {
       if (timer) clearTimeout(timer);
       clearTimeout(lookAgain);
       returnCameraVideo(video);
-      letGo(detector);
-      detector = null;
-      letGo(objectDetector);
-      objectDetector = null;
+      if (!faceWell) faceHoldRef.current?.drop();
+      if (!phoneWell) phoneHoldRef.current?.drop();
       setObjectHint(null);
     };
   }, [cameraStream, contestId]);
+
+  // After the effect above, so that its loop has stopped first.
+  useEffect(() => dropDetectors, [dropDetectors]);
 
   /**
    * Take one identity frame and send it, swallowing every failure.
@@ -5806,11 +5535,18 @@ export default function ContestPageClient() {
   const inJudgeWorkspace = judgeWorkspaceAllowed(lobbyState, contest?.benchmarked === true);
   const teamPartReadOnly = inTeamWorkspace && !teamPartAccess(lobbyState, currentQId).editable;
   const teamSubmitBlock = inTeamWorkspace ? teamSubmissionBlock(lobbyState, currentQId) : null;
-  const teamPartLabels = inTeamWorkspace
-    ? Object.fromEntries(
-        questions.map((question) => [question.id, teamPartAccess(lobbyState, question.id).label])
-      )
-    : undefined;
+  const teamPartLabels = useMemo(
+    () =>
+      inTeamWorkspace
+        ? Object.fromEntries(
+            questions.map((question) => [
+              question.id,
+              teamPartAccess(lobbyState, question.id).label,
+            ])
+          )
+        : undefined,
+    [inTeamWorkspace, questions, lobbyState]
+  );
   const showRecoveryBanner =
     restoredFromDevice.includes(currentQId) && !dismissedRecoveryQuestions.includes(currentQId);
 
@@ -5826,7 +5562,7 @@ export default function ContestPageClient() {
 
   const editorFiles = questionFiles[currentQId] ?? [];
   const activeFileId = questionActiveFile[currentQId] ?? editorFiles[0]?.id ?? "";
-  const customCases = questionCustomCases[currentQId] ?? [];
+  const customCases = questionCustomCases[currentQId] ?? NO_CASES;
 
   function mutateCustomCases(next: (previous: CustomCase[]) => CustomCase[]) {
     setQuestionCustomCases((previous) => ({
@@ -5958,6 +5694,7 @@ export default function ContestPageClient() {
       left = true;
     };
   }, [mathReady, activeQ]);
+  const problemImages = lateImages[currentQId] ?? currentQuestion?.cxxprobe?.assets;
   const parsedProblemHtml = useMemo(
     () =>
       parseDescription(
@@ -5965,17 +5702,24 @@ export default function ContestPageClient() {
         currentQuestion?.cxxprobe
           ? {
               statementPath: currentQuestion.cxxprobe.statement.path,
-              assets: currentQuestion.cxxprobe.assets,
+              assets: problemImages ?? [],
             }
           : undefined,
         { latexCode: currentQuestion?.judge_engine === "cp" }
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- drawn again with the formulas
-    [activeProblemTab, currentDescriptionMd, currentQuestion, problemSections, mathReady]
+    [
+      activeProblemTab,
+      currentDescriptionMd,
+      currentQuestion,
+      problemSections,
+      mathReady,
+      problemImages,
+    ]
   );
   const problemBodyHtml = useMemo(
-    () => enhanceSampleBlocks(parsedProblemHtml, copiedSampleKey),
-    [parsedProblemHtml, copiedSampleKey]
+    () => enhanceSampleBlocks(parsedProblemHtml),
+    [parsedProblemHtml]
   );
   const editorContest = useMemo(
     () =>
@@ -6038,11 +5782,15 @@ export default function ContestPageClient() {
   // Nothing is ever in flight: the write is a synchronous localStorage put.
   // It can still fail (quota, blocked storage), and then it must not say saved.
   const activeUnsavedOnDevice = unsavedOnDevice.includes(currentQId);
-  const saveIndicator = deriveSaveIndicator({
-    saveError: activeUnsavedOnDevice ? "Not saved on this device" : null,
-    saving: false,
-    hasUnsavedChanges: false,
-  });
+  const saveIndicator = useMemo(
+    () =>
+      deriveSaveIndicator({
+        saveError: activeUnsavedOnDevice ? "Not saved on this device" : null,
+        saving: false,
+        hasUnsavedChanges: false,
+      }),
+    [activeUnsavedOnDevice]
+  );
   // Submit button state = SUBMIT only (never autosave), see submit-button.ts.
   const codeInEditor = () =>
     sendableDraft(
@@ -6139,7 +5887,6 @@ export default function ContestPageClient() {
                   : ("dot" as const),
             }
           : null;
-  const runStatus = runStatusFor(runSlices[runMode]);
   // One view per kind of run. The terminal picks by tab, so the two panes
   // never read each other's results.
   function runSourceChanged(mode: "all" | "custom") {
@@ -6159,21 +5906,28 @@ export default function ContestPageClient() {
         snapshot.language !== toLanguageId(selectedLanguage))
     );
   }
-  const runViews = {
-    all: {
-      ...runSlices.all,
-      tests: testsFor(runSlices.all),
-      status: runStatusFor(runSlices.all),
-      sourceChanged: runSourceChanged("all"),
-    },
-    custom: {
-      ...runSlices.custom,
-      tests: testsFor(runSlices.custom),
-      status: runStatusFor(runSlices.custom),
-      sourceChanged: runSourceChanged("custom"),
-      sentCases: runSources[runQuestionKey]?.custom?.cases,
-    },
-  };
+  const sampleSourceChanged = runSourceChanged("all");
+  const customSourceChanged = runSourceChanged("custom");
+  const runViews = useMemo(
+    () => ({
+      all: {
+        ...runSlices.all,
+        tests: testsFor(runSlices.all),
+        status: runStatusFor(runSlices.all),
+        sourceChanged: sampleSourceChanged,
+      },
+      custom: {
+        ...runSlices.custom,
+        tests: testsFor(runSlices.custom),
+        status: runStatusFor(runSlices.custom),
+        sourceChanged: customSourceChanged,
+        sentCases: runSources[runQuestionKey]?.custom?.cases,
+      },
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- both helpers read only these
+    [runSlices, testResults, sampleSourceChanged, customSourceChanged, runSources, runQuestionKey]
+  );
+  const runStatus = runViews[runMode].status;
   const runProgressPhase = runError
     ? 2
     : !runResult
@@ -6185,7 +5939,6 @@ export default function ContestPageClient() {
         : runResult.status === "RUNNING"
           ? 1
           : 2;
-  const runProgressSteps = ["Queued", "Judging", "Result"];
   const runMetrics =
     runResult && runResult.status !== "QUEUED" && runResult.status !== "RUNNING"
       ? [
@@ -6203,6 +5956,15 @@ export default function ContestPageClient() {
   // `testResults` cache the Attempts expansion uses, keyed by the run's attempt
   // id. Only populated once the run reaches a terminal (non-CE) verdict.
   const runSampleTests: any[] | null = testsFor(runSlices[runMode]);
+  // The lock on Submit ends by the clock, and nothing else draws the room then.
+  // Again when that was too early: a reply may have put the clock back meanwhile.
+  const [lockDraws, drawAgain] = useState(0);
+  useEffect(() => {
+    const left = judgingLockLeftMs(submissionsList, serverNow());
+    if (!left) return;
+    const timer = setTimeout(() => drawAgain((n) => n + 1), left + 50);
+    return () => clearTimeout(timer);
+  }, [submissionsList, lockDraws]);
   const latestAttempt = submissionsList[0] ?? null;
   const activeDraftStatus = draftStatus(!activeUnsavedOnDevice);
   const submissionSource = latestAttempt ? submittedSources[latestAttempt.id] : undefined;
@@ -6261,6 +6023,9 @@ export default function ContestPageClient() {
     );
     return grouped;
   }, [allSubmissionsList]);
+  // Not the bare flag: it changes at the first key, and the list would be drawn
+  // again where the word stays the same.
+  const openEdited = hasUnsavedChanges && !isWritten(currentQuestion, savedAnswers[currentQId]);
   const questionStatusMap = useMemo(() => {
     const map: Record<
       string,
@@ -6273,9 +6038,17 @@ export default function ContestPageClient() {
         (sub) => sub.status === "QUEUED" || sub.status === "RUNNING"
       );
       const hasAttempt = attempts.length > 0;
-      const isActiveUnsaved =
-        (q.id === currentQId && hasUnsavedChanges) || unsavedOnDevice.includes(q.id);
-      if (hasAccepted) {
+      // First of all: this code exists only in the open editor. Everything else is
+      // on this device already, written at each key.
+      if (unsavedOnDevice.includes(q.id)) {
+        map[q.id] = {
+          label: "Not saved",
+          shortLabel: "Not saved",
+          color: "var(--verdict-tle)",
+          bg: "color-mix(in srgb, var(--verdict-tle) 10%, transparent)",
+          border: "color-mix(in srgb, var(--verdict-tle) 24%, transparent)",
+        };
+      } else if (hasAccepted) {
         map[q.id] = {
           label: "Accepted submission",
           shortLabel: "AC",
@@ -6299,15 +6072,7 @@ export default function ContestPageClient() {
           bg: "color-mix(in srgb, var(--verdict-tle) 10%, transparent)",
           border: "color-mix(in srgb, var(--verdict-tle) 28%, transparent)",
         };
-      } else if (isActiveUnsaved) {
-        map[q.id] = {
-          label: "Unsaved",
-          shortLabel: "Unsaved",
-          color: "var(--verdict-tle)",
-          bg: "color-mix(in srgb, var(--verdict-tle) 10%, transparent)",
-          border: "color-mix(in srgb, var(--verdict-tle) 24%, transparent)",
-        };
-      } else if (savedAnswers[q.id]) {
+      } else if (isWritten(q, savedAnswers[q.id]) || (q.id === currentQId && openEdited)) {
         map[q.id] = {
           label: "Saved",
           shortLabel: "Saved",
@@ -6328,14 +6093,7 @@ export default function ContestPageClient() {
       }
     }
     return map;
-  }, [
-    currentQId,
-    hasUnsavedChanges,
-    questions,
-    savedAnswers,
-    submissionsByQuestion,
-    unsavedOnDevice,
-  ]);
+  }, [currentQId, openEdited, questions, savedAnswers, submissionsByQuestion, unsavedOnDevice]);
   // ICPC and IOI: the rules on screen, and an IOI candidate's best scores. The
   // board counts the best single submission, not the latest one.
   const classic = classicMode(contest?.scoring, questions);
@@ -6407,7 +6165,6 @@ export default function ContestPageClient() {
   const remainingQuestionCount = Math.max(questions.length - attemptedQuestionCount, 0);
   useEffect(() => {
     if (!availableProblemTabs.includes(problemTab)) setProblemTab("statement");
-    setCopiedSampleKey(null);
   }, [activeQ, availableProblemTabs, problemTab]);
 
   // A camera that hangs still has its stream and its last picture.
@@ -6419,19 +6176,6 @@ export default function ContestPageClient() {
       : cameraError || cameraFailed
         ? "Camera issue"
         : "Camera starting";
-  const footerStatusDot = (color: string) => (
-    <VStack
-      as="span"
-      aria-hidden="true"
-      style={{
-        display: "inline-block",
-        width: "var(--spacing-1-5, var(--spacing-2))",
-        height: "var(--spacing-1-5, var(--spacing-2))",
-        borderRadius: "50%",
-        background: color,
-      }}
-    />
-  );
   // Driven by the five-second BlazeFace sample, not only by the older
   // faceStatus path -- that one needs its own detector to report "away" and
   // then a five-second grace on top, which is why an empty chair sat there
@@ -6507,11 +6251,25 @@ export default function ContestPageClient() {
             : objectWarning
               ? "Move it out of view of the camera. An invigilator will review the frame."
               : "The camera can see you, but not clearly enough to check.";
+  const cameraNotice: RoomNotice | null = shouldShowFaceBlock
+    ? {
+        id: "camera",
+        status: displayWarning
+          ? "error"
+          : framingWarning || cameraWaiverNews
+            ? "info"
+            : objectWarning || presenceStatus === "multiple_faces"
+              ? "warning"
+              : "error",
+        title: faceBlockTitle,
+        message: faceBlockMessage,
+      }
+    : null;
   // The camera warning is not critical and never was. It paused the
   // workspace behind a modal for a candidate who had looked down at their
   // keyboard, and the only button on it was Exit contest -- so a two-second
-  // inconvenience offered abandoning the paper as its remedy. It is a toast
-  // now: it says what to do and goes away when they do it.
+  // inconvenience offered abandoning the paper as its remedy. It is a
+  // notice now: it says what to do and goes away when they do it.
   // The oldest announcement this candidate has not acknowledged, if any.
   // Oldest first so a burst reads in the order it was issued.
   const pendingAnnouncement = sessionId ? nextToShow(announcements, localStorage, sessionId) : null;
@@ -6578,15 +6336,18 @@ export default function ContestPageClient() {
         !showMediaToggleWarning &&
         !showSupportModal);
   const closeSupportChat = useCallback(() => setShowSupportChat(false), []);
+  /** Something lies over the room: its panels take no keys and no clicks. */
+  const roomCovered =
+    leaveConfirm ||
+    criticalOverlayActive ||
+    networkOverlayActive ||
+    showSupportModal ||
+    showSupportChat ||
+    showMediaToggleWarning ||
+    timeUpState !== "idle";
+  /** The same while the finish review is open; the review itself takes `roomCovered`. */
+  const panelsSuspended = roomCovered || submitConfirm;
   const supportChatDialogRef = useFocusTrap<HTMLDivElement>(supportChatActive, closeSupportChat);
-  const supportDialogRef = useFocusTrap<HTMLDivElement>(
-    showSupportModal &&
-      !leaveConfirm &&
-      !criticalOverlayActive &&
-      !networkOverlayActive &&
-      timeUpState === "idle",
-    closeSupport
-  );
   const finishReceiptDialogRef = useFocusTrap<HTMLDivElement>(
     timeUpState !== "idle" && !leaveConfirm
   );
@@ -6615,6 +6376,72 @@ export default function ContestPageClient() {
     showMediaToggleWarning,
     timeUpState,
   ]);
+
+  // For the panels that a key must not draw. Above the first early return.
+  const pickCamera = useStableCallback(handlePickCamera);
+  const toggleMedia = useStableCallback(handleToggleMedia);
+  const changeCases = useStableCallback(mutateCustomCases);
+  const runCustom = useStableCallback(() => void triggerRun(true));
+  const runSample = useStableCallback(runSampleAsCustomCase);
+  const checkRunAgain = useStableCallback(recheckRun);
+  const jump = useStableCallback(jumpToCompilerError);
+  const finishNow = useStableCallback(handleSubmitConfirmed);
+  const focusEditor = useStableCallback(toggleEditorFocus);
+  const resetLayout = useStableCallback(resetWorkspaceLayout);
+  const navigate = useStableCallback(navigateWorkspace);
+  const workspaceControls = useMemo(
+    () => (
+      <>
+        {inJudgeWorkspace && (
+          <JudgeWorkspacePanel contestUid={contestId} suspended={panelsSuspended} />
+        )}
+        {inTeamWorkspace && teamWorkspaceReady && (
+          <TeamWorkspacePanel
+            contestUid={contestId}
+            state={lobbyState}
+            onApprove={(revision) => lobbyController.current?.approve(revision)}
+            onWithdraw={(revision) => lobbyController.current?.withdraw(revision)}
+            suspended={panelsSuspended}
+          />
+        )}
+        <WorkspaceControls
+          suspended={panelsSuspended}
+          focused={editorFocused}
+          onFocus={focusEditor}
+          onReset={resetLayout}
+          onNavigate={navigate}
+        />
+      </>
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the callbacks never change
+    [
+      contestId,
+      inJudgeWorkspace,
+      inTeamWorkspace,
+      teamWorkspaceReady,
+      lobbyState,
+      panelsSuspended,
+      editorFocused,
+    ]
+  );
+  const finishQuestions = useMemo(
+    () =>
+      finishReviewQuestions(questions, inTeamWorkspace ? lobbyState : null).map((q) => ({
+        id: q.id,
+        title: q.title,
+        submissionCount: (submissionsByQuestion[q.id] ?? []).length,
+        pendingCount: (submissionsByQuestion[q.id] ?? []).filter((sub) =>
+          isPendingSubmissionStatus(sub.status)
+        ).length,
+        hasAccepted: (submissionsByQuestion[q.id] ?? []).some(
+          (sub) => (sub.final_verdict ?? sub.status) === "AC"
+        ),
+        bestScore: bestScores[q.id]
+          ? outOf(bestScores[q.id]!.score, questions.find((x) => x.id === q.id)?.points)
+          : undefined,
+      })),
+    [questions, inTeamWorkspace, lobbyState, submissionsByQuestion, bestScores]
+  );
 
   const canEnterTeamPart =
     entryReady &&
@@ -6668,7 +6495,7 @@ export default function ContestPageClient() {
       inLobby={renderTeamLobby}
       teamVoice={desktopTeamRoom && lobbyState.status !== "solo"}
       presenceStatus={presenceStatus}
-      onPickCamera={handlePickCamera}
+      onPickCamera={pickCamera}
       cameraVideoRef={bindCameraVideo}
       cameraStream={cameraStream}
       cameraError={cameraError}
@@ -6679,7 +6506,7 @@ export default function ContestPageClient() {
       cameraEnabled={cameraEnabled}
       micEnabled={micEnabled}
       micUnavailable={micUnavailable}
-      handleToggleMedia={handleToggleMedia}
+      handleToggleMedia={toggleMedia}
     />
   );
 
@@ -6834,21 +6661,8 @@ export default function ContestPageClient() {
         gap={0}
         style={{ height: "100%", minHeight: 0, overflow: "hidden", paddingTop: topSafeInset }}
       >
-        <KioskBanner />
         {inTeamWorkspace && teamWorkspaceReady && (
-          <TeamActivityNotices
-            board={lobbyState.board}
-            suspended={
-              leaveConfirm ||
-              criticalOverlayActive ||
-              networkOverlayActive ||
-              submitConfirm ||
-              showSupportModal ||
-              showSupportChat ||
-              showMediaToggleWarning ||
-              timeUpState !== "idle"
-            }
-          />
+          <TeamActivityNotices board={lobbyState.board} suspended={panelsSuspended} />
         )}
 
         {lockGraceActive && lockGraceCountdown > 0 && (
@@ -6865,59 +6679,7 @@ export default function ContestPageClient() {
           <TopBar
             online={!networkDisconnected}
             markedQuestionIds={markedQuestionIds}
-            workspaceControls={
-              <>
-                {inJudgeWorkspace && (
-                  <JudgeWorkspacePanel
-                    contestUid={contestId}
-                    suspended={
-                      leaveConfirm ||
-                      criticalOverlayActive ||
-                      networkOverlayActive ||
-                      submitConfirm ||
-                      showSupportModal ||
-                      showSupportChat ||
-                      showMediaToggleWarning ||
-                      timeUpState !== "idle"
-                    }
-                  />
-                )}
-                {inTeamWorkspace && teamWorkspaceReady && (
-                  <TeamWorkspacePanel
-                    contestUid={contestId}
-                    state={lobbyState}
-                    onApprove={(revision) => lobbyController.current?.approve(revision)}
-                    onWithdraw={(revision) => lobbyController.current?.withdraw(revision)}
-                    suspended={
-                      leaveConfirm ||
-                      criticalOverlayActive ||
-                      networkOverlayActive ||
-                      submitConfirm ||
-                      showSupportModal ||
-                      showSupportChat ||
-                      showMediaToggleWarning ||
-                      timeUpState !== "idle"
-                    }
-                  />
-                )}
-                <WorkspaceControls
-                  suspended={
-                    leaveConfirm ||
-                    criticalOverlayActive ||
-                    networkOverlayActive ||
-                    submitConfirm ||
-                    showSupportModal ||
-                    showSupportChat ||
-                    showMediaToggleWarning ||
-                    timeUpState !== "idle"
-                  }
-                  focused={editorFocused}
-                  onFocus={toggleEditorFocus}
-                  onReset={resetWorkspaceLayout}
-                  onNavigate={navigateWorkspace}
-                />
-              </>
-            }
+            workspaceControls={workspaceControls}
             contest={contest}
             rules={rules}
             clock={clock}
@@ -6927,27 +6689,11 @@ export default function ContestPageClient() {
             setSubmitConfirm={setSubmitConfirm}
             submitError={submitError}
             setSubmitError={setSubmitError}
-            handleSubmitConfirmed={handleSubmitConfirmed}
+            handleSubmitConfirmed={finishNow}
             submissionPending={isSubmitting}
             timeUpState={timeUpState}
             finishHistoryStatus={submissionHistoryStatus}
-            finishQuestions={finishReviewQuestions(
-              questions,
-              inTeamWorkspace ? lobbyState : null
-            ).map((q) => ({
-              id: q.id,
-              title: q.title,
-              submissionCount: (submissionsByQuestion[q.id] ?? []).length,
-              pendingCount: (submissionsByQuestion[q.id] ?? []).filter((sub) =>
-                isPendingSubmissionStatus(sub.status)
-              ).length,
-              hasAccepted: (submissionsByQuestion[q.id] ?? []).some(
-                (sub) => (sub.final_verdict ?? sub.status) === "AC"
-              ),
-              bestScore: bestScores[q.id]
-                ? outOf(bestScores[q.id]!.score, questions.find((x) => x.id === q.id)?.points)
-                : undefined,
-            }))}
+            finishQuestions={finishQuestions}
             finishDraftStatus={
               unsavedOnDevice.length
                 ? `Not saved on this device: ${questions
@@ -6957,15 +6703,7 @@ export default function ContestPageClient() {
                 : "Drafts: Saved on this device."
             }
             finishDraftNeedsAttention={unsavedOnDevice.length > 0}
-            finishReviewSuspended={
-              leaveConfirm ||
-              criticalOverlayActive ||
-              networkOverlayActive ||
-              showSupportModal ||
-              showSupportChat ||
-              showMediaToggleWarning ||
-              timeUpState !== "idle"
-            }
+            finishReviewSuspended={roomCovered}
             onReviewQuestion={onSwitchQuestion}
           />
         )}
@@ -6996,16 +6734,7 @@ export default function ContestPageClient() {
                 !sessionEnded &&
                 contestPhase !== "ended"
               }
-              suspended={
-                criticalOverlayActive ||
-                networkOverlayActive ||
-                leaveConfirm ||
-                submitConfirm ||
-                showSupportModal ||
-                showSupportChat ||
-                showMediaToggleWarning ||
-                timeUpState !== "idle"
-              }
+              suspended={panelsSuspended}
             />
           )}
         <VStack
@@ -7087,18 +6816,11 @@ export default function ContestPageClient() {
                   acceptedQuestionCount={acceptedQuestionCount}
                   cameraPreviewAvailable={Boolean(cameraStream ?? cameraError)}
                   cameraPreviewVisible={!cameraCollapsed && Boolean(cameraStream ?? cameraError)}
-                  onToggleCameraPreview={() => setCameraCollapsed((collapsed) => !collapsed)}
+                  onToggleCameraPreview={toggleCameraPreview}
                   referenceOpen={referenceOpen}
-                  onToggleReference={() => {
-                    // The reference overlay covers the assistant, so only one is open.
-                    setAssistantOpen(false);
-                    setReferenceOpen((open) => !open);
-                  }}
+                  onToggleReference={toggleReference}
                   assistantOpen={assistantOpen}
-                  onToggleAssistant={() => {
-                    setReferenceOpen(false);
-                    setAssistantOpen((open) => !open);
-                  }}
+                  onToggleAssistant={toggleAssistant}
                 />
                 {assistantMounted && (
                   <AssistantPanel
@@ -7123,6 +6845,8 @@ export default function ContestPageClient() {
                   </>
                 )}
                 <ProblemPane
+                  footRef={setStatementFoot}
+                  imagesPending={imagesPending.includes(currentQId)}
                   markedQuestionIds={markedQuestionIds}
                   toggleQuestionMark={toggleQuestionMark}
                   problemPaneWidth={problemPaneWidth}
@@ -7157,97 +6881,6 @@ export default function ContestPageClient() {
                     background: "var(--color-background-body)",
                   }}
                 >
-                  <LazyMotion features={domAnimation} strict>
-                    <AnimatePresence initial={false}>
-                      {showRecoveryBanner && (
-                        <RecoveryBannerRegion
-                          key={`recovery-${currentQId}`}
-                          gap={0}
-                          initial={false}
-                          exit={{ height: 0, opacity: 0 }}
-                          transition={{
-                            height: { duration: reduceMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] },
-                            opacity: { duration: reduceMotion ? 0 : 0.12 },
-                          }}
-                          style={{ overflow: "hidden", flexShrink: 0 }}
-                        >
-                          <Banner
-                            status="info"
-                            container="section"
-                            title="Draft restored from this device"
-                            description={`Review the recovered code. ${activeDraftStatus.confirmed ? "It is saved on this device." : "Your latest changes are not yet saved on this device."}`}
-                            isDismissable
-                            onDismiss={() =>
-                              setDismissedRecoveryQuestions((prev) => [...prev, currentQId])
-                            }
-                          />
-                        </RecoveryBannerRegion>
-                      )}
-                    </AnimatePresence>
-                  </LazyMotion>
-                  {keptDrafts[currentQId] && (
-                    <KeptDraftNotice
-                      onRestore={() => restoreKeptDraft(currentQId)}
-                      onDismiss={() => dismissKeptDraft(currentQId)}
-                      hidden={hiddenKeptNotices[currentQId] === keptDrafts[currentQId]}
-                      onHide={() =>
-                        setHiddenKeptNotices((hidden) => ({
-                          ...hidden,
-                          [currentQId]: keptDrafts[currentQId],
-                        }))
-                      }
-                      onShow={() =>
-                        setHiddenKeptNotices((hidden) => ({ ...hidden, [currentQId]: undefined }))
-                      }
-                      onlyInMemory={heldDraftsRef.current.has(currentQId)}
-                      restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}
-                      listFull={keptDrafts[currentQId]?.listFull === true}
-                      more={keptDrafts[currentQId]?.more ?? 0}
-                      droppedOldest={keptDrafts[currentQId]?.droppedOldest === true}
-                      locked={editorLocked}
-                    />
-                  )}
-                  {earlierCodeUnread && (
-                    <Banner
-                      status="warning"
-                      container="section"
-                      title="Earlier code has not been checked yet"
-                      description="The exam server did not say whether you wrote code on another computer. We keep asking, and will offer it here. You can write meanwhile: nothing of it is overwritten."
-                      role="status"
-                    />
-                  )}
-                  {!networkOverlayActive && (!browserOnline || connection !== "online") && (
-                    <Banner
-                      status="warning"
-                      container="section"
-                      title="Reconnecting to the exam server"
-                      description={connectionDraftAssurance(unsavedOnDevice.length === 0)}
-                      role="status"
-                      endContent={
-                        <Button
-                          label="Check again"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => retryBeatRef.current()}
-                        />
-                      }
-                    />
-                  )}
-                  {activeUnsavedOnDevice && (
-                    <Banner
-                      status="error"
-                      container="section"
-                      title="Your code is not saved"
-                      description={`This device refused to store your draft (storage full or blocked). Your code is still in the editor: do not reload or close this window. Saving is retried on every change.${Object.keys(keptDrafts).length ? " Discarding kept copies of your code frees space on this device." : ""}`}
-                    />
-                  )}
-                  {classic.mode && !editorLocked && (
-                    <SubmitReminder
-                      clock={clock}
-                      announceAtStart={classic.confirmed}
-                      notSubmitted={notSubmitted}
-                    />
-                  )}
                   <EditorPanel
                     diagnosticNavigation={diagnosticNavigation}
                     editorFiles={editorFiles}
@@ -7268,6 +6901,7 @@ export default function ContestPageClient() {
                     judgingUnavailableReason={judgingUnavailableReason}
                     readOnly={editorLocked || teamPartReadOnly}
                     allowReadOnlyRun={teamPartReadOnly && !editorLocked}
+                    suspended={panelsSuspended}
                     teamSubmissionBlock={teamSubmitBlock}
                     teamRevisionWarning={inTeamWorkspace && !teamPartReadOnly}
                     submitButton={submitButton}
@@ -7291,7 +6925,107 @@ export default function ContestPageClient() {
                     onAddFile={addSourceFile}
                     onRemoveFile={removeSourceFile}
                     onSetEntrypoint={setSourceEntrypoint}
-                  />
+                  >
+                    <LazyMotion features={domAnimation} strict>
+                      <AnimatePresence initial={false}>
+                        {showRecoveryBanner && (
+                          <RecoveryBannerRegion
+                            key={`recovery-${currentQId}`}
+                            gap={0}
+                            initial={false}
+                            exit={{ height: 0, opacity: 0 }}
+                            transition={{
+                              height: {
+                                duration: reduceMotion ? 0 : 0.2,
+                                ease: [0.22, 1, 0.36, 1],
+                              },
+                              opacity: { duration: reduceMotion ? 0 : 0.12 },
+                            }}
+                            style={{ overflow: "hidden", flexShrink: 0 }}
+                          >
+                            <Banner
+                              status="info"
+                              container="section"
+                              title="Draft restored from this device"
+                              description={`Review the recovered code. ${activeDraftStatus.confirmed ? "It is saved on this device." : "Your latest changes are not yet saved on this device."}`}
+                              isDismissable
+                              onDismiss={() =>
+                                setDismissedRecoveryQuestions((prev) => [...prev, currentQId])
+                              }
+                            />
+                          </RecoveryBannerRegion>
+                        )}
+                      </AnimatePresence>
+                    </LazyMotion>
+                    {keptDrafts[currentQId] && (
+                      <KeptDraftNotice
+                        copy={keptDrafts[currentQId]}
+                        onRestore={() => restoreKeptDraft(currentQId)}
+                        onDismiss={() => dismissKeptDraft(currentQId)}
+                        hidden={hiddenKeptNotices[currentQId] === keptDrafts[currentQId]}
+                        onHide={() =>
+                          setHiddenKeptNotices((hidden) => ({
+                            ...hidden,
+                            [currentQId]: keptDrafts[currentQId],
+                          }))
+                        }
+                        onShow={() =>
+                          setHiddenKeptNotices((hidden) => ({ ...hidden, [currentQId]: undefined }))
+                        }
+                        onlyInMemory={heldDraftsRef.current.has(currentQId)}
+                        restoreFailed={keptDrafts[currentQId]?.restoreFailed === true}
+                        listFull={keptDrafts[currentQId]?.listFull === true}
+                        more={keptDrafts[currentQId]?.more ?? 0}
+                        droppedOldest={keptDrafts[currentQId]?.droppedOldest === true}
+                        locked={editorLocked}
+                        suspended={panelsSuspended}
+                      />
+                    )}
+                    {earlierCodeUnread && (
+                      <Banner
+                        status="warning"
+                        container="section"
+                        title="Earlier code has not been checked yet"
+                        description="The exam server did not say whether you wrote code on another computer. We keep asking, and will offer it here. You can write meanwhile: nothing of it is overwritten."
+                        role="status"
+                      />
+                    )}
+                    {!networkOverlayActive && (!browserOnline || connection !== "online") && (
+                      <Banner
+                        status="warning"
+                        container="section"
+                        title="Reconnecting to the exam server"
+                        description={connectionDraftAssurance(
+                          unsavedOnDevice.length === 0,
+                          bellRung
+                        )}
+                        role="status"
+                        endContent={
+                          <Button
+                            label="Check again"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => retryBeatRef.current()}
+                          />
+                        }
+                      />
+                    )}
+                    {activeUnsavedOnDevice && (
+                      <Banner
+                        status="error"
+                        container="section"
+                        title="Your code is not saved"
+                        description={`This device refused to store your draft (storage full or blocked). Your code is still in the editor: do not reload or close this window. Saving is retried on every change.${Object.keys(keptDrafts).length ? " Discarding kept copies of your code frees space on this device." : ""}`}
+                      />
+                    )}
+                    {classic.mode && !editorLocked && (
+                      <SubmitReminder
+                        clock={clock}
+                        announceAtStart={classic.confirmed}
+                        notSubmitted={notSubmitted}
+                      />
+                    )}
+                  </EditorPanel>
                   {!terminalCollapsed && (
                     <WorkspaceResizeHandle
                       direction="vertical"
@@ -7308,20 +7042,19 @@ export default function ContestPageClient() {
                   <TerminalPanel
                     resultSelection={resultSelections[currentQId]}
                     submissionPending={
-                      isSubmitting &&
-                      submitKeyRef.current?.sessionId === sessionId &&
-                      submitKeyRef.current?.problemLabel === currentQId
+                      isSubmitting && submittingFor === `${sessionId}:${currentQId}`
                     }
                     runBusy={isRunning}
                     runMode={runMode}
                     customCases={customCases}
-                    onCustomCasesChange={mutateCustomCases}
-                    onRunCustom={() => void triggerRun(true)}
-                    onRunSampleAsCustom={runSampleAsCustomCase}
+                    onCustomCasesChange={changeCases}
+                    onRunCustom={runCustom}
+                    onRunSampleAsCustom={runSample}
                     readOnly={editorLocked}
+                    suspended={panelsSuspended}
                     judgingUnavailableReason={judgingUnavailableReason}
                     compilerDiagnostic={compilerDiagnostic}
-                    onJumpToCompilerError={canJumpToCompilerError ? jumpToCompilerError : undefined}
+                    onJumpToCompilerError={canJumpToCompilerError ? jump : undefined}
                     outputHeightPercent={outputHeightPercent}
                     terminalCollapsed={terminalCollapsed}
                     setTerminalCollapsed={setTerminalCollapsed}
@@ -7330,7 +7063,7 @@ export default function ContestPageClient() {
                     runViews={runViews}
                     isRunning={activeQuestionRunning}
                     runTimedOut={runTimedOut}
-                    onCheckRunAgain={recheckRun}
+                    onCheckRunAgain={checkRunAgain}
                     runResultAttemptId={runResultAttemptId}
                     runSampleTests={runSampleTests}
                     /* The worked examples the statement already shows. The judge
@@ -7367,7 +7100,7 @@ export default function ContestPageClient() {
                     latestAttemptFirstFailed={latestAttemptFirstFailed}
                     runStatus={runStatus}
                     runMetrics={runMetrics}
-                    runProgressSteps={runProgressSteps}
+                    runProgressSteps={RUN_PROGRESS_STEPS}
                     runProgressPhase={runProgressPhase}
                     terminalUnread={terminalUnread}
                   />
@@ -7403,6 +7136,11 @@ export default function ContestPageClient() {
             </VStack>
           )}
         </VStack>
+        <RoomNotices
+          camera={cameraNotice}
+          statementFoot={statementFoot}
+          statementInView={!renderTeamLobby && !editorFocused && !referenceOpen && !assistantOpen}
+        />
         {!renderTeamLobby && (
           <FooterTrustStrip
             proctoringOk={proctoringOk}
@@ -7422,445 +7160,53 @@ export default function ContestPageClient() {
         )}
       </VStack>
 
-      <Dialog
-        className="contest-network-dialog"
-        ref={networkDialogRef}
-        tabIndex={-1}
-        isOpen={networkOverlayActive && !leaveConfirm}
-        onOpenChange={() => {}}
-        purpose="required"
-        padding={6}
-        width="calc(var(--spacing-10) * 12)"
-        maxHeight="calc(100dvh - var(--spacing-8))"
-        aria-labelledby="network-disconnection-title"
-        aria-describedby="network-disconnection-assurance"
-      >
-        <VStack gap={4}>
-          <Heading level={2} id="network-disconnection-title">
-            Reconnecting to the exam server
-          </Heading>
-
-          <Text id="network-disconnection-assurance" role="status">
-            {connectionDraftAssurance(false)}
-          </Text>
-          <HStack gap={3} align="center">
-            <Spinner />
-            <Text color="secondary">We will check your session when the connection returns.</Text>
-          </HStack>
-          <Text color="secondary">
-            The contest timer continues to run while disconnected or away.
-          </Text>
-          <Text color="secondary">
-            Exit Contest to connect using your computer’s network settings, then reopen AMS Access
-            and resume. Returning depends on the contest’s current entry rules.
-          </Text>
-          <HStack gap={3} justify="end" wrap="wrap">
-            <Button
-              label="Check Again"
-              variant="secondary"
-              onClick={() => retryBeatRef.current()}
-            />
-            <Button label="Exit Contest" variant="secondary" onClick={requestLeave} />
-          </HStack>
-        </VStack>
-      </Dialog>
+      <NetworkDialog
+        open={networkOverlayActive && !leaveConfirm}
+        dialogRef={networkDialogRef}
+        retryBeatRef={retryBeatRef}
+        requestLeave={requestLeave}
+      />
 
       {leaveConfirm && (
-        <AccessDialog
-          open
-          onClose={() => setLeaveConfirm(false)}
-          title="Leave this workspace?"
-          width="calc(var(--spacing-10) * 12)"
-          labelId="leave-contest-title"
-        >
-          <VStack gap={4}>
-            <Text>
-              Leaving restores device controls. It does not submit your solutions or confirm that
-              your attempt has finished. The contest timer does not pause.
-            </Text>
-            <Text color="secondary">
-              {!leaveDraftSaved
-                ? "The latest draft save could not be confirmed. Leaving may lose unsaved edits."
-                : "Your drafts are saved on this device. Drafts are not submitted solutions."}{" "}
-              Returning depends on the contest’s current entry rules.
-            </Text>
-            {(isSubmitting || timeUpState === "submitting") && (
-              <Text color="secondary">
-                A server request is still pending. Leaving cannot confirm or cancel its outcome.
-              </Text>
-            )}
-            <HStack gap={3} wrap="wrap" justify="end">
-              <Button
-                label="Stay here"
-                variant="secondary"
-                onClick={() => setLeaveConfirm(false)}
-              />
-              <Button
-                label="Leave workspace"
-                variant="primary"
-                onClick={() => void redirectAfterRelease("/home", true)}
-              />
-            </HStack>
-          </VStack>
-        </AccessDialog>
-      )}
-
-      {shouldShowFaceBlock && (
-        /* The same toast the kiosk banner uses when the window comes back:
-           same position, same width, same Banner. A candidate who has seen
-           "You left the exam window" recognises this instantly as the app
-           telling them something, not asking them for a decision.
-
-           It warns and nothing else -- no buttons, no focus trap, nothing
-           dimmed, the editor still typeable underneath. It was a modal whose
-           only control was Exit contest, which offered abandoning the paper
-           as the remedy for looking down at a keyboard. */
-        <VStack
-          role="status"
-          aria-live="polite"
-          style={{
-            position: "fixed",
-            top: "calc(var(--spacing-10) * 2)",
-            left: "50%",
-            transform: "translateX(-50%)",
-            zIndex: 1000,
-            width: "min(calc(100% - var(--spacing-8)), calc(var(--spacing-10) * 12))",
-            pointerEvents: "none",
-            // An opaque surface under the Banner.
-            //
-            // Banner fills warning and error with a translucent colour, which
-            // is fine inline on a page background and looks washed out
-            // floating over an editor -- the code shows straight through the
-            // red. Info happens to be solid, which is why only that one
-            // looked right. This gives all three something to sit on.
-            borderRadius: "var(--radius-container)",
-            overflow: "hidden",
-            background: "var(--color-background-card)",
-            boxShadow: "var(--shadow-high)",
-          }}
-        >
-          <Banner
-            status={
-              displayWarning
-                ? "error"
-                : framingWarning || cameraWaiverNews
-                  ? "info"
-                  : objectWarning || presenceStatus === "multiple_faces"
-                    ? "warning"
-                    : "error"
-            }
-            title={faceBlockTitle}
-            description={faceBlockMessage}
-          />
-        </VStack>
+        <LeaveDialog
+          draftSaved={leaveDraftSaved}
+          requestPending={isSubmitting || (timeUpState === "submitting" && !finishAnswered)}
+          onStay={() => setLeaveConfirm(false)}
+          onLeave={() => void redirectAfterRelease("/home", true)}
+        />
       )}
 
       {/* The announcement and the camera-off warning are in their own slots
           beside the room (`withHelp`). */}
 
       {timeUpState !== "idle" && (
-        <ContestOverlay
-          labelId="contest-ended-title"
-          critical
-          alert
+        <FinishReceipt
           dialogRef={finishReceiptDialogRef}
-        >
-          <Text type="supporting" color="secondary">
-            Finish receipt
-          </Text>
-          {timeUpState === "submitting" && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                Finishing your session…
-              </Heading>
-              <HStack gap={3} align="center">
-                <Spinner />
-                <Text color="secondary">
-                  Waiting for the server to acknowledge your finish request.
-                </Text>
-              </HStack>
-              <Text color="secondary">
-                You can restore device controls without waiting. Completion is not yet confirmed;
-                session recovery will be kept if you leave.
-              </Text>
-              <Button label="Restore device controls" variant="secondary" onClick={requestLeave} />
-            </VStack>
-          )}
-          {timeUpState === "submitted" && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                Session finish confirmed
-              </Heading>
-              <Text color="secondary">
-                The server acknowledged that this session is finished. Check results status for your
-                scored submissions.
-              </Text>
-              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
-              {submitWarning && (
-                <Banner
-                  status="warning"
-                  title="Latest draft save not confirmed"
-                  description={submitWarning}
-                />
-              )}
-              {!submitWarning && <ContestSponsor contestId={contestId} placement="completion" />}
-            </VStack>
-          )}
-          {timeUpState === "closed" && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                Your session closed with the contest
-              </Heading>
-              <Text color="secondary">
-                The server closed your session when the contest ended, so there was nothing left to
-                finish. Everything you submitted before the end is recorded and safe. Check results
-                status for your scored submissions.
-              </Text>
-              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
-              {submitWarning && (
-                <Banner
-                  status="warning"
-                  title="Latest draft save not confirmed"
-                  description={submitWarning}
-                />
-              )}
-            </VStack>
-          )}
-          {timeUpState === "terminated" && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                An invigilator ended this session
-              </Heading>
-              <Text color="secondary">
-                The server reports that an invigilator ended your session, so this finish changed
-                nothing. Work you submitted before then is recorded. Ask an invigilator if you have
-                questions.
-              </Text>
-              {finalDraftNote && <Text color="secondary">{finalDraftNote}</Text>}
-              {submitWarning && (
-                <Banner
-                  status="warning"
-                  title="Latest draft save not confirmed"
-                  description={submitWarning}
-                />
-              )}
-            </VStack>
-          )}
-          {timeUpState === "running" && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                Your session was closed by the server
-              </Heading>
-              <Text color="secondary">
-                The server closed your session when the contest ended, and the contest has since
-                been extended. Everything you submitted before then counts. To keep working, go back
-                to Home and enter the contest again: setup turns proctoring back on.
-              </Text>
-            </VStack>
-          )}
-          {timeUpState === "error" && (
-            <VStack gap={4}>
-              <Heading level={2} id="contest-ended-title">
-                Could not confirm session finish
-              </Heading>
-              <Banner
-                status="warning"
-                title="Server acknowledgement missing"
-                description="The connection failed or the server did not acknowledge the finish request. You can retry now. Session recovery is kept if you return home; this screen will not keep retrying after you leave."
-              />
-              <Text color="secondary">
-                {finalDraftSaved
-                  ? "Your final draft is saved on this device, but the server has not confirmed the session finish."
-                  : "The latest draft could not be saved on this device. Keep this app open."}{" "}
-                Ask an invigilator to check your session and submissions.
-              </Text>
-            </VStack>
-          )}
-          {timeUpState !== "submitting" && restoreStatus?.pending && (
-            <VStack gap={2}>
-              <Banner
-                status="warning"
-                title="Some device settings are still changed"
-                description="Restoration is incomplete or could not be verified. Retry restoration, or return home to review recovery guidance in Settings."
-              />
-              <Button
-                label="Retry restoration"
-                variant="secondary"
-                onClick={() =>
-                  void runExitTeardown(timeUpState === "error" || timeUpState === "running")
-                }
-              />
-              {restoreStatus.items.length > 0 && (
-                <List>
-                  {restoreStatus.items.map((item) => (
-                    <ListItem
-                      key={item.label + item.fix_command}
-                      label={item.label}
-                      description={item.fix_command}
-                    />
-                  ))}
-                </List>
-              )}
-            </VStack>
-          )}
-          {timeUpState !== "submitting" && (
-            <HStack gap={3} wrap="wrap">
-              {timeUpState === "error" && (
-                <Button label="Retry finish" variant="primary" onClick={handleSubmitConfirmed} />
-              )}
-              <Button
-                label="Back to home"
-                variant="secondary"
-                onClick={() =>
-                  router.push(restoreStatus?.pending ? "/home?restore=pending" : "/home")
-                }
-              />
-              <Button
-                label="Check results status"
-                variant="secondary"
-                onClick={() => router.push(`/results?contestId=${encodeURIComponent(contestId)}`)}
-              />
-            </HStack>
-          )}
-        </ContestOverlay>
+          contestId={contestId}
+          timeUpState={timeUpState}
+          finishAnswered={finishAnswered}
+          finalDraftNote={finalDraftNote}
+          finalDraftSaved={finalDraftSaved}
+          submitWarning={submitWarning}
+          restoreStatus={restoreStatus}
+          requestLeave={requestLeave}
+          runExitTeardown={runExitTeardown}
+          handleSubmitConfirmed={handleSubmitConfirmed}
+          goTo={(path) => router.push(path)}
+        />
       )}
 
-      {showSupportModal && (
-        <ContestOverlay labelId="support-modal-title" dialogRef={supportDialogRef} wide>
-          <VStack gap={2}>
-            <Heading level={2} id="support-modal-title">
-              Report an incident
-            </Heading>
-            <Text color="secondary">
-              Choose the issue you’re experiencing. Device diagnostics are included with your
-              report.
-            </Text>
-          </VStack>
-          {reportSentSuccess ? (
-            <VStack gap={4}>
-              <Banner
-                status="success"
-                title="Report sent"
-                description="Your incident report has been sent. You can return to your contest."
-              />
-              <Button label="Back to contest" variant="primary" onClick={closeSupport} />
-            </VStack>
-          ) : (
-            <>
-              {supportReportError && (
-                <Banner
-                  status="error"
-                  title="Report not confirmed"
-                  description={supportReportError}
-                  role="alert"
-                />
-              )}
-              <RadioList
-                label="Issue"
-                value={supportCategory}
-                onChange={setSupportCategory}
-                htmlName="supportCategory"
-                isDisabled={isSendingReport}
-              >
-                {SUPPORT_CATEGORIES.map((opt) => (
-                  <RadioListItem key={opt.value} value={opt.value} label={opt.label} />
-                ))}
-              </RadioList>
-              <TextArea
-                label="What happened?"
-                isOptional={supportCategory !== "other"}
-                isRequired={supportCategory === "other"}
-                description="Include the problem and what you were doing when the issue occurred."
-                placeholder="Describe what happened…"
-                value={customIssueDetail}
-                onChange={setCustomIssueDetail}
-                isDisabled={isSendingReport}
-                hasSpellCheck={false}
-                rows={3}
-              />
-              <HStack gap={3} wrap="wrap">
-                <Button
-                  label={isSendingReport ? "Sending…" : "Submit report"}
-                  variant="primary"
-                  onClick={handleSendSupportReport}
-                  isDisabled={
-                    isSendingReport || (supportCategory === "other" && !customIssueDetail.trim())
-                  }
-                />
-                <Button
-                  label="Cancel"
-                  variant="secondary"
-                  onClick={closeSupport}
-                  isDisabled={isSendingReport}
-                />
-              </HStack>
-            </>
-          )}
-          <Button label="Leave contest" variant="secondary" onClick={requestLeave} />
-          {sentReports.some((report) => report.sessionId === sessionId) && (
-            <VStack
-              as="section"
-              gap={3}
-              aria-label="Recent reports"
-              style={{
-                borderTop: "var(--border-width) solid var(--color-border)",
-                paddingTop: "var(--spacing-4)",
-              }}
-            >
-              <Text weight="medium">Recent reports</Text>
-              <Text type="supporting" color="secondary">
-                Last 10 reports confirmed during this visit. This list clears when you reload or
-                leave the contest. Organizer replies are not shown here.
-              </Text>
-              {sentReports
-                .filter((report) => report.sessionId === sessionId)
-                .map((report, index) => (
-                  <HStack key={`${report.sentAt}-${index}`} gap={3} justify="between" wrap="wrap">
-                    <Text>
-                      {SUPPORT_CATEGORIES.find((category) => category.value === report.category)
-                        ?.label ?? "Other issue"}
-                    </Text>
-                    <Text type="supporting" color="secondary">
-                      Sent{" "}
-                      {new Date(report.sentAt).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </Text>
-                  </HStack>
-                ))}
-            </VStack>
-          )}
-          <VStack
-            as="details"
-            gap={3}
-            style={{
-              borderTop: "var(--border-width) solid var(--color-border)",
-              paddingTop: "var(--spacing-4)",
-            }}
-          >
-            <summary
-              tabIndex={0}
-              style={{ cursor: "pointer", fontWeight: "var(--font-weight-medium)" }}
-            >
-              Attached diagnostics
-            </summary>
-            <pre
-              style={{
-                whiteSpace: "pre-wrap",
-                overflowWrap: "anywhere",
-                maxHeight: "calc(var(--spacing-10) * 5)",
-                overflowY: "auto",
-                padding: "var(--spacing-4)",
-                background: "var(--color-background-body)",
-                borderRadius: "var(--radius-element)",
-              }}
-            >
-              {JSON.stringify(supportTelemetry, null, 2)}
-            </pre>
-          </VStack>
-        </ContestOverlay>
-      )}
+      <IncidentReport
+        open={showSupportModal}
+        trapActive={
+          !leaveConfirm && !criticalOverlayActive && !networkOverlayActive && timeUpState === "idle"
+        }
+        sessionId={sessionId}
+        contestId={contestId}
+        supportTelemetry={supportTelemetry}
+        onClose={closeSupport}
+        requestLeave={requestLeave}
+      />
       <style>{CONTEST_STYLES}</style>
     </AppShell>
   );

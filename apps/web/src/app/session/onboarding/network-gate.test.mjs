@@ -18,9 +18,14 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
 
-import { decideNetworkLockdown } from "./network-gate.ts";
+import * as entryAttempt from "./entry-attempt.ts";
+import * as gate from "./network-gate.ts";
 
+const { decideNetworkLockdown } = gate;
 const base = { platform: "windows", engaged: false, error: null, relaxed: false };
 
 test("an engaged lockdown is engaged, whatever the platform", () => {
@@ -164,4 +169,78 @@ test("every non-engaged outcome still carries a usable reason", () => {
     assert.ok(out.detail && out.detail.length > 0, String(platform));
     assert.ok(out.eventKind.startsWith("network_lockdown_"), String(platform));
   }
+});
+
+// The record is the only control, so what entry really writes down is read here.
+const entry = ts.transpileModule(
+  readFileSync(new URL("./entry-network.ts", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
+).outputText;
+
+/** Entry with a helper that answers `helper`, and what it recorded. */
+async function enter(platform, helper, { leaves = false } = {}) {
+  const records = [];
+  const asked = [];
+  const attempts = entryAttempt.createEntryAttemptController({
+    // The deadlines come at once, but after an answer that is there.
+    setTimeout: (callback) => setTimeout(callback, 5),
+    clearTimeout,
+  });
+  attempts.activate();
+  const context = {
+    exports: {},
+    require: (name) =>
+      ({
+        "@/lib/gating": { isGatingRelaxed: () => false, warnGatingRelaxed() {} },
+        "./entry-attempt": entryAttempt,
+        "./network-gate": gate,
+        "./support": {
+          getNetworkLockdownAllowlistHost: () => "api.test",
+          invoke: async (command, record) => void records.push([command, record]),
+        },
+      })[name],
+  };
+  vm.runInNewContext(entry, context);
+  const core = {
+    invoke(command, input) {
+      asked.push([command, input.keepTrying]);
+      if (command !== "enable_network_lockdown") return Promise.resolve();
+      if (leaves) attempts.cancel();
+      return helper();
+    },
+  };
+  const attempt = attempts.begin();
+  await context.exports.engageNetworkProtection(attempts, attempt, { core }, platform);
+  return { records: JSON.parse(JSON.stringify(records)), asked };
+}
+
+test("entry records for staff how the protection went, and goes on", async () => {
+  const silent = () => new Promise(() => {});
+  const refused = () => Promise.reject(new Error("helper refused"));
+  for (const [platform, helper, kind, warns, says] of [
+    ["linux", async () => true, "network_lockdown_engaged", false, /allowlist/],
+    ["linux", async () => false, "network_lockdown_failed", true, /returned false/],
+    ["macos", refused, "network_lockdown_failed", true, /helper refused/],
+    ["windows", silent, "network_lockdown_failed", true, /timed out/],
+    ["windows_no_firewall", async () => false, "network_lockdown_not_applicable", false, /design/],
+  ]) {
+    const { records } = await enter(platform, helper);
+    assert.equal(records.length, 1, kind);
+    const [[command, record]] = records;
+    assert.equal(command, "log_proctoring_event");
+    assert.equal(record.kind, kind, platform);
+    assert.match(record.detail, says);
+    assert.deepEqual(record.payload, {
+      allowed_domains: ["api.test"],
+      platform,
+      ...(warns && { severity: "warning" }),
+    });
+  }
+});
+
+test("a student who leaves during this step gets no record and does not go on", async () => {
+  await assert.rejects(
+    enter("linux", () => new Promise(() => {}), { leaves: true }),
+    entryAttempt.EntryCancelledError
+  );
 });

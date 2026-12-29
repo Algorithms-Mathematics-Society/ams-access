@@ -52,9 +52,12 @@ import {
   currentToken,
   getSession,
   listContests,
+  noteListServerTime,
 } from "@/lib/proctor-api";
 import { endParticipantSession } from "@/lib/participant-exit";
-import { clearQueryCache } from "@/lib/api-client";
+import { clearQueryCache, seedQuery } from "@/lib/api-client";
+import { signInFailureMessage } from "@/lib/auth-expired-message";
+import { INVITED_CONTESTS_KEY, toInvitedContest } from "./home/components/invited-contests";
 import { openExternal } from "@/lib/open-external";
 import { STORAGE_KEYS } from "@/constants/storage-keys";
 import { flushNativeEvents } from "@/lib/native-events";
@@ -78,7 +81,13 @@ const LaunchUpdateOffer = lazy<typeof LaunchOffer>(() =>
 /** Short: without an answer, a candidate mid-contest is taken on anyway. */
 const SESSION_CHECK_TIMEOUT_MS = 8_000;
 
-type Gate = "checking" | "update" | "confirm" | "signed-in" | "welcome";
+/** A list older than this is not handed to Home: Home then asks, as without one. */
+const HOME_LIST_FRESH_MS = 30_000;
+
+/** How long a silent server may keep a signed-out student from the login screen. */
+const SIGNED_OUT_WAIT_MS = 3_000;
+
+type Gate = "checking" | "update" | "confirm" | "signed-in" | "signed-out" | "welcome";
 
 function storedDisplayName(): string | null {
   try {
@@ -103,6 +112,66 @@ function signOutPreviousCandidate() {
     .catch(() => {});
 }
 
+/**
+ * Whether the stored sign-in still holds.
+ *
+ * A stored token can be expired, revoked, or from a rotated credential, and
+ * only the server knows which -- so ask it, with the cheapest authenticated
+ * call there is. Only a 401 means signing in again. A timeout, an unreachable
+ * host or a 5xx says nothing about the token, and sending everyone to the
+ * login endpoint during an outage is the storm this gate exists to prevent;
+ * Home shows its own error and retry.
+ *
+ * With a contest session on record, that session is the question: it checks
+ * the token too, and says whether they are mid-contest. Never rejects.
+ */
+async function askAboutToken(): Promise<{
+  midContest: boolean;
+  /** The list, "ask" when only one session was asked about, null without an answer. */
+  list: ContestSummary[] | "ask" | null;
+  /** The list for Home and when it came. Null when it brought no server time. */
+  forHome: { contests: ContestSummary[]; at: number } | null;
+  refused: ProctorApiError | null;
+}> {
+  const recorded = recordedSession();
+  const answer = { midContest: false, list: null, forHome: null, refused: null };
+  try {
+    if (recorded) {
+      const session = await getSession(recorded.id, SESSION_CHECK_TIMEOUT_MS);
+      return { ...answer, midContest: contestInProgress(session), list: "ask" };
+    }
+    const list = await listContests(SESSION_CHECK_TIMEOUT_MS);
+    // Now, not when it is read: the clock starts from this moment.
+    const forHome = noteListServerTime(list) ? { contests: list, at: Date.now() } : null;
+    return { ...answer, list, forHome };
+  } catch (caught) {
+    if (caught instanceof ProctorApiError && caught.status === 401)
+      return { ...answer, refused: caught };
+    // No answer about the session: a recent record stands. Home keeps it and
+    // offers a retry.
+    const status = caught instanceof ProctorApiError ? caught.status : 0;
+    const noAnswer = status === 0 || status === 429 || status >= 500;
+    return { ...answer, midContest: Boolean(recorded?.fresh) && noAnswer };
+  }
+}
+
+const after = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function signInEndedText(detail: string): string {
+  const reason = signInFailureMessage(detail);
+  return /revoked/i.test(reason)
+    ? reason
+    : `${reason} Sign in again. Work saved on this device is kept.`;
+}
+
+function newIntro() {
+  let finished = () => {};
+  const over = new Promise<void>((resolve) => {
+    finished = resolve;
+  });
+  return { over, finished };
+}
+
 export default function RootPage() {
   const router = useRouter();
   const [gate, setGate] = useState<Gate>("checking");
@@ -112,68 +181,54 @@ export default function RootPage() {
   // What the contest check below learned, for the update offer: the list,
   // "ask" when only one session was asked about, or null without an answer.
   const [contests, setContests] = useState<ContestSummary[] | "ask" | null>(null);
+  const [forHome, setForHome] = useState<{ contests: ContestSummary[]; at: number } | null>(null);
+  const [signInEnded, setSignInEnded] = useState<string | null>(null);
+  const [intro] = useState(newIntro);
   const appVersion = process.env.NEXT_PUBLIC_APP_VERSION ?? "";
 
   useEffect(() => {
     let cancelled = false;
-    // The version check and the token check can take up to 26 s between
-    // them on a struggling server. Say so rather than spin in silence.
+    // The version check and the token check can take up to 8 s on a
+    // struggling server. Say so rather than spin in silence.
     const slowTimer = setTimeout(() => setSlow(true), 5_000);
+
+    const signedIn = Boolean(currentToken());
+    if (!signedIn) router.prefetch("/login");
+    const question = appVersion ? fetchClientVersion(resolveApiBase()) : Promise.resolve(null);
+    // Both questions leave together. The answers are read in this order.
+    const tokenAnswer = signedIn ? askAboutToken() : null;
 
     void (async () => {
       // 1. Is this build still the one to be running?
-      if (appVersion) {
-        const info = await fetchClientVersion(resolveApiBase());
-        if (cancelled) return;
-        // Only the server's minimum blocks: it refuses those builds with 426
-        // anyway. A newer `latest` is advisory and must never stop an exam.
-        if (info?.minimum && belowMinimum(appVersion, info.minimum)) {
-          setUpdate({ latest: info.latest || info.minimum, url: info.download_url });
-          setGate("update");
-          return;
-        }
-        if (info?.latest && minorUpgradeAvailable(appVersion, info.latest)) {
-          setUpdate({ latest: info.latest, url: info.download_url });
-        }
+      const info = await (signedIn
+        ? question
+        : Promise.race([question, after(SIGNED_OUT_WAIT_MS).then(() => null)]));
+      if (cancelled) return;
+      // Only the server's minimum blocks: it refuses those builds with 426
+      // anyway. A newer `latest` is advisory and must never stop an exam.
+      if (info?.minimum && belowMinimum(appVersion, info.minimum)) {
+        setUpdate({ latest: info.latest || info.minimum, url: info.download_url });
+        setGate("update");
+        return;
+      }
+      if (info?.latest && minorUpgradeAvailable(appVersion, info.latest)) {
+        setUpdate({ latest: info.latest, url: info.download_url });
       }
 
-      // 2. Is there still a session to resume? A stored token can be
-      //    expired, revoked, or from a rotated credential, and only the
-      //    server knows which -- so ask it, with the cheapest authenticated
-      //    call there is. Only a 401 means signing in again. A timeout,
-      //    an unreachable host or a 5xx says nothing about the token, and
-      //    sending everyone to the login endpoint during an outage is the
-      //    storm this gate exists to prevent; Home shows its own error and
-      //    retry.
-      //
-      //    With a contest session on record, that session is the question:
-      //    it checks the token too, and says whether they are mid-contest.
-      if (currentToken()) {
-        const recorded = recordedSession();
-        let midContest = false;
-        try {
-          if (recorded) {
-            midContest = contestInProgress(await getSession(recorded.id, SESSION_CHECK_TIMEOUT_MS));
-            if (!cancelled) setContests("ask");
-          } else {
-            const list = await listContests();
-            if (!cancelled) setContests(list);
-          }
-        } catch (caught) {
-          if (cancelled) return;
-          if (caught instanceof ProctorApiError && caught.status === 401) {
-            // The token is dead. Whoever signs in next may be someone else.
-            endParticipantSession("expired", clearQueryCache);
-            setGate("welcome");
-            return;
-          }
-          // No answer about the session: a recent record stands. Home keeps
-          // it and offers a retry.
-          const status = caught instanceof ProctorApiError ? caught.status : 0;
-          midContest =
-            Boolean(recorded?.fresh) && (status === 0 || status === 429 || status >= 500);
-        }
+      // 2. Is there still a session to resume?
+      if (tokenAnswer) {
+        const { midContest, list, forHome, refused } = await tokenAnswer;
         if (cancelled) return;
+        if (refused) {
+          // The token is dead. Whoever signs in next may be someone else.
+          endParticipantSession("expired", clearQueryCache);
+          setGate("welcome");
+          setSignInEnded(signInEndedText(refused.message));
+          router.prefetch("/login");
+          return;
+        }
+        setContests(list);
+        setForHome(forHome);
         if (midContest) {
           setGate("signed-in");
           router.replace("/home");
@@ -181,17 +236,24 @@ export default function RootPage() {
         }
         setName(storedDisplayName());
         setGate("confirm");
+        // Not during the intro: Home is the largest screen here.
+        void intro.over.then(() => {
+          if (!cancelled) router.prefetch("/home");
+        });
         return;
       }
 
-      router.replace("/login");
+      // The intro is on this screen: leaving earlier cuts it off.
+      setGate("signed-out");
+      await intro.over;
+      if (!cancelled) router.replace("/login");
     })();
 
     return () => {
       cancelled = true;
       clearTimeout(slowTimer);
     };
-  }, [appVersion, router]);
+  }, [appVersion, intro, router]);
 
   if (gate === "update" && update) {
     return (
@@ -236,9 +298,15 @@ export default function RootPage() {
   // Keep a visible status after Skip, reduced motion, or the intro deadline
   // while the gates finish. Entry remains unavailable until they resolve.
   return (
-    <StartupAnimation>
-      {gate === "welcome" ? (
-        <WelcomeScreen banner={notice} onEnter={() => router.push("/login")} />
+    <StartupAnimation onFinished={intro.finished}>
+      {gate === "signed-out" ? (
+        <VStack style={{ minHeight: "100vh", background: "var(--color-background-body)" }} />
+      ) : gate === "welcome" ? (
+        <WelcomeScreen
+          banner={notice}
+          signInEnded={signInEnded}
+          onEnter={() => router.push("/login")}
+        />
       ) : gate === "confirm" ? (
         <AppShell height="fill" variant="section" contentPadding={4} banner={notice}>
           <VStack gap={6} align="center" justify="center" style={{ minHeight: "100%" }}>
@@ -257,6 +325,13 @@ export default function RootPage() {
                 size="lg"
                 data-startup-focus
                 onClick={() => {
+                  // This screen can stay open for hours: only a list that is still new.
+                  if (forHome && Math.abs(Date.now() - forHome.at) < HOME_LIST_FRESH_MS)
+                    seedQuery(
+                      INVITED_CONTESTS_KEY,
+                      forHome.contests.map(toInvitedContest),
+                      forHome.at
+                    );
                   router.replace("/home");
                   setGate("signed-in");
                 }}
@@ -266,7 +341,9 @@ export default function RootPage() {
                 variant="secondary"
                 onClick={() => {
                   signOutPreviousCandidate();
+                  router.prefetch("/login");
                   setContests(null);
+                  setForHome(null);
                   setGate("welcome");
                 }}
               />

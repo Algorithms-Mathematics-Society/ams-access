@@ -304,7 +304,8 @@ export function TeamLobby({
                   </Text>
                   <Text
                     style={{
-                      flex: "1 1 auto",
+                      // The title gives way first, then the name beside it.
+                      flex: "1 9999 auto",
                       minWidth: 0,
                       overflow: "hidden",
                       textOverflow: "ellipsis",
@@ -317,7 +318,24 @@ export function TeamLobby({
                   {mine ? (
                     <Badge variant="success" label="Yours" />
                   ) : taken ? (
-                    <Badge variant="neutral" label={part.holder ?? "Taken"} />
+                    <Badge
+                      variant="neutral"
+                      style={{ minWidth: 0 }}
+                      // The list of members beside the cards has the name whole.
+                      label={
+                        <span
+                          title={part.holder ?? undefined}
+                          style={{
+                            minWidth: 0,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {part.holder ?? "Taken"}
+                        </span>
+                      }
+                    />
                   ) : (
                     <Badge variant="info" label="Open" />
                   )}

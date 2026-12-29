@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { advisoryReportChecks, readinessFindings } from "./readiness-advisories.ts";
+import * as states from "./readiness-status.ts";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 const report = {
@@ -39,8 +40,9 @@ test("the actual readiness widget renders each report warning and its detail", (
   ).outputText;
   new Function("require", "exports", "element", js)(
     (name) => {
-      if (name === "react") return { memo: (v) => v };
+      if (name === "react") return { memo: (v) => v, useState: (value) => [value, () => {}] };
       if (name === "./readiness-advisories") return { readinessFindings };
+      if (name === "./readiness-status") return states;
       if (name === "./utils")
         return { readinessCheckCopy: (kind) => ({ label: kind, fail: "Review this check" }) };
       return new Proxy({}, { get: (_, key) => key });

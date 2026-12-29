@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 // The neutral entry screen (D-01) renders no room, so whatever the room shows
 // on its own must be rendered there too (PR #537 round 3, nit 4).
 import test from "node:test";
@@ -5,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const ast = ts.createSourceFile(
   "client.tsx",
   source,

@@ -201,11 +201,12 @@ export function Stage10_AudioVerification({
 
   return (
     <VStack gap={5} style={{ width: "100%", minWidth: 0 }}>
-      <StageHeader label="Microphone check" />
-      <Text color="secondary">
-        We’re checking access to your microphone. Allow it when prompted, then speak briefly to see
-        input activity.
-      </Text>
+      <StageHeader label="Microphone check">
+        <Text color="secondary">
+          We’re checking access to your microphone. Allow it when prompted, then speak briefly to
+          see input activity.
+        </Text>
+      </StageHeader>
       <SetupPermissionInfo kind="microphone" />
       <Text type="supporting" color="secondary">
         Microphone input activity

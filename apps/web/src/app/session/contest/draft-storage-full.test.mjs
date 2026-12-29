@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -10,7 +11,7 @@ import { DraftSync } from "./draft-sync.ts";
 // Review round 5, F1 (blocker), with the review's probe as a test: one rule
 // for "a buffer write failed". The room's real backup effect and its real
 // save, dismiss and restore handlers share one context, as in the room.
-const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const client = roomSource();
 const transpile = (from, to) =>
   ts.transpileModule(client.slice(from, to), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },

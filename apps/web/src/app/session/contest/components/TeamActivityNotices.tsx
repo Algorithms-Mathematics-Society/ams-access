@@ -61,7 +61,7 @@ export function TeamActivityNotices({
         gap: "var(--spacing-2)",
         // Announcements never take a click away from the editor beneath them.
         pointerEvents: "none",
-        zIndex: 40,
+        zIndex: "var(--layer-notice)",
         maxWidth: "min(36ch, calc(100vw - var(--spacing-8)))",
       }}
     >

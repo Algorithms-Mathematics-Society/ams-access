@@ -1,6 +1,7 @@
-import { List, ListItem } from "@astryxdesign/core/List";
+import { ListItem } from "@astryxdesign/core/List";
 import { VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
+import { NamedList } from "@/components/NamedList";
 
 const preparationSteps = [
   {
@@ -44,11 +45,11 @@ export function BrandPane({ emailFirst = false }: { emailFirst?: boolean }) {
             Before your contest
           </Heading>
         </VStack>
-        <List
+        <NamedList
           hasDividers
           density="spacious"
           listStyle="decimal"
-          aria-label="Getting ready for your contest"
+          name="Getting ready for your contest"
         >
           {steps.map((step) => (
             <ListItem
@@ -58,7 +59,7 @@ export function BrandPane({ emailFirst = false }: { emailFirst?: boolean }) {
               style={{ paddingInline: 0 }}
             />
           ))}
-        </List>
+        </NamedList>
         <Text type="supporting">
           This is a proctored exam workspace. Your contest will guide you through its required
           setup.

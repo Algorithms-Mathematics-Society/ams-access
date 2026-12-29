@@ -1,10 +1,11 @@
+import { roomSource } from "./room-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 
 // The function itself, as the contest page has it.
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const ast = ts.createSourceFile("client.tsx", source, ts.ScriptTarget.Latest, true);
 let found;
 (function visit(node) {

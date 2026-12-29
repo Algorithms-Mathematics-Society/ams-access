@@ -1,3 +1,4 @@
+import { PASS_PAUSE_MS } from "../../setup-pace";
 import { useEffect, useRef, useState } from "react";
 import { CameraVideo } from "@/components/camera-video";
 import { CameraTimeoutError, startCameraPreview } from "@/lib/camera-readiness";
@@ -75,9 +76,13 @@ export function Stage9_PresenceVerification({
         }
       }
       setVerdict(result);
-      advanceTimer = setTimeout(() => {
-        if (!cancelled) (isPresencePass(result) ? onPass : onWarn)();
-      }, 900);
+      const passed = isPresencePass(result);
+      advanceTimer = setTimeout(
+        () => {
+          if (!cancelled) (passed ? onPass : onWarn)();
+        },
+        passed ? PASS_PAUSE_MS : 900
+      );
     };
 
     async function run() {
@@ -170,13 +175,12 @@ export function Stage9_PresenceVerification({
 
   return (
     <VStack gap={5} width="100%">
-      <VStack gap={2}>
-        <StageHeader label="Check your presence" />
+      <StageHeader label="Check your presence">
         <Text color="secondary">
           Stay in view while we take a few brief samples. Keep your face visible and look toward the
           camera.
         </Text>
-      </VStack>
+      </StageHeader>
 
       <VStack
         width="100%"

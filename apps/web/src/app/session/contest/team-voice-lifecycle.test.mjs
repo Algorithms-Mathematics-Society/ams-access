@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -6,10 +7,7 @@ const ui = readFileSync(
   new URL("./components/TeamVoiceControls.tsx", import.meta.url),
   "utf8"
 ).replaceAll("\r\n", "\n");
-const client = readFileSync(new URL("./client.tsx", import.meta.url), "utf8").replaceAll(
-  "\r\n",
-  "\n"
-);
+const client = roomSource().replaceAll("\r\n", "\n");
 test("Desktop adapter retains lifecycle boundaries and mandatory overlay priority", () => {
   assert.match(
     ui.replace(/\s+/g, " "),
@@ -365,7 +363,10 @@ test("mute shortcut captures before editor, consumes repeats and respects lifecy
 test("media warning suspends voice controls and shortcut", () => {
   const controls = client.match(/<TeamVoiceControls[\s\S]*?suspended=\{([\s\S]*?)\}\s*\/>/);
   assert.ok(controls);
-  assert.match(controls[1], /showMediaToggleWarning/);
+  assert.equal(controls[1].trim(), "panelsSuspended");
+  const covered = client.match(/const roomCovered =([\s\S]*?);/)[1];
+  assert.match(covered, /showMediaToggleWarning/);
+  assert.match(client, /const panelsSuspended = roomCovered \|\| submitConfirm;/);
 });
 
 test("reopening the voice window updates rendered Join state without another poll", () => {

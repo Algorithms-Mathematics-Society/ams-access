@@ -1,3 +1,5 @@
+import { roomSource } from "./room-source.mjs";
+import { CONTEST_STYLES } from "./components/workspace-styles.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -16,7 +18,7 @@ test("active controls keep Finish, Help, reference and safe recovery with Contes
   assert.match(info, /<IconButton/);
   assert.match(info, /tooltip="Contest info"/);
   assert.ok(info.includes('icon={<Info size={16} aria-hidden="true" />}'));
-  const client = read("./client.tsx");
+  const client = roomSource();
   assert.match(client, /label="Exit Contest"[^<]*onClick=\{requestLeave\}/);
   assert.match(client, /onExit=\{requestLeave\}/);
 });
@@ -38,9 +40,18 @@ test("compact toolbar keeps battery state accessible and preserves dialog button
   assert.match(battery, /tabIndex=\{0\}/);
   assert.match(battery, /\{battery.percentage\}%/);
   assert.doesNotMatch(battery, /\{state\}|>Charging</);
-  const css = read("./components/workspace-styles.ts");
-  assert.ok(css.includes('button:not([role="dialog"] button, [role="alertdialog"] button)'));
+  const css = CONTEST_STYLES;
+  // A native dialog has no role attribute. While it was not named here, the main button
+  // of the Team window had dark letters on the dark ground of the bar.
+  const rules = css.match(/\.contest-topbar-actions button[^{]*/g);
+  assert.equal(rules.length, 4);
+  for (const rule of rules)
+    assert.match(
+      rule,
+      /button:not\(dialog button, \[role="dialog"\] button, \[role="alertdialog"\] button\)/
+    );
   assert.ok(css.includes(':not([aria-pressed="true"])'));
+  const globals = read("../../globals.css");
   const toolbar = css.slice(
     css.indexOf("/* Keep toolbar controls"),
     css.indexOf("[data-contest-page] { font-family")
@@ -54,5 +65,8 @@ test("compact toolbar keeps battery state accessible and preserves dialog button
       )
     );
   assert.match(css, /contest-topbar-actions \{ flex:none !important; flex-wrap:wrap !important;/);
-  for (const state of [":hover", ":active", ":focus-visible"]) assert.ok(css.includes(state));
+  for (const state of [":hover", ":active"]) assert.ok(css.includes(state));
+  // The ring around what has the focus is drawn in one place, for every screen.
+  assert.ok(!css.includes(":focus-visible"));
+  assert.match(globals, /summary:focus-visible[^{]*\{\s*outline: var\(--spacing-0-5\) solid/);
 });

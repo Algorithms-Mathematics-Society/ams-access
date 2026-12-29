@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 // C-02: once the exit teardown has started (the device is being released and
 // the finish receipt is about to show) nothing more is recorded against the
 // session. The detectors are lifted out of client.tsx and run unmodified in
@@ -27,7 +28,7 @@ import {
 import { couldNotLook } from "../../../lib/program-scan.ts";
 
 const ts = createRequire(import.meta.url)("typescript");
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const ast = ts.createSourceFile(
   "client.tsx",
   source,
@@ -937,7 +938,7 @@ test("setup records each incident once, through the proctoring stream", () => {
     assert.doesNotMatch(text, /"log_violation"/, name);
   // The network gate's one record still says when it is a violation.
   assert.match(
-    page,
+    readFileSync(new URL("entry-network.ts", dir), "utf8"),
     /kind: gate\.eventKind,[\s\S]{0,300}\.\.\.\(gate\.violation && \{ severity: "warning" \}\)/
   );
   assert.equal(page.match(/kind: "lockdown_failed"/g)?.length, 1);

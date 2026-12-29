@@ -7,7 +7,6 @@ import test from "node:test";
 // before the Accessibility list can be changed.
 for (const file of [
   "../app/session/onboarding/components/stages/Stage3_KeyboardLockdown.tsx",
-  "../app/home/components/SessionReadinessModal.tsx",
   "../app/home/components/ResolveModal.tsx",
 ])
   test(`${file.split("/").pop()} names the keyboard permission as every macOS shows it`, () => {

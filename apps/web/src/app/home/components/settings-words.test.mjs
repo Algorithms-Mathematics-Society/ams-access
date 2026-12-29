@@ -32,3 +32,12 @@ test("the macOS camera prompt does not claim identity either", () => {
   );
   assert.doesNotMatch(plist, /identity/i);
 });
+
+test("the first page of Settings is the one with the notice about changed settings", () => {
+  const panel = read("./SettingsPanel.tsx");
+  assert.ok(panel.includes('() => (opensOnRestoreNotice() ? "permissions" : "hardware")'));
+  // The notice is on that page.
+  const details = read("./SettingsDetails.tsx");
+  const permissions = details.slice(details.indexOf("export function SettingsPermissions"));
+  assert.ok(permissions.includes("<RestoreLockdownCard"));
+});

@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { footerCameraStatus } from "./camera-status.ts";
@@ -27,7 +28,7 @@ test("an enabled camera reports health, startup and errors", () => {
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import vm from "node:vm";
-const clientSource = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const clientSource = roomSource();
 function mediaHarness(userAgent = "Mac") {
   const start = clientSource.indexOf("  function applyMediaToggle(");
   const end = clientSource.indexOf("\n  useEffect(() => {", start);
@@ -455,7 +456,8 @@ test("the contest room wires its microphone state into the one camera tile", () 
   );
   assert.equal(passed.micUnavailable, "micUnavailable", "the notice is driven by real state");
   assert.equal(passed.micEnabled, "micEnabled");
-  assert.equal(passed.handleToggleMedia, "handleToggleMedia");
+  assert.equal(passed.handleToggleMedia, "toggleMedia");
+  assert.match(clientSource, /const toggleMedia = useStableCallback\(handleToggleMedia\)/);
   assert.ok(setters.includes("true") && setters.includes("false"), "the state is set and cleared");
   assert.match(clientSource, /const \[micUnavailable, setMicUnavailable\] = useState\(false\)/);
 });

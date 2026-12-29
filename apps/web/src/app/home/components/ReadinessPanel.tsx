@@ -1,10 +1,10 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useState } from "react";
 import { Card } from "@astryxdesign/core/Card";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import { List, ListItem } from "@astryxdesign/core/List";
+import { ListItem } from "@astryxdesign/core/List";
 import { Button } from "@astryxdesign/core/Button";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
@@ -13,7 +13,10 @@ import { StatusDot } from "@astryxdesign/core/StatusDot";
 import type { ReadinessReport } from "@ams/api-client";
 import { readinessCheckCopy } from "./utils";
 import { fixLabel, readinessFindings } from "./readiness-advisories";
+import { CHECK_KINDS } from "./readiness-blocking";
+import { deviceStateLabel, NOT_VERIFIED } from "./readiness-status";
 import type { ReadinessState, ReadinessStatus, ContestantReadinessContext } from "./types";
+import { NamedList } from "@/components/NamedList";
 
 const checks = [
   ["network", "Network connection"],
@@ -33,6 +36,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
   onResolve,
   context,
   onPracticeRun,
+  onCheckAgain,
   platformNotice,
 }: {
   readiness: ReadinessState;
@@ -44,8 +48,12 @@ export const ReadinessWidget = memo(function ReadinessWidget({
   onResolve?: (key: string) => void;
   context?: ContestantReadinessContext;
   onPracticeRun?: () => void;
+  /** Runs the whole device check once more. */
+  onCheckAgain?: () => Promise<ReadinessState | null>;
   platformNotice?: string;
 }) {
+  const [checkingAgain, setCheckingAgain] = useState(false);
+  const [checkedAgain, setCheckedAgain] = useState<string | null>(null);
   const { fixes, warnings } = readinessFindings(readiness, report, blocks);
   const mustFix = (key: keyof ReadinessState) => fixes.some((fix) => fix.key === key);
   const failedChecks = checks.filter(([key]) => readiness[key] === "fail" && !mustFix(key));
@@ -99,7 +107,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
 
         {attentionCount > 0 && (
           <VStack as="section" gap={2} aria-label="Checks needing attention">
-            <List density="compact" aria-label="Checks needing attention">
+            <NamedList density="compact" name="Checks needing attention">
               {fixes.map(({ key, kind, detail, contestDecides }) => (
                 <ReadinessItem
                   key={kind}
@@ -121,27 +129,78 @@ export const ReadinessWidget = memo(function ReadinessWidget({
                   onResolve={onResolve ? () => onResolve(key) : undefined}
                 />
               ))}
-            </List>
+            </NamedList>
+          </VStack>
+        )}
+
+        {/* An extra display has no guide with a button of its own. A check that finds
+            it gone leaves the button, which has the focus, and says when it ran. */}
+        {onCheckAgain && (fixes.some(({ key }) => !key) || checkingAgain || checkedAgain) && (
+          <VStack gap={checkedAgain ? 2 : 0}>
+            <Button
+              label="Check again"
+              variant="secondary"
+              width="100%"
+              isLoading={checkingAgain}
+              // Not disabled meanwhile: that would drop the keyboard focus.
+              isInterruptible
+              onClick={() => {
+                if (checkingAgain) return;
+                setCheckingAgain(true);
+                setCheckedAgain(null);
+                void onCheckAgain()
+                  .then((rows) =>
+                    setCheckedAgain(
+                      rows
+                        ? `Checked at ${new Date().toLocaleTimeString([], { hour12: false })}.`
+                        : "The check did not finish. Wait a moment, then run it again."
+                    )
+                  )
+                  .finally(() => setCheckingAgain(false));
+              }}
+            />
+            <Text type="supporting" role="status">
+              {checkedAgain}
+            </Text>
           </VStack>
         )}
 
         {warnings.length > 0 && (
           <VStack as="section" gap={2} aria-label="Policy warnings">
             <Text type="supporting">Warnings to review</Text>
-            <List density="compact" aria-label="Policy warnings">
-              {warnings.map((check) => (
-                <ListItem
-                  key={check.kind}
-                  label={readinessCheckCopy(check.kind).label}
-                  description={
-                    check.detail ||
-                    (check.outcome === "unknown"
-                      ? "Not verified on this device"
-                      : readinessCheckCopy(check.kind).fail)
-                  }
-                />
-              ))}
-            </List>
+            <NamedList density="compact" name="Policy warnings">
+              {warnings.map((check) => {
+                const label = readinessCheckCopy(check.kind).label;
+                // Only the checks with a row of their own have a guide.
+                const row = checks.find(([key]) => CHECK_KINDS[key] === check.kind)?.[0];
+                const open = row && onResolve ? () => onResolve(row) : undefined;
+                return (
+                  <ListItem
+                    key={check.kind}
+                    style={open ? { minHeight: "var(--spacing-10)" } : undefined}
+                    label={
+                      open ? (
+                        <>
+                          <VisuallyHidden>Resolve </VisuallyHidden>
+                          {label}
+                        </>
+                      ) : (
+                        label
+                      )
+                    }
+                    description={
+                      check.detail ||
+                      (check.outcome === "unknown"
+                        ? NOT_VERIFIED
+                        : readinessCheckCopy(check.kind).fail)
+                    }
+                    aria-label={open ? `Resolve ${label.toLowerCase()}: Warning` : undefined}
+                    onClick={open}
+                    endContent={open ? <Icon icon="chevronRight" size="sm" /> : undefined}
+                  />
+                );
+              })}
+            </NamedList>
           </VStack>
         )}
 
@@ -151,7 +210,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
               <StatusDot variant="warning" label="Advisory" />
               <Text type="supporting">Warnings to review: contest policy determines entry</Text>
             </HStack>
-            <List density="compact" aria-label="Advisory checks">
+            <NamedList density="compact" name="Advisory checks">
               {advisoryChecks.map(([key, label]) => (
                 <ReadinessItem
                   key={key}
@@ -161,7 +220,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
                   onResolve={onResolve ? () => onResolve(key) : undefined}
                 />
               ))}
-            </List>
+            </NamedList>
           </VStack>
         )}
 
@@ -170,7 +229,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
             <Text type="supporting">
               Not verified: review the contest’s required checks before entry
             </Text>
-            <List density="compact" aria-label="Unverified checks">
+            <NamedList density="compact" name="Unverified checks">
               {unavailableChecks.map(([key, label]) => (
                 <ReadinessItem
                   key={key}
@@ -180,7 +239,7 @@ export const ReadinessWidget = memo(function ReadinessWidget({
                   onResolve={onResolve ? () => onResolve(key) : undefined}
                 />
               ))}
-            </List>
+            </NamedList>
           </VStack>
         )}
 
@@ -190,11 +249,11 @@ export const ReadinessWidget = memo(function ReadinessWidget({
               <StatusDot variant="neutral" label="Checking" />
               <Text type="supporting">Checking</Text>
             </HStack>
-            <List density="compact" aria-label="Checks in progress">
+            <NamedList density="compact" name="Checks in progress">
               {pendingChecks.map(([key, label]) => (
                 <ReadinessItem key={key} label={label} status={readiness[key]} theme={theme} />
               ))}
-            </List>
+            </NamedList>
           </VStack>
         )}
 
@@ -210,11 +269,11 @@ export const ReadinessWidget = memo(function ReadinessWidget({
               </HStack>
             }
           >
-            <List density="compact" aria-label="Passed checks">
+            <NamedList density="compact" name="Passed checks">
               {passedChecks.map(([key, label]) => (
                 <ReadinessItem key={key} label={label} status={readiness[key]} theme={theme} />
               ))}
-            </List>
+            </NamedList>
           </Collapsible>
         )}
 
@@ -261,19 +320,13 @@ export const ReadinessItem = memo(function ReadinessItem({
 }) {
   // Advisory rows open the same guide: they do not block entry, but the
   // candidate still needs a way to see what was found and to fix it.
-  // "Checking..." is only for a scan still running. A check this machine
-  // cannot run says so instead of sitting at "Checking..." for ever with the
-  // real failure visible in the log underneath it.
-  const statusLabel =
-    status === "ok"
-      ? "Passed"
-      : status === "fail" && blocks
+  const statusLabel = deviceStateLabel(status, {
+    ok: "Passed",
+    problem:
+      status === "fail" && blocks
         ? fixLabel(contestDecides)
-        : status === "fail" || status === "warn"
-          ? "Warning: review contest requirements"
-          : status === "unavailable"
-            ? "Not verified on this device"
-            : "Checking...";
+        : "Warning: review contest requirements",
+  });
   const canResolve =
     (status === "fail" || status === "warn" || status === "unavailable") && !!onResolve;
   return (

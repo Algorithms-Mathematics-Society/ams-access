@@ -30,6 +30,16 @@ def sign_in(page):
     page.sees("Lab Round")
 
 
+def sign_in_with_slip(page):
+    """What a hall falls back to when the mail with the code does not arrive."""
+    page.press_button("Use a login ID and password instead")
+    page.fill("//input[@id='login-id']", lab.LOGIN_ID)
+    page.fill("//input[@id='login-password']", lab.PASSWORD)
+    page.press_button("Sign in")
+    until(lambda: "/home" in page.url(), "the home screen", 30)
+    page.sees("Lab Round")
+
+
 def enter_contest(page, button="Enter Contest"):
     page.press_button(button, 30)
     until(lambda: "/session/onboarding" in page.url(), "device setup", 30)

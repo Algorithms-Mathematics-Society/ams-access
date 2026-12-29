@@ -115,7 +115,7 @@ export function CameraTile({
         bottom: 0,
         width: inLobby ? "100%" : "calc(var(--spacing-10) * 5.5)",
         height: inLobby ? "calc(var(--spacing-10) * 6)" : "calc(var(--spacing-10) * 4)",
-        zIndex: inLobby ? undefined : 50,
+        zIndex: inLobby ? undefined : "var(--layer-camera)",
         gridArea: inLobby ? "preview" : undefined,
         alignSelf: inLobby ? "start" : undefined,
         display:

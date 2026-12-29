@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -49,7 +50,7 @@ test("3000 closed workspaces cancel all pending callbacks without network work",
 });
 
 test("recovery offers Check Again and Exit Contest through existing safe handlers", () => {
-  const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+  const source = roomSource();
   assert.match(source, /label="Check Again"[^<]*retryBeatRef.current/);
   assert.match(source, /label="Exit Contest"[^<]*onClick=\{requestLeave\}/);
   assert.doesNotMatch(source, /WifiControl|scan_wifi|connect_wifi/);

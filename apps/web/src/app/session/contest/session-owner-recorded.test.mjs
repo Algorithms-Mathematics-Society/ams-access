@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -6,7 +7,7 @@ import ts from "typescript";
 
 // The room's own effect, lifted from client.tsx: a sign-out removes a
 // participant's drafts only for sessions recorded as theirs.
-const source = readFileSync(new URL("./client.tsx", import.meta.url), "utf8");
+const source = roomSource();
 const start = source.indexOf(
   "  useEffect(() => {",
   source.indexOf("// Whose this session's drafts and retry keys")

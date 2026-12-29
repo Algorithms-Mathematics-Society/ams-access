@@ -591,6 +591,7 @@ test("setup speaks of an invigilator, and keeps the names of what is recorded", 
       .map((text) => `${file}: ${text}`)
   );
   const recorded = [
+    "entry-network.ts: log_proctoring_event",
     "page.tsx: log_proctoring_event",
     "components/stages/Stage8_FaceCalibration.tsx: log_proctoring_event",
     "face-review.ts: Candidate requested manual proctor review after the face calibration check.",

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { sameAnswer } from "../answer-buffer.ts";
 
 // Review blocker on 0c4d255: when a newer server copy opens over different
 // code this device held, that code is offered back, not dropped. Review of
@@ -18,23 +19,35 @@ const exported = {};
 // let that frame never come.
 const noFrame = () => 0;
 globalThis.requestAnimationFrame = noFrame;
+// Which copy the question is about, as React keeps it between two draws.
+let asked;
 new Function("require", "exports", js)((name) => {
+  if (name === "react")
+    return {
+      useState: (first) => [asked === undefined ? first : asked, (next) => (asked = next)],
+      // What the effects do, and the focus: questions-give-way.test.mjs.
+      useEffect() {},
+      useRef: (first) => ({ current: first }),
+      useCallback: (fn) => fn,
+    };
   if (name === "react/jsx-runtime")
     return {
       jsx: (type, props, key) => ({ type, props, key }),
       jsxs: (type, props, key) => ({ type, props, key }),
       Fragment: "Fragment",
     };
+  if (name.endsWith("answer-buffer")) return { sameAnswer };
   return new Proxy({}, { get: (_, key) => String(key) });
 }, exported);
 
 // The notice's Banner, inside its focus wrapper and the provider that
 // names the details toggle.
+const COPY = { language: "cpp17", files: [{ name: "main.cpp", content: "kept" }] };
 const render = (props = {}) =>
-  exported.KeptDraftNotice({ onRestore: () => {}, onDismiss: () => {}, ...props });
+  exported.KeptDraftNotice({ onRestore: () => {}, onDismiss: () => {}, copy: COPY, ...props });
 const notice = (props = {}) => {
   let node = render(props);
-  while (node && node.type !== "Banner" && !props.hidden) node = node.props.children;
+  while (node && node.type !== "Banner" && !props.hidden) node = [node.props.children].flat()[0];
   return node;
 };
 const list = (node) => [node].flat(Infinity).filter(Boolean);
@@ -49,14 +62,24 @@ const detailText = (banner) =>
     .join(" ");
 const discard = (banner) =>
   details(banner).find((node) => node.props?.label === "Discard this copy");
+const question = (props) => render(props).props.children[1];
+const answer = (props, label) =>
+  list(question(props).props.children.props.children).find((node) => node.props.label === label);
+/** Discard this copy, and yes. */
+const discardIt = (props) => {
+  asked = undefined;
+  discard(notice(props)).props.onClick();
+  answer(props, "Discard copy").props.onClick();
+};
 
 test("the kept-code notice is one line with Restore, and details fold away", () => {
   const calls = [];
-  const banner = notice({
+  const props = {
     onRestore: () => calls.push("restore"),
     onDismiss: () => calls.push("dismiss"),
     onHide: () => calls.push("hide"),
-  });
+  };
+  const banner = notice(props);
   assert.equal(banner.type, "Banner");
   assert.equal(banner.props.title, "Other code for this problem is kept");
   assert.equal(banner.props.description, undefined, "no second line");
@@ -64,7 +87,7 @@ test("the kept-code notice is one line with Restore, and details fold away", () 
   assert.notEqual(banner.props.defaultIsExpanded, true);
   action(banner, "Restore").props.onClick();
   action(banner, "Hide").props.onClick();
-  discard(banner).props.onClick();
+  discardIt(props);
   assert.deepEqual(calls, ["restore", "hide", "dismiss"]);
   assert.match(detailText(banner), /not in the editor is kept on this device/);
   assert.match(
@@ -180,7 +203,7 @@ test("focus follows Hide, Show and the last Discard, and the toggle says what it
   try {
     const outer = render();
     assert.equal(outer.props["data-kept-notice"], "shown");
-    const provider = outer.props.children;
+    const [provider] = outer.props.children;
     assert.equal(
       provider.props.overrides.en["@astryx.banner.expand"],
       "Show details of the kept code"
@@ -196,7 +219,7 @@ test("focus follows Hide, Show and the last Discard, and the toggle says what it
     // The last copy discarded: no notice left, so the editor.
     present.clear();
     present.add(".cm-content");
-    discard(notice()).props.onClick();
+    discardIt();
     assert.deepEqual(focused, [
       "[data-kept-notice=hidden] button",
       "[data-kept-notice=shown] button",
@@ -206,4 +229,32 @@ test("focus follows Hide, Show and the last Discard, and the toggle says what it
     globalThis.requestAnimationFrame = noFrame;
     delete globalThis.document;
   }
+});
+
+// One press deleted code that may exist nowhere else.
+test("discarding a copy asks first, and deletes only the copy it asked about", () => {
+  const calls = [];
+  const props = { onDismiss: () => calls.push("dismiss") };
+  asked = undefined;
+  assert.equal(question(props).props.open, false);
+  discard(notice(props)).props.onClick();
+  assert.deepEqual(calls, [], "deleted without a question");
+  assert.equal(question(props).props.open, true);
+  assert.equal(question(props).props.title, "Discard this copy?");
+  assert.equal(
+    question(props).props.subtitle,
+    "It is deleted and cannot be brought back. The code in the editor stays."
+  );
+  // Another copy is offered meanwhile: the question was not about that one.
+  assert.equal(question({ ...props, copy: { ...COPY, language: "python3" } }).props.open, false);
+  answer(props, "Cancel").props.onClick();
+  assert.equal(question(props).props.open, false);
+  assert.deepEqual(calls, []);
+  discard(notice(props)).props.onClick();
+  question(props).props.onClose();
+  assert.equal(question(props).props.open, false, "Escape means no");
+  discard(notice(props)).props.onClick();
+  answer(props, "Discard copy").props.onClick();
+  assert.deepEqual(calls, ["dismiss"]);
+  assert.equal(question(props).props.open, false);
 });
