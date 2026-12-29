@@ -1,4 +1,4 @@
-import { STORAGE_KEYS } from "../constants/storage-keys.ts";
+import { STORAGE_KEYS, finishedContestKey } from "../constants/storage-keys.ts";
 import {
   PARTICIPANT_RECORD_KEYS,
   RESUME_OWNER_KEY,
@@ -108,16 +108,54 @@ export function discardRecordedSessions(
   }
 }
 
-/** Whether `owner` has work on this device that may exist nowhere else: a
- * buffered answer or a kept copy of one of their own sessions. Another
- * participant's drafts, and drafts nobody can be named for, do not count. */
-export function hasOwnUnsentWork(store: Storage, owner: string | null): boolean {
+/** The sessions of `owner` with work on this device that may exist nowhere
+ * else: a buffered answer or a kept copy. Another participant's drafts, and
+ * drafts nobody can be named for, do not count. */
+function unsentWorkSessions(store: Storage, owner: string | null): Set<string> {
   const own = ownSessionIds(store, owner);
+  const ids = new Set<string>();
   try {
-    return Object.keys(store).some((key) => isBufferKey(key) && own.has(draftSessionId(key) ?? ""));
+    for (const key of Object.keys(store)) {
+      const id = isBufferKey(key) ? draftSessionId(key) : null;
+      if (id && own.has(id)) ids.add(id);
+    }
+  } catch {
+    // Unreadable storage: nothing readable to lose.
+  }
+  return ids;
+}
+
+export function hasOwnUnsentWork(store: Storage, owner: string | null): boolean {
+  return unsentWorkSessions(store, owner).size > 0;
+}
+
+/** Whether all of `owner`'s unsent work belongs to contests that are over, so
+ * none of it can be submitted any more. The finished marks and the session
+ * records name a session's contest; work they do not place is not over. */
+export function unsentWorkIsOver(
+  store: Storage,
+  owner: string | null,
+  isOver: (contestId: string) => boolean
+): boolean {
+  const left = unsentWorkSessions(store, owner);
+  if (!owner || left.size === 0) return false;
+  const marks = finishedContestKey(owner, "");
+  try {
+    for (const key of Object.keys(store)) {
+      const isMark = key.startsWith(marks);
+      if (!isMark && !SESSION_RECORD_KEYS.includes(key)) continue;
+      try {
+        const record = JSON.parse(store.getItem(key) ?? "null");
+        const contestId = isMark ? key.slice(marks.length) : record?.contest_id;
+        if (contestId && isOver(contestId)) left.delete(record?.id);
+      } catch {
+        // An unreadable record places no session.
+      }
+    }
   } catch {
     return false;
   }
+  return left.size === 0;
 }
 
 // Kept out of proctor-api so screens that never sign anyone out (setup) do

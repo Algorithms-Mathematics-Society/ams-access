@@ -34,6 +34,7 @@ import {
   discardRecordedSessions,
   endParticipantSession,
   hasOwnUnsentWork,
+  unsentWorkIsOver,
 } from "@/lib/participant-exit";
 
 // ── Types ──────────────────────────────────────────────────────
@@ -382,6 +383,14 @@ export default function HomePage() {
       ),
     []
   );
+  // Which advice the sign-out dialog gives: work of a contest that is over
+  // can no longer be submitted. A contest Home does not list keeps the advice.
+  const discardIsOver = useMemo(() => {
+    if (!confirmDiscardOpen) return false;
+    return unsentWorkIsOver(localStorage, currentParticipantUid(), (id) =>
+      contests.some((c) => c.id === id && getContestEntryState(c, serverNow()).phase === "ended")
+    );
+  }, [confirmDiscardOpen, contests]);
   const contestsWithFinishStatus = useMemo(() => {
     const participant = identityHydrated ? currentParticipantUid() : null;
     if (!participant) return contests;
@@ -1128,8 +1137,10 @@ export default function HomePage() {
           <Text color="secondary">
             This device holds contest code that may exist nowhere else: answers that may not have
             reached the server, or code kept aside when a newer saved copy was opened. Signing out
-            deletes it from this device and it cannot be recovered. Stay signed in to resume your
-            session and submit or restore it first.
+            deletes it from this device and it cannot be recovered.{" "}
+            {discardIsOver
+              ? "The contest is over, so this code can no longer be submitted. What you already submitted is not affected."
+              : "Stay signed in to resume your session and submit or restore it first."}
           </Text>
           <HStack gap={3} justify="end" wrap="wrap">
             <AstryxButton

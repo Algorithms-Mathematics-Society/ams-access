@@ -22,6 +22,7 @@ import {
   hasOwnUnsentWork,
   markSessionOwner,
   ownSessionIds,
+  unsentWorkIsOver,
 } from "./participant-exit.ts";
 import { logout } from "./proctor-api.ts";
 
@@ -604,4 +605,57 @@ test("an owner entry goes with its session's last key, and is never overwritten"
   // Without a token nothing is recorded.
   markSessionOwner("nobody");
   assert.equal(localStorage.getItem("ams_session_owner:nobody"), null);
+});
+
+// Home's sign-out asks before it deletes unsent code. Once every contest that
+// code belongs to is over it can no longer be submitted, so the advice to
+// resume and submit it first cannot be followed.
+test("unsent work is over only when every contest it belongs to is known to be over", () => {
+  sharedMachine();
+  const over = new Set(["contest-X"]);
+  const isOver = (id) => over.has(id);
+  const ask = () => unsentWorkIsOver(localStorage, B, isOver);
+  markSessionOwner("first-of-B");
+  localStorage.setItem(finishedContestKey(B, "contest-X"), JSON.stringify({ id: "first-of-B" }));
+  assert.equal(ask(), false, "no work at all");
+  localStorage.setItem(bufferKey("first-of-B", "P1"), "typed in the last minute");
+  assert.equal(ask(), true);
+  over.delete("contest-X");
+  assert.equal(ask(), false, "the contest got more time");
+  over.add("contest-X");
+
+  // A second sitting this device cannot place: today's advice stays.
+  markSessionOwner("second-of-B");
+  localStorage.setItem(bufferKey("second-of-B", "P1"), "work");
+  assert.equal(ask(), false);
+  // The app closed in the middle of it: only the session record names its contest.
+  localStorage.setItem(
+    STORAGE_KEYS.ACTIVE_SESSION,
+    JSON.stringify({ id: "second-of-B", contest_id: "contest-Y" })
+  );
+  assert.equal(ask(), false, "that contest is still open");
+  over.add("contest-Y");
+  assert.equal(ask(), true);
+});
+
+test("another participant's finished mark does not place B's work", () => {
+  sharedMachine();
+  markSessionOwner("sitting");
+  localStorage.setItem(bufferKey("sitting", "P1"), "work of B");
+  localStorage.setItem(finishedContestKey(A, "contest-X"), JSON.stringify({ id: "sitting" }));
+  localStorage.setItem(finishedContestKey(B, "contest-X"), "{not json");
+  assert.equal(
+    unsentWorkIsOver(localStorage, B, () => true),
+    false
+  );
+});
+
+test("Home's sign-out dialog keeps today's advice unless the work is over", () => {
+  const home = readFileSync(new URL("../app/home/page.tsx", import.meta.url), "utf8");
+  const dialog = home.slice(home.indexOf('title="Discard unsubmitted work?"')).replace(/\s+/g, " ");
+  assert.match(
+    dialog,
+    /cannot be recovered\.\{" "\} \{discardIsOver \? "The contest is over, so this code can no longer be submitted\. What you already submitted is not affected\." : "Stay signed in to resume your session and submit or restore it first\."\}/
+  );
+  assert.match(home, /=== "ended"/);
 });
