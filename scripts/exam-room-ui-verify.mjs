@@ -1757,6 +1757,47 @@ const SCENES = [
       }
     },
   },
+  {
+    name: "no panel can push the code off the screen",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const { page } = room;
+      const drag = async (name) => {
+        const { x, width } = await page.getByRole("separator", { name }).boundingBox();
+        await page.mouse.move(x + width / 2, 300);
+        await page.mouse.down();
+        await page.mouse.move(x + 900, 300, { steps: 8 });
+        await page.mouse.up();
+        await room.pass(500, 500);
+      };
+      await drag("Resize problem and editor panes");
+      await room.button("Docs assistant").click();
+      for (const dragged of [false, true]) {
+        if (dragged) await drag("Resize docs assistant panel");
+        for (const width of [1366, 1024]) {
+          await page.setViewportSize({ width, height: 768 });
+          await delay(400);
+          const seen = await page.evaluate(() => {
+            const right = (it) => Math.round(it.getBoundingClientRect().right);
+            const bar = document.getElementById("contest-language").parentElement.parentElement;
+            const code = document.querySelector(".contest-editor-output").getBoundingClientRect();
+            return {
+              code: Math.round(code.width),
+              outside: [...bar.querySelectorAll("button, select")]
+                .filter((it) => right(it) > window.innerWidth)
+                .map((it) => it.getAttribute("aria-label") || it.innerText || it.id),
+            };
+          });
+          const when = `at ${width}${dragged ? ", dragged to the end" : ""}`;
+          assert(seen.code >= 320, `${seen.code} px are left for the code ${when}`);
+          assert.deepEqual(seen.outside, [], `not on the screen ${when}`);
+          await room.picture(`panels-${width}${dragged ? "-dragged" : ""}`);
+        }
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await delay(400);
+      }
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },

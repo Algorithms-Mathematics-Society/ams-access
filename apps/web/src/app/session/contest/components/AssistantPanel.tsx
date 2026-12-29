@@ -170,7 +170,7 @@ function ContestAssistantPanel({
       {...NO_CLIPBOARD}
       aria-hidden={hidden}
       style={{
-        flexShrink: 0,
+        flexShrink: 1,
         minHeight: 0,
         minWidth: 0,
         overflow: "hidden",

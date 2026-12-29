@@ -6887,7 +6887,8 @@ export default function ContestPageClient() {
                   style={{
                     flex: 1,
                     minHeight: 0,
-                    minWidth: 0,
+                    // The panels beside it give way: the code, Run and Submit stay in sight.
+                    minWidth: "calc(var(--spacing-10) * 8)",
                     background: "var(--color-background-body)",
                   }}
                 >

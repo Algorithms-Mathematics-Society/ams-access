@@ -93,7 +93,7 @@ export const ProblemPane = memo(function ProblemPane({
       width={`${problemPaneWidth}%`}
       style={{
         minWidth: "calc(var(--spacing-10) * 6 + var(--spacing-5))",
-        flexShrink: 0,
+        flexShrink: 1,
         minHeight: 0,
         borderRight: "var(--border-width) solid var(--color-border)",
         background: "var(--color-background-body)",
