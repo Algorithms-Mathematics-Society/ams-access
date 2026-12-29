@@ -5,9 +5,11 @@ import { VStack } from "@astryxdesign/core/Stack";
 import { Text, Heading } from "@astryxdesign/core/Text";
 import { Button } from "@astryxdesign/core/Button";
 import { Banner } from "@astryxdesign/core/Banner";
+import { List, ListItem } from "@astryxdesign/core/List";
 import { Spinner } from "@astryxdesign/core/Spinner";
+import type { RestoreStatus } from "@ams/api-client";
 import { BackToHomeButton } from "@/components/BackToHomeButton";
-import { loadGateCopy } from "../entry-wait";
+import { leaveGateCopy, loadGateCopy } from "../entry-wait";
 export { ENTRY_WAIT_PHASES, entryWaitPhase } from "../entry-wait";
 export function BootScreen({
   label,
@@ -63,13 +65,17 @@ export interface ContestLoadErrorScreenProps {
   onRetry?: () => void;
   /** Where the exit goes; a redirect that failed cleanup keeps its target. */
   exitTo?: string;
+  /** The contest was open and is being left: what is still changed on the device. */
+  leaving?: { restore: RestoreStatus | null };
 }
 export function ContestLoadErrorScreen({
   loadError,
   onRetry,
   exitTo = "/home",
+  leaving,
 }: ContestLoadErrorScreenProps) {
-  const copy = loadGateCopy(loadError);
+  const steps = leaving?.restore?.items ?? [];
+  const copy = leaving ? leaveGateCopy(leaving.restore?.pending === true) : loadGateCopy(loadError);
   return (
     <AppShell height="fill" style={{ height: "100dvh" }}>
       <VStack
@@ -81,6 +87,17 @@ export function ContestLoadErrorScreen({
           <Heading level={1}>{copy.heading}</Heading>
           <Banner status={copy.status} title={copy.title} description={loadError} />
           {copy.hint && <Text color="secondary">{copy.hint}</Text>}
+          {steps.length > 0 && (
+            <List>
+              {steps.map((item) => (
+                <ListItem
+                  key={item.label + item.fix_command}
+                  label={item.label}
+                  description={item.fix_command}
+                />
+              ))}
+            </List>
+          )}
 
           {onRetry && <Button label="Retry" variant="primary" onClick={onRetry} />}
           {/* Always offered, even when cleanup failed: the release is local

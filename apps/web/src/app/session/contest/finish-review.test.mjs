@@ -99,3 +99,46 @@ test("what is said fits what became of the Submit", () => {
   assert.equal(note("again", false), "Your last Submit for problem B was not confirmed.");
   assert.equal(note("failed", false), "Your last Submit for problem B did not go through.");
 });
+
+// Leaving the room when the computer could not be given back completely.
+import { leaveGateCopy } from "./entry-wait.ts";
+
+test("a restoration that failed does not say that the contest could not be opened", () => {
+  assert.deepEqual(leaveGateCopy(true), {
+    status: "warning",
+    heading: "Some device settings are still changed",
+    title: "Restoration is incomplete or could not be verified.",
+    hint: null,
+  });
+  assert.equal(leaveGateCopy(false).heading, "Device cleanup could not be confirmed");
+});
+
+test("the screen names the steps that are left", () => {
+  const code = ts.transpileModule(
+    readFileSync(new URL("./components/GateScreens.tsx", import.meta.url), "utf8"),
+    {
+      compilerOptions: {
+        jsx: ts.JsxEmit.ReactJSX,
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }
+  ).outputText;
+  const jsx = (type, props) => ({ type, props });
+  const context = {
+    exports: {},
+    require: (name) =>
+      name === "react/jsx-runtime"
+        ? { jsx, jsxs: jsx }
+        : name === "../entry-wait"
+          ? { leaveGateCopy, loadGateCopy: () => ({ heading: "Unable to open your contest" }) }
+          : new Proxy({}, { get: (_, key) => key }),
+  };
+  vm.runInNewContext(code, context);
+  const shown = (leaving) =>
+    JSON.stringify(context.exports.ContestLoadErrorScreen({ loadError: "x", leaving }));
+  const items = [{ label: "Keyboard", fix_command: "run this" }];
+  assert.match(shown({ restore: { pending: true, items } }), /still changed.*Keyboard.*run this/);
+  assert.doesNotMatch(shown({ restore: null }), /still changed|Unable|ListItem/);
+  assert.match(shown(undefined), /Unable to open your contest/);
+});

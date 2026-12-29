@@ -6483,6 +6483,7 @@ export default function ContestPageClient() {
       <ContestLoadErrorScreen
         loadError={loadError}
         router={router}
+        leaving={{ restore: restoreStatus }}
         onRetry={() => void redirectAfterRelease(pendingRedirect)}
         exitTo={pendingRedirect.startsWith("/session/") ? "/home" : pendingRedirect}
       />

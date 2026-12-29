@@ -105,3 +105,21 @@ export function loadGateCopy(message: string): {
         hint: null,
       };
 }
+
+/** The same when the room was left, but the computer is not certainly given back.
+ * `pending`: some settings are known to be changed still. */
+export function leaveGateCopy(pending: boolean): {
+  status: "warning";
+  heading: string;
+  title: string;
+  hint: null;
+} {
+  return {
+    status: "warning",
+    heading: pending
+      ? "Some device settings are still changed"
+      : "Device cleanup could not be confirmed",
+    title: "Restoration is incomplete or could not be verified.",
+    hint: null,
+  };
+}
