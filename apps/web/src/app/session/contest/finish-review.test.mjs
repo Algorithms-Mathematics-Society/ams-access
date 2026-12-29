@@ -142,3 +142,28 @@ test("the screen names the steps that are left", () => {
   assert.doesNotMatch(shown({ restore: null }), /still changed|Unable|ListItem/);
   assert.match(shown(undefined), /Unable to open your contest/);
 });
+
+// Enter on "Finish and exit" may still be held when the receipt opens.
+import { roomSource } from "./room-source.mjs";
+
+test("the receipt itself takes the focus, not its first button", () => {
+  const effect =
+    /useEffect\((\(\) => \{\s*if \([^}]*finishReceiptDialogRef\.current\?\.focus[^}]*\}\)?;?\s*\})/.exec(
+      roomSource()
+    )?.[1];
+  assert.ok(effect);
+  const focused = (timeUpState, leaveConfirm) => {
+    let taken = false;
+    const finishReceiptDialogRef = { current: { focus: () => (taken = true) } };
+    new Function("timeUpState", "leaveConfirm", "finishReceiptDialogRef", `(${effect})()`)(
+      timeUpState,
+      leaveConfirm,
+      finishReceiptDialogRef
+    );
+    return taken;
+  };
+  assert.equal(focused("submitting", false), true);
+  assert.equal(focused("submitting", true), false, "the question whether to leave has it");
+  assert.equal(focused("submitted", false), false, "nothing is taken from the keyboard later");
+  assert.equal(focused("idle", false), false);
+});

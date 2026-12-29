@@ -290,6 +290,23 @@ test("a starter the organiser changed meanwhile is not recognised: the question 
   assert.equal(r.asks(), true);
 });
 
+test("a finish that is settled closes the question whether to leave, another one does not", async () => {
+  for (const [status, settled] of [
+    ["submitted", true],
+    ["abandoned", true],
+    ["terminated", true],
+    ["active", false],
+  ]) {
+    const r = open([question("A")], {
+      answer: async () => ({ ok: settled, json: async () => ({ status, resume_count: 0 }) }),
+    });
+    let asked = true;
+    r.s.setLeaveConfirm = (next) => (asked = next);
+    await r.finish();
+    assert.equal(asked, !settled, status);
+  }
+});
+
 test("a finish that failed removes nothing", async () => {
   for (const answer of [
     async () => {

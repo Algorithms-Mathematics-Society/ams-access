@@ -3795,7 +3795,11 @@ export default function ContestPageClient() {
     // Closed at the end of the contest, or ended by an invigilator: as final
     // as a confirmed finish, with nothing to retry and nothing to resume.
     const { view, settled } = finishReceiptView(receipt);
-    if (settled) setFinishAnswered(true);
+    if (settled) {
+      setFinishAnswered(true);
+      // Nothing is left to leave: the question would lie over the answer.
+      setLeaveConfirm(false);
+    }
     let draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
     // Over for certain: starter code nobody changed need not stay on this
     // device, nor what the server already holds. Anything else stays (see
@@ -6360,6 +6364,12 @@ export default function ContestPageClient() {
   const finishReceiptDialogRef = useFocusTrap<HTMLDivElement>(
     timeUpState !== "idle" && !leaveConfirm
   );
+  // After the trap, which takes the first button: an Enter that is still held from
+  // "Finish and exit" must not press it.
+  useEffect(() => {
+    if (timeUpState === "submitting" && !leaveConfirm)
+      finishReceiptDialogRef.current?.focus({ preventScroll: true });
+  }, [timeUpState, leaveConfirm, finishReceiptDialogRef]);
   // No dismissal callback: Escape must not close an announcement. The only
   // way out is the acknowledgement, which is the record staff rely on.
   const announcementDialogRef = useFocusTrap<HTMLDivElement>(

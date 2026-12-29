@@ -221,6 +221,7 @@ function finishHarness({
     setTimeUpState(value) {
       state.phase = value;
     },
+    setLeaveConfirm() {},
     setFinishAnswered(value) {
       finalDraft.answered = value;
     },
