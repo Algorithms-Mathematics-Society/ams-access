@@ -868,3 +868,29 @@ test("the topic follows the last failure", () => {
   assert.match(loginHelp.loginHelpError("host · TIMEOUT", true, 0), /TIMEOUT/);
   assert.match(loginHelp.loginHelpError(null, true, "503 secret"), /did not complete/);
 });
+
+/** What the open message field answers when the browser checks the form. */
+function complaint(h) {
+  let says;
+  h.all("TextArea")[0].props.ref({ setCustomValidity: (text) => (says = text) });
+  return says;
+}
+
+test("a message in an open conversation has the limit of the first one", async () => {
+  const h = harness({ stored: { access: ACCESS } });
+  await active(h, [message()]);
+  h.field("Message", "x".repeat(4001));
+  assert.equal(complaint(h), "Please shorten this to 4000 characters.");
+  h.field("Message", "x".repeat(4000));
+  assert.equal(complaint(h), "");
+  h.unmount();
+});
+
+test("a conversation saved with a message that is too long can still be read", async () => {
+  const pendingMessage = { uid: MESSAGE_UID, body: "x".repeat(4001) };
+  const h = harness({ stored: { access: ACCESS, pendingMessage } });
+  await active(h, [message()]);
+  assert.match(h.text(), /I can help/);
+  assert.equal(h.all("TextArea")[0].props.value.length, 4001);
+  h.unmount();
+});

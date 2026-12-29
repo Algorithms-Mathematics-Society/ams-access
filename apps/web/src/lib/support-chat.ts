@@ -143,7 +143,8 @@ export function parseSupportReceipt(value: string | null): SupportReceipt | null
     )
       return null;
     const message = data.pendingMessage;
-    if (message && (!UUID.test(message.uid) || !bounded(message.body, 1, 4000))) return null;
+    // A text that is too long cannot be sent, and must not take the conversation with it.
+    if (message && (!UUID.test(message.uid) || !bounded(message.body, 1, Infinity))) return null;
     if ((start || participantStart) && message) return null;
     return data;
   } catch {

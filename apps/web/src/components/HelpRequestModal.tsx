@@ -51,6 +51,15 @@ type HelpRequestModalProps = {
   defaultEmail?: string;
 };
 
+/** The field only counts: what is over the limit would be cut, or refused by the server. */
+function limitLength(field: HTMLTextAreaElement | null, text: string, limit: number) {
+  if (!field) return;
+  field.required = true;
+  field.setCustomValidity(
+    text.length > limit ? `Please shorten this to ${limit} characters.` : ""
+  );
+}
+
 /** One support conversation survives closing, navigation and reloading this window. */
 export function HelpRequestModal({
   open,
@@ -567,14 +576,7 @@ export function HelpRequestModal({
               maxLength={limit}
               isRequired
               isDisabled={locked}
-              ref={(el) => {
-                if (!el) return;
-                el.required = true;
-                // The field only counts. What is over the limit would be cut without a word.
-                el.setCustomValidity(
-                  query.length > limit ? `Please shorten this to ${limit} characters.` : ""
-                );
-              }}
+              ref={(el) => limitLength(el, query, limit)}
             />
             {pendingStart && error !== SUPPORT_REVOKED_MESSAGE && (
               <Text type="supporting">
@@ -711,12 +713,10 @@ export function HelpRequestModal({
                   rows={3}
                   value={draft}
                   onChange={setDraft}
-                  maxLength={4000}
+                  maxLength={MAX_MESSAGE}
                   isDisabled={busy || Boolean(receipt.pendingMessage)}
                   isRequired
-                  ref={(el) => {
-                    if (el) el.required = true;
-                  }}
+                  ref={(el) => limitLength(el, draft, MAX_MESSAGE)}
                 />
                 {receipt.pendingMessage && error !== SUPPORT_REVOKED_MESSAGE && (
                   <Text type="supporting">

@@ -184,11 +184,13 @@ test("recovery rejects malformed UUIDs, incomplete pending forms and conflicting
     { access: { ...access, uid: "-".repeat(36) } },
     { access, pendingMessage: { uid: "not-a-uuid", body: "hello" } },
     { access, pendingMessage: { uid: access.uid, body: " " } },
-    { access, pendingMessage: { uid: access.uid, body: "x".repeat(4001) } },
     { access, pendingStart: { ...start, phone: undefined } },
     { access, pendingStart: { ...start, category: "UNKNOWN" } },
     { access, pendingStart: { ...start, body: " " } },
     { access, pendingStart: start, pendingMessage: { uid: access.uid, body: "hello" } },
   ];
   for (const receipt of invalid) assert.equal(parseSupportReceipt(JSON.stringify(receipt)), null);
+  // Not malformed: a text the student has to shorten. The conversation stays readable.
+  const long = { access, pendingMessage: { uid: access.uid, body: "x".repeat(4001) } };
+  assert.deepEqual(parseSupportReceipt(JSON.stringify(long)), long);
 });
