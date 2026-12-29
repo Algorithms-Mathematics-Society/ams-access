@@ -1462,6 +1462,15 @@ test("V-02 the row match is bounded by the sends, and a corrupt record does not 
   assert.equal(uncertainRowPresent([at(60_000 + 6 * 60_000)], req), false, "after it");
   assert.equal(uncertainRowPresent([at(0, { language: "py" })], req), false);
   assert.equal(uncertainRowPresent([at(0, { problem_label: "B" })], req), false);
+  // C++23 goes out as "cpp", and the server may store the standard it chose.
+  for (const language of ["cpp23", "cpp20", "cpp17"])
+    assert.equal(uncertainRowPresent([at(0, { language })], req), true, language);
+  assert.equal(
+    uncertainRowPresent([at(0, { language: "cpp23" })], { ...req, language: "cpp17" }),
+    false,
+    "a standard that was named is stored as named"
+  );
+  assert.equal(uncertainRowPresent([at(0, { language: "c" })], req), false);
   // No send time recorded (an older record): presence cannot be ruled out.
   assert.equal(uncertainRowPresent([], { problemLabel: "A", language: "cpp" }), true);
   assert.doesNotThrow(() => uncertainRowPresent([at(0)], { ...req, before: "garbage" }));

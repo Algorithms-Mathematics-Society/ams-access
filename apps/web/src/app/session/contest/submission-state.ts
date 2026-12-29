@@ -510,6 +510,12 @@ export function keptKeyIsOld(request: Partial<KeptSends>, nowMs: number): boolea
   return typeof last === "number" && nowMs - last > SUBMIT_SETTLE_MS;
 }
 
+/** Whether a row stored as `row` may have been sent as `sent`. The room sends C++23
+ * as "cpp", and the server may store the C++ standard it chose for that. */
+function isSentLanguage(row: string, sent: string): boolean {
+  return row === sent || (sent === "cpp" && /^cpp\d+$/.test(row));
+}
+
 /**
  * Whether history holds a row that one of this key's sends may have made: the
  * same problem and language, created from the first send (2 s of clock slack)
@@ -536,7 +542,7 @@ export function uncertainRowPresent(
     const created = Date.parse(row.created_at);
     return (
       row.problem_label === request.problemLabel &&
-      row.language === request.language &&
+      isSentLanguage(row.language, request.language) &&
       !before.has(row.uid) &&
       created >= sentAt - 2000 &&
       created <= last + SUBMIT_SETTLE_MS
