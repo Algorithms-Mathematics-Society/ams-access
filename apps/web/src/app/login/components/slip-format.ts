@@ -18,17 +18,20 @@ export const HANDLE_SUFFIX = "@access";
  * Lowercase, because handles are stored lowercase, the previous formatter
  * upper-cased for `AMS-7K3M-QR9T`, which for a handle matches nothing at all.
  *
- * Strip only the documented full-handle suffixes. Keep internal whitespace,
+ * Strip only the documented full-handle suffixes, and what cannot be seen at the
+ * ends (`trimUnseen`): neither can name another person. Keep internal whitespace,
  * punctuation, unknown domains and overlong input visible: deleting them can
  * turn a typo into another participant's valid identity. The server remains
  * responsible for rejecting an unrecognised ID.
  */
 export function formatHandle(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/@access(?:\.amsaccess\.com)?$/, "")
-    .trim();
+  return trimUnseen(trimUnseen(raw).replace(/@access(?:\.amsaccess\.com)?$/i, "")).toLowerCase();
+}
+
+/** Without the spaces and the invisible characters at both ends, which mail and
+ * chat programs copy along: zero width spaces, direction marks, soft hyphens. */
+export function trimUnseen(text: string): string {
+  return text.replace(/^[\s\p{Cf}]+/u, "").replace(/[\s\p{Cf}]+$/u, "");
 }
 
 /** Where the text cursor belongs in `formatHandle(raw)` when it stands at `caret` in `raw`. */
