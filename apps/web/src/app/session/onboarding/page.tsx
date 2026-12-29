@@ -76,6 +76,7 @@ import {
   readinessErrorText,
 } from "./components/labels";
 import { engageNetworkProtection } from "./entry-network";
+import { forgetStoppedReports } from "./stopped-report";
 import { finishPractice } from "./practice-finish";
 import { SetupIntro } from "./components/SetupIntro";
 import { VerifyingEntry, WaitingForStart } from "./components/EntryProgress";
@@ -440,6 +441,8 @@ export default function OnboardingPage() {
     },
     [contestId, dryRun, router]
   );
+
+  useEffect(() => forgetStoppedReports, []);
 
   useEffect(() => {
     let cancelled = false;

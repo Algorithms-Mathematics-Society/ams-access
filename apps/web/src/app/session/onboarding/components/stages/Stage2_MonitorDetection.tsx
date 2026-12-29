@@ -109,7 +109,13 @@ export function Stage2_MonitorDetection({
   // The parent works the policy out again. A grant does not change what this
   // scan observed or imply a verified pass.
   const blocked = done && action.decision === "block";
-  useWaiverWatch(blocked, ["external_display"], onOverridesChanged);
+  useWaiverWatch(blocked, ["external_display"], onOverridesChanged, {
+    check: "external_display",
+    reason: scanIndeterminate ? "external_display_indeterminate" : "external_display_detected",
+    detail: scanIndeterminate
+      ? "display setup could not be verified"
+      : `${monitors?.length ?? 0} screens detected`,
+  });
 
   return (
     <VStack gap={6} width="100%">

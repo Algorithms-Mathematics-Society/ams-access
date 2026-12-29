@@ -33,6 +33,7 @@ async function step({ native, platform = "Win32", ...props }) {
   const went = [];
   const permitted = [];
   let watch = null;
+  let told = null;
   let at = 0;
   let dirty = false;
   let tree;
@@ -85,7 +86,12 @@ async function step({ native, platform = "Win32", ...props }) {
       if (name === "../../program-check") return programCheck;
       if (name === "@/lib/program-scan") return programScan;
       if (name === "../../use-waiver-watch")
-        return { useWaiverWatch: (stopped, checks) => (watch = stopped ? checks : null) };
+        return {
+          useWaiverWatch: (stopped, checks, _use, report) => {
+            watch = stopped ? checks : null;
+            told = stopped ? report : null;
+          },
+        };
       if (name === "@/lib/contest-allowances")
         return { permitPrograms: (_store, ...args) => permitted.push(args) };
       if (name === "../../support")
@@ -135,6 +141,7 @@ async function step({ native, platform = "Win32", ...props }) {
     permitted,
     /** The permissions that the step waits for, or null. */
     watch: () => watch,
+    told: () => told,
     buttons: () =>
       nodes(tree)
         .filter((it) => it.type === "Button")
@@ -177,8 +184,14 @@ test("a desktop side that does not fill the list goes on by itself, as before", 
   const blocked = await step({
     native: { scan_processes: scan({ clean: false, found: ["anydesk"], open: null }) },
   });
+  assert.equal(blocked.told(), null, "the person can still close it alone");
   await blocked.click("Check apps again");
   await blocked.click("Check apps again");
+  assert.deepEqual(blocked.told(), {
+    check: "restricted_apps",
+    reason: "restricted_application_detected",
+    detail: "restricted applications: anydesk",
+  });
   assert.deepEqual(blocked.lines(), ["AnyDesk"]);
   assert.deepEqual(blocked.buttons(), ["Check apps again"], "only staff can permit this one");
   assert.deepEqual(blocked.went, []);

@@ -128,7 +128,18 @@ export function Stage5_RestrictedApps({
   useWaiverWatch(
     outcome === "found" && mustClose,
     ["restricted_apps", "remote_server"],
-    onOverridesChanged
+    onOverridesChanged,
+    // As soon as the text below names the invigilator.
+    tries >= HONEST_TRIES
+      ? {
+          check: "restricted_apps",
+          reason: "restricted_application_detected",
+          detail: `restricted applications: ${programs.must
+            .map(({ key }) => key)
+            .sort()
+            .join(", ")}`,
+        }
+      : null
   );
 
   // Only after a click here, and the program itself still asks about unsaved work.

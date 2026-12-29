@@ -185,7 +185,11 @@ export function Stage7_CameraInit({
 
   const failureAction = readinessAction(policy, "camera", "failure");
   const stopped = phase === "fail" && failureAction.decision === "block";
-  useWaiverWatch(stopped, ["camera"], onOverridesChanged);
+  useWaiverWatch(stopped, ["camera"], onOverridesChanged, {
+    check: "camera",
+    reason: "camera_unavailable",
+    detail: `camera unavailable (${errorCode.replace("_", " ")})`,
+  });
   // Also when staff permit it during the failure: the way on appears in that block.
   useEffect(() => {
     if (phase === "fail") revealFailure(failureRef.current);
