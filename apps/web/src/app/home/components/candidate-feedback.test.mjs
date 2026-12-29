@@ -192,7 +192,7 @@ test("a finished graded contest opens submissions, while a finished practice con
         onPreflight: async (id) => entries.push(id),
       })
     );
-    const action = rendered.find((node) => node.type === "Button");
+    const action = rendered.findLast((node) => node.type === "Button");
     assert.equal(action.props.label, is_practice ? "Enter Contest" : "View my submissions");
     assert.equal(action.props.isDisabled, false);
     assert.ok(rendered.some((node) => node.props?.label === (is_practice ? "LIVE" : "Finished")));
@@ -254,6 +254,33 @@ test("a session the server closed is finished only while its contest is over", (
   );
   extended.buttons[0].onClick();
   assert.deepEqual(extended.entries, [["c", "resume"]]);
+});
+
+test("someone who finished a contest that still runs can ask to go back in", () => {
+  const { buttons, entries } = gradedCard("live", { session_finished: true });
+  const [ask, view] = buttons;
+  assert.deepEqual(
+    buttons.map(({ label, isDisabled }) => [label, isDisabled]),
+    [
+      ["Request re-entry approval", false],
+      ["View my submissions", false],
+    ]
+  );
+  assert.deepEqual([ask.variant, view.variant], ["secondary", "primary"]);
+  // To setup, which asks the server and files the request, as after any other way there.
+  ask.onClick();
+  assert.deepEqual(entries, [["c", "resume"]]);
+  // The words of the button there.
+  const setup = readFileSync(new URL("../../session/onboarding/page.tsx", import.meta.url), "utf8");
+  assert.ok(setup.includes(`label="${ask.label}"`));
+  // Nowhere else: not after the end, not before the finish, not in practice.
+  for (const [phase, contest] of [
+    ["ended", { session_finished: true }],
+    ["live", {}],
+    ["live", { session_finished: true, session_closed: true }],
+    ["live", { session_finished: true, is_practice: true }],
+  ])
+    assert.equal(gradedCard(phase, contest).buttons.length, 1);
 });
 
 test("readiness rows expose actual outcome visibly, not only in aria labels", () => {
@@ -489,7 +516,7 @@ test("the card of the contest that Resume leads to is not a second main button",
   for (const session_finished of [false, true]) {
     const button = (isResumable) => {
       const c = { id: "a", title: "A", session_finished };
-      return nodes(card({ c, isResumable })).find((node) => node.type === "Button").props;
+      return nodes(card({ c, isResumable })).findLast((node) => node.type === "Button").props;
     };
     const [alone, beside] = [button(false), button(true)];
     assert.equal(alone.variant, "primary");
