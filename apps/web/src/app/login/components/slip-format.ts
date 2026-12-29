@@ -31,6 +31,11 @@ export function formatHandle(raw: string): string {
     .trim();
 }
 
+/** Where the text cursor belongs in `formatHandle(raw)` when it stands at `caret` in `raw`. */
+export function handleCaret(raw: string, caret: number): number {
+  return formatHandle(`${raw.slice(0, caret)}.`).length - 1;
+}
+
 /** `XXXX-XXXX-XXXX`, hyphens included. */
 export const PASSWORD_LENGTH = 14;
 
@@ -53,6 +58,16 @@ export function issuedPassword(text: string): string | null {
  * character was extra. */
 export function formatPassword(raw: string): string {
   return issuedPassword(raw) ?? inGroups(raw);
+}
+
+/**
+ * The same for `formatPassword(raw)`: behind as many letters as before. A hyphen that
+ * the Delete key took away comes back, and the cursor passes it instead.
+ */
+export function passwordCaret(raw: string, caret: number, forwards = false): number {
+  const letters = inGroups(raw.slice(0, caret)).replace(/-/g, "").length;
+  const hyphens = forwards ? Math.floor(letters / 4) : Math.max(0, Math.ceil(letters / 4) - 1);
+  return Math.min(letters + hyphens, PASSWORD_LENGTH);
 }
 
 function inGroups(raw: string): string {

@@ -2,7 +2,7 @@
 
 /** Credential-slip labels with existing handle and password normalization. */
 
-import { useState, type FormEvent, type SyntheticEvent } from "react";
+import { useState, type ChangeEvent, type FormEvent, type SyntheticEvent } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
@@ -16,10 +16,23 @@ import {
   formatHandle,
   formatPassword,
   HANDLE_SUFFIX,
+  handleCaret,
   issuedPassword,
   PASSWORD_LENGTH,
+  passwordCaret,
 } from "./slip-format";
 import styles from "../login.module.css";
+
+/** Writes the shaped text itself: React would put the text cursor at the end, and a
+ * character corrected in the middle would land there. */
+function shape(field: HTMLInputElement, text: string, caretFor: (raw: string, at: number) => number) {
+  const { value, selectionStart } = field;
+  if (text === value || typeof selectionStart !== "number") return text;
+  const caret = caretFor(value, selectionStart);
+  field.value = text;
+  field.setSelectionRange(caret, caret);
+  return text;
+}
 
 export function SlipForm({
   loginId,
@@ -61,6 +74,13 @@ export function SlipForm({
     event.preventDefault();
   }
 
+  function changePassword({ target, nativeEvent }: ChangeEvent<HTMLInputElement>) {
+    const forwards = (nativeEvent as InputEvent).inputType === "deleteContentForward";
+    setPassword(
+      shape(target, formatPassword(target.value), (raw, at) => passwordCaret(raw, at, forwards))
+    );
+  }
+
   return (
     <form onSubmit={onSubmit} data-login-form noValidate>
       <VStack gap={5}>
@@ -76,7 +96,9 @@ export function SlipForm({
               name="login-id"
               className={styles.fieldInput}
               value={loginId}
-              onChange={(event) => setLoginId(formatHandle(event.target.value))}
+              onChange={({ target }) =>
+                setLoginId(shape(target, formatHandle(target.value), handleCaret))
+              }
               onKeyDown={(event) => {
                 if (event.key === " " && !event.ctrlKey && !event.metaKey && !event.altKey) {
                   event.preventDefault();
@@ -141,7 +163,7 @@ export function SlipForm({
               onPaste={(event) =>
                 receivePassword(event, event.clipboardData?.getData("text") ?? "")
               }
-              onChange={(event) => setPassword(formatPassword(event.target.value))}
+              onChange={changePassword}
               placeholder="Enter your password"
               autoComplete="off"
               autoCapitalize="characters"
