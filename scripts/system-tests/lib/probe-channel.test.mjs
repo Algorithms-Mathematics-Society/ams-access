@@ -9,7 +9,7 @@ import { openProbeChannel, PROBE_PORT } from "./probe-channel.mjs";
 const PAGE = readFileSync(path.join(import.meta.dirname, "../probe-app/page/probe.js"), "utf8");
 
 /** Run the real page script against a stand-in for the app's command bridge. */
-function openPage(port, commands, stored = new Map(), more = {}) {
+function openPage(port, commands, stored = new Map(), { request = fetch, ...more } = {}) {
   const state = {};
   let open = true;
   const invoke = async (command, args) => {
@@ -28,7 +28,7 @@ function openPage(port, commands, stored = new Map(), more = {}) {
     window: { __TAURI__: { core: { invoke } } },
     addEventListener: () => {},
     // A closed page makes no more requests and never wakes up again.
-    fetch: (...args) => (open ? fetch(...args) : new Promise(() => {})),
+    fetch: (...args) => (open ? request(...args) : new Promise(() => {})),
     setTimeout,
     ...more,
   });
@@ -132,6 +132,40 @@ test("a restarted app is a new page, and a lost command does not reach it", asyn
     await channel.close();
   }
 });
+
+/** A `fetch` that breaks off once: before the request arrives, or before its answer does. */
+function breaksOnce(path, when) {
+  let whole = false;
+  return async (url, options) => {
+    if (whole || !url.endsWith(path)) return fetch(url, options);
+    whole = true;
+    if (when === "after") await fetch(url, options);
+    throw new TypeError("Failed to fetch");
+  };
+}
+
+for (const [what, path, when] of [
+  ["an answer that is lost on the way", "/result", "before"],
+  ["an answer that arrived, but not its receipt", "/result", "after"],
+  ["a command that is lost on the way", "/next", "after"],
+])
+  test(`${what} is sent again, by the same page`, async () => {
+    const channel = await openProbeChannel({ port: 0, pollMs: 2_000 });
+    const ran = [];
+    const asked = channel.invoke("note", { text: "once" }, 5_000);
+    const page = openPage(channel.port, { note: ({ text }) => ran.push(text) }, new Map(), {
+      request: breaksOnce(path, when),
+    });
+    try {
+      assert.equal(await asked, 1);
+      assert.equal(await channel.invoke("note", { text: "twice" }, 5_000), 2);
+      assert.deepEqual(ran, ["once", "twice"], "each command runs once");
+      assert.equal(channel.pageCount(), 1);
+    } finally {
+      page.close();
+      await channel.close();
+    }
+  });
 
 test("an app that ends in the middle of a request does not end the test", async () => {
   const channel = await openProbeChannel({ port: 0, pollMs: 100 });

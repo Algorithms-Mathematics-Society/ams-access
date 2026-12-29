@@ -66,6 +66,21 @@ async function execute({ id, action, ...details }) {
   }
 }
 
+/**
+ * An answer that is lost would look like an app that gives none. The engine breaks
+ * off requests when a network of the computer comes or goes, also on loopback.
+ */
+async function deliver(result) {
+  for (;;) {
+    try {
+      return await send("/result", result);
+    } catch (error) {
+      show(`Sending the answer again: ${error}`);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+}
+
 async function serve() {
   await send("/hello", {
     href: location.href,
@@ -77,7 +92,7 @@ async function serve() {
     const task = await (await send("/next", {})).json();
     if (!task) continue;
     show(task.command ?? task.action);
-    await send("/result", await execute(task));
+    await deliver(await execute(task));
   }
 }
 
