@@ -24,16 +24,37 @@ function harness() {
   let selected = "all",
     deps,
     effect,
-    tree;
+    tree,
+    layout,
+    slot = 0;
+  const refs = [];
+  const panel = {
+    clientHeight: 200,
+    scrollHeight: 900,
+    scrollTop: 0,
+    contains: () => panel.typing,
+    getBoundingClientRect: () => ({ top: 100 }),
+  };
+  // The results start 400 below the panel's upper edge when nothing is scrolled.
+  const start = { getBoundingClientRect: () => ({ top: 100 + 400 - panel.scrollTop }) };
+  const draw = (props) => {
+    slot = 0;
+    tree = context.exports.TerminalPanel(props);
+    for (const node of [...all("VStack"), ...all("div")])
+      if (node.props.ref) node.props.ref.current = node.type === "div" ? start : panel;
+  };
   const jsx = (type, props) => ({ type, props });
   const context = {
     exports: {},
+    document: { activeElement: { matches: () => true } },
     require(name) {
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "react")
         return {
           useMemo: (fn) => fn(),
           memo: (fn) => fn,
+          useRef: (first) => (refs[slot++] ??= { current: first }),
+          useLayoutEffect: (fn) => (layout = fn),
           useState: () => [
             selected,
             (value) => {
@@ -76,9 +97,10 @@ function harness() {
     render(next = {}) {
       props = { ...props, ...next };
       effect = undefined;
-      tree = context.exports.TerminalPanel(props);
+      draw(props);
       effect?.();
-      tree = context.exports.TerminalPanel(props);
+      draw(props);
+      layout?.();
     },
     attempt(props) {
       tree = context.exports.AttemptRowForTest(props);
@@ -95,6 +117,7 @@ function harness() {
     choose(tab) {
       selected = tab;
     },
+    panel,
     json: () => JSON.stringify(tree),
     tab: () => selected,
     results: () => all("ResultsPanel")[0]?.props,
@@ -127,6 +150,47 @@ test("Run polls cannot replace a newer queued submission or steal output tabs", 
   h.choose("all");
   h.render();
   assert.equal(h.results().verdict, "AC");
+});
+
+test("the result of Run custom is brought into the panel when the run ends", () => {
+  const h = harness();
+  const custom = { resultSelection: { source: "run" }, runMode: "custom" };
+  const run = () => h.render({ ...custom, problemLabel: "A", isRunning: true });
+  const scrolled = () => {
+    const at = h.panel.scrollTop;
+    h.panel.scrollTop = 0;
+    return at;
+  };
+  h.render(custom);
+  run();
+  assert.equal(scrolled(), 0, "not while it runs");
+  h.render({ isRunning: false });
+  assert.equal(scrolled(), 400);
+  h.render();
+  assert.equal(scrolled(), 0, "once");
+
+  run();
+  h.render({ problemLabel: "B", isRunning: false });
+  assert.equal(scrolled(), 0, "another problem was opened");
+  h.render({ isRunning: true, runMode: "all" });
+  h.render({ isRunning: false });
+  assert.equal(scrolled(), 0, "the ordinary Run starts at the top");
+
+  run();
+  h.choose("attempts");
+  h.render({ isRunning: false });
+  assert.equal(scrolled(), 0, "another tab is open");
+  h.choose("custom");
+  run();
+  h.panel.typing = true;
+  h.render({ isRunning: false });
+  assert.equal(scrolled(), 0, "the next case is being typed");
+  h.panel.typing = false;
+  run();
+  h.panel.scrollHeight = 550;
+  h.panel.clientHeight = 600;
+  h.render({ isRunning: false });
+  assert.equal(scrolled(), 0, "it is in sight already");
 });
 
 test("a new Run action selects Run, but an older submission completion cannot steal it", () => {

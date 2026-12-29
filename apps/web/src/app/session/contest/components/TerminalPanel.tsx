@@ -4,7 +4,16 @@ import type { CompilerDiagnostic } from "../compiler-diagnostics";
 import { attemptLanguageLabel } from "./language";
 import { memoryLabel } from "../memory-label";
 import { casesChangedSinceRun, ranCaseExamples, type SentCase } from "../custom-cases";
-import { memo, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { TabList, Tab } from "@astryxdesign/core/TabList";
 import { ChevronUp, ChevronDown } from "lucide-react";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
@@ -194,6 +203,24 @@ export function TerminalPanel({
     setActiveTab(resultSelection?.source === "run" ? runMode : "all");
   }, [resultSelection, problemLabel, runMode]);
 
+  // The results of the own cases stand below the cases. When such a run ends they
+  // are scrolled into the panel, unless the candidate is typing in a case.
+  const outputBodyRef = useRef<HTMLDivElement>(null);
+  const customResultRef = useRef<HTMLDivElement>(null);
+  const customRunOf = useRef<string | null>(null);
+  const customRunLive = isRunning && runMode === "custom";
+  useLayoutEffect(() => {
+    const ended = !customRunLive && customRunOf.current === problemLabel;
+    customRunOf.current = customRunLive ? problemLabel : null;
+    const panel = outputBodyRef.current;
+    const result = customResultRef.current;
+    if (!ended || activeTab !== "custom" || !panel || !result) return;
+    const focused = document.activeElement;
+    if (panel.contains(focused) && focused?.matches("textarea")) return;
+    if (panel.scrollTop + panel.clientHeight >= panel.scrollHeight) return;
+    panel.scrollTop += result.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+  }, [customRunLive, problemLabel, activeTab]);
+
   // Loaded and empty: the problem has no sample tests (audit D-04).
   const noSamples = Array.isArray(sampleExamples) && sampleExamples.length === 0;
   const viewingRun = (resultSelection?.source ?? (latestAttempt ? "submission" : "run")) === "run";
@@ -353,6 +380,7 @@ export function TerminalPanel({
         </TabList>
       </VStack>
       <VStack
+        ref={outputBodyRef}
         gap={0}
         role="tabpanel"
         aria-labelledby={`contest-output-tab-${activeTab}`}
@@ -381,6 +409,7 @@ export function TerminalPanel({
             }
           />
         )}
+        {activeTab === "custom" && <div ref={customResultRef} />}
         {/* The active tab's own run. "Test Result" is the official one --
             samples and submissions; "Testcase" is the candidate's own. Two
             questions, two answers, so neither pane reads the other's. */}
