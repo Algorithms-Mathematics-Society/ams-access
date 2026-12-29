@@ -88,11 +88,11 @@ export class ExamServer {
   count(name) {
     return this.requests[name] ?? 0;
   }
-  announce(title) {
+  announce(title, body = "Please read this before you go on.") {
     this.announcements.push({
       uid: `announcement-${this.announcements.length + 1}`,
       title,
-      body: "Please read this before you go on.",
+      body,
       created_at: iso(this.now),
       acknowledged: false,
     });

@@ -1963,6 +1963,30 @@ const SCENES = [
       }
     },
   },
+  {
+    name: "a long link in an announcement can be read to its end",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      const link = (times) => `https://example.test/${"averylongaddress".repeat(times)}`;
+      server.announce(`Read ${link(4)}`, `The new rules are here: ${link(12)}\n\nThank you.`);
+      await room.until(
+        () => room.page.locator("#announcement-title").count(),
+        2 * MINUTE,
+        "no announcement"
+      );
+      for (const width of [1366, 800]) {
+        await room.page.setViewportSize({ width, height: 600 });
+        await delay(100);
+        const hidden = await room.page.locator("#announcement-title").evaluate((title) => {
+          const box = title.closest("[tabindex='-1']");
+          return box.scrollWidth - box.clientWidth;
+        });
+        assert(hidden <= 0, `${hidden} px of the text are cut off at ${width}`);
+        await room.picture(`announcement-link-${width}`);
+      }
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },

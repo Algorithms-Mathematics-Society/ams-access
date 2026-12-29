@@ -65,7 +65,7 @@ export function AnnouncementOverlay({
           </Text>
         </HStack>
 
-        <Heading id="announcement-title" level={2}>
+        <Heading id="announcement-title" level={2} style={{ overflowWrap: "anywhere" }}>
           {announcement.title}
         </Heading>
 
@@ -74,7 +74,7 @@ export function AnnouncementOverlay({
             line breaks without interpreting anything. */}
         <Text
           id="announcement-body"
-          style={{ whiteSpace: "pre-wrap" }}
+          style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
           onCopy={(event) => copyFromProblem(event, window.getSelection())}
         >
           {announcement.body}
