@@ -174,6 +174,29 @@ test("Sign out removes everything of the participant; being signed out by the ne
   assert.equal(cacheClears, 2);
 });
 
+test("the font size and line wrap of the editor go with the settings beside them", () => {
+  // Written here as the editor writes it: its module loads the whole editor.
+  const source = readFileSync(
+    new URL("../app/session/contest/editor-preferences.ts", import.meta.url),
+    "utf8"
+  );
+  const [, key] = source.match(/EDITOR_PREFERENCES_KEY = "([^"]+)"/);
+  for (const [kind, kept] of [
+    ["signed-out", false],
+    ["replaced", false],
+    ["expired", true],
+  ]) {
+    candidateAFinished();
+    localStorage.setItem(key, '{"fontSize":20,"wordWrap":false}');
+    localStorage.setItem("ams_editor_theme", "light");
+    localStorage.setItem("of-another-program", "x");
+    endParticipantSession(kind, clearCache);
+    assert.equal(localStorage.getItem(key) !== null, kept, kind);
+    assert.equal(localStorage.getItem("ams_editor_theme") !== null, kept, kind);
+    assert.equal(localStorage.getItem("of-another-program"), "x");
+  }
+});
+
 test("a blocked store still signs the participant out", () => {
   candidateAFinished();
   localStorage.removeItem = () => {

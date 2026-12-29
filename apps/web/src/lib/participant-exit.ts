@@ -175,7 +175,8 @@ export function endParticipantSession(
   try {
     for (const key of Object.keys(store)) {
       const kept =
-        !key.startsWith("ams_") ||
+        // `ams:` is the editor's font size and line wrap.
+        !/^ams[_:]/.test(key) ||
         key === STORAGE_KEYS.DEVICE_ID ||
         key === STORAGE_KEYS.THEME ||
         key.startsWith(`${OWNER_PREFIX}:`) ||
