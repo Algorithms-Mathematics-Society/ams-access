@@ -18,6 +18,7 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { brotliDecompressSync } from "node:zlib";
 import path from "node:path";
 import { ATTEMPT, CONTEST, ExamServer, SESSION, T0 } from "./exam-room-server.mjs";
 import { reconnecting, TOOLBAR_NARROW, TOOLBAR_SIZES, toolbarStays } from "./toolbar-place.mjs";
@@ -522,6 +523,28 @@ const look = (locator) =>
       yellow: theme("--color-text-yellow"),
     };
   });
+
+/** Opens the offline reference, from the list of questions, and there a page. */
+async function openReference(room, search) {
+  const { page } = room;
+  // The app unpacks these; a plain file server hands them out as they are.
+  await page.route("**/cppref/*.br", async (route) => {
+    const file = await route.fetch();
+    await route.fulfill({
+      contentType: "application/octet-stream",
+      body: brotliDecompressSync(await file.body()),
+    });
+  });
+  await room.button("C++ reference").click();
+  const field = page.getByRole("textbox", { name: /^Search the/ });
+  await field.waitFor();
+  if (!search) return;
+  await field.fill(search);
+  await room.until(() => page.locator("[role=option]").count(), 20_000, `nothing found: ${search}`);
+  await page.keyboard.press("Enter");
+  const heading = page.locator(".cppref-page h1", { hasText: search.split("::").at(-1) });
+  await heading.waitFor();
+}
 
 /** The notices nobody can put away: where each stands, and what it lies over. */
 const noticesNow = (room, titles) =>
@@ -1705,6 +1728,33 @@ const SCENES = [
       const corrected = async () => (await room.text()).includes("Corrected.");
       await room.until(corrected, 3 * MINUTE, "the corrected statement never came");
       assert.deepEqual(await now(), { at: 700, tab: "Statement" });
+    },
+  },
+  {
+    name: "the last lines of a reference page can be read beside the camera",
+    async run(open) {
+      const room = await open(new ExamServer());
+      await openReference(room, "vector::push_back");
+      const article = room.page.getByRole("region", { name: "C++ reference article" });
+      for (const width of [1366, 1024]) {
+        await room.page.setViewportSize({ width, height: 768 });
+        await delay(300);
+        const seen = await article.evaluate((it) => {
+          it.scrollTop = it.scrollHeight;
+          const host = [...it.children].find((child) => child.shadowRoot);
+          const camera = document.getElementById("contest-camera-preview").getBoundingClientRect();
+          const links = [...host.shadowRoot.querySelectorAll("a, code, p, td")];
+          const under = links.filter((link) => {
+            const at = link.getBoundingClientRect();
+            const inside = at.left < camera.right && at.right > camera.left;
+            return at.width && inside && at.top < camera.bottom && at.bottom > camera.top;
+          });
+          return { links: links.length, camera: camera.width, under: under.map((x) => x.innerText) };
+        });
+        assert(seen.links > 5 && seen.camera > 100, `nothing to see: ${JSON.stringify(seen)}`);
+        assert.deepEqual(seen.under, [], `the camera covers the end of the page at ${width}`);
+        await room.picture(`reference-end-${width}`);
+      }
     },
   },
   // The browser puts a question above everything, so what had to be seen came up below it.

@@ -7118,6 +7118,7 @@ export default function ContestPageClient() {
                 {referenceMounted && (
                   <VStack
                     gap={0}
+                    className="contest-reference-cover"
                     style={{
                       position: "absolute",
                       inset: 0,
