@@ -1907,6 +1907,36 @@ const SCENES = [
       await room.type("// going on");
     },
   },
+  {
+    name: "staff learn that an announcement was read, also when the first answer was lost",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      server.announce("The round is delayed");
+      const news = room.page.locator("#announcement-title");
+      const known = () => server.announcements[0].acknowledged;
+      const read = async () => {
+        await room.until(() => news.count(), 2 * MINUTE, "no announcement");
+        await room.pass(2_000);
+        await room.button("I understand").click();
+        await room.until(async () => !(await news.count()), 2_000, "it stays");
+      };
+      server.fail("acknowledged", 503);
+      await read();
+      await room.pass(MINUTE);
+      assert.equal(known(), false);
+      // Another page: only this device remembers it.
+      await room.page.reload();
+      await room.editor.waitFor({ timeout: 30_000 });
+      await room.pass(MINUTE);
+      server.heal("acknowledged");
+      await room.until(known, 2 * MINUTE, "staff still see it as not read");
+      const asked = server.count("acknowledged");
+      await room.pass(3 * MINUTE);
+      assert.equal(await news.count(), 0, "it is shown again");
+      assert.equal(server.count("acknowledged"), asked, "told again without a need");
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },

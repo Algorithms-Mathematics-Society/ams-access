@@ -31,7 +31,10 @@ export type Announcement = {
   title: string;
   body: string;
   created_at: string;
+  /** The server knows that this candidate has read it. */
   acknowledged: boolean;
+  /** Read here just now. For a device that cannot remember it (`rememberAck`). */
+  readHere?: boolean;
 };
 
 const PREFIX = "ams_contest_ack";
@@ -139,6 +142,21 @@ export function wasAcked(
   }
 }
 
+const readOnThisDevice = (row: Announcement, store: KeyValueStore, sessionId: string) =>
+  row.readHere === true || wasAcked(store, sessionId, row.uid);
+
+/** Read here, and the server does not know it: the request was lost. Without it staff
+ * see a candidate who has not read the news. */
+export function unsentAcks(
+  announcements: Announcement[],
+  store: KeyValueStore,
+  sessionId: string
+): string[] {
+  return announcements
+    .filter((row) => !row.acknowledged && readOnThisDevice(row, store, sessionId))
+    .map((row) => row.uid);
+}
+
 /**
  * The one to put on screen, or nothing.
  *
@@ -153,7 +171,7 @@ export function nextToShow(
   sessionId: string
 ): Announcement | null {
   const pending = announcements
-    .filter((row) => !row.acknowledged && !wasAcked(store, sessionId, row.uid))
+    .filter((row) => !row.acknowledged && !readOnThisDevice(row, store, sessionId))
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   return pending[0] ?? null;
 }

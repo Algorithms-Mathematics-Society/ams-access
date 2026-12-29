@@ -134,6 +134,7 @@ function harness(random = 0.5) {
     setBrowserOnline: set("browserOnline"),
     setContestPhase: set("phase"),
     setClockSynced: () => {},
+    resendAcks: () => (state.acksSentAgain = (state.acksSentAgain ?? 0) + 1),
     setContest: set("contest"),
     setBellRung: set("bell"),
     setSessionEnded: set("ended"),
@@ -1054,4 +1055,17 @@ test("a computer clock that jumps between two refusals does not sign the candida
   h.wall.jump = 60 * 60 * 1000;
   h.authRefusedRef.current(new h.ProctorApiError(401));
   assert.deepEqual(h.redirects, [], "the pause between the two has not passed");
+});
+
+test("an answered beat sends again what staff have not received, a missed one does not", async () => {
+  const h = harness();
+  const stop = h.start(true);
+  h.requests[0].reject(new Error("no connection"));
+  await new Promise(setImmediate);
+  assert.equal(h.state.acksSentAgain, undefined);
+  h.runTimers();
+  h.requests[1].resolve({ phase: "live" });
+  await new Promise(setImmediate);
+  assert.equal(h.state.acksSentAgain, 1);
+  stop();
 });

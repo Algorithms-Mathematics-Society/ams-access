@@ -301,6 +301,7 @@ import {
   readAnnouncements,
   rememberAck,
   shouldFetch,
+  unsentAcks,
 } from "./announcements";
 import { AnnouncementOverlay } from "./components/AnnouncementOverlay";
 import {
@@ -943,6 +944,21 @@ export default function ContestPageClient() {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const seenRevisionRef = useRef(0);
   const announcementFetchInFlightRef = useRef(false);
+  const ackInFlightRef = useRef(new Set<string>());
+  const markAnnouncement = (uid: string, news: Partial<Announcement>) =>
+    setAnnouncements((prev) => prev.map((row) => (row.uid === uid ? { ...row, ...news } : row)));
+  const sendAck = useStableCallback(async (uid: string) => {
+    if (ackInFlightRef.current.has(uid)) return;
+    ackInFlightRef.current.add(uid);
+    const arrived = await acknowledgeAnnouncement(contestId, uid);
+    ackInFlightRef.current.delete(uid);
+    if (arrived) markAnnouncement(uid, { acknowledged: true });
+  });
+  /** The server can be reached: tell it what it has missed. */
+  const resendAcks = useStableCallback(() => {
+    if (!sessionId) return;
+    for (const uid of unsentAcks(announcements, localStorage, sessionId)) void sendAck(uid);
+  });
   // How long entry has been waiting, so the boot screen can say something
   // true about it. Ticks only while `loading` holds, and stops the moment
   // the workspace mounts -- a timer left running behind the contest would
@@ -4298,6 +4314,7 @@ export default function ContestPageClient() {
       // drift and is authoritative over local deadline arithmetic.
       setContestPhase(live.phase);
       setClockSynced(true);
+      resendAcks();
 
       // An announcement is waiting. Staggered like the reference refresh
       // below: a thousand clients learning of the same publish within the
@@ -6313,11 +6330,9 @@ export default function ContestPageClient() {
     // announcement wait for it: it covers the whole room.
     const uid = pendingAnnouncement.uid;
     rememberAck(localStorage, sessionId, uid);
-    setAnnouncements((prev) =>
-      prev.map((row) => (row.uid === uid ? { ...row, acknowledged: true } : row))
-    );
-    void acknowledgeAnnouncement(contestId, uid);
-  }, [pendingAnnouncement, sessionId, contestId]);
+    markAnnouncement(uid, { readHere: true });
+    void sendAck(uid);
+  }, [pendingAnnouncement, sessionId, sendAck]);
 
   // Ranks with the lock violation: both are mandatory, and an announcement
   // that a lower-priority dialog could cover is an announcement missed.
