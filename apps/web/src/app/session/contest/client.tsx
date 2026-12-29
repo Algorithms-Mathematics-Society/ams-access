@@ -153,6 +153,7 @@ import {
   keptRetryRecord,
   replayDiffers,
   shownOutcome,
+  finishSubmitNote,
   submitMessageStatus,
   type SubmitMessageOutcome,
   replayArmed,
@@ -6448,8 +6449,22 @@ export default function ContestPageClient() {
         bestScore: bestScores[q.id]
           ? outOf(bestScores[q.id]!.score, questions.find((x) => x.id === q.id)?.points)
           : undefined,
+        failedSubmit: finishSubmitNote(
+          problemLetter(q, q.order_index),
+          submissionErrors[`${sessionId ?? ""}:${q.id}`]?.outcome,
+          !editorLocked
+        ),
       })),
-    [questions, inTeamWorkspace, lobbyState, submissionsByQuestion, bestScores]
+    [
+      questions,
+      inTeamWorkspace,
+      lobbyState,
+      submissionsByQuestion,
+      bestScores,
+      submissionErrors,
+      sessionId,
+      editorLocked,
+    ]
   );
 
   const canEnterTeamPart =

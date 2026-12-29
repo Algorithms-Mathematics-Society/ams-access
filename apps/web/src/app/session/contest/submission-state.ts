@@ -374,6 +374,28 @@ export function submitMessageStatus(outcome: SubmitMessageOutcome | undefined) {
   return outcome === "again" ? "warning" : "info";
 }
 
+/** A last Submit that brought no attempt, for the window before "Finish and exit". */
+export type FinishSubmitNote = { short: string; sentence: string };
+
+/** `open`: something can still be submitted, so going back helps. */
+export function finishSubmitNote(
+  problem: string,
+  outcome: SubmitMessageOutcome | undefined,
+  open: boolean
+): FinishSubmitNote | null {
+  if (typeof outcome !== "string") return null;
+  const last = `Your last Submit for problem ${problem}`;
+  return outcome === "again"
+    ? {
+        short: "Last Submit not confirmed",
+        sentence: `${last} was not confirmed.${open ? " Go back and press Submit again." : ""}`,
+      }
+    : {
+        short: "Last Submit did not go through",
+        sentence: `${last} did not go through.${open ? " Go back to see why." : ""}`,
+      };
+}
+
 /** Whether the next press replays `kept` once its announcement is on screen:
  * announced for this very key, and different from the editor's code. */
 export function replayArmed(
