@@ -941,7 +941,6 @@ export default function ContestPageClient() {
   // candidate has not yet read. `seenRevision` is the integer the heartbeat
   // carries; the text is fetched only when it moves.
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [ackBusy, setAckBusy] = useState(false);
   const seenRevisionRef = useRef(0);
   const announcementFetchInFlightRef = useRef(false);
   // How long entry has been waiting, so the boot screen can say something
@@ -6308,18 +6307,16 @@ export default function ContestPageClient() {
 
   const acknowledgeCurrent = useCallback(() => {
     if (!pendingAnnouncement || !sessionId) return;
-    setAckBusy(true);
     // Recorded locally first. The server is the authority, but a candidate
     // who acknowledged must not be shown the same postponement again while
-    // the request is still in flight or if it fails outright.
-    rememberAck(localStorage, sessionId, pendingAnnouncement.uid);
+    // the request is still in flight or if it fails outright. Nor does the next
+    // announcement wait for it: it covers the whole room.
     const uid = pendingAnnouncement.uid;
-    void acknowledgeAnnouncement(contestId, uid).finally(() => {
-      setAckBusy(false);
-      setAnnouncements((prev) =>
-        prev.map((row) => (row.uid === uid ? { ...row, acknowledged: true } : row))
-      );
-    });
+    rememberAck(localStorage, sessionId, uid);
+    setAnnouncements((prev) =>
+      prev.map((row) => (row.uid === uid ? { ...row, acknowledged: true } : row))
+    );
+    void acknowledgeAnnouncement(contestId, uid);
   }, [pendingAnnouncement, sessionId, contestId]);
 
   // Ranks with the lock violation: both are mandatory, and an announcement
@@ -6622,7 +6619,6 @@ export default function ContestPageClient() {
     <AnnouncementOverlay
       announcement={pendingAnnouncement}
       onAcknowledge={acknowledgeCurrent}
-      busy={ackBusy}
       dialogRef={announcementDialogRef}
     />
   );

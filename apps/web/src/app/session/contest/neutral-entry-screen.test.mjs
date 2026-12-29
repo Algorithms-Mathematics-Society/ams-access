@@ -95,7 +95,6 @@ test("a pending announcement is not shown once the paper is over", () => {
       "pendingAnnouncement",
       "timeUpState",
       "acknowledgeCurrent",
-      "ackBusy",
       "announcementDialogRef",
       js
     )(
@@ -104,7 +103,6 @@ test("a pending announcement is not shown once the paper is over", () => {
       { uid: "a1" },
       timeUpState,
       () => {},
-      false,
       { current: null }
     );
   assert.equal(render("idle").type, "AnnouncementOverlay");

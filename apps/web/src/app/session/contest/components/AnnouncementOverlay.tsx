@@ -29,12 +29,10 @@ const NOT_READ_YET_MS = 1_500;
 export function AnnouncementOverlay({
   announcement,
   onAcknowledge,
-  busy,
   dialogRef,
 }: {
   announcement: Announcement;
   onAcknowledge: () => void;
-  busy: boolean;
   dialogRef?: React.RefObject<HTMLDivElement | null>;
 }) {
   const issued = new Date(announcement.created_at);
@@ -89,9 +87,8 @@ export function AnnouncementOverlay({
               : ""}
           </Text>
           <Button
-            label={busy ? "Saving..." : "I understand"}
+            label="I understand"
             variant="primary"
-            isDisabled={busy}
             onClick={() => {
               if (performance.now() - quietSinceRef.current >= NOT_READ_YET_MS) onAcknowledge();
             }}

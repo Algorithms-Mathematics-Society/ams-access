@@ -1880,6 +1880,33 @@ const SCENES = [
       }
     },
   },
+  {
+    name: "a second announcement does not wait for the answer to the first",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      server.announce("The round is delayed");
+      server.now += 1;
+      server.announce("The round is postponed");
+      server.fail("acknowledged", () => new Promise(() => {}));
+      const news = room.page.locator("#announcement-title");
+      const says = (title) => async () =>
+        (await news.count()) > 0 && (await news.innerText()) === title;
+      await room.until(says("The round is delayed"), 2 * MINUTE, "no announcement");
+      await room.pass(2_000);
+      const { x, y, width, height } = await room.button("I understand").boundingBox();
+      await room.page.mouse.click(x + width / 2, y + height / 2, { clickCount: 2 });
+      await room.until(says("The round is postponed"), 2_000, "the second one is not shown");
+      // The second half of a double click is no answer to a text that has just come.
+      await delay(300);
+      assert(await says("The round is postponed")(), "a double click closed both");
+      await room.pass(2_000);
+      await room.button("I understand").click({ timeout: 2_000 });
+      await room.until(async () => !(await news.count()), 2_000, "the room stays covered");
+      assert.equal(server.count("acknowledged"), 2);
+      await room.type("// going on");
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },
