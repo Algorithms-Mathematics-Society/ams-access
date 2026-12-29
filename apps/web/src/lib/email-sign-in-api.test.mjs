@@ -70,6 +70,23 @@ test("emailLogin keeps the token exactly as a password sign-in does", async (t) 
   assert.equal(h.saved.get(TOKEN), tokenFor(uidA));
 });
 
+test("an answer without a sign-in in it signs nobody in, whichever way they came", async (t) => {
+  const { user, ...nobody } = loginOut(uidA);
+  assert.ok(user);
+  for (const answer of [{}, null, [], { token: 5, user }, nobody])
+    for (const signIn of ["studentLogin", "emailLogin"]) {
+      const h = await setup(t, () => json(answer));
+      await assert.rejects(h.api[signIn]("asha", "secret"), (error) => {
+        assert.ok(error instanceof proctor.ProctorApiError, `${signIn}: ${error}`);
+        assert.equal(error.code, "BAD_RESPONSE");
+        assert.match(error.message, /did not come from the exam server/);
+        return true;
+      });
+      assert.equal(h.saved.size, 0, `${signIn} stored something of ${JSON.stringify(answer)}`);
+      assert.equal(h.api.hasToken(), false);
+    }
+});
+
 for (const [who, sub, kept] of [
   ["the same person", uidA, true],
   ["someone else", uidB, false],

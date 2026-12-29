@@ -743,6 +743,12 @@ export async function studentLogin(loginId: string, password: string): Promise<L
 
 /** Every sign-in ends here, so none can skip the previous person's cleanup. */
 export function acceptSignIn(result: LoginResult): LoginResult {
+  // JSON, but not a sign-in: something between here and the server answered. Kept, it
+  // would be stored as one, and the next start would ask whether to go on with it.
+  if (typeof result?.token !== "string" || !result.user)
+    throw new ProctorApiError("The answer did not come from the exam server.", 0, "BAD_RESPONSE", {
+      api_base: API,
+    });
   setToken(result.token, result.expires_in);
   claimResumeRecord();
   noteServerTime(result.server_time);
