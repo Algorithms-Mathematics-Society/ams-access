@@ -133,6 +133,17 @@ for (const [loginId, password, field] of [
     assert.equal(h.state.loading, undefined);
   });
 }
+test("a login ID with something invisible inside is not sent, and the field says why", async () => {
+  for (const mark of ["\u200b", "\u00ad", "\u200e"]) {
+    const h = harness({ loginId: `ayush${mark}.s-kqmwd` });
+    await h.submit();
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.state.invalidField, "handle");
+    assert.deepEqual(h.focused, ["login-id"]);
+    assert.match(h.state.error, /character that cannot be seen/);
+    assert.equal(h.state.loading, undefined);
+  }
+});
 for (const failKey of ["display", "contest", "title", "all"]) {
   test(`metadata failure ${failKey} does not misreport authentication`, async () => {
     const h = harness({ failKey });

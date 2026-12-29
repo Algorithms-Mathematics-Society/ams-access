@@ -137,14 +137,20 @@ export default function LoginPage() {
     setDiagnostic(null);
     setLastStatus(null);
     setInvalidField(null);
-    const missingField = !loginId.trim() ? "handle" : !password ? "password" : null;
-    if (missingField) {
-      setInvalidField(missingField);
+    // It looks right, and the server's "incorrect" would send them to the password.
+    const unseen = /\p{Cf}/u.test(loginId);
+    const wrongField = !loginId.trim() || unseen ? "handle" : !password ? "password" : null;
+    if (wrongField) {
+      setInvalidField(wrongField);
       setError(
-        missingField === "handle" ? "Enter the login ID from your slip." : "Enter your password."
+        unseen
+          ? "This login ID contains a character that cannot be seen. Clear the field and type the ID by hand."
+          : wrongField === "handle"
+            ? "Enter the login ID from your slip."
+            : "Enter your password."
       );
       const input = event.currentTarget.elements.namedItem(
-        missingField === "handle" ? "login-id" : "login-password"
+        wrongField === "handle" ? "login-id" : "login-password"
       ) as HTMLInputElement | null;
       input?.focus();
       return;
