@@ -201,3 +201,72 @@ test("pathological template-like code returns within the budget in real time", (
     assert.ok(elapsed < 2_500, `${n}: ${Math.round(elapsed)} ms`);
   }
 });
+
+// Format may only ever move the indentation that means nothing. In Python it is
+// the program itself, and inside a string of several lines it is the string.
+import { python } from "@codemirror/lang-python";
+
+const unfinished = [
+  "def solve():",
+  "    n = int(input()",
+  "    a = list(map(int, input().split()))",
+  "    best = 0",
+  "    for i in range(n):",
+  "        if a[i] > best:",
+  "            best = a[i]",
+  "    print(best)",
+  "",
+  "solve()",
+  "",
+].join("\n");
+
+test("a Python program comes back exactly as it was written", () => {
+  assert.equal(formatSource(unfinished, [python()]), unfinished);
+  assert.equal(formatSource("if 1:\n  x = 1\n", [python()]), "if 1:\n  x = 1\n");
+});
+
+test("the editor's Format leaves a Python program and its undo history alone", () => {
+  const extensions = [formatIndentUnit.of(UNIT), python()];
+  const view = {
+    state: FormatState.create({ doc: unfinished, extensions }),
+    dispatch: () => assert.fail("nothing to change"),
+  };
+  assert.equal(formatView(view), false);
+});
+
+const inside = (open, body, close) => ({
+  source: `int main() {\n${open}${body}${close}\nreturn 0;\n}\n`,
+  wanted: `int main() {\n    ${open}${body}${close}\n    return 0;\n}\n`,
+});
+
+for (const [name, open, body, close] of [
+  ["a raw string", 'puts(R"(', "a\n  b\n        public:\n\n   \n  c", ')");'],
+  ["a raw string with its own end", 'puts(u8R"x(', 'a\n  )"\n b', ')x");'],
+  ["a raw string after a digit separator", "f(1'000, '\"', R\"(", "a\n  b", ')");'],
+  ["a string that goes on after a backslash", 'puts("', "a\\\n  b\\\n c", '");'],
+  ["a word that goes on after a backslash", "int ", "ab\\\ncd", " = 1;"],
+]) {
+  test(`Format keeps the lines of ${name}`, () => {
+    const { source, wanted } = inside(open, body, close);
+    assert.equal(formatSource(source, CPP), wanted);
+  });
+}
+
+test("Format keeps the lines of a Java text block", () => {
+  const block = 'String s = """\n  hi\n    \\""" "there"\n   x\\\n y\n  """;';
+  const out = formatSource(`class Main {\nvoid f() {\n${block}\n}\n}\n`, CPP);
+  assert.ok(out.startsWith(`class Main {\n    void f() {\n        ${block}\n`), out);
+});
+
+test("what only looks like a string of several lines is formatted as before", () => {
+  for (const line of ['// R"(', '/* """ */', 'puts("R\\"(");', 'FOOR"(";', 'puts("""a");'])
+    assert.equal(
+      formatSource(`int main() {\n${line}\nreturn 0;\n}\n`, CPP),
+      `int main() {\n    ${line}\n    return 0;\n}\n`
+    );
+});
+
+test("a string that is never closed keeps everything after it as it is", () => {
+  const source = 'int main() {\nputs(R"(a\n  b\nreturn 0;\n}\n';
+  assert.equal(formatSource(source, CPP), source.replace("puts", "    puts"));
+});
