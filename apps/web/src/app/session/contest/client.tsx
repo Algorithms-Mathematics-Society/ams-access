@@ -30,6 +30,7 @@ import { FinishReceipt } from "./room/FinishReceipt";
 import { IncidentReport } from "./room/IncidentReport";
 import { LeaveDialog } from "./room/LeaveDialog";
 import { NetworkDialog } from "./room/NetworkDialog";
+import { usePanelReturn } from "./room/use-panel-return";
 import { useSubmissionHistory } from "./room/use-submission-history";
 import { ASSISTANT_MAX_WIDTH, useWorkspaceLayout } from "./room/use-workspace-layout";
 import { KeptDraftNotice } from "./components/KeptDraftNotice";
@@ -1151,7 +1152,13 @@ export default function ContestPageClient() {
   // CodeMirror is unsaved code waiting to be lost.
   const [referenceOpen, setReferenceOpen] = useState(false);
   const [statementFoot, setStatementFoot] = useState<HTMLElement | null>(null);
-  const closeReference = useCallback(() => setReferenceOpen(false), []);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const panelReturn = usePanelReturn(referenceOpen || assistantOpen);
+  const { opening: panelOpening, closing: panelClosing } = panelReturn;
+  const closeReference = useCallback(() => {
+    panelClosing();
+    setReferenceOpen(false);
+  }, [panelClosing]);
   // Once the reference has been opened it stays mounted, hidden, for the
   // rest of the session. Unmounting it threw away the book, the page, the
   // search, the result you were on and the scroll position, so every trip
@@ -1193,7 +1200,6 @@ export default function ContestPageClient() {
       if (idle) cancelIdleCallback(idle);
     };
   }, [paperOnScreen]);
-  const [assistantOpen, setAssistantOpen] = useState(false);
   // Same for the assistant: its history reloads from the server, but the
   // half-written question did not survive a trip to the editor, and every
   // open refetched the conversation.
@@ -1201,7 +1207,10 @@ export default function ContestPageClient() {
   useEffect(() => {
     if (assistantOpen) setAssistantMounted(true);
   }, [assistantOpen]);
-  const closeAssistant = useCallback(() => setAssistantOpen(false), []);
+  const closeAssistant = useCallback(() => {
+    panelClosing();
+    setAssistantOpen(false);
+  }, [panelClosing]);
   const [lockGraceActive, setLockGraceActive] = useState(false);
   const [lockGraceCountdown, setLockGraceCountdown] = useState(3);
   const [cameraCollapsed, setCameraCollapsed] = useState(true);
@@ -1209,13 +1218,15 @@ export default function ContestPageClient() {
   const toggleCameraPreview = useCallback(() => setCameraCollapsed((collapsed) => !collapsed), []);
   // The reference overlay covers the assistant, so only one is open.
   const toggleReference = useCallback(() => {
+    panelOpening();
     setAssistantOpen(false);
     setReferenceOpen((open) => !open);
-  }, []);
+  }, [panelOpening]);
   const toggleAssistant = useCallback(() => {
+    panelOpening();
     setReferenceOpen(false);
     setAssistantOpen((open) => !open);
-  }, []);
+  }, [panelOpening]);
   const [faceGraceCountdown, setFaceGraceCountdown] = useState(5);
   const [faceGraceActive, setFaceGraceActive] = useState(false);
 
@@ -6825,6 +6836,7 @@ export default function ContestPageClient() {
               <HStack
                 gap={0}
                 className="contest-body"
+                onBlurCapture={panelReturn.onBlurCapture}
                 data-editor-focus={editorFocused ? "true" : "false"}
                 align="stretch"
                 style={{

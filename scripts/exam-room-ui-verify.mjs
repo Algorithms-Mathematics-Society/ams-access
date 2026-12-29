@@ -1839,6 +1839,47 @@ const SCENES = [
       await room.until(async () => !(await article.isVisible()), 3_000, "problem B is covered");
     },
   },
+  {
+    name: "a closed panel gives the keyboard back",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const { page } = room;
+      const reference = [
+        "C++ reference",
+        page.getByRole("region", { name: "C++ reference article" }),
+        () => room.button("Back to contest").click(),
+      ];
+      const byEscape = [...reference.slice(0, 2), () => page.keyboard.press("Escape")];
+      const docs = [
+        "Docs assistant",
+        page.getByRole("textbox", { name: "Question" }),
+        () => room.button("Close docs assistant").click(),
+      ];
+      const closed = async (panel, close) => {
+        await close();
+        await panel.waitFor({ state: "hidden" });
+        await delay(200);
+      };
+      for (const [i, [name, panel, close]] of [byEscape, reference, docs].entries()) {
+        // From the code, with the mouse: the student types on.
+        await room.editor.click({ position: { x: 200, y: 8 } });
+        await page.keyboard.press("Control+Home");
+        await room.button(name).click();
+        await panel.waitFor();
+        await closed(panel, close);
+        await page.keyboard.type(`// ${i} typed on `);
+        assert.match(await room.code(), new RegExp(`// ${i} typed on `), `${name}: into the void`);
+        // From the button, with the keyboard.
+        await room.button("Help").focus();
+        await room.button(name).focus();
+        await page.keyboard.press("Enter");
+        await panel.waitFor();
+        await closed(panel, close);
+        const focused = await page.evaluate(() => document.activeElement.getAttribute("aria-label"));
+        assert.equal(focused, name, "the button that opened it");
+      }
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },
