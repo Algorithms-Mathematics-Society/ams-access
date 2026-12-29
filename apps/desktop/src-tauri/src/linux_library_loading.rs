@@ -307,11 +307,69 @@ fn ignore_modules_in_settings() {
 /// already, so this one is opened before. Must run after everything that chooses
 /// the display or changes the environment. A display that cannot be opened is left
 /// to GTK's own start, which reports it.
+///
+/// The process of the page is a program of WebKit and opens the display itself.
+/// What the desktop names is loaded there, so a foreign module is told of as a
+/// foreign library that had to stay.
 pub(crate) fn open_the_display_before_gtk() {
     // SAFETY: on the first thread, with the arguments that GTK passes on itself.
-    unsafe {
-        gtk::gdk::ffi::gdk_init_check(std::ptr::null_mut(), std::ptr::null_mut());
+    let opened =
+        unsafe { gtk::gdk::ffi::gdk_init_check(std::ptr::null_mut(), std::ptr::null_mut()) };
+    if opened == gtk::glib::ffi::GFALSE {
+        return;
     }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let image = own_image();
+    if modules_of_the_desktop()
+        .is_some_and(|names| names_foreign_module(&names, home.as_deref(), image.as_deref()))
+    {
+        eprintln!("The settings of the desktop load a library that others can change");
+        STAYED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The list as the display hands it out. Wayland has none.
+fn modules_of_the_desktop() -> Option<OsString> {
+    use gtk::glib::gobject_ffi::{
+        g_value_get_string, g_value_init, g_value_unset, GValue, G_TYPE_STRING,
+    };
+    // SAFETY: the display is open and this is its thread. The value is a text
+    // from its start to its end, and is copied before it goes.
+    unsafe {
+        let screen = gtk::gdk::ffi::gdk_screen_get_default();
+        if screen.is_null() {
+            return None;
+        }
+        let mut value: GValue = std::mem::zeroed();
+        g_value_init(&mut value, G_TYPE_STRING);
+        let known =
+            gtk::gdk::ffi::gdk_screen_get_setting(screen, c"gtk-modules".as_ptr(), &mut value)
+                != gtk::glib::ffi::GFALSE;
+        let text = g_value_get_string(&value);
+        let names = (known && !text.is_null())
+            .then(|| OsStr::from_bytes(std::ffi::CStr::from_ptr(text).to_bytes()).to_owned());
+        g_value_unset(&mut value);
+        names
+    }
+}
+
+/// GTK takes a path as it is, and looks for a name in `.gtk-3.0` of the home
+/// folder before the folders of the system. Nothing else puts that folder there:
+/// the settings of GTK are in `.config`.
+fn names_foreign_module(names: &OsStr, home: Option<&Path>, image: Option<&Path>) -> bool {
+    let own_folder = home.is_some_and(|home| home.join(".gtk-3.0").is_dir());
+    names
+        .as_bytes()
+        .split(|byte| *byte == b':')
+        .filter(|name| !name.is_empty())
+        .map(|name| Path::new(OsStr::from_bytes(name)))
+        .any(|name| {
+            if name.is_absolute() {
+                name.exists() && !may_stay(name, image)
+            } else {
+                own_folder
+            }
+        })
 }
 
 /// GTK's inspector shows and changes everything in a window. Two keys open it
@@ -426,6 +484,32 @@ mod tests {
         ] {
             assert_eq!(kept(folder, &inside), None, "{folder}");
         }
+    }
+
+    #[test]
+    fn a_module_of_the_desktop_that_others_can_change_is_noticed() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let own = home.join("own.so");
+        std::fs::write(&own, "").unwrap();
+        let own = own.to_str().unwrap();
+        let foreign = |names: &str| names_foreign_module(OsStr::new(names), Some(home), None);
+        // What desktops name, a file of the administrator, and one that is gone.
+        for usual in [
+            "",
+            "canberra-gtk-module:gail:atk-bridge",
+            "colorreload-gtk-module:window-decorations-gtk-module",
+            "/bin/true",
+            "/gone/module.so",
+        ] {
+            assert!(!foreign(usual), "{usual}");
+        }
+        assert!(foreign(own));
+        assert!(foreign(&format!("canberra-gtk-module:{own}")));
+        // A name can stand for a file in this folder.
+        std::fs::create_dir(home.join(".gtk-3.0")).unwrap();
+        assert!(foreign("canberra-gtk-module"));
+        assert!(!foreign(""));
     }
 
     #[test]
