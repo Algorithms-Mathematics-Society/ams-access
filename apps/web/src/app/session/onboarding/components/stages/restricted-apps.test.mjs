@@ -226,6 +226,29 @@ test("Remote Desktop is told beside the programs, while it can still be switched
   assert.deepEqual(failed.buttons(), ["Try the check again", "Continue"]);
 });
 
+test("the console hears of programs only when they stop the person", async () => {
+  const native = { get_remote_desktop_warning: () => REMOTE };
+  const look = async (scanned, props = {}) => {
+    const it = await step({ native: { ...native, scan_processes: scan(scanned) }, ...props });
+    const again = it.buttons().find((label) => /again/.test(label));
+    await it.click(again);
+    await it.click(again);
+    return it.told();
+  };
+  const must = { clean: false, found: ["anydesk"] };
+  assert.equal((await look({ open: [CHROME] })) ?? null, null, "only Remote Desktop is on");
+  assert.equal((await look(must, { allowed: true })) ?? null, null, "the programs are permitted");
+  assert.match((await look(must)).detail, /anydesk/);
+});
+
+test("the review names Remote Desktop, and no app that would have to be closed", async () => {
+  const native = { scan_processes: scan(), get_remote_desktop_warning: () => REMOTE };
+  const details = [];
+  const it = await step({ native, onWarn: (detail) => details.push(detail) });
+  await it.click("Continue");
+  assert.deepEqual(details, [REMOTE]);
+});
+
 test("nothing is told about Remote Desktop where it is permitted, or is no setting", async () => {
   const native = { scan_processes: scan(), get_remote_desktop_warning: () => REMOTE };
   for (const props of [
