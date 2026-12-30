@@ -383,14 +383,26 @@ export default function HomePage() {
       ),
     []
   );
-  // Which advice the sign-out dialog gives: work of a contest that is over
-  // can no longer be submitted. A contest Home does not list keeps the advice.
-  const discardIsOver = useMemo(() => {
-    if (!confirmDiscardOpen) return false;
-    return unsentWorkIsOver(localStorage, currentParticipantUid(), (id) =>
-      contests.some((c) => c.id === id && getContestEntryState(c, serverNow()).phase === "ended")
-    );
-  }, [confirmDiscardOpen, contests]);
+  // Which advice the sign-out dialog gives: work of a contest that is over can
+  // no longer be submitted. The list here may be from before the contest got
+  // more time, so the server is asked while the dialog is open. Without its
+  // answer in time the dialog keeps the usual advice; it never waits.
+  const [discardIsOver, setDiscardIsOver] = useState(false);
+  useEffect(() => {
+    if (!confirmDiscardOpen) return;
+    let waiting = true;
+    const limit = setTimeout(() => (waiting = false), 3_000);
+    void unsentWorkIsOver(localStorage, currentParticipantUid(), (contestId) =>
+      getContest(contestId, { includeReference: false })
+    ).then((over) => {
+      if (waiting && over) setDiscardIsOver(true);
+    });
+    return () => {
+      waiting = false;
+      clearTimeout(limit);
+      setDiscardIsOver(false);
+    };
+  }, [confirmDiscardOpen]);
   const contestsWithFinishStatus = useMemo(() => {
     const participant = identityHydrated ? currentParticipantUid() : null;
     if (!participant) return contests;
@@ -1134,14 +1146,27 @@ export default function HomePage() {
         width="calc(var(--spacing-10) * 12)"
       >
         <VStack gap={5}>
-          <Text color="secondary">
-            This device holds contest code that may exist nowhere else: answers that may not have
-            reached the server, or code kept aside when a newer saved copy was opened. Signing out
-            deletes it from this device and it cannot be recovered.{" "}
-            {discardIsOver
-              ? "The contest is over, so this code can no longer be submitted. What you already submitted is not affected."
-              : "Stay signed in to resume your session and submit or restore it first."}
-          </Text>
+          {/* Both advices keep their room, so no button moves when the answer comes. */}
+          <div style={{ display: "grid" }}>
+            {[false, true].map((over) => (
+              <div
+                key={String(over)}
+                style={{
+                  gridArea: "1 / 1",
+                  visibility: over === discardIsOver ? "visible" : "hidden",
+                }}
+              >
+                <Text color="secondary">
+                  This device holds contest code that may exist nowhere else: answers that may not
+                  have reached the server, or code kept aside when a newer saved copy was opened.
+                  Signing out deletes it from this device and it cannot be recovered.{" "}
+                  {over
+                    ? "The contest is over, so this code can no longer be submitted. What you already submitted is not affected."
+                    : "Stay signed in to resume your session and submit or restore it first."}
+                </Text>
+              </div>
+            ))}
+          </div>
           <HStack gap={3} justify="end" wrap="wrap">
             <AstryxButton
               label="Stay signed in"

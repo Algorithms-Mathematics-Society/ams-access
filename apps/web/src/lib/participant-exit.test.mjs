@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { basename, join, relative } from "node:path";
+import ts from "typescript";
 
 import { STORAGE_KEYS, finishedContestKey } from "../constants/storage-keys.ts";
 import {
@@ -609,45 +610,122 @@ test("an owner entry goes with its session's last key, and is never overwritten"
 
 // Home's sign-out asks before it deletes unsent code. Once every contest that
 // code belongs to is over it can no longer be submitted, so the advice to
-// resume and submit it first cannot be followed.
-test("unsent work is over only when every contest it belongs to is known to be over", () => {
+// resume and submit it first cannot be followed. Only the server says so, asked
+// while the dialog is open: the list on Home may be from before more time was added.
+const answers = (phases) => (id) =>
+  phases[id] instanceof Error ? Promise.reject(phases[id]) : Promise.resolve({ phase: phases[id] });
+
+test("unsent work is over only when the server says so of every contest it belongs to", async () => {
   sharedMachine();
-  const over = new Set(["contest-X"]);
-  const isOver = (id) => over.has(id);
-  const ask = () => unsentWorkIsOver(localStorage, B, isOver);
+  const phases = { "contest-X": "ended", "contest-Y": "running" };
+  const ask = () => unsentWorkIsOver(localStorage, B, answers(phases));
   markSessionOwner("first-of-B");
   localStorage.setItem(finishedContestKey(B, "contest-X"), JSON.stringify({ id: "first-of-B" }));
-  assert.equal(ask(), false, "no work at all");
+  assert.equal(await ask(), false, "no work at all");
   localStorage.setItem(bufferKey("first-of-B", "P1"), "typed in the last minute");
-  assert.equal(ask(), true);
-  over.delete("contest-X");
-  assert.equal(ask(), false, "the contest got more time");
-  over.add("contest-X");
+  assert.equal(await ask(), true);
+  for (const answer of ["running", "verification", undefined, new Error("no connection")]) {
+    phases["contest-X"] = answer;
+    assert.equal(await ask(), false, String(answer));
+  }
+  phases["contest-X"] = "ended";
 
   // A second sitting this device cannot place: today's advice stays.
   markSessionOwner("second-of-B");
   localStorage.setItem(bufferKey("second-of-B", "P1"), "work");
-  assert.equal(ask(), false);
+  assert.equal(await ask(), false);
   // The app closed in the middle of it: only the session record names its contest.
   localStorage.setItem(
     STORAGE_KEYS.ACTIVE_SESSION,
     JSON.stringify({ id: "second-of-B", contest_id: "contest-Y" })
   );
-  assert.equal(ask(), false, "that contest is still open");
-  over.add("contest-Y");
-  assert.equal(ask(), true);
+  assert.equal(await ask(), false, "that contest is still open");
+  phases["contest-Y"] = "ended";
+  assert.equal(await ask(), true);
 });
 
-test("another participant's finished mark does not place B's work", () => {
+test("another participant's finished mark does not place B's work", async () => {
   sharedMachine();
   markSessionOwner("sitting");
   localStorage.setItem(bufferKey("sitting", "P1"), "work of B");
   localStorage.setItem(finishedContestKey(A, "contest-X"), JSON.stringify({ id: "sitting" }));
   localStorage.setItem(finishedContestKey(B, "contest-X"), "{not json");
-  assert.equal(
-    unsentWorkIsOver(localStorage, B, () => true),
-    false
-  );
+  assert.equal(await unsentWorkIsOver(localStorage, B, async () => ({ phase: "ended" })), false);
+});
+
+/** The real part of Home that decides which advice its sign-out dialog gives. */
+function signOutDialog(getContest) {
+  const home = readFileSync(new URL("../app/home/page.tsx", import.meta.url), "utf8");
+  const start = home.indexOf("  const [discardIsOver, setDiscardIsOver]");
+  assert.ok(start > 0, "Home asks the server when the dialog opens");
+  const code = ts.transpileModule(
+    home.slice(start, home.indexOf("  }, [confirmDiscardOpen]);", start) + 27),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
+  ).outputText;
+  const dialog = { over: false, late: null, asked: [] };
+  const world = {
+    useState: () => [dialog.over, (next) => (dialog.over = next)],
+    useEffect: (effect) => (dialog.close = effect()),
+    unsentWorkIsOver,
+    localStorage,
+    currentParticipantUid,
+    getContest: (...call) => (dialog.asked.push(call), getContest()),
+    setTimeout: (f, ms) => ((dialog.late = f), (dialog.limit = ms), 1),
+    clearTimeout: () => (dialog.late = null),
+  };
+  const run = new Function("confirmDiscardOpen", ...Object.keys(world), code);
+  dialog.open = (open = true) => run(open, ...Object.values(world));
+  return dialog;
+}
+const settled = () => new Promise((done) => setImmediate(done));
+
+test("the sign-out dialog says the contest is over only after a fresh answer of the server", async () => {
+  sharedMachine();
+  localStorage.setItem(bufferKey("session-of-B", "P1"), "work of B");
+
+  // Home's list still says "ended", but the contest got more time.
+  let dialog = signOutDialog(async () => ({ phase: "running" }));
+  dialog.open(false);
+  assert.deepEqual(dialog.asked, [], "nothing is asked while it is closed");
+  dialog.open();
+  await settled();
+  assert.deepEqual(dialog.asked, [["contest-Y", { includeReference: false }]]);
+  assert.equal(dialog.over, false);
+
+  dialog = signOutDialog(async () => {
+    throw new Error("no connection");
+  });
+  dialog.open();
+  await settled();
+  assert.equal(dialog.over, false);
+
+  let answer;
+  const slow = () => new Promise((done) => (answer = done));
+  dialog = signOutDialog(slow);
+  dialog.open();
+  await settled();
+  assert.equal(dialog.over, false, "today's advice while the answer is on its way");
+  answer({ phase: "ended" });
+  await settled();
+  assert.equal(dialog.over, true);
+  dialog.close();
+  assert.equal(dialog.over, false, "the next time it asks again");
+
+  // Too late: nobody reads a sentence that changes under their finger.
+  dialog = signOutDialog(slow);
+  dialog.open();
+  assert.ok(dialog.limit <= 3000);
+  dialog.late();
+  answer({ phase: "ended" });
+  await settled();
+  assert.equal(dialog.over, false);
+
+  dialog = signOutDialog(slow);
+  dialog.open();
+  dialog.close();
+  answer({ phase: "ended" });
+  await settled();
+  assert.equal(dialog.over, false, "closed before the answer came");
 });
 
 test("Home's sign-out dialog keeps today's advice unless the work is over", () => {
@@ -655,7 +733,11 @@ test("Home's sign-out dialog keeps today's advice unless the work is over", () =
   const dialog = home.slice(home.indexOf('title="Discard unsubmitted work?"')).replace(/\s+/g, " ");
   assert.match(
     dialog,
-    /cannot be recovered\.\{" "\} \{discardIsOver \? "The contest is over, so this code can no longer be submitted\. What you already submitted is not affected\." : "Stay signed in to resume your session and submit or restore it first\."\}/
+    /cannot be recovered\.\{" "\} \{over \? "The contest is over, so this code can no longer be submitted\. What you already submitted is not affected\." : "Stay signed in to resume your session and submit or restore it first\."\}/
   );
-  assert.match(home, /=== "ended"/);
+  // Both sentences keep their room, so the buttons stay where they are.
+  assert.match(
+    dialog,
+    /gridArea: "1 \/ 1", visibility: over === discardIsOver \? "visible" : "hidden"/
+  );
 });

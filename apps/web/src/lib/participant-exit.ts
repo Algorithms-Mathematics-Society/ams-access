@@ -131,31 +131,44 @@ export function hasOwnUnsentWork(store: Storage, owner: string | null): boolean 
 
 /** Whether all of `owner`'s unsent work belongs to contests that are over, so
  * none of it can be submitted any more. The finished marks and the session
- * records name a session's contest; work they do not place is not over. */
-export function unsentWorkIsOver(
+ * records name a session's contest; work they do not place is not over. Whether
+ * a contest is over only the server knows (`ask`): it may have got more time. */
+export async function unsentWorkIsOver(
   store: Storage,
   owner: string | null,
-  isOver: (contestId: string) => boolean
-): boolean {
+  ask: (contestId: string) => Promise<{ phase: string }>
+): Promise<boolean> {
   const left = unsentWorkSessions(store, owner);
   if (!owner || left.size === 0) return false;
   const marks = finishedContestKey(owner, "");
+  const contests = new Set<string>();
   try {
-    for (const key of Object.keys(store)) {
-      const isMark = key.startsWith(marks);
-      if (!isMark && !SESSION_RECORD_KEYS.includes(key)) continue;
-      try {
-        const record = JSON.parse(store.getItem(key) ?? "null");
-        const contestId = isMark ? key.slice(marks.length) : record?.contest_id;
-        if (contestId && isOver(contestId)) left.delete(record?.id);
-      } catch {
-        // An unreadable record places no session.
+    for (const id of left) {
+      let placed = false;
+      for (const key of Object.keys(store)) {
+        const isMark = key.startsWith(marks);
+        if (!isMark && !SESSION_RECORD_KEYS.includes(key)) continue;
+        const record = readRecord(store, key);
+        const contest = isMark ? key.slice(marks.length) : record?.contest_id;
+        if (record?.id !== id || !contest) continue;
+        contests.add(contest);
+        placed = true;
       }
+      if (!placed) return false;
     }
+    const answers = await Promise.all([...contests].map(ask));
+    return answers.every((contest) => contest?.phase === "ended");
   } catch {
     return false;
   }
-  return left.size === 0;
+}
+
+function readRecord(store: Storage, key: string): { id?: string; contest_id?: string } | null {
+  try {
+    return JSON.parse(store.getItem(key) ?? "null");
+  } catch {
+    return null;
+  }
 }
 
 // Kept out of proctor-api so screens that never sign anyone out (setup) do
