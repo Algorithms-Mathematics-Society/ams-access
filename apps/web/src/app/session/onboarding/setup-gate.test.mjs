@@ -246,3 +246,60 @@ test("a countdown that appears after the retries are spent still lets the candid
   assert.equal(state.entered, true);
   assert.equal(h.asked, 4);
 });
+
+// The real strip at the top of setup, as plain text.
+function contextStrip(props, known) {
+  const source = readFileSync(
+    new URL("./components/SetupContestContext.tsx", import.meta.url),
+    "utf8"
+  );
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      jsx: ts.JsxEmit.ReactJSX,
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  });
+  const jsx = (type, { children }) => [children].flat(9).filter((c) => typeof c === "string");
+  const modules = {
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "@/lib/date-time-format": { dateTimeFormatter: () => ({ format: (d) => d.toISOString() }) },
+    "@/lib/api-client": { cachedQuery: () => known },
+    "@/app/home/components/invited-contests": { INVITED_CONTESTS_KEY: "contests" },
+  };
+  const exports = {};
+  new Function("require", "exports", outputText)((name) => modules[name] ?? {}, exports);
+  return exports
+    .SetupContestContext({ contestId: "c1", contest: null, dryRun: false, failed: false, ...props })
+    .join("|");
+}
+
+test("setup does not call the contest unavailable while its details are on the way", () => {
+  const home = [
+    { id: "c0", title: "Another", start_at: "2026-12-29T10:00:00.000Z" },
+    { id: "c1", title: "Coding round", start_at: "2026-12-30T10:00:00.000Z" },
+  ];
+  const known = contextStrip({}, home);
+  assert.match(known, /Coding round/);
+  assert.match(known, /Scheduled start · 2026-12-30T10:00:00\.000Z/);
+  assert.match(contextStrip({}, [{ ...home[1], is_practice: true }]), /Practice · untimed/);
+  for (const list of [undefined, [home[0]]]) {
+    const unknown = contextStrip({}, list);
+    assert.doesNotMatch(unknown, /unavailable|Another|Scheduled/);
+    assert.match(unknown, /Setting up for\|\u00a0/, "the line keeps its room");
+  }
+  // It could not be loaded: as before, unless Home knows it.
+  const failed = contextStrip({ failed: true }, undefined);
+  assert.match(failed, /Contest details unavailable/);
+  assert.match(failed, /Scheduled start · Start time unavailable/);
+  // The answer of the server goes before what Home knew.
+  const contest = {
+    uid: "c1",
+    title: "Coding round 2",
+    starts_at: "2026-12-30T11:00:00.000Z",
+    ends_at: "2026-12-30T12:00:00.000Z",
+    phase: "running",
+  };
+  const loaded = contextStrip({ contest }, home);
+  assert.match(loaded, /Coding round 2\|Scheduled start · 2026-12-30T11.*Contest in progress/);
+});

@@ -1815,8 +1815,9 @@ export default function OnboardingPage() {
           <>
             <SetupContestContext
               contest={contestIndex}
+              contestId={contestId}
+              failed={contextError !== null}
               dryRun={dryRun}
-              hasContest={Boolean(contestId)}
               sponsorPlacement={
                 !dryRun && !policyBlock && !entryBlockedMessage
                   ? currentStage === 0
