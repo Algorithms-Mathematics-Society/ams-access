@@ -16,7 +16,7 @@ const APP_VERSION = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8")
 ).version;
 
-// The day of this build (UTC). A computer whose date lies before it has a wrong date,
+// The day of this build (UTC). A computer whose date lies well before it has a wrong date,
 // see src/lib/network-error.ts. Only the day, so that builds of one day are the same.
 const BUILD_DATE = new Date().toISOString().slice(0, 10);
 

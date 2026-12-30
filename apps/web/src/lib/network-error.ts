@@ -54,10 +54,10 @@ export const BAD_RESPONSE_MESSAGE =
   "The answer did not come from the exam server. Check that this computer is fully connected to the network, then try again.";
 
 /** Every secure connection fails on a computer that starts in 2015 because the battery
- * of its clock is empty, and nobody looks at the date. A date before the day of this
- * build is wrong for certain. One in the future is not known here, and not blamed. */
+ * of its clock is empty, and nobody looks at the date. A date more than a day before
+ * the day of this build is wrong. One in the future is not known here, and not blamed. */
 function wrongDateMessage({ now, built }: Clock): string | null {
-  if (!(now < Date.parse(built ?? ""))) return null;
+  if (!(now < Date.parse(built ?? "") - 24 * 60 * 60 * 1000)) return null;
   const date = dateTimeFormatter({ day: "numeric", month: "long", year: "numeric" }).format(now);
   return `This computer's date is wrong: it says ${date}. Set the date and time, or ask an invigilator to do it, then try again.`;
 }
