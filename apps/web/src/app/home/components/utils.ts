@@ -168,7 +168,7 @@ export function readinessCheckCopy(kind: ReadinessCheck["kind"]) {
       return {
         label: "Remote access",
         success: "No remote session",
-        fail: "Close remote desktop software",
+        fail: "Switch off remote access",
       };
     default:
       return { label: String(kind), success: "Check passed", fail: "Check failed" };

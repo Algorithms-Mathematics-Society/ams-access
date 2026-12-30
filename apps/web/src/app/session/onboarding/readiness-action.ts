@@ -25,3 +25,9 @@ export function readinessAction(
     requirement,
   };
 }
+
+/** Whether setup passes over a wrong clock without a word. The policy of practice is as
+ * strict as an exam, but no launch follows there and nobody can permit anything. */
+export function clockMayBeWrong(dryRun: boolean, policy: SessionPolicy | null): boolean {
+  return dryRun || readinessAction(policy, "clock_integrity", "failure").decision === "warn";
+}

@@ -70,6 +70,7 @@ import { exitToHome } from "@/lib/exit-to-home";
 import { releaseDeviceControls } from "@/lib/release-device-controls";
 import { hasPendingFullscreenWork } from "./components/stages/fullscreen-lifecycle";
 import { contestPolicy, effectiveReadinessPolicy } from "./effective-policy";
+import { clockMayBeWrong, readinessAction } from "./readiness-action";
 import {
   readinessBlockKinds,
   readinessBlockMessage,
@@ -2103,6 +2104,10 @@ export default function OnboardingPage() {
                               onPass={advancePass}
                               onWarn={advanceWarn}
                               allowed={programsOverride}
+                              remoteAllowed={
+                                readinessAction(effectivePolicy, "remote_server", "failure")
+                                  .decision === "warn"
+                              }
                               practice={dryRun}
                               onOverridesChanged={setOverrides}
                             />
@@ -2161,7 +2166,11 @@ export default function OnboardingPage() {
                             />
                           )}
                           {currentStage === 10 && (
-                            <Stage11_NetworkValidation onPass={advancePass} onWarn={advanceWarn} />
+                            <Stage11_NetworkValidation
+                              onPass={advancePass}
+                              onWarn={advanceWarn}
+                              clockAllowed={clockMayBeWrong(dryRun, effectivePolicy)}
+                            />
                           )}
                           {reviewOnScreen && (
                             <Stage12_IntegrityConfirmation

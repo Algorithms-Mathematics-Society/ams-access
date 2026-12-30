@@ -30,6 +30,12 @@ export async function webViewWindows() {
 }
 /** What Windows makes of a key that is pressed three times. */
 export const pressKey = async () => (await readState("press-key.ps1")).presses;
+/** One key press in whatever has the keyboard, for example "F5" or "Ctrl+R". */
+export async function tapKey(name) {
+  const [key, ctrl] = name.split("+").reverse();
+  const code = /^F\d+$/.test(key) ? 0x6f + Number(key.slice(1)) : key.charCodeAt(0);
+  await readState("tap-key.ps1", "-Key", String(code), ...(ctrl ? ["-Ctrl"] : []));
+}
 /** Another program is clicked over the exam so many times; how long it kept the keyboard. */
 export async function takeFront(kind, examPid, times) {
   const wanted = ["-Kind", kind, "-ExamPid", String(examPid), "-Times", String(times)];

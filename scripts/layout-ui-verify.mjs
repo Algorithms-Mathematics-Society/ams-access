@@ -139,10 +139,13 @@ const inView = (page, what, selector, pixels) =>
 /** The wheel and the keyboard both lead to the end of a page with much text. */
 async function reachesTheEnd(page, end) {
   const gap = () =>
-    page.locator(end).last().evaluate((one) => {
-      const { top, bottom } = one.getBoundingClientRect();
-      return Math.round(top < 0 ? top : Math.max(0, bottom - innerHeight));
-    });
+    page
+      .locator(end)
+      .last()
+      .evaluate((one) => {
+        const { top, bottom } = one.getBoundingClientRect();
+        return Math.round(top < 0 ? top : Math.max(0, bottom - innerHeight));
+      });
   const settled = async () => {
     for (let i = 0; i < 20 && (await gap()); i++) await delay(150);
     return gap();
@@ -162,23 +165,61 @@ async function reachesTheEnd(page, end) {
 /** With more text than the window has room for, its first and its last part can be reached. */
 async function tallerStillFits(frame) {
   const seen = (end) =>
-    frame.evaluate(
-      (box, end) => {
-        const more = document.createElement("div");
-        more.style.cssText = "flex:none;height:150vh";
-        box.insertBefore(more, box.children[1]);
-        box.scrollTo({ top: end ? box.scrollHeight : 0, behavior: "instant" });
-        const part = end ? box.lastElementChild : box.firstElementChild;
-        const { top, bottom } = part.getBoundingClientRect();
-        more.remove();
-        return top >= 0 && bottom <= innerHeight;
-      },
-      end
-    );
+    frame.evaluate((box, end) => {
+      const more = document.createElement("div");
+      more.style.cssText = "flex:none;height:150vh";
+      box.insertBefore(more, box.children[1]);
+      box.scrollTo({ top: end ? box.scrollHeight : 0, behavior: "instant" });
+      const part = end ? box.lastElementChild : box.firstElementChild;
+      const { top, bottom } = part.getBoundingClientRect();
+      more.remove();
+      return top >= 0 && bottom <= innerHeight;
+    }, end);
   return [
     ...((await seen(false)) ? [] : ["the first line is out of reach"]),
     ...((await seen(true)) ? [] : ["the last button is out of reach"]),
   ];
+}
+
+/** A step of setup on Windows that tells about a setting, and how to go on. */
+async function told(browser, theme, setup, stage, title) {
+  const windows = () => {
+    Object.defineProperty(navigator, "platform", { value: "Win32" });
+    // The words of packages/core-rs/src/exam/mod.rs.
+    const answers = {
+      get_platform: { os: "windows" },
+      scan_processes: { found: [], clean: true },
+      get_remote_desktop_warning:
+        "Remote Desktop is switched on in Windows. An administrator of this computer can switch it off in Settings, System, Remote Desktop. Or ask your invigilator. They can permit it.",
+      check_network_stability: { reachable: true, latency_ms: 24, quality: "good" },
+      network_helper_running: true,
+      get_network_path_warnings: [],
+      network_login_page: false,
+      get_clock_warning:
+        "The clock of this computer is 5 hours 30 minutes behind. If the time it shows looks right, its time zone is wrong. Set the date, the time and the time zone, or ask your invigilator. They can permit it.",
+    };
+    window.__TAURI__ = {
+      core: { invoke: async (command) => answers[command] ?? null },
+      event: { listen: async () => () => {} },
+      window: { getCurrentWindow: () => null, availableMonitors: async () => [] },
+    };
+    // The server lets the student begin the setup of a contest.
+    const fixtures = window.fetch;
+    window.fetch = (input, init = {}) => {
+      const { pathname } = new URL(input.url ?? input, location.href);
+      if (init.method !== "POST" || !pathname.endsWith("/participant/sessions"))
+        return fixtures(input, init);
+      const { contest_uid, entry_attempt_id } = JSON.parse(init.body);
+      const session = { uid: "p0-session", status: "pending", contest_uid, entry_attempt_id };
+      return Promise.resolve(Response.json(session));
+    };
+  };
+  const page = await openPage(browser, theme, `/session/onboarding/?${setup}`, { before: windows });
+  await page.getByRole("button", { name: "Begin setup", exact: true }).waitFor();
+  await showStage(page, stage);
+  await text(page, title);
+  await page.getByRole("button", { name: "Continue", exact: true }).waitFor();
+  return { page };
 }
 
 /** name -> opens the screen. `check` looks at one more thing in every size. */
@@ -198,6 +239,11 @@ const SCENES = {
     const picture = "[data-onboarding-stage] [style*='aspect-ratio']";
     return { page, check: () => inView(page, "the camera picture", picture, 10) };
   },
+  "Remote Desktop is on, in setup": (browser, theme) =>
+    told(browser, theme, "mode=dry-run", 5, "Switch off Remote Desktop"),
+  // Practice passes over it: no launch stops for it there.
+  "a wrong clock, in setup": (browser, theme) =>
+    told(browser, theme, "contestId=p0-contest", 10, "The clock of this computer is wrong"),
   "an update is needed": async (browser, theme) => {
     const page = await openPage(browser, theme, "/login/", {
       fixtures: [

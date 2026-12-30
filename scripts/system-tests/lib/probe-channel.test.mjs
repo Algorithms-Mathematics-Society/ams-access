@@ -86,7 +86,7 @@ test("the page says where an element is on the screen, and what was pressed", as
     pointerTarget: { seen: () => ({ left: 1 }) },
     document: {
       getElementById: () => ({}),
-      querySelector: () => ({ getBoundingClientRect: () => box }),
+      querySelector: () => ({ getBoundingClientRect: () => box, value: "Some text" }),
     },
   });
   try {
@@ -96,6 +96,7 @@ test("the page says where an element is on the screen, and what was pressed", as
     press({ button: 2, target: { id: "answer" } });
     assert.deepEqual(await channel.lastPress(), { button: 2, id: "answer" });
     assert.deepEqual(await channel.pointerTarget("seen"), { left: 1 });
+    assert.equal(await channel.valueOf("#answer"), "Some text");
   } finally {
     page.close();
     await channel.close();

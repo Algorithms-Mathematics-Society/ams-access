@@ -153,6 +153,41 @@ pub struct NetworkCheckResult {
 /// contest-window enforcement unreliable, the readiness network check fails.
 pub const MAX_CLOCK_SKEW_MS: i64 = 120_000;
 
+/// What the candidate reads about a clock that is too far off, or `None`. A
+/// wrong time zone is named where it can be the cause: the time on the screen
+/// looks right then. No two zones are closer than a quarter of an hour.
+/// `skew_ms` is server minus device, as in `clock_skew_ms`.
+pub fn clock_problem(skew_ms: i64) -> Option<String> {
+    if skew_ms.unsigned_abs() <= MAX_CLOCK_SKEW_MS.unsigned_abs() {
+        return None;
+    }
+    let minutes = skew_ms.unsigned_abs().saturating_add(30_000) / 60_000;
+    let parts = [
+        (minutes / 1440, "day"),
+        (minutes / 60 % 24, "hour"),
+        (minutes % 60, "minute"),
+    ];
+    let amount: Vec<String> = parts
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, unit)| format!("{count} {unit}{}", if *count == 1 { "" } else { "s" }))
+        .collect();
+    let side = if skew_ms > 0 { "behind" } else { "ahead" };
+    let what_to_do = if minutes < 15 {
+        "Set the date and the time"
+    } else {
+        "If the time it shows looks right, its time zone is wrong. Set the date, the time and the time zone"
+    };
+    Some(format!(
+        "The clock of this computer is {} {side}. {what_to_do}, or ask your invigilator. They can permit it.",
+        amount.join(" ")
+    ))
+}
+
+/// What the candidate reads when Windows takes Remote Desktop connections.
+/// Nobody has to be connected, and there is no program to close.
+pub const REMOTE_DESKTOP_ON: &str = "Remote Desktop is switched on in Windows. An administrator of this computer can switch it off in Settings, System, Remote Desktop. Or ask your invigilator. They can permit it.";
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckKind {
@@ -755,24 +790,15 @@ fn evaluate_requirement(
         },
         CheckKind::ClockIntegrity => match &device_state.network {
             // Only a MEASURED skew beyond the bound fails (and thus blocks).
-            Some(network)
-                if network
-                    .clock_skew_ms
-                    .is_some_and(|skew| skew.abs() > MAX_CLOCK_SKEW_MS) =>
-            {
-                (
-                    false,
-                    Some(FailureReasonCode::ClockSkewDetected),
-                    Some(format!(
-                        "device clock differs from contest server by {} s: fix the system clock",
-                        network.clock_skew_ms.unwrap_or_default() / 1000
-                    )),
-                    vec![
-                        RecoveryAction::RetryReadinessScan,
-                        RecoveryAction::ContactOrganizer,
-                    ],
-                )
-            }
+            Some(network) if network.clock_skew_ms.and_then(clock_problem).is_some() => (
+                false,
+                Some(FailureReasonCode::ClockSkewDetected),
+                network.clock_skew_ms.and_then(clock_problem),
+                vec![
+                    RecoveryAction::RetryReadinessScan,
+                    RecoveryAction::ContactOrganizer,
+                ],
+            ),
             // Clock within tolerance, OR not measured at all (no network probe,
             // e.g. the entry gate). We never block on an UNMEASURED clock, so the
             // gate is not re-blocked; clock integrity is enforced wherever the
@@ -1103,7 +1129,7 @@ fn evaluate_requirement(
                 (
                     false,
                     Some(FailureReasonCode::RemoteServerDetected),
-                    Some("This machine is hosting a remote-desktop session.".to_string()),
+                    Some(REMOTE_DESKTOP_ON.to_string()),
                     vec![
                         RecoveryAction::UsePhysicalMachine,
                         RecoveryAction::ContactOrganizer,
@@ -1827,6 +1853,33 @@ mod tests {
             .expect("ClockIntegrity check present");
         assert!(clock.blocking);
         assert_eq!(clock.outcome, CheckOutcome::Fail);
+        assert_eq!(clock.detail, clock_problem(MAX_CLOCK_SKEW_MS + 1));
+    }
+
+    #[test]
+    fn a_wrong_clock_is_told_in_days_hours_and_minutes_with_its_time_zone() {
+        const MINUTE: i64 = 60_000;
+        for skew in [0, MAX_CLOCK_SKEW_MS, -MAX_CLOCK_SKEW_MS] {
+            assert_eq!(clock_problem(skew), None);
+        }
+        let starts = |skew: i64, words: &str| {
+            let text = clock_problem(skew).unwrap();
+            let start = format!("The clock of this computer is {words}. ");
+            assert!(text.starts_with(&start), "{text}");
+            // No two time zones are closer than a quarter of an hour.
+            let zone = skew.unsigned_abs() > 14 * MINUTE.unsigned_abs();
+            assert_eq!(text.contains("time zone"), zone, "{text}");
+            assert!(text.ends_with(" or ask your invigilator. They can permit it."));
+        };
+        starts(MAX_CLOCK_SKEW_MS + 1, "2 minutes behind");
+        starts(-14 * MINUTE, "14 minutes ahead");
+        starts(15 * MINUTE, "15 minutes behind");
+        starts(330 * MINUTE - 900, "5 hours 30 minutes behind");
+        starts(-330 * MINUTE, "5 hours 30 minutes ahead");
+        starts(-60 * MINUTE, "1 hour ahead");
+        starts((1440 + 61) * MINUTE, "1 day 1 hour 1 minute behind");
+        starts(4018 * 1440 * MINUTE, "4018 days behind");
+        assert!(clock_problem(i64::MIN).is_some());
     }
 
     #[test]
@@ -2341,6 +2394,13 @@ mod tests {
         assert!(report
             .blocking_reasons
             .contains(&FailureReasonCode::RemoteServerDetected));
+        let told = report
+            .checks
+            .iter()
+            .find(|check| check.kind == CheckKind::RemoteServer)
+            .and_then(|check| check.detail.as_deref());
+        // Nobody has to be connected: the setting is what can be changed.
+        assert_eq!(told, Some(REMOTE_DESKTOP_ON));
     }
 
     #[test]

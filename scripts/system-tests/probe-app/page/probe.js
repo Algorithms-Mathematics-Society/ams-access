@@ -54,6 +54,7 @@ const ACTIONS = {
   recall: ({ key }) => localStorage.getItem(key),
   place,
   lastPress: () => lastPress,
+  valueOf: ({ selector }) => document.querySelector(selector).value,
   pointerTarget: ({ step }) => globalThis.pointerTarget[step](),
 };
 

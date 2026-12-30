@@ -1,3 +1,22 @@
+; The program and its web view need 64 bit Windows 10 or newer. On an older one
+; everything would be installed and then not start, with an error of Windows.
+; First when the installer opens, and again before the first file is copied for an
+; installation without windows.
+!include "WinVer.nsh"
+!define MUI_CUSTOMFUNCTION_GUIINIT RefuseOlderWindows
+Function RefuseOlderWindows
+  ${If} ${AtLeastWin10}
+  ${AndIf} ${RunningX64}
+    Return
+  ${EndIf}
+  MessageBox MB_OK|MB_ICONSTOP "AMS Access needs Windows 10 or Windows 11, 64 bit." /SD IDOK
+  SetErrorLevel 2
+  Quit
+FunctionEnd
+!macro NSIS_HOOK_PREINSTALL
+  Call RefuseOlderWindows
+!macroend
+
 ; Puts back what an exam changed on this computer and could not put back
 ; itself, because it crashed: Task Manager, game capture, touchpad gestures and
 ; firewall rules. Only the app knows the values from before, so it has to run
