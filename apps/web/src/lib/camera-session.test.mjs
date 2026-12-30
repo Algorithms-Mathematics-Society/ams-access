@@ -1207,15 +1207,130 @@ test("another webcam is taken only when the chosen one stays away for some secon
   pass(3000);
   await settled();
   assert.equal(w.now(), "built-in");
-  // It returns while the other gives a good picture: no change of the camera.
+  assert.deepEqual(w.session.standIn(), { id: "built-in", sameName: false });
+});
+
+/** The chosen webcam was pulled out, and the built-in camera stands in. */
+async function pulledOut(t) {
+  const pass = mockTime(t);
+  const w = computer([BUILT_IN, PORT1], "port-1");
+  const ask = w.mediaDevices.getUserMedia;
+  w.most = 0;
+  w.mediaDevices.getUserMedia = async (constraints) => {
+    const stream = await ask(constraints);
+    w.most = Math.max(w.most, w.live());
+    return stream;
+  };
+  await w.session.ensure();
+  w.wait = async (ms) => {
+    for (let left = ms; left > 0; left -= 500) {
+      pass(Math.min(left, 500));
+      await settled();
+    }
+  };
+  w.out = async () => {
+    w.plug([BUILT_IN]);
+    await settled();
+    await w.wait(3000);
+    assert.equal(w.now(), "built-in");
+  };
+  await w.out();
+  return w;
+}
+
+for (const [port, back] of [
+  ["the same", PORT1],
+  ["another", PORT2],
+])
+  test(`the chosen webcam is used again when it is back at ${port} port and stays`, async (t) => {
+    const w = await pulledOut(t);
+    const told = [];
+    w.session.subscribe((status) => told.push(status));
+    w.plug([BUILT_IN, back]);
+    await settled();
+    await w.wait(1500);
+    assert.equal(w.now(), "built-in", "it may be a loose cable");
+    await w.wait(1000);
+    assert.equal(w.now(), back.id);
+    assert.deepEqual(told, ["lost", "live"], "who shows the picture takes the new one");
+    assert.deepEqual(
+      w.session.standIn(),
+      back === PORT1 ? null : { id: "port-2", sameName: true }
+    );
+    assert.equal(w.most, 1, "never two cameras at the same time");
+    const asked = w.asked.length;
+    w.plug([BUILT_IN, back]);
+    await w.wait(120_000);
+    assert.equal(w.asked.length, asked, "once for each return");
+  });
+
+test("a loose cable makes the picture jump less and less", async (t) => {
+  const w = await pulledOut(t);
+  // Back for a second only: nothing happens.
   w.plug([BUILT_IN, PORT1]);
-  await settled();
-  assert.equal(w.now(), "built-in");
-  assert.equal(w.live(), 1);
-  // The other one stops, and the chosen one is there: it is used again.
-  w.plug([PORT1]);
-  await settled();
+  await w.wait(1000);
+  await w.out();
+  await w.wait(5000);
+  assert.equal(w.asked.filter((id) => id === "any").length, 1);
+  // Five times in a minute, seven seconds each time.
+  let returns = 0;
+  for (let i = 0; i < 5; i++) {
+    w.plug([BUILT_IN, PORT1]);
+    await w.wait(7000);
+    if (w.now() === "port-1") returns++;
+    await w.out();
+    await w.wait(1500);
+  }
+  assert.equal(returns, 2);
+  // And when it stays at last, it is used.
+  w.plug([BUILT_IN, PORT1]);
+  await w.wait(64_000);
   assert.equal(w.now(), "port-1");
+  assert.equal(w.most, 1);
+});
+
+test("a chosen webcam that is back and does not open leaves the other one in use", async (t) => {
+  const w = await pulledOut(t);
+  w.errors["port-1"] = "NotReadableError";
+  w.plug([BUILT_IN, PORT1]);
+  await w.wait(3000);
+  assert.equal(w.now(), "built-in");
+  assert.equal(w.session.status(), "live");
+  assert.equal(w.asked.filter((id) => id === "port-1").length, 4, "asked once more, not again");
+  const asked = w.asked.length;
+  w.plug([BUILT_IN, PORT1]);
+  await w.wait(120_000);
+  assert.equal(w.asked.length, asked);
+  // Plugged in again, and now it works.
+  delete w.errors["port-1"];
+  w.plug([BUILT_IN]);
+  await settled();
+  w.plug([BUILT_IN, PORT1]);
+  await w.wait(5000);
+  assert.equal(w.now(), "port-1");
+  assert.equal(w.most, 1);
+});
+
+test("the way back ends with the exam and with a new choice", async (t) => {
+  for (const leave of ["release", "choose"]) {
+    const w = await pulledOut(t);
+    w.plug([BUILT_IN, PORT1]);
+    await settled();
+    if (leave === "release") w.session.release();
+    else await w.session.setPreferredVideoDevice("built-in");
+    const asked = w.asked.length;
+    await w.wait(120_000);
+    assert.equal(w.asked.length, asked, leave);
+    t.mock.reset();
+    t.mock.timers.reset();
+  }
+});
+
+test("of several webcams with the name of the chosen one nobody knows the right one", async (t) => {
+  const w = await pulledOut(t);
+  w.plug([BUILT_IN, PORT2, { id: "port-3", label: LOGI }]);
+  await w.wait(10_000);
+  assert.equal(w.now(), "built-in");
 });
 
 test("the chosen webcam is used again when the other one gives no picture", async () => {
@@ -1227,7 +1342,7 @@ test("the chosen webcam is used again when the other one gives no picture", asyn
   await settled();
   assert.equal(w.tracks.length, 1, "a paused camera is left alone while there is no chosen one");
   w.plug([BUILT_IN, PORT1]);
-  await settled();
+  await new Promise((done) => setTimeout(done, 50));
   assert.equal(w.now(), "port-1");
   assert.equal(w.live(), 1);
   assert.equal(w.session.status(), "live");

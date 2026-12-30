@@ -1,5 +1,9 @@
 import { withCameraTimeout } from "./camera-readiness.ts";
 
+type Chosen = { id: string; name: string | null };
+/** `sameName`: not the chosen id, only the name is the same. */
+export type FoundCamera = { id: string; sameName: boolean };
+
 /** Which camera to open in place of the chosen one. */
 export type OtherCamera = {
   /** Null: the one the system gives. */
@@ -15,6 +19,27 @@ const NOT_THERE = ["OverconstrainedError", "NotFoundError"];
 /** Another camera is refused as well, and the system could ask twice. */
 const REFUSED = ["NotAllowedError", "SecurityError"];
 
+async function listCameras(
+  devices: Partial<Pick<MediaDevices, "enumerateDevices">>
+): Promise<MediaDeviceInfo[]> {
+  if (!devices.enumerateDevices) return [];
+  const all = await withCameraTimeout(devices.enumerateDevices(), 2000, "No list").catch(() => []);
+  return all.filter(({ kind }) => kind === "videoinput");
+}
+
+/** The chosen camera as it is in the list: by its id, or the only one with its name. */
+function findChosen(cameras: MediaDeviceInfo[], { id, name }: Chosen): FoundCamera | null {
+  if (cameras.some(({ deviceId }) => deviceId === id)) return { id, sameName: false };
+  const same = name ? cameras.filter(({ label }) => label === name) : [];
+  return same.length === 1 ? { id: same[0].deviceId, sameName: true } : null;
+}
+
+/** The chosen camera when it can be used again, also at another port. */
+export const chosenCamera = async (
+  devices: Partial<Pick<MediaDevices, "enumerateDevices">>,
+  chosen: Chosen
+): Promise<FoundCamera | null> => findChosen(await listCameras(devices), chosen);
+
 /**
  * A webcam that is plugged into another port can have another id, so the one
  * that was chosen in the list is gone although it is connected.
@@ -25,18 +50,15 @@ const REFUSED = ["NotAllowedError", "SecurityError"];
  */
 export async function otherCamera(
   devices: Partial<Pick<MediaDevices, "enumerateDevices">>,
-  chosen: { id: string; name: string | null },
+  chosen: Chosen,
   error: unknown
 ): Promise<OtherCamera | null> {
-  if (!devices.enumerateDevices || REFUSED.includes(nameOf(error))) return null;
-  const all = await withCameraTimeout(devices.enumerateDevices(), 2000, "No list").catch(() => []);
-  const cameras = all.filter(({ kind }) => kind === "videoinput");
+  if (REFUSED.includes(nameOf(error))) return null;
+  const cameras = await listCameras(devices);
   if (cameras.length === 0) return null;
   if (!cameras.some(({ deviceId }) => deviceId))
     return NOT_THERE.includes(nameOf(error)) ? { id: null, sameName: false, hidden: true } : null;
-  if (cameras.some(({ deviceId }) => deviceId === chosen.id)) return null;
-  const same = chosen.name && cameras.find(({ label }) => label === chosen.name);
-  return same
-    ? { id: same.deviceId, sameName: true, hidden: false }
-    : { id: null, sameName: false, hidden: false };
+  const found = findChosen(cameras, chosen);
+  if (found) return found.sameName ? { ...found, hidden: false } : null;
+  return { id: null, sameName: false, hidden: false };
 }

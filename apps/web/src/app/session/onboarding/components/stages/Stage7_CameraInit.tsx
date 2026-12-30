@@ -225,11 +225,14 @@ export function Stage7_CameraInit({
     cameraDevices.status === "available" &&
     cameraDevices.devices.length > 0 &&
     selectableCameraDevices.length === 0;
-  const savedCameraUnavailable = isSavedCameraUnavailable(
-    preferredCamera || null,
-    cameraDevices.status,
-    selectableCameraDevices.map((device) => device.deviceId)
-  );
+  // Another camera may give the picture in its place: then nothing is to be done.
+  const savedCameraUnavailable =
+    phase === "fail" &&
+    isSavedCameraUnavailable(
+      preferredCamera || null,
+      cameraDevices.status,
+      selectableCameraDevices.map((device) => device.deviceId)
+    );
 
   return (
     <VStack gap={5} width="100%">
@@ -379,7 +382,9 @@ export function Stage7_CameraInit({
                 {
                   value: preferredCamera,
                   label:
-                    cameraDevices.status === "unavailable" || cameraDevices.status === "loading"
+                    phase !== "fail" ||
+                    cameraDevices.status === "unavailable" ||
+                    cameraDevices.status === "loading"
                       ? "Saved camera"
                       : "Saved camera unavailable",
                   disabled: savedCameraUnavailable,

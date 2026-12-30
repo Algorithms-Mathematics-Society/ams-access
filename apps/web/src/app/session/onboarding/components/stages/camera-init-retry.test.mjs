@@ -200,7 +200,7 @@ function step(state, props = {}, cameras = "empty") {
     "@/lib/use-camera-devices": {
       useCameraDevices: () => ({ state: { devices: [], status: cameras }, refresh() {} }),
     },
-    "@/lib/camera-selection": { isSavedCameraUnavailable: () => false },
+    "@/lib/camera-selection": { isSavedCameraUnavailable: () => props.savedGone === true },
     "../../readiness-action": { readinessAction },
     "../../use-waiver-watch": { useWaiverWatch() {} },
   };
@@ -448,4 +448,20 @@ test("while the names of the cameras are hidden, the list says when they appear"
   const hidden = text.split("{cameraIdentitiesHidden && (")[1].split("Refresh cameras")[0];
   assert.match(hidden, />\s*Camera names appear after you allow access\.\s*</);
   assert.doesNotMatch(text, /identities are hidden/);
+});
+
+test("while another camera gives the picture, nobody is told to choose one", () => {
+  const list = (phase) => {
+    const state = { phase, preferredCamera: "usb" };
+    const { props } = step(state, { savedGone: true }, "available").find(
+      (part) => part.type === "Selector"
+    );
+    return [props.status?.message, props.options.find(({ value }) => value === "usb").label];
+  };
+  assert.deepEqual(list("pass"), [undefined, "Saved camera"]);
+  assert.deepEqual(list("checking"), [undefined, "Saved camera"]);
+  assert.deepEqual(list("fail"), [
+    "Saved camera unavailable. Choose another camera.",
+    "Saved camera unavailable",
+  ]);
 });
