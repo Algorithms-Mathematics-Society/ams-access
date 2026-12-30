@@ -70,6 +70,7 @@ import { exitToHome } from "@/lib/exit-to-home";
 import { releaseDeviceControls } from "@/lib/release-device-controls";
 import { hasPendingFullscreenWork } from "./components/stages/fullscreen-lifecycle";
 import { contestPolicy, effectiveReadinessPolicy } from "./effective-policy";
+import { readinessAction } from "./readiness-action";
 import {
   readinessBlockKinds,
   readinessBlockMessage,
@@ -683,6 +684,7 @@ export default function OnboardingPage() {
   const externalDisplayOverride = permitted("external_display");
   const cameraOverride = permitted("camera");
   const programsOverride = permitted("restricted_apps", "remote_server");
+  const clockOverride = permitted("clock_integrity");
   const effectivePolicy = useMemo(
     () =>
       effectiveReadinessPolicy({
@@ -2096,6 +2098,10 @@ export default function OnboardingPage() {
                               onPass={advancePass}
                               onWarn={advanceWarn}
                               allowed={programsOverride}
+                              remoteAllowed={
+                                readinessAction(effectivePolicy, "remote_server", "failure")
+                                  .decision === "warn"
+                              }
                               practice={dryRun}
                               onOverridesChanged={setOverrides}
                             />
@@ -2151,7 +2157,11 @@ export default function OnboardingPage() {
                             />
                           )}
                           {currentStage === 10 && (
-                            <Stage11_NetworkValidation onPass={advancePass} onWarn={advanceWarn} />
+                            <Stage11_NetworkValidation
+                              onPass={advancePass}
+                              onWarn={advanceWarn}
+                              clockAllowed={clockOverride}
+                            />
                           )}
                           {reviewOnScreen && (
                             <Stage12_IntegrityConfirmation

@@ -22,9 +22,12 @@ declare const window: Window & TauriGlobals;
 export function Stage11_NetworkValidation({
   onPass,
   onWarn,
+  clockAllowed = false,
 }: {
   onPass(): void;
   onWarn?(detail?: string): void;
+  /** Staff permitted that the clock of this computer is wrong. */
+  clockAllowed?: boolean;
 }) {
   const [latency, setLatency] = useState<number | null>(null);
   const [quality, setQuality] = useState<string | null>(null);
@@ -40,6 +43,10 @@ export function Stage11_NetworkValidation({
   const [loginPage, setLoginPage] = useState(false);
   // Windows only: why its firewall would not protect the exam.
   const [firewall, setFirewall] = useState<string | null>(null);
+  // The launch stops for a clock that is far off. Here is still time to set it.
+  const [clock, setClock] = useState<string | null>(null);
+  const clockAllowedRef = useRef(clockAllowed);
+  clockAllowedRef.current = clockAllowed;
   const [retryKey, setRetryKey] = useState(0);
   const completedRef = useRef(false);
 
@@ -62,6 +69,7 @@ export function Stage11_NetworkValidation({
       setPathWarnings([]);
       setLoginPage(false);
       setFirewall(null);
+      setClock(null);
       // Asked before lockdown is ever enabled, and in relaxed builds too.
       const warningsCheck = withNullableTimeout(
         invoke<string[]>("get_network_path_warnings"),
@@ -90,34 +98,42 @@ export function Stage11_NetworkValidation({
         return;
       }
 
-      const [result, helperReady, warnings, login, firewallWarning] = await Promise.all([
-        withNullableTimeout(
-          invoke<{
-            reachable: boolean;
-            latency_ms: number | null;
-            quality: string;
-          }>("check_network_stability", { host: getNetworkProbeHost() }),
-          3000
-        ),
-        window.__TAURI__
-          ? ensureNetworkHelper({
-              invoke: invokeStrict,
-              signal: controller.signal,
-              onProgress: ({ phase, message }) => {
-                setHelperPhase(phase);
-                setHelperMessage(message);
-              },
-            })
-          : Promise.resolve(true),
-        warningsCheck,
-        withNullableTimeout(invoke<boolean>("network_login_page", { apiUrl: API_URL }), 5000),
-        firewallCheck,
-      ]);
+      const [result, helperReady, warnings, login, firewallWarning, clockWarning] =
+        await Promise.all([
+          withNullableTimeout(
+            invoke<{
+              reachable: boolean;
+              latency_ms: number | null;
+              quality: string;
+            }>("check_network_stability", { host: getNetworkProbeHost() }),
+            3000
+          ),
+          window.__TAURI__
+            ? ensureNetworkHelper({
+                invoke: invokeStrict,
+                signal: controller.signal,
+                onProgress: ({ phase, message }) => {
+                  setHelperPhase(phase);
+                  setHelperMessage(message);
+                },
+              })
+            : Promise.resolve(true),
+          warningsCheck,
+          withNullableTimeout(invoke<boolean>("network_login_page", { apiUrl: API_URL }), 5000),
+          firewallCheck,
+          clockAllowedRef.current
+            ? null
+            : withNullableTimeout(
+                invoke<string | null>("get_clock_warning", { apiUrl: API_URL }),
+                4000
+              ),
+        ]);
 
       if (controller.signal.aborted) return;
       setPathWarnings(warnings ?? []);
       setLoginPage(login === true);
       setFirewall(firewallWarning);
+      setClock(clockWarning);
       let nextPhase: "pass" | "warn";
       if (result?.reachable) {
         setLatency(result.latency_ms);
@@ -131,7 +147,8 @@ export function Stage11_NetworkValidation({
         setPhase("warn");
       }
       // Warnings hold the stage until the candidate has read them and continues.
-      if (nextPhase === "pass" && !warnings?.length && !firewallWarning) scheduleAdvance(onPass);
+      if (nextPhase === "pass" && !warnings?.length && !firewallWarning && !clockWarning)
+        scheduleAdvance(onPass);
     }
     void go();
     return () => {
@@ -164,7 +181,7 @@ export function Stage11_NetworkValidation({
   const continueDespitePath = () => {
     if (completedRef.current) return;
     completedRef.current = true;
-    if (onWarn) onWarn(firewall ?? `Network route warning: ${pathWarnings.join(" ")}`);
+    if (onWarn) onWarn(firewall ?? clock ?? `Network route warning: ${pathWarnings.join(" ")}`);
     else onPass();
   };
 
@@ -250,7 +267,14 @@ export function Stage11_NetworkValidation({
               }
             />
           )}
-          {phase === "pass" && (firewall || pathWarnings.length > 0) && (
+          {clock && (
+            <Banner
+              status="warning"
+              title="The clock of this computer is wrong"
+              description={clock}
+            />
+          )}
+          {phase === "pass" && (firewall || clock || pathWarnings.length > 0) && (
             <HStack gap={3} wrap="wrap">
               <Button variant="secondary" label="Retry connection check" onClick={retry} />
               <Button variant="primary" label="Continue" onClick={continueDespitePath} />

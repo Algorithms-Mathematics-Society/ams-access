@@ -2391,6 +2391,28 @@ async fn get_firewall_warning() -> Option<&'static str> {
     None
 }
 
+/// What the launch would say about the clock of this computer, or `None`. Asked in
+/// setup, while there is still time to set it.
+#[tauri::command]
+async fn get_clock_warning(api_url: String) -> Option<String> {
+    core_rs::exam::clock_problem(measure_clock_skew(&api_url).await?)
+}
+
+/// The same for Remote Desktop, which only Windows has as a setting.
+#[tauri::command]
+async fn get_remote_desktop_warning() -> Option<&'static str> {
+    #[cfg(target_os = "windows")]
+    return tauri::async_runtime::spawn_blocking(|| {
+        // The device check at the launch tells when Windows gives no answer.
+        platform_rs::process_runner::optional(platform_rs::windows::detect_rdp_server)
+    })
+    .await
+    .is_ok_and(|on| on)
+    .then_some(core_rs::exam::REMOTE_DESKTOP_ON);
+    #[cfg(not(target_os = "windows"))]
+    None
+}
+
 /// Set on a relaunched process. Tauri starts it just before this one exits, so
 /// it waits for the instance lock instead of taking the old process for a
 /// second instance and quitting. macOS starts it after this one has ended.
@@ -4147,6 +4169,8 @@ pub fn run() {
             relaunch_app,
             get_network_path_warnings,
             get_firewall_warning,
+            get_clock_warning,
+            get_remote_desktop_warning,
             open_privacy_settings,
             check_screen_sharing,
             get_screen_capture_permitted_apps,

@@ -171,7 +171,7 @@ test("a desktop side that does not fill the list goes on by itself, as before", 
     assert.deepEqual(it.went, ["pass"]);
     assert.deepEqual(
       it.sent.map(([command]) => command),
-      ["scan_processes", "note_programs_still_open"]
+      ["scan_processes", "get_remote_desktop_warning", "note_programs_still_open"]
     );
   }
   const blocked = await step({
@@ -183,6 +183,47 @@ test("a desktop side that does not fill the list goes on by itself, as before", 
   assert.deepEqual(blocked.buttons(), ["Check apps again"], "only staff can permit this one");
   assert.deepEqual(blocked.went, []);
   assert.deepEqual(blocked.watch(), ["restricted_apps", "remote_server"]);
+});
+
+const REMOTE = "Remote Desktop is switched on in Windows.";
+test("Remote Desktop is told beside the programs, while it can still be switched off", async () => {
+  let on = REMOTE;
+  const native = { scan_processes: scan(), get_remote_desktop_warning: () => on };
+  const it = await step({ native });
+  assert.deepEqual([it.says(), it.went], [[REMOTE], []], "nobody passes without having read it");
+  assert.deepEqual(it.buttons(), ["Check again", "Continue"], "the launch decides, as before");
+  assert.deepEqual(it.watch(), ["restricted_apps", "remote_server"]);
+  await it.click("Check again");
+  assert.deepEqual(it.went, []);
+  on = null;
+  await it.click("Check again");
+  assert.deepEqual([it.says(), it.went], [[], ["pass"]]);
+
+  on = REMOTE;
+  const goesOn = await step({ native });
+  await goesOn.click("Continue");
+  assert.deepEqual(goesOn.went, ["warn"]);
+  // A program that has to be closed still has to be closed.
+  const found = scan({ clean: false, found: ["anydesk"] });
+  const both = await step({ native: { ...native, scan_processes: found } });
+  assert.deepEqual([both.says()[1], both.buttons()], [REMOTE, ["Check apps again"]]);
+  // A look at the programs that failed goes on by itself, but not over this.
+  const failed = await step({ native: { ...native, scan_processes: scan({ clean: false }) } });
+  assert.deepEqual(failed.went, []);
+  assert.deepEqual(failed.buttons(), ["Try the check again", "Continue"]);
+});
+
+test("nothing is told about Remote Desktop where it is permitted, or is no setting", async () => {
+  const native = { scan_processes: scan(), get_remote_desktop_warning: () => REMOTE };
+  for (const props of [
+    { remoteAllowed: true },
+    { platform: "MacIntel" },
+    { platform: "Linux x86_64" },
+  ]) {
+    const it = await step({ native, ...props });
+    assert.deepEqual([it.says(), it.went], [[], ["pass"]]);
+    assert.ok(!it.sent.some(([command]) => command === "get_remote_desktop_warning"));
+  }
 });
 
 test("staff permit what is open when the person goes on, and the exam page knows it", async () => {

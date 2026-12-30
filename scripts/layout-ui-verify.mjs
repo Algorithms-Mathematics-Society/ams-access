@@ -136,6 +136,39 @@ const inView = (page, what, selector, pixels) =>
     { what, selector, pixels }
   );
 
+/** A step of setup on Windows that tells about a setting, and how to go on. */
+async function told(browser, theme, stage, title) {
+  const windows = () => {
+    Object.defineProperty(navigator, "platform", { value: "Win32" });
+    // The words of packages/core-rs/src/exam/mod.rs.
+    const answers = {
+      get_platform: { os: "windows" },
+      scan_processes: { found: [], clean: true },
+      get_remote_desktop_warning:
+        "Remote Desktop is switched on in Windows. An administrator of this computer can switch it off in Settings, System, Remote Desktop. Or ask your invigilator. They can permit it.",
+      check_network_stability: { reachable: true, latency_ms: 24, quality: "good" },
+      network_helper_running: true,
+      get_network_path_warnings: [],
+      network_login_page: false,
+      get_clock_warning:
+        "The clock of this computer is 5 hours 30 minutes behind. If the time it shows looks right, its time zone is wrong. Set the date, the time and the time zone, or ask your invigilator. They can permit it.",
+    };
+    window.__TAURI__ = {
+      core: { invoke: async (command) => answers[command] ?? null },
+      event: { listen: async () => () => {} },
+      window: { getCurrentWindow: () => null, availableMonitors: async () => [] },
+    };
+  };
+  const page = await openPage(browser, theme, "/session/onboarding/?mode=dry-run", {
+    before: windows,
+  });
+  await page.getByRole("button", { name: "Begin setup", exact: true }).waitFor();
+  await showStage(page, stage);
+  await text(page, title);
+  await page.getByRole("button", { name: "Continue", exact: true }).waitFor();
+  return { page };
+}
+
 /** name -> opens the screen. `check` looks at one more thing in every size. */
 const SCENES = {
   home: async (browser, theme) => {
@@ -153,6 +186,10 @@ const SCENES = {
     const picture = "[data-onboarding-stage] [style*='aspect-ratio']";
     return { page, check: () => inView(page, "the camera picture", picture, 10) };
   },
+  "Remote Desktop is on, in setup": (browser, theme) =>
+    told(browser, theme, 5, "Switch off Remote Desktop"),
+  "a wrong clock, in setup": (browser, theme) =>
+    told(browser, theme, 10, "The clock of this computer is wrong"),
   "an update is needed": async (browser, theme) => {
     const page = await openPage(browser, theme, "/login/", {
       fixtures: [

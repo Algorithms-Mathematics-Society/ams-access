@@ -46,6 +46,7 @@ export function Stage5_RestrictedApps({
   onPass,
   onWarn,
   allowed,
+  remoteAllowed,
   practice,
   onOverridesChanged,
 }: {
@@ -53,6 +54,8 @@ export function Stage5_RestrictedApps({
   onWarn(): void;
   /** Staff permitted the programs that otherwise have to be closed. */
   allowed: boolean;
+  /** The contest or staff permit that Windows takes Remote Desktop connections. */
+  remoteAllowed: boolean;
   /** No exam follows, so there is nothing to note for staff. */
   practice: boolean;
   onOverridesChanged(grants: OrganizerOverride[]): void;
@@ -65,6 +68,12 @@ export function Stage5_RestrictedApps({
   // Only the Mac app can ask a program to close, and older ones cannot.
   const [canAsk, setCanAsk] = useState(() => /^Mac/i.test(navigator.platform));
   const [asked, setAsked] = useState<ReadonlyMap<string, Asked>>(new Map());
+
+  // Windows only: Remote Desktop is a setting there, and no program to close.
+  // The launch stops for it. Here is still time to switch it off, or to ask.
+  const [remote, setRemote] = useState<string | null>(null);
+  const remoteAllowedRef = useRef(remoteAllowed);
+  remoteAllowedRef.current = remoteAllowed;
 
   const generationRef = useRef(0);
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -85,8 +94,15 @@ export function Stage5_RestrictedApps({
       try {
         await new Promise((resolve) => setTimeout(resolve, 600));
         if (generation !== generationRef.current) return;
-        const result = await withNullableTimeout(invoke<EntryScan>("scan_processes"), 3000);
+        const asksRemote = /^Win/i.test(navigator.platform) && !remoteAllowedRef.current;
+        const [result, remoteOn] = await Promise.all([
+          withNullableTimeout(invoke<EntryScan>("scan_processes"), 3000),
+          asksRemote
+            ? withNullableTimeout(invoke<string | null>("get_remote_desktop_warning"), 3000)
+            : null,
+        ]);
         if (generation !== generationRef.current) return;
+        setRemote(remoteOn);
         const scheduleAdvance = (callback: () => void, delay: number) => {
           advanceTimerRef.current = setTimeout(() => {
             if (generation !== generationRef.current) return;
@@ -98,7 +114,7 @@ export function Stage5_RestrictedApps({
         if (result === null || couldNotLook(result)) {
           setPrograms(NOTHING);
           setOutcome("unknown");
-          scheduleAdvance(onWarn, 1400);
+          if (!remoteOn) scheduleAdvance(onWarn, 1400);
           return;
         }
         const scan = readEntryScan(result);
@@ -106,7 +122,7 @@ export function Stage5_RestrictedApps({
         setPrograms(scan);
         if (again && !clean) setTries((count) => count + 1);
         setOutcome(clean ? "clean" : "found");
-        if (clean) scheduleAdvance(onPass, PASS_PAUSE_MS);
+        if (clean && !remoteOn) scheduleAdvance(onPass, PASS_PAUSE_MS);
       } finally {
         if (generation === generationRef.current) inFlightRef.current = false;
       }
@@ -126,7 +142,7 @@ export function Stage5_RestrictedApps({
   const mustClose = programs.must.length > 0 && !allowed;
   // Staff may permit it while the person waits here.
   useWaiverWatch(
-    outcome === "found" && mustClose,
+    (outcome === "found" && mustClose) || (remote !== null && !remoteAllowed),
     ["restricted_apps", "remote_server"],
     onOverridesChanged
   );
@@ -250,6 +266,23 @@ export function Stage5_RestrictedApps({
         </VStack>
       ) : (
         <CheckLine label="No conflicting applications found" status="pass" />
+      )}
+      {remote !== null && outcome !== "scanning" && (
+        <VStack gap={4}>
+          <Banner
+            status="warning"
+            title={
+              remoteAllowed
+                ? "Your organizer permitted Remote Desktop"
+                : "Switch off Remote Desktop"
+            }
+            description={remoteAllowed ? "You can continue." : remote}
+          />
+          {outcome === "clean" && (
+            <Button variant="secondary" label="Check again" onClick={() => void doScan(true)} />
+          )}
+          {outcome !== "found" && <Button variant="secondary" label="Continue" onClick={goOn} />}
+        </VStack>
       )}
     </VStack>
   );
