@@ -119,6 +119,7 @@ test("stop fences late async responses and aborts request", async () => {
 });
 test("discussion cannot issue a claim and terminal auth clears board", async () => {
   let calls = 0,
+    clock = 0,
     state;
   const b = board();
   b.phase.name = "discussion";
@@ -127,6 +128,7 @@ test("discussion cannot issue a claim and terminal auth clears board", async () 
     contestUid: "c",
     headers: () => ({}),
     hidden: () => true,
+    now: () => clock,
     onState: (s) => (state = s),
     request: async () =>
       ++calls === 1 ? Response.json(b) : Response.json({ detail: "Unauthorized" }, { status: 401 }),
@@ -136,10 +138,13 @@ test("discussion cannot issue a claim and terminal auth clears board", async () 
   assert.equal(calls, 1);
   controller.refresh();
   await flush();
+  clock = 5000;
+  controller.refresh();
+  await flush();
   assert.equal(state.board, null);
   assert.equal(state.status, "denied");
   controller.refresh();
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   controller.stop();
 });
 
@@ -237,7 +242,7 @@ test("other 403 responses and 401 use terminal candidate advice", async () => {
   for (const [status, detail] of [
     [403, "you are not on a team in this round"],
     [403, "Forbidden"],
-    [401, "Unauthorized"],
+    [401, "This login has been revoked."],
   ]) {
     await withFakeTimers(async (clock) => {
       let calls = 0;
@@ -258,7 +263,7 @@ test("other 403 responses and 401 use terminal candidate advice", async () => {
       await flush();
       assert.equal(state.status, "denied", `${status} ${detail}`);
       assert.equal(state.board, null);
-      assert.match(state.error, status === 401 ? /sign in again/ : /Help/);
+      assert.match(state.error, status === 401 ? /login was revoked/ : /Help/);
       assert.deepEqual(clock.pending(), [], "terminal: no poll is scheduled");
       clock.advance(60000);
       controller.refresh();
@@ -660,12 +665,14 @@ test("locked lobby counts down to start using server time and unlocks at zero", 
 test("terminal 401/403 gives a truthful next step and never retries", async () => {
   for (const status of [401, 403]) {
     let calls = 0;
+    let clock = 0;
     let current;
     const controller = createTeamLobbyController({
       apiBase: "",
       contestUid: "contest",
       headers: () => ({}),
       hidden: () => false,
+      now: () => clock,
       onState: (s) => {
         current = s;
       },
@@ -675,6 +682,12 @@ test("terminal 401/403 gives a truthful next step and never retries", async () =
       },
     });
     await flush();
+    if (status === 401) {
+      clock = 5000;
+      controller.refresh();
+      await flush();
+    }
+    const asked = calls;
     assert.equal(current.status, "denied");
     assert.equal(current.board, null);
     assert.match(current.error, status === 401 ? /sign in again/ : /Help/);
@@ -683,7 +696,7 @@ test("terminal 401/403 gives a truthful next step and never retries", async () =
     controller.claim("1");
     controller.release();
     await flush();
-    assert.equal(calls, 1);
+    assert.equal(calls, asked);
     controller.stop();
   }
 });
@@ -1514,4 +1527,183 @@ test("an over-long or non-string absence rule is refused, not rendered", () => {
       parseTeamLobby({ ...board(), phase: { ...board().phase, absence_notice: bad } })
     );
   }
+});
+
+/** The controller on a fake clock. `reply(n, method)` answers request number n. */
+async function onClock(reply, body, options = {}) {
+  await withFakeTimers(async (clock) => {
+    let at = 0;
+    const calls = [];
+    const states = [];
+    const controller = createTeamLobbyController({
+      apiBase: "",
+      contestUid: "c",
+      headers: () => ({}),
+      hidden: () => false,
+      random: () => 0,
+      now: () => at,
+      wallNow: () => at,
+      onState: (s) => states.push(s),
+      request: async (url, init) => {
+        calls.push({ url, method: init.method, headers: init.headers, body: init.body, at });
+        return reply(calls.length, init.method);
+      },
+      ...options,
+    });
+    const settle = async () => {
+      for (let i = 0; i < 6; i++) await flush();
+    };
+    await settle();
+    await body({
+      controller,
+      calls,
+      states,
+      last: () => states.at(-1),
+      next: () => clock.pending(),
+      settle,
+      wait: async (ms) => {
+        at += ms;
+        clock.advance(ms);
+        await settle();
+      },
+    });
+    controller.stop();
+  });
+}
+const refuse = (status, detail) => () =>
+  detail === undefined
+    ? new Response("<html>refused</html>", { status })
+    : Response.json({ detail }, { status });
+const expired = refuse(401, "invalid or expired token");
+
+test("one 401 keeps the board, and the next answer brings the team back", async () => {
+  await onClock(
+    (n) => (n === 2 ? expired() : Response.json(board(), { headers: { ETag: "v1" } })),
+    async ({ last, states, calls, wait }) => {
+      await wait(3000);
+      assert.equal(calls.length, 2);
+      assert.equal(last().status, "error");
+      assert.equal(last().error, null, "no word about an expired sign-in");
+      assert.ok(last().board);
+      await wait(4999);
+      assert.equal(calls.length, 2, "asked again no sooner than after the pause");
+      await wait(1);
+      assert.equal(calls.length, 3);
+      assert.equal(calls[2].headers["If-None-Match"], undefined);
+      assert.equal(last().status, "team");
+      assert.ok(states.slice(1).every((s, i) => i === 0 || s.board !== null));
+    }
+  );
+});
+
+test("a solo contest whose first team question got one 401 still opens as solo", async () => {
+  await onClock(
+    (n) => (n === 1 ? expired() : refuse(404, "this contest is not a team round")()),
+    async ({ last, wait }) => {
+      assert.equal(last().status, "error");
+      assert.equal(last().board, null);
+      await wait(5000);
+      assert.equal(last().status, "solo");
+    }
+  );
+});
+
+test("a second 401 after the pause ends it, and an answer in between starts anew", async () => {
+  // The rule of auth-loss.ts: two in quick succession count as one.
+  await onClock(
+    (n) => (n === 1 ? Response.json(board()) : expired()),
+    async ({ controller, last, calls, wait, next, settle }) => {
+      await wait(3000);
+      controller.refresh();
+      await settle();
+      assert.equal(calls.length, 3);
+      assert.ok(last().board, "the second one came too soon to count");
+      await wait(5000);
+      assert.equal(last().status, "denied");
+      assert.equal(last().board, null);
+      assert.match(last().error, /expired\. Exit and sign in again/);
+      assert.deepEqual(next(), []);
+    }
+  );
+  for (const good of [
+    () => Response.json(board()),
+    refuse(404, "teams have not been published yet"),
+  ])
+    await onClock(
+      (n) => (n === 2 ? good() : expired()),
+      async ({ last, wait }) => {
+        await wait(5000);
+        await wait(3000);
+        assert.notEqual(last().status, "denied");
+      }
+    );
+  // A server that is down in between proves nothing about the sign-in.
+  await onClock(
+    (n) => (n === 2 ? refuse(503, "busy")() : expired()),
+    async ({ last, wait }) => {
+      await wait(5000);
+      await wait(6000);
+      assert.equal(last().status, "denied");
+    }
+  );
+});
+
+test("a hall that is refused together does not ask again together", async () => {
+  const delays = [];
+  for (const draw of [0, 0.5, 0.999])
+    await onClock(expired, async ({ next }) => delays.push(...next()), { random: () => draw });
+  assert.deepEqual(delays, [5000, 7500, 9995]);
+});
+
+test("a press that got a 401 is not done, keeps the board, and is checked again", async () => {
+  for (const [make, act, text] of [
+    [board, (c) => c.claim("1"), /^Team status unavailable\. Please try again\.$/],
+    [readinessBoard, (c) => c.ready(), /^Team status unavailable\. Please try again\.$/],
+    [votingBoard, (c) => c.approve(1), /^Could not update your approval\./],
+  ]) {
+    let good = false;
+    await onClock(
+      (n, method) => (method === "GET" && (n === 1 || good) ? Response.json(make()) : expired()),
+      async ({ controller, last, calls, next, settle, wait }) => {
+        act(controller);
+        await settle();
+        assert.deepEqual(
+          calls.map((c) => c.method),
+          ["GET", "POST"]
+        );
+        assert.equal(last().status, "team");
+        assert.equal(last().pending, false);
+        assert.match(last().error, text);
+        assert.deepEqual(next(), [5000]);
+        good = true;
+        await wait(5000);
+        assert.equal(last().status, "team");
+        assert.equal(last().error, null);
+        assert.equal(calls.filter((c) => c.method === "POST").length, 1, "never sent again");
+      }
+    );
+    await onClock(
+      (n) => (n === 1 ? Response.json(make()) : expired()),
+      async ({ controller, last, settle, wait }) => {
+        act(controller);
+        await settle();
+        await wait(5000);
+        assert.equal(last().status, "denied");
+        assert.equal(last().board, null);
+      }
+    );
+  }
+});
+
+test("a 403 without a sentence of the server is a failed question, not a refusal", async () => {
+  await onClock(
+    (n) => (n === 2 ? refuse(403)() : Response.json(board())),
+    async ({ last, wait }) => {
+      await wait(3000);
+      assert.equal(last().status, "error");
+      assert.ok(last().board);
+      await wait(3000);
+      assert.equal(last().status, "team");
+    }
+  );
 });

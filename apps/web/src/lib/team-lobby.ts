@@ -1,3 +1,4 @@
+import { AUTH_RECHECK_MS, onUnauthorized } from "../app/session/contest/auth-loss.ts";
 import { signInFailureMessage } from "./auth-expired-message.ts";
 import { jitteredDelayMs, retryAfterSeconds } from "./retry-jitter.ts";
 import { parseTeamVote, voteRemainingMs, type TeamVote } from "./team-vote.ts";
@@ -257,6 +258,8 @@ export function countdownMs(
       )
     : null;
 }
+const STATUS_FAILED = "Team status unavailable. Please try again.";
+const APPROVAL_FAILED = "Could not update your approval. Check the current revision and try again.";
 /** One shared team/voice source per authorized identity. Owner must stop on auth changes.
  * Completion scheduled: 3–5s visible (~750 GET/s at 3,000 clients, 1,000/s
  * interval upper bound), 15s hidden (200/s), plus one wake per server deadline,
@@ -299,7 +302,10 @@ export function createTeamLobbyController(options: {
     deadlineWoken: string | null = null,
     // Consecutive failed polls and the server's last Retry-After, for back-off.
     pollFailures = 0,
-    serverWaitMs = 0;
+    serverWaitMs = 0,
+    // When a 401 came that nothing has confirmed yet, and whether to ask again for it.
+    refusedAt: number | null = null,
+    recheck = false;
   const emit = (patch: Partial<LobbyState>) => {
     if (!stopped) {
       state = { ...state, ...patch };
@@ -322,6 +328,9 @@ export function createTeamLobbyController(options: {
             random,
           })
         : 3000 + Math.floor(Math.max(0, Math.min(1, random())) * 2000);
+    // The whole hall may have been refused in the same second: spread this too.
+    if (recheck) delay = AUTH_RECHECK_MS + Math.floor(random() * AUTH_RECHECK_MS);
+    recheck = false;
     const deadline = state.board && nextDeadline(state.board);
     if (deadline && deadline !== deadlineWoken) {
       const remaining = countdownMs(state.board!, state.sampledAt, now())!;
@@ -385,10 +394,14 @@ export function createTeamLobbyController(options: {
       // Any 200 proves a team round (classifyTeamRoundProbe), readable or not.
       if (!action && (response.ok || response.status === 304) && !state.teamConfirmed)
         state = { ...state, teamConfirmed: true };
+      // The server took the token, whatever else it says. A refusal is told apart below.
+      const refused = response.status === 401 || response.status === 403;
+      if (!refused && response.status < 500 && response.status !== 429) refusedAt = null;
       if (response.status === 304) return;
       const body: unknown = await response.json().catch(() => null);
       if (stopped) return;
       if (!response.ok) {
+        etag = null;
         // The token names another contest: terminal, and only signing in
         // again can help, so no error text is shown here (#326).
         if (
@@ -400,17 +413,35 @@ export function createTeamLobbyController(options: {
           emit({ board: null, status: "wrong-contest", error: null });
           return;
         }
-        if (response.status === 401 || response.status === 403) {
+        const revoked =
+          response.status === 401 && /revoked/i.test(String(object(body) ? body.detail : ""));
+        if (response.status === 401 && !revoked) {
+          // One 401 can be a brief fault of the server and may not end the room
+          // (see auth-loss.ts): the last board stays until a second one confirms it.
+          const step = onUnauthorized(refusedAt, now());
+          refusedAt = step.firstAt;
+          if (!step.signedOut) {
+            recheck = true;
+            emit(
+              action
+                ? { error: voteAction ? APPROVAL_FAILED : STATUS_FAILED }
+                : { status: "error", error: null }
+            );
+            return;
+          }
+        }
+        // Without a sentence of our server a 403 comes from something in between,
+        // and is a failed question like any other.
+        if (response.status === 401 || (object(body) && string(body.detail, 500) && refused)) {
           terminal = true;
           emit({
             board: null,
             status: "denied",
-            error:
-              response.status === 401
-                ? // Signing in again cannot help a revoked login; only an expired one.
-                  /revoked/i.test(String(object(body) ? body.detail : ""))
-                  ? signInFailureMessage(object(body) ? body.detail : undefined)
-                  : `${signInFailureMessage(object(body) ? body.detail : undefined)} Exit and sign in again.`
+            error: revoked
+              ? // Signing in again cannot help a revoked login; only an expired one.
+                signInFailureMessage(object(body) ? body.detail : undefined)
+              : response.status === 401
+                ? `${signInFailureMessage()} Exit and sign in again.`
                 : "You do not have access to this team in this contest. Use Help to contact your organizer, or exit.",
           });
           return;
@@ -426,10 +457,7 @@ export function createTeamLobbyController(options: {
             return;
           }
         }
-        const detail =
-          object(body) && string(body.detail, 500)
-            ? body.detail
-            : "Team status unavailable. Please try again.";
+        const detail = object(body) && string(body.detail, 500) ? body.detail : STATUS_FAILED;
         if (action && response.status === 409) queued = true;
         throw new Error(
           voteAction
@@ -439,7 +467,7 @@ export function createTeamLobbyController(options: {
                 ? "You were marked absent, so you can't change the team's approval."
                 : response.status === 409
                   ? "The team revision or approval changed. Review the updated count before approving again."
-                  : "Could not update your approval. Check the current revision and try again."
+                  : APPROVAL_FAILED
             : action === "ready" && response.status === 404
               ? "Ready is unavailable on this server. Your parts will lock when the selection timer ends."
               : detail
