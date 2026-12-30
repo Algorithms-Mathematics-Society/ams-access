@@ -17,6 +17,7 @@ import {
   readAnnouncements,
   rememberAck,
   shouldFetch,
+  unsentAcks,
   wasAcked,
 } from "./announcements.ts";
 
@@ -138,6 +139,26 @@ test("acknowledgement is remembered per session, not globally", () => {
   assert.equal(wasAcked(s, "sess-a", "a1"), true);
   assert.equal(wasAcked(s, "sess-b", "a1"), false);
   assert.match(ackKey("sess-a", "a1"), /^ams_contest_ack:sess-a:a1$/);
+});
+
+test("what was read here and not stored there is told again, and only that", () => {
+  const s = store();
+  const rows = [
+    announcement({ uid: "unread" }),
+    announcement({ uid: "lost" }),
+    announcement({ uid: "known", acknowledged: true }),
+  ];
+  rememberAck(s, "sess", "lost");
+  rememberAck(s, "sess", "known");
+  assert.deepEqual(unsentAcks(rows, s, "sess"), ["lost"]);
+  assert.deepEqual(unsentAcks(rows, s, "another session"), []);
+  // A device that stores nothing: what was just read stays closed.
+  const read = [announcement({ readHere: true })];
+  const empty = store();
+  assert.equal(nextToShow(read, empty, "sess"), null);
+  assert.deepEqual(unsentAcks(read, empty, "sess"), ["a1"]);
+  // The server cannot say this for the candidate.
+  assert.equal(readAnnouncement(announcement({ readHere: true })).readHere, undefined);
 });
 
 test("a broken store never hides an announcement", () => {

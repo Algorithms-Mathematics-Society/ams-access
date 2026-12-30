@@ -52,7 +52,7 @@ test("a pending announcement has one keyed slot on every screen", () => {
   // Required: no dismiss callback, so Escape never reaches it (escape-ownership.ts).
   assert.match(
     source,
-    /useFocusTrap<HTMLDivElement>\(\s*announcementActive && timeUpState === "idle"\s*\)/
+    /useFocusTrap<HTMLDivElement>\(\s*announcementActive && timeUpState === "idle",\s*undefined,\s*"window"\s*\)/
   );
 });
 
@@ -95,7 +95,6 @@ test("a pending announcement is not shown once the paper is over", () => {
       "pendingAnnouncement",
       "timeUpState",
       "acknowledgeCurrent",
-      "ackBusy",
       "announcementDialogRef",
       js
     )(
@@ -104,7 +103,6 @@ test("a pending announcement is not shown once the paper is over", () => {
       { uid: "a1" },
       timeUpState,
       () => {},
-      false,
       { current: null }
     );
   assert.equal(render("idle").type, "AnnouncementOverlay");

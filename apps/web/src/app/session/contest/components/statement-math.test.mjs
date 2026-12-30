@@ -14,6 +14,14 @@ const js = ts.transpileModule(readFileSync(new URL("./markdown.ts", import.meta.
 let mod;
 globalThis.window ??= globalThis;
 let sanitized = [];
+/** What the sanitiser is asked to do with each element, now and at the last cleaning. */
+let hooks = [];
+let lastHooks = [];
+const sanitiser = {
+  sanitize: (html) => ((lastHooks = [...hooks]), sanitized.push(html), html),
+  addHook: (at, hook) => hooks.push([at, hook]),
+  removeHook: (at, hook) => (hooks = hooks.filter((it) => it[0] !== at || it[1] !== hook)),
+};
 let katexLoads = 0;
 /** What `import("katex")` does; a test can make it fail or wait. */
 let katexFile = () => ({ __esModule: true, default: require("katex") });
@@ -21,8 +29,7 @@ let katexFile = () => ({ __esModule: true, default: require("katex") });
 function open() {
   mod = { exports: {} };
   new Function("require", "exports", js)((name) => {
-    if (name === "dompurify")
-      return { __esModule: true, default: { sanitize: (html) => (sanitized.push(html), html) } };
+    if (name === "dompurify") return { __esModule: true, default: sanitiser };
     if (name === "katex") {
       katexLoads++;
       return katexFile();
@@ -127,6 +134,26 @@ test("the sanitiser is the last step, after formulas, code and Copy buttons", ()
   const samples = enhanceSampleBlocks("<pre><code>1</code></pre>");
   assert.equal(sanitized.at(-1), samples);
   assert.match(samples, /<button[^>]*>Copy<\/button><pre><code>1<\/code><\/pre>/);
+});
+
+// With the real sanitiser: scripts/statement-html-verify.mjs.
+test("the last cleaning keeps the drawing of a root, and no other drawing", () => {
+  const html = enhanceSampleBlocks(parseDescription("$x \\le \\sqrt{n}$"));
+  const [root] = /<svg[\s\S]*?<\/svg>/.exec(html);
+  assert.match(root, /<path d="M/);
+  const [[at, look]] = lastHooks;
+  assert.equal(at, "uponSanitizeElement");
+  const stays = (outerHTML, localName = "svg") => {
+    let there = true;
+    look({ localName, outerHTML, remove: () => (there = false) });
+    return there;
+  };
+  assert.ok(stays(root));
+  assert.ok(stays("<p></p>", "p"));
+  assert.ok(!stays('<svg><path d="M0 0h9"></path></svg>'));
+  assert.ok(!stays(root.replace("<svg", '<svg onload="ran()"')));
+  // Other pages use the same sanitiser.
+  assert.deepEqual(hooks, []);
 });
 
 test("an attribute has what the author wrote, and no element", () => {

@@ -24,6 +24,7 @@ function nameOf(method, path) {
   if (path === `/contests/${CONTEST}/announcements`) return "announcements";
   if (path.startsWith(`/contests/${CONTEST}/announcements/`)) return "acknowledged";
   if (path === `/contests/${CONTEST}/reference-sheet`) return "reference";
+  if (path.startsWith(`/contests/${CONTEST}/docs-assistant`)) return "docs";
   if (path.startsWith(`/contests/${CONTEST}/problems/`)) return "problem";
   if (path === "/contests") return "contests";
   if (path === "/sessions" && method === "POST") return "entry";
@@ -50,6 +51,10 @@ export class ExamServer {
   #attempt = ATTEMPT;
   statementRevision = 1;
   statement = "Add the two numbers.";
+  /** The organizer's reference sheet, if the contest has one. */
+  sheet = null;
+  /** label -> its own statement. */
+  statements = {};
   /** label -> { source, language, client_revision } */
   drafts = {};
   /** Every backup that was sent, and whether it was taken. */
@@ -86,11 +91,11 @@ export class ExamServer {
   count(name) {
     return this.requests[name] ?? 0;
   }
-  announce(title) {
+  announce(title, body = "Please read this before you go on.") {
     this.announcements.push({
       uid: `announcement-${this.announcements.length + 1}`,
       title,
-      body: "Please read this before you go on.",
+      body,
       created_at: iso(this.now),
       acknowledged: false,
     });
@@ -153,6 +158,7 @@ export class ExamServer {
       is_practice: false,
       frozen: false,
       organization_name: "AMS",
+      ...(this.sheet && { reference_sheet: this.sheet }),
       problems: LABELS.map((label) => ({
         label,
         title: `Problem ${label}`,
@@ -172,7 +178,7 @@ export class ExamServer {
       language: "cpp",
       standard: "c++23",
       limits: { cpu_time_ms: 1000, wall_time_ms: 2000, memory_mb: 256 },
-      statement: { markdown: this.statement, sha256: "fixture", size_bytes: 80 },
+      statement: { markdown: this.statements[label] ?? this.statement, sha256: "fixture", size_bytes: 80 },
       starter: {
         source: `// starter of ${label}\nint main() {\n    return 0;\n}\n`,
         filename: "main.cpp",
@@ -242,6 +248,9 @@ export class ExamServer {
       case "acknowledged":
         this.announcements.find(({ uid }) => uid === path.split("/").at(-2)).acknowledged = true;
         return {};
+      case "docs":
+        if (method === "GET") return [];
+        return { exchange_uid: "docs-1", outcome: "answered", text: "See `std::sort`.", images: [] };
       case "incident":
         return {};
       case "submissions":

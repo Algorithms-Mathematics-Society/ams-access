@@ -6,6 +6,8 @@
  * - The look of a statement changes only on purpose: the HTML of the examples in
  *   the repo is compared with `statement-html.fixture.json`. After a wanted
  *   change run this with `--update` and read the difference.
+ * - The signs that the formula library draws (roots, long arrows, braces) are
+ *   there, and no other drawing is.
  * - Whatever a statement holds, the page gets no element and no attribute outside
  *   a short list: the inputs that once got through, and random ones. All of it
  *   also with an engine that writes `<` in an attribute as it is, as WebKit did
@@ -122,6 +124,64 @@ const KNOWN = [
   '![a](missing.png "$x$ <img src=/x onerror=ran()>")',
   '<img alt="<img src=/x onerror=ran()> $x$" src="graph.png">',
 ];
+/** Formulas with signs that are drawn, and how many drawings each has. */
+const DRAWN = [
+  ["\\sqrt{n}", 1],
+  ["\\sqrt[3]{n}", 1],
+  ["O(n\\sqrt{n})", 1],
+  ["\\sqrt{\\sqrt{\\frac{a}{b}}}", 2],
+  ["\\vec{v}", 1],
+  ["\\overrightarrow{AB}", 1],
+  ["\\xrightarrow{f}", 1],
+  ["\\widehat{abc}", 1],
+  ["\\widetilde{abc}", 1],
+  ["\\underbrace{a+b}_{k}", 3],
+  ["\\overbrace{a+b}^{k}", 3],
+  ["\\cancel{x}", 1],
+  ["\\xcancel{x}", 1],
+  ["\\left(\\begin{matrix}1\\\\2\\\\3\\\\4\\\\5\\\\6\\end{matrix}\\right)", 2],
+  ["\\phase{-78^\\circ}", 1],
+  ["\\frac{n}{2} + \\bar{x} + \\lfloor y \\rfloor", 0],
+];
+/** What an author could write to get a drawing of their own into the page. */
+const PATH = '<path d="M0 0h9v9H0z"/>';
+const OWN_DRAWINGS = [
+  `<svg viewBox="0 0 9 9">${PATH}</svg>`,
+  `<svg width="400em" height="1.08em" viewBox="0 0 400000 1080" preserveAspectRatio="xMinYMin slice">${PATH}</svg>`,
+  `<span class="katex"><span class="hide-tail"><svg width="99em" height="99em">${PATH}</svg></span></span>`,
+  `<svg onload=ran()>${PATH}</svg>`,
+  `<svg/onload=ran()><path d="M0 0" onclick="ran()"/>`,
+  `<svg><script>ran()</script>${PATH}</svg>`,
+  "<svg><style>*{display:none}</style></svg>",
+  "<svg><style><img src=/x onerror=ran()></style></svg>",
+  '<svg><use href="https://example.test/x.svg#a"/><use xlink:href="data:image/svg+xml,x#a"/></svg>',
+  "<svg><foreignObject><img src=/x onerror=ran()></foreignObject></svg>",
+  '<svg><image href="https://example.test/a.png"/><a xlink:href="javascript:ran()"><text>x</text></a></svg>',
+  '<svg><animate attributeName="href" values="javascript:ran()"/><set attributeName="onload" to="ran()"/></svg>',
+  `<svg><svg>${PATH}</svg></svg>`,
+  "<svg><path><path><line></svg>",
+  `<svg>${PATH}<p><img src=/x onerror=ran()></p>`,
+  "<svg></p><style><a title='</style><img src=/x onerror=ran()>'>",
+  "<math><mtext><table><mglyph><style><svg><path></style><img src=/x onerror=ran()>",
+  `<form><math><mtext></form><form><mglyph><svg>${PATH}</svg>`,
+  `${PATH}<line x1="0" y1="0" x2="100%" y2="100%" stroke-width="9em"/>`,
+  '<div d="M0 0" viewBox="0 0 1 1" preserveAspectRatio="none" x1="1" stroke-width="9">x</div>',
+  '<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xhtml"><x:script>ran()</x:script></svg>',
+  "<SVG ONLOAD=ran()><PATH D='M0 0'/></SVG>",
+  "&lt;svg onload=ran()&gt;",
+];
+/** The same from inside a formula. */
+const OWN_IN_FORMULA = [
+  ...OWN_DRAWINGS.flatMap((own) => [`\\text{${own}}`, own]),
+  "\\href{javascript:ran()}{x}",
+  "\\url{javascript:ran()}",
+  "\\includegraphics{https://example.test/a.png}",
+  "\\includegraphics[width=9em]{data:image/svg+xml,x}",
+  "\\htmlStyle{position:fixed}{x}",
+  "\\htmlClass{katex}{x}",
+  "\\htmlId{a}{x}",
+  "\\htmlData{a=b}{x}",
+];
 const PIECES = [
   ...[
     "text ",
@@ -145,6 +205,7 @@ const PIECES = [
   ...[
     "$x$",
     "$$y^2$$",
+    "$\\sqrt{x}$",
     "$\\text{<img src=x onerror=ran()>}$",
     "`c`",
     "`<img src=x onerror=ran()>`",
@@ -181,6 +242,8 @@ const PIECES = [
   ...[
     "<img src=/x onerror=ran()>",
     "<svg onload=ran()>",
+    '<svg><path d="M0 0">',
+    "</svg>",
     "<script>ran()</script>",
     "<iframe srcdoc='<script>ran()</script>'>",
   ],
@@ -268,14 +331,65 @@ try {
           },
         });
       });
+    const drawings = await page.evaluate(
+      ({ DRAWN, OWN_DRAWINGS, OWN_IN_FORMULA }) => {
+        const read = (html) => {
+          const template = document.createElement("template");
+          template.innerHTML = html;
+          return template.content;
+        };
+        const MARKS = "svg, path, line, use, image, style, script, foreignObject, [onload], [d]";
+        const marks = (html) => read(html).querySelectorAll(MARKS).length;
+        const root =
+          read(window.draw("$\\sqrt{n}$")).querySelector("svg")?.outerHTML ?? "<svg></svg>";
+        // A drawing of ours with something put into it is not ours any more.
+        const changed = [
+          root.replace("<svg", '<svg onload="ran()"'),
+          root.replace("</svg>", '<path d="M0 0h9"></path></svg>'),
+          root.replace("</svg>", "<script>ran()</script></svg>"),
+          root.replace(/ d="[^"]*"/, ' d="M0 0h9v9H0z"'),
+          root.replace(/width="[^"]*"/, 'width="9000em"'),
+          `<svg>${root}</svg>`,
+        ];
+        const own = [...OWN_DRAWINGS, ...changed];
+        return {
+          counted: DRAWN.map(([tex]) => {
+            const inline = read(window.draw(`x $${tex}$ y`));
+            return [tex, inline.querySelectorAll(".katex svg:has(> path[d], > line[x1])").length];
+          }),
+          display: marks(window.draw("$$\\sqrt{n}$$")),
+          beside: OWN_DRAWINGS.filter((it) => marks(window.draw(it))),
+          // One more root in the same statement: only that is there.
+          besideRoot: own.filter(
+            (it) => read(window.draw(`$\\sqrt{n}$\n\n${it}`)).querySelectorAll("svg").length !== 1
+          ),
+          inFormula: OWN_IN_FORMULA.filter((it) => marks(window.draw(`$${it}$ and $$${it}$$`))),
+          inCode: OWN_DRAWINGS.filter((it) => marks(window.draw(`\`${it}\``))),
+          // The last cleaning alone, as if the first had let them through.
+          last: own.filter((it) => marks(window.markdown.enhanceSampleBlocks(it))),
+        };
+      },
+      { DRAWN, OWN_DRAWINGS, OWN_IN_FORMULA }
+    );
+    assert.deepEqual(drawings.counted, DRAWN, "a sign of a formula is missing");
+    assert.equal(drawings.display, 2, "the root of a formula on a line of its own");
+    for (const where of ["beside", "besideRoot", "inFormula", "inCode", "last"])
+      assert.deepEqual(drawings[where], [], `a drawing of the author got through: ${where}`);
+
     const found = await page.evaluate(
       ({ KNOWN, PIECES, ALLOWED, PICTURE, runs }) => {
         const faults = [];
+        // The one drawing that the pieces have: a root.
+        const root = document.createElement("template");
+        root.innerHTML = window.draw("$\\sqrt{x}$");
+        const drawing = root.content.querySelector("svg").outerHTML;
         const look = (md, options) => {
           const html = window.draw(md, options);
           const template = document.createElement("template");
           template.innerHTML = html;
           const walk = (root) => {
+            for (const svg of root.querySelectorAll("svg"))
+              if (svg.outerHTML === drawing) svg.remove();
             for (const element of root.querySelectorAll("*")) {
               if (!ALLOWED.tags.includes(element.localName))
                 return `the element ${element.localName}`;
@@ -315,7 +429,7 @@ try {
     const where = older ? "an engine that writes < in attributes" : `${engine} as it is`;
     assert.deepEqual(found, [], `got through, ${where}`);
     assert.equal(await page.evaluate(() => window.scriptRan), undefined, `a script ran, ${where}`);
-    console.log(`OK     nothing outside the list gets through: ${where}`);
+    console.log(`OK     only the signs of formulas are drawn, nothing outside the list: ${where}`);
   }
 } finally {
   await browser.close();

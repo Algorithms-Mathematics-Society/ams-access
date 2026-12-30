@@ -1,8 +1,8 @@
 import {
   memo,
+  useLayoutEffect,
   useMemo,
-  type Dispatch,
-  type SetStateAction,
+  useRef,
   type MouseEvent as ReactMouseEvent,
   type Ref,
 } from "react";
@@ -25,7 +25,7 @@ export interface ProblemPaneProps {
   problemPaneWidth: number;
   availableProblemTabs: ProblemSectionKey[];
   activeProblemTab: ProblemSectionKey;
-  setProblemTab: Dispatch<SetStateAction<ProblemSectionKey>>;
+  setProblemTab: (tab: ProblemSectionKey) => void;
   questions: Question[];
   activeQ: number;
   problemBodyHtml: string;
@@ -62,6 +62,14 @@ export const ProblemPane = memo(function ProblemPane({
   // One object for one text: React builds the statement again for a new object.
   const statementHtml = useMemo(() => ({ __html: problemBodyHtml }), [problemBodyHtml]);
   const question = questions[activeQ];
+  // Every problem has its own place in this one box: a new one starts at its title, and
+  // one that was read before is where it was left.
+  const boxRef = useRef<HTMLDivElement>(null);
+  const placesRef = useRef(new Map<string, number>());
+  const questionId = question?.id ?? "";
+  useLayoutEffect(() => {
+    if (boxRef.current) boxRef.current.scrollTop = placesRef.current.get(questionId) ?? 0;
+  }, [questionId]);
   const marked = question ? markedQuestionIds.includes(question.id) : false;
   const hasPoints =
     typeof question?.points === "number" &&
@@ -86,7 +94,7 @@ export const ProblemPane = memo(function ProblemPane({
       width={`${problemPaneWidth}%`}
       style={{
         minWidth: "calc(var(--spacing-10) * 6 + var(--spacing-5))",
-        flexShrink: 0,
+        flexShrink: 1,
         minHeight: 0,
         borderRight: "var(--border-width) solid var(--color-border)",
         background: "var(--color-background-body)",
@@ -107,7 +115,12 @@ export const ProblemPane = memo(function ProblemPane({
           {activeQ + 1} of {questions.length}
         </Text>
       </HStack>
-      <StackItem size="fill" isScrollable>
+      <StackItem
+        ref={boxRef}
+        size="fill"
+        isScrollable
+        onScroll={(event) => placesRef.current.set(questionId, event.currentTarget.scrollTop)}
+      >
         <VStack
           as="article"
           gap={6}

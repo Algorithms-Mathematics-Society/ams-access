@@ -117,6 +117,9 @@ ${BAR_BUTTON}:not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true
  [data-contest-page] .contest-problem-limits .astryx-metadata-list-item { display:grid; grid-template-columns:1fr 1fr; align-items:baseline; gap:var(--spacing-3); }
 }
 [data-contest-page] .contest-terminal-panel { max-height:55%; }
+/* The camera stands above the reference, bottom left: room enough to scroll the end of a
+   page out from under it. */
+[data-camera-shown] .contest-reference-cover [role="region"] { padding-bottom:calc(var(--spacing-10) * 4 + var(--spacing-4)); }
 [data-contest-page] .contest-splitter:hover [data-split-bar] { background: var(--color-text-primary) !important; }
 [data-contest-page] .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 [data-contest-page] .pb-body { color:var(--color-text-secondary); font-size:var(--font-size-base); line-height:var(--text-body-leading,1.65); overflow-wrap:anywhere; }
@@ -156,6 +159,11 @@ ${BAR_BUTTON}:not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true
 [data-contest-page] .pb-body .katex { color:var(--color-text-primary); }
 [data-contest-page] .pb-body .katex-display { margin:var(--spacing-3) 0; overflow-x:auto; overflow-y:hidden; padding:var(--spacing-0-5) 0; }
 [data-contest-page] .pb-body .pb-math-error { color:var(--color-text-red); background:var(--color-background-red); }
+/* In one line the buttons keep their room, and a long title gives way: they lay over the
+   clock when the contest has a sheet of its own and the computer a battery. */
+@media(min-width:1001px) {
+ [data-contest-page] .contest-topbar-actions { min-width:max-content !important; }
+}
 @media${NARROW_ROOM} {
  [data-contest-page] .contest-body[data-editor-focus="true"] .contest-problem-pane { display:none; }
  [data-contest-page] .contest-topbar { flex-wrap:wrap; gap:var(--spacing-3); padding:var(--spacing-3) var(--spacing-4); }
@@ -169,12 +177,14 @@ ${BAR_BUTTON}:not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true
     question list instead of taking a row from everything below it. Each part has the
     height it needs: left alone, a grid gives a part that scrolls inside no height at all. */
  [data-contest-page] .contest-camera-region:not([data-team-lobby]) { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-auto-rows:max-content; align-content:start; overflow-y:auto !important; }
+ [data-contest-page] .contest-camera-region[data-reference-open]:not([data-team-lobby]) { overflow-y:hidden !important; }
  [data-contest-page] .contest-body { display:contents; }
  [data-contest-page] .contest-body > * { grid-column:1 / -1; }
  [data-contest-page] .contest-body > .contest-question-rail { grid-area:1 / 1; }
  [data-contest-page] .contest-question-rail { width:100% !important; min-width:0 !important; max-height:calc(var(--spacing-10) * 6); flex-shrink:0; padding-bottom:0 !important; }
  [data-contest-page] .contest-problem-pane { width:100% !important; min-width:0 !important; flex:none !important; min-height:calc(var(--spacing-10) * 8); max-height:none; max-width:none !important; overflow:visible; }
  [data-contest-page] .contest-splitter { display:none; }
+ [data-camera-shown] .contest-reference-cover [role="region"] { padding-bottom:0; }
  [data-contest-page] .contest-editor-output { flex:none !important; width:100%; height:calc(var(--spacing-10) * 19); min-height:calc(var(--spacing-10) * 15) !important; border-top:var(--border-width) solid var(--color-border); }
  [data-contest-page] .contest-camera-tile:not([data-lobby-preview]) { position:relative !important; left:auto !important; z-index:auto !important; grid-area:1 / 2; align-self:start; margin:var(--spacing-4); }
 }

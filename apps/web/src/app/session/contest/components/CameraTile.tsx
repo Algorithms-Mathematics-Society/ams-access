@@ -57,6 +57,24 @@ const MIC_UNAVAILABLE_TIP =
 // looking. The border tints so the tile matches what the screen says, and
 // the screen does the talking.
 
+/** Whether it is on screen. What lies under it leaves room for it only then. */
+export function cameraTileShown({
+  inLobby,
+  teamVoice,
+  cameraStream,
+  cameraError,
+  sidebarCollapsed,
+  cameraCollapsed,
+}: Pick<
+  CameraTileProps,
+  "inLobby" | "teamVoice" | "cameraStream" | "cameraError" | "sidebarCollapsed" | "cameraCollapsed"
+>): boolean {
+  return (
+    Boolean(teamVoice || cameraStream || cameraError) &&
+    (inLobby || !sidebarCollapsed || !cameraCollapsed)
+  );
+}
+
 export function CameraTile({
   inLobby = false,
   teamVoice = false,
@@ -121,11 +139,16 @@ export function CameraTile({
         zIndex: inLobby ? undefined : "var(--layer-camera)",
         gridArea: inLobby ? "preview" : undefined,
         alignSelf: inLobby ? "start" : undefined,
-        display:
-          (teamVoice || cameraStream || cameraError) &&
-          (inLobby || !sidebarCollapsed || !cameraCollapsed)
-            ? "flex"
-            : "none",
+        display: cameraTileShown({
+          inLobby,
+          teamVoice,
+          cameraStream,
+          cameraError,
+          sidebarCollapsed,
+          cameraCollapsed,
+        })
+          ? "flex"
+          : "none",
         background: "var(--color-background-card)",
         border: `var(--border-width) solid ${
           (cameraEnabled && PRESENCE_BORDER[presenceStatus]) || "var(--color-border)"
