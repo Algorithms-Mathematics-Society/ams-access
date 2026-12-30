@@ -4942,19 +4942,19 @@ export default function ContestPageClient() {
   }, [cameraError, cameraStream, contestId, sessionId]);
 
   // The same while another camera gives the picture in place of the chosen one.
+  const standInRef = useRef<ReturnType<typeof createStandInNote> | null>(null);
   useEffect(() => {
     if (!sessionId) return;
     const note = createStandInNote({
       staff: staffEvents,
-      now: () => eventClock().ms,
-      everyMs: PRESENCE_SAMPLE_MS,
       contestId,
+      standIn: () => cameraSession.standIn(),
+      scanned: () => scannedCamera(ownStorage()?.getItem(RESUME_SETUP_KEY) ?? null, sessionId),
     });
+    standInRef.current = note;
     const id = setInterval(() => {
       // Without any picture the loop above tells it.
-      if (sittingOverRef.current || cameraSession.status() !== "live") return;
-      const scanned = scannedCamera(ownStorage()?.getItem(RESUME_SETUP_KEY) ?? null, sessionId);
-      note(cameraSession.standIn(), scanned);
+      if (!sittingOverRef.current && cameraSession.status() === "live") note.look();
     }, PRESENCE_SAMPLE_MS);
     return () => clearInterval(id);
   }, [contestId, sessionId]);
@@ -5175,7 +5175,7 @@ export default function ContestPageClient() {
           if (!sittingOverRef.current) {
             const live = isTrackDelivering(cameraStream?.getVideoTracks()[0]);
             const answers = live && isVideoRendering(video) && picturesCome(video);
-            if (answers) staffEvents.good("camera");
+            if (answers) staffEvents.good("camera", standInRef.current?.gone());
             else staffEvents.bad("camera", "stopped_answering");
           }
           // Side by side: the face check keeps its rhythm on a slow computer,

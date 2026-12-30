@@ -206,8 +206,9 @@ export function createStaffEvents(deps: {
     });
   }
 
-  /** The check looked and got an answer, whatever the answer was. */
-  function good(name: string): void {
+  /** The check looked and got an answer, whatever the answer was. `stillBad`: it
+   * ran, but what staff read of it, or soon will, is not over. */
+  function good(name: string, stillBad = false): void {
     const check = checks.get(name);
     if (!check) return;
     const now = deps.now().ms;
@@ -216,6 +217,7 @@ export function createStaffEvents(deps: {
       check.ranMs += Math.max(0, Math.min(now - from, 3 * check.everyMs));
     }
     check.goodAt = now;
+    if (stillBad) return;
     check.fails = 0;
     const key = idOf("check_unavailable", name);
     const episode = open.get(key);
@@ -242,8 +244,15 @@ export function createStaffEvents(deps: {
     return last.askedAt - last.at >= FAILING_MS / 2 && last.at >= since - FAILING_MS;
   }
 
-  /** The check could not look. `certain`: no need to wait whether it recovers. */
-  function bad(name: string, reason: string, evidence: Evidence = {}, certain = false): void {
+  /** The check could not look. `certain`: no need to wait whether it recovers.
+   * `text`: where its usual sentences would not be true. */
+  function bad(
+    name: string,
+    reason: string,
+    evidence: Evidence = {},
+    certain = false,
+    text?: Pick<Sighting, "sentence" | "ended">
+  ): void {
     const check = checks.get(name);
     if (!check) return;
     const now = deps.now().ms;
@@ -259,6 +268,7 @@ export function createStaffEvents(deps: {
       sentence:
         reason === "switched_off" ? SWITCHED_OFF : (CHECK_SENTENCE[name] ?? "A check did not run."),
       ended: name === "camera" ? "The camera gives a picture again." : "The check runs again.",
+      ...text,
       evidence: { ...evidence, check: name, reason },
       since: check.failingSince,
       everyMs: check.everyMs,
