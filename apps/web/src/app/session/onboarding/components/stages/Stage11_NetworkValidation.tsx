@@ -26,7 +26,7 @@ export function Stage11_NetworkValidation({
 }: {
   onPass(): void;
   onWarn?(detail?: string): void;
-  /** Staff permitted that the clock of this computer is wrong. */
+  /** No launch stops for a wrong clock: practice, or it is permitted. */
   clockAllowed?: boolean;
 }) {
   const [latency, setLatency] = useState<number | null>(null);

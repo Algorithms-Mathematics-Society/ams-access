@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { readinessAction } from "./readiness-action.ts";
+import { clockMayBeWrong, readinessAction } from "./readiness-action.ts";
 import { effectiveReadinessPolicy } from "./effective-policy.ts";
 
 const requirement = (overrides = {}) => ({
@@ -73,6 +73,31 @@ test("practice without a contest receives the platform baseline policy", () => {
   assert.equal(practice?.profile, "strict_contest");
   assert.ok(practice?.checks.some((check) => check.kind === "external_display"));
   assert.ok(practice?.checks.some((check) => check.kind === "camera"));
+});
+
+test("a wrong clock stops setup only where the launch would stop for it", () => {
+  const clock = { check_kind: "clock_integrity", expires_at_ms: 2_000, issued_by: "organizer" };
+  for (const platform of ["windows_no_firewall", "macos", "linux"]) {
+    const passes = (dryRun, overrides = []) =>
+      clockMayBeWrong(
+        dryRun,
+        effectiveReadinessPolicy({
+          dryRun,
+          nativeAvailable: true,
+          platform,
+          hasContest: !dryRun,
+          lockdown: null,
+          overrides,
+          nowMs: 1_000,
+        })
+      );
+    assert.equal(passes(true), true, "practice has no launch, and nobody who can permit it");
+    assert.equal(passes(false), false);
+    assert.equal(passes(false, [clock]), true, "permitted for this student");
+  }
+  const advisory = policy(requirement({ kind: "clock_integrity", severity: "warning" }));
+  assert.equal(clockMayBeWrong(false, advisory), true, "a contest that only warns");
+  assert.equal(clockMayBeWrong(false, null), false, "not known yet");
 });
 
 test("native practice waits for platform while browser practice can use baseline", () => {

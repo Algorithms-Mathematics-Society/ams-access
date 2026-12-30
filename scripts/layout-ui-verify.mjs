@@ -137,7 +137,7 @@ const inView = (page, what, selector, pixels) =>
   );
 
 /** A step of setup on Windows that tells about a setting, and how to go on. */
-async function told(browser, theme, stage, title) {
+async function told(browser, theme, setup, stage, title) {
   const windows = () => {
     Object.defineProperty(navigator, "platform", { value: "Win32" });
     // The words of packages/core-rs/src/exam/mod.rs.
@@ -158,10 +158,18 @@ async function told(browser, theme, stage, title) {
       event: { listen: async () => () => {} },
       window: { getCurrentWindow: () => null, availableMonitors: async () => [] },
     };
+    // The server lets the student begin the setup of a contest.
+    const fixtures = window.fetch;
+    window.fetch = (input, init = {}) => {
+      const { pathname } = new URL(input.url ?? input, location.href);
+      if (init.method !== "POST" || !pathname.endsWith("/participant/sessions"))
+        return fixtures(input, init);
+      const { contest_uid, entry_attempt_id } = JSON.parse(init.body);
+      const session = { uid: "p0-session", status: "pending", contest_uid, entry_attempt_id };
+      return Promise.resolve(Response.json(session));
+    };
   };
-  const page = await openPage(browser, theme, "/session/onboarding/?mode=dry-run", {
-    before: windows,
-  });
+  const page = await openPage(browser, theme, `/session/onboarding/?${setup}`, { before: windows });
   await page.getByRole("button", { name: "Begin setup", exact: true }).waitFor();
   await showStage(page, stage);
   await text(page, title);
@@ -187,9 +195,10 @@ const SCENES = {
     return { page, check: () => inView(page, "the camera picture", picture, 10) };
   },
   "Remote Desktop is on, in setup": (browser, theme) =>
-    told(browser, theme, 5, "Switch off Remote Desktop"),
+    told(browser, theme, "mode=dry-run", 5, "Switch off Remote Desktop"),
+  // Practice passes over it: no launch stops for it there.
   "a wrong clock, in setup": (browser, theme) =>
-    told(browser, theme, 10, "The clock of this computer is wrong"),
+    told(browser, theme, "contestId=p0-contest", 10, "The clock of this computer is wrong"),
   "an update is needed": async (browser, theme) => {
     const page = await openPage(browser, theme, "/login/", {
       fixtures: [

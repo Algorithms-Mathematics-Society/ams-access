@@ -70,7 +70,7 @@ import { exitToHome } from "@/lib/exit-to-home";
 import { releaseDeviceControls } from "@/lib/release-device-controls";
 import { hasPendingFullscreenWork } from "./components/stages/fullscreen-lifecycle";
 import { contestPolicy, effectiveReadinessPolicy } from "./effective-policy";
-import { readinessAction } from "./readiness-action";
+import { clockMayBeWrong, readinessAction } from "./readiness-action";
 import {
   readinessBlockKinds,
   readinessBlockMessage,
@@ -684,7 +684,6 @@ export default function OnboardingPage() {
   const externalDisplayOverride = permitted("external_display");
   const cameraOverride = permitted("camera");
   const programsOverride = permitted("restricted_apps", "remote_server");
-  const clockOverride = permitted("clock_integrity");
   const effectivePolicy = useMemo(
     () =>
       effectiveReadinessPolicy({
@@ -2160,7 +2159,7 @@ export default function OnboardingPage() {
                             <Stage11_NetworkValidation
                               onPass={advancePass}
                               onWarn={advanceWarn}
-                              clockAllowed={clockOverride}
+                              clockAllowed={clockMayBeWrong(dryRun, effectivePolicy)}
                             />
                           )}
                           {reviewOnScreen && (
