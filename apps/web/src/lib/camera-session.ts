@@ -154,8 +154,9 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
   let preferredDeviceId: string | null | undefined;
   /** The name of the chosen camera, which it keeps at another port. */
   let preferredName: string | null = null;
-  /** Another camera is open because the chosen one was gone. */
-  let standIn: { sameName: boolean } | null = null;
+  /** Another camera is open because the chosen one was gone. `id`: the one that
+   * was asked for, null when it was any. */
+  let standIn: { id: string | null; sameName: boolean } | null = null;
   let chosenEndedAt = -Infinity;
   /** The way back to the chosen one. */
   let returnTimer: ReturnType<typeof setTimeout> | null = null;
@@ -260,7 +261,8 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
     const id = preferred();
     return id ? chosenCamera(deps.mediaDevices!, { id, name: preferredName }) : null;
   };
-  const videoId = () => videoTrack?.getSettings?.().deviceId ?? null;
+  // Not every picture says its camera. Then it is the one that was asked for.
+  const videoId = () => videoTrack?.getSettings?.().deviceId ?? standIn?.id ?? null;
 
   /** While another camera stands in: is the chosen one back, and does it stay? */
   async function considerReturn(): Promise<void> {
@@ -301,7 +303,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       try {
         const stream = await askForVideo(found.id);
         // The student can have picked another one meanwhile: that is the chosen one.
-        if (!isStale()) standIn = found.sameName ? { sameName: true } : null;
+        if (!isStale()) standIn = found.sameName ? found : null;
         return stream;
       } catch (error) {
         if (isStale()) throw error;
@@ -464,7 +466,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
         if (!other) throw error;
         const wait = other.sameName ? 0 : chosenEndedAt + CHOSEN_RETURNS_MS - performance.now();
         if (wait <= 0) {
-          standIn = { sameName: other.sameName };
+          standIn = { id: other.id, sameName: other.sameName };
           const stream = await askForVideo(other.id);
           if (!other.hidden || isStale()) return stream;
           // The names are known now: the same webcam may be another one.
@@ -473,7 +475,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
           if (!named?.sameName || named.id === opened?.getSettings().deviceId) return stream;
           stream.getTracks().forEach((track) => track.stop());
           if (isStale()) throw new Error("Camera selection changed");
-          standIn = { sameName: true };
+          standIn = named;
           return askForVideo(named.id);
         }
         await Promise.race([changed, new Promise((resolve) => setTimeout(resolve, wait))]);
@@ -616,7 +618,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
     },
 
     standIn() {
-      return standIn && videoTrack ? { id: videoId(), ...standIn } : null;
+      return standIn && videoTrack ? { id: videoId(), sameName: standIn.sameName } : null;
     },
 
     async setPreferredVideoDevice(deviceId) {

@@ -1130,7 +1130,7 @@ function computer(cameras, choice) {
       const track = Object.assign(makeTrack("video"), {
         id: found.id,
         label: found.label,
-        getSettings: () => ({ deviceId: found.id }),
+        getSettings: () => (w.nameless ? {} : { deviceId: found.id }),
       });
       w.tracks.push((w.open = track));
       return granted(track);
@@ -1211,9 +1211,9 @@ test("another webcam is taken only when the chosen one stays away for some secon
 });
 
 /** The chosen webcam was pulled out, and the built-in camera stands in. */
-async function pulledOut(t) {
+async function pulledOut(t, more) {
   const pass = mockTime(t);
-  const w = computer([BUILT_IN, PORT1], "port-1");
+  const w = Object.assign(computer([BUILT_IN, PORT1], "port-1"), more);
   const ask = w.mediaDevices.getUserMedia;
   w.most = 0;
   w.mediaDevices.getUserMedia = async (constraints) => {
@@ -1346,6 +1346,28 @@ test("a late answer of the way back does not mark the camera the student picked"
     assert.equal(w.now(), "built-in");
     assert.equal(w.session.standIn(), null, "it is the chosen one now");
     assert.equal(w.live(), 1);
+    t.mock.reset();
+    t.mock.timers.reset();
+  }
+});
+
+test("a picture that does not say its camera brings the chosen webcam back only once", async (t) => {
+  for (const back of [PORT1, PORT2]) {
+    const w = await pulledOut(t, { nameless: true });
+    assert.deepEqual(w.session.standIn(), { id: null, sameName: false });
+    w.plug([BUILT_IN, back]);
+    await w.wait(3000);
+    assert.equal(w.open.id, back.id);
+    assert.deepEqual(
+      w.session.standIn(),
+      back === PORT1 ? null : { id: "port-2", sameName: true }
+    );
+    const asked = w.asked.length;
+    for (let i = 0; i < 3; i++) {
+      w.plug([BUILT_IN, back]);
+      await w.wait(120_000);
+    }
+    assert.equal(w.asked.length, asked);
     t.mock.reset();
     t.mock.timers.reset();
   }

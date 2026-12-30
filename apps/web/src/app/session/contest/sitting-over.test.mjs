@@ -1347,6 +1347,8 @@ test("another camera in place of the chosen one: the same report as of a lost on
   assert.deepEqual(during(600, other), []);
   storage = null;
   assert.equal(during(600, other).length, 1, "no scan to compare with");
+  during(10);
+  assert.equal(during(600, { id: null, sameName: false }).length, 1, "nobody knows which one");
   sittingOverRef.current = true;
   assert.deepEqual(during(600), []);
   cleanup();

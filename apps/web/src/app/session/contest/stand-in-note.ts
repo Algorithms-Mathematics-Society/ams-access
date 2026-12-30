@@ -21,7 +21,7 @@ export function createStandInNote(deps: {
   let told: string | null = null;
   return (standIn: { id: string | null; sameName: boolean } | null, scanned: string | null) => {
     // The face scan was made with this one: nothing was lost since then.
-    if (!standIn || standIn.id === scanned) {
+    if (!standIn || (scanned !== null && standIn.id === scanned)) {
       since = told = null;
       staff.clear(KIND, SUBJECT);
       return;
