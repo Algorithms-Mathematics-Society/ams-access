@@ -4,7 +4,7 @@ import { roomSource } from "./room-source.mjs";
 // session. The detectors are lifted out of client.tsx and run unmodified in
 // the receipt's state.
 // C-05: while the sitting is on, one incident makes one server-bound record.
-import { cameraChangeSentence, usedCamera } from "./camera-change.ts";
+import { createStandInNote } from "./stand-in-note.ts";
 import { RESUME_SETUP_KEY, scannedCamera } from "../onboarding/resume-setup.ts";
 import test from "node:test";
 import {
@@ -1278,44 +1278,72 @@ test("let in with a waiver for what only the exam sees: nobody is stopped", asyn
   assert.deepEqual([h.shown, h.posted], [["TeamViewer"], ["blocked_app_started"]]);
 });
 
-test("staff read once that the camera is another one, whoever changed it", () => {
-  const scope = {
-    cameraStream: null,
-    sessionId: null,
+test("another camera in place of the chosen one: the same report as of a lost one, no more", () => {
+  let now = 1_800_000_000_000;
+  let standIn = null;
+  let status = "live";
+  let look;
+  const sittingOverRef = { current: false };
+  const keep = (cameraId) =>
+    memory({ [RESUME_SETUP_KEY]: JSON.stringify({ sessionId: "session-1", cameraId }) });
+  let storage = keep("usb");
+  const told = [];
+  const staffEvents = createStaffEvents({
+    now: () => ({ ms: now, clock: "server" }),
+    ready: () => true,
+    checks: { camera: 5_000 },
+    record: ({ kind, severity, sentence, evidence }) =>
+      told.push([kind, severity, evidence.state, evidence.reason, evidence.seconds, sentence]),
+  });
+  const cleanup = runEffect("createStandInNote(", {
+    sessionId: "session-1",
     contestId: "contest-1",
-    sittingOverRef: { current: false },
-    usedCameraRef: { current: null },
-    usedCamera,
-    cameraChangeSentence,
+    sittingOverRef,
+    createStandInNote,
     scannedCamera,
     RESUME_SETUP_KEY,
-    ownStorage: () =>
-      memory({ [RESUME_SETUP_KEY]: JSON.stringify({ sessionId: "session-1", cameraId: "scan" }) }),
-  };
-  const told = [];
-  scope.staffEvents = {
-    single: (kind, severity, sentence) => told.push([kind, severity, sentence]),
-  };
-  const use = (id, label, more = {}) => {
-    const track = { label, getSettings: () => ({ deviceId: id }) };
-    Object.assign(scope, { cameraStream: { getVideoTracks: () => [track] } }, more);
-    runEffect("cameraChangeSentence(", scope);
+    PRESENCE_SAMPLE_MS: 5_000,
+    staffEvents,
+    eventClock: () => ({ ms: now }),
+    ownStorage: () => storage,
+    cameraSession: { status: () => status, standIn: () => standIn },
+    setInterval: (fn) => ((look = fn), 1),
+    clearInterval() {},
+  });
+  const during = (seconds, camera = null) => {
+    standIn = camera;
+    for (let left = seconds; left > 0; left -= 5, now += 5_000) look();
     return told.splice(0);
   };
-  assert.deepEqual(use("scan", "USB"), [], "no session yet: nothing is told, nothing is lost");
-  const [[kind, severity, sentence]] = use("port-1", "USB", { sessionId: "session-1" });
-  assert.deepEqual([kind, severity], ["device_changed", "info"]);
-  assert.match(sentence, /another camera than the face scan, or the same one at another USB port/);
-  assert.deepEqual(use("port-1", "USB"), [], "the same one again");
-  assert.match(use("port-2", "USB")[0][2], /^The camera is connected at another USB port now/);
-  assert.match(use("built-in", "Integrated")[0][2], /^The exam uses another camera now/);
-  scope.sittingOverRef.current = true;
-  assert.deepEqual(use("port-1", "USB"), []);
-  // Another sitting, or no scan: the first camera is no change.
-  scope.sittingOverRef.current = false;
-  scope.usedCameraRef.current = null;
-  assert.deepEqual(use("port-1", "USB", { sessionId: "session-2" }), []);
-  scope.usedCameraRef.current = null;
-  scope.ownStorage = () => null;
-  assert.deepEqual(use("built-in", "Integrated", { sessionId: "session-1" }), []);
+  const other = { id: "built-in", sameName: false };
+  const twin = { id: "port-2", sameName: true };
+  const START = ["check_unavailable", "info", "start", "device_missing", undefined];
+  const end = (seconds) => ["check_unavailable", "info", "end", "device_missing", seconds];
+  const OVER = "The chosen camera, or one with the same name, is in use again.";
+
+  assert.deepEqual(during(600), []);
+  assert.deepEqual(during(30, other), [], "a replug by hand is not told, as before");
+  assert.deepEqual(during(60), []);
+  assert.deepEqual(during(600, other), [
+    [...START, "The chosen camera was gone. Another camera is in use."],
+  ]);
+  assert.deepEqual(during(10), [[...end(595), OVER]]);
+  // The same name: said once, however long it is in use.
+  assert.deepEqual(during(3600, twin), [
+    [...START, "The chosen camera was gone. A camera with the same name is in use."],
+    [...end(30), OVER],
+  ]);
+  // Without any picture the report of the lost camera is the one.
+  during(5);
+  status = "lost";
+  assert.deepEqual(during(600, other), []);
+  status = "live";
+  // The face scan was made with it.
+  storage = keep("built-in");
+  assert.deepEqual(during(600, other), []);
+  storage = null;
+  assert.equal(during(600, other).length, 1, "no scan to compare with");
+  sittingOverRef.current = true;
+  assert.deepEqual(during(600), []);
+  cleanup();
 });

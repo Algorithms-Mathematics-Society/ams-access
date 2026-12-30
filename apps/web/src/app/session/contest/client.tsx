@@ -203,7 +203,7 @@ import { escapeReachesPage, watchDialogEscape } from "./escape-ownership";
 import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay";
 import { FooterTrustStrip as FooterTrustStripView } from "./components/FooterTrustStrip";
 import { RESUME_SETUP_KEY, scannedCamera } from "../onboarding/resume-setup";
-import { cameraChangeSentence, usedCamera, type UsedCamera } from "./camera-change";
+import { createStandInNote } from "./stand-in-note";
 import { footerCameraStatus, WITHOUT_CAMERA_LABEL } from "./camera-status";
 import { createFocusLeave, type NativeWord } from "./focus-leave";
 import {
@@ -1165,8 +1165,6 @@ export default function ContestPageClient() {
   }, []);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
-  /** The camera staff know of. */
-  const usedCameraRef = useRef<UsedCamera | null>(null);
   // Set once the exam is over: no retry or reconnect may reopen the camera.
   const cameraClosedRef = useRef(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -4939,17 +4937,23 @@ export default function ContestPageClient() {
     return () => clearInterval(id);
   }, [cameraError, cameraStream, contestId, sessionId]);
 
-  // Another camera than before, in the room or since the face scan: by the
-  // candidate's choice, or because the one in use was pulled out.
+  // The same while another camera gives the picture in place of the chosen one.
   useEffect(() => {
-    const camera = usedCamera(cameraStream?.getVideoTracks()[0]);
-    if (!camera || !sessionId || sittingOverRef.current) return;
-    const scanned = scannedCamera(ownStorage()?.getItem(RESUME_SETUP_KEY) ?? null, sessionId);
-    const before = usedCameraRef.current ?? (scanned ? { id: scanned, label: null } : null);
-    usedCameraRef.current = camera;
-    const sentence = cameraChangeSentence(before, camera);
-    if (sentence) staffEvents.single("device_changed", "info", sentence, { contest_id: contestId });
-  }, [cameraStream, contestId, sessionId]);
+    if (!sessionId) return;
+    const note = createStandInNote({
+      staff: staffEvents,
+      now: () => eventClock().ms,
+      everyMs: PRESENCE_SAMPLE_MS,
+      contestId,
+    });
+    const id = setInterval(() => {
+      // Without any picture the loop above tells it.
+      if (sittingOverRef.current || cameraSession.status() !== "live") return;
+      const scanned = scannedCamera(ownStorage()?.getItem(RESUME_SETUP_KEY) ?? null, sessionId);
+      note(cameraSession.standIn(), scanned);
+    }, PRESENCE_SAMPLE_MS);
+    return () => clearInterval(id);
+  }, [contestId, sessionId]);
 
   const faceHoldRef = useRef<DetectorHold<PresenceDetector> | null>(null);
   faceHoldRef.current ??= createDetectorHold(loadPresenceDetector, letGo);
