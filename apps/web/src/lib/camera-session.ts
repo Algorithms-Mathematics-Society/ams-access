@@ -292,6 +292,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
     const before = standIn;
     const beforeId = videoId();
     const [opened, openedVideo] = [generation, videoGeneration];
+    const isStale = () => opened !== generation || openedVideo !== videoGeneration;
     returns += 1;
     returnedAt = performance.now();
     stopVideo(videoTrack);
@@ -299,10 +300,11 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
     const open = async () => {
       try {
         const stream = await askForVideo(found.id);
-        standIn = found.sameName ? { sameName: true } : null;
+        // The student can have picked another one meanwhile: that is the chosen one.
+        if (!isStale()) standIn = found.sameName ? { sameName: true } : null;
         return stream;
       } catch (error) {
-        if (opened !== generation || openedVideo !== videoGeneration) throw error;
+        if (isStale()) throw error;
         failedReturn = found.id;
         standIn = before;
         return askForVideo(beforeId);

@@ -1326,6 +1326,31 @@ test("the way back ends with the exam and with a new choice", async (t) => {
   }
 });
 
+test("a late answer of the way back does not mark the camera the student picked", async (t) => {
+  for (const twin of [false, true]) {
+    const w = await pulledOut(t);
+    const back = twin ? PORT2 : PORT1;
+    const ask = w.mediaDevices.getUserMedia;
+    const late = deferred();
+    w.mediaDevices.getUserMedia = async (constraints) => {
+      const stream = await ask(constraints);
+      if (constraints.video.deviceId?.exact === back.id) await late.promise;
+      return stream;
+    };
+    w.plug([BUILT_IN, back]);
+    await w.wait(2500);
+    assert.equal(w.asked.at(-1), back.id, "the way back waits for its answer");
+    await w.session.setPreferredVideoDevice("built-in");
+    late.resolve();
+    await settled();
+    assert.equal(w.now(), "built-in");
+    assert.equal(w.session.standIn(), null, "it is the chosen one now");
+    assert.equal(w.live(), 1);
+    t.mock.reset();
+    t.mock.timers.reset();
+  }
+});
+
 test("of several webcams with the name of the chosen one nobody knows the right one", async (t) => {
   const w = await pulledOut(t);
   w.plug([BUILT_IN, PORT2, { id: "port-3", label: LOGI }]);
