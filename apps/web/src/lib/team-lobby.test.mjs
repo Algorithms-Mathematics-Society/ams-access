@@ -943,32 +943,6 @@ test("vote projection retains only bounded authoritative fields and remains opti
     assert.equal(parseTeamLobby(b).submission, undefined);
   }
 });
-test("approval during ordinary poll gives feedback without queuing a mutation", async () => {
-  let state, release;
-  const calls = [];
-  const controller = createTeamLobbyController({
-    apiBase: "https://example.test",
-    contestUid: "contest",
-    headers: () => ({}),
-    hidden: () => false,
-    onState: (s) => (state = s),
-    request: async (url, init) => {
-      calls.push({ url, init });
-      if (calls.length > 1) await new Promise((r) => (release = r));
-      return Response.json(votingBoard());
-    },
-  });
-  await flush();
-  controller.refresh();
-  controller.approve(1);
-  assert.equal(calls.length, 2);
-  assert.match(state.error, /status is updating/);
-  release();
-  await flush();
-  assert.equal(calls.length, 2);
-  controller.stop();
-});
-
 test("integration metadata preserves substitutions and separates suite verdict", async () => {
   const { parseTeamVote } = await import("./team-vote.ts");
   const input = {
@@ -1272,37 +1246,6 @@ test("an offline claim never shows raw fetch text and leaves the board authorita
   );
   assert.equal(calls, 2);
   controller.stop();
-});
-
-test("claim, release and Ready during an in-flight poll give feedback and send nothing", async () => {
-  for (const [name, make, act] of [
-    ["claim", board, (c) => c.claim("1")],
-    ["release", readinessBoard, (c) => c.release()],
-    ["ready", readinessBoard, (c) => c.ready()],
-  ]) {
-    let release;
-    const calls = [];
-    const { box, controller } = lobby(async (url, init) => {
-      calls.push(init.method);
-      if (calls.length === 2) await new Promise((r) => (release = r));
-      return Response.json(make());
-    });
-    await flush();
-    controller.refresh();
-    act(controller);
-    assert.deepEqual(calls, ["GET", "GET"], `${name} must not race the poll`);
-    assert.equal(box.state.pending, false);
-    assert.equal(
-      box.state.error,
-      "Team status is updating. Try again in a moment.",
-      `${name} click is acknowledged, not silently dropped`
-    );
-    release();
-    await flush();
-    await flush();
-    assert.deepEqual(calls, ["GET", "GET"], `${name} is not replayed later`);
-    controller.stop();
-  }
 });
 
 test("parts locking while a claim is in flight settles on the locked board with one POST", async () => {
@@ -1760,4 +1703,173 @@ test("the slow question of many computers is spread", async () => {
       { random: () => draw }
     );
   assert.deepEqual(delays, [15_000, 19_995]);
+});
+
+/** Holds back the lobby's own question number 2 and lets the test press meanwhile. */
+async function pressDuringPoll(first, press, { second = first, before, options } = {}, body) {
+  let answer;
+  await onClock(
+    (n) => {
+      if (n === 1) return Response.json(first());
+      if (n === 2) return new Promise((done) => (answer = done));
+      return Response.json(second());
+    },
+    async (world) => {
+      await world.wait(3000);
+      assert.equal(world.calls.length, 2);
+      press(world.controller, world);
+      assert.equal(world.calls.length, 2, "the press does not race the question");
+      await before?.(world);
+      answer(second instanceof Response ? second : Response.json(second()));
+      await world.settle();
+      await body({ ...world, sent: world.calls.filter((c) => c.method !== "GET") });
+    },
+    options
+  );
+}
+
+test("a press while the lobby asks is shown at once and sent once after the answer", async () => {
+  const done = () => votingBoard(1, true);
+  for (const [make, press, method, url, sentBody] of [
+    [board, (c) => c.claim("1"), "POST", "/team/claim", '{"part_label":"1"}'],
+    [readinessBoard, (c) => c.release(), "POST", "/team/release", undefined],
+    [readinessBoard, (c) => c.ready(), "POST", "/team/ready", undefined],
+    [votingBoard, (c) => c.approve(1), "POST", "/team/vote", '{"revision":1}'],
+    [done, (c) => c.withdraw(1), "DELETE", "/team/vote?revision=1", undefined],
+  ])
+    await pressDuringPoll(
+      make,
+      (controller, { last }) => {
+        press(controller);
+        assert.equal(last().pending, true);
+        assert.equal(last().error, null);
+        press(controller);
+      },
+      {},
+      ({ sent, last }) => {
+        assert.equal(sent.length, 1, url);
+        assert.equal(sent[0].method, method);
+        assert.ok(sent[0].url.endsWith(url), sent[0].url);
+        assert.equal(sent[0].body, sentBody);
+        assert.equal(last().pending, false);
+      }
+    );
+});
+
+test("a remembered press is not sent when it no longer fits what the student saw", async () => {
+  const edit = (make, change) => () => {
+    const b = make();
+    change(b);
+    return b;
+  };
+  const claim = (c) => c.claim("1");
+  for (const [name, first, press, second, says] of [
+    [
+      "taken meanwhile",
+      board,
+      claim,
+      edit(board, (b) => (b.parts[0].holder = "Ravi")),
+      "part '1' is already held by another member",
+    ],
+    [
+      "locked meanwhile",
+      board,
+      claim,
+      edit(board, (b) => ((b.phase.name = "locked"), (b.allocation.locked = true))),
+      null,
+    ],
+    [
+      "the selection time is over",
+      board,
+      claim,
+      edit(board, (b) => (b.server_time = "2026-01-01T00:03:00Z")),
+      null,
+    ],
+    [
+      "another part than the one to lock in",
+      readinessBoard,
+      (c) => c.ready(),
+      edit(readinessBoard, (b) => (b.members.find((m) => m.is_me).part_label = "9")),
+      null,
+    ],
+    [
+      "a new revision",
+      votingBoard,
+      (c) => c.approve(1),
+      () => votingBoard(2),
+      "The team revision or approval changed. Review the updated count before approving again.",
+    ],
+    ["already approved", votingBoard, (c) => c.approve(1), () => votingBoard(1, true), null],
+  ])
+    await pressDuringPoll(first, press, { second }, ({ sent, last }) => {
+      assert.deepEqual(sent, [], name);
+      assert.equal(last().pending, false, name);
+      assert.equal(last().error, says, name);
+    });
+});
+
+test("a remembered press is dropped after leaving, a failed question or a long wait", async () => {
+  const claim = (c) => c.claim("1");
+  await pressDuringPoll(board, claim, { before: ({ controller }) => controller.stop() }, (w) =>
+    assert.deepEqual(w.sent, [])
+  );
+  // The computer slept with the question on its way.
+  let wall = 0;
+  await pressDuringPoll(
+    board,
+    claim,
+    { before: () => (wall = 60_000), options: { wallNow: () => wall } },
+    ({ sent, last }) => {
+      assert.deepEqual(sent, []);
+      assert.equal(last().pending, false);
+      assert.match(last().error, /Try again in a moment/);
+    }
+  );
+  for (const [status, detail] of [
+    [503, "busy"],
+    [401, "invalid or expired token"],
+    [403, "you are not on a team in this round"],
+    [403, "this token is for another contest"],
+    [404, "teams have not been published yet"],
+  ]) {
+    let good = false;
+    await onClock(
+      (n) => {
+        if (n === 1 || good) return Response.json(board());
+        return new Promise((done) =>
+          setImmediate(() => setImmediate(() => done(Response.json({ detail }, { status }))))
+        );
+      },
+      async ({ controller, calls, last, settle, wait }) => {
+        controller.refresh();
+        controller.claim("1");
+        assert.equal(last().pending, true);
+        await settle();
+        assert.equal(last().pending, false, detail);
+        good = true;
+        await wait(30_000);
+        assert.ok(
+          calls.every((c) => c.method === "GET"),
+          detail
+        );
+      }
+    );
+  }
+});
+
+test("a press that does not fit the board on the screen is not remembered", async () => {
+  const taken = () => {
+    const b = board();
+    b.parts[0].holder = "Ravi";
+    return b;
+  };
+  await pressDuringPoll(
+    taken,
+    (c) => c.claim("1"),
+    { second: board },
+    ({ sent, last }) => {
+      assert.deepEqual(sent, []);
+      assert.equal(last().pending, false);
+    }
+  );
 });
