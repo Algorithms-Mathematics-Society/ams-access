@@ -185,6 +185,91 @@ test("a camera pulled out during the scan is told at once, and a new one starts 
   assert.equal(said.length, 2, "nothing after the step is over");
 });
 
+/** A camera that pauses and comes back as the same track, and the watcher of a scan on it. */
+async function pausing(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { createCameraSession } = await import("../../../../../lib/camera-session.ts");
+  const { watchScanCamera } = await import("../../face-camera-watch.ts");
+  let opened = 0;
+  const createStream = (tracks) => ({
+    getTracks: () => tracks,
+    getVideoTracks: () => tracks,
+    getAudioTracks: () => [],
+  });
+  const mediaDevices = new EventTarget();
+  mediaDevices.getUserMedia = async () => {
+    opened++;
+    const track = Object.assign(new EventTarget(), { kind: "video", readyState: "live" });
+    track.muted = false;
+    track.stop = () => (track.readyState = "ended");
+    return createStream([track]);
+  };
+  const session = createCameraSession({ createStream, mediaDevices });
+  const [track] = (await session.ensure()).getVideoTracks();
+  const said = [];
+  const watch = (name, owned = () => true) =>
+    watchScanCamera(session, () => track, {
+      onLost: () => said.push(`${name} lost`),
+      onBack: (stream) =>
+        owned() && said.push(`${name} again ${stream.getVideoTracks()[0] === track}`),
+    });
+  const set = (muted) => {
+    track.muted = muted;
+    track.dispatchEvent(new Event(muted ? "mute" : "unmute"));
+  };
+  return { t, session, said, watch, set, opened: () => opened };
+}
+
+test("a camera that pauses for one to three seconds does not stop the scan", async (t) => {
+  const it = await pausing(t);
+  it.watch("scan");
+  for (const pause of [1000, 2000, 3000]) {
+    it.set(true);
+    t.mock.timers.tick(pause);
+    it.set(false);
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(it.said, [], `${pause} ms`);
+  }
+});
+
+test("after a longer pause the scan starts again by itself with the same camera", async (t) => {
+  const it = await pausing(t);
+  it.watch("scan");
+  it.set(true);
+  t.mock.timers.tick(5000);
+  assert.deepEqual(it.said, ["scan lost"]);
+  it.set(false);
+  assert.deepEqual(it.said, ["scan lost", "scan again true"]);
+  it.set(true);
+  t.mock.timers.tick(500);
+  it.set(false);
+  assert.equal(it.said.length, 2, "once for each time it was told");
+  assert.equal(it.opened(), 1, "the camera is not opened a second time");
+});
+
+test("a button pressed during the pause does not start two scans", async (t) => {
+  for (const again of [true, false]) {
+    const it = await pausing(t);
+    let owned = true;
+    const stop = it.watch("first", () => owned);
+    it.set(true);
+    t.mock.timers.tick(5000);
+    // "Retry face scan" opens the camera again; the other button leaves the step.
+    owned = false;
+    if (again) {
+      it.session.releaseVideo();
+      stop();
+      it.watch("second");
+      await it.session.ensure();
+    }
+    it.set(false);
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(it.said, ["first lost"]);
+    assert.equal(it.opened(), again ? 2 : 1);
+    t.mock.timers.reset();
+  }
+});
+
 test("the face scan follows its camera", () => {
   const init = source.slice(
     source.indexOf("const recheck = "),
