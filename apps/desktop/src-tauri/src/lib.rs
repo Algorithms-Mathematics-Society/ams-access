@@ -2487,7 +2487,14 @@ fn lockdown_restore_status() -> LockdownRestoreStatus {
         return LockdownRestoreStatus {
             pending: platform_rs::windows::desktop_recovery_pending()
                 || windows_firewall::recovery_pending(),
-            items: vec![],
+            // Also without `pending`: Settings says how to get it back.
+            items: platform_rs::windows::left_for_administrator()
+                .map(|label| UnrestoredSettingView {
+                    label,
+                    fix_command: String::new(),
+                })
+                .into_iter()
+                .collect(),
         };
     }
     // While an exam holds the lockdown its snapshot is on disk by design;

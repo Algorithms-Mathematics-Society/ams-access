@@ -712,6 +712,60 @@ test("resolve support copy reports unavailable or denied clipboard and only ackn
   }
 });
 
+test("what only an administrator start can switch on again is told, without a warning", () => {
+  const LABEL = "Still switched off: Task Manager";
+  const notice = (status) => {
+    const effects = [];
+    const kept = [];
+    let slot = 0;
+    const { SettingsPermissions } = component("./SettingsDetails.tsx", {
+      react: {
+        memo: (fn) => fn,
+        useState(value) {
+          const i = slot++;
+          if (!(i in kept)) kept[i] = typeof value === "function" ? value() : value;
+          return [kept[i], (next) => (kept[i] = next)];
+        },
+        useRef: (value) => ({ current: value }),
+        useEffect: (run) => effects.push(run),
+      },
+      "@ams/api-client": {
+        invoke: () => ({ then: (accept) => (accept(status), { catch() {} }) }),
+        listen: () => ({ catch: () => Promise.resolve(null) }),
+      },
+      "@/lib/release-device-controls": {
+        getLastReleaseResult: () => null,
+        recoveryIsPending: () => false,
+        releaseRestoreStatus: () => null,
+      },
+      "./readiness-status": states,
+    });
+    const page = nodes(SettingsPermissions({ readiness: {}, platform: "windows" }));
+    const card = page.find((node) => node.props?.platform === "windows");
+    card.type(card.props);
+    effects[0]();
+    slot = 0;
+    return nodes(card.type(card.props))
+      .filter((node) => node.type === "Banner")
+      .map(({ props }) => {
+        if (props.title === LABEL) {
+          // Who switched it off is not known: it can be a rule of the college.
+          assert.match(props.description, /by an exam or by a rule of this computer/);
+          assert.match(props.description, /ask the administrator of the computer/);
+          assert.match(props.description, /even if it is their rule/);
+        }
+        return [props.status, props.title];
+      });
+  };
+  const items = [{ label: LABEL, fix_command: "" }];
+  assert.deepEqual(notice({ pending: false, items }), [["info", LABEL]]);
+  assert.deepEqual(notice({ pending: false, items: [] }), []);
+  // Among what a restore can still bring back it stands in the list.
+  assert.deepEqual(notice({ pending: true, items }), [
+    ["warning", "Some settings are still changed"],
+  ]);
+});
+
 test("a setting without a command of its own has no box, no Copy and no word about pasting", () => {
   const notice = (platform, ...commands) => {
     const items = commands.map((fix_command, i) => ({ label: `Setting ${i}`, fix_command }));

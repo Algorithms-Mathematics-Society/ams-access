@@ -2,7 +2,7 @@
 //! processes; this module serializes its own calls within the process.
 
 use super::registry_normal_user;
-use super::registry_status::RegistryLockdown;
+use super::registry_status::{in_words, RegistryLockdown};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -263,7 +263,7 @@ pub(super) fn try_restore(
     }
     if !errors.is_empty() {
         let error = format!("Registry restore incomplete: {}", errors.join("; "));
-        if !only_for_administrator(registry, &journal) {
+        if only_for_administrator(registry, &journal).is_none() {
             return Err(error.into());
         }
         // What somebody chose is the value from before for the next exam.
@@ -293,19 +293,25 @@ fn remember_kept(kept: Vec<String>) {
     KEPT.lock().unwrap_or_else(|e| e.into_inner()).extend(kept);
 }
 
-/// Whether something still has the value of the exam, and Windows lets this
-/// process write none of it. A value that cannot be read could be anything.
-fn only_for_administrator(registry: &mut impl Registry, journal: &Journal) -> bool {
-    let mut left = false;
+/// The settings that still have the value of the exam, when Windows lets this
+/// process write none of them. Nothing when one of them could be put back now, or
+/// cannot be read: it could be anything.
+fn only_for_administrator<'a>(
+    registry: &mut impl Registry,
+    journal: &'a Journal,
+) -> Option<Vec<&'a str>> {
+    let mut left = Vec::new();
     for entry in &journal.entries {
-        match registry.read(&entry.key, &entry.name) {
-            Err(_) => return false,
-            Ok(now) if now == entry.original || now != Some(applied(entry.applied)) => {}
-            Ok(_) if registry.may_write(&entry.key) => return false,
-            Ok(_) => left = true,
+        let now = registry.read(&entry.key, &entry.name).ok()?;
+        if now == entry.original || now != Some(applied(entry.applied)) {
+            continue;
         }
+        if registry.may_write(&entry.key) {
+            return None;
+        }
+        left.push(entry.name.as_str());
     }
-    left
+    (!left.is_empty()).then_some(left)
 }
 
 /// Writes into the journal what somebody chose since. Without that the journal
@@ -848,9 +854,26 @@ pub(super) fn is_pending(registry: &mut impl Registry, storage: &mut impl Storag
     match storage.load() {
         Ok(None) => false,
         // An exam does not wait for what only an administrator can put back.
-        Ok(Some(journal)) => !only_for_administrator(registry, &journal),
+        Ok(Some(journal)) => only_for_administrator(registry, &journal).is_none(),
         Err(_) => true,
     }
+}
+
+/// What stays switched off until the app is started with administrator rights.
+pub(super) fn left_for_administrator() -> Option<String> {
+    let _lock = LOCK.lock().ok()?;
+    let mut storage = FileStorage::local().ok()?;
+    still_switched_off(&mut WindowsRegistry::own(), &mut storage)
+}
+
+pub(super) fn still_switched_off(
+    registry: &mut impl Registry,
+    storage: &mut impl Storage,
+) -> Option<String> {
+    let journal = storage.load().ok()??;
+    let left = only_for_administrator(registry, &journal)?;
+    let names: Vec<_> = left.into_iter().map(in_words).collect();
+    Some(format!("Still switched off: {}", names.join(", ")))
 }
 
 #[cfg(test)]

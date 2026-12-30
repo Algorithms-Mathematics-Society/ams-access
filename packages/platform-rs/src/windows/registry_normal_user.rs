@@ -48,7 +48,7 @@ pub(super) fn engage(
 mod tests {
     use super::super::registry_recovery::tests::{Fake, RejectPublish, TestStore};
     use super::super::registry_recovery::{
-        is_pending, restore_with, FileStorage, RawValue, Restored, SETTINGS,
+        is_pending, restore_with, still_switched_off, FileStorage, RawValue, Restored, SETTINGS,
     };
     use super::super::registry_status::RegistryLockdownStatus::{AppliedInPart, SkippedUnelevated};
     use super::*;
@@ -237,6 +237,10 @@ mod tests {
             assert_eq!(reg.values, with_policy, "{exam}");
             assert_eq!(fs::read(&store.storage.0).unwrap(), file, "{exam}");
             assert!(!is_pending(&mut reg, &mut store.storage), "{exam}");
+            assert_eq!(
+                still_switched_off(&mut reg, &mut store.storage).unwrap(),
+                "Still switched off: Task Manager"
+            );
         }
         reg.closed = None;
         assert!(is_pending(&mut reg, &mut store.storage));
@@ -244,6 +248,7 @@ mod tests {
         assert_eq!(reg.values, before);
         assert!(store.storage.load().unwrap().is_none());
         assert!(!is_pending(&mut reg, &mut store.storage));
+        assert_eq!(still_switched_off(&mut reg, &mut store.storage), None);
     }
 
     /// Also what the person has chosen in between is locked, and is there again after it.

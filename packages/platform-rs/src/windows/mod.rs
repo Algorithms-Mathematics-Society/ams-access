@@ -485,6 +485,14 @@ pub fn desktop_recovery_pending() -> bool {
     !is_packaged() && registry_recovery::pending()
 }
 
+/// In words, what an exam with administrator rights left switched off and only
+/// the next start with these rights can switch on again. It stops nobody.
+pub fn left_for_administrator() -> Option<String> {
+    (!is_packaged())
+        .then(registry_recovery::left_for_administrator)
+        .flatten()
+}
+
 // ── Desktop lock / unlock ─────────────────────────────────────────────────────
 
 // Native-only gate: Tauri window/WebView callbacks must stay outside it.

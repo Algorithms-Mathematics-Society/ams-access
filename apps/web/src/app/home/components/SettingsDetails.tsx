@@ -93,6 +93,11 @@ const RestoreLockdownCard = memo(function RestoreLockdownCard({
         ? unknownRecovery
         : null;
   });
+  // Windows: what only a start with administrator rights can switch on again.
+  // It stops no contest, so it is told here and nowhere else.
+  const [forAdministrator, setForAdministrator] = useState<string | null>(null);
+  const tellForAdministrator = (status: RestoreStatus | null) =>
+    setForAdministrator((status?.pending ? null : status?.items[0]?.label) ?? null);
   const restoringRef = useRef(false);
   const [retrying, setRetrying] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
@@ -111,7 +116,9 @@ const RestoreLockdownCard = memo(function RestoreLockdownCard({
         : pendingRecoveryRef.current
           ? unknownRecovery
           : null;
-      if (!disposed) setUnrestored(unresolved ?? (next?.pending ? next : null));
+      if (disposed) return;
+      setUnrestored(unresolved ?? (next?.pending ? next : null));
+      tellForAdministrator(next);
     };
     invoke<RestoreStatus>("get_lockdown_restore_status")
       .then(accept)
@@ -141,6 +148,7 @@ const RestoreLockdownCard = memo(function RestoreLockdownCard({
     try {
       const result = await releaseDeviceControls();
       setUnrestored(releaseRestoreStatus(result));
+      tellForAdministrator(result.restoreStatus);
       if (result.outcome === "confirmed") {
         pendingRecoveryRef.current = false;
         setStatus("done");
@@ -245,6 +253,13 @@ const RestoreLockdownCard = memo(function RestoreLockdownCard({
             size="sm"
             width="100%"
             style={{ userSelect: "text" }}
+          />
+        )}
+        {!unrestored && forAdministrator && (
+          <Banner
+            status="info"
+            title={forAdministrator}
+            description="This was switched off by an exam or by a rule of this computer. If you need it, ask the administrator of the computer. Opening AMS Access once with Run as administrator switches it back on, even if it is their rule. You can enter your contests without it."
           />
         )}
         {unrestored && (
