@@ -502,14 +502,17 @@ test("a retry key a full device kept in the window follows the same rule", () =>
   endParticipantSession("expired", clearCache);
   assert.equal(sessionStorage.getItem(PENDING_A), pendingOfA);
   assert.equal(sessionStorage.getItem(events), "[]");
-  assert.equal(sessionStorage.getItem("ams_own_cases"), "{}");
+  assert.equal(sessionStorage.getItem("ams_own_cases"), null, "the room's own way to sign-in");
   candidateAFinished();
+  sessionStorage.setItem("ams_own_cases", "{}");
   endParticipantSession("replaced", clearCache);
   assert.equal(sessionStorage.getItem(PENDING_A), pendingOfA);
   assert.equal(sessionStorage.getItem(events), null, "as the ones on the disk");
   assert.equal(sessionStorage.getItem("ams_own_cases"), null, "nobody else sees them");
   candidateAFinished();
+  sessionStorage.setItem("ams_own_cases", "{}");
   endParticipantSession("signed-out", clearCache);
+  assert.equal(sessionStorage.getItem("ams_own_cases"), null, "nothing of theirs stays");
   assert.equal(sessionStorage.getItem(PENDING_A), null);
   assert.equal(sessionStorage.getItem("ams_pending_submission:session-of-B:P1"), "B's");
 });

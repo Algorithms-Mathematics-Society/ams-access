@@ -1,3 +1,4 @@
+import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -168,4 +169,26 @@ test("a full or damaged storage costs nothing but the cases", () => {
     store.kept.set(KEPT_CASES_KEY, damaged);
     assert.deepEqual(plain(openPage(store).cases), {}, damaged);
   }
+});
+
+test("the room's own way to sign-in ends it too, and only that way", () => {
+  const body = /const signOut = \(\) => \{[\s\S]*?\n    \};/.exec(roomSource())?.[0];
+  assert.ok(body);
+  const calls = (destination) => {
+    const called = [];
+    const run = new Function(
+      "destination",
+      "endParticipantSession",
+      "forgetCases",
+      `let signedOut = false; const clearQueryCache = null; ${body}; signOut(); signOut();`
+    );
+    run(
+      destination,
+      (kind) => called.push(kind),
+      () => called.push("forgotten")
+    );
+    return called;
+  };
+  assert.deepEqual(calls("/login"), ["expired", "forgotten"]);
+  assert.deepEqual(calls("/home"), []);
 });

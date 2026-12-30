@@ -3664,6 +3664,7 @@ export default function ContestPageClient() {
     const signOut = () => {
       if (destination === "/login" && !signedOut) {
         endParticipantSession("expired", clearQueryCache);
+        forgetCases(); // also a write that is still waiting
         signedOut = true;
       }
     };
