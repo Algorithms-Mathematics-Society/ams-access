@@ -87,7 +87,7 @@ impl RegistryLockdown {
     }
 }
 
-fn in_words(setting: &str) -> &str {
+pub(super) fn in_words(setting: &str) -> &str {
     match setting {
         "DisableTaskMgr" => "Task Manager",
         "AppCaptureEnabled" => "game captures",

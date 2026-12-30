@@ -446,6 +446,12 @@ pub fn take_kept_settings() -> Vec<String> {
     registry_recovery::take_kept()
 }
 
+/// Whether a recovery found the record of an earlier exam damaged and set it
+/// aside, once. What that exam had changed may still be changed.
+pub fn take_unreadable_recovery() -> bool {
+    registry_recovery::take_unreadable()
+}
+
 /// With this argument the app only puts back what a crashed exam left on the
 /// computer, and ends. The uninstallers run it before they remove the files.
 pub const RESTORE_MARKER: &str = "--restore-computer";
@@ -483,6 +489,14 @@ pub fn restore_before_removal() -> i32 {
 
 pub fn desktop_recovery_pending() -> bool {
     !is_packaged() && registry_recovery::pending()
+}
+
+/// In words, what an exam with administrator rights left switched off and only
+/// the next start with these rights can switch on again. It stops nobody.
+pub fn left_for_administrator() -> Option<String> {
+    (!is_packaged())
+        .then(registry_recovery::left_for_administrator)
+        .flatten()
 }
 
 // ── Desktop lock / unlock ─────────────────────────────────────────────────────
@@ -624,7 +638,7 @@ pub fn lock_desktop_checked() -> Result<bool, String> {
 }
 
 /// Without administrator rights the exam starts without the settings that Windows keeps to
-/// administrators, but never over an unfinished recovery.
+/// administrators, but never over an unfinished recovery that it could finish itself.
 pub fn lock_desktop_with_status() -> Result<DesktopLockdownStatus, String> {
     let _operation = DESKTOP_GATE
         .enter()

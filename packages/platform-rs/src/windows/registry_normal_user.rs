@@ -9,21 +9,26 @@
 //! of the app refuses the exam over any other journal. A setting that was not written
 //! still has its value from before, so there is nothing to put back for either version.
 
-use super::registry_recovery::{applied, apply, restore_with, snapshot, Registry, Storage};
+use super::registry_recovery::{applied, apply, snapshot, try_restore, Registry, Storage};
 use super::registry_status::RegistryLockdown;
 
 const NOT_ALLOWED: &str = "Windows allows this only with administrator rights";
 
 /// Fails only when an earlier exam could not be undone, as with administrator rights.
+/// But a setting that Windows keeps to administrators, and that an exam of theirs left
+/// switched off, is not a reason: nobody could enter until one of them comes. It stays
+/// switched off, so this exam is as safe, and its journal waits for them.
 pub(super) fn engage(
     registry: &mut impl Registry,
     storage: &mut impl Storage,
 ) -> Result<RegistryLockdown, String> {
-    restore_with(registry, storage)?;
-    let journal = snapshot(registry).and_then(|journal| {
-        storage.publish(&journal)?;
-        Ok(journal)
-    });
+    let journal = match try_restore(registry, storage) {
+        Ok(_) => snapshot(registry).and_then(|journal| {
+            storage.publish(&journal)?;
+            Ok(journal)
+        }),
+        Err(unfinished) => Ok(unfinished.for_administrator.ok_or(unfinished.error)?),
+    };
     let journal = match journal {
         Ok(journal) => journal,
         // Nothing is changed that could not be put back after a crash.
@@ -42,7 +47,9 @@ pub(super) fn engage(
 #[cfg(test)]
 mod tests {
     use super::super::registry_recovery::tests::{Fake, RejectPublish, TestStore};
-    use super::super::registry_recovery::{FileStorage, Restored, SETTINGS};
+    use super::super::registry_recovery::{
+        is_pending, restore_with, still_switched_off, FileStorage, RawValue, Restored, SETTINGS,
+    };
     use super::super::registry_status::RegistryLockdownStatus::{AppliedInPart, SkippedUnelevated};
     use super::*;
     use std::collections::HashMap;
@@ -188,11 +195,143 @@ mod tests {
         assert!(engage(&mut reg, &mut store.storage).is_err());
         assert!(store.storage.load().unwrap().is_some());
 
-        fs::write(&store.storage.0, b"broken").unwrap();
+        // A whole file that is not ours to understand, perhaps of a later version.
         let writes = reg.writes;
+        let long = format!("[{}0]", "0,".repeat(40_000));
+        for other in [r#"{"version":2,"entries":[]}"#, "{}", &long] {
+            fs::write(&store.storage.0, other).unwrap();
+            assert!(engage(&mut reg, &mut store.storage).is_err());
+            assert!(is_pending(&mut reg, &mut store.storage));
+            assert_eq!(reg.writes, writes);
+            assert_eq!(fs::read(&store.storage.0).unwrap(), other.as_bytes());
+        }
+        // Nor one that cannot be opened.
+        fs::remove_file(&store.storage.0).unwrap();
+        fs::create_dir(&store.storage.0).unwrap();
         assert!(engage(&mut reg, &mut store.storage).is_err());
+        assert!(is_pending(&mut reg, &mut store.storage));
         assert_eq!(reg.writes, writes);
-        assert_eq!(fs::read(&store.storage.0).unwrap(), b"broken");
+    }
+
+    /// Nothing can be restored from it, and nobody could enter any more.
+    #[test]
+    fn a_damaged_recovery_file_is_set_aside_and_keeps_nobody_out() {
+        let half = &FROM_6_1_0.as_bytes()[..200];
+        for damaged in [b"".as_slice(), half, b"\0\0\0\0", b"\xff\xfe{}", b"broken"] {
+            let (mut reg, mut store) = (ordinary(), TestStore::new());
+            let before = reg.values.clone();
+            fs::write(&store.storage.0, damaged).unwrap();
+            engage(&mut reg, &mut store.storage).unwrap();
+            assert!(is_locked(&reg));
+            let aside = store.storage.0.with_extension("json.unreadable");
+            assert_eq!(fs::read(aside).unwrap(), damaged);
+            restore_with(&mut reg, &mut store.storage).unwrap();
+            assert_eq!(reg.values, before);
+            assert!(!is_pending(&mut reg, &mut store.storage));
+        }
+    }
+
+    /// An exam with administrator rights that never came to its end, and then an
+    /// ordinary start of the same person.
+    fn after_an_administrator() -> (Fake, TestStore, HashMap<(String, String), RawValue>) {
+        let (mut reg, mut store) = (ordinary(), TestStore::new());
+        let before = reg.values.clone();
+        reg.closed = None;
+        let journal = snapshot(&mut reg).unwrap();
+        store.storage.publish(&journal).unwrap();
+        for entry in &journal.entries {
+            apply(&mut reg, entry).unwrap();
+        }
+        reg.closed = Some(POLICIES);
+        (reg, store, before)
+    }
+
+    fn all_applied(reg: &Fake) -> bool {
+        (0..SETTINGS.len()).all(|it| reg.values.get(&slot(it)) == Some(&applied(SETTINGS[it].2)))
+    }
+
+    #[test]
+    fn what_only_an_administrator_can_put_back_keeps_nobody_out() {
+        let (mut reg, mut store, before) = after_an_administrator();
+        assert!(restore_with(&mut reg, &mut store.storage).is_err());
+        let file = fs::read(&store.storage.0).unwrap();
+        let mut with_policy = before.clone();
+        with_policy.insert(slot(0), applied(1));
+        for exam in 1..=2 {
+            let result = engage(&mut reg, &mut store.storage).unwrap();
+            assert!(all_applied(&reg), "{exam}: {result:?}");
+            assert!(result.not_applied.is_empty(), "{exam}: {result:?}");
+            // The end of the exam: only the one value stays, and the file with it.
+            assert!(restore_with(&mut reg, &mut store.storage).is_err());
+            assert_eq!(reg.values, with_policy, "{exam}");
+            assert_eq!(fs::read(&store.storage.0).unwrap(), file, "{exam}");
+            assert!(!is_pending(&mut reg, &mut store.storage), "{exam}");
+            assert_eq!(
+                still_switched_off(&mut reg, &mut store.storage).unwrap(),
+                "Still switched off: Task Manager"
+            );
+        }
+        reg.closed = None;
+        assert!(is_pending(&mut reg, &mut store.storage));
+        restore_with(&mut reg, &mut store.storage).unwrap();
+        assert_eq!(reg.values, before);
+        assert!(store.storage.load().unwrap().is_none());
+        assert!(!is_pending(&mut reg, &mut store.storage));
+        assert_eq!(still_switched_off(&mut reg, &mut store.storage), None);
+    }
+
+    /// Also what the person has chosen in between is locked, and is there again after it.
+    #[test]
+    fn a_choice_beside_it_is_the_value_from_before() {
+        let (mut reg, mut store, before) = after_an_administrator();
+        reg.values.insert(slot(1), applied(42));
+        engage(&mut reg, &mut store.storage).unwrap();
+        assert!(all_applied(&reg));
+        assert!(restore_with(&mut reg, &mut store.storage).is_err());
+        assert_eq!(reg.values[&slot(1)], applied(42));
+        reg.closed = None;
+        restore_with(&mut reg, &mut store.storage).unwrap();
+        let mut chosen = before;
+        chosen.insert(slot(1), applied(42));
+        assert_eq!(reg.values, chosen);
+    }
+
+    /// Where the journal cannot be written anew, the choice is not changed at all.
+    #[test]
+    fn a_choice_that_cannot_be_kept_for_later_is_left_alone() {
+        let (mut reg, store, _) = after_an_administrator();
+        reg.values.insert(slot(1), applied(42));
+        let mut full = RejectPublish(FileStorage(store.storage.0.clone()));
+        let result = engage(&mut reg, &mut full).unwrap();
+        assert_eq!(result.applied.len(), 5);
+        assert_eq!(result.not_applied[0].setting, "AppCaptureEnabled");
+        assert!(restore_with(&mut reg, &mut full).is_err());
+        assert_eq!(reg.values[&slot(1)], applied(42));
+    }
+
+    #[test]
+    fn any_other_unfinished_recovery_refuses_as_before() {
+        let refused = |change: &dyn Fn(&mut Fake)| {
+            let (mut reg, mut store, _) = after_an_administrator();
+            let file = fs::read(&store.storage.0).unwrap();
+            change(&mut reg);
+            assert!(engage(&mut reg, &mut store.storage).is_err());
+            assert!(is_pending(&mut reg, &mut store.storage));
+            assert_eq!(fs::read(&store.storage.0).unwrap(), file);
+        };
+        // A setting of the person's own that does not go back.
+        for write in 2..=SETTINGS.len() {
+            refused(&|reg| reg.fail_at = Some(reg.writes + write));
+        }
+        refused(&|reg| reg.silent_write = true);
+        for (_, name, _) in SETTINGS {
+            refused(&|reg| reg.fail_read = Some(name.into()));
+        }
+        // Not closed, and still refused: nobody knows why.
+        refused(&|reg| {
+            reg.closed = None;
+            reg.fail_at = Some(reg.writes + 1);
+        });
     }
 
     /// Word for word a journal that version 6.1.0 left with administrator rights.

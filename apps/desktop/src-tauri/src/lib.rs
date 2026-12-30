@@ -2487,7 +2487,14 @@ fn lockdown_restore_status() -> LockdownRestoreStatus {
         return LockdownRestoreStatus {
             pending: platform_rs::windows::desktop_recovery_pending()
                 || windows_firewall::recovery_pending(),
-            items: vec![],
+            // Also without `pending`: Settings says how to get it back.
+            items: platform_rs::windows::left_for_administrator()
+                .map(|label| UnrestoredSettingView {
+                    label,
+                    fix_command: String::new(),
+                })
+                .into_iter()
+                .collect(),
         };
     }
     // While an exam holds the lockdown its snapshot is on disk by design;
@@ -3857,13 +3864,6 @@ pub fn run_helper_mode() -> Option<i32> {
     None
 }
 
-#[cfg(target_os = "linux")]
-fn show_linux_startup_error(error: &str) {
-    show_linux_message(&format!(
-        "{error}\n\nIf AMS Access is already open, use that window or close it before retrying. Otherwise, check that your local state folder is writable and supports file locking."
-    ));
-}
-
 /// Returns once the person has closed it. False when nothing can be shown.
 #[cfg(target_os = "linux")]
 fn show_linux_message(text: &str) -> bool {
@@ -3913,7 +3913,7 @@ pub fn run() {
         Ok(owner) => owner,
         Err(error) => {
             eprintln!("AMS Access cannot acquire desktop ownership: {error}");
-            show_linux_startup_error(&error);
+            show_linux_message(&error);
             return;
         }
     };
