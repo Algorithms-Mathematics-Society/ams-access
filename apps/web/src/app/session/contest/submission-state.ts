@@ -387,6 +387,12 @@ export function finishSubmitNote(
 ): FinishSubmitNote | null {
   if (typeof outcome !== "string") return null;
   const last = `Your last Submit for problem ${problem}`;
+  // Held back by this page: the server may have this very code already.
+  if (outcome === "notice")
+    return {
+      short: "Nothing sent at the last Submit",
+      sentence: `Nothing was sent at your last Submit for problem ${problem}.${open ? " Go back to see why." : ""}`,
+    };
   return outcome === "again"
     ? {
         short: "Last Submit not confirmed",

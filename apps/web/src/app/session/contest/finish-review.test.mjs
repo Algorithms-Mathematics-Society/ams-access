@@ -90,14 +90,19 @@ test("what is said fits what became of the Submit", () => {
   assert.equal(note(undefined), undefined);
   assert.equal(note({ received: {} }), undefined, "the server has it");
   assert.match(note("again"), /not confirmed\. Go back and press Submit again\.$/);
-  for (const outcome of ["failed", "notice"])
-    assert.equal(
-      note(outcome),
-      "Your last Submit for problem B did not go through. Go back to see why."
-    );
+  assert.equal(
+    note("failed"),
+    "Your last Submit for problem B did not go through. Go back to see why."
+  );
+  // Held back on purpose: the server may have this very code already.
+  assert.equal(
+    note("notice"),
+    "Nothing was sent at your last Submit for problem B. Go back to see why."
+  );
   // Nothing can be submitted any more: no advice that cannot be followed.
   assert.equal(note("again", false), "Your last Submit for problem B was not confirmed.");
   assert.equal(note("failed", false), "Your last Submit for problem B did not go through.");
+  assert.equal(note("notice", false), "Nothing was sent at your last Submit for problem B.");
 });
 
 // Leaving the room when the computer could not be given back completely.
