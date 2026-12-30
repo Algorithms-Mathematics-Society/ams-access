@@ -314,8 +314,11 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       // will never produce another frame, whatever the UI is still showing.
       track.addEventListener("ended", () => {
         if (videoTrack !== track) return;
-        videoEndedAt = Date.now();
+        videoEndedAt = performance.now();
         announce("lost");
+        // The list can change before the track ends, and that change was not
+        // used. No other may come when another camera is there already.
+        if (preferred() && Date.now() - audioChangeAt <= CHOSEN_RETURNS_MS) reassess();
       });
       // A muted track is still `live`. Nothing watched for this, so a camera
       // claimed by another application reported healthy indefinitely.
@@ -387,7 +390,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
         const other = isStale() ? null : await find();
         if (isStale()) throw new Error("Camera selection changed");
         if (!other) throw error;
-        const wait = other.sameName ? 0 : videoEndedAt + CHOSEN_RETURNS_MS - Date.now();
+        const wait = other.sameName ? 0 : videoEndedAt + CHOSEN_RETURNS_MS - performance.now();
         if (wait <= 0) {
           replaced = true;
           const stream = await askForVideo(other.id);

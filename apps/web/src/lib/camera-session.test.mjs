@@ -1155,7 +1155,15 @@ const BUILT_IN = { id: "built-in", label: "Integrated Camera" };
 const settled = async () => {
   for (let i = 0; i < 5; i++) await new Promise(setImmediate);
 };
-const mockTime = (t) => t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+const mockTime = (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  let passed = 0;
+  t.mock.method(performance, "now", () => passed);
+  return (ms) => {
+    passed += ms;
+    t.mock.timers.tick(ms);
+  };
+};
 
 for (const choice of [null, "port-1"])
   test(`a webcam ${choice ? "chosen in the list" : "never chosen"} comes back from another port`, async () => {
@@ -1181,13 +1189,13 @@ test("the webcam with the same name comes before every other", async () => {
 });
 
 test("another webcam is taken only when the chosen one stays away for some seconds", async (t) => {
-  mockTime(t);
+  const pass = mockTime(t);
   const w = computer([BUILT_IN, PORT1], "port-1");
   await w.session.ensure();
   // A loose cable: away and back.
   w.plug([BUILT_IN]);
   await settled();
-  t.mock.timers.tick(2000);
+  pass(2000);
   await settled();
   assert.equal(w.now(), null);
   w.plug([BUILT_IN, PORT1]);
@@ -1196,7 +1204,7 @@ test("another webcam is taken only when the chosen one stays away for some secon
   // Away for good.
   w.plug([BUILT_IN]);
   await settled();
-  t.mock.timers.tick(3000);
+  pass(3000);
   await settled();
   assert.equal(w.now(), "built-in");
   // It returns while the other gives a good picture: no change of the camera.
@@ -1240,14 +1248,14 @@ test("a chosen webcam that is there is never left: busy, slow, refused", async (
   };
   await assert.rejects(refused.session.ensure(), { name: "NotAllowedError" });
   assert.equal(refused.asked.length, 1, "nobody is asked twice for the access");
-  mockTime(t);
+  const pass = mockTime(t);
   const slow = computer([BUILT_IN, PORT1], "port-1");
   slow.mediaDevices.getUserMedia = ({ video }) => {
     slow.asked.push(video.deviceId?.exact);
     return new Promise(() => {});
   };
   const opening = assert.rejects(slow.session.ensure(), /timed out/);
-  t.mock.timers.tick(8000);
+  pass(8000);
   await opening;
   assert.deepEqual(slow.asked, ["port-1"]);
 });
@@ -1277,7 +1285,7 @@ test("the name of the chosen webcam is learned from its picture", async () => {
 });
 
 test("the end of the exam and a new choice end the waiting for the chosen webcam", async (t) => {
-  mockTime(t);
+  const pass = mockTime(t);
   for (const leave of ["release", "choose"]) {
     const w = computer([BUILT_IN, PORT1], "port-1");
     await w.session.ensure();
@@ -1286,9 +1294,27 @@ test("the end of the exam and a new choice end the waiting for the chosen webcam
     if (leave === "release") w.session.release();
     else await w.session.setPreferredVideoDevice("built-in");
     const asked = w.asked.length;
-    t.mock.timers.tick(10_000);
+    pass(10_000);
     await settled();
     assert.equal(w.asked.length, asked, leave);
     assert.equal(w.live(), leave === "release" ? 0 : 1);
   }
+});
+
+test("the list can change before the picture ends: the other webcam is used all the same", async (t) => {
+  const pass = mockTime(t);
+  const w = computer([BUILT_IN, PORT1], "port-1");
+  await w.session.ensure();
+  const [track] = w.tracks;
+  const end = track.end.bind(track);
+  track.end = () => {}; // Not yet.
+  w.plug([BUILT_IN]);
+  await settled();
+  end();
+  await settled();
+  assert.equal(w.now(), null);
+  pass(3000);
+  await settled();
+  assert.equal(w.now(), "built-in");
+  assert.equal(w.session.status(), "live");
 });
