@@ -154,7 +154,8 @@ pub struct NetworkCheckResult {
 pub const MAX_CLOCK_SKEW_MS: i64 = 120_000;
 
 /// What the candidate reads about a clock that is too far off, or `None`. A
-/// wrong time zone is named: the time on the screen looks right then.
+/// wrong time zone is named where it can be the cause: the time on the screen
+/// looks right then. No two zones are closer than a quarter of an hour.
 /// `skew_ms` is server minus device, as in `clock_skew_ms`.
 pub fn clock_problem(skew_ms: i64) -> Option<String> {
     if skew_ms.unsigned_abs() <= MAX_CLOCK_SKEW_MS.unsigned_abs() {
@@ -172,8 +173,13 @@ pub fn clock_problem(skew_ms: i64) -> Option<String> {
         .map(|(count, unit)| format!("{count} {unit}{}", if *count == 1 { "" } else { "s" }))
         .collect();
     let side = if skew_ms > 0 { "behind" } else { "ahead" };
+    let what_to_do = if minutes < 15 {
+        "Set the date and the time"
+    } else {
+        "If the time it shows looks right, its time zone is wrong. Set the date, the time and the time zone"
+    };
     Some(format!(
-        "The clock of this computer is {} {side}. If the time it shows looks right, its time zone is wrong. Set the date, the time and the time zone, or ask your invigilator. They can permit it.",
+        "The clock of this computer is {} {side}. {what_to_do}, or ask your invigilator. They can permit it.",
         amount.join(" ")
     ))
 }
@@ -1860,9 +1866,14 @@ mod tests {
             let text = clock_problem(skew).unwrap();
             let start = format!("The clock of this computer is {words}. ");
             assert!(text.starts_with(&start), "{text}");
-            assert!(text.contains("its time zone is wrong"), "{text}");
+            // No two time zones are closer than a quarter of an hour.
+            let zone = skew.unsigned_abs() > 14 * MINUTE.unsigned_abs();
+            assert_eq!(text.contains("time zone"), zone, "{text}");
+            assert!(text.ends_with(" or ask your invigilator. They can permit it."));
         };
         starts(MAX_CLOCK_SKEW_MS + 1, "2 minutes behind");
+        starts(-14 * MINUTE, "14 minutes ahead");
+        starts(15 * MINUTE, "15 minutes behind");
         starts(330 * MINUTE - 900, "5 hours 30 minutes behind");
         starts(-330 * MINUTE, "5 hours 30 minutes ahead");
         starts(-60 * MINUTE, "1 hour ahead");
