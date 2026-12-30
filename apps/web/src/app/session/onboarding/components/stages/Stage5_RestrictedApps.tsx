@@ -146,8 +146,8 @@ export function Stage5_RestrictedApps({
     (outcome === "found" && mustClose) || (remote !== null && !remoteAllowed),
     ["restricted_apps", "remote_server"],
     onOverridesChanged,
-    // As soon as the text below names the invigilator.
-    tries >= HONEST_TRIES
+    // As soon as the text below names the invigilator, and only for programs.
+    mustClose && tries >= HONEST_TRIES
       ? {
           check: "restricted_apps",
           reason: "restricted_application_detected",
@@ -184,7 +184,14 @@ export function Stage5_RestrictedApps({
         programs.must.map(({ key }) => key)
       );
     noteStillOpen(practice ? [] : stillOpenNote(programs.please, asked, tries));
-    onWarn(programs.must.length > 0 ? "Your organizer permitted these apps." : undefined);
+    // The review repeats what the person read here.
+    onWarn(
+      programs.must.length > 0
+        ? "Your organizer permitted these apps."
+        : remote && !remoteAllowed
+          ? remote
+          : undefined
+    );
   };
 
   return (
