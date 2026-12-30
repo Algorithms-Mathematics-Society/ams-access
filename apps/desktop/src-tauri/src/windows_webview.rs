@@ -103,6 +103,19 @@ mod tests {
         (names, empty)
     }
 
+    /// Load again, print, find and the caret of F7 are switched off there, before
+    /// the first page is loaded. Editing keys are not part of it.
+    #[test]
+    fn the_window_is_made_without_the_keys_of_a_browser() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows = config["app"]["windows"].as_array().unwrap();
+        assert!(!windows.is_empty());
+        for window in windows {
+            assert_eq!(window["browserAcceleratorKeys"], false);
+        }
+    }
+
     #[test]
     fn a_page_has_no_menu() {
         // A separator has no name.

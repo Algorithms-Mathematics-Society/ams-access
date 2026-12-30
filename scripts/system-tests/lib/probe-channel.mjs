@@ -129,6 +129,8 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
     place: (selector) => ask("place", { selector }),
     /** The mouse button the page saw go down last, and the id of what was under it. */
     lastPress: () => ask("lastPress"),
+    /** What stands in a text field. */
+    valueOf: (selector) => ask("valueOf", { selector }),
     /** "show", "seen" or "hide" of the page's pointer-target.js. */
     pointerTarget: (step) => ask("pointerTarget", { step }),
     close: () =>
