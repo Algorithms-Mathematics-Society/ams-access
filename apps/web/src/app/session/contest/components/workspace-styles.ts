@@ -119,7 +119,7 @@ ${BAR_BUTTON}:not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true
 [data-contest-page] .contest-terminal-panel { max-height:55%; }
 /* The camera stands above the reference, bottom left: room enough to scroll the end of a
    page out from under it. */
-[data-contest-page] .contest-reference-cover [role="region"] { padding-bottom:calc(var(--spacing-10) * 4 + var(--spacing-4)); }
+[data-camera-shown] .contest-reference-cover [role="region"] { padding-bottom:calc(var(--spacing-10) * 4 + var(--spacing-4)); }
 [data-contest-page] .contest-splitter:hover [data-split-bar] { background: var(--color-text-primary) !important; }
 [data-contest-page] .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 [data-contest-page] .pb-body { color:var(--color-text-secondary); font-size:var(--font-size-base); line-height:var(--text-body-leading,1.65); overflow-wrap:anywhere; }
@@ -184,7 +184,7 @@ ${BAR_BUTTON}:not([aria-pressed="true"]):not(:disabled):not([aria-disabled="true
  [data-contest-page] .contest-question-rail { width:100% !important; min-width:0 !important; max-height:calc(var(--spacing-10) * 6); flex-shrink:0; padding-bottom:0 !important; }
  [data-contest-page] .contest-problem-pane { width:100% !important; min-width:0 !important; flex:none !important; min-height:calc(var(--spacing-10) * 8); max-height:none; max-width:none !important; overflow:visible; }
  [data-contest-page] .contest-splitter { display:none; }
- [data-contest-page] .contest-reference-cover [role="region"] { padding-bottom:0; }
+ [data-camera-shown] .contest-reference-cover [role="region"] { padding-bottom:0; }
  [data-contest-page] .contest-editor-output { flex:none !important; width:100%; height:calc(var(--spacing-10) * 19); min-height:calc(var(--spacing-10) * 15) !important; border-top:var(--border-width) solid var(--color-border); }
  [data-contest-page] .contest-camera-tile:not([data-lobby-preview]) { position:relative !important; left:auto !important; z-index:auto !important; grid-area:1 / 2; align-self:start; margin:var(--spacing-4); }
 }

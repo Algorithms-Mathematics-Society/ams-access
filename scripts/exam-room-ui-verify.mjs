@@ -1734,6 +1734,7 @@ const SCENES = [
     name: "the last lines of a reference page can be read beside the camera",
     async run(open) {
       const room = await open(new ExamServer());
+      const { page } = room;
       await openReference(room, "vector::push_back");
       const article = room.page.getByRole("region", { name: "C++ reference article" });
       for (const width of [1366, 1024]) {
@@ -1755,6 +1756,16 @@ const SCENES = [
         assert.deepEqual(seen.under, [], `the camera covers the end of the page at ${width}`);
         await room.picture(`reference-end-${width}`);
       }
+      // Only as long as the camera is there.
+      const space = () => article.evaluate((it) => parseFloat(getComputedStyle(it).paddingBottom));
+      assert((await space()) > 100);
+      await page.keyboard.press("Escape");
+      await article.waitFor({ state: "hidden" });
+      await room.button("Collapse questions list").click();
+      await room.button("C++ reference").click();
+      await article.waitFor();
+      assert.equal(await page.locator("#contest-camera-preview").isVisible(), false);
+      assert((await space()) < 40, "an empty band at the end of the page");
     },
   },
   {

@@ -226,7 +226,7 @@ import { QuestionRail } from "./components/QuestionRail";
 import { ProblemPane } from "./components/ProblemPane";
 import { EditorPanel, type EditorFile } from "./components/EditorPanel";
 import { TerminalPanel as TerminalPanelView } from "./components/TerminalPanel";
-import { CameraTile as CameraTileView } from "./components/CameraTile";
+import { CameraTile as CameraTileView, cameraTileShown } from "./components/CameraTile";
 import dynamic from "next/dynamic";
 
 // Voice is optional, Windows/Linux desktop media UI. Keep its engine and controls out
@@ -6805,6 +6805,18 @@ export default function ContestPageClient() {
           className="contest-camera-region"
           data-team-lobby={renderTeamLobby ? "true" : undefined}
           data-reference-open={referenceOpen ? "true" : undefined}
+          data-camera-shown={
+            cameraTileShown({
+              inLobby: renderTeamLobby,
+              teamVoice: desktopTeamRoom && lobbyState.status !== "solo",
+              cameraStream,
+              cameraError,
+              sidebarCollapsed,
+              cameraCollapsed,
+            })
+              ? "true"
+              : undefined
+          }
           style={{ flex: 1, minHeight: 0, minWidth: 0, position: "relative", overflow: "hidden" }}
         >
           {renderTeamLobby ? (
