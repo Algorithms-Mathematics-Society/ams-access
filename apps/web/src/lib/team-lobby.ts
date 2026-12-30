@@ -264,7 +264,14 @@ const ALREADY_CHANGED =
   "The team revision or approval changed. Review the updated count before approving again.";
 type TeamAction = "claim" | "release" | "ready" | "approve" | "withdraw";
 /** A press that came while the lobby's own question was out, and what the student saw then. */
-type Press = { action: TeamAction; label?: string; revision?: number; own?: string; at: number };
+type Press = {
+  action: TeamAction;
+  label?: string;
+  revision?: number;
+  team?: string;
+  own?: string;
+  at: number;
+};
 /** One question takes 8 s at most. After a longer wait (the computer slept) nobody expects
  * the press to be sent any more. */
 const PRESS_LIMIT_MS = 10_000;
@@ -566,7 +573,14 @@ export function createTeamLobbyController(options: {
   /** While an ordinary question is out the board may be about to change: the press is
    * remembered, shown as pending like one that was sent, and sent after the answer. */
   function press(action: TeamAction, label?: string, revision?: number) {
-    const next: Press = { action, label, revision, own: ownPart(), at: wallNow() };
+    const next: Press = {
+      action,
+      label,
+      revision,
+      team: state.board?.team.uid,
+      own: ownPart(),
+      at: wallNow(),
+    };
     if (stopped || terminal || state.pending || !allowed(next)) return;
     if (!busy) return void run(action, label, revision);
     waiting = next;
@@ -581,6 +595,8 @@ export function createTeamLobbyController(options: {
     const { action, label, revision } = next;
     const board = state.board;
     if (terminal || state.status !== "team" || !board) return false;
+    // Moved to another team meanwhile: the press was not meant for this board.
+    if (next.team !== board.team.uid) return false;
     const votes = action === "approve" || action === "withdraw";
     if (wallNow() - next.at > PRESS_LIMIT_MS) {
       emit({

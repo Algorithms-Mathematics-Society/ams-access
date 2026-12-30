@@ -1800,6 +1800,22 @@ test("a remembered press is not sent when it no longer fits what the student saw
       "The team revision or approval changed. Review the updated count before approving again.",
     ],
     ["already approved", votingBoard, (c) => c.approve(1), () => votingBoard(1, true), null],
+    // The organizer moved the student: the new team's part 1 is not what they pressed.
+    ["another team", board, claim, edit(board, (b) => (b.team.uid = "team-2")), null],
+    [
+      "another team, part taken there",
+      board,
+      claim,
+      edit(board, (b) => ((b.team.uid = "team-2"), (b.parts[0].holder = "Ravi"))),
+      null,
+    ],
+    [
+      "another team at the same revision",
+      votingBoard,
+      (c) => c.approve(1),
+      edit(votingBoard, (b) => (b.team.uid = "team-2")),
+      null,
+    ],
   ])
     await pressDuringPoll(first, press, { second }, ({ sent, last }) => {
       assert.deepEqual(sent, [], name);
