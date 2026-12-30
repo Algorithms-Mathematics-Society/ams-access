@@ -26,8 +26,13 @@ export function createStandInNote(deps: {
       staff.clear(KIND, SUBJECT);
       return;
     }
+    if (told !== null) {
+      if (told === standIn.id) return;
+      // That one is lost, too: the time counts from now.
+      since = told = null;
+    }
     since ??= now();
-    if (now() - since < TOLD_AFTER_MS || (told !== null && told === standIn.id)) return;
+    if (now() - since < TOLD_AFTER_MS) return;
     staff.seen({
       kind: KIND,
       subject: SUBJECT,

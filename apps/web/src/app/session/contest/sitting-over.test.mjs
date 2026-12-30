@@ -1333,6 +1333,10 @@ test("another camera in place of the chosen one: the same report as of a lost on
     [...START, "The chosen camera was gone. A camera with the same name is in use."],
     [...end(30), OVER],
   ]);
+  // Lost again after that: the time counts from now.
+  assert.deepEqual(during(30, other), []);
+  assert.equal(during(5, other).length, 1);
+  during(10);
   // Without any picture the report of the lost camera is the one.
   during(5);
   status = "lost";
