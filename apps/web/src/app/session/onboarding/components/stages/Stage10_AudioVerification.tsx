@@ -148,23 +148,27 @@ export function Stage10_AudioVerification({
         // The device can still go away inside the window the candidate spends
         // reading the result. Losing it before the pass is recorded fails the
         // check rather than letting a stale "pass" through.
-        const lost = () => {
+        const fail = (gone: boolean) => {
           if (cancelled || completedRef.current) return;
           if (passTimer) clearTimeout(passTimer);
           cancelAttempt();
           // Let "Try microphone again" start a fresh attempt after a loss.
           retryQueuedRef.current = false;
           setLevel(0);
-          setMissing(true);
+          // Muted to the end: it is there, and another app may hold it.
+          setMissing(gone);
+          setUnanswered(false);
+          setPermissionDenied(false);
           setPhase("fail");
         };
+        const lost = () => fail(true);
         // Webviews fire "mute" for brief capture interruptions, so only an ended
         // track fails at once; a mute that lasts to the deadline fails there.
         input.addEventListener("ended", lost);
         passTimer = setTimeout(() => {
           input.removeEventListener("ended", lost);
           if (cancelled || completedRef.current) return;
-          if (input.readyState !== "live" || input.muted) return lost();
+          if (input.readyState !== "live" || input.muted) return fail(input.readyState !== "live");
           completedRef.current = true;
           onPass();
         }, 3500);

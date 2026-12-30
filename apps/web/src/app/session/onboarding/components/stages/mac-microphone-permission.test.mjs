@@ -640,7 +640,8 @@ test("a mute is judged at the deadline, not the moment it happens", async () => 
   await held.run();
   assert.ok(!held.calls.includes("fail"), "a mute right after capture starts is not final");
   held.deadline();
-  assert.ok(held.calls.includes("fail") && held.calls.includes("missing:true"));
+  assert.ok(held.calls.includes("fail") && held.calls.includes("missing:false"), "it is there");
+  assert.ok(!held.calls.includes("missing:true"));
   assert.ok(!held.calls.includes("passed"));
   // A brief interruption that clears before the deadline still passes.
   const track = { ...liveTrack(), muted: true };
