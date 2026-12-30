@@ -106,7 +106,8 @@ export function Stage11_NetworkValidation({
               latency_ms: number | null;
               quality: string;
             }>("check_network_stability", { host: getNetworkProbeHost() }),
-            3000
+            // Longer than the desktop side allows itself, which is six seconds.
+            7_000
           ),
           window.__TAURI__
             ? ensureNetworkHelper({

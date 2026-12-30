@@ -257,7 +257,7 @@ async function restrictedAppsHarness() {
             return new Promise((resolve) => nativeReplies.push(resolve));
           },
           withNullableTimeout: (promise, ms) => {
-            assert.equal(ms, 3000);
+            assert.equal(ms, 6000);
             return promise;
           },
         };

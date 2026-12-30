@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import * as displayCheck from "../../display-check.ts";
+import * as programCheck from "../../program-check.ts";
+import * as programScan from "../../../../../lib/program-scan.ts";
 import * as readiness from "../../readiness-action.ts";
 import * as pace from "../../setup-pace.ts";
 
@@ -104,7 +106,7 @@ async function step(t, file, { native = {}, screens = async () => [{}], modules,
   const nodes = (node) =>
     Array.isArray(node)
       ? node.flatMap(nodes)
-      : node && typeof node === "object"
+      : node?.children
         ? [node, ...Object.values(node.props).flatMap(nodes), ...node.children.flatMap(nodes)]
         : [];
   const shown = (type, name) =>
@@ -117,7 +119,7 @@ async function step(t, file, { native = {}, screens = async () => [{}], modules,
     asked,
     lines: () => shown("CheckLine", "label"),
     titles: () => shown("Banner", "title"),
-    waits: () => shown("Spinner", "label").length > 0,
+    waits: () => shown("Spinner").length > 0,
     async pass(ms) {
       for (let left = ms; left > 0; left -= 100) {
         t.mock.timers.tick(100);
@@ -202,4 +204,63 @@ test("a note about a hidden second screen may come late too", async (t) => {
   const it = await displays(t, { native: { get_screen_hint: later(2_500, "wireless") } });
   await it.pass(4_000);
   assert.deepEqual([it.went, it.titles()], [[], ["A wireless screen is connected"]]);
+});
+
+const PROGRAMS = { "../../program-check": programCheck, "@/lib/program-scan": programScan };
+const apps = (t, native) => step(t, "Stage5_RestrictedApps", { native, modules: PROGRAMS });
+
+test("a slow look at the programs still names the one to close", async (t) => {
+  const found = { found: ["anydesk"], clean: false, open: [] };
+  const it = await apps(t, { scan_processes: later(5_000, found) });
+  await it.pass(5_000);
+  assert.deepEqual(
+    it.lines(),
+    ["Checking for restricted applications..."],
+    "it waits, and says so"
+  );
+  await it.pass(2_000);
+  assert.deepEqual([it.lines(), it.went], [["AnyDesk"], []]);
+});
+
+test("a slow answer about Remote Desktop is still told", async (t) => {
+  const native = {
+    scan_processes: () => ({ found: [], clean: true, open: [] }),
+    get_remote_desktop_warning: later(5_000, "Remote Desktop is switched on in Windows."),
+  };
+  const it = await apps(t, native);
+  await it.pass(10_000);
+  assert.deepEqual([it.titles().length, it.went], [1, []]);
+});
+
+test("no answer about the programs goes on with a warning, as before", async (t) => {
+  const it = await apps(t, { scan_processes: () => new Promise(() => {}) });
+  await it.pass(9_000);
+  assert.deepEqual(it.went, ["warn"]);
+});
+
+const network = (t, answer) =>
+  step(t, "Stage11_NetworkValidation", {
+    native: { check_network_stability: answer },
+    modules: {
+      "@/lib/gating": { isGatingRelaxed: () => false },
+      "../../network-helper": { ensureNetworkHelper: async () => true },
+    },
+  });
+
+test("a slow connection check still says that the network works", async (t) => {
+  const fair = { reachable: true, latency_ms: 900, quality: "fair" };
+  const it = await network(t, later(5_900, fair));
+  await it.pass(5_500);
+  assert.equal(it.waits(), true);
+  await it.pass(450);
+  assert.ok(it.lines().includes("Connection quality: fair"), it.lines().join());
+  await it.pass(600);
+  assert.deepEqual(it.went, ["pass"]);
+});
+
+test("no answer about the network is unreachable, as before", async (t) => {
+  const it = await network(t, () => new Promise(() => {}));
+  await it.pass(7_100);
+  assert.ok(it.lines().includes("Connection quality: unreachable"), it.lines().join());
+  assert.deepEqual(it.went, []);
 });
