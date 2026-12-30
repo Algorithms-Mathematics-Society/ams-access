@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { startResumePolling } from "../../home/components/resume-polling.ts";
 import { finishedContestKey } from "../../../constants/storage-keys.ts";
 import {
   SETUP_ATTEMPT_KEY,
@@ -575,6 +576,136 @@ test("manual approval status checks never consume or start setup, even when appr
   await h.authorize();
   assert.equal(h.gate().kind, "ready");
   assert.deepEqual(probes(h.gate()), ["stage1", "platform"]);
+});
+
+/** Setup while it waits for the organizer, with the real polling on a clock of the test. */
+function waitingSetup(latest, random = () => 0) {
+  const timers = new Map();
+  let id = 0;
+  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  const busy = [];
+  const h = fixture({ latest });
+  h.context.setApprovalRequestBusy = (value) => busy.push(value);
+  h.context.refreshSetupApproval = evaluate(named("refreshSetupApproval"), h.context);
+  h.context.refreshApprovalRef = { current: h.context.refreshSetupApproval };
+  h.context.startResumePolling = (refresh) => startResumePolling(refresh, random);
+  const pending = { kind: "approval", sessionId: "session" };
+  h.context.setupGateRef.current = { ...pending, request: { uid: "r", status: "pending" } };
+  const code = effectIncluding("startResumePolling");
+  globalThis.setTimeout = (fn, ms) => (timers.set(++id, { fn, ms }), id);
+  globalThis.clearTimeout = (timer) => timers.delete(timer);
+  return {
+    ...h,
+    busy,
+    asked: () => h.calls.filter((c) => Array.isArray(c) && c[0] === "latest").length,
+    delays: () => [...timers.values()].map((t) => t.ms),
+    start: () => {
+      h.context.setupGate = h.gate();
+      return evaluate(code, h.context)();
+    },
+    tick: async () => {
+      const [[timer, { fn }]] = timers;
+      timers.delete(timer);
+      fn();
+      await new Promise((done) => setImmediate(done));
+    },
+    end: () => Object.assign(globalThis, real),
+  };
+}
+
+test("setup notices the organizer's approval by itself and leaves the next step to the student", async () => {
+  let status = "pending";
+  const h = waitingSetup(async () => ({ uid: "r", status }));
+  try {
+    const stop = h.start();
+    assert.deepEqual(h.delays(), [15_000]);
+    const before = h.gate();
+    await h.tick();
+    assert.equal(h.asked(), 1);
+    assert.equal(h.gate(), before, "no news is not read out again");
+    status = "approved";
+    await h.tick();
+    assert.equal(h.gate().request.status, "approved");
+    assert.deepEqual(h.busy, [], "no button changes under the pointer meanwhile");
+    assert.ok(!h.calls.some((c) => Array.isArray(c) && c[0] === "authorize"));
+    stop();
+    assert.equal(h.start(), undefined, "an answered request is not asked for again");
+  } finally {
+    h.end();
+  }
+});
+
+test("a failed automatic check changes nothing on the page and asks again later", async () => {
+  const answers = [
+    () => Promise.reject(Object.assign(Error("busy"), { retryAfterSeconds: 90 })),
+    async () => null,
+    async () => ({ uid: "r", status: "rejected", review_note: "Speak to me" }),
+  ];
+  const h = waitingSetup(() => answers.shift()());
+  try {
+    const stop = h.start();
+    const before = h.gate();
+    await h.tick();
+    assert.equal(h.gate(), before);
+    assert.deepEqual(h.delays(), [90_000]);
+    await h.tick();
+    assert.equal(h.gate(), before);
+    await h.tick();
+    assert.equal(h.gate().request.review_note, "Speak to me");
+    stop();
+  } finally {
+    h.end();
+  }
+});
+
+test("a press on Check approval status works while the automatic check is out", async () => {
+  const waiting = [];
+  const h = waitingSetup(() => new Promise((done) => waiting.push(done)));
+  try {
+    const stop = h.start();
+    await h.tick();
+    const pressed = h.context.refreshSetupApproval();
+    assert.equal(h.asked(), 2);
+    waiting[1]({ uid: "r", status: "approved" });
+    await pressed;
+    waiting[0]({ uid: "r", status: "pending" });
+    await new Promise((done) => setImmediate(done));
+    assert.equal(h.gate().request.status, "approved", "the older answer does not undo it");
+    stop();
+    // The other way round: the press fails after the automatic check has brought the news.
+    h.context.setupGateRef.current = { ...h.gate(), request: { uid: "r", status: "pending" } };
+    const late = h.context.refreshSetupApproval();
+    h.context.setupGateRef.current = { ...h.gate(), request: { uid: "r", status: "approved" } };
+    waiting[2](Promise.reject(Error("offline")));
+    await late;
+    assert.equal(h.gate().kind, "approval");
+  } finally {
+    h.end();
+  }
+});
+
+test("nothing is asked while setup is not waiting for a decision, or after leaving", async () => {
+  const h = waitingSetup(async () => ({ uid: "r", status: "approved" }));
+  try {
+    for (const gate of [
+      { kind: "checking" },
+      { kind: "approval", sessionId: "session", request: null },
+      { kind: "approval", sessionId: "session", request: { uid: "r", status: "rejected" } },
+    ]) {
+      const kept = h.context.setupGateRef.current;
+      h.context.setupGateRef.current = gate;
+      assert.equal(h.start(), undefined);
+      h.context.setupGateRef.current = kept;
+    }
+    const stop = h.start();
+    h.context.setupLeavingRef.current = true;
+    await h.tick();
+    assert.equal(h.asked(), 0);
+    stop();
+    assert.deepEqual(h.delays(), []);
+  } finally {
+    h.end();
+  }
 });
 
 // The 3 December rehearsal: 128 candidates, every one of them verified, and

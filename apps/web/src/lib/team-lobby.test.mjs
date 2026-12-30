@@ -119,6 +119,7 @@ test("stop fences late async responses and aborts request", async () => {
 });
 test("discussion cannot issue a claim and terminal auth clears board", async () => {
   let calls = 0,
+    clock = 0,
     state;
   const b = board();
   b.phase.name = "discussion";
@@ -127,6 +128,7 @@ test("discussion cannot issue a claim and terminal auth clears board", async () 
     contestUid: "c",
     headers: () => ({}),
     hidden: () => true,
+    now: () => clock,
     onState: (s) => (state = s),
     request: async () =>
       ++calls === 1 ? Response.json(b) : Response.json({ detail: "Unauthorized" }, { status: 401 }),
@@ -136,10 +138,13 @@ test("discussion cannot issue a claim and terminal auth clears board", async () 
   assert.equal(calls, 1);
   controller.refresh();
   await flush();
+  clock = 5000;
+  controller.refresh();
+  await flush();
   assert.equal(state.board, null);
   assert.equal(state.status, "denied");
   controller.refresh();
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   controller.stop();
 });
 
@@ -233,12 +238,11 @@ test("a wrong-contest 403 on claim is the same terminal status and stops polling
   });
 });
 
-test("other 403 responses and 401 use terminal candidate advice", async () => {
-  for (const [status, detail] of [
-    [403, "you are not on a team in this round"],
-    [403, "Forbidden"],
-    [401, "Unauthorized"],
-  ]) {
+// A 403 with a sentence of our server can be put right while the student waits
+// (a team, an account), so it is asked again slowly. "This token is for another
+// contest" and a revoked login cannot: both need another sign-in.
+test("a revoked login is final and says so", async () => {
+  for (const [status, detail] of [[401, "This login has been revoked."]]) {
     await withFakeTimers(async (clock) => {
       let calls = 0;
       let state;
@@ -258,7 +262,7 @@ test("other 403 responses and 401 use terminal candidate advice", async () => {
       await flush();
       assert.equal(state.status, "denied", `${status} ${detail}`);
       assert.equal(state.board, null);
-      assert.match(state.error, status === 401 ? /sign in again/ : /Help/);
+      assert.match(state.error, /login was revoked/);
       assert.deepEqual(clock.pending(), [], "terminal: no poll is scheduled");
       clock.advance(60000);
       controller.refresh();
@@ -657,15 +661,17 @@ test("locked lobby counts down to start using server time and unlocks at zero", 
   assert.equal(contestStartRemaining("bad", locked, 1000, 130000), null);
 });
 
-test("terminal 401/403 gives a truthful next step and never retries", async () => {
-  for (const status of [401, 403]) {
+test("a confirmed 401 gives a truthful next step and never retries", async () => {
+  for (const status of [401]) {
     let calls = 0;
+    let clock = 0;
     let current;
     const controller = createTeamLobbyController({
       apiBase: "",
       contestUid: "contest",
       headers: () => ({}),
       hidden: () => false,
+      now: () => clock,
       onState: (s) => {
         current = s;
       },
@@ -675,15 +681,19 @@ test("terminal 401/403 gives a truthful next step and never retries", async () =
       },
     });
     await flush();
+    clock = 5000;
+    controller.refresh();
+    await flush();
+    const asked = calls;
     assert.equal(current.status, "denied");
     assert.equal(current.board, null);
-    assert.match(current.error, status === 401 ? /sign in again/ : /Help/);
+    assert.match(current.error, /sign in again/);
     assert.doesNotMatch(current.error, /internal error|Reconnecting/);
     controller.refresh();
     controller.claim("1");
     controller.release();
     await flush();
-    assert.equal(calls, 1);
+    assert.equal(calls, asked);
     controller.stop();
   }
 });
@@ -933,32 +943,6 @@ test("vote projection retains only bounded authoritative fields and remains opti
     assert.equal(parseTeamLobby(b).submission, undefined);
   }
 });
-test("approval during ordinary poll gives feedback without queuing a mutation", async () => {
-  let state, release;
-  const calls = [];
-  const controller = createTeamLobbyController({
-    apiBase: "https://example.test",
-    contestUid: "contest",
-    headers: () => ({}),
-    hidden: () => false,
-    onState: (s) => (state = s),
-    request: async (url, init) => {
-      calls.push({ url, init });
-      if (calls.length > 1) await new Promise((r) => (release = r));
-      return Response.json(votingBoard());
-    },
-  });
-  await flush();
-  controller.refresh();
-  controller.approve(1);
-  assert.equal(calls.length, 2);
-  assert.match(state.error, /status is updating/);
-  release();
-  await flush();
-  assert.equal(calls.length, 2);
-  controller.stop();
-});
-
 test("integration metadata preserves substitutions and separates suite verdict", async () => {
   const { parseTeamVote } = await import("./team-vote.ts");
   const input = {
@@ -1264,37 +1248,6 @@ test("an offline claim never shows raw fetch text and leaves the board authorita
   controller.stop();
 });
 
-test("claim, release and Ready during an in-flight poll give feedback and send nothing", async () => {
-  for (const [name, make, act] of [
-    ["claim", board, (c) => c.claim("1")],
-    ["release", readinessBoard, (c) => c.release()],
-    ["ready", readinessBoard, (c) => c.ready()],
-  ]) {
-    let release;
-    const calls = [];
-    const { box, controller } = lobby(async (url, init) => {
-      calls.push(init.method);
-      if (calls.length === 2) await new Promise((r) => (release = r));
-      return Response.json(make());
-    });
-    await flush();
-    controller.refresh();
-    act(controller);
-    assert.deepEqual(calls, ["GET", "GET"], `${name} must not race the poll`);
-    assert.equal(box.state.pending, false);
-    assert.equal(
-      box.state.error,
-      "Team status is updating. Try again in a moment.",
-      `${name} click is acknowledged, not silently dropped`
-    );
-    release();
-    await flush();
-    await flush();
-    assert.deepEqual(calls, ["GET", "GET"], `${name} is not replayed later`);
-    controller.stop();
-  }
-});
-
 test("parts locking while a claim is in flight settles on the locked board with one POST", async () => {
   let release;
   const calls = [];
@@ -1514,4 +1467,425 @@ test("an over-long or non-string absence rule is refused, not rendered", () => {
       parseTeamLobby({ ...board(), phase: { ...board().phase, absence_notice: bad } })
     );
   }
+});
+
+/** The controller on a fake clock. `reply(n, method)` answers request number n. */
+async function onClock(reply, body, options = {}) {
+  await withFakeTimers(async (clock) => {
+    let at = 0;
+    const calls = [];
+    const states = [];
+    const controller = createTeamLobbyController({
+      apiBase: "",
+      contestUid: "c",
+      headers: () => ({}),
+      hidden: () => false,
+      random: () => 0,
+      now: () => at,
+      wallNow: () => at,
+      onState: (s) => states.push(s),
+      request: async (url, init) => {
+        calls.push({ url, method: init.method, headers: init.headers, body: init.body, at });
+        return reply(calls.length, init.method);
+      },
+      ...options,
+    });
+    const settle = async () => {
+      for (let i = 0; i < 6; i++) await flush();
+    };
+    await settle();
+    await body({
+      controller,
+      calls,
+      states,
+      last: () => states.at(-1),
+      next: () => clock.pending(),
+      settle,
+      wait: async (ms) => {
+        at += ms;
+        clock.advance(ms);
+        await settle();
+      },
+    });
+    controller.stop();
+  });
+}
+const refuse = (status, detail) => () =>
+  detail === undefined
+    ? new Response("<html>refused</html>", { status })
+    : Response.json({ detail }, { status });
+const expired = refuse(401, "invalid or expired token");
+
+test("one 401 keeps the board, and the next answer brings the team back", async () => {
+  await onClock(
+    (n) => (n === 2 ? expired() : Response.json(board(), { headers: { ETag: "v1" } })),
+    async ({ last, states, calls, wait }) => {
+      await wait(3000);
+      assert.equal(calls.length, 2);
+      assert.equal(last().status, "error");
+      assert.equal(last().error, null, "no word about an expired sign-in");
+      assert.ok(last().board);
+      await wait(4999);
+      assert.equal(calls.length, 2, "asked again no sooner than after the pause");
+      await wait(1);
+      assert.equal(calls.length, 3);
+      assert.equal(calls[2].headers["If-None-Match"], undefined);
+      assert.equal(last().status, "team");
+      assert.ok(states.slice(1).every((s, i) => i === 0 || s.board !== null));
+    }
+  );
+});
+
+test("a solo contest whose first team question got one 401 still opens as solo", async () => {
+  await onClock(
+    (n) => (n === 1 ? expired() : refuse(404, "this contest is not a team round")()),
+    async ({ last, wait }) => {
+      assert.equal(last().status, "error");
+      assert.equal(last().board, null);
+      await wait(5000);
+      assert.equal(last().status, "solo");
+    }
+  );
+});
+
+test("a second 401 after the pause ends it, and an answer in between starts anew", async () => {
+  // The rule of auth-loss.ts: two in quick succession count as one.
+  await onClock(
+    (n) => (n === 1 ? Response.json(board()) : expired()),
+    async ({ controller, last, calls, wait, next, settle }) => {
+      await wait(3000);
+      controller.refresh();
+      await settle();
+      assert.equal(calls.length, 3);
+      assert.ok(last().board, "the second one came too soon to count");
+      await wait(5000);
+      assert.equal(last().status, "denied");
+      assert.equal(last().board, null);
+      assert.match(last().error, /expired\. Exit and sign in again/);
+      assert.deepEqual(next(), []);
+    }
+  );
+  for (const good of [
+    () => Response.json(board()),
+    refuse(404, "teams have not been published yet"),
+  ])
+    await onClock(
+      (n) => (n === 2 ? good() : expired()),
+      async ({ last, wait }) => {
+        await wait(5000);
+        await wait(3000);
+        assert.notEqual(last().status, "denied");
+      }
+    );
+  // A server that is down in between proves nothing about the sign-in.
+  await onClock(
+    (n) => (n === 2 ? refuse(503, "busy")() : expired()),
+    async ({ last, wait }) => {
+      await wait(5000);
+      await wait(6000);
+      assert.equal(last().status, "denied");
+    }
+  );
+});
+
+test("a hall that is refused together does not ask again together", async () => {
+  const delays = [];
+  for (const draw of [0, 0.5, 0.999])
+    await onClock(expired, async ({ next }) => delays.push(...next()), { random: () => draw });
+  assert.deepEqual(delays, [5000, 7500, 9995]);
+});
+
+test("a press that got a 401 is not done, keeps the board, and is checked again", async () => {
+  for (const [make, act, text] of [
+    [board, (c) => c.claim("1"), /^Team status unavailable\. Please try again\.$/],
+    [readinessBoard, (c) => c.ready(), /^Team status unavailable\. Please try again\.$/],
+    [votingBoard, (c) => c.approve(1), /^Could not update your approval\./],
+  ]) {
+    let good = false;
+    await onClock(
+      (n, method) => (method === "GET" && (n === 1 || good) ? Response.json(make()) : expired()),
+      async ({ controller, last, calls, next, settle, wait }) => {
+        act(controller);
+        await settle();
+        assert.deepEqual(
+          calls.map((c) => c.method),
+          ["GET", "POST"]
+        );
+        assert.equal(last().status, "team");
+        assert.equal(last().pending, false);
+        assert.match(last().error, text);
+        assert.deepEqual(next(), [5000]);
+        good = true;
+        await wait(5000);
+        assert.equal(last().status, "team");
+        assert.equal(last().error, null);
+        assert.equal(calls.filter((c) => c.method === "POST").length, 1, "never sent again");
+      }
+    );
+    await onClock(
+      (n) => (n === 1 ? Response.json(make()) : expired()),
+      async ({ controller, last, settle, wait }) => {
+        act(controller);
+        await settle();
+        await wait(5000);
+        assert.equal(last().status, "denied");
+        assert.equal(last().board, null);
+      }
+    );
+  }
+});
+
+test("a 403 without a sentence of the server is a failed question, not a refusal", async () => {
+  await onClock(
+    (n) => (n === 2 ? refuse(403)() : Response.json(board())),
+    async ({ last, wait }) => {
+      await wait(3000);
+      assert.equal(last().status, "error");
+      assert.ok(last().board);
+      await wait(3000);
+      assert.equal(last().status, "team");
+    }
+  );
+});
+
+test("which 403 keeps asking: a student who is put on a team later gets in", async () => {
+  for (const detail of ["you are not on a team in this round", "account is suspended"]) {
+    let placed = false;
+    await onClock(
+      () => (placed ? Response.json(board()) : refuse(403, detail)()),
+      async ({ last, calls, wait, next, controller, settle }) => {
+        assert.equal(last().status, "denied");
+        assert.equal(last().board, null);
+        assert.match(last().error, /^You do not have access to this team .* Use Help/);
+        assert.deepEqual(next(), [15_000]);
+        controller.claim("1");
+        await settle();
+        assert.equal(calls.length, 1);
+        await wait(15_000);
+        assert.equal(calls.length, 2);
+        assert.equal(last().status, "denied");
+        placed = true;
+        await wait(15_000);
+        assert.equal(last().status, "team");
+        assert.equal(last().error, null);
+        assert.ok(last().board);
+      }
+    );
+  }
+  await onClock(wrongContest, async ({ last, next }) => {
+    assert.equal(last().status, "wrong-contest");
+    assert.deepEqual(next(), []);
+  });
+});
+
+test("a student taken off the team loses the board at once, and a bad line in between changes no words", async () => {
+  const lost = refuse(403, "you are not on a team in this round");
+  await onClock(
+    (n) => (n === 1 ? Response.json(board()) : n === 3 ? refuse(503, "busy")() : lost()),
+    async ({ last, states, wait, next }) => {
+      await wait(3000);
+      assert.equal(last().status, "denied");
+      assert.equal(last().board, null);
+      const before = states.length;
+      await wait(15_000);
+      assert.ok(states.slice(before).every((s) => s.status === "denied" && /Help/.test(s.error)));
+      assert.ok(next()[0] >= 15_000);
+    }
+  );
+});
+
+test("the slow question of many computers is spread", async () => {
+  const delays = [];
+  for (const draw of [0, 0.999])
+    await onClock(
+      refuse(403, "you are not on a team in this round"),
+      async ({ next }) => delays.push(...next()),
+      { random: () => draw }
+    );
+  assert.deepEqual(delays, [15_000, 19_995]);
+});
+
+/** Holds back the lobby's own question number 2 and lets the test press meanwhile. */
+async function pressDuringPoll(first, press, { second = first, before, options } = {}, body) {
+  let answer;
+  await onClock(
+    (n) => {
+      if (n === 1) return Response.json(first());
+      if (n === 2) return new Promise((done) => (answer = done));
+      return Response.json(second());
+    },
+    async (world) => {
+      await world.wait(3000);
+      assert.equal(world.calls.length, 2);
+      press(world.controller, world);
+      assert.equal(world.calls.length, 2, "the press does not race the question");
+      await before?.(world);
+      answer(second instanceof Response ? second : Response.json(second()));
+      await world.settle();
+      await body({ ...world, sent: world.calls.filter((c) => c.method !== "GET") });
+    },
+    options
+  );
+}
+
+test("a press while the lobby asks is shown at once and sent once after the answer", async () => {
+  const done = () => votingBoard(1, true);
+  for (const [make, press, method, url, sentBody] of [
+    [board, (c) => c.claim("1"), "POST", "/team/claim", '{"part_label":"1"}'],
+    [readinessBoard, (c) => c.release(), "POST", "/team/release", undefined],
+    [readinessBoard, (c) => c.ready(), "POST", "/team/ready", undefined],
+    [votingBoard, (c) => c.approve(1), "POST", "/team/vote", '{"revision":1}'],
+    [done, (c) => c.withdraw(1), "DELETE", "/team/vote?revision=1", undefined],
+  ])
+    await pressDuringPoll(
+      make,
+      (controller, { last }) => {
+        press(controller);
+        assert.equal(last().pending, true);
+        assert.equal(last().error, null);
+        press(controller);
+      },
+      {},
+      ({ sent, last }) => {
+        assert.equal(sent.length, 1, url);
+        assert.equal(sent[0].method, method);
+        assert.ok(sent[0].url.endsWith(url), sent[0].url);
+        assert.equal(sent[0].body, sentBody);
+        assert.equal(last().pending, false);
+      }
+    );
+});
+
+test("a remembered press is not sent when it no longer fits what the student saw", async () => {
+  const edit = (make, change) => () => {
+    const b = make();
+    change(b);
+    return b;
+  };
+  const claim = (c) => c.claim("1");
+  for (const [name, first, press, second, says] of [
+    [
+      "taken meanwhile",
+      board,
+      claim,
+      edit(board, (b) => (b.parts[0].holder = "Ravi")),
+      "part '1' is already held by another member",
+    ],
+    [
+      "locked meanwhile",
+      board,
+      claim,
+      edit(board, (b) => ((b.phase.name = "locked"), (b.allocation.locked = true))),
+      null,
+    ],
+    [
+      "the selection time is over",
+      board,
+      claim,
+      edit(board, (b) => (b.server_time = "2026-01-01T00:03:00Z")),
+      null,
+    ],
+    [
+      "another part than the one to lock in",
+      readinessBoard,
+      (c) => c.ready(),
+      edit(readinessBoard, (b) => (b.members.find((m) => m.is_me).part_label = "9")),
+      null,
+    ],
+    [
+      "a new revision",
+      votingBoard,
+      (c) => c.approve(1),
+      () => votingBoard(2),
+      "The team revision or approval changed. Review the updated count before approving again.",
+    ],
+    ["already approved", votingBoard, (c) => c.approve(1), () => votingBoard(1, true), null],
+    // The organizer moved the student: the new team's part 1 is not what they pressed.
+    ["another team", board, claim, edit(board, (b) => (b.team.uid = "team-2")), null],
+    [
+      "another team, part taken there",
+      board,
+      claim,
+      edit(board, (b) => ((b.team.uid = "team-2"), (b.parts[0].holder = "Ravi"))),
+      null,
+    ],
+    [
+      "another team at the same revision",
+      votingBoard,
+      (c) => c.approve(1),
+      edit(votingBoard, (b) => (b.team.uid = "team-2")),
+      null,
+    ],
+  ])
+    await pressDuringPoll(first, press, { second }, ({ sent, last }) => {
+      assert.deepEqual(sent, [], name);
+      assert.equal(last().pending, false, name);
+      assert.equal(last().error, says, name);
+    });
+});
+
+test("a remembered press is dropped after leaving, a failed question or a long wait", async () => {
+  const claim = (c) => c.claim("1");
+  await pressDuringPoll(board, claim, { before: ({ controller }) => controller.stop() }, (w) =>
+    assert.deepEqual(w.sent, [])
+  );
+  // The computer slept with the question on its way.
+  let wall = 0;
+  await pressDuringPoll(
+    board,
+    claim,
+    { before: () => (wall = 60_000), options: { wallNow: () => wall } },
+    ({ sent, last }) => {
+      assert.deepEqual(sent, []);
+      assert.equal(last().pending, false);
+      assert.match(last().error, /Try again in a moment/);
+    }
+  );
+  for (const [status, detail] of [
+    [503, "busy"],
+    [401, "invalid or expired token"],
+    [403, "you are not on a team in this round"],
+    [403, "this token is for another contest"],
+    [404, "teams have not been published yet"],
+  ]) {
+    let good = false;
+    await onClock(
+      (n) => {
+        if (n === 1 || good) return Response.json(board());
+        return new Promise((done) =>
+          setImmediate(() => setImmediate(() => done(Response.json({ detail }, { status }))))
+        );
+      },
+      async ({ controller, calls, last, settle, wait }) => {
+        controller.refresh();
+        controller.claim("1");
+        assert.equal(last().pending, true);
+        await settle();
+        assert.equal(last().pending, false, detail);
+        good = true;
+        await wait(30_000);
+        assert.ok(
+          calls.every((c) => c.method === "GET"),
+          detail
+        );
+      }
+    );
+  }
+});
+
+test("a press that does not fit the board on the screen is not remembered", async () => {
+  const taken = () => {
+    const b = board();
+    b.parts[0].holder = "Ravi";
+    return b;
+  };
+  await pressDuringPoll(
+    taken,
+    (c) => c.claim("1"),
+    { second: board },
+    ({ sent, last }) => {
+      assert.deepEqual(sent, []);
+      assert.equal(last().pending, false);
+    }
+  );
 });

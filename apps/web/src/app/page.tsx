@@ -29,7 +29,8 @@
  *
  * The version check runs first on purpose. A client below the server's
  * minimum should not be quietly signed in to sit a contest; it should be told
- * to update. A newer advisory release is only a dismissible notice.
+ * to update. The exception is an exam the server says is already running. A
+ * newer advisory release is only a dismissible notice.
  */
 
 import { Suspense, lazy, useEffect, useState } from "react";
@@ -44,7 +45,7 @@ import { RouteLoadingShell } from "@/components/RouteLoadingShell";
 import WelcomeScreen from "./WelcomeScreen";
 import { StartupAnimation } from "@/components/StartupAnimation";
 import { belowMinimum, fetchClientVersion, minorUpgradeAvailable } from "@/lib/client-update";
-import { contestInProgress, recordedSession } from "@/lib/launch-session";
+import { contestInProgress, examRunning, recordedSession } from "@/lib/launch-session";
 import { resolveApiBase } from "@/lib/api-base";
 import {
   type ContestSummary,
@@ -127,6 +128,8 @@ function signOutPreviousCandidate() {
  */
 async function askAboutToken(): Promise<{
   midContest: boolean;
+  /** The server said so just now: their exam has begun and is still going. */
+  examRunning: boolean;
   /** The list, "ask" when only one session was asked about, null without an answer. */
   list: ContestSummary[] | "ask" | null;
   /** The list for Home and when it came. Null when it brought no server time. */
@@ -134,11 +137,22 @@ async function askAboutToken(): Promise<{
   refused: ProctorApiError | null;
 }> {
   const recorded = recordedSession();
-  const answer = { midContest: false, list: null, forHome: null, refused: null };
+  const answer = {
+    midContest: false,
+    examRunning: false,
+    list: null,
+    forHome: null,
+    refused: null,
+  };
   try {
     if (recorded) {
       const session = await getSession(recorded.id, SESSION_CHECK_TIMEOUT_MS);
-      return { ...answer, midContest: contestInProgress(session), list: "ask" };
+      return {
+        ...answer,
+        midContest: contestInProgress(session),
+        examRunning: examRunning(session),
+        list: "ask",
+      };
     }
     const list = await listContests(SESSION_CHECK_TIMEOUT_MS);
     // Now, not when it is read: the clock starts from this moment.
@@ -207,6 +221,16 @@ export default function RootPage() {
       // Only the server's minimum blocks: it refuses those builds with 426
       // anyway. A newer `latest` is advisory and must never stop an exam.
       if (info?.minimum && belowMinimum(appVersion, info.minimum)) {
+        // An exam that has begun is finished on the build it was begun with.
+        // Only on the server's word: anything else, or no answer, is a stop.
+        // Nobody without a session on record waits for it.
+        const running = tokenAnswer && recordedSession() ? await tokenAnswer : null;
+        if (cancelled) return;
+        if (running?.examRunning) {
+          setGate("signed-in");
+          router.replace("/home");
+          return;
+        }
         setUpdate({ latest: info.latest || info.minimum, url: info.download_url });
         setGate("update");
         return;

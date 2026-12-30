@@ -82,6 +82,7 @@ import {
   teamPartAccess,
   teamSubmissionBlock,
   finishReviewQuestions,
+  approvalLeftOpen,
   workspaceAlreadyLoaded,
   type WorkspaceIdentity,
 } from "./team-workspace-entry";
@@ -6801,6 +6802,7 @@ export default function ContestPageClient() {
             timeUpState={timeUpState}
             finishHistoryStatus={submissionHistoryStatus}
             finishQuestions={finishQuestions}
+            finishTeamNote={approvalLeftOpen(inTeamWorkspace ? lobbyState : null)}
             finishDraftStatus={
               unsavedOnDevice.length
                 ? `Not saved on this device: ${questions

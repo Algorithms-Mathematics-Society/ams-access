@@ -42,6 +42,8 @@ export interface TopBarProps {
   timeUpState: "idle" | "submitting" | "submitted" | "closed" | "terminated" | "running" | "error";
   finishQuestions: FinishQuestionReview[];
   finishHistoryStatus?: "loading" | "available" | "unavailable" | "stale";
+  /** In a team part: "My part is done" can still be pressed, and was not. */
+  finishTeamNote?: boolean;
   finishDraftStatus: string;
   finishDraftNeedsAttention: boolean;
   finishReviewSuspended: boolean;
@@ -68,6 +70,7 @@ export function TopBar({
   timeUpState,
   finishQuestions,
   finishHistoryStatus = "available",
+  finishTeamNote = false,
   finishDraftStatus,
   finishDraftNeedsAttention,
   finishReviewSuspended,
@@ -332,6 +335,12 @@ export function TopBar({
                 ))}
               </VStack>
             </VStack>
+            {finishTeamNote && (
+              <Text style={{ color: "var(--color-text-yellow)" }}>
+                You have not said that your part is done. Open Team and press "My part is done"
+                before you finish, or your team waits until the deadline.
+              </Text>
+            )}
             <VStack gap={2}>
               <Text type="label">Current draft</Text>
               <Text

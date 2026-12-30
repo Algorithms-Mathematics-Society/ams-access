@@ -1,6 +1,7 @@
 import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   assignedWorkspaceLabel,
   teamWorkspaceAllowed,
@@ -9,6 +10,7 @@ import {
   teamPartAccess,
   teamSubmissionBlock,
   finishReviewQuestions,
+  approvalLeftOpen,
 } from "./team-workspace-entry.ts";
 const state = (phase = "locked", locked = true) => ({
   status: "team",
@@ -117,6 +119,40 @@ test("Finish review includes only owned team work while solo keeps every questio
   assert.deepEqual(finishReviewQuestions(questions, { status: "denied", board: null }), []);
   assert.equal(finishReviewQuestions(questions, null), questions);
   assert.equal(finishReviewQuestions(questions, { status: "solo", board: null }), questions);
+});
+
+test("Finish says when the own part was never marked as done", () => {
+  const board = (submission = {}, own = {}) => {
+    const live = state();
+    live.sampledAt = 100;
+    live.board.server_time = "2026-11-11T10:00:00Z";
+    live.board.members = [{ is_me: false }, { is_me: true, ...own }];
+    live.board.submission = {
+      deadline: "2026-11-11T10:01:00Z",
+      revision: 3,
+      submitted_revision: null,
+      mine: false,
+      ...submission,
+    };
+    return live;
+  };
+  const open = (live, now = 100) => approvalLeftOpen(live, now, 0);
+  assert.equal(open(board()), true);
+  assert.equal(open(board({ submitted_revision: 2 })), true, "a newer revision is open again");
+  assert.equal(open({ ...board(), status: "error" }), true, "one missed answer changes nothing");
+  // Nothing to press, or nothing to gain by it: nothing is said.
+  assert.equal(open(board({ mine: true })), false);
+  assert.equal(open(board({ submitted_revision: 3 })), false);
+  assert.equal(open(board({ revision: 0 })), false, "no accepted part of the team yet");
+  assert.equal(open(board({}, { absent: true })), false);
+  assert.equal(open(board(), 60_100), false, "the deadline has passed");
+  assert.equal(open(state()), false, "no submission status");
+  assert.equal(open(null), false, "outside a team part");
+  assert.equal(open({ status: "solo", board: null }), false);
+
+  const topBar = readFileSync(new URL("./components/TopBar.tsx", import.meta.url), "utf8");
+  assert.match(topBar, /finishTeamNote && \(/);
+  assert.match(roomSource(), /finishTeamNote=\{/);
 });
 
 // Render the lobby's public controls and effects. Media and
