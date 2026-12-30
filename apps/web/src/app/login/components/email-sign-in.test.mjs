@@ -236,7 +236,7 @@ test("an address is only questioned when it cannot be one", () => {
     "asha\u200b@college.edu",
   ])
     assert.match(emailProblem(address), /full email address/, address);
-  for (const address of ["a.b+c@cse.iitb.ac.in", "o'neil_x@a-b.in", "asha@xn--p1b6ci4b4b3a.xn--h2brj9c"])
+  for (const address of ["a.b+c@cs.college.example", "o'neil_x@a-b.in", "asha@xn--p1b6ci4b4b3a.xn--h2brj9c"])
     assert.equal(emailProblem(address), null, address);
 });
 
