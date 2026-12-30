@@ -1965,6 +1965,17 @@ const SCENES = [
       await keyboard.type(" 4");
       assert.equal(await input.inputValue(), "3 4", "the keyboard has left the field");
       assert.equal(await room.code(), before);
+
+      // The same with the code, also when the panel was opened with the keyboard.
+      await room.button("Docs assistant").focus();
+      await keyboard.press("Enter");
+      await docs.waitFor();
+      await room.editor.click();
+      await room.button("Close docs assistant").evaluate((it) => it.click());
+      await docs.waitFor({ state: "hidden" });
+      await delay(200);
+      await keyboard.type("// still here");
+      assert.match(await room.code(), /still here/, "the keyboard has left the code");
     },
   },
   {

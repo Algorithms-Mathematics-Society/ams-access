@@ -74,9 +74,15 @@ export function editorOwnsEscape(e: EscapeEvent): boolean {
   return bareEscapeWithin(e, ".cm-editor");
 }
 
-/** A window lies over the room: an announcement, a question, the end of the exam. */
+/**
+ * A window lies over the room: an announcement, a question, the end of the exam. The
+ * design library writes aria-modal also on a dialog or a popover that is closed, and some
+ * of them stay in the page, so that alone does not count.
+ */
 export function windowOverRoom(): boolean {
-  return document.querySelector('[aria-modal="true"], dialog[open]') !== null;
+  return [...document.querySelectorAll('dialog[open], [aria-modal="true"]:not(dialog)')].some(
+    (one) => one.getClientRects().length > 0
+  );
 }
 
 /** Set by a focus trap that has a dismiss callback (components/hooks.ts). */

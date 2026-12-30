@@ -3,11 +3,10 @@ import { windowOverRoom } from "../escape-ownership";
 
 type Place = "code" | HTMLElement | null;
 
-/** Nobody has the focus, or the code has it, or something in the panel that is gone now. */
+/** Nobody has the focus, or something in the panel that is gone now. */
 function focusIsFree(): boolean {
   const focused = document.activeElement;
-  if (!focused || focused === document.body || focused.closest(".cm-content")) return true;
-  return focused.getClientRects().length === 0;
+  return !focused || focused === document.body || focused.getClientRects().length === 0;
 }
 
 /**

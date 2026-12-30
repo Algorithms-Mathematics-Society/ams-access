@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { windowOverRoom } from "./escape-ownership.ts";
 
 // Runs the real useFocusTrap with React's effect hook stubbed, against a fake root.
 const source = readFileSync(new URL("./components/hooks.ts", import.meta.url), "utf8");
@@ -269,4 +270,46 @@ test("the native hook lets Escape through after a mouse click left nothing focus
     globalThis.window = previousWindow;
     globalThis.MutationObserver = previousObserver;
   }
+});
+
+// The design library writes aria-modal on its dialogs also while they are closed, and
+// the one for a lost connection is in the page during the whole exam.
+test("only a window that is open lies over the room", () => {
+  const part = (tag, attributes, shown) => ({
+    getClientRects: () => (shown ? [{}] : []),
+    matches: (selector) =>
+      selector.split(",").some((one) => {
+        const [, name, wanted, not] = one
+          .trim()
+          .match(/^(\w*)((?:\[[^\]]+\])*)(?::not\((\w+)\))?$/);
+        const has = [...wanted.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)];
+        return (
+          (!name || name === tag) &&
+          not !== tag &&
+          has.every(
+            ([, key, value]) => key in attributes && (value ?? attributes[key]) === attributes[key]
+          )
+        );
+      }),
+  });
+  const modal = { "aria-modal": "true" };
+  const closed = [
+    part("dialog", modal, false),
+    // A popover with settings, put away.
+    part("div", { ...modal, role: "dialog" }, false),
+    part("section", {}, true),
+  ];
+  const over = (...parts) => {
+    const previous = globalThis.document;
+    const all = (selector) => parts.filter((one) => one.matches(selector));
+    globalThis.document = { querySelectorAll: all, querySelector: (it) => all(it)[0] ?? null };
+    try {
+      return windowOverRoom();
+    } finally {
+      globalThis.document = previous;
+    }
+  };
+  assert.equal(over(...closed), false, "nothing is open");
+  assert.equal(over(...closed, part("dialog", { ...modal, open: "" }, true)), true, "a question");
+  assert.equal(over(...closed, part("div", modal, true)), true, "an announcement");
 });
