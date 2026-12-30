@@ -47,6 +47,8 @@ mod network_probe;
 mod old_face_pictures;
 mod reference_navigation;
 mod shutdown;
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+mod startup_failure;
 mod updates;
 #[cfg(not(feature = "webdriver"))]
 mod webview_automation;
@@ -4062,6 +4064,12 @@ pub fn run() {
         });
     }
 
+    #[cfg(target_os = "windows")]
+    startup_failure::explain(platform_rs::windows::instance::show_startup_message);
+    #[cfg(target_os = "linux")]
+    startup_failure::explain(|text| {
+        show_linux_message(text);
+    });
     let mut context = tauri::generate_context!();
     updates::configure(context.config_mut());
     let app = updates::register(tauri::Builder::default(), context.config())
@@ -4477,6 +4485,8 @@ pub fn run() {
                 platform_rs::linux::set_closed_program_callback(exam_watch::closed_by_app);
             }
             let _ = app;
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            startup_failure::window_is_ready();
             Ok(())
         })
         .on_window_event(|win, event| {
