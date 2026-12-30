@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{
@@ -54,6 +55,9 @@ static LOCK: Mutex<()> = Mutex::new(());
 /// exam. The recovery at the start runs before anything can be recorded.
 static KEPT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// A journal that nobody can read was set aside, for the same record.
+static UNREADABLE: AtomicBool = AtomicBool::new(false);
+
 pub(super) fn take_kept() -> Vec<String> {
     std::mem::take(&mut KEPT.lock().unwrap_or_else(|e| e.into_inner()))
 }
@@ -88,6 +92,24 @@ pub(super) fn applied(value: u32) -> RawValue {
     }
 }
 
+/// So many damaged journals are kept.
+const ASIDE: usize = 5;
+
+/// `windows-lockdown.json.unreadable`, then the same with a number.
+fn aside(place: &Path, number: usize) -> PathBuf {
+    let mut name = place.as_os_str().to_owned();
+    name.push(".unreadable");
+    if number > 1 {
+        name.push(format!("-{number}"));
+    }
+    name.into()
+}
+
+/// Whether a damaged journal was set aside since the last question.
+pub(super) fn take_unreadable() -> bool {
+    UNREADABLE.swap(false, Ordering::SeqCst)
+}
+
 fn validate(journal: &Journal) -> Result<(), String> {
     if journal.version != 1 || journal.entries.len() != SETTINGS.len() {
         return Err("Unsupported or incomplete registry journal".into());
@@ -116,8 +138,25 @@ pub(super) trait Registry {
     fn flush(&mut self) -> Result<(), String>;
 }
 
+/// Why the journal that is there does not help.
+#[derive(Debug)]
+pub(super) enum NoJournal {
+    /// Its content is no JSON, as after a power cut or a fault of the disk.
+    Damaged(String),
+    /// It could not be read, or it is whole but not one that this version knows.
+    Other(String),
+}
+
+impl From<String> for NoJournal {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
 pub(super) trait Storage {
-    fn load(&mut self) -> Result<Option<Journal>, String>;
+    fn load(&mut self) -> Result<Option<Journal>, NoJournal>;
+    /// Moves a damaged journal out of the way, next to where it was.
+    fn set_aside(&mut self) -> Result<(), String>;
     fn publish(&mut self, journal: &Journal) -> Result<(), String>;
     /// Puts `journal` in the place of the one that is there, at once or not at all.
     fn replace(&mut self, journal: &Journal) -> Result<(), String>;
@@ -234,8 +273,18 @@ pub(super) fn try_restore(
     registry: &mut impl Registry,
     storage: &mut impl Storage,
 ) -> Result<Restored, Unfinished> {
-    let Some(mut journal) = storage.load()? else {
-        return Ok(Restored::NothingToDo);
+    let mut journal = match storage.load() {
+        Ok(Some(journal)) => journal,
+        Ok(None) => return Ok(Restored::NothingToDo),
+        Err(NoJournal::Other(error)) => return Err(error.into()),
+        // Nothing can be put back from it, and in its place it refuses every
+        // exam. It is kept beside it for whoever wants to look.
+        Err(NoJournal::Damaged(error)) => {
+            storage.set_aside().map_err(|e| format!("{error}; {e}"))?;
+            eprintln!("AMS Access: unreadable registry journal set aside: {error}");
+            UNREADABLE.store(true, Ordering::SeqCst);
+            return Ok(Restored::NothingToDo);
+        }
     };
     validate(&journal)?;
     let mut errors = Vec::new();
@@ -388,7 +437,7 @@ impl FileStorage {
 }
 
 impl Storage for FileStorage {
-    fn load(&mut self) -> Result<Option<Journal>, String> {
+    fn load(&mut self) -> Result<Option<Journal>, NoJournal> {
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
         // LOCALAPPDATA is expected to be a private, per-user directory. Treat
@@ -403,26 +452,41 @@ impl Storage for FileStorage {
         {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("Cannot open registry journal: {e}")),
+            Err(e) => return Err(format!("Cannot open registry journal: {e}").into()),
         };
         let metadata = file.metadata().map_err(|e| e.to_string())?;
         if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err("Registry journal is not a regular file".into());
+            return Err(String::from("Registry journal is not a regular file").into());
         }
         if metadata.len() > MAX_JOURNAL {
-            return Err("Registry journal exceeds size limit".into());
+            return Err(String::from("Registry journal exceeds size limit").into());
         }
         let mut bytes = Vec::new();
         file.take(MAX_JOURNAL + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_JOURNAL {
-            return Err("Registry journal exceeds size limit".into());
+            return Err(String::from("Registry journal exceeds size limit").into());
         }
-        let journal: Journal =
-            serde_json::from_slice(&bytes).map_err(|e| format!("Invalid registry journal: {e}"))?;
+        let journal: Journal = serde_json::from_slice(&bytes).map_err(|e| {
+            let error = format!("Invalid registry journal: {e}");
+            match serde_json::from_slice::<serde::de::IgnoredAny>(&bytes) {
+                Ok(_) => NoJournal::Other(error),
+                Err(_) => NoJournal::Damaged(error),
+            }
+        })?;
         validate(&journal)?;
         Ok(Some(journal))
+    }
+
+    fn set_aside(&mut self) -> Result<(), String> {
+        // The next free place, or that of the last one.
+        let place = (1..ASIDE)
+            .map(|number| aside(&self.0, number))
+            .find(|place| fs::symlink_metadata(place).is_err())
+            .unwrap_or_else(|| aside(&self.0, ASIDE));
+        fs::rename(&self.0, place)
+            .map_err(|e| format!("Cannot set the registry journal aside: {e}"))
     }
 
     fn publish(&mut self, journal: &Journal) -> Result<(), String> {
@@ -882,7 +946,7 @@ pub(super) mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     #[derive(Default)]
     pub(in super::super) struct Fake {
@@ -963,8 +1027,11 @@ pub(super) mod tests {
 
     pub(in super::super) struct RejectPublish(pub FileStorage);
     impl Storage for RejectPublish {
-        fn load(&mut self) -> Result<Option<Journal>, String> {
+        fn load(&mut self) -> Result<Option<Journal>, NoJournal> {
             self.0.load()
+        }
+        fn set_aside(&mut self) -> Result<(), String> {
+            self.0.set_aside()
         }
         fn publish(&mut self, _: &Journal) -> Result<(), String> {
             Err("injected publish failure".into())
@@ -1017,11 +1084,11 @@ pub(super) mod tests {
         assert!(engage_with(&mut reg, &mut store.storage).is_err());
         assert_eq!(reg.writes, 0);
         assert!(store.storage.load().unwrap().is_none());
-        fs::write(&store.storage.0, b"broken").unwrap();
+        fs::write(&store.storage.0, b"{}").unwrap();
         assert!(restore_with(&mut reg, &mut store.storage).is_err());
         assert!(engage_with(&mut reg, &mut store.storage).is_err());
         assert_eq!(reg.writes, 0);
-        assert_eq!(fs::read(&store.storage.0).unwrap(), b"broken");
+        assert_eq!(fs::read(&store.storage.0).unwrap(), b"{}");
     }
 
     /// A journal that looks at the disk in the moment it goes.
@@ -1031,8 +1098,11 @@ pub(super) mod tests {
         on_disk_then: Option<HashMap<(String, String), RawValue>>,
     }
     impl Storage for Watched<'_> {
-        fn load(&mut self) -> Result<Option<Journal>, String> {
+        fn load(&mut self) -> Result<Option<Journal>, NoJournal> {
             self.files.load()
+        }
+        fn set_aside(&mut self) -> Result<(), String> {
+            self.files.set_aside()
         }
         fn publish(&mut self, journal: &Journal) -> Result<(), String> {
             self.files.publish(journal)
@@ -1149,13 +1219,39 @@ pub(super) mod tests {
         assert!(reg.values.is_empty());
     }
 
+    /// The settings stay as they are, and the next exam says so in its record.
     #[test]
     fn corruption_preserves_the_journal() {
         let mut store = TestStore::new();
         let mut reg = Fake::default();
         engage_with(&mut reg, &mut store.storage).unwrap();
         fs::write(&store.storage.0, b"broken").unwrap();
+        let (writes, values) = (reg.writes, reg.values.clone());
+        restore_with(&mut reg, &mut store.storage).unwrap();
+        assert!(!store.storage.0.exists());
+        assert_eq!(fs::read(aside(&store.storage.0, 1)).unwrap(), b"broken");
+        assert_eq!((reg.writes, &reg.values), (writes, &values));
+        assert!(take_unreadable());
+        // The first ones stay as they are, and there are never more than a few.
+        for number in 2..=ASIDE + 2 {
+            fs::write(&store.storage.0, format!("broken {number}")).unwrap();
+            restore_with(&mut reg, &mut store.storage).unwrap();
+            let last = aside(&store.storage.0, number.min(ASIDE));
+            assert_eq!(
+                fs::read_to_string(last).unwrap(),
+                format!("broken {number}")
+            );
+        }
+        assert_eq!(fs::read(aside(&store.storage.0, 1)).unwrap(), b"broken");
+        assert_eq!(fs::read_dir(&store.dir).unwrap().count(), ASIDE);
+        // Where it cannot be moved it refuses as before.
+        fs::write(&store.storage.0, b"broken").unwrap();
+        let last = aside(&store.storage.0, ASIDE);
+        fs::remove_file(&last).unwrap();
+        fs::create_dir_all(last.join("in the way")).unwrap();
         assert!(restore_with(&mut reg, &mut store.storage).is_err());
+        assert!(engage_with(&mut reg, &mut store.storage).is_err());
+        assert_eq!(reg.writes, writes);
         assert!(store.storage.0.exists());
     }
 

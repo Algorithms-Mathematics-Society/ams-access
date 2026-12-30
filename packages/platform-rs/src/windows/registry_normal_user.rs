@@ -195,11 +195,40 @@ mod tests {
         assert!(engage(&mut reg, &mut store.storage).is_err());
         assert!(store.storage.load().unwrap().is_some());
 
-        fs::write(&store.storage.0, b"broken").unwrap();
+        // A whole file that is not ours to understand, perhaps of a later version.
         let writes = reg.writes;
+        let long = format!("[{}0]", "0,".repeat(40_000));
+        for other in [r#"{"version":2,"entries":[]}"#, "{}", &long] {
+            fs::write(&store.storage.0, other).unwrap();
+            assert!(engage(&mut reg, &mut store.storage).is_err());
+            assert!(is_pending(&mut reg, &mut store.storage));
+            assert_eq!(reg.writes, writes);
+            assert_eq!(fs::read(&store.storage.0).unwrap(), other.as_bytes());
+        }
+        // Nor one that cannot be opened.
+        fs::remove_file(&store.storage.0).unwrap();
+        fs::create_dir(&store.storage.0).unwrap();
         assert!(engage(&mut reg, &mut store.storage).is_err());
+        assert!(is_pending(&mut reg, &mut store.storage));
         assert_eq!(reg.writes, writes);
-        assert_eq!(fs::read(&store.storage.0).unwrap(), b"broken");
+    }
+
+    /// Nothing can be restored from it, and nobody could enter any more.
+    #[test]
+    fn a_damaged_recovery_file_is_set_aside_and_keeps_nobody_out() {
+        let half = &FROM_6_1_0.as_bytes()[..200];
+        for damaged in [b"".as_slice(), half, b"\0\0\0\0", b"\xff\xfe{}", b"broken"] {
+            let (mut reg, mut store) = (ordinary(), TestStore::new());
+            let before = reg.values.clone();
+            fs::write(&store.storage.0, damaged).unwrap();
+            engage(&mut reg, &mut store.storage).unwrap();
+            assert!(is_locked(&reg));
+            let aside = store.storage.0.with_extension("json.unreadable");
+            assert_eq!(fs::read(aside).unwrap(), damaged);
+            restore_with(&mut reg, &mut store.storage).unwrap();
+            assert_eq!(reg.values, before);
+            assert!(!is_pending(&mut reg, &mut store.storage));
+        }
     }
 
     /// An exam with administrator rights that never came to its end, and then an

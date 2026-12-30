@@ -446,6 +446,12 @@ pub fn take_kept_settings() -> Vec<String> {
     registry_recovery::take_kept()
 }
 
+/// Whether a recovery found the record of an earlier exam damaged and set it
+/// aside, once. What that exam had changed may still be changed.
+pub fn take_unreadable_recovery() -> bool {
+    registry_recovery::take_unreadable()
+}
+
 /// With this argument the app only puts back what a crashed exam left on the
 /// computer, and ends. The uninstallers run it before they remove the files.
 pub const RESTORE_MARKER: &str = "--restore-computer";
