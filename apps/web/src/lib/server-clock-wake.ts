@@ -3,17 +3,19 @@
  *
  * `serverNow()` advances on the monotonic clock, which stops while the machine
  * sleeps, so after a wake it runs behind until a server response re-anchors
- * it. The contest room re-anchors through its heartbeat when the native
- * `system_woke` lockdown event arrives. Screens that wait in silence (Home,
- * the pre-start wait) use the same rule here: on that event, ask the server.
+ * it. Home, the pre-start wait and the contest room (through its heartbeat) use
+ * the same rule here: when the native `system_woke` lockdown event arrives, ask
+ * the server.
  *
- * The native event is raised only under lockdown and only on macOS, so the
+ * The native event is raised only under lockdown and not on Linux, so the
  * condition itself is also watched: the wall clock having moved further than
  * the monotonic clock, in either direction. The wall clock only decides when to ask. The answer,
  * and so every time gate, stays the server's.
  */
 const TICK_MS = 5_000;
 const GAP_MS = 5_000;
+/** The desktop side tells of a wake within this time after the clocks showed it. */
+const SAME_WAKE_MS = 30_000;
 
 type WakeEvent = { kind?: string } | null | undefined;
 
@@ -30,9 +32,12 @@ export function watchClockAfterSleep(
   let stopped = false;
   let failures = 0;
   let skip = 0;
-  const ask = () => {
+  let clocksShowedIt = false;
+  let settledAt = -Infinity;
+  const ask = (byClocks: boolean) => {
     if (busy || stopped) return;
     busy = true;
+    clocksShowedIt = byClocks;
     if (jitterMs) setTimeout(run, random() * jitterMs);
     else run();
   };
@@ -44,6 +49,7 @@ export function watchClockAfterSleep(
           wall = Date.now();
           mono = performance.now();
           failures = 0;
+          if (clocksShowedIt) settledAt = mono;
         },
         (error) => {
           // Signed out: asking again cannot help. Leaving is not this watcher's job.
@@ -62,10 +68,11 @@ export function watchClockAfterSleep(
     if (skip > 0) skip--;
     // Either direction (V-08): a fast clock corrected backward at wake moves
     // the wall clock back by more than the sleep added, hiding the sleep.
-    else if (Math.abs(Date.now() - wall - (performance.now() - mono)) > GAP_MS) ask();
+    else if (Math.abs(Date.now() - wall - (performance.now() - mono)) > GAP_MS) ask(true);
   }, TICK_MS);
   const unlisten = listenWake?.((event) => {
-    if (event?.kind === "system_woke") ask();
+    if (event?.kind !== "system_woke" || performance.now() - settledAt < SAME_WAKE_MS) return;
+    ask(false);
   }).catch(() => () => {});
   return () => {
     stopped = true;

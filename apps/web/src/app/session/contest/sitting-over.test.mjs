@@ -27,6 +27,7 @@ import { LEGACY_STORAGE_KEY, ViolationQueue } from "../../../lib/violation-queue
 import { createBlockedAppIncidents } from "./blocked-app-incidents.ts";
 import { createFocusLeave, NATIVE_WORD_MS } from "./focus-leave.ts";
 import { createStaffEvents } from "../../../lib/staff-events.ts";
+import { watchClockAfterSleep } from "../../../lib/server-clock-wake.ts";
 import {
   createAllowances,
   DISPLAY_NOTE_ONLY,
@@ -382,7 +383,8 @@ for (const over of [true, false]) {
   test(`${when}: a wake ${over ? "asks for nothing" : "asks for the right time"}`, async () => {
     let beats = 0;
     let onEvent;
-    runEffect('"system_woke"', {
+    const stop = runEffect('"system_woke"', {
+      watchClockAfterSleep,
       sessionId: "session-1",
       sittingOverRef,
       listen: (_name, handler) => ((onEvent = handler), Promise.resolve(() => {})),
@@ -392,6 +394,7 @@ for (const over of [true, false]) {
     onEvent({ kind: "system_woke" });
     onEvent({ kind: "focus_loss" });
     assert.equal(beats, over ? 0 : 1);
+    stop();
   });
 }
 

@@ -89,6 +89,7 @@ import {
 import { clearQueryCache, fetchJson, postJsonKeepalive } from "@/lib/api-client";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
+import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 import { returnCameraVideo, showCamera, switchCamera, takeCameraVideo } from "@/lib/camera-preview";
 import { startCameraPreview } from "@/lib/camera-readiness";
 import { createPictureWatch } from "@/lib/camera-frame-progress";
@@ -4894,15 +4895,13 @@ export default function ContestPageClient() {
 
   // The computer slept mid-exam (lid closed, power key, menu). The desktop
   // side records it for staff and sends it once the network is back; it is no
-  // request for help. The page only needs the right time again.
+  // request for help. The page only needs the right time again: at once, and
+  // also on Linux, where nobody tells it about the sleep.
   useEffect(() => {
     if (!sessionId) return;
     type Payload = { slept_secs?: number };
-    const unlisten = listen<{ kind: string; payload?: Payload }>("lockdown-event", (event) => {
+    const tellStaff = (event: { kind: string; payload?: Payload }) => {
       if (sittingOverRef.current || event?.kind !== "system_woke") return;
-      // performance.now() can pause during Mac sleep. Refresh the server
-      // anchor immediately through the existing single-flight heartbeat.
-      retryBeatRef.current?.();
       // What the desktop side recorded stays there: the page tells it instead.
       if (!nativeStreamArmed(sessionId))
         staffEvents.single(
@@ -4911,8 +4910,18 @@ export default function ContestPageClient() {
           `The computer was asleep for ${event.payload?.slept_secs ?? 0}s during the exam.`,
           { seconds: event.payload?.slept_secs }
         );
-    }).catch(() => () => {});
-    return () => void unlisten.then((stop) => stop()).catch(() => {});
+    };
+    return watchClockAfterSleep(
+      // The single-flight heartbeat, which repeats itself when it fails.
+      async () => {
+        if (!sittingOverRef.current) retryBeatRef.current();
+      },
+      (woke) =>
+        listen<{ kind: string; payload?: Payload }>("lockdown-event", (event) => {
+          tellStaff(event);
+          woke(event);
+        })
+    );
   }, [sessionId]);
 
   // A camera-less advisory entry must leave evidence rather than creating a
