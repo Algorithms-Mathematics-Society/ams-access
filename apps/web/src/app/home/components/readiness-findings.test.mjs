@@ -445,6 +445,7 @@ test("the guide of a computer without a camera says that, and nothing about perm
     // The privacy switch of Windows can look like no camera at all.
     const windows = os === "windows";
     assert.equal(/Turn on “Camera access”/.test(steps), windows);
+    assert.match(steps, /built-in camera, turn it on with its switch or key\. If not, connect/);
     const open = all.find((node) => node.props?.children === "Open Windows camera settings");
     assert.equal(open !== undefined, windows);
     if (windows) {

@@ -122,9 +122,9 @@ function buildFlow(
           title: "Camera needs attention",
           problem: "No camera was found on this computer.",
           steps: [
-            "If it has a built-in camera, turn it on with its switch or key.",
             // The same switch can hide a camera completely.
             ...(winCamera ? [winPrivacyStep] : []),
+            "If it has a built-in camera, turn it on with its switch or key.",
             "If not, connect a USB webcam. Then run the checks again.",
             "If you cannot get a webcam, tell your organizer before the exam day.",
           ],
