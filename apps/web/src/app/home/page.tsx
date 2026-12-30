@@ -64,7 +64,11 @@ import { useHomeContestNavigation } from "./components/use-home-contest-navigati
 import { ContestCalendar } from "./components/ContestCalendar";
 import { ContestsPanel } from "./components/ContestsPanel";
 import { SessionActionsPanel } from "./components/SessionActionsPanel";
-import { useCanGoBackIn, type SessionWindow } from "./components/use-can-go-back-in";
+import {
+  practiceGivesWay,
+  useCanGoBackIn,
+  type SessionWindow,
+} from "./components/use-can-go-back-in";
 import { ReadinessWidget } from "./components/ReadinessPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
@@ -933,8 +937,18 @@ export default function HomePage() {
   }
 
   // Match the existing resume guards; keep position stable while the action runs.
+  const practiceWaits = practiceGivesWay(
+    {
+      session: activeSession,
+      window: sessionWindow,
+      contests: contestsWithFinishStatus,
+      loading: contestsLoading,
+    },
+    serverNow()
+  );
   const prioritizeRecovery = Boolean(
     activeSession &&
+    !practiceWaits &&
     (goesBackIn ||
       resumeVerification === "retryable" ||
       (resumeVerification === "verified" &&
@@ -1013,6 +1027,7 @@ export default function HomePage() {
       activeSession={activeSession}
       onResume={handleResumeActiveSession}
       goesBackIn={goesBackIn}
+      quiet={practiceWaits}
       resumeBusy={resumeBusy}
       resumeStatus={resumeStatus}
       approvalUnavailable={approvalUnavailable}

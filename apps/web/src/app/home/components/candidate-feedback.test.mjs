@@ -457,6 +457,11 @@ test("Resume and its sentence follow one answer: does it lead back in", () => {
   assert.equal(no.resume.isDisabled, false);
   assert.equal(no.resume.variant, "secondary");
   assert.equal(no.says, false);
+  // Practice beside a real exam: it still goes on, but is not the main button.
+  const practice = show({ goesBackIn: true, quiet: true });
+  assert.equal(practice.resume.variant, "secondary");
+  assert.equal(practice.resume.isDisabled, false);
+  assert.equal(practice.says, true);
   // Another message takes the place of the sentence, it does not join it.
   assert.equal(show({ goesBackIn: true, resumeStatus: "Re-entry approved." }).says, false);
 });

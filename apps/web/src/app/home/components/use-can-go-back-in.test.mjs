@@ -189,12 +189,14 @@ test("Home gives the same answer to the panel and to the contest list", () => {
 test("the section of a pressed Resume does not move below the contests", () => {
   const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
   const [, rule] = page.match(/const prioritizeRecovery = Boolean\(([\s\S]*?)\n  \);/);
-  const first = new Function(
+  const rules = new Function(
     "goesBackIn",
     "resumeVerification",
     "activeSession",
+    "practiceWaits",
     `return Boolean(${rule})`
   );
+  const first = (...facts) => rules(...facts, false);
   assert.equal(first(true, "verified", session()), true);
   assert.equal(first(true, "checking", session()), true);
   // As before for everything else.
@@ -202,4 +204,49 @@ test("the section of a pressed Resume does not move below the contests", () => {
   assert.equal(first(false, "retryable", session()), true);
   assert.equal(first(false, "verified", session("PENDING")), false);
   assert.equal(first(false, "verified", session("REJECTED")), true);
+  // An open practice session stays below a real exam, whatever its state.
+  for (const verification of ["verified", "retryable", "checking"])
+    assert.equal(rules(true, verification, session(), true), false, verification);
+});
+
+test("an open practice session gives way to a real exam, and only to that", () => {
+  const { practiceGivesWay } = load("./use-can-go-back-in.ts", {
+    react: {},
+    "@/lib/proctor-api": { serverNow: () => NOW },
+    "./utils": utils,
+  });
+  const saved = { id: "s", contest_id: "practice" };
+  const practice = contest({ id: "practice", is_practice: true });
+  const exam = (over) => contest({ id: "exam", ...over });
+  const waits = (over = {}) =>
+    practiceGivesWay(
+      { session: saved, contests: [practice, exam()], loading: false, ...over },
+      NOW
+    );
+  assert.equal(waits(), true, "the exam runs");
+  assert.equal(waits({ contests: [practice, exam({ start_at: at(300), end_at: at(400) })] }), true);
+  for (const [name, contests] of [
+    ["only the practice contest", [practice]],
+    ["a second practice contest", [practice, contest({ id: "p2", is_practice: true })]],
+    ["the exam is over", [practice, exam({ end_at: at(-1) })]],
+    ["the exam is finished", [practice, exam({ session_finished: true })]],
+    ["the list could not be loaded", []],
+  ])
+    assert.equal(waits({ contests }), false, name);
+  // Before the list is there the server's answer about the session says that it is
+  // practice: it has no end. The panel must not jump away under a finger.
+  const early = { contests: [], loading: true };
+  assert.equal(waits({ ...early, window: { phase: "running", ends_at: null } }), true);
+  assert.equal(waits({ ...early, window: { phase: "running", ends_at: at(60) } }), false);
+  assert.equal(waits({ ...early, window: null }), false);
+  // A saved session of the exam itself, or none.
+  assert.equal(waits({ session: { id: "s", contest_id: "exam" } }), false);
+  assert.equal(waits({ session: null }), false);
+});
+
+test("Home gives that answer to the order and to the button of the panel", () => {
+  const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
+  assert.match(page, /const practiceWaits = practiceGivesWay\(/);
+  assert.match(page, /contests: contestsWithFinishStatus,/);
+  assert.match(page, /quiet=\{practiceWaits\}/);
 });
