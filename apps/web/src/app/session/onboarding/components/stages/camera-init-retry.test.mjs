@@ -411,7 +411,7 @@ test("a camera that is plugged in at a missing camera is opened without a click"
 test("a camera that comes back by itself is used without a click, unless the student went on", () => {
   const { effect } = effectWith("./Stage7_CameraInit.tsx", "setRetryKey", "cameraSession.ensure");
   const visit = () => {
-    const seen = { retries: 0, phases: [] };
+    const seen = { retries: 0, phases: [], errors: [], returning: false };
     const scope = {
       generationRef: { current: 0 },
       completedRef: { current: false },
@@ -419,11 +419,12 @@ test("a camera that comes back by itself is used without a click, unless the stu
       cameraSession: {
         ensure: () => new Promise(() => {}),
         subscribe: (listener) => ((seen.tell = listener), () => {}),
+        returning: () => seen.returning,
       },
       setPhase: (phase) => seen.phases.push(phase),
       setRetryKey: () => seen.retries++,
       cancelPass() {},
-      setError() {},
+      setError: (error) => seen.errors.push(error),
       setErrorCode() {},
       setPermissionIssue() {},
     };
@@ -441,6 +442,18 @@ test("a camera that comes back by itself is used without a click, unless the stu
   gone.generationRef.current += 1; // Another button was pressed.
   gone.seen.tell("live");
   assert.equal(gone.seen.retries, 0);
+  // The chosen camera takes its place again: nothing was disconnected.
+  for (const works of [true, false]) {
+    const { seen } = visit();
+    seen.returning = true;
+    seen.tell("lost");
+    assert.deepEqual([seen.phases, seen.errors], [["checking"], [null]]);
+    seen.returning = false;
+    seen.tell(works ? "live" : "lost");
+    assert.equal(seen.retries, works ? 1 : 0);
+    assert.equal(seen.phases.at(-1), works ? "checking" : "fail");
+    assert.equal(seen.errors.at(-1) === null, works);
+  }
 });
 
 test("while the names of the cameras are hidden, the list says when they appear", () => {

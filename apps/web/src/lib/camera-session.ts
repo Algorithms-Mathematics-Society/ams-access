@@ -69,6 +69,9 @@ export type CameraSession = {
   preferredVideoDevice(): string | null;
   /** The camera that is open in place of the chosen one, which is gone. */
   standIn(): { id: string | null; sameName: boolean } | null;
+  /** The chosen camera is being opened in its place again. "lost" is then no
+   * loss, and comes a second time when there is no picture in the end. */
+  returning(): boolean;
   setPreferredVideoDevice(deviceId: string | null): Promise<MediaStream>;
   /** Release only the owned video. A stale stream cannot release a replacement. */
   releaseVideo(expectedStream?: MediaStream, options?: { preserveRecovery?: boolean }): void;
@@ -135,6 +138,7 @@ const CHOSEN_RETURNS_MS = 3000;
 const STAYS_MS = 2000;
 const MOST_DOUBLINGS = 5;
 const QUIET_MS = 5 * 60_000;
+const OPENS_PAUSED_MS = 1500;
 
 function stopVideo(track: MediaStreamTrack | null) {
   track?.stop();
@@ -158,7 +162,8 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
    * was asked for, null when it was any. */
   let standIn: { id: string | null; sameName: boolean } | null = null;
   let chosenEndedAt = -Infinity;
-  /** The way back to the chosen one. */
+  /** The way back to the chosen one, while it opens. */
+  let goingBack: Promise<void> | null = null;
   let returnTimer: ReturnType<typeof setTimeout> | null = null;
   let returnTo: string | null = null;
   let returns = 0;
@@ -239,6 +244,10 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
 
   function announce(next: CameraStatus) {
     if (next === status) return;
+    tell(next);
+  }
+
+  function tell(next: CameraStatus) {
     status = next;
     // A throwing listener must not stop the others from hearing that the
     // camera died, that is the one message they all need.
@@ -312,7 +321,14 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
         return askForVideo(beforeId);
       }
     };
-    void recover(open);
+    void recover(open).then(() => {
+      const check = () => {
+        if (!isStale() && !pendingVideo && status === "lost") tell("lost");
+      };
+      // One that opened can be paused for a moment.
+      setTimeout(check, isTrackUsable(videoTrack ?? undefined) ? OPENS_PAUSED_MS : 0);
+    });
+    goingBack = pendingVideo;
     // Whoever shows the picture takes the new one, as after a replug.
     announce("lost");
   }
@@ -619,6 +635,10 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
 
     standIn() {
       return standIn && videoTrack ? { id: videoId(), sameName: standIn.sameName } : null;
+    },
+
+    returning() {
+      return goingBack !== null && goingBack === pendingVideo;
     },
 
     async setPreferredVideoDevice(deviceId) {

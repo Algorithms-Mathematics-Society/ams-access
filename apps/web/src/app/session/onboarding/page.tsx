@@ -730,7 +730,7 @@ export default function OnboardingPage() {
     return cameraSession.subscribe((status) => {
       if (!cameraAttemptedRef.current) return;
       if (status !== "live") {
-        handleCameraReady(null);
+        if (!cameraSession.returning()) handleCameraReady(null);
         return;
       }
       const stream = cameraSession.current();

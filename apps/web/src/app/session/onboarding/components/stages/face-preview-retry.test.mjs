@@ -220,6 +220,36 @@ async function pausing(t) {
   return { t, session, said, watch, set, opened: () => opened };
 }
 
+test("the scan waits while the chosen camera takes its place again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { watchScanCamera } = await import("../../face-camera-watch.ts");
+  const said = [];
+  let tell;
+  let returning = true;
+  const fresh = { getVideoTracks: () => [{ readyState: "live" }] };
+  const session = {
+    subscribe: (listener) => ((tell = listener), () => {}),
+    returning: () => returning,
+    current: () => fresh,
+  };
+  watchScanCamera(session, () => ({ readyState: "ended" }), {
+    onLost: () => said.push("lost"),
+    onBack: (stream) => said.push(stream === fresh),
+  });
+  tell("lost");
+  t.mock.timers.tick(8000);
+  assert.deepEqual(said, []);
+  returning = false;
+  tell("live");
+  assert.deepEqual(said, [true]);
+  returning = true;
+  tell("lost");
+  returning = false;
+  tell("lost");
+  t.mock.timers.tick(1500);
+  assert.deepEqual(said, [true, "lost"], "it did not work: a loss as every other");
+});
+
 test("a camera that pauses for one to three seconds does not stop the scan", async (t) => {
   const it = await pausing(t);
   it.watch("scan");

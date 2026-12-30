@@ -113,16 +113,23 @@ export function Stage7_CameraInit({
     // When it is back, also from another port, the step goes on by itself.
     let lostIn = 0;
     const unsubscribe = cameraSession.subscribe((status) => {
-      if (status === "live" && lostIn && lostIn === generationRef.current) {
+      const waiting = lostIn !== 0 && lostIn === generationRef.current;
+      if (status === "live" && waiting) {
         completedRef.current = true;
         setPhase("checking");
         setError(null);
         setRetryKey((key) => key + 1);
       }
-      if (!owns() || status !== "lost") return;
+      if (status !== "lost" || !(owns() || waiting)) return;
       lostIn = generationRef.current += 1;
       cancelPass();
       setPermissionIssue(false);
+      // The chosen camera takes its place again: nothing is to be done.
+      if (cameraSession.returning()) {
+        setPhase("checking");
+        setError(null);
+        return;
+      }
       setErrorCode("missing");
       setError("The camera was disconnected. Reconnect it and try again.");
       setPhase("fail");

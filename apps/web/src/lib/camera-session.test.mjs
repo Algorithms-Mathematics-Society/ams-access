@@ -1245,14 +1245,14 @@ for (const [port, back] of [
   test(`the chosen webcam is used again when it is back at ${port} port and stays`, async (t) => {
     const w = await pulledOut(t);
     const told = [];
-    w.session.subscribe((status) => told.push(status));
+    w.session.subscribe((status) => told.push(w.session.returning() ? "returning" : status));
     w.plug([BUILT_IN, back]);
     await settled();
     await w.wait(1500);
     assert.equal(w.now(), "built-in", "it may be a loose cable");
     await w.wait(1000);
     assert.equal(w.now(), back.id);
-    assert.deepEqual(told, ["lost", "live"], "who shows the picture takes the new one");
+    assert.deepEqual(told, ["returning", "live"], "who shows the picture takes the new one");
     assert.deepEqual(
       w.session.standIn(),
       back === PORT1 ? null : { id: "port-2", sameName: true }
@@ -1324,6 +1324,43 @@ test("the way back ends with the exam and with a new choice", async (t) => {
     t.mock.reset();
     t.mock.timers.reset();
   }
+});
+
+test("a way back that ends without a picture is a loss, and is told as one", async (t) => {
+  const w = await pulledOut(t);
+  const told = [];
+  w.session.subscribe((status) => told.push(w.session.returning() ? "returning" : status));
+  w.errors = { "port-1": "NotReadableError", "built-in": "NotReadableError" };
+  w.plug([BUILT_IN, PORT1]);
+  await w.wait(3000);
+  assert.equal(w.now(), null);
+  assert.deepEqual(told, ["returning", "lost"]);
+  // Many cameras are paused for a moment when they open. One that stays so is told.
+  for (const pause of [500, 60_000]) {
+    const muted = await pulledOut(((t.mock.reset(), t.mock.timers.reset()), t));
+    const heard = [];
+    muted.session.subscribe((status) => heard.push(muted.session.returning() ? "way" : status));
+    const ask = muted.mediaDevices.getUserMedia;
+    muted.mediaDevices.getUserMedia = async (constraints) => {
+      const stream = await ask(constraints);
+      stream.getVideoTracks()[0].muted = true;
+      return stream;
+    };
+    muted.plug([BUILT_IN, PORT1]);
+    await muted.wait(2000);
+    await muted.wait(pause);
+    if (pause === 500) muted.open.unmute();
+    await muted.wait(5000);
+    assert.deepEqual(heard, ["way", pause === 500 ? "live" : "lost"]);
+  }
+  // Leaving in the middle of it is neither.
+  const left = await pulledOut(((t.mock.reset(), t.mock.timers.reset()), t));
+  left.mediaDevices.getUserMedia = () => new Promise(() => {});
+  left.plug([BUILT_IN, PORT1]);
+  await left.wait(2500);
+  assert.equal(left.session.returning(), true);
+  left.session.release();
+  assert.equal(left.session.returning(), false);
 });
 
 test("a late answer of the way back does not mark the camera the student picked", async (t) => {

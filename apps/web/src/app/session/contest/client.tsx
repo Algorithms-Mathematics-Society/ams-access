@@ -4193,11 +4193,15 @@ export default function ContestPageClient() {
       // Keep the audio handle reachable by the microphone toggle while the
       // video is lost. Hide the camera stream and invalidate old preview work.
       bindingGeneration += 1;
-      setCameraStream(null);
+      // The chosen camera takes its place again: the tile only waits for it.
+      const returning = cameraSession.returning();
+      if (!returning) setCameraStream(null);
       setCameraVideoReady(false);
       setProctoringOk(false);
       if (retryTimer) clearTimeout(retryTimer);
-      setCameraError("The camera was disconnected. Reconnect it to resume monitoring.");
+      setCameraError(
+        returning ? null : "The camera was disconnected. Reconnect it to resume monitoring."
+      );
       scheduleRetry(() => {
         if (!cancelled) void acquire();
       }, 1500);

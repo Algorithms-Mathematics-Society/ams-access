@@ -10,7 +10,7 @@ const ENDED_MS = 1500;
  * camera that came back as a new one, or after `onLost` as the same one.
  */
 export function watchScanCamera(
-  session: Pick<CameraSession, "subscribe" | "current">,
+  session: Pick<CameraSession, "subscribe" | "current" | "returning">,
   shown: () => MediaStreamTrack | undefined,
   on: { onLost(): void; onBack(stream: MediaStream): void }
 ): () => void {
@@ -21,6 +21,8 @@ export function watchScanCamera(
     clearTimeout(timer);
     if (status === "lost") {
       wasLost = true;
+      // The chosen camera takes its place again. When that fails, "lost" comes again.
+      if (session.returning()) return;
       const wait = shown()?.readyState === "ended" ? ENDED_MS : PAUSE_MS;
       timer = setTimeout(() => {
         told = true;
