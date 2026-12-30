@@ -149,3 +149,13 @@ test("no session, a listener that fails and one that comes late stop nothing", a
   await settle();
   assert.equal(released, 1);
 });
+
+test("leaving the room is quiet when the desktop side cannot stop listening", async (t) => {
+  const refused = [];
+  const listener = (reason) => refused.push(reason);
+  process.on("unhandledRejection", listener);
+  t.after(() => process.off("unhandledRejection", listener));
+  harness({ listen: async () => () => Promise.reject(Error("no bridge")) }).stop();
+  await settle();
+  assert.deepEqual(refused, []);
+});

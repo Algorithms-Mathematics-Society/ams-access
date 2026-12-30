@@ -77,6 +77,6 @@ export function watchClockAfterSleep(
   return () => {
     stopped = true;
     clearInterval(timer);
-    void unlisten?.then((stop) => stop());
+    void unlisten?.then((stop) => stop()).catch(() => {});
   };
 }
