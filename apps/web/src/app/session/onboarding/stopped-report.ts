@@ -9,7 +9,7 @@ export type StoppedCheck = {
   detail: string;
 };
 
-/** The first try, and one more with a later question of the waiver watch. */
+/** The first try, and three more with later questions of the waiver watch. */
 const TRIES = 4;
 const WAIT_MS = 10_000;
 
@@ -82,7 +82,7 @@ export async function reportStopped(contestId: string, stopped: StoppedCheck): P
     );
   } catch (error) {
     const status = (error as { status?: number } | null)?.status ?? 0;
-    // No connection or a busy server: once more, later. A refusal stays one.
+    // No connection or a busy server: again, later. A refusal stays one.
     if (status === 0 || status === 429 || status >= 500) left.set(key, tries - 1);
   }
 }
