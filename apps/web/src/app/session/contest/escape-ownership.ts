@@ -74,6 +74,11 @@ export function editorOwnsEscape(e: EscapeEvent): boolean {
   return bareEscapeWithin(e, ".cm-editor");
 }
 
+/** A window lies over the room: an announcement, a question, the end of the exam. */
+export function windowOverRoom(): boolean {
+  return document.querySelector('[aria-modal="true"], dialog[open]') !== null;
+}
+
 /** Set by a focus trap that has a dismiss callback (components/hooks.ts). */
 export const ESCAPE_DISMISS_ATTRIBUTE = "data-escape-dismiss";
 

@@ -44,7 +44,7 @@ import { resolveApiBase } from "@/lib/api-base";
 import { copyFromReference } from "../clipboard-provenance";
 import { referenceContent } from "../reference-content";
 import { useTheme } from "@/lib/theme";
-import { acquireOrdinaryEscape } from "../escape-ownership";
+import { acquireOrdinaryEscape, windowOverRoom } from "../escape-ownership";
 
 const ASSET_BASE = "/cppref/assets";
 
@@ -584,7 +584,8 @@ export const ReferencePanel = memo(function ReferencePanel({
     if (hidden) return;
     const releaseEscape = acquireOrdinaryEscape();
     const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      // A window over the room has the key, not what lies behind it.
+      if (event.key !== "Escape" || windowOverRoom()) return;
       event.preventDefault();
       const { query: current, onClose: close } = escapeRef.current;
       if (current) {

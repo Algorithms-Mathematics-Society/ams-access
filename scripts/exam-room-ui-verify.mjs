@@ -1881,6 +1881,66 @@ const SCENES = [
     },
   },
   {
+    name: "Escape under an announcement leaves the keyboard with the announcement",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      const { page } = room;
+      const { keyboard } = page;
+      const focused = (selector) =>
+        page.evaluate((it) => Boolean(document.activeElement.closest(it)), selector);
+
+      // A window has come over the open reference.
+      await room.editor.click();
+      await openReference(room);
+      const before = await room.code();
+      server.announce("Problem B is cancelled");
+      const news = page.locator("#announcement-title");
+      await room.until(() => news.count(), 2 * MINUTE, "no announcement");
+      await keyboard.press("Escape");
+      await delay(300);
+      await keyboard.press("x");
+      const inWindow = '[aria-labelledby="announcement-title"]';
+      assert(await focused(inWindow), "Escape took the keyboard out of the announcement");
+      assert.equal(await room.code(), before, "letters go into code behind the announcement");
+      await room.pass(2_000);
+      await keyboard.press("Tab");
+      if (!(await room.button("I understand").evaluate((it) => it === document.activeElement)))
+        await keyboard.press("Tab");
+      await keyboard.press("Enter");
+      await room.until(async () => !(await news.count()), 2_000, "Enter does not close it");
+      const article = page.getByRole("region", { name: "C++ reference article" });
+      assert(await article.isVisible(), "Escape closed what lies behind the announcement");
+      await keyboard.press("Escape");
+      await article.waitFor({ state: "hidden" });
+    },
+  },
+  {
+    // WebKit on a Mac gives a pressed button no focus, so the field keeps it: a click by
+    // script is the same here.
+    name: "a closed docs panel leaves the keyboard with the field that has it",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const { page } = room;
+      const { keyboard } = page;
+      const before = await room.code();
+      await room.editor.click();
+      await room.button("Docs assistant").click();
+      const docs = page.getByRole("textbox", { name: "Question" });
+      await docs.waitFor();
+      await page.getByRole("tab", { name: "Testcase", exact: true }).click();
+      await room.button("Add case").click();
+      const input = page.getByRole("textbox", { name: "Input", exact: true });
+      await input.fill("3");
+      await room.button("Close docs assistant").evaluate((it) => it.click());
+      await docs.waitFor({ state: "hidden" });
+      await delay(200);
+      await keyboard.type(" 4");
+      assert.equal(await input.inputValue(), "3 4", "the keyboard has left the field");
+      assert.equal(await room.code(), before);
+    },
+  },
+  {
     name: "a second announcement does not wait for the answer to the first",
     async run(open) {
       const server = new ExamServer();
