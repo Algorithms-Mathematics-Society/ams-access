@@ -1,6 +1,5 @@
-use crate::process_runner::{Budget, CommandDeadlineExt};
+use crate::process_runner::Budget;
 use core_rs::exam::{CloseAppsResult, KeyboardInterceptResult, ProcessScanResult};
-use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
@@ -41,21 +40,6 @@ pub use window_watch::{is_on_top, put_on_top, Seen, WindowWatch};
 
 thread_local! {
     static HOOK_CALLBACK_SESSION: std::cell::RefCell<Option<std::sync::Arc<hook_lifecycle::Session>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// CreateProcess flag that suppresses the console window of a child process.
-/// Without it, every console helper we shell out to (reg, sc, netstat,
-/// taskkill, systeminfo) flashes a black cmd window, and because the live scan
-/// and the kill-shield run on tight loops, those windows flicker continuously.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Build a `Command` for a console helper that never flashes a window.
-/// Use this for every spawn that runs a console-mode program; GUI launchers
-/// (e.g. explorer.exe) don't need it and should not be silenced.
-fn hidden_command(program: &str) -> std::process::Command {
-    let mut cmd = std::process::Command::new(program);
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
 }
 
 static HOOK_OPERATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -756,34 +740,9 @@ pub use screen_rules::ScreenHint;
 /// Requires BOTH the Remote Desktop Services (`TermService`) to be RUNNING AND a
 /// socket LISTENING on port 3389. Requiring both cuts false positives: an
 /// installed-but-idle TermService is common on Windows Pro, but a 3389 LISTENING
-/// socket means the host is actually accepting inbound RDP. Parsing is lenient
-/// (case-insensitive substring) so it survives locale/format variation.
-pub fn detect_rdp_server() -> bool {
-    let svc_running = hidden_command("sc")
-        .args(["query", "TermService"])
-        .bounded_output()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .to_uppercase()
-                .contains("RUNNING")
-        })
-        .unwrap_or(false);
-    if !svc_running {
-        return false;
-    }
-
-    let listening_3389 = hidden_command("netstat")
-        .args(["-ano"])
-        .bounded_output()
-        .map(|o| {
-            let text = String::from_utf8_lossy(&o.stdout).to_uppercase();
-            text.lines()
-                .any(|line| line.contains(":3389") && line.contains("LISTENING"))
-        })
-        .unwrap_or(false);
-
-    listening_3389
-}
+/// socket means the host is actually accepting inbound RDP.
+mod remote_host;
+pub use remote_host::detect_rdp_server;
 
 // ── Keyboard intercept ────────────────────────────────────────────────────────
 
@@ -2441,31 +2400,5 @@ mod exam_window_tests {
         }
         let mut watch = crate::surroundings::Surroundings::new(first);
         assert_eq!(watch.look(second, 300), []);
-    }
-}
-
-#[cfg(test)]
-mod hidden_command_tests {
-    use super::{hidden_command, CommandDeadlineExt};
-
-    #[test]
-    fn console_helpers_have_no_console_window() {
-        let output = hidden_command("powershell.exe")
-            .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                r#"Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class ConsoleProbe { [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); }'; [ConsoleProbe]::GetConsoleWindow().ToInt64()"#,
-            ])
-            // PowerShell compiles the probe first, which a busy test machine does slowly.
-            .bounded_output_with_timeout(std::time::Duration::from_secs(120))
-            .expect("console probe must finish");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
     }
 }
