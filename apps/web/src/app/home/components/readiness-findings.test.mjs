@@ -54,6 +54,7 @@ function report(platform, found, profile = "internal_pilot", permitted = []) {
 }
 
 const firstState = (value) => [typeof value === "function" ? value() : value, () => {}];
+const invoked = [];
 function component(path, useState = firstState) {
   const { outputText } = ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
     compilerOptions: {
@@ -74,6 +75,7 @@ function component(path, useState = firstState) {
       useEffect() {},
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "@ams/api-client": { invoke: async (...call) => void invoked.push(call) },
     "./readiness-advisories": advisories,
     "./readiness-blocking": blocking,
     "./readiness-status": states,
@@ -438,8 +440,17 @@ test("the guide of a computer without a camera says that, and nothing about perm
       .join(" ");
     assert.match(steps, /connect a USB webcam/);
     assert.match(steps, /tell your organizer before the exam day/);
-    assert.doesNotMatch(steps, /permission|access|Zoom/i);
+    assert.doesNotMatch(steps, /permission|Zoom/i);
     assert.ok(all.some((node) => node.props?.children === "Run checks again"));
+    // The privacy switch of Windows can look like no camera at all.
+    const windows = os === "windows";
+    assert.equal(/Turn on “Camera access”/.test(steps), windows);
+    const open = all.find((node) => node.props?.children === "Open Windows camera settings");
+    assert.equal(open !== undefined, windows);
+    if (windows) {
+      open.props.onClick();
+      assert.deepEqual(invoked.at(-1), ["open_privacy_settings", { section: "camera" }]);
+    }
   }
   assert.match(
     readFileSync(new URL("../page.tsx", import.meta.url), "utf8"),

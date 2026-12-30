@@ -42,6 +42,8 @@ type ResolveFlow = {
   steps: string[];
   primaryLabel: string;
   primaryAction: "settings" | "retry" | "elevate" | "privacy-camera" | "privacy-microphone";
+  /** Also offer the camera page of the Windows settings. */
+  cameraSettings?: boolean;
   details: Array<{ label: string; value: string }>;
 };
 
@@ -111,26 +113,30 @@ function buildFlow(
       };
     }
     case "camera": {
+      // On Windows the usual cause is the OS privacy toggle, deep-link
+      // straight to it so fixing it is one click, not a Settings scavenger hunt.
+      const winCamera = platform?.os?.toLowerCase().startsWith("windows") ?? false;
+      const winPrivacyStep = "Turn on “Camera access” and “Let desktop apps access your camera”.";
       if (cameraMissing)
         return {
           title: "Camera needs attention",
           problem: "No camera was found on this computer.",
           steps: [
             "If it has a built-in camera, turn it on with its switch or key.",
+            // The same switch can hide a camera completely.
+            ...(winCamera ? [winPrivacyStep] : []),
             "If not, connect a USB webcam. Then run the checks again.",
             "If you cannot get a webcam, tell your organizer before the exam day.",
           ],
           primaryLabel: "Run checks again",
           primaryAction: "retry",
+          cameraSettings: winCamera,
           details: [
             { label: "Device check", value: deviceState("Camera failed readiness") },
             { label: "Latest scan", value: lastScanned },
             { label: "Suggested fix", value: "Connect a camera" },
           ],
         };
-      // On Windows the usual cause is the OS privacy toggle, deep-link
-      // straight to it so fixing it is one click, not a Settings scavenger hunt.
-      const winCamera = platform?.os?.toLowerCase().startsWith("windows") ?? false;
       return {
         title: "Camera needs attention",
         problem: "AMS Access cannot confirm a working camera for this session.",
@@ -140,7 +146,7 @@ function buildFlow(
             : []),
           ...(winCamera
             ? [
-                "Turn on “Camera access” and “Let desktop apps access your camera”.",
+                winPrivacyStep,
                 "Close Zoom, Meet, OBS, or any other app that may be using the camera, then run the camera test again.",
               ]
             : [
@@ -347,6 +353,15 @@ export function ResolveModal({
   const activeCheckKey = checkKey;
   const activeFlow = flow;
 
+  async function openPrivacy(section: "camera" | "microphone") {
+    setActionNotice(null);
+    try {
+      await invoke("open_privacy_settings", { section });
+    } catch {
+      setActionNotice("Could not open Windows Settings. Please try again.");
+    }
+  }
+
   async function handlePrimaryAction() {
     setActionNotice(null);
     if (activeFlow.primaryAction === "settings") {
@@ -375,12 +390,7 @@ export function ResolveModal({
       activeFlow.primaryAction === "privacy-camera" ||
       activeFlow.primaryAction === "privacy-microphone"
     ) {
-      const section = activeFlow.primaryAction === "privacy-camera" ? "camera" : "microphone";
-      try {
-        await invoke("open_privacy_settings", { section });
-      } catch {
-        setActionNotice("Could not open Windows Settings. Please try again.");
-      }
+      await openPrivacy(activeFlow.primaryAction === "privacy-camera" ? "camera" : "microphone");
       return;
     }
     setBusy(true);
@@ -480,6 +490,16 @@ export function ResolveModal({
             <Button theme={theme} variant="secondary" type="button" onClick={onClose}>
               Close
             </Button>
+            {activeFlow.cameraSettings && (
+              <Button
+                theme={theme}
+                variant="secondary"
+                type="button"
+                onClick={() => void openPrivacy("camera")}
+              >
+                Open Windows camera settings
+              </Button>
+            )}
             <Button
               theme={theme}
               variant="primary"
