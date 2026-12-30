@@ -128,8 +128,8 @@ test("approval labels distinguish decisions and never fabricate times", () => {
 
 test("setup describes manual status checks and names its approved action", () => {
   assert.match(approvalMessage("pending"), /refreshes automatically/);
-  assert.match(approvalMessage("pending", null, "setup"), /Check approval status/);
-  assert.doesNotMatch(approvalMessage("pending", null, "setup"), /automatically/);
+  // Setup asks by itself too.
+  assert.equal(approvalMessage("pending", null, "setup"), approvalMessage("pending"));
   assert.match(approvalMessage("approved", null, "setup"), /Continue to setup/);
   assert.match(approvalMessage("approved"), /Choose Resume/);
 });

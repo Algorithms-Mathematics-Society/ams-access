@@ -126,6 +126,7 @@ import {
   tooEarlyRetryDelay,
 } from "./setup-gate";
 import { approvalMessage } from "@/app/home/components/approval-feedback";
+import { startResumePolling } from "@/app/home/components/resume-polling";
 import { createStageAdvanceController } from "./components/stage-advance";
 import {
   buildFaceReviewEvent,
@@ -528,14 +529,15 @@ export default function OnboardingPage() {
     }
   }
 
-  async function refreshSetupApproval() {
+  /** `automatic`: nobody pressed, so only news changes the page. */
+  async function refreshSetupApproval(automatic = false) {
     const gate = setupGateRef.current;
     if (gate.kind !== "approval" || approvalRequestPendingRef.current || setupLeavingRef.current)
       return;
-    approvalRequestPendingRef.current = true;
+    if (!automatic) approvalRequestPendingRef.current = true;
     const epoch = authorizationEpochRef.current;
     const auth = authGeneration();
-    setApprovalRequestBusy(true);
+    if (!automatic) setApprovalRequestBusy(true);
     try {
       const request = await latestResumeRequest(gate.sessionId);
       if (
@@ -545,10 +547,13 @@ export default function OnboardingPage() {
         auth !== authGeneration()
       )
         return;
+      if (automatic && (!request || request.status === gate.request?.status)) return;
       setSetupGate({ ...gate, request });
-    } catch {
+    } catch (error) {
+      if (automatic) throw error;
       if (
         !setupLeavingRef.current &&
+        setupGateRef.current === gate &&
         epoch === authorizationEpochRef.current &&
         auth === authGeneration()
       )
@@ -558,10 +563,19 @@ export default function OnboardingPage() {
             "Could not check approval. Device setup remains stopped. Retry entry authorization or return Home for help.",
         });
     } finally {
-      approvalRequestPendingRef.current = false;
-      setApprovalRequestBusy(false);
+      if (!automatic) {
+        approvalRequestPendingRef.current = false;
+        setApprovalRequestBusy(false);
+      }
     }
   }
+  const refreshApprovalRef = useRef(refreshSetupApproval);
+  refreshApprovalRef.current = refreshSetupApproval;
+  // An approval is good for a limited time, so the student hears of it here as on Home.
+  useEffect(() => {
+    if (setupGate.kind !== "approval" || setupGate.request?.status !== "pending") return;
+    return startResumePolling(() => refreshApprovalRef.current(true));
+  }, [setupGate]);
 
   useEffect(() => {
     if (
