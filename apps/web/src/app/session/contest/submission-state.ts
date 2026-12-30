@@ -457,7 +457,9 @@ export function submitRefusal(
     message?: string;
     detail?: Record<string, unknown> | null;
   },
-  earlierUnknown = false
+  earlierUnknown = false,
+  /** The contest is over by the room's clock (`endReached`). */
+  ended = false
 ): SubmitRefusal {
   if (error.status === 503) {
     if (error.code === "submission_failed")
@@ -477,13 +479,15 @@ export function submitRefusal(
           retireKey: [400, 403, 404, 409, 413, 422, 429].includes(error.status ?? 0),
           probe: false,
           // 409 is a contest that is over, or a closed session with a sentence
-          // written for a candidate, which is passed through.
+          // written for a candidate, which is passed through. "Not running" is
+          // also said of a contest that was moved or set back, so the clock decides.
           message:
             error.status === 429
               ? `${rateLimitWait(error)} Your code is still in the editor.`
               : unanswered
                 ? SUBMIT_UNKNOWN_MESSAGE
-                : error.status === 409 &&
+                : ended &&
+                    error.status === 409 &&
                     /contest (is not running|has ended)/.test(error.message ?? "")
                   ? SUBMIT_TOO_LATE_MESSAGE
                   : error.message || "The submission was not accepted.",

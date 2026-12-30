@@ -54,6 +54,16 @@ export function isBell(snapshot: ClockSnapshot, nowMs: number): boolean {
   return remaining !== null && remaining <= 0;
 }
 
+/** The room's clock is set with the time in an answer, so it is late by the way
+ *  that answer took. On a slow network that is up to a few seconds. */
+const END_TOLERANCE_MS = 5_000;
+
+/** Whether a refusal that has just come can be explained by the end. By time
+ *  only: an archived contest is reported as ended too. */
+export function endReached({ endsAtMs }: ClockSnapshot, nowMs: number): boolean {
+  return endsAtMs !== null && endsAtMs - nowMs <= END_TOLERANCE_MS;
+}
+
 /** `HH:MM:SS`, floored at `00:00:00`. `null` renders as dashes, not zeros:
  * an unknown deadline must not look like an expired one. */
 export function formatRemaining(ms: number | null): string {

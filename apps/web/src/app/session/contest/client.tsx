@@ -360,6 +360,7 @@ import {
 import {
   AUTO_FINISH_AFTER_BELL_MS,
   bellNotice,
+  endReached,
   endedNotice,
   isBell,
   paperIsOpen,
@@ -3424,7 +3425,7 @@ export default function ContestPageClient() {
           if (!(caught instanceof ProctorApiError)) throw caught;
           const refused = caught;
           // See `submitRefusal` for when a key is retired and when it is kept.
-          let refusal = submitRefusal(refused, earlierUnknown);
+          let refusal = submitRefusal(refused, earlierUnknown, endReached(clock, serverNow()));
           // A refused replay: a finished request that made no row.
           if (refusal.resolve) {
             putBack();

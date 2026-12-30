@@ -359,14 +359,27 @@ test("submitRefusal retires a key only on an answer that is final for that key",
     });
   // Pressed in the last second: what the candidate needs to know is whether it counts.
   for (const message of ["contest is not running", "this contest has ended"]) {
-    assert.deepEqual(submitRefusal({ status: 409, message }), {
+    assert.deepEqual(submitRefusal({ status: 409, message }, false, true), {
       retireKey: true,
       probe: false,
       message: "The contest ended before your code arrived. It was not counted.",
     });
     // An earlier send of it may have arrived in time.
-    assert.equal(submitRefusal({ status: 409, message }, true).message, SUBMIT_UNKNOWN_MESSAGE);
+    const again = submitRefusal({ status: 409, message }, true, true);
+    assert.equal(again.message, SUBMIT_UNKNOWN_MESSAGE);
+    // The server says the same of a contest that was moved, archived or set back
+    // to draft. There is time left then: nothing has ended.
+    assert.deepEqual(submitRefusal({ status: 409, message }, false, false), {
+      retireKey: true,
+      probe: false,
+      message,
+    });
   }
+  // The end explains no other refusal.
+  assert.equal(
+    submitRefusal({ status: 409, message: "session is" }, false, true).message,
+    "session is"
+  );
   // Anything else is uncertain: the key stays and nothing is replayed unasked.
   // Without an answer the candidate reads that pressing again is safe.
   for (const [status, message] of [

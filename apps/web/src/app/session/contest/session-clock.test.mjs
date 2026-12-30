@@ -18,6 +18,7 @@ import {
   paperIsOpen,
   remainingMs,
   countdownLabel,
+  endReached,
 } from "./session-clock.ts";
 
 const AT = 1_700_000_000_000; // arbitrary fixed "now"
@@ -117,4 +118,16 @@ test("an untimed contest never rings the bell", () => {
   // No end means no expiry. If this ever flips, practice would lock its own
   // editor.
   assert.equal(isBell({ endsAtMs: null, phase: "running", untimed: true }, Date.now()), false);
+});
+
+test("the server's end counts as reached a little before the room's own clock shows it", () => {
+  assert.equal(endReached(running(AT), AT), true);
+  assert.equal(endReached(running(AT - 60_000), AT), true);
+  // The room's clock is late by the way of the answer it was set with.
+  assert.equal(endReached(running(AT + 4_900), AT), true);
+  assert.equal(endReached(running(AT + 5_100), AT), false);
+  assert.equal(endReached(running(AT + 3_600_000), AT), false);
+  // An archived contest reports the phase "ended" with time left: not its end.
+  assert.equal(endReached({ endsAtMs: AT + 3_600_000, phase: "ended" }, AT), false);
+  assert.equal(endReached(running(null), AT), false);
 });
