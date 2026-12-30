@@ -100,9 +100,7 @@ export function showsBlack(
 export const BLACK_AFTER_MS = 3000;
 
 export function blackPictureAdvice(severalCameras: boolean): string {
-  const ways = severalCameras
-    ? "turn on a light, or choose another camera"
-    : "or turn on a light";
+  const ways = severalCameras ? "turn on a light, or choose another camera" : "or turn on a light";
   return `The picture is black. Open the lens cover, press the camera key, ${ways}.`;
 }
 
@@ -144,9 +142,7 @@ const REFUSED: Record<string, string> = {
 
 /** What a refused picture means for the person. The code itself is in the event for staff. */
 export function refusedPictureAdvice(code: string): string {
-  return Object.hasOwn(REFUSED, code)
-    ? REFUSED[code]
-    : "The picture could not be checked. Hold still for the next one.";
+  return REFUSED[code] ?? "The picture could not be checked. Hold still for the next one.";
 }
 
 /** The desktop side takes 2 MB, and a PNG can come close to four bytes a pixel. */
