@@ -6,7 +6,7 @@ use super::registry_status::RegistryLockdown;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{
@@ -119,6 +119,8 @@ pub(super) trait Registry {
 pub(super) trait Storage {
     fn load(&mut self) -> Result<Option<Journal>, String>;
     fn publish(&mut self, journal: &Journal) -> Result<(), String>;
+    /// Puts `journal` in the place of the one that is there, at once or not at all.
+    fn replace(&mut self, journal: &Journal) -> Result<(), String>;
     fn remove(&mut self) -> Result<(), String>;
 }
 
@@ -200,14 +202,39 @@ pub(super) enum Restored {
     SomeKept,
 }
 
-/// Puts the values from before back. A value that is neither ours nor the one
-/// from before was chosen by a person since then: it stays, and is settled.
-/// Fails, and keeps the journal, only while one of ours cannot be put back.
+/// Something of an earlier exam could not be put back. The journal is still there.
+pub(super) struct Unfinished {
+    pub(super) error: String,
+    /// The journal, when all that is left are settings that Windows keeps to
+    /// administrators and that this process may not write: they still have the
+    /// value of the exam. The next start with administrator rights puts them back.
+    pub(super) for_administrator: Option<Journal>,
+}
+
+impl From<String> for Unfinished {
+    fn from(error: String) -> Self {
+        Self {
+            error,
+            for_administrator: None,
+        }
+    }
+}
+
 pub(super) fn restore_with(
     registry: &mut impl Registry,
     storage: &mut impl Storage,
 ) -> Result<Restored, String> {
-    let Some(journal) = storage.load()? else {
+    try_restore(registry, storage).map_err(|unfinished| unfinished.error)
+}
+
+/// Puts the values from before back. A value that is neither ours nor the one
+/// from before was chosen by a person since then: it stays, and is settled.
+/// Fails, and keeps the journal, only while one of ours cannot be put back.
+pub(super) fn try_restore(
+    registry: &mut impl Registry,
+    storage: &mut impl Storage,
+) -> Result<Restored, Unfinished> {
+    let Some(mut journal) = storage.load()? else {
         return Ok(Restored::NothingToDo);
     };
     validate(&journal)?;
@@ -235,10 +262,18 @@ pub(super) fn restore_with(
         }
     }
     if !errors.is_empty() {
-        return Err(format!(
-            "Registry restore incomplete: {}",
-            errors.join("; ")
-        ));
+        let error = format!("Registry restore incomplete: {}", errors.join("; "));
+        if !only_for_administrator(registry, &journal) {
+            return Err(error.into());
+        }
+        // What somebody chose is the value from before for the next exam.
+        if !kept.is_empty() && settle(registry, storage, &mut journal).is_ok() {
+            remember_kept(kept);
+        }
+        return Err(Unfinished {
+            error,
+            for_administrator: Some(journal),
+        });
     }
     // The journal must not be gone first: after a power cut nobody would know that the
     // values are still ours. Where it cannot be done it is as good as it was.
@@ -249,9 +284,46 @@ pub(super) fn restore_with(
     if kept.is_empty() {
         return Ok(Restored::All);
     }
+    remember_kept(kept);
+    Ok(Restored::SomeKept)
+}
+
+fn remember_kept(kept: Vec<String>) {
     eprintln!("AMS Access: settings changed by somebody stay: {kept:?}");
     KEPT.lock().unwrap_or_else(|e| e.into_inner()).extend(kept);
-    Ok(Restored::SomeKept)
+}
+
+/// Whether something still has the value of the exam, and Windows lets this
+/// process write none of it. A value that cannot be read could be anything.
+fn only_for_administrator(registry: &mut impl Registry, journal: &Journal) -> bool {
+    let mut left = false;
+    for entry in &journal.entries {
+        match registry.read(&entry.key, &entry.name) {
+            Err(_) => return false,
+            Ok(now) if now == entry.original || now != Some(applied(entry.applied)) => {}
+            Ok(_) if registry.may_write(&entry.key) => return false,
+            Ok(_) => left = true,
+        }
+    }
+    left
+}
+
+/// Writes into the journal what somebody chose since. Without that the journal
+/// stays as it was, and so do these settings.
+fn settle(
+    registry: &mut impl Registry,
+    storage: &mut impl Storage,
+    journal: &mut Journal,
+) -> Result<(), String> {
+    let mut settled = snapshot(registry)?;
+    for (new, old) in settled.entries.iter_mut().zip(&journal.entries) {
+        if new.original == Some(applied(new.applied)) {
+            new.original.clone_from(&old.original);
+        }
+    }
+    storage.replace(&settled)?;
+    *journal = settled;
+    Ok(())
 }
 
 pub(super) struct FileStorage(pub(super) PathBuf);
@@ -270,6 +342,42 @@ impl FileStorage {
                 .join("AMSAccess")
                 .join("windows-lockdown.json"),
         )
+    }
+}
+
+impl FileStorage {
+    /// Writes the journal beside its place. `into_place` gets it there with
+    /// fully synced contents.
+    fn put(
+        &self,
+        journal: &Journal,
+        into_place: impl Fn(&Path, &Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        validate(journal)?;
+        let bytes = serde_json::to_vec(journal).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_JOURNAL {
+            return Err("Registry journal exceeds size limit".into());
+        }
+        let dir = self.0.parent().ok_or("Invalid registry journal path")?;
+        fs::create_dir_all(dir)
+            .map_err(|e| format!("Cannot create registry journal directory: {e}"))?;
+        for i in 0..100 {
+            let temp = dir.join(format!(".windows-lockdown-{}-{i}.tmp", std::process::id()));
+            let mut file = match OpenOptions::new().write(true).create_new(true).open(&temp) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("Cannot create registry journal temp file: {e}")),
+            };
+            let written = file
+                .write_all(&bytes)
+                .and_then(|_| file.sync_all())
+                .map_err(|e| format!("Cannot sync registry journal: {e}"));
+            drop(file);
+            let result = written.and_then(|()| into_place(&temp, &self.0));
+            let _ = fs::remove_file(&temp);
+            return result;
+        }
+        Err("No free registry journal temporary filename".into())
     }
 }
 
@@ -312,36 +420,18 @@ impl Storage for FileStorage {
     }
 
     fn publish(&mut self, journal: &Journal) -> Result<(), String> {
-        validate(journal)?;
-        let bytes = serde_json::to_vec(journal).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > MAX_JOURNAL {
-            return Err("Registry journal exceeds size limit".into());
-        }
-        let dir = self.0.parent().ok_or("Invalid registry journal path")?;
-        fs::create_dir_all(dir)
-            .map_err(|e| format!("Cannot create registry journal directory: {e}"))?;
-        // The temporary file is in the same directory, and the hard link is an
-        // atomic, no-clobber publication of the fully synced contents.
-        for i in 0..100 {
-            let temp = dir.join(format!(".windows-lockdown-{}-{i}.tmp", std::process::id()));
-            let mut file = match OpenOptions::new().write(true).create_new(true).open(&temp) {
-                Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(format!("Cannot create registry journal temp file: {e}")),
-            };
-            let result = (|| {
-                file.write_all(&bytes)
-                    .and_then(|_| file.sync_all())
-                    .map_err(|e| format!("Cannot sync registry journal: {e}"))?;
-                fs::hard_link(&temp, &self.0).map_err(|e| {
-                    format!("Cannot publish registry journal (existing journal is preserved): {e}")
-                })
-            })();
-            drop(file);
-            let _ = fs::remove_file(&temp);
-            return result;
-        }
-        Err("No free registry journal temporary filename".into())
+        // The hard link is an atomic, no-clobber publication.
+        self.put(journal, |temp, place| {
+            fs::hard_link(temp, place).map_err(|e| {
+                format!("Cannot publish registry journal (existing journal is preserved): {e}")
+            })
+        })
+    }
+
+    fn replace(&mut self, journal: &Journal) -> Result<(), String> {
+        self.put(journal, |temp, place| {
+            fs::rename(temp, place).map_err(|e| format!("Cannot replace registry journal: {e}"))
+        })
     }
 
     fn remove(&mut self) -> Result<(), String> {
@@ -750,7 +840,17 @@ pub(super) fn pending() -> bool {
     let Ok(mut storage) = FileStorage::local() else {
         return true;
     };
-    !matches!(storage.load(), Ok(None))
+    is_pending(&mut WindowsRegistry::own(), &mut storage)
+}
+
+/// Whether something is left that this process has to put back.
+pub(super) fn is_pending(registry: &mut impl Registry, storage: &mut impl Storage) -> bool {
+    match storage.load() {
+        Ok(None) => false,
+        // An exam does not wait for what only an administrator can put back.
+        Ok(Some(journal)) => !only_for_administrator(registry, &journal),
+        Err(_) => true,
+    }
 }
 
 #[cfg(test)]
@@ -846,6 +946,9 @@ pub(super) mod tests {
         fn publish(&mut self, _: &Journal) -> Result<(), String> {
             Err("injected publish failure".into())
         }
+        fn replace(&mut self, _: &Journal) -> Result<(), String> {
+            Err("injected publish failure".into())
+        }
         fn remove(&mut self) -> Result<(), String> {
             self.0.remove()
         }
@@ -910,6 +1013,9 @@ pub(super) mod tests {
         }
         fn publish(&mut self, journal: &Journal) -> Result<(), String> {
             self.files.publish(journal)
+        }
+        fn replace(&mut self, journal: &Journal) -> Result<(), String> {
+            self.files.replace(journal)
         }
         fn remove(&mut self) -> Result<(), String> {
             self.on_disk_then = Some(self.registry.borrow().on_disk.clone());

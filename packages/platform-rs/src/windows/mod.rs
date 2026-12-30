@@ -624,7 +624,7 @@ pub fn lock_desktop_checked() -> Result<bool, String> {
 }
 
 /// Without administrator rights the exam starts without the settings that Windows keeps to
-/// administrators, but never over an unfinished recovery.
+/// administrators, but never over an unfinished recovery that it could finish itself.
 pub fn lock_desktop_with_status() -> Result<DesktopLockdownStatus, String> {
     let _operation = DESKTOP_GATE
         .enter()
