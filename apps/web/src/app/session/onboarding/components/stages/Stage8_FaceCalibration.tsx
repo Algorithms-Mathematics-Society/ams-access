@@ -13,8 +13,10 @@ import {
   captureSize,
   decideCapture,
   lumaStats,
+  MAX_CAPTURE_BYTES,
   refusedPictureAdvice,
   settlingMessage,
+  SMALL_CAPTURE_PIXELS,
   showsBlack,
 } from "../../face-frame";
 import { watchScanCamera } from "../../face-camera-watch";
@@ -294,17 +296,23 @@ function FaceCalibrationAttempt({
       // reduces exactly the variance and edge density the backend validator
       // thresholds on, the client was degrading the frame and then failing it
       // on the degradation.
-      const size = captureSize(video.videoWidth || cap.width, video.videoHeight || cap.height);
-      if (cap.width !== size.width) cap.width = size.width;
-      if (cap.height !== size.height) cap.height = size.height;
-
       const ctx = cap.getContext("2d");
       if (ctx) {
-        ctx.save();
-        ctx.translate(cap.width, 0);
-        ctx.scale(-1, 1);
-        ctx.drawImage(video, 0, 0, cap.width, cap.height);
-        ctx.restore();
+        const draw = (pixels?: number) => {
+          const size = captureSize(
+            video.videoWidth || cap.width,
+            video.videoHeight || cap.height,
+            pixels
+          );
+          if (cap.width !== size.width) cap.width = size.width;
+          if (cap.height !== size.height) cap.height = size.height;
+          ctx.save();
+          ctx.translate(cap.width, 0);
+          ctx.scale(-1, 1);
+          ctx.drawImage(video, 0, 0, cap.width, cap.height);
+          ctx.restore();
+        };
+        draw();
 
         // Measure before submitting. A frame that is merely still settling,
         // the sensor's auto-exposure has not caught up yet, is retried rather
@@ -332,9 +340,13 @@ function FaceCalibrationAttempt({
         }
 
         try {
-          const blob = await new Promise<Blob | null>((resolve) =>
-            cap.toBlob(resolve, "image/png")
-          );
+          const png = () => new Promise<Blob | null>((resolve) => cap.toBlob(resolve, "image/png"));
+          let blob = await png();
+          // Too many bytes for the desktop side: the same picture with fewer pixels.
+          if (blob && blob.size > MAX_CAPTURE_BYTES) {
+            draw(SMALL_CAPTURE_PIXELS);
+            blob = await png();
+          }
           if (!owns(generation)) return;
           if (blob) {
             const dataUrl = await new Promise<string>((resolve, reject) => {

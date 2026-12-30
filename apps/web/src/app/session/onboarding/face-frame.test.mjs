@@ -9,6 +9,7 @@
 // button for a camera that was working.
 
 import test from "node:test";
+import ts from "typescript";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -17,6 +18,8 @@ import {
   decideCapture,
   settlingMessage,
   captureSize,
+  MAX_CAPTURE_BYTES,
+  SMALL_CAPTURE_PIXELS,
   refusedPictureAdvice,
   MIN_STD_DEV,
   MAX_SETTLING_ATTEMPTS,
@@ -124,24 +127,63 @@ test("no reason of the desktop side reaches the screen as a code", () => {
   assert.doesNotMatch(stage, /setRuntimeNote\([^)]*error/);
 });
 
-test("a very large camera picture fits what the desktop side takes, others stay as they are", () => {
-  for (const [width, height] of [
-    [640, 480],
+test("a camera picture is sent as it is, and smaller only where the desktop side refuses it", () => {
+  const usual = [
     [320, 240],
-    [160, 120],
-    [480, 640],
-    [800, 600],
-  ])
+    [640, 480],
+    [1280, 720],
+    [1600, 1200],
+  ];
+  for (const [width, height] of usual)
     assert.deepEqual(captureSize(width, height), { width, height });
   for (const [width, height] of [
-    [1280, 720],
     [1920, 1080],
     [1080, 1920],
     [3840, 2160],
   ]) {
-    const size = captureSize(width, height);
-    assert.ok(size.width * size.height * 4 < 2 * 1024 * 1024);
-    assert.ok(size.width * size.height > 640 * 480, "not smaller than the usual picture");
-    assert.ok(Math.abs(size.width / size.height - width / height) < 0.01);
+    const { width: w, height: h } = captureSize(width, height);
+    assert.ok(w * h <= 2_000_000 && w * h > 1_990_000);
+    assert.ok(Math.abs(w / h - width / height) < 0.01);
+  }
+  // A noisy PNG can have four bytes for each pixel.
+  const small = captureSize(1280, 720, SMALL_CAPTURE_PIXELS);
+  assert.ok(small.width * small.height * 4 < MAX_CAPTURE_BYTES);
+  assert.ok(small.width * small.height > 640 * 480, "not smaller than the usual picture");
+  assert.deepEqual(captureSize(640, 480, SMALL_CAPTURE_PIXELS), { width: 640, height: 480 });
+  const rust = readFileSync(
+    new URL("../../../../../desktop/src-tauri/src/face_check.rs", import.meta.url),
+    "utf8"
+  );
+  assert.match(rust, /MAX_FACE_IMAGE_BYTES: usize = 2 \* 1024 \* 1024;/);
+  assert.match(rust, /MAX_FACE_IMAGE_PIXELS: u64 = 2_000_000;/);
+  assert.equal(MAX_CAPTURE_BYTES, 2 * 1024 * 1024);
+});
+
+test("only a picture with too many bytes is drawn again, smaller", async () => {
+  const step = readFileSync(
+    new URL("./components/stages/Stage8_FaceCalibration.tsx", import.meta.url),
+    "utf8"
+  );
+  const from = step.indexOf("const png = () =>");
+  const code = ts.transpileModule(
+    `return (async () => { ${step.slice(from, step.indexOf("if (!owns(generation)) return;", from))} return blob; })();`,
+    {}
+  ).outputText;
+  for (const [bytes, drawn] of [
+    [2 * 1024 * 1024, []],
+    [2 * 1024 * 1024 + 1, [SMALL_CAPTURE_PIXELS]],
+  ]) {
+    const again = [];
+    const cap = { toBlob: (done) => done({ size: again.length ? 9 : bytes }) };
+    const draw = (pixels) => again.push(pixels);
+    const blob = await new Function(
+      "cap",
+      "draw",
+      "MAX_CAPTURE_BYTES",
+      "SMALL_CAPTURE_PIXELS",
+      code
+    )(cap, draw, MAX_CAPTURE_BYTES, SMALL_CAPTURE_PIXELS);
+    assert.deepEqual(again, drawn);
+    assert.equal(blob.size, drawn.length ? 9 : bytes);
   }
 });
