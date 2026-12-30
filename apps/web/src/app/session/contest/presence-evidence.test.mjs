@@ -177,6 +177,7 @@ function mountPresenceEffect(
       process: { env: { NODE_ENV: "production" } },
       sessionIdRef,
       sittingOverRef: { current: false },
+      cameraSession: { returning: () => world.returning === true },
       standInRef: { current: { gone: () => world.standsIn === true } },
       // The real events over the real recorder: one record, by the native spool.
       staffEvents: (world.staff = createStaffEvents({
@@ -538,6 +539,19 @@ test("a picture of another camera does not end the report of the lost one", asyn
   h.world.standsIn = false;
   await h.run(1);
   assert.deepEqual(h.told().at(-1), ["check_unavailable", "end", "info"]);
+  await h.cleanup();
+});
+
+test("nothing is looked at while the chosen camera takes its place again", async () => {
+  const h = mountPresenceEffect(null, undefined, { face: "presence_ok" });
+  await h.run(1);
+  Object.assign(h.world, { trackMuted: true, face: "face_missing", returning: true });
+  await h.run(1);
+  assert.equal(h.calls.shown, "presence_ok", "nobody is told to come back into the picture");
+  Object.assign(h.world, { trackMuted: false, face: "presence_ok", returning: false });
+  await h.run(1);
+  assert.equal(h.calls.sample, 2, "the looks go on");
+  assert.deepEqual(h.told(), []);
   await h.cleanup();
 });
 

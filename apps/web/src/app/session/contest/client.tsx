@@ -5164,6 +5164,8 @@ export default function ContestPageClient() {
     async function tick() {
       if (cancelled) return;
       try {
+        // The chosen camera takes its place again: the next look is at that one.
+        if (cameraSession.returning()) return;
         if (!cameraEnabledRef.current) {
           // The candidate may switch the camera off. Staff read once that no
           // look was possible, so that the timeline has no silent gap.
