@@ -295,6 +295,7 @@ import {
   readSetupHandoff,
 } from "../onboarding/setup-handoff";
 import { getOrCreateDeviceId } from "../onboarding/support";
+import { createAckSender } from "./ack-sender";
 import {
   type Announcement,
   nextToShow,
@@ -944,21 +945,21 @@ export default function ContestPageClient() {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const seenRevisionRef = useRef(0);
   const announcementFetchInFlightRef = useRef(false);
-  const ackInFlightRef = useRef(new Set<string>());
   const markAnnouncement = (uid: string, news: Partial<Announcement>) =>
     setAnnouncements((prev) => prev.map((row) => (row.uid === uid ? { ...row, ...news } : row)));
-  const sendAck = useStableCallback(async (uid: string) => {
-    if (ackInFlightRef.current.has(uid)) return;
-    ackInFlightRef.current.add(uid);
-    const arrived = await acknowledgeAnnouncement(contestId, uid);
-    ackInFlightRef.current.delete(uid);
-    if (arrived) markAnnouncement(uid, { acknowledged: true });
-  });
-  /** The server can be reached: tell it what it has missed. */
-  const resendAcks = useStableCallback(() => {
-    if (!sessionId) return;
-    for (const uid of unsentAcks(announcements, localStorage, sessionId)) void sendAck(uid);
-  });
+  const sendAck = useStableCallback((uid: string) => acknowledgeAnnouncement(contestId, uid));
+  const unsentHere = useStableCallback(() =>
+    sessionId ? unsentAcks(announcements, localStorage, sessionId) : []
+  );
+  const [ackSender] = useState(() =>
+    createAckSender({
+      send: sendAck,
+      unsent: unsentHere,
+      onStored: (uid) => markAnnouncement(uid, { acknowledged: true }),
+    })
+  );
+  useEffect(() => ackSender.stop, [ackSender]);
+  const resendAcks = ackSender.serverReached;
   // How long entry has been waiting, so the boot screen can say something
   // true about it. Ticks only while `loading` holds, and stops the moment
   // the workspace mounts -- a timer left running behind the contest would
@@ -6339,8 +6340,8 @@ export default function ContestPageClient() {
     const uid = pendingAnnouncement.uid;
     rememberAck(localStorage, sessionId, uid);
     markAnnouncement(uid, { readHere: true });
-    void sendAck(uid);
-  }, [pendingAnnouncement, sessionId, sendAck]);
+    ackSender.read(uid);
+  }, [pendingAnnouncement, sessionId, ackSender]);
 
   // Ranks with the lock violation: both are mandatory, and an announcement
   // that a lower-priority dialog could cover is an announcement missed.

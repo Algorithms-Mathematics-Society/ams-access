@@ -1963,8 +1963,11 @@ const SCENES = [
       await room.pass(2_000);
       await room.button("I understand").click({ timeout: 2_000 });
       await room.until(async () => !(await news.count()), 2_000, "the room stays covered");
-      assert.equal(server.count("acknowledged"), 2);
       await room.type("// going on");
+      // Both reports arrive, one after the other.
+      server.heal("acknowledged");
+      const known = () => server.announcements.every(({ acknowledged }) => acknowledged);
+      await room.until(known, 5 * MINUTE, "staff see one as not read");
     },
   },
   {
@@ -1990,11 +1993,35 @@ const SCENES = [
       await room.editor.waitFor({ timeout: 30_000 });
       await room.pass(MINUTE);
       server.heal("acknowledged");
-      await room.until(known, 2 * MINUTE, "staff still see it as not read");
+      await room.until(known, 6 * MINUTE, "staff still see it as not read");
       const asked = server.count("acknowledged");
       await room.pass(3 * MINUTE);
       assert.equal(await news.count(), 0, "it is shown again");
       assert.equal(server.count("acknowledged"), asked, "told again without a need");
+    },
+  },
+  {
+    name: "a report that an announcement was read is not repeated to a server that refuses it",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      const news = room.page.locator("#announcement-title");
+      const read = async (title) => {
+        server.announce(title);
+        await room.until(() => news.count(), 2 * MINUTE, "no announcement");
+        await room.pass(2_000);
+        await room.button("I understand").click();
+        await room.until(async () => !(await news.count()), 2_000, "it stays");
+      };
+      server.fail("acknowledged", 404);
+      await read("The round is delayed");
+      await room.pass(8 * MINUTE);
+      assert.equal(server.count("acknowledged"), 1, "a clear no is asked again");
+      server.fail("acknowledged", 503);
+      await read("The round goes on");
+      await room.pass(16 * MINUTE);
+      const asked = server.count("acknowledged") - 1;
+      assert(asked >= 3 && asked <= 6, `a busy server was asked ${asked} times in 16 minutes`);
     },
   },
   {
