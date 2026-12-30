@@ -24,6 +24,19 @@ export function isSavedCameraUnavailable(
   );
 }
 
+/** Whether the camera that would be opened is in the list. Null: nobody knows yet. */
+export function isWantedCameraListed(
+  preferredDeviceId: string | null,
+  status: CameraListStatus,
+  deviceIds: readonly string[]
+): boolean | null {
+  if (status === "empty") return false;
+  if (status !== "available") return null;
+  if (!preferredDeviceId) return deviceIds.length > 0;
+  // Before the permission the names are hidden.
+  return deviceIds.some(Boolean) ? deviceIds.includes(preferredDeviceId) : null;
+}
+
 export function missingCameraGuidance(hasSavedExactChoice: boolean): string {
   return hasSavedExactChoice
     ? "Your selected camera is unavailable. Reconnect it or choose another camera."

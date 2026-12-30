@@ -20,6 +20,7 @@ function nameOf(method, path) {
   if (path === `/contests/${CONTEST}/paper`) return "paper";
   if (path === `/contests/${CONTEST}`) return "contest";
   if (path === `/contests/${CONTEST}/overrides`) return "waivers";
+  if (path === `/contests/${CONTEST}/readiness-reports`) return "report";
   if (path === `/contests/${CONTEST}/announcements`) return "announcements";
   if (path.startsWith(`/contests/${CONTEST}/announcements/`)) return "acknowledged";
   if (path === `/contests/${CONTEST}/reference-sheet`) return "reference";
@@ -54,6 +55,8 @@ export class ExamServer {
   /** Every backup that was sent, and whether it was taken. */
   saves = [];
   waivers = [];
+  /** What a computer said about its checks, for the staff who can permit one. */
+  reports = [];
   /** What staff have told everybody. The next heartbeat says that there is something new. */
   announcements = [];
   /** Every event that reached staff. */
@@ -251,6 +254,9 @@ export class ExamServer {
             ...this.runResult,
           });
         return this.#runs.at(-1);
+      case "report":
+        this.reports.push(body);
+        return { status: "recorded" };
       case "waivers":
         return this.waivers;
       case "reference":

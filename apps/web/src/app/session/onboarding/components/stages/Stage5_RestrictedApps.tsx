@@ -50,7 +50,8 @@ export function Stage5_RestrictedApps({
   onOverridesChanged,
 }: {
   onPass(): void;
-  onWarn(): void;
+  /** The detail is what the review says about this step. */
+  onWarn(detail?: string): void;
   /** Staff permitted the programs that otherwise have to be closed. */
   allowed: boolean;
   /** No exam follows, so there is nothing to note for staff. */
@@ -128,7 +129,18 @@ export function Stage5_RestrictedApps({
   useWaiverWatch(
     outcome === "found" && mustClose,
     ["restricted_apps", "remote_server"],
-    onOverridesChanged
+    onOverridesChanged,
+    // As soon as the text below names the invigilator.
+    tries >= HONEST_TRIES
+      ? {
+          check: "restricted_apps",
+          reason: "restricted_application_detected",
+          detail: `restricted applications: ${programs.must
+            .map(({ key }) => key)
+            .sort()
+            .join(", ")}`,
+        }
+      : null
   );
 
   // Only after a click here, and the program itself still asks about unsaved work.
@@ -156,7 +168,7 @@ export function Stage5_RestrictedApps({
         programs.must.map(({ key }) => key)
       );
     noteStillOpen(practice ? [] : stillOpenNote(programs.please, asked, tries));
-    onWarn();
+    onWarn(programs.must.length > 0 ? "Your organizer permitted these apps." : undefined);
   };
 
   return (

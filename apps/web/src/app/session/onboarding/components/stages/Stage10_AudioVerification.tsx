@@ -33,8 +33,9 @@ export function Stage10_AudioVerification({
   const retryQueuedRef = useRef(true);
   const pendingWarning =
     "Microphone access has not been confirmed. Continuing records this warning; contest entry requirements still apply.";
-  const warning =
-    "Microphone access is unavailable. Allow microphone access in your system or browser settings, close other apps using it, then try again. If access remains unavailable, ask an invigilator. Continuing keeps this warning; contest entry requirements still apply.";
+  const warning = missing
+    ? "No microphone was found. Connect a microphone and try again, or continue without it."
+    : "Microphone access is unavailable. Allow microphone access in your system or browser settings, close other apps using it, then try again. If access remains unavailable, ask an invigilator. Continuing keeps this warning; contest entry requirements still apply.";
   const analyserRef = useRef<AnalyserNode | null>(null);
   const rafRef = useRef<number>(0);
   const streamRef = useRef<MediaStream | null>(null);
@@ -147,23 +148,27 @@ export function Stage10_AudioVerification({
         // The device can still go away inside the window the candidate spends
         // reading the result. Losing it before the pass is recorded fails the
         // check rather than letting a stale "pass" through.
-        const lost = () => {
+        const fail = (gone: boolean) => {
           if (cancelled || completedRef.current) return;
           if (passTimer) clearTimeout(passTimer);
           cancelAttempt();
           // Let "Try microphone again" start a fresh attempt after a loss.
           retryQueuedRef.current = false;
           setLevel(0);
-          setMissing(true);
+          // Muted to the end: it is there, and another app may hold it.
+          setMissing(gone);
+          setUnanswered(false);
+          setPermissionDenied(false);
           setPhase("fail");
         };
+        const lost = () => fail(true);
         // Webviews fire "mute" for brief capture interruptions, so only an ended
         // track fails at once; a mute that lasts to the deadline fails there.
         input.addEventListener("ended", lost);
         passTimer = setTimeout(() => {
           input.removeEventListener("ended", lost);
           if (cancelled || completedRef.current) return;
-          if (input.readyState !== "live" || input.muted) return lost();
+          if (input.readyState !== "live" || input.muted) return fail(input.readyState !== "live");
           completedRef.current = true;
           onPass();
         }, 3500);
@@ -253,14 +258,12 @@ export function Stage10_AudioVerification({
         <VStack gap={3}>
           <CheckLine label="Microphone access unavailable" status="warn" />
           <Text color="secondary">
-            {isMac
-              ? missing
-                ? "No microphone was found. Connect a microphone and try again, or continue without it."
-                : unanswered
-                  ? "Answer the macOS microphone prompt, then choose Try microphone again."
-                  : permissionDenied
-                    ? "Microphone access is unavailable. Allow microphone access in System Settings and try again, or continue without it."
-                    : warning
+            {isMac && !missing
+              ? unanswered
+                ? "Answer the macOS microphone prompt, then choose Try microphone again."
+                : permissionDenied
+                  ? "Microphone access is unavailable. Allow microphone access in System Settings and try again, or continue without it."
+                  : warning
               : warning}
           </Text>
           {isMac && permissionDenied && !missing && !unanswered && (

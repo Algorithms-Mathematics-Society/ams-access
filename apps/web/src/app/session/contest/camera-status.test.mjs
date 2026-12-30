@@ -24,6 +24,50 @@ test("an enabled camera reports health, startup and errors", () => {
   assert.equal(footerCameraStatus(true, false, "Camera permission denied"), "off");
 });
 
+test("a camera that staff permitted to be missing is neither off nor starting", () => {
+  for (const enabled of [true, false])
+    for (const error of [null, "No camera was found"])
+      assert.equal(footerCameraStatus(enabled, false, error, true), "permitted");
+});
+
+test("the permission shows only where the camera does not work, and never while it opens", () => {
+  const start = clientSource.indexOf("  const withoutCamera = ");
+  const without = new Function(
+    "cameraWaived",
+    "cameraHealthy",
+    "cameraEnabled",
+    "cameraError",
+    "cameraFailed",
+    `${clientSource.slice(start, clientSource.indexOf("const cameraWatched", start))}; return cameraNotNeeded;`
+  );
+  assert.equal(without(true, false, true, "No camera was found", true), true);
+  assert.equal(without(true, false, true, null, true), true);
+  assert.equal(without(true, false, false, null, false), true);
+  assert.equal(without(true, false, true, null, false), false, "it still opens");
+  assert.equal(without(true, true, true, null, false), false);
+  assert.equal(without(false, false, true, "No camera was found", true), false, "no permission");
+});
+
+test("a camera that need not be there does not ask for action, a program still does", () => {
+  const [, given] = clientSource.match(/<FooterTrustStrip\s+proctoringOk=\{([^}]+)\}/);
+  const ok = new Function("proctoringOk", "cameraNotNeeded", "blockedApps", `return ${given};`);
+  assert.equal(ok(false, true, []), true);
+  assert.equal(ok(false, true, ["AnyDesk"]), false);
+  assert.equal(ok(false, false, []), false);
+  assert.equal(ok(true, false, []), true);
+});
+
+test("tile and footer say it in the same neutral words", () => {
+  const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
+  assert.match(
+    read("./components/CameraTile.tsx"),
+    /!cameraEnabled \|\| cameraNotNeeded\s*\? "neutral"/
+  );
+  const footer = read("./components/FooterTrustStrip.tsx");
+  assert.match(footer, /cameraStatus === "permitted"\s*\? WITHOUT_CAMERA_LABEL/);
+  assert.match(clientSource, /cameraNotNeeded\s*\? WITHOUT_CAMERA_LABEL/);
+});
+
 // Execute the real media handlers with React updates intentionally uncommitted.
 import { readFileSync } from "node:fs";
 import ts from "typescript";

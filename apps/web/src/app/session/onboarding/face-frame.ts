@@ -77,6 +77,33 @@ export function lumaStats(rgba: ArrayLike<number>): FrameStats {
   };
 }
 
+/** Nothing but black, or the faint noise of a covered lens. A dark room in the
+ * light of a screen has more in it than this. */
+export function isBlackPicture(stats: FrameStats): boolean {
+  return stats.meanLuma < 12 && stats.stdDev < 4;
+}
+
+/** The same for what is drawn on a canvas. Pixels that cannot be read say nothing. */
+export function showsBlack(
+  context: Pick<CanvasRenderingContext2D, "getImageData">,
+  width: number,
+  height: number
+): boolean {
+  try {
+    return isBlackPicture(lumaStats(context.getImageData(0, 0, width, height).data));
+  } catch {
+    return false;
+  }
+}
+
+/** A picture is black for a moment while a camera starts. */
+export const BLACK_AFTER_MS = 3000;
+
+export function blackPictureAdvice(severalCameras: boolean): string {
+  const ways = severalCameras ? "turn on a light, or choose another camera" : "or turn on a light";
+  return `The picture is black. Open the lens cover, press the camera key, ${ways}.`;
+}
+
 export type CaptureAction =
   /** Good enough to submit. */
   | { action: "send" }
@@ -103,4 +130,29 @@ export function settlingMessage(reason: "settling" | "too_dark"): string {
   return reason === "too_dark"
     ? "It's quite dark: try turning on a light"
     : "Adjusting to the light. Hold still";
+}
+
+const REFUSED: Record<string, string> = {
+  image_too_dark: "The picture is too dark. Turn on a light or face a window.",
+  image_overexposed: "The picture is too bright. Turn away from the strong light.",
+  blank_or_uniform_image: "Your face is not clear in the picture. Move into better light.",
+  center_region_uniform: "Your face is not clear in the picture. Move into better light.",
+  no_structured_face_region: "Your face is not clear in the picture. Move into better light.",
+};
+
+/** What a refused picture means for the person. The code itself is in the event for staff. */
+export function refusedPictureAdvice(code: string): string {
+  return REFUSED[code] ?? "The picture could not be checked. Hold still for the next one.";
+}
+
+/** What the desktop side takes, see face_check.rs. */
+export const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
+const MAX_CAPTURE_PIXELS = 2_000_000;
+/** So few pixels stay under the bytes even with noise: a PNG has up to four for each. */
+export const SMALL_CAPTURE_PIXELS = 500_000;
+
+/** The camera is asked for 640x480 and may send more. Smaller pictures stay as they are. */
+export function captureSize(width: number, height: number, pixels = MAX_CAPTURE_PIXELS) {
+  const scale = Math.min(1, Math.sqrt(pixels / (width * height)));
+  return { width: Math.floor(width * scale), height: Math.floor(height * scale) };
 }

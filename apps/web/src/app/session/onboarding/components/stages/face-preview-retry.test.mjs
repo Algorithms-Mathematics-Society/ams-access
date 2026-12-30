@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import * as withoutCamera from "../../without-camera.ts";
 
 const source = readFileSync(new URL("./Stage8_FaceCalibration.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile(
@@ -30,7 +31,12 @@ const code = ts.transpileModule(`const retry = ${handler.getText(ast)};`, {
 }).outputText;
 
 test("face scan retry releases an unusable preview handle but retains a working detector-retry camera", () => {
-  for (const reason of ["preview_failed", "detector_failed", "scan_deadline"]) {
+  for (const reason of [
+    "preview_failed",
+    "camera_unavailable",
+    "detector_failed",
+    "scan_deadline",
+  ]) {
     const incoming = {};
     const local = {};
     const released = [];
@@ -56,7 +62,7 @@ test("face scan retry releases an unusable preview handle but retains a working 
       () => retries++
     );
     retry();
-    assert.deepEqual(released, reason === "preview_failed" ? [local] : []);
+    assert.deepEqual(released, /^(preview|camera)_/.test(reason) ? [local] : []);
     assert.equal(retries, 1);
   }
 });
@@ -122,6 +128,157 @@ test("retry stops the failed shared handle and the next scan opens a fresh camer
   session.release();
 });
 
+test("a camera pulled out during the scan is told at once, and a new one starts the scan again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { createCameraSession } = await import("../../../../../lib/camera-session.ts");
+  const { watchScanCamera } = await import("../../face-camera-watch.ts");
+  const devices = new EventTarget();
+  let plugged = true;
+  const open = () =>
+    Object.assign(new EventTarget(), {
+      kind: "video",
+      readyState: "live",
+      muted: false,
+      stop() {},
+    });
+  const createStream = (tracks) => ({
+    getTracks: () => tracks,
+    getVideoTracks: () => tracks,
+    getAudioTracks: () => [],
+  });
+  devices.getUserMedia = async () => {
+    if (!plugged) throw new DOMException("none", "NotFoundError");
+    return createStream([open()]);
+  };
+  const session = createCameraSession({ createStream, mediaDevices: devices });
+  const [shown] = (await session.ensure()).getVideoTracks();
+  const said = [];
+  const stop = watchScanCamera(session, () => shown, {
+    onLost: () => said.push("lost"),
+    onBack: (stream) => said.push(stream.getVideoTracks()[0] === shown ? "same" : "new"),
+  });
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  // A short pause of the same camera is nothing to talk about.
+  shown.muted = true;
+  shown.dispatchEvent(new Event("mute"));
+  t.mock.timers.tick(1000);
+  shown.muted = false;
+  shown.dispatchEvent(new Event("unmute"));
+  t.mock.timers.tick(5000);
+  assert.deepEqual(said, []);
+
+  plugged = false;
+  shown.readyState = "ended";
+  shown.dispatchEvent(new Event("ended"));
+  t.mock.timers.tick(1999);
+  assert.deepEqual(said, ["lost"]);
+
+  plugged = true;
+  devices.dispatchEvent(new Event("devicechange"));
+  await flush();
+  assert.deepEqual(said, ["lost", "new"]);
+
+  session.current().getVideoTracks()[0].dispatchEvent(new Event("ended"));
+  stop();
+  t.mock.timers.tick(5000);
+  assert.equal(said.length, 2, "nothing after the step is over");
+});
+
+/** A camera that pauses and comes back as the same track, and the watcher of a scan on it. */
+async function pausing(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { createCameraSession } = await import("../../../../../lib/camera-session.ts");
+  const { watchScanCamera } = await import("../../face-camera-watch.ts");
+  let opened = 0;
+  const createStream = (tracks) => ({
+    getTracks: () => tracks,
+    getVideoTracks: () => tracks,
+    getAudioTracks: () => [],
+  });
+  const mediaDevices = new EventTarget();
+  mediaDevices.getUserMedia = async () => {
+    opened++;
+    const track = Object.assign(new EventTarget(), { kind: "video", readyState: "live" });
+    track.muted = false;
+    track.stop = () => (track.readyState = "ended");
+    return createStream([track]);
+  };
+  const session = createCameraSession({ createStream, mediaDevices });
+  const [track] = (await session.ensure()).getVideoTracks();
+  const said = [];
+  const watch = (name, owned = () => true) =>
+    watchScanCamera(session, () => track, {
+      onLost: () => said.push(`${name} lost`),
+      onBack: (stream) =>
+        owned() && said.push(`${name} again ${stream.getVideoTracks()[0] === track}`),
+    });
+  const set = (muted) => {
+    track.muted = muted;
+    track.dispatchEvent(new Event(muted ? "mute" : "unmute"));
+  };
+  return { t, session, said, watch, set, opened: () => opened };
+}
+
+test("a camera that pauses for one to three seconds does not stop the scan", async (t) => {
+  const it = await pausing(t);
+  it.watch("scan");
+  for (const pause of [1000, 2000, 3000]) {
+    it.set(true);
+    t.mock.timers.tick(pause);
+    it.set(false);
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(it.said, [], `${pause} ms`);
+  }
+});
+
+test("after a longer pause the scan starts again by itself with the same camera", async (t) => {
+  const it = await pausing(t);
+  it.watch("scan");
+  it.set(true);
+  t.mock.timers.tick(5000);
+  assert.deepEqual(it.said, ["scan lost"]);
+  it.set(false);
+  assert.deepEqual(it.said, ["scan lost", "scan again true"]);
+  it.set(true);
+  t.mock.timers.tick(500);
+  it.set(false);
+  assert.equal(it.said.length, 2, "once for each time it was told");
+  assert.equal(it.opened(), 1, "the camera is not opened a second time");
+});
+
+test("a button pressed during the pause does not start two scans", async (t) => {
+  for (const again of [true, false]) {
+    const it = await pausing(t);
+    let owned = true;
+    const stop = it.watch("first", () => owned);
+    it.set(true);
+    t.mock.timers.tick(5000);
+    // "Retry face scan" opens the camera again; the other button leaves the step.
+    owned = false;
+    if (again) {
+      it.session.releaseVideo();
+      stop();
+      it.watch("second");
+      await it.session.ensure();
+    }
+    it.set(false);
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(it.said, ["first lost"]);
+    assert.equal(it.opened(), again ? 2 : 1);
+    t.mock.timers.reset();
+  }
+});
+
+test("the face scan follows its camera", () => {
+  const init = source.slice(
+    source.indexOf("const recheck = "),
+    source.indexOf("async function init()")
+  );
+  assert.match(init, /onLost: \(\) => makeReviewAvailable\(generation, "camera_unavailable"\)/);
+  assert.match(source, /cancelled = true;\n\s+unwatchCamera\(\);/);
+});
+
 /** The real step with its state given, from top to bottom. */
 function step(state, props = { onFaceFallback() {} }) {
   const attempt = source.slice(source.indexOf("function FaceCalibrationAttempt"));
@@ -141,6 +298,7 @@ function step(state, props = { onFaceFallback() {} }) {
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "@/lib/camera-session": { cameraSession: { preferredVideoDevice: () => null } },
     "@/lib/use-camera-devices": { useCameraDevices: () => ({ state: { devices: [] } }) },
+    "../../without-camera": withoutCamera,
     "../../face-scan-attempt": { createFaceScanAttempt: () => ({ generation: 0 }) },
   };
   const output = {};
@@ -212,7 +370,7 @@ test("rendered camera stays unobscured while detector loads or needs review", ()
 });
 
 /** What the step's own stop does for a reason: the state it sets, what it logs. */
-function stopFor(reason) {
+function stopFor(reason, black = false) {
   const from = source.indexOf("function makeReviewAvailable(");
   const body = source.slice(from, source.indexOf("\n  }\n", from) + 4);
   const state = {};
@@ -222,6 +380,7 @@ function stopFor(reason) {
     fallbackStartedRef: { current: false },
     clearAttemptTimers() {},
     reviewReasonRef: {},
+    blackSinceRef: { current: black ? 1 : null },
     invoke: async (_command, event) => logged.push([event.kind, event.detail]),
     reviewContext: () => ({}),
   };
@@ -233,14 +392,14 @@ function stopFor(reason) {
   )(1, reason);
   return { state, logged };
 }
-function stoppedSays(reason, why) {
+function stoppedSays(reason, why, black) {
   // What was on the screen when it stopped must not stay beside the message.
   const leftover = {
     guidance: "Please come back into frame",
     runtimeNote: "Detector inference failed: fixture",
     captureRejections: 5,
   };
-  const { state, logged } = stopFor(reason);
+  const { state, logged } = stopFor(reason, black);
   assert.deepEqual(logged, [["face_detection_fallback", reason]]);
   const parts = step({ ...leftover, ...state });
   const alert = parts.findIndex((part) => part.props?.role === "alert");
@@ -270,11 +429,44 @@ test("a face scan that stopped says so once, above the preview, with the two way
     stoppedSays(reason, "Face detection is not working. Try again");
 });
 
+test("a student who may take the exam without a camera reads that, and has one way on", () => {
+  for (const reason of ["camera_unavailable", "camera_acquisition_failed"]) {
+    const { state, logged } = stopFor(reason);
+    assert.deepEqual(logged, [["face_detection_fallback", reason]], "the record stays");
+    const parts = step(state, { permitted: true, onFaceFallback() {} });
+    assert.equal(
+      said(parts).trim(),
+      "Position your face Your organizer permitted this exam without a camera. Continue"
+    );
+    const wayOn = (list, label) => list.find((part) => part.props?.label === label).props.onClick;
+    assert.equal(
+      wayOn(parts, "Continue").toString(),
+      wayOn(step(state), "Continue and ask for an invigilator review").toString(),
+      "the same way on, with the same record"
+    );
+  }
+  // A camera that works, or a detection that does not run, stays as it is.
+  for (const reason of ["preview_failed", ...DETECTION_REASONS, "scan_deadline"]) {
+    const parts = step(stopFor(reason).state, { permitted: true, onFaceFallback() {} });
+    assert.doesNotMatch(said(parts), /permitted/, reason);
+    assert.match(said(parts), /Retry face scan/, reason);
+  }
+});
+
 test("a scan that ran its time without a clear picture does not blame the detection", () => {
   stoppedSays(
     "scan_deadline",
     "No clear picture of your face was taken. Move into better light and try again"
   );
+});
+
+test("a scan that saw only black until its end says that, and a broken camera stays one", () => {
+  stoppedSays(
+    "scan_deadline",
+    "The picture is black. Open the lens cover, press the camera key, or turn on a light. Then try again",
+    true
+  );
+  stoppedSays("preview_failed", "The camera is not working. Try again", true);
 });
 
 test("these are all the reasons a scan stops for", () => {
@@ -293,15 +485,32 @@ test("a scan that still runs after rejected captures keeps its display and offer
   const running = {
     detectorReady: true,
     scanState: "ready",
-    runtimeNote: "Capture rejected: dark",
+    runtimeNote: "The picture is too dark.",
   };
   const text = said(step({ ...running, captureRejections: 3 }));
-  for (const part of ["SCANNING", "Progress", "Capture rejected: dark", "Retry face scan"])
+  for (const part of ["SCANNING", "Progress", "The picture is too dark.", "Retry face scan"])
     assert.ok(text.includes(part), part);
   assert.match(text, /Retry the scan or request a manual invigilator review\. The remaining/);
   assert.match(text, /Continue and ask for an invigilator review/);
   assert.doesNotMatch(text, /not working|proctor/);
   assert.doesNotMatch(said(step({ ...running, captureRejections: 2 })), /Retry face scan/);
+});
+
+test("in a short window the advice stands above the preview, and only once", () => {
+  const running = { detectorReady: true, scanState: "ready", guidance: "Move a bit closer" };
+  const at = (adviceFirst) => {
+    const parts = step({ ...running, runtimeNote: "A note" }, { adviceFirst });
+    const video = parts.findIndex((part) => part.type === "CameraVideo");
+    return ["Move a bit closer", "A note"].map((text) => {
+      const places = parts.flatMap((part, i) => (part.text === text ? [i] : []));
+      assert.equal(places.length, 1, text);
+      return places[0] < video;
+    });
+  };
+  assert.deepEqual(at(true), [true, true]);
+  assert.deepEqual(at(false), [false, false]);
+  const stopped = said(step({ ...STOPPED, guidance: "Move a bit closer" }, { adviceFirst: true }));
+  assert.doesNotMatch(stopped, /Move a bit closer/);
 });
 
 test("the two ways on after a stopped scan look alike and may take two lines", () => {

@@ -474,6 +474,27 @@ test("missing mediaDevices produces an unavailable report rather than an unhandl
   });
 });
 
+test("no camera at all is told apart from one that cannot be opened", async (t) => {
+  let error;
+  media(t, async () => {
+    throw error;
+  });
+  for (const [name, missing] of [
+    ["NotFoundError", { cameraMissing: true }],
+    ["NotAllowedError", {}],
+    ["NotReadableError", {}],
+    // The chosen camera is not there, and another one may be.
+    ["OverconstrainedError", {}],
+  ]) {
+    error = new DOMException("fixture", name);
+    assert.deepEqual(
+      await getBrowserMediaAvailability(),
+      { cameraAvailable: false, microphoneAvailable: null, ...missing },
+      name
+    );
+  }
+});
+
 function cameraHandlerHarness(setPreferredVideoDevice) {
   const owner = createMediaRequestOwner();
   const state = {

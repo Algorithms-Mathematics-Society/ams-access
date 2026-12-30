@@ -125,7 +125,12 @@ export async function testedMicrophoneGone(): Promise<boolean> {
   return microphones.every((device) => device[key] && device[key] !== value);
 }
 
-type MediaAvailability = { cameraAvailable: boolean; microphoneAvailable: boolean | null };
+type MediaAvailability = {
+  cameraAvailable: boolean;
+  microphoneAvailable: boolean | null;
+  /** The computer has no camera at all, as opposed to one that cannot be opened. */
+  cameraMissing?: true;
+};
 let availabilityInFlight: { deviceId: string | null; result: Promise<MediaAvailability> } | null =
   null;
 
@@ -138,22 +143,25 @@ export function getBrowserMediaAvailability(
   // Only camera is checked here. Microphone permission belongs to its explicit
   // onboarding step (or the user-initiated Settings test). Allow
   // 30s for the candidate to answer. Release each successful stream immediately.
-  const probe = async (constraints: MediaStreamConstraints) => {
+  const probe = async (constraints: MediaStreamConstraints): Promise<MediaAvailability> => {
     try {
       const stream = await getUserMediaWithTimeout(constraints, 30_000);
       stream.getTracks().forEach((track) => track.stop());
-      return true;
-    } catch {
-      return false;
+      return { cameraAvailable: true, microphoneAvailable: null };
+    } catch (error) {
+      const missing = (error as { name?: string } | null)?.name === "NotFoundError";
+      return {
+        cameraAvailable: false,
+        microphoneAvailable: null,
+        ...(missing && { cameraMissing: true as const }),
+      };
     }
   };
   const request = {
     deviceId,
-    result: probe({ video: deviceId ? { deviceId: { exact: deviceId } } : true })
-      .then((cameraAvailable) => ({ cameraAvailable, microphoneAvailable: null }))
-      .finally(() => {
-        if (availabilityInFlight === request) availabilityInFlight = null;
-      }),
+    result: probe({ video: deviceId ? { deviceId: { exact: deviceId } } : true }).finally(() => {
+      if (availabilityInFlight === request) availabilityInFlight = null;
+    }),
   };
   availabilityInFlight = request;
   return request.result;

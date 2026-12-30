@@ -76,6 +76,8 @@ import {
   readinessErrorText,
 } from "./components/labels";
 import { engageNetworkProtection } from "./entry-network";
+import { forgetStoppedReports } from "./stopped-report";
+import { endedWithoutCamera, reviewDetails } from "./without-camera";
 import { finishPractice } from "./practice-finish";
 import { SetupIntro } from "./components/SetupIntro";
 import { VerifyingEntry, WaitingForStart } from "./components/EntryProgress";
@@ -441,6 +443,8 @@ export default function OnboardingPage() {
     [contestId, dryRun, router]
   );
 
+  useEffect(() => forgetStoppedReports, []);
+
   useEffect(() => {
     let cancelled = false;
     void authorizeSetup(() => cancelled);
@@ -608,6 +612,7 @@ export default function OnboardingPage() {
   const wideLayout = useMediaQuery("(min-width: 960px)");
   // 1366 x 768 with the display at 150 %: what the step is about comes into view.
   const lowWindow = useMediaQuery("(max-height: 640px)");
+  const shortWindow = useMediaQuery("(max-height: 800px)");
 
   // Keep ref in sync with state so the unmount cleanup below sees the latest stream.
   useEffect(() => {
@@ -1476,6 +1481,8 @@ export default function OnboardingPage() {
       if (!advanceController.advance(stageRun, "warn")) return;
       faceReviewContextRef.current = context;
       faceReviewRef.current.request();
+      // Pulled out during the scan: the next steps must not look for a picture.
+      if (endedWithoutCamera(cameraOverride, context?.reason ?? "")) handleCameraReady(null);
       setWarningDetails((previous) => ({
         ...previous,
         [stageRun.stage]: dryRun
@@ -1483,7 +1490,7 @@ export default function OnboardingPage() {
           : "Face capture was not verified. Invigilator review requested; it will be queued when your session starts.",
       }));
     },
-    [advanceController, stageRun, dryRun]
+    [advanceController, stageRun, dryRun, cameraOverride, handleCameraReady]
   );
 
   const saveResumeReferencePhoto = useCallback(async (video: HTMLVideoElement | null) => {
@@ -2122,6 +2129,8 @@ export default function OnboardingPage() {
                               onPass={advancePass}
                               dryRun={dryRun}
                               onFaceFallback={handleFaceFallback}
+                              adviceFirst={shortWindow}
+                              permitted={cameraOverride}
                             />
                           )}
                           {currentStage === 8 && reusedFaceScan && (
@@ -2133,6 +2142,7 @@ export default function OnboardingPage() {
                           {currentStage === 8 && (
                             <Stage9_PresenceVerification
                               stream={cameraStream}
+                              permitted={cameraOverride}
                               onReferencePhoto={
                                 reusedFaceScan ? saveResumeReferencePhoto : undefined
                               }
@@ -2156,7 +2166,10 @@ export default function OnboardingPage() {
                           {reviewOnScreen && (
                             <Stage12_IntegrityConfirmation
                               results={results}
-                              warningDetails={warningDetails}
+                              warningDetails={reviewDetails(
+                                warningDetails,
+                                cameraOverride && !cameraStream
+                              )}
                               onPass={advancePass}
                               blocked={block.by !== null}
                               blockReason={block.reason}
