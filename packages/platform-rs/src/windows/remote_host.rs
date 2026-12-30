@@ -2,6 +2,8 @@
 //! a helper program can be slow on an old disk, and some computers forbid it.
 
 const REMOTE_DESKTOP_PORT: u16 = 3389;
+/// ERROR_NOT_SUPPORTED: the computer does not have this version of the protocol.
+const NOT_SUPPORTED: u32 = 50;
 
 /// `running`: the service of Remote Desktop runs. It also runs on computers that
 /// take no connections, so the port decides, also when nothing is said about the
@@ -14,6 +16,17 @@ fn takes_connections(
         return Ok(false);
     }
     listening().ok_or("Windows did not list the open ports")
+}
+
+/// Windows keeps one list for each version of the internet protocol. Where version 6
+/// is switched off its list may be refused: the list of version 4 is an answer then.
+/// Without that one nothing is known, except on a computer that has only version 6.
+fn known_ports(four: Result<Vec<u16>, u32>, six: Result<Vec<u16>, u32>) -> Option<Vec<u16>> {
+    match (four, six) {
+        (Ok(four), six) => Some([four, six.unwrap_or_default()].concat()),
+        (Err(NOT_SUPPORTED), six) => six.ok(),
+        (Err(_), _) => None,
+    }
 }
 
 /// The port of a row in the tables of Windows: its first two bytes, highest first.
@@ -34,10 +47,10 @@ pub fn detect_rdp_server() -> bool {
 
 #[cfg(target_os = "windows")]
 mod native {
-    use super::port;
+    use super::{known_ports, port};
     use windows::core::{Owned, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{
-        ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_SUPPORTED, ERROR_SERVICE_DOES_NOT_EXIST, NO_ERROR,
+        ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_DOES_NOT_EXIST, NO_ERROR,
     };
     use windows::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
@@ -71,20 +84,25 @@ mod native {
 
     /// The TCP ports on which any program of this computer waits for connections.
     pub fn listening_ports() -> Option<Vec<u16>> {
-        let mut ports = rows::<MIB_TCPROW_OWNER_PID>(
+        let four = rows::<MIB_TCPROW_OWNER_PID>(
             AF_INET.0,
             std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table),
             |row| port(row.dwLocalPort),
-        )?;
-        ports.extend(rows::<MIB_TCP6ROW_OWNER_PID>(
+        );
+        let six = rows::<MIB_TCP6ROW_OWNER_PID>(
             AF_INET6.0,
             std::mem::offset_of!(MIB_TCP6TABLE_OWNER_PID, table),
             |row| port(row.dwLocalPort),
-        )?);
-        Some(ports)
+        );
+        known_ports(four, six)
     }
 
-    fn rows<Row: Copy>(family: u16, first: usize, port: impl Fn(Row) -> u16) -> Option<Vec<u16>> {
+    /// The ports, or the number of the error with which Windows answers.
+    fn rows<Row: Copy>(
+        family: u16,
+        first: usize,
+        port: impl Fn(Row) -> u16,
+    ) -> Result<Vec<u16>, u32> {
         // The list can grow between the question for its size and the list itself.
         let mut size = 16 * 1024;
         for _ in 0..8 {
@@ -106,12 +124,8 @@ mod native {
                 size = size.saturating_add(4 * 1024);
                 continue;
             }
-            // A computer without this version of the internet protocol.
-            if answer == ERROR_NOT_SUPPORTED.0 {
-                return Some(Vec::new());
-            }
             if answer != NO_ERROR.0 {
-                return None;
+                return Err(answer);
             }
             let room = (table.len() * 4 - first) / std::mem::size_of::<Row>();
             let count = (table[0] as usize).min(room);
@@ -120,9 +134,9 @@ mod native {
                 let start = table.as_ptr().cast::<u8>().add(first).cast::<Row>();
                 start.add(index).read_unaligned()
             };
-            return Some((0..count).map(|index| port(row(index))).collect());
+            return Ok((0..count).map(|index| port(row(index))).collect());
         }
-        None
+        Err(ERROR_INSUFFICIENT_BUFFER.0)
     }
 
     #[cfg(test)]
@@ -173,7 +187,7 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::{port, takes_connections, REMOTE_DESKTOP_PORT};
+    use super::{known_ports, port, takes_connections, NOT_SUPPORTED, REMOTE_DESKTOP_PORT};
 
     #[test]
     fn both_the_service_and_the_port_are_needed() {
@@ -188,6 +202,28 @@ mod tests {
         assert_eq!(takes_connections(None, || Some(false)), Ok(false));
         assert!(takes_connections(None, || None).is_err());
         assert!(takes_connections(Some(true), || None).is_err());
+    }
+
+    /// Colleges switch version 6 of the internet protocol off.
+    #[test]
+    fn a_missing_list_of_version_6_does_not_take_the_answer_away() {
+        const REFUSED: u32 = 87;
+        let four = || Ok(vec![135, REMOTE_DESKTOP_PORT]);
+        assert_eq!(
+            known_ports(four(), Ok(vec![445])),
+            Some(vec![135, 3389, 445])
+        );
+        for error in [REFUSED, NOT_SUPPORTED] {
+            assert_eq!(known_ports(four(), Err(error)), Some(vec![135, 3389]));
+        }
+        // Version 4 is where Remote Desktop waits: without its list nothing is known.
+        assert_eq!(known_ports(Err(REFUSED), Ok(vec![445])), None);
+        assert_eq!(known_ports(Err(REFUSED), Err(REFUSED)), None);
+        assert_eq!(known_ports(Err(NOT_SUPPORTED), Err(NOT_SUPPORTED)), None);
+        assert_eq!(
+            known_ports(Err(NOT_SUPPORTED), Ok(vec![445])),
+            Some(vec![445])
+        );
     }
 
     #[test]
