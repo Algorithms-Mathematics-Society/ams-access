@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -68,4 +68,23 @@ test("exchanged marks, a missing program and a missing installer are refused", (
   assert.throws(() => checkPackages(empty.dir, empty.execute), /expected one ams-access\.exe/);
   const none = bundle(t, {}, { nsis: [], msi: [] });
   assert.throws(() => checkPackages(none.dir, none.execute), /expected one -setup\.exe/);
+});
+
+// The rest of the proof needs Windows: scripts/system-tests/windows/installers.mjs
+// installs both packages, also over older versions.
+test("both installers refuse the same older Windows with the same sentence", () => {
+  const folder = path.join(import.meta.dirname, "../apps/desktop/src-tauri");
+  const read = (file) => readFileSync(path.join(folder, file), "utf8");
+  const { nsis, wix } = JSON.parse(read("tauri.conf.json")).bundle.windows;
+  const setup = read(nsis.installerHooks);
+  const [fragment] = wix.fragmentPaths.map(read);
+  const sentence = "AMS Access needs Windows 10 or Windows 11, 64 bit.";
+  assert.ok(setup.includes(`"${sentence}" /SD IDOK`), "no question in a silent installation");
+  assert.ok(fragment.includes(`<Condition Message="${sentence}">`));
+  // With and without windows, and before the first file.
+  assert.match(setup, /!define MUI_CUSTOMFUNCTION_GUIINIT RefuseOlderWindows/);
+  assert.match(setup, /!macro NSIS_HOOK_PREINSTALL\s+Call RefuseOlderWindows/);
+  // An installed version can always be repaired and removed.
+  assert.match(fragment, /CDATA\[Installed OR WINDOWSTENORNEWER\]/);
+  assert.match(fragment, /Property Id="WINDOWSTENORNEWER" Secure="yes"/);
 });

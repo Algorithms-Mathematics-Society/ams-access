@@ -4,6 +4,13 @@
     <Fragment>
         <!-- Empty: naming it in tauri.conf.json is what brings this file in. -->
         <ComponentGroup Id="RestoreComputer" />
+        <!-- An older Windows is refused before anything is changed. Windows 8.1 and 10
+             give Windows Installer the same version number; only 10 and 11 have this
+             value. The file itself is refused by a 32 bit Windows. -->
+        <Property Id="WINDOWSTENORNEWER" Secure="yes">
+            <RegistrySearch Id="WindowsTenOrNewer" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentMajorVersionNumber" Type="raw" Win64="yes" />
+        </Property>
+        <Condition Message="AMS Access needs Windows 10 or Windows 11, 64 bit."><![CDATA[Installed OR WINDOWSTENORNEWER]]></Condition>
         <!-- As the system, because the rules of the firewall need that. The app
              finds the settings of every account by itself. An error is ignored,
              its number is in the log (restore_before_removal says what it
