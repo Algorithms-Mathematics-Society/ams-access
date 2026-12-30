@@ -117,6 +117,10 @@ export function Stage2_MonitorDetection({
       : `${monitors?.length ?? 0} screens detected`,
   });
 
+  const permittedLine = (
+    <CheckLine label="Organizer override active: extra display permitted" status="warn" />
+  );
+
   return (
     <VStack gap={6} width="100%">
       <StageHeader label="Display check">
@@ -153,14 +157,16 @@ export function Stage2_MonitorDetection({
           />
           {multiDisplay ? (
             <>
-              <CheckLine
-                label={
-                  hardBlock
-                    ? "Disconnect the second / wireless display to continue"
-                    : "Multiple displays active: please disconnect external screens"
-                }
-                status={hardBlock ? "fail" : "warn"}
-              />
+              {!overrideActive && (
+                <CheckLine
+                  label={
+                    hardBlock
+                      ? "Disconnect the second / wireless display to continue"
+                      : "Multiple displays active: please disconnect external screens"
+                  }
+                  status={hardBlock ? "fail" : "warn"}
+                />
+              )}
               {hardBlock && (
                 <Banner
                   status="error"
@@ -168,12 +174,7 @@ export function Stage2_MonitorDetection({
                   description="Disconnect the extra display, then check again. Contact your invigilator if you need help."
                 />
               )}
-              {overrideActive && (
-                <CheckLine
-                  label="Organizer override active: extra display permitted"
-                  status="warn"
-                />
-              )}
+              {overrideActive && permittedLine}
               <Button
                 variant="secondary"
                 label={scanning ? "Checking displays..." : "Check displays again"}
@@ -210,11 +211,15 @@ export function Stage2_MonitorDetection({
           )}
           {scanIndeterminate && !multiDisplay && (
             <>
-              <Banner
-                status="error"
-                title="Could not verify your display setup"
-                description="Run the check again. If it keeps failing, ask your invigilator to review your setup."
-              />
+              {overrideActive ? (
+                permittedLine
+              ) : (
+                <Banner
+                  status="error"
+                  title="Could not verify your display setup"
+                  description="Run the check again. If it keeps failing, ask your invigilator to review your setup."
+                />
+              )}
               <Button
                 variant="secondary"
                 label={scanning ? "Scanning..." : "Re-scan displays"}

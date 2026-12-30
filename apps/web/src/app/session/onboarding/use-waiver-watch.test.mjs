@@ -81,7 +81,12 @@ function watch(t, { stopped = true, checks = ["camera"], answer, report = null, 
     (callback) => (tick = callback),
     () => (tick = null)
   );
-  output.useWaiverWatch(stopped, checks, (grants) => got.push(grants.map((g) => g.check_kind)), report);
+  output.useWaiverWatch(
+    stopped,
+    checks,
+    (grants) => got.push(grants.map((g) => g.check_kind)),
+    report
+  );
   return { server, got, tick: () => tick?.(), stop: () => stop() };
 }
 
@@ -132,7 +137,10 @@ test("a check that stops the candidate is on the console, where staff can permit
   await flush();
   await w.tick();
   await w.tick();
-  assert.equal(watch(t, { answer: () => json([]), report: NO_CAMERA, page }).server.reports.length, 0);
+  assert.equal(
+    watch(t, { answer: () => json([]), report: NO_CAMERA, page }).server.reports.length,
+    0
+  );
   assert.equal(w.server.reports.length, 1, "the same reason again is no news");
 
   const busy = { ...NO_CAMERA, detail: "camera busy" };
@@ -238,9 +246,7 @@ function step(stage, state, policy) {
     (name) => bindings[name] ?? new Proxy({}, { get: (_, key) => key }),
     output
   );
-  const text = JSON.stringify(
-    output[stage]({ policy, platform: "windows", overrideActive: true })
-  );
+  const text = JSON.stringify(output[stage]({ policy, platform: "windows", overrideActive: true }));
   return { text, waitsFor, tells };
 }
 
@@ -278,6 +284,19 @@ test("a second screen that stops the candidate is reported with what the scan sa
   assert.deepEqual(silent.waitsFor, ["external_display"]);
   assert.equal(silent.tells.reason, "external_display_indeterminate");
   assert.equal(step("Stage2_MonitorDetection", two, strictContestPolicy("linux")).waitsFor, null);
+});
+
+test("a permitted display is not told to be unplugged, nor sent to the invigilator again", () => {
+  const permitted = contestPolicy("windows", null, [grant("external_display")], SOON - 1);
+  for (const state of [
+    { done: true, monitors: [{ name: "A" }, { name: "B" }], observation: "failure" },
+    { done: true, monitors: null, scanIndeterminate: true },
+  ]) {
+    const { text } = step("Stage2_MonitorDetection", state, permitted);
+    assert.match(text, /Organizer override active: extra display permitted/);
+    assert.match(text, /Continue with organizer approval/);
+    assert.doesNotMatch(text, /please disconnect|ask your invigilator/);
+  }
 });
 
 test("each step of setup that can be permitted hands the permission to the page", () => {

@@ -50,7 +50,8 @@ export function Stage5_RestrictedApps({
   onOverridesChanged,
 }: {
   onPass(): void;
-  onWarn(): void;
+  /** The detail is what the review says about this step. */
+  onWarn(detail?: string): void;
   /** Staff permitted the programs that otherwise have to be closed. */
   allowed: boolean;
   /** No exam follows, so there is nothing to note for staff. */
@@ -167,7 +168,7 @@ export function Stage5_RestrictedApps({
         programs.must.map(({ key }) => key)
       );
     noteStillOpen(practice ? [] : stillOpenNote(programs.please, asked, tries));
-    onWarn();
+    onWarn(programs.must.length > 0 ? "Your organizer permitted these apps." : undefined);
   };
 
   return (

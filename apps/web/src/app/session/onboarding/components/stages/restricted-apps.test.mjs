@@ -207,6 +207,11 @@ test("staff permit what is open when the person goes on, and the exam page knows
     await it.click("Continue with organizer approval");
     assert.deepEqual(it.went, ["warn"]);
     assert.deepEqual(it.permitted, practice ? [] : [["c1", ["anydesk", "Foo"]]]);
+    // The review says that, and not "Close other apps before entry".
+    const details = [];
+    const again = await step({ allowed: true, practice, native, onWarn: (d) => details.push(d) });
+    await again.click("Continue with organizer approval");
+    assert.deepEqual(details, ["Your organizer permitted these apps."]);
   }
 });
 
