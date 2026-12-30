@@ -48,6 +48,15 @@ test("the permission shows only where the camera does not work, and never while 
   assert.equal(without(false, false, true, "No camera was found", true), false, "no permission");
 });
 
+test("a camera that need not be there does not ask for action, a program still does", () => {
+  const [, given] = clientSource.match(/<FooterTrustStrip\s+proctoringOk=\{([^}]+)\}/);
+  const ok = new Function("proctoringOk", "cameraNotNeeded", "blockedApps", `return ${given};`);
+  assert.equal(ok(false, true, []), true);
+  assert.equal(ok(false, true, ["AnyDesk"]), false);
+  assert.equal(ok(false, false, []), false);
+  assert.equal(ok(true, false, []), true);
+});
+
 test("tile and footer say it in the same neutral words", () => {
   const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
   assert.match(

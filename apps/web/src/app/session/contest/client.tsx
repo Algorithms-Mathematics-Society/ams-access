@@ -7148,7 +7148,7 @@ export default function ContestPageClient() {
         />
         {!renderTeamLobby && (
           <FooterTrustStrip
-            proctoringOk={proctoringOk}
+            proctoringOk={proctoringOk || (cameraNotNeeded && blockedApps.length === 0)}
             footerStatusDot={footerStatusDot}
             cameraStatus={footerCameraStatus(
               cameraEnabled,
