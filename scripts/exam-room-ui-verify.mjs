@@ -1610,8 +1610,8 @@ const SCENES = [
       assert.equal(await news.count(), 1, "typing has closed the announcement");
       assert.equal(server.announcements[0].acknowledged, false, "staff see it as read");
       const inside = () =>
-        room.page.evaluate(
-          () => document.activeElement.closest("[role=alertdialog]")?.getAttribute("aria-labelledby")
+        room.page.evaluate(() =>
+          document.activeElement.closest("[role=alertdialog]")?.getAttribute("aria-labelledby")
         );
       assert.equal(await inside(), "announcement-title", "the focus has left the window");
       await room.picture("announcement-typed-on");
@@ -1683,7 +1683,9 @@ const SCENES = [
         assert.match(await room.code(), new RegExp(`// ${word} later `), "the code lost its keys");
       }
       // Who only waited goes on asking.
-      await (await ask("And std::stable_sort?"))();
+      await (
+        await ask("And std::stable_sort?")
+      )();
       await page.keyboard.type("Thanks");
       assert.equal(await question.inputValue(), "Thanks", "the field has lost the focus");
     },
@@ -1706,7 +1708,11 @@ const SCENES = [
         await room.page.getByText(`${"AB".indexOf(label) + 1} of 2`, { exact: true }).waitFor();
         await delay(200);
       };
-      const tab = (name) => room.page.locator(".contest-problem-article").getByRole("button", { name, exact: true }).click();
+      const tab = (name) =>
+        room.page
+          .locator(".contest-problem-article")
+          .getByRole("button", { name, exact: true })
+          .click();
       const read = async (to) => {
         await pane.evaluate((it, to) => (it.scrollTop = to), to);
         await delay(100);
@@ -1750,7 +1756,11 @@ const SCENES = [
             const inside = at.left < camera.right && at.right > camera.left;
             return at.width && inside && at.top < camera.bottom && at.bottom > camera.top;
           });
-          return { links: links.length, camera: camera.width, under: under.map((x) => x.innerText) };
+          return {
+            links: links.length,
+            camera: camera.width,
+            under: under.map((x) => x.innerText),
+          };
         });
         assert(seen.links > 5 && seen.camera > 100, `nothing to see: ${JSON.stringify(seen)}`);
         assert.deepEqual(seen.under, [], `the camera covers the end of the page at ${width}`);
@@ -1817,7 +1827,11 @@ const SCENES = [
       const article = page.getByRole("region", { name: "C++ reference article" });
       const inRoom = () =>
         page.evaluate(() =>
-          Boolean(document.activeElement.closest(".contest-question-rail, .contest-problem-pane, .contest-editor-output, .contest-splitter"))
+          Boolean(
+            document.activeElement.closest(
+              ".contest-question-rail, .contest-problem-pane, .contest-editor-output, .contest-splitter"
+            )
+          )
         );
       const workspace = async (name) => {
         await room.button("Workspace").click();
@@ -1886,7 +1900,9 @@ const SCENES = [
         await page.keyboard.press("Enter");
         await panel.waitFor();
         await closed(panel, close);
-        const focused = await page.evaluate(() => document.activeElement.getAttribute("aria-label"));
+        const focused = await page.evaluate(() =>
+          document.activeElement.getAttribute("aria-label")
+        );
         assert.equal(focused, name, "the button that opened it");
       }
     },
@@ -2039,7 +2055,12 @@ const SCENES = [
     name: "the buttons of the top bar do not lie over the clock",
     async run(open) {
       const server = new ExamServer();
-      server.sheet = { revision: 1, title: "Formulas", body: "a", published_at: "2026-12-01T09:00:00Z" };
+      server.sheet = {
+        revision: 1,
+        title: "Formulas",
+        body: "a",
+        published_at: "2026-12-01T09:00:00Z",
+      };
       const room = await open(server, {
         desktop: { get_battery_status: { percentage: 100, charging: false, plugged_in: false } },
       });
@@ -2204,6 +2225,7 @@ const SCENES = [
       await ask(COPY);
       server.announce("The exam ends later");
       await givesWay(COPY, "The exam ends later");
+      await room.pass(2_000);
       await room.button("I understand").click();
       await staysAway(COPY);
 
