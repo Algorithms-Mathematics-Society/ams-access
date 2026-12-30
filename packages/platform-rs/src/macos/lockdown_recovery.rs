@@ -34,6 +34,15 @@ pub(super) fn set_aside(path: &Path) -> bool {
     std::fs::rename(path, name).is_ok()
 }
 
+/// Why the exam cannot start: without the file nothing could be put back after a crash.
+pub(super) fn cannot_record(error: &std::io::Error) -> String {
+    let hint = match error.kind() {
+        std::io::ErrorKind::StorageFull => ". Free some space on this Mac and try again.",
+        _ => "",
+    };
+    format!("Could not record the lockdown for crash recovery: {error}{hint}")
+}
+
 /// `defaults read` distinguishes an absent original from command failure.
 /// Newer macOS words it differently, and both name the exact key.
 pub(super) fn explicitly_absent(stderr: &[u8], domain: &str, key: &str) -> bool {
@@ -311,6 +320,18 @@ mod tests {
             let kept = fixture.0.join("journal.json.unreadable");
             assert_eq!(std::fs::read(kept).unwrap(), broken);
         }
+    }
+
+    #[test]
+    fn a_full_disk_is_told_with_what_to_do() {
+        let full = cannot_record(&std::io::Error::from_raw_os_error(28));
+        assert!(full.contains("No space left on device"), "{full}");
+        assert!(
+            full.ends_with(". Free some space on this Mac and try again."),
+            "{full}"
+        );
+        let other = cannot_record(&std::io::Error::from_raw_os_error(13));
+        assert!(!other.contains("Free"), "{other}");
     }
 
     #[test]
