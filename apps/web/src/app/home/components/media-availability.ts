@@ -1,3 +1,5 @@
+import { otherCamera } from "../../../lib/camera-replacement.ts";
+
 /** Wait for permission without leaving a rejected side-promise or a late stream running. */
 export function getUserMediaWithTimeout(
   constraints: MediaStreamConstraints,
@@ -136,7 +138,7 @@ let availabilityInFlight: { deviceId: string | null; result: Promise<MediaAvaila
 
 /** Share overlapping baseline/preflight probes; never cache a finished hardware check. */
 export function getBrowserMediaAvailability(
-  /** The camera chosen in Settings, which setup opens and no other. */
+  /** The camera chosen in Settings, which setup opens as long as it is there. */
   deviceId: string | null = null
 ): Promise<MediaAvailability> {
   if (availabilityInFlight?.deviceId === deviceId) return availabilityInFlight.result;
@@ -145,7 +147,12 @@ export function getBrowserMediaAvailability(
   // 30s for the candidate to answer. Release each successful stream immediately.
   const probe = async (constraints: MediaStreamConstraints): Promise<MediaAvailability> => {
     try {
-      const stream = await getUserMediaWithTimeout(constraints, 30_000);
+      const stream = await getUserMediaWithTimeout(constraints, 30_000).catch(async (error) => {
+        // As in setup, which opens another camera when the chosen one is gone.
+        const chosen = deviceId && { id: deviceId, name: null };
+        if (!chosen || !(await otherCamera(navigator.mediaDevices, chosen, error))) throw error;
+        return getUserMediaWithTimeout({ video: true }, 30_000);
+      });
       stream.getTracks().forEach((track) => track.stop());
       return { cameraAvailable: true, microphoneAvailable: null };
     } catch (error) {

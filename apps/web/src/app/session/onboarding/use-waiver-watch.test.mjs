@@ -230,7 +230,6 @@ function step(stage, state, policy) {
     },
     "@/lib/camera-selection": {
       isSavedCameraUnavailable: () => false,
-      isWantedCameraListed: () => null,
     },
     "../../readiness-action": { readinessAction },
     "../../display-check": { displayObservation, screenHint },

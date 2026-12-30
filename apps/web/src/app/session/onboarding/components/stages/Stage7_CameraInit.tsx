@@ -17,11 +17,7 @@ import { readinessAction } from "../../readiness-action";
 import { PASS_PAUSE_MS } from "../../setup-pace";
 import { useWaiverWatch } from "../../use-waiver-watch";
 import { useCameraDevices } from "@/lib/use-camera-devices";
-import {
-  isSavedCameraUnavailable,
-  isWantedCameraListed,
-  missingCameraGuidance,
-} from "@/lib/camera-selection";
+import { isSavedCameraUnavailable, missingCameraGuidance } from "@/lib/camera-selection";
 
 export function Stage7_CameraInit({
   onPass,
@@ -114,9 +110,17 @@ export function Stage7_CameraInit({
     // forever: the preview simply stopped updating, with no event, no error
     // and no way forward. Now it surfaces as a failure with the retry button
     // the error path already renders.
+    // When it is back, also from another port, the step goes on by itself.
+    let lostIn = 0;
     const unsubscribe = cameraSession.subscribe((status) => {
+      if (status === "live" && lostIn && lostIn === generationRef.current) {
+        completedRef.current = true;
+        setPhase("checking");
+        setError(null);
+        setRetryKey((key) => key + 1);
+      }
       if (!owns() || status !== "lost") return;
-      generationRef.current += 1;
+      lostIn = generationRef.current += 1;
       cancelPass();
       setPermissionIssue(false);
       setErrorCode("missing");
@@ -199,11 +203,9 @@ export function Stage7_CameraInit({
     if (phase === "fail") revealFailure(failureRef.current);
   }, [phase, stopped]);
   // A camera that was missing is connected now: opened without a click.
-  const cameraListed = isWantedCameraListed(
-    preferredCamera || null,
-    cameraDevices.status,
-    cameraDevices.devices.map((device) => device.deviceId)
-  );
+  // Null: no answer from the list. Any camera will do when the chosen one is gone.
+  const cameraListed =
+    cameraDevices.status === "available" ? true : cameraDevices.status === "empty" ? false : null;
   const wasMissingRef = useRef(false);
   useEffect(() => {
     const missing = phase === "fail" && errorCode === "missing";

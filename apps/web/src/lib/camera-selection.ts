@@ -3,7 +3,9 @@ export const LEGACY_CAMERA_PREFERENCE_KEY = "ams_preferred_camera";
 
 export type CameraPreferenceStore = {
   read(): string | null;
-  write(deviceId: string | null): void;
+  /** What the camera calls itself. It keeps that at another port. */
+  readName?(): string | null;
+  write(deviceId: string | null, name?: string | null): void;
 };
 
 export type CameraListStatus = "loading" | "available" | "empty" | "unavailable";
@@ -22,19 +24,6 @@ export function isSavedCameraUnavailable(
     selectableDeviceIds.length > 0 &&
     !selectableDeviceIds.includes(preferredDeviceId)
   );
-}
-
-/** Whether the camera that would be opened is in the list. Null: nobody knows yet. */
-export function isWantedCameraListed(
-  preferredDeviceId: string | null,
-  status: CameraListStatus,
-  deviceIds: readonly string[]
-): boolean | null {
-  if (status === "empty") return false;
-  if (status !== "available") return null;
-  if (!preferredDeviceId) return deviceIds.length > 0;
-  // Before the permission the names are hidden.
-  return deviceIds.some(Boolean) ? deviceIds.includes(preferredDeviceId) : null;
 }
 
 export function missingCameraGuidance(hasSavedExactChoice: boolean): string {
@@ -67,12 +56,21 @@ export function browserCameraPreferenceStore(): CameraPreferenceStore {
         return null;
       }
     },
-    write(deviceId) {
+    readName() {
+      if (typeof window === "undefined") return null;
+      try {
+        const saved = JSON.parse(window.localStorage.getItem(CAMERA_PREFERENCE_KEY) ?? "null");
+        return typeof saved?.name === "string" ? saved.name : null;
+      } catch {
+        return null;
+      }
+    },
+    write(deviceId, name) {
       if (typeof window === "undefined") throw new Error("Camera preference storage unavailable");
       if (deviceId) {
         window.localStorage.setItem(
           CAMERA_PREFERENCE_KEY,
-          JSON.stringify({ version: 1, deviceId })
+          JSON.stringify({ version: 1, deviceId, ...(name ? { name } : {}) })
         );
       } else {
         window.localStorage.removeItem(CAMERA_PREFERENCE_KEY);

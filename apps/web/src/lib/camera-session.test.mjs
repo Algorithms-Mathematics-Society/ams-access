@@ -1095,3 +1095,200 @@ test("release cancels a remembered reopen", async (t) => {
   await advance(60_000);
   assert.equal(audioOpens(deps) - base, 1);
 });
+
+// A webcam in another USB port can have another id. The one chosen in the list
+// is then gone for good, although it is connected.
+const LOGI = "USB Webcam (046d:0825)";
+function computer(cameras, choice) {
+  let listed = cameras;
+  let onchange = () => {};
+  const w = { asked: [], open: null, tracks: [], errors: {}, choice, hidden: false, name: null };
+  const cam = (id) => listed.find((one) => one.id === id);
+  w.plug = (next) => {
+    listed = next;
+    const lost = w.open?.readyState === "live" && !cam(w.open.id);
+    if (lost) w.open.end();
+    onchange();
+  };
+  w.mediaDevices = {
+    addEventListener: (_, fn) => (onchange = fn),
+    removeEventListener() {},
+    enumerateDevices: async () =>
+      (w.hidden ? listed.slice(0, 1) : listed).map(({ id, label }) => ({
+        kind: "videoinput",
+        deviceId: w.hidden ? "" : id,
+        label: w.hidden ? "" : label,
+      })),
+    async getUserMedia({ video }) {
+      const want = video.deviceId?.exact;
+      w.asked.push(want ?? "any");
+      const found = want ? cam(want) : listed[0];
+      const fail = (name) => Object.assign(new Error(name), { name });
+      if (!found) throw fail(listed.length ? "OverconstrainedError" : "NotFoundError");
+      if (w.errors[found.id]) throw fail(w.errors[found.id]);
+      w.hidden = false;
+      const track = Object.assign(makeTrack("video"), {
+        id: found.id,
+        label: found.label,
+        getSettings: () => ({ deviceId: found.id }),
+      });
+      w.tracks.push((w.open = track));
+      return granted(track);
+    },
+  };
+  w.session = createCameraSession({
+    mediaDevices: w.mediaDevices,
+    createStream: (tracks) => ({ tracks }),
+    preferenceStore: {
+      read: () => w.choice,
+      readName: () => w.name,
+      write: (id, name = null) => Object.assign(w, { choice: id, name }),
+    },
+  });
+  w.now = () => w.session.current()?.tracks[0].id ?? null;
+  w.live = () => w.tracks.filter((track) => track.readyState === "live").length;
+  return w;
+}
+const PORT1 = { id: "port-1", label: LOGI };
+const PORT2 = { id: "port-2", label: LOGI };
+const BUILT_IN = { id: "built-in", label: "Integrated Camera" };
+const settled = async () => {
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+};
+const mockTime = (t) => t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+
+for (const choice of [null, "port-1"])
+  test(`a webcam ${choice ? "chosen in the list" : "never chosen"} comes back from another port`, async () => {
+    const w = computer([PORT1], choice);
+    await w.session.ensure();
+    w.plug([]);
+    await settled();
+    assert.equal(w.session.status(), "lost");
+    w.plug([PORT2]);
+    await settled();
+    assert.equal(w.now(), "port-2");
+    assert.equal(w.session.status(), "live");
+    assert.equal(w.choice, choice, "the choice stays");
+  });
+
+test("the webcam with the same name comes before every other", async () => {
+  const w = computer([BUILT_IN, PORT1], "port-1");
+  await w.session.ensure();
+  w.plug([BUILT_IN, PORT2]);
+  await settled();
+  assert.equal(w.now(), "port-2");
+  assert.equal(w.asked.includes("any"), false);
+});
+
+test("another webcam is taken only when the chosen one stays away for some seconds", async (t) => {
+  mockTime(t);
+  const w = computer([BUILT_IN, PORT1], "port-1");
+  await w.session.ensure();
+  // A loose cable: away and back.
+  w.plug([BUILT_IN]);
+  await settled();
+  t.mock.timers.tick(2000);
+  await settled();
+  assert.equal(w.now(), null);
+  w.plug([BUILT_IN, PORT1]);
+  await settled();
+  assert.equal(w.now(), "port-1");
+  // Away for good.
+  w.plug([BUILT_IN]);
+  await settled();
+  t.mock.timers.tick(3000);
+  await settled();
+  assert.equal(w.now(), "built-in");
+  // It returns while the other gives a good picture: no change of the camera.
+  w.plug([BUILT_IN, PORT1]);
+  await settled();
+  assert.equal(w.now(), "built-in");
+  assert.equal(w.live(), 1);
+  // The other one stops, and the chosen one is there: it is used again.
+  w.plug([PORT1]);
+  await settled();
+  assert.equal(w.now(), "port-1");
+});
+
+test("the chosen webcam is used again when the other one gives no picture", async () => {
+  const w = computer([BUILT_IN], "port-1");
+  await w.session.ensure();
+  assert.equal(w.now(), "built-in", "it was gone before the start: no waiting");
+  w.open.mute();
+  w.plug([BUILT_IN]);
+  await settled();
+  assert.equal(w.tracks.length, 1, "a paused camera is left alone while there is no chosen one");
+  w.plug([BUILT_IN, PORT1]);
+  await settled();
+  assert.equal(w.now(), "port-1");
+  assert.equal(w.live(), 1);
+  assert.equal(w.session.status(), "live");
+});
+
+test("a chosen webcam that is there is never left: busy, slow, refused", async (t) => {
+  for (const name of ["NotReadableError", "AbortError", "NotAllowedError", "OverconstrainedError"]) {
+    const w = computer([BUILT_IN, PORT1], "port-1");
+    w.errors["port-1"] = name;
+    await assert.rejects(w.session.ensure(), { name });
+    assert.deepEqual(new Set(w.asked), new Set(["port-1"]), name);
+  }
+  // Access refused says nothing about which cameras there are.
+  const refused = computer([BUILT_IN], "port-1");
+  refused.mediaDevices.getUserMedia = async () => {
+    refused.asked.push("asked");
+    throw Object.assign(new Error("no"), { name: "NotAllowedError" });
+  };
+  await assert.rejects(refused.session.ensure(), { name: "NotAllowedError" });
+  assert.equal(refused.asked.length, 1, "nobody is asked twice for the access");
+  mockTime(t);
+  const slow = computer([BUILT_IN, PORT1], "port-1");
+  slow.mediaDevices.getUserMedia = ({ video }) => {
+    slow.asked.push(video.deviceId?.exact);
+    return new Promise(() => {});
+  };
+  const opening = assert.rejects(slow.session.ensure(), /timed out/);
+  t.mock.timers.tick(8000);
+  await opening;
+  assert.deepEqual(slow.asked, ["port-1"]);
+});
+
+test("without an answer from the list nothing else is opened", async () => {
+  const w = computer([BUILT_IN], "port-1");
+  w.mediaDevices.enumerateDevices = async () => Promise.reject(new Error("no list"));
+  await assert.rejects(w.session.ensure(), { name: "OverconstrainedError" });
+  assert.deepEqual(w.asked, ["port-1"]);
+});
+
+test("names that are hidden before the first picture do not hide the right webcam", async () => {
+  const w = computer([BUILT_IN, PORT2], "port-1");
+  w.name = LOGI;
+  w.hidden = true;
+  await w.session.ensure();
+  assert.equal(w.now(), "port-2");
+  assert.equal(w.live(), 1, "the one that was opened to learn the names is off");
+});
+
+test("the name of the chosen webcam is learned from its picture", async () => {
+  const w = computer([BUILT_IN, PORT1], "port-1");
+  await w.session.ensure();
+  assert.deepEqual([w.choice, w.name], ["port-1", LOGI]);
+  await w.session.setPreferredVideoDevice("built-in");
+  assert.deepEqual([w.choice, w.name], ["built-in", "Integrated Camera"]);
+});
+
+test("the end of the exam and a new choice end the waiting for the chosen webcam", async (t) => {
+  mockTime(t);
+  for (const leave of ["release", "choose"]) {
+    const w = computer([BUILT_IN, PORT1], "port-1");
+    await w.session.ensure();
+    w.plug([BUILT_IN]);
+    await settled();
+    if (leave === "release") w.session.release();
+    else await w.session.setPreferredVideoDevice("built-in");
+    const asked = w.asked.length;
+    t.mock.timers.tick(10_000);
+    await settled();
+    assert.equal(w.asked.length, asked, leave);
+    assert.equal(w.live(), leave === "release" ? 0 : 1);
+  }
+});
