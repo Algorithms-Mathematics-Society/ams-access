@@ -275,6 +275,43 @@ export function enhanceSampleBlocks(html: string): string {
   return clean(samples);
 }
 
+/** Finished statements, as they go to the page, so that a problem that was open before
+ * comes back at once. It holds only what `enhanceSampleBlocks` returned, which is
+ * sanitized as its last step, and the key is everything that text is made from: a
+ * corrected statement or a late picture is built anew. Beyond `limit` characters what
+ * was not open for longest goes. */
+export function createStatementMemory(limit = 4_000_000) {
+  const kept = new Map<string, string>();
+  let size = 0;
+  return (
+    md: string,
+    assetContext?: ProblemAssetContext,
+    { latexCode = false }: { latexCode?: boolean } = {}
+  ): string => {
+    const pictures = assetContext && [
+      assetContext.statementPath,
+      assetContext.assets.map((asset) => [asset.path, asset.object_url]),
+    ];
+    const key = JSON.stringify([md, latexCode, isMathLoaded(), pictures ?? null]);
+    const known = kept.get(key);
+    if (known !== undefined) {
+      kept.delete(key);
+      kept.set(key, known);
+      return known;
+    }
+    const html = enhanceSampleBlocks(parseDescription(md, assetContext, { latexCode }));
+    if (key.length + html.length > limit) return html;
+    kept.set(key, html);
+    size += key.length + html.length;
+    for (const [oldest, text] of kept) {
+      if (size <= limit) break;
+      kept.delete(oldest);
+      size -= oldest.length + text.length;
+    }
+    return html;
+  };
+}
+
 export function splitProblemDescription(md: string): Record<ProblemSectionKey, string> {
   const sections: Record<ProblemSectionKey, string[]> = {
     statement: [],
