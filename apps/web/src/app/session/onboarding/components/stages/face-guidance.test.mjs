@@ -45,7 +45,9 @@ function scan() {
     blackSinceRef: ref(null),
     severalCamerasRef: ref(false),
     detectorRef: ref(detector),
-    detectCanvasRef: ref({ getContext: () => ({ drawImage() {}, getImageData: () => ({ data: pixels() }) }) }),
+    detectCanvasRef: ref({
+      getContext: () => ({ drawImage() {}, getImageData: () => ({ data: pixels() }) }),
+    }),
     detectionBusyRef: ref(false),
     fallbackStartedRef: ref(false),
     inferenceRef: ref(null),
@@ -139,7 +141,11 @@ async function looks(it, seconds, picture, box = null) {
 test("a black picture says what to do about it, and stops saying it in the light", async () => {
   for (const covered of [{ luma: 0 }, { luma: 5, spread: 6 }]) {
     const it = scan();
-    assert.equal(await looks(it, 2, covered), "Please come back into frame", "the camera may start");
+    assert.equal(
+      await looks(it, 2, covered),
+      "Please come back into frame",
+      "the camera may start"
+    );
     assert.equal(await looks(it, 2, covered), BLACK);
     assert.equal(await looks(it, 0.25, { luma: 90, spread: 40 }), "Please come back into frame");
     assert.equal(await looks(it, 2, covered), "Please come back into frame", "counted from anew");

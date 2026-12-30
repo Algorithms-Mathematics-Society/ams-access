@@ -567,7 +567,9 @@ test("without a microphone the text says that, and not to allow it, on every sys
       onWarn: (detail) => warnings.push(detail),
     });
     parts.find((node) => node.props?.label === "Continue with warning").props.onClick();
-    const text = parts.map((node) => node.props?.children).filter((child) => typeof child === "string");
+    const text = parts
+      .map((node) => node.props?.children)
+      .filter((child) => typeof child === "string");
     return { text: text.join(" "), warning: warnings[0] };
   };
   for (const isMac of [true, false]) {
