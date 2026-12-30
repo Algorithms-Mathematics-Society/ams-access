@@ -42,8 +42,8 @@ export function readinessErrorText(error: unknown): string {
  * `start_secure_session`) into a candidate-facing message. Each blocking check
  * is rendered as "<label>: <detail>" so the Windows-only `external_display` /
  * `remote_server` blocks surface their contract detail strings ("A second or
- * wireless display is connected…", "This machine is hosting a remote-desktop
- * session.") rather than an opaque code. Returns null when `raw` is not a
+ * wireless display is connected…", "Remote Desktop is switched on in Windows…")
+ * rather than an opaque code. Returns null when `raw` is not a
  * readiness report, so callers can fall back to the original error text.
  */
 function blockingChecks(raw: string): ReadinessCheck[] {
