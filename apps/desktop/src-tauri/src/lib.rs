@@ -3864,13 +3864,6 @@ pub fn run_helper_mode() -> Option<i32> {
     None
 }
 
-#[cfg(target_os = "linux")]
-fn show_linux_startup_error(error: &str) {
-    show_linux_message(&format!(
-        "{error}\n\nIf AMS Access is already open, use that window or close it before retrying. Otherwise, check that your local state folder is writable and supports file locking."
-    ));
-}
-
 /// Returns once the person has closed it. False when nothing can be shown.
 #[cfg(target_os = "linux")]
 fn show_linux_message(text: &str) -> bool {
@@ -3920,7 +3913,7 @@ pub fn run() {
         Ok(owner) => owner,
         Err(error) => {
             eprintln!("AMS Access cannot acquire desktop ownership: {error}");
-            show_linux_startup_error(&error);
+            show_linux_message(&error);
             return;
         }
     };

@@ -9,6 +9,17 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+const ALREADY_OPEN: &str =
+    "AMS Access is already open on this computer. Use that window, or close it and try again.";
+/// On a server that does not say on which computer.
+const OPEN_SOMEWHERE: &str =
+    "AMS Access is already open with your account. Use that window, or close it and try again.";
+const OPEN_ELSEWHERE: &str = "AMS Access is still open on another computer with your account. \
+     Close it there, or wait a few minutes and try again. If that does not help, ask your invigilator.";
+const NO_LOCKS: &str =
+    "AMS Access cannot lock a file in your home folder. Ask your invigilator for help.";
+const CANNOT_WRITE: &str = "Check that your home folder is not full and can be written to.";
+
 /// How often the lock in the home folder is asked for while it is not ours.
 const AGAIN: Duration = Duration::from_secs(1);
 
@@ -21,16 +32,24 @@ pub struct Owner {
 /// Why a lock file is not ours.
 enum Refused {
     /// Somebody holds it.
-    Busy(File, Error),
+    Busy(File),
     /// This folder has no locks to give.
     NoLocks(File, Error),
     Unusable(String),
 }
 
+/// Where the holder of a lock is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Holder {
+    Here,
+    Elsewhere,
+    /// Counts as here. Only the sentence for the student is another one.
+    Unknown,
+}
+
 struct Ask {
     take: fn(&File) -> Result<(), Error>,
-    /// Whether the lock is held, but by another computer.
-    elsewhere: fn(&File) -> bool,
+    holder: fn(&File) -> Holder,
 }
 
 fn take(file: &File) -> Result<(), Error> {
@@ -106,14 +125,10 @@ fn lock(path: &Path, wait: Duration, ask: &Ask) -> Result<File, Refused> {
             Err(error) if error.kind() != ErrorKind::WouldBlock => {
                 return Err(Refused::NoLocks(file, error));
             }
-            Err(error) if Instant::now() >= deadline => return Err(Refused::Busy(file, error)),
+            Err(_) if Instant::now() >= deadline => return Err(Refused::Busy(file)),
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-}
-
-fn already_running(error: &Error) -> String {
-    format!("another AMS Access instance is already running: {error}")
 }
 
 /// `/run/user/<number>`, which belongs to this computer and to this account.
@@ -135,21 +150,25 @@ fn held_here(locks: &str, inode: u64) -> bool {
 }
 
 /// In a home folder on a server the lock counts for every computer that uses
-/// it. This one lists only its own. When in doubt it is held here.
-fn held_elsewhere(file: &File) -> bool {
+/// it. This one lists only its own, so on NFS a holder it does not list is
+/// another computer. Of other servers and disks nothing is taken for granted.
+fn holder(file: &File) -> Holder {
     const NFS: u32 = 0x6969;
     let mut system: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut system) } != 0 || system.f_type as u32 != NFS {
-        return false;
-    }
+    let known = unsafe { libc::fstatfs(file.as_raw_fd(), &mut system) } == 0;
     let Ok(inode) = file.metadata().map(|found| found.ino()) else {
-        return false;
+        return Holder::Unknown;
     };
     // Twice: the server grants a lock a moment before this computer lists it.
-    (0..2).all(|look| {
+    for look in 0..2 {
         std::thread::sleep(Duration::from_millis(300 * look));
-        std::fs::read_to_string("/proc/locks").is_ok_and(|locks| !held_here(&locks, inode))
-    })
+        match std::fs::read_to_string("/proc/locks") {
+            Ok(locks) if held_here(&locks, inode) => return Holder::Here,
+            Ok(_) if known && system.f_type as u32 == NFS => {}
+            _ => return Holder::Unknown,
+        }
+    }
+    Holder::Elsewhere
 }
 
 /// One copy for each computer, by the lock in its own folder. The one in the home
@@ -164,19 +183,20 @@ fn acquire_in(
     let begun = Instant::now();
     let here = match here.map(|folder| lock(&folder.join("ams-access/instance.lock"), wait, ask)) {
         Some(Ok(file)) => Some(file),
-        Some(Err(Refused::Busy(_, error))) => return Err(already_running(&error)),
+        Some(Err(Refused::Busy(_))) => return Err(ALREADY_OPEN.into()),
         None | Some(Err(_)) => None,
     };
     let home = match lock(home, wait.saturating_sub(begun.elapsed()), ask) {
         Ok(file) => Arc::new(file),
-        Err(Refused::Busy(file, _)) if here.is_some() && (ask.elsewhere)(&file) => {
-            take_when_free(file, ask.take)
-        }
+        Err(Refused::Busy(file)) => match (ask.holder)(&file) {
+            Holder::Here => return Err(ALREADY_OPEN.into()),
+            Holder::Unknown => return Err(OPEN_SOMEWHERE.into()),
+            Holder::Elsewhere if here.is_none() => return Err(OPEN_ELSEWHERE.into()),
+            Holder::Elsewhere => take_when_free(file, ask.take),
+        },
         Err(Refused::NoLocks(file, _)) if here.is_some() => take_when_free(file, ask.take),
-        Err(Refused::Busy(_, error) | Refused::NoLocks(_, error)) => {
-            return Err(already_running(&error))
-        }
-        Err(Refused::Unusable(error)) => return Err(error),
+        Err(Refused::NoLocks(_, error)) => return Err(format!("{NO_LOCKS}\n\n{error}")),
+        Err(Refused::Unusable(error)) => return Err(format!("{CANNOT_WRITE}\n\n{error}")),
     };
     Ok(Owner {
         _here: here,
@@ -201,13 +221,10 @@ fn take_when_free(file: File, take: fn(&File) -> Result<(), Error>) -> Arc<File>
     file
 }
 
-/// Take the single-instance lock, waiting at most `wait` for another process
-/// to give it up. A relaunched app waits for the one that started it.
+/// Take the single-instance lock, or say to the student why not, waiting at
+/// most `wait` for another process to give it up. A relaunched app waits for the one that started it.
 pub fn acquire(wait: Duration) -> Result<Owner, String> {
-    let ask = Ask {
-        take,
-        elsewhere: held_elsewhere,
-    };
+    let ask = Ask { take, holder };
     let home = state_root()?.join("ams-access/instance.lock");
     acquire_in(folder_of_this_computer().as_deref(), &home, wait, &ask)
 }
@@ -218,10 +235,7 @@ mod tests {
 
     /// As 6.3.0 takes it: only the lock in the home folder.
     fn acquire_at(path: &Path, wait: Duration) -> Result<Owner, String> {
-        let ask = Ask {
-            take,
-            elsewhere: held_elsewhere,
-        };
+        let ask = Ask { take, holder };
         acquire_in(None, path, wait, &ask)
     }
     fn p() -> PathBuf {
@@ -360,7 +374,11 @@ mod tests {
         ) -> Result<Owner, String> {
             let ask = Ask {
                 take,
-                elsewhere: if elsewhere { |_| true } else { |_| false },
+                holder: if elsewhere {
+                    |_| Holder::Elsewhere
+                } else {
+                    |_| Holder::Unknown
+                },
             };
             acquire_in(Some(&self.here), &self.home, Duration::ZERO, &ask)
         }
@@ -447,7 +465,7 @@ mod tests {
         let computer = Computer::new();
         let ask = Ask {
             take,
-            elsewhere: |_| true,
+            holder: |_| Holder::Elsewhere,
         };
         for here in [None, Some(Path::new("/proc/no-such-folder"))] {
             let old = acquire_at(&computer.home, Duration::ZERO).unwrap();
@@ -458,6 +476,33 @@ mod tests {
     }
 
     #[test]
+    fn the_start_says_why_and_what_to_do() {
+        let computer = Computer::new();
+        let told = |here: Option<&Path>, ask: Ask| {
+            let result = acquire_in(here, &computer.home, Duration::ZERO, &ask);
+            result.map(drop).unwrap_err()
+        };
+        let asked = |holder: fn(&File) -> Holder| Ask { take, holder };
+        let running = computer.start(false).unwrap();
+        let own = Some(computer.here.as_path());
+        assert_eq!(told(own, asked(|_| Holder::Unknown)), ALREADY_OPEN);
+        assert_eq!(told(None, asked(|_| Holder::Here)), ALREADY_OPEN);
+        // It may be at another desk.
+        assert_eq!(told(None, asked(|_| Holder::Unknown)), OPEN_SOMEWHERE);
+        // Without a folder of its own this computer has to wait for the other.
+        assert_eq!(told(None, asked(|_| Holder::Elsewhere)), OPEN_ELSEWHERE);
+        drop(running);
+        let ask = Ask {
+            take: no_lock_service,
+            holder: |_| Holder::Here,
+        };
+        let text = told(None, ask);
+        assert!(!text.contains("open"), "{text}");
+        assert!(text.starts_with(NO_LOCKS), "{text}");
+        assert!(text.contains("os error 37"), "{text}");
+    }
+
+    #[test]
     fn a_lock_of_this_computer_is_never_taken_for_one_of_another() {
         let path = p();
         let held = acquire_at(&path, Duration::ZERO).unwrap();
@@ -465,8 +510,11 @@ mod tests {
         let held = held._home;
         let inode = held.metadata().unwrap().ino();
         assert!(held_here(&locks, inode), "{inode} is not in {locks}");
-        // A local disk holds nothing for others.
-        assert!(!held_elsewhere(&held));
+        assert_eq!(holder(&held), Holder::Here);
+        // Nobody holds it, and nobody says so of another computer: this is no server.
+        drop(held);
+        let free = open(&path).unwrap();
+        assert_eq!(holder(&free), Holder::Unknown);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 
         let waiting = "1: FLOCK  ADVISORY  WRITE 71 00:2b:900 0 EOF\n\
