@@ -4,6 +4,8 @@ import { roomSource } from "./room-source.mjs";
 // session. The detectors are lifted out of client.tsx and run unmodified in
 // the receipt's state.
 // C-05: while the sitting is on, one incident makes one server-bound record.
+import { cameraChangeSentence, usedCamera } from "./camera-change.ts";
+import { RESUME_SETUP_KEY, scannedCamera } from "../onboarding/resume-setup.ts";
 import test from "node:test";
 import {
   STORAGE_KEYS,
@@ -1271,4 +1273,46 @@ test("let in with a waiver for what only the exam sees: nobody is stopped", asyn
   found = ["Screen Sharing", "teamviewer"];
   await h.look(60);
   assert.deepEqual([h.shown, h.posted], [["TeamViewer"], ["blocked_app_started"]]);
+});
+
+test("staff read once that the camera is another one, whoever changed it", () => {
+  const scope = {
+    cameraStream: null,
+    sessionId: null,
+    contestId: "contest-1",
+    sittingOverRef: { current: false },
+    usedCameraRef: { current: null },
+    usedCamera,
+    cameraChangeSentence,
+    scannedCamera,
+    RESUME_SETUP_KEY,
+    ownStorage: () =>
+      memory({ [RESUME_SETUP_KEY]: JSON.stringify({ sessionId: "session-1", cameraId: "scan" }) }),
+  };
+  const told = [];
+  scope.staffEvents = {
+    single: (kind, severity, sentence) => told.push([kind, severity, sentence]),
+  };
+  const use = (id, label, more = {}) => {
+    const track = { label, getSettings: () => ({ deviceId: id }) };
+    Object.assign(scope, { cameraStream: { getVideoTracks: () => [track] } }, more);
+    runEffect("cameraChangeSentence(", scope);
+    return told.splice(0);
+  };
+  assert.deepEqual(use("scan", "USB"), [], "no session yet: nothing is told, nothing is lost");
+  const [[kind, severity, sentence]] = use("port-1", "USB", { sessionId: "session-1" });
+  assert.deepEqual([kind, severity], ["device_changed", "info"]);
+  assert.match(sentence, /another camera than the face scan, or the same one at another USB port/);
+  assert.deepEqual(use("port-1", "USB"), [], "the same one again");
+  assert.match(use("port-2", "USB")[0][2], /^The camera is connected at another USB port now/);
+  assert.match(use("built-in", "Integrated")[0][2], /^The exam uses another camera now/);
+  scope.sittingOverRef.current = true;
+  assert.deepEqual(use("port-1", "USB"), []);
+  // Another sitting, or no scan: the first camera is no change.
+  scope.sittingOverRef.current = false;
+  scope.usedCameraRef.current = null;
+  assert.deepEqual(use("port-1", "USB", { sessionId: "session-2" }), []);
+  scope.usedCameraRef.current = null;
+  scope.ownStorage = () => null;
+  assert.deepEqual(use("built-in", "Integrated", { sessionId: "session-1" }), []);
 });
