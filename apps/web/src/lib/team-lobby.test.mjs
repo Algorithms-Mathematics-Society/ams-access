@@ -238,12 +238,11 @@ test("a wrong-contest 403 on claim is the same terminal status and stops polling
   });
 });
 
-test("other 403 responses and 401 use terminal candidate advice", async () => {
-  for (const [status, detail] of [
-    [403, "you are not on a team in this round"],
-    [403, "Forbidden"],
-    [401, "This login has been revoked."],
-  ]) {
+// A 403 with a sentence of our server can be put right while the student waits
+// (a team, an account), so it is asked again slowly. "This token is for another
+// contest" and a revoked login cannot: both need another sign-in.
+test("a revoked login is final and says so", async () => {
+  for (const [status, detail] of [[401, "This login has been revoked."]]) {
     await withFakeTimers(async (clock) => {
       let calls = 0;
       let state;
@@ -263,7 +262,7 @@ test("other 403 responses and 401 use terminal candidate advice", async () => {
       await flush();
       assert.equal(state.status, "denied", `${status} ${detail}`);
       assert.equal(state.board, null);
-      assert.match(state.error, status === 401 ? /login was revoked/ : /Help/);
+      assert.match(state.error, /login was revoked/);
       assert.deepEqual(clock.pending(), [], "terminal: no poll is scheduled");
       clock.advance(60000);
       controller.refresh();
@@ -662,8 +661,8 @@ test("locked lobby counts down to start using server time and unlocks at zero", 
   assert.equal(contestStartRemaining("bad", locked, 1000, 130000), null);
 });
 
-test("terminal 401/403 gives a truthful next step and never retries", async () => {
-  for (const status of [401, 403]) {
+test("a confirmed 401 gives a truthful next step and never retries", async () => {
+  for (const status of [401]) {
     let calls = 0;
     let clock = 0;
     let current;
@@ -682,15 +681,13 @@ test("terminal 401/403 gives a truthful next step and never retries", async () =
       },
     });
     await flush();
-    if (status === 401) {
-      clock = 5000;
-      controller.refresh();
-      await flush();
-    }
+    clock = 5000;
+    controller.refresh();
+    await flush();
     const asked = calls;
     assert.equal(current.status, "denied");
     assert.equal(current.board, null);
-    assert.match(current.error, status === 401 ? /sign in again/ : /Help/);
+    assert.match(current.error, /sign in again/);
     assert.doesNotMatch(current.error, /internal error|Reconnecting/);
     controller.refresh();
     controller.claim("1");
@@ -1706,4 +1703,61 @@ test("a 403 without a sentence of the server is a failed question, not a refusal
       assert.equal(last().status, "team");
     }
   );
+});
+
+test("which 403 keeps asking: a student who is put on a team later gets in", async () => {
+  for (const detail of ["you are not on a team in this round", "account is suspended"]) {
+    let placed = false;
+    await onClock(
+      () => (placed ? Response.json(board()) : refuse(403, detail)()),
+      async ({ last, calls, wait, next, controller, settle }) => {
+        assert.equal(last().status, "denied");
+        assert.equal(last().board, null);
+        assert.match(last().error, /^You do not have access to this team .* Use Help/);
+        assert.deepEqual(next(), [15_000]);
+        controller.claim("1");
+        await settle();
+        assert.equal(calls.length, 1);
+        await wait(15_000);
+        assert.equal(calls.length, 2);
+        assert.equal(last().status, "denied");
+        placed = true;
+        await wait(15_000);
+        assert.equal(last().status, "team");
+        assert.equal(last().error, null);
+        assert.ok(last().board);
+      }
+    );
+  }
+  await onClock(wrongContest, async ({ last, next }) => {
+    assert.equal(last().status, "wrong-contest");
+    assert.deepEqual(next(), []);
+  });
+});
+
+test("a student taken off the team loses the board at once, and a bad line in between changes no words", async () => {
+  const lost = refuse(403, "you are not on a team in this round");
+  await onClock(
+    (n) => (n === 1 ? Response.json(board()) : n === 3 ? refuse(503, "busy")() : lost()),
+    async ({ last, states, wait, next }) => {
+      await wait(3000);
+      assert.equal(last().status, "denied");
+      assert.equal(last().board, null);
+      const before = states.length;
+      await wait(15_000);
+      assert.ok(states.slice(before).every((s) => s.status === "denied" && /Help/.test(s.error)));
+      assert.ok(next()[0] >= 15_000);
+    }
+  );
+});
+
+test("the slow question of many computers is spread", async () => {
+  const delays = [];
+  for (const draw of [0, 0.999])
+    await onClock(
+      refuse(403, "you are not on a team in this round"),
+      async ({ next }) => delays.push(...next()),
+      { random: () => draw }
+    );
+  assert.deepEqual(delays, [15_000, 19_995]);
 });

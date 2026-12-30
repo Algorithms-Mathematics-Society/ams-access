@@ -328,6 +328,8 @@ export function createTeamLobbyController(options: {
             random,
           })
         : 3000 + Math.floor(Math.max(0, Math.min(1, random())) * 2000);
+    // Still refused with a sentence: staff can put that right, so ask on, slowly.
+    if (state.status === "denied") delay = Math.max(delay, 15_000 + Math.floor(random() * 5000));
     // The whole hall may have been refused in the same second: spread this too.
     if (recheck) delay = AUTH_RECHECK_MS + Math.floor(random() * AUTH_RECHECK_MS);
     recheck = false;
@@ -423,9 +425,11 @@ export function createTeamLobbyController(options: {
           if (!step.signedOut) {
             recheck = true;
             emit(
-              action
-                ? { error: voteAction ? APPROVAL_FAILED : STATUS_FAILED }
-                : { status: "error", error: null }
+              state.status === "denied"
+                ? {}
+                : action
+                  ? { error: voteAction ? APPROVAL_FAILED : STATUS_FAILED }
+                  : { status: "error", error: null }
             );
             return;
           }
@@ -433,7 +437,7 @@ export function createTeamLobbyController(options: {
         // Without a sentence of our server a 403 comes from something in between,
         // and is a failed question like any other.
         if (response.status === 401 || (object(body) && string(body.detail, 500) && refused)) {
-          terminal = true;
+          terminal = response.status === 401;
           emit({
             board: null,
             status: "denied",
@@ -491,6 +495,8 @@ export function createTeamLobbyController(options: {
         return;
       }
       if (!action) pollFailures++;
+      // A failed question changes nothing about a refusal.
+      if (state.status === "denied") return;
       emit({
         error:
           // fetch rejects with a TypeError when no HTTP response arrived; its
