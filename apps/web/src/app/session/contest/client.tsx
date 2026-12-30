@@ -153,6 +153,7 @@ import {
   keptRetryRecord,
   replayDiffers,
   shownOutcome,
+  finishSubmitNote,
   submitMessageStatus,
   type SubmitMessageOutcome,
   replayArmed,
@@ -323,6 +324,7 @@ import {
   keepWouldDrop,
   read as readAnswerBuffer,
   readKept as readKeptDraft,
+  sameDraft,
   swapKept as swapKeptDraft,
   write as writeAnswerBuffer,
   type BufferedAnswer,
@@ -358,6 +360,8 @@ import {
 import {
   AUTO_FINISH_AFTER_BELL_MS,
   bellNotice,
+  endReached,
+  endedNotice,
   isBell,
   paperIsOpen,
   type ClockPhase,
@@ -408,6 +412,7 @@ import {
   newCase,
   toWire,
 } from "./custom-cases";
+import { useKeptCases } from "./kept-cases";
 
 const API_URL = resolveApiBase();
 const ACTIVE_SESSION_KEY = STORAGE_KEYS.ACTIVE_SESSION;
@@ -930,10 +935,10 @@ export default function ContestPageClient() {
   const runTimedOut = runSlices[runMode].timedOut;
   // Set when the judge hasn't returned a verdict within the polling window, the
   // submission is still queued (distinct from a hard connection error).
-  // The candidate's own cases, per question. Local only, exactly like the
-  // code itself -- there is no server copy of a draft any more, and a test
-  // case someone typed is no more worth persisting than the code it tests.
+  // The candidate's own cases, per question. Local only: the window keeps them
+  // for when the page loads again, until the exam is finished.
   const [questionCustomCases, setQuestionCustomCases] = useState<Record<string, CustomCase[]>>({});
+  const forgetCases = useKeptCases(sessionId, questionCustomCases, setQuestionCustomCases);
   const [loading, setLoading] = useState(true);
   // What the organizers have told this contest, and which of it this
   // candidate has not yet read. `seenRevision` is the integer the heartbeat
@@ -977,6 +982,8 @@ export default function ContestPageClient() {
     files: EditorFile[];
     entrypoint?: string;
   } | null>(null);
+  /** What the last key press stored, until that is drawn. */
+  const storedByKeyRef = useRef<typeof latestActiveDraftRef.current>(null);
   const screenDraftRef = useRef<(id: string) => ScreenDraft | null>(() => null);
   // Bumped on a failed save so the debounced autosave effect re-arms and retries
   // even when the candidate has stopped typing (e.g. a transient network blip).
@@ -2614,7 +2621,7 @@ export default function ContestPageClient() {
           ? (latest.entrypoint ?? questionEntrypoints[qId])
           : questionEntrypoints[qId],
     };
-    writeLocalAnswerBuffer();
+    storedByKeyRef.current = writeLocalAnswerBuffer() ? latestActiveDraftRef.current : null;
     setQuestionFiles((prev) => ({
       ...prev,
       [qId]: (prev[qId] ?? []).map((f) =>
@@ -2829,15 +2836,19 @@ export default function ContestPageClient() {
         // Stops when the candidate runs again or switches problem.
         const until = performance.now() + (caught.retryAfterSeconds || 5) * 1000;
         const code = caught.code;
+        let said = "";
         const tick = () => {
           const left = (until - performance.now()) / 1000;
-          if (runVisit !== runVisitRef.current) return clearInterval(timer);
-          if (left <= 0) {
+          if (left <= 0 || runVisit !== runVisitRef.current) {
             clearInterval(timer);
-            patchRun(mode, { error: null });
+            // Only this sentence goes, not what a newer run has said here.
+            setRunSlices((prev) =>
+              prev[mode].error === said ? { ...prev, [mode]: { ...prev[mode], error: null } } : prev
+            );
             return;
           }
-          patchRun(mode, { error: runCooldownMessage(code, left) });
+          said = runCooldownMessage(code, left);
+          patchRun(mode, { error: said });
         };
         const timer = setInterval(tick, 1000);
         tick();
@@ -3414,7 +3425,7 @@ export default function ContestPageClient() {
           if (!(caught instanceof ProctorApiError)) throw caught;
           const refused = caught;
           // See `submitRefusal` for when a key is retired and when it is kept.
-          let refusal = submitRefusal(refused, earlierUnknown);
+          let refusal = submitRefusal(refused, earlierUnknown, endReached(clock, serverNow()));
           // A refused replay: a finished request that made no row.
           if (refusal.resolve) {
             putBack();
@@ -3655,6 +3666,7 @@ export default function ContestPageClient() {
     const signOut = () => {
       if (destination === "/login" && !signedOut) {
         endParticipantSession("expired", clearQueryCache);
+        forgetCases(); // also a write that is still waiting
         signedOut = true;
       }
     };
@@ -3787,7 +3799,12 @@ export default function ContestPageClient() {
     // Closed at the end of the contest, or ended by an invigilator: as final
     // as a confirmed finish, with nothing to retry and nothing to resume.
     const { view, settled } = finishReceiptView(receipt);
-    if (settled) setFinishAnswered(true);
+    if (settled) {
+      setFinishAnswered(true);
+      // Nothing is left to leave: the question would lie over the answer.
+      setLeaveConfirm(false);
+      forgetCases();
+    }
     let draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
     // Over for certain: starter code nobody changed need not stay on this
     // device, nor what the server already holds. Anything else stays (see
@@ -5658,10 +5675,12 @@ export default function ContestPageClient() {
   }
 
   // The local buffer is the only persistence. Written on every change rather
-  // than debounced: a localStorage write costs nothing, and the debounce only
-  // ever existed to rate-limit the network call that no longer happens.
+  // than debounced: the debounce only ever existed to rate-limit the network
+  // call that no longer happens. A key press has stored its text already.
   useEffect(() => {
-    if (sessionId && currentQId) writeLocalAnswerBuffer();
+    const stored = sameDraft(storedByKeyRef.current, latestActiveDraftRef.current);
+    storedByKeyRef.current = null;
+    if (sessionId && currentQId && !stored) writeLocalAnswerBuffer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     questionFiles,
@@ -5763,9 +5782,7 @@ export default function ContestPageClient() {
     bellRung || Boolean(sessionEnded) || timeUpState !== "idle" || sessionReopen !== "idle";
 
   const judgingUnavailableReason = sessionEnded
-    ? sessionEnded === "terminated"
-      ? "An invigilator ended this session."
-      : "This session has already been submitted."
+    ? endedNotice(sessionEnded, bellRung)
     : sessionReopen !== "idle"
       ? reopenNotice(sessionReopen, unsavedOnDevice.length === 0)
       : bellRung
@@ -6352,6 +6369,12 @@ export default function ContestPageClient() {
   const finishReceiptDialogRef = useFocusTrap<HTMLDivElement>(
     timeUpState !== "idle" && !leaveConfirm
   );
+  // After the trap, which takes the first button: an Enter that is still held from
+  // "Finish and exit" must not press it.
+  useEffect(() => {
+    if (timeUpState === "submitting" && !leaveConfirm)
+      finishReceiptDialogRef.current?.focus({ preventScroll: true });
+  }, [timeUpState, leaveConfirm, finishReceiptDialogRef]);
   // No dismissal callback: Escape must not close an announcement. The only
   // way out is the acknowledgement, which is the record staff rely on.
   const announcementDialogRef = useFocusTrap<HTMLDivElement>(
@@ -6440,8 +6463,22 @@ export default function ContestPageClient() {
         bestScore: bestScores[q.id]
           ? outOf(bestScores[q.id]!.score, questions.find((x) => x.id === q.id)?.points)
           : undefined,
+        failedSubmit: finishSubmitNote(
+          problemLetter(q, q.order_index),
+          submissionErrors[`${sessionId ?? ""}:${q.id}`]?.outcome,
+          !editorLocked
+        ),
       })),
-    [questions, inTeamWorkspace, lobbyState, submissionsByQuestion, bestScores]
+    [
+      questions,
+      inTeamWorkspace,
+      lobbyState,
+      submissionsByQuestion,
+      bestScores,
+      submissionErrors,
+      sessionId,
+      editorLocked,
+    ]
   );
 
   const canEnterTeamPart =
@@ -6461,6 +6498,7 @@ export default function ContestPageClient() {
       <ContestLoadErrorScreen
         loadError={loadError}
         router={router}
+        leaving={{ restore: restoreStatus }}
         onRetry={() => void redirectAfterRelease(pendingRedirect)}
         exitTo={pendingRedirect.startsWith("/session/") ? "/home" : pendingRedirect}
       />

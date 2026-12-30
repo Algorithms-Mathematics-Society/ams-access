@@ -1143,7 +1143,10 @@ const SCENES = [
       );
       await says(room, ...BELL);
       arrive(null);
-      const refused = async () => (await room.text()).includes("this contest has ended");
+      const refused = async () =>
+        (await room.text()).includes(
+          "The contest ended before your code arrived. It was not counted."
+        );
       await room.until(refused, 5_000, "nobody says that the code came too late");
       const posts = server.count("submissions");
       assert.equal(server.submissions.length, 0, "the server took work after the end");

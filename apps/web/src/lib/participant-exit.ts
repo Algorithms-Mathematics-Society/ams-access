@@ -209,6 +209,12 @@ export function endParticipantSession(
   // Read before the session records go: a sign-out deletes only the drafts of
   // the participant's own sessions (Home asks first about exactly those).
   const own = ownSessionIds(store, owner);
+  try {
+    // Own test cases stay for a page that loads again, never past a sign-in.
+    sessionStorage.removeItem(STORAGE_KEYS.OWN_CASES);
+  } catch {
+    // No window storage: nothing was kept there.
+  }
   if (kind !== "expired") {
     // What a full device could not store goes as its stored twin does below:
     // Submit's requests (`retry-store.ts`) and events (`violation-queue-core.ts`).

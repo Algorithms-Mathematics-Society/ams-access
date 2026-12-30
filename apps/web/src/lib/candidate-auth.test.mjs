@@ -561,6 +561,7 @@ function contestExitFixture(fail = "", browser = false, hang = "") {
     localStorage,
     logout,
     endParticipantSession,
+    forgetCases() {},
     clearQueryCache() {},
     setTimeout: (callback, delay) => setTimeout(callback, hang ? 1 : delay),
     clearTimeout,

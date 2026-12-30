@@ -42,3 +42,60 @@ test("the run cooldown counts down and names the burst limit", () => {
   assert.equal(runCooldownMessage("COOLDOWN", 7), "Please wait 7s before running again.");
   assert.equal(runCooldownMessage("COOLDOWN", 0.2), "Please wait 1s before running again.");
 });
+
+// The room's own countdown, with its state as a plain object.
+import ts from "typescript";
+import { roomSource } from "./room-source.mjs";
+
+function cooldown() {
+  const room = roomSource();
+  const start = room.indexOf("const until = performance.now()");
+  const body = room.slice(start, room.indexOf("} else if", start));
+  const s = { now: 0, slices: { all: { error: null }, custom: { error: null } }, tick: null };
+  new Function(
+    "caught",
+    "mode",
+    "performance",
+    "setInterval",
+    "clearInterval",
+    "runVisitRef",
+    "setRunSlices",
+    "patchRun",
+    "runCooldownMessage",
+    `const runVisit = runVisitRef.current; ${ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}`
+  )(
+    { retryAfterSeconds: 5, code: "COOLDOWN" },
+    "all",
+    { now: () => s.now },
+    (tick) => ((s.tick = tick), 1),
+    () => (s.tick = null),
+    (s.visit = { current: 1 }),
+    (update) => (s.slices = update(s.slices)),
+    (mode, patch) => (s.slices = { ...s.slices, [mode]: { ...s.slices[mode], ...patch } }),
+    runCooldownMessage
+  );
+  s.after = (ms) => ((s.now += ms), s.tick?.());
+  return s;
+}
+
+test("the wait before the next run counts down and goes", () => {
+  const s = cooldown();
+  assert.match(s.slices.all.error, /wait 5s/);
+  s.after(1000);
+  assert.match(s.slices.all.error, /wait 4s/);
+  s.after(4000);
+  assert.deepEqual([s.slices.all.error, s.tick], [null, null]);
+});
+
+test("a run on another problem takes the wait away, and nothing newer", () => {
+  const s = cooldown();
+  s.visit.current += 1;
+  s.after(1000);
+  assert.deepEqual([s.slices.all.error, s.tick], [null, null]);
+
+  const same = cooldown();
+  same.visit.current += 1;
+  same.slices = { ...same.slices, all: { error: "The judge is temporarily unavailable." } };
+  same.after(1000);
+  assert.equal(same.slices.all.error, "The judge is temporarily unavailable.");
+});

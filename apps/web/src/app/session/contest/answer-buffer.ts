@@ -63,6 +63,33 @@ export function bufferKey(sessionId: string, questionId: string): string {
 
 export { isBufferKey, isDraftKey };
 
+type DraftOnScreen = {
+  sessionId: string | null;
+  questionId: string;
+  fileId: string;
+  language: string;
+  entrypoint?: string;
+  files: BufferedFile[];
+};
+
+/** Whether two drafts would be stored as the same text under the same key. */
+export function sameDraft(a: DraftOnScreen | null, b: DraftOnScreen | null): boolean {
+  return Boolean(
+    a &&
+    b &&
+    a.sessionId === b.sessionId &&
+    a.questionId === b.questionId &&
+    a.fileId === b.fileId &&
+    a.language === b.language &&
+    a.entrypoint === b.entrypoint &&
+    a.files.length === b.files.length &&
+    a.files.every((file, index) => {
+      const other = b.files[index];
+      return file.id === other.id && file.name === other.name && file.content === other.content;
+    })
+  );
+}
+
 export function write(
   store: KeyValueStore,
   sessionId: string,

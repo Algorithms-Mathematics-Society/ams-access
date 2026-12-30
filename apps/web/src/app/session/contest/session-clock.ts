@@ -54,6 +54,16 @@ export function isBell(snapshot: ClockSnapshot, nowMs: number): boolean {
   return remaining !== null && remaining <= 0;
 }
 
+/** The room's clock is set with the time in an answer, so it is late by the way
+ *  that answer took. On a slow network that is up to a few seconds. */
+const END_TOLERANCE_MS = 5_000;
+
+/** Whether a refusal that has just come can be explained by the end. By time
+ *  only: an archived contest is reported as ended too. */
+export function endReached({ endsAtMs }: ClockSnapshot, nowMs: number): boolean {
+  return endsAtMs !== null && endsAtMs - nowMs <= END_TOLERANCE_MS;
+}
+
 /** `HH:MM:SS`, floored at `00:00:00`. `null` renders as dashes, not zeros:
  * an unknown deadline must not look like an expired one. */
 export function formatRemaining(ms: number | null): string {
@@ -99,10 +109,24 @@ export const AUTO_FINISH_AFTER_BELL_MS = 10 * 60_000;
  * it the room looks frozen on a locked computer.
  */
 export function bellNotice(): string {
-  const minutes = Math.round(AUTO_FINISH_AFTER_BELL_MS / 60_000);
   return (
     "The contest has ended. You can review your code and previous submissions, but not edit or submit new code. " +
-    "This computer stays locked until you press Finish contest. " +
-    `If you do not, AMS Access finishes your session and unlocks it by itself after ${minutes} minutes.`
+    `${STAYS_LOCKED} ${unlocksByItself()}`
   );
+}
+
+const STAYS_LOCKED = "This computer stays locked until you press Finish contest.";
+
+function unlocksByItself(): string {
+  const minutes = Math.round(AUTO_FINISH_AFTER_BELL_MS / 60_000);
+  return `If you do not, AMS Access finishes your session and unlocks it by itself after ${minutes} minutes.`;
+}
+
+/** The same for a session that is over before the contest is. */
+export function endedNotice(ended: "terminated" | "submitted", bellRung: boolean): string {
+  const what =
+    ended === "terminated"
+      ? "An invigilator ended this session."
+      : "This session has already been submitted.";
+  return `${what} ${STAYS_LOCKED}${bellRung ? ` ${unlocksByItself()}` : ""}`;
 }
