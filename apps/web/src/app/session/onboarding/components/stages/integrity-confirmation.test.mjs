@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { reviewDetails, WITHOUT_CAMERA } from "../../without-camera.ts";
+import { endedWithoutCamera, reviewDetails, WITHOUT_CAMERA } from "../../without-camera.ts";
 import { entryBlock } from "../progress-state.ts";
 
 const require = createRequire(import.meta.url);
@@ -308,6 +308,37 @@ test("a permitted exam without a camera is not told to sit in front of one", () 
     pageSource,
     /warningDetails=\{reviewDetails\(\s*warningDetails,\s*cameraOverride && !cameraStream\s*\)\}/
   );
+});
+
+test("a permitted camera that went away in the scan is gone for the steps after it too", () => {
+  const from = pageSource.indexOf("const handleFaceFallback = useCallback(");
+  const body = pageSource.slice(
+    pageSource.indexOf("(context", from),
+    pageSource.indexOf("[advanceController", from)
+  );
+  const { outputText } = ts.transpileModule(`return (${body.trim().replace(/,$/, "")});`, {});
+  for (const [cameraOverride, reason, gone] of [
+    [true, "camera_unavailable", true],
+    [false, "camera_unavailable", false],
+    [true, "scan_deadline", false],
+  ]) {
+    const got = [];
+    let requested = 0;
+    const scope = {
+      advanceController: { advance: () => true },
+      stageRun: { stage: 7 },
+      faceReviewContextRef: {},
+      faceReviewRef: { current: { request: () => requested++ } },
+      setWarningDetails() {},
+      dryRun: false,
+      cameraOverride,
+      endedWithoutCamera,
+      handleCameraReady: (stream) => got.push(stream),
+    };
+    new Function(...Object.keys(scope), outputText)(...Object.values(scope))({ reason });
+    assert.deepEqual(got, gone ? [null] : [], `${cameraOverride} ${reason}`);
+    assert.equal(requested, 1, "the review is asked for all the same");
+  }
 });
 
 const transpileUi = () =>

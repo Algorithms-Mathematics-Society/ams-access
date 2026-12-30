@@ -77,7 +77,7 @@ import {
 } from "./components/labels";
 import { engageNetworkProtection } from "./entry-network";
 import { forgetStoppedReports } from "./stopped-report";
-import { reviewDetails } from "./without-camera";
+import { endedWithoutCamera, reviewDetails } from "./without-camera";
 import { finishPractice } from "./practice-finish";
 import { SetupIntro } from "./components/SetupIntro";
 import { VerifyingEntry, WaitingForStart } from "./components/EntryProgress";
@@ -1481,6 +1481,8 @@ export default function OnboardingPage() {
       if (!advanceController.advance(stageRun, "warn")) return;
       faceReviewContextRef.current = context;
       faceReviewRef.current.request();
+      // Pulled out during the scan: the next steps must not look for a picture.
+      if (endedWithoutCamera(cameraOverride, context?.reason ?? "")) handleCameraReady(null);
       setWarningDetails((previous) => ({
         ...previous,
         [stageRun.stage]: dryRun
@@ -1488,7 +1490,7 @@ export default function OnboardingPage() {
           : "Face capture was not verified. Invigilator review requested; it will be queued when your session starts.",
       }));
     },
-    [advanceController, stageRun, dryRun]
+    [advanceController, stageRun, dryRun, cameraOverride, handleCameraReady]
   );
 
   const saveResumeReferencePhoto = useCallback(async (video: HTMLVideoElement | null) => {
