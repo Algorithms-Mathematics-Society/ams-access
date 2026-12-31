@@ -35,6 +35,9 @@ import { useWaiverWatch } from "../../use-waiver-watch";
  */
 type ScanOutcome = "scanning" | "clean" | "found" | "unknown";
 
+/** Longer than the desktop side allows itself, which is five seconds. */
+const SCAN_MS = 6_000;
+
 const NOTHING: ReturnType<typeof readEntryScan> = { must: [], please: [] };
 
 /** Every time the step ends, also with an empty list: the desktop side keeps it until the
@@ -97,9 +100,9 @@ export function Stage5_RestrictedApps({
         if (generation !== generationRef.current) return;
         const asksRemote = /^Win/i.test(navigator.platform) && !remoteAllowedRef.current;
         const [result, remoteOn] = await Promise.all([
-          withNullableTimeout(invoke<EntryScan>("scan_processes"), 3000),
+          withNullableTimeout(invoke<EntryScan>("scan_processes"), SCAN_MS),
           asksRemote
-            ? withNullableTimeout(invoke<string | null>("get_remote_desktop_warning"), 3000)
+            ? withNullableTimeout(invoke<string | null>("get_remote_desktop_warning"), SCAN_MS)
             : null,
         ]);
         if (generation !== generationRef.current) return;

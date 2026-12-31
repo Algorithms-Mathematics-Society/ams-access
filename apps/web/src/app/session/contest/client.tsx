@@ -174,10 +174,9 @@ import {
   isMathLoaded,
   loadMath,
   mathBeforePaper,
-  parseDescription,
+  createStatementMemory,
   splitProblemDescription,
   getAvailableProblemTabs,
-  enhanceSampleBlocks,
   type ProblemSectionKey,
 } from "./components/markdown";
 import { VERDICT_COLORS, VERDICT_BG, VERDICT_BORDER } from "./components/verdict-styles";
@@ -5808,9 +5807,12 @@ export default function ContestPageClient() {
     };
   }, [mathReady, activeQ]);
   const problemImages = lateImages[currentQId] ?? currentQuestion?.cxxprobe?.assets;
-  const parsedProblemHtml = useMemo(
+  // For this paper only: another one, or none after signing out, starts empty.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
+  const statementHtml = useMemo(() => createStatementMemory(), [questions]);
+  const problemBodyHtml = useMemo(
     () =>
-      parseDescription(
+      statementHtml(
         problemSections[activeProblemTab] || currentDescriptionMd,
         currentQuestion?.cxxprobe
           ? {
@@ -5822,6 +5824,7 @@ export default function ContestPageClient() {
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- drawn again with the formulas
     [
+      statementHtml,
       activeProblemTab,
       currentDescriptionMd,
       currentQuestion,
@@ -5829,10 +5832,6 @@ export default function ContestPageClient() {
       mathReady,
       problemImages,
     ]
-  );
-  const problemBodyHtml = useMemo(
-    () => enhanceSampleBlocks(parsedProblemHtml),
-    [parsedProblemHtml]
   );
   const editorContest = useMemo(
     () =>

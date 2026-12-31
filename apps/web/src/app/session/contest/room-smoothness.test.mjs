@@ -101,9 +101,20 @@ test("a problem whose images are on their way says so, and draws them when they 
   );
   assert.match(pane.getText(client), /imagesPending=\{imagesPending\.includes\(currentQId\)\}/);
   assert.match(problem.text, /\{imagesPending && \(\s*<Text type="supporting" role="status">/);
-  const html = named(client, "parsedProblemHtml").getText(client);
+  const html = named(client, "problemBodyHtml").getText(client);
   assert.match(html, /assets: problemImages \?\? \[\]/);
   assert.match(html, /problemImages,?\s*\]\s*\)$/, "a new image draws the statement again");
+});
+
+test("finished statements are remembered for one paper only", () => {
+  const memory = named(client, "statementHtml");
+  assert.match(memory.getText(client), /useMemo\(\s*\(\) => createStatementMemory\(\)/);
+  const [, deps] = memory.initializer.arguments;
+  assert.equal(deps.getText(client), "[questions]", "a new paper or none starts empty");
+  // Nothing goes to the page past the memory, which only holds sanitised text.
+  const body = named(client, "problemBodyHtml").getText(client);
+  assert.match(body, /=>\s*statementHtml\(/);
+  assert.doesNotMatch(client.text, /\b(parseDescription|enhanceSampleBlocks)\(/);
 });
 
 const room = named(client, "ContestPageClient");
