@@ -86,6 +86,9 @@ export const NOT_HERE = {
     file: ".github/workflows/linux-lab.yml",
     calls: "scripts/system-tests/gnome-overview/lab.sh",
   },
+  the_running_desktop_agrees: {
+    why: "needs a desktop with its services; the tests beside it ask a made-up one",
+  },
   show_a_window: { why: "no test: the other programs that the tests on a desktop start" },
   the_cost_of_a_look: { why: "measures and prints, there is nothing it could fail on" },
   follows_the_rules_of_the_real_helper: { why: "runs until it is stopped, for a look by hand" },
