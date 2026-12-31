@@ -219,13 +219,13 @@ test("a 200 that is not the server's answer fails like a server that was not rea
       t.mock.restoreAll();
     }
   t.mock.method(globalThis, "fetch", async () => new Response("<html></html>", { status: 200 }));
-  assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), false);
+  assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), "later");
   assert.equal(await api.uploadIdentityPhoto("s1", "interval", "AA==", 1), false);
 });
 
 test("an empty answer and an error page read as before", async (t) => {
   t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
-  assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), true);
+  assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), "stored");
   assert.equal(await getSession("s1"), null);
   t.mock.method(globalThis, "fetch", async () => new Response("null", { status: 200 }));
   assert.equal(await api.latestResumeRequest("s1"), null);
@@ -279,13 +279,13 @@ test("a 200 that is not the server's answer fails like a server that was not rea
       t.mock.restoreAll();
     }
   t.mock.method(globalThis, "fetch", async () => new Response("<html></html>", { status: 200 }));
-  assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), false);
+  assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), "later");
   assert.equal(await api.uploadIdentityPhoto("s1", "interval", "AA==", 1), false);
 });
 
 test("an empty answer and an error page read as before", async (t) => {
   t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
-  assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), true);
+  assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), "stored");
   assert.equal(await getSession("s1"), null);
   t.mock.method(globalThis, "fetch", async () => new Response("null", { status: 200 }));
   assert.equal(await api.latestResumeRequest("s1"), null);
@@ -294,4 +294,22 @@ test("an empty answer and an error page read as before", async (t) => {
     status: 502,
     message: "Request failed (502).",
   });
+});
+
+test("a report that was read is given up only after a clear no", async (t) => {
+  const answers = { 401: "later", 403: "refused", 404: "refused", 408: "later", 409: "refused" };
+  for (const [status, answer] of Object.entries({
+    ...answers,
+    429: "later",
+    500: "later",
+    503: "later",
+  })) {
+    t.mock.method(globalThis, "fetch", async () => new Response("{}", { status: Number(status) }));
+    assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), answer, status);
+    t.mock.restoreAll();
+  }
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("no connection");
+  });
+  assert.equal(await api.acknowledgeAnnouncement("c1", "a1"), "later");
 });

@@ -29,8 +29,21 @@ export const STORAGE_KEYS = {
   // Why the room signed the participant out (sessionStorage, read once by
   // the login page), e.g. "revoked" when staff revoked this login.
   LOGIN_NOTICE: "ams_login_notice",
+  /** The student's own test cases, in the window's storage: see `kept-cases.ts`. */
+  OWN_CASES: "ams_own_cases",
 } as const;
 
 /** Presentation only. The server still authorizes any new exam entry. */
 export const finishedContestKey = (participantId: string, contestId: string) =>
   `ams_finished_contest:${participantId}:${contestId}`;
+
+/** Whether the server closed that session because its contest was over (see `finishReceiptView`).
+ * It goes on with such a session by itself when the contest gets more time. Marks of 6.3.0
+ * and older do not say it. */
+export function closedWithContest(mark: string): boolean {
+  try {
+    return JSON.parse(mark)?.ended === "closed";
+  } catch {
+    return false;
+  }
+}

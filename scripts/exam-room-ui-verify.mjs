@@ -18,6 +18,7 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { brotliDecompressSync } from "node:zlib";
 import path from "node:path";
 import { ATTEMPT, CONTEST, ExamServer, SESSION, T0 } from "./exam-room-server.mjs";
 import { reconnecting, TOOLBAR_NARROW, TOOLBAR_SIZES, toolbarStays } from "./toolbar-place.mjs";
@@ -522,6 +523,28 @@ const look = (locator) =>
       yellow: theme("--color-text-yellow"),
     };
   });
+
+/** Opens the offline reference, from the list of questions, and there a page. */
+async function openReference(room, search) {
+  const { page } = room;
+  // The app unpacks these; a plain file server hands them out as they are.
+  await page.route("**/cppref/*.br", async (route) => {
+    const file = await route.fetch();
+    await route.fulfill({
+      contentType: "application/octet-stream",
+      body: brotliDecompressSync(await file.body()),
+    });
+  });
+  await room.button("C++ reference").click();
+  const field = page.getByRole("textbox", { name: /^Search the/ });
+  await field.waitFor();
+  if (!search) return;
+  await field.fill(search);
+  await room.until(() => page.locator("[role=option]").count(), 20_000, `nothing found: ${search}`);
+  await page.keyboard.press("Enter");
+  const heading = page.locator(".cppref-page h1", { hasText: search.split("::").at(-1) });
+  await heading.waitFor();
+}
 
 /** The notices nobody can put away: where each stands, and what it lies over. */
 const noticesNow = (room, titles) =>
@@ -1143,7 +1166,10 @@ const SCENES = [
       );
       await says(room, ...BELL);
       arrive(null);
-      const refused = async () => (await room.text()).includes("this contest has ended");
+      const refused = async () =>
+        (await room.text()).includes(
+          "The contest ended before your code arrived. It was not counted."
+        );
       await room.until(refused, 5_000, "nobody says that the code came too late");
       const posts = server.count("submissions");
       assert.equal(server.submissions.length, 0, "the server took work after the end");
@@ -1563,6 +1589,568 @@ const SCENES = [
       assert.equal(await room.code(), code, "the code in the editor has changed");
     },
   })),
+  // Both windows come by themselves. The next Space of somebody writing code pressed
+  // their first button: the news was gone unread, and staff saw it as read.
+  {
+    name: "typing on does not close an announcement, and the keyboard can",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      const { keyboard } = room.page;
+      const news = room.page.locator("#announcement-title");
+      const code = "for (int i = 0; i < n; i++) {\n\tsum += a[i];\n}\n";
+      await room.editor.click();
+      await keyboard.press("Control+End");
+      server.announce("Problem B is cancelled");
+      let sinceNews = 0;
+      for (let i = 0; sinceNews < 3 * code.length; i++) {
+        assert(i < 1_500, "the announcement never came");
+        const key = code[i % code.length];
+        await keyboard.press({ " ": "Space", "\n": "Enter", "\t": "Tab" }[key] ?? key);
+        await room.pass(150, 150);
+        if (sinceNews || (await news.count())) sinceNews += 1;
+      }
+      assert.equal(await news.count(), 1, "typing has closed the announcement");
+      assert.equal(server.announcements[0].acknowledged, false, "staff see it as read");
+      const inside = () =>
+        room.page.evaluate(() =>
+          document.activeElement.closest("[role=alertdialog]")?.getAttribute("aria-labelledby")
+        );
+      assert.equal(await inside(), "announcement-title", "the focus has left the window");
+      await room.picture("announcement-typed-on");
+
+      // Without a mouse, once it has been read.
+      await room.pass(2_000);
+      await keyboard.press("Tab");
+      if (!(await room.button("I understand").evaluate((it) => it === document.activeElement)))
+        await keyboard.press("Tab");
+      await keyboard.press("Enter");
+      await room.until(async () => !(await news.count()), 2_000, "Enter does not close it");
+      await room.until(() => server.announcements[0].acknowledged, 5_000, "staff do not know");
+      await keyboard.type("// typing again");
+      assert.match(await room.code(), /typing again/, "the code has the focus again");
+    },
+  },
+  {
+    name: "typing on does not press a button of the restricted application window",
+    async run(open) {
+      const room = await open(new ExamServer(), {
+        unlocks: true,
+        desktop: { scan_processes: { clean: true, found: [] } },
+      });
+      const { keyboard } = room.page;
+      const heading = (name) => room.page.getByRole("heading", { name });
+      await room.editor.click();
+      await room.desktop({ scan_processes: { clean: false, found: ["obs"] } });
+      const stopped = heading("Restricted application detected");
+      await room.until(() => stopped.isVisible(), MINUTE, "the window never came");
+      for (const key of ["i", "Space", "Enter", "Space"]) await keyboard.press(key);
+      await delay(300);
+      assert.equal(await heading("Leave this workspace?").count(), 0, "a key asked to leave");
+      await keyboard.press("Tab");
+      await keyboard.press("Enter");
+      await heading("Leave this workspace?").waitFor({ timeout: 2_000 });
+    },
+  },
+  {
+    name: "the answer of the docs assistant leaves the keyboard with the code",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      const { page } = room;
+      const question = page.getByRole("textbox", { name: "Question" });
+      const ask = async (text) => {
+        let answer;
+        const held = new Promise((resolve) => (answer = resolve));
+        server.fail("docs", ({ method }) => (method === "POST" ? held : null));
+        await question.fill(text);
+        await page.keyboard.press("Control+Enter");
+        await room.until(() => question.isDisabled(), 5_000, "the question is not sent");
+        return async (value = null) => {
+          answer(value);
+          await room.until(() => question.isEnabled(), 5_000, "no answer");
+          await delay(200);
+        };
+      };
+      await room.button("Docs assistant").click();
+      for (const [value, word] of [
+        [null, "answered"],
+        [503, "refused"],
+      ]) {
+        const answered = await ask("What does std::sort do?");
+        await room.editor.click({ position: { x: 200, y: 8 } });
+        await page.keyboard.press("Control+Home");
+        await page.keyboard.type(`// ${word} `);
+        await answered(value);
+        await page.keyboard.type("later ");
+        assert.match(await room.code(), new RegExp(`// ${word} later `), "the code lost its keys");
+      }
+      // Who only waited goes on asking.
+      await (
+        await ask("And std::stable_sort?")
+      )();
+      await page.keyboard.type("Thanks");
+      assert.equal(await question.inputValue(), "Thanks", "the field has lost the focus");
+    },
+  },
+  {
+    name: "a problem opens at its title, and again where it was left",
+    async run(open) {
+      const server = new ExamServer();
+      const long = (label) =>
+        `${`A long line of ${label}.\n\n`.repeat(80)}\n## Examples\n\n${`One of ${label}.\n\n`.repeat(60)}`;
+      server.statements = { A: long("A"), B: long("B") };
+      const room = await open(server);
+      const pane = room.page.locator(".contest-problem-article").locator("xpath=..");
+      const now = async () => ({
+        at: await pane.evaluate((it) => Math.round(it.scrollTop)),
+        tab: await room.page.locator(".contest-problem-article [aria-current=page]").innerText(),
+      });
+      const problem = async (label) => {
+        await room.page.locator(".contest-question-button").nth("AB".indexOf(label)).click();
+        await room.page.getByText(`${"AB".indexOf(label) + 1} of 2`, { exact: true }).waitFor();
+        await delay(200);
+      };
+      const tab = (name) =>
+        room.page
+          .locator(".contest-problem-article")
+          .getByRole("button", { name, exact: true })
+          .click();
+      const read = async (to) => {
+        await pane.evaluate((it, to) => (it.scrollTop = to), to);
+        await delay(100);
+      };
+      await read(1_500);
+      await problem("B");
+      assert.deepEqual(await now(), { at: 0, tab: "Statement" });
+      await tab("Examples");
+      await read(400);
+      await problem("A");
+      assert.deepEqual(await now(), { at: 1_500, tab: "Statement" });
+      await problem("B");
+      assert.deepEqual(await now(), { at: 400, tab: "Examples" });
+      // Staff correct the text of the open problem: the place stays.
+      server.statements.B = `Corrected. ${long("B")}`;
+      server.statementRevision += 1;
+      await tab("Statement");
+      await read(700);
+      const corrected = async () => (await room.text()).includes("Corrected.");
+      await room.until(corrected, 3 * MINUTE, "the corrected statement never came");
+      assert.deepEqual(await now(), { at: 700, tab: "Statement" });
+    },
+  },
+  {
+    name: "the last lines of a reference page can be read beside the camera",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const { page } = room;
+      await openReference(room, "vector::push_back");
+      const article = room.page.getByRole("region", { name: "C++ reference article" });
+      for (const width of [1366, 1024]) {
+        await room.page.setViewportSize({ width, height: 768 });
+        await delay(300);
+        const seen = await article.evaluate((it) => {
+          it.scrollTop = it.scrollHeight;
+          const host = [...it.children].find((child) => child.shadowRoot);
+          const camera = document.getElementById("contest-camera-preview").getBoundingClientRect();
+          const links = [...host.shadowRoot.querySelectorAll("a, code, p, td")];
+          const under = links.filter((link) => {
+            const at = link.getBoundingClientRect();
+            const inside = at.left < camera.right && at.right > camera.left;
+            return at.width && inside && at.top < camera.bottom && at.bottom > camera.top;
+          });
+          return {
+            links: links.length,
+            camera: camera.width,
+            under: under.map((x) => x.innerText),
+          };
+        });
+        assert(seen.links > 5 && seen.camera > 100, `nothing to see: ${JSON.stringify(seen)}`);
+        assert.deepEqual(seen.under, [], `the camera covers the end of the page at ${width}`);
+        await room.picture(`reference-end-${width}`);
+      }
+      // Only as long as the camera is there.
+      const space = () => article.evaluate((it) => parseFloat(getComputedStyle(it).paddingBottom));
+      assert((await space()) > 100);
+      await page.keyboard.press("Escape");
+      await article.waitFor({ state: "hidden" });
+      await room.button("Collapse questions list").click();
+      await room.button("C++ reference").click();
+      await article.waitFor();
+      assert.equal(await page.locator("#contest-camera-preview").isVisible(), false);
+      assert((await space()) < 40, "an empty band at the end of the page");
+    },
+  },
+  {
+    name: "no panel can push the code off the screen",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const { page } = room;
+      const drag = async (name) => {
+        const { x, width } = await page.getByRole("separator", { name }).boundingBox();
+        await page.mouse.move(x + width / 2, 300);
+        await page.mouse.down();
+        await page.mouse.move(x + 900, 300, { steps: 8 });
+        await page.mouse.up();
+        await room.pass(500, 500);
+      };
+      await drag("Resize problem and editor panes");
+      await room.button("Docs assistant").click();
+      for (const dragged of [false, true]) {
+        if (dragged) await drag("Resize docs assistant panel");
+        for (const width of [1366, 1024]) {
+          await page.setViewportSize({ width, height: 768 });
+          await delay(400);
+          const seen = await page.evaluate(() => {
+            const right = (it) => Math.round(it.getBoundingClientRect().right);
+            const bar = document.getElementById("contest-language").parentElement.parentElement;
+            const code = document.querySelector(".contest-editor-output").getBoundingClientRect();
+            return {
+              code: Math.round(code.width),
+              outside: [...bar.querySelectorAll("button, select")]
+                .filter((it) => right(it) > window.innerWidth)
+                .map((it) => it.getAttribute("aria-label") || it.innerText || it.id),
+            };
+          });
+          const when = `at ${width}${dragged ? ", dragged to the end" : ""}`;
+          assert(seen.code >= 320, `${seen.code} px are left for the code ${when}`);
+          assert.deepEqual(seen.outside, [], `not on the screen ${when}`);
+          await room.picture(`panels-${width}${dragged ? "-dragged" : ""}`);
+        }
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await delay(400);
+      }
+    },
+  },
+  {
+    name: "nobody types into code behind the open reference",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const { page } = room;
+      const article = page.getByRole("region", { name: "C++ reference article" });
+      const inRoom = () =>
+        page.evaluate(() =>
+          Boolean(
+            document.activeElement.closest(
+              ".contest-question-rail, .contest-problem-pane, .contest-editor-output, .contest-splitter"
+            )
+          )
+        );
+      const workspace = async (name) => {
+        await room.button("Workspace").click();
+        await room.button(name).click();
+        await room.until(async () => !(await article.isVisible()), 3_000, `${name}: still covered`);
+        await delay(300);
+      };
+      await openReference(room);
+      for (const key of ["Shift+Tab", "Tab"])
+        for (let i = 0; i < 30; i++) {
+          await page.keyboard.press(key);
+          assert(!(await inRoom()), `${key} ${i + 1} went behind the reference`);
+        }
+      await workspace("Go to code");
+      await page.keyboard.type("// seen ");
+      assert.match(await room.code(), /\/\/ seen /, "the code does not have the focus");
+      for (const name of ["Go to problem", "Go to output", "Focus editor"]) {
+        if (name === "Focus editor") await delay(200);
+        await room.button("C++ reference").click();
+        await article.waitFor();
+        await workspace(name);
+      }
+      await room.button("Workspace").click();
+      await room.button("Restore workspace").click();
+      // The finish review leads to a problem, too.
+      await room.button("C++ reference").click();
+      await article.waitFor();
+      await room.button("Review and finish contest").click();
+      await room.button("Review question 2: Problem B").click();
+      await room.until(async () => !(await article.isVisible()), 3_000, "problem B is covered");
+    },
+  },
+  {
+    name: "a closed panel gives the keyboard back",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const { page } = room;
+      const reference = [
+        "C++ reference",
+        page.getByRole("region", { name: "C++ reference article" }),
+        () => room.button("Back to contest").click(),
+      ];
+      const byEscape = [...reference.slice(0, 2), () => page.keyboard.press("Escape")];
+      const docs = [
+        "Docs assistant",
+        page.getByRole("textbox", { name: "Question" }),
+        () => room.button("Close docs assistant").click(),
+      ];
+      const closed = async (panel, close) => {
+        await close();
+        await panel.waitFor({ state: "hidden" });
+        await delay(200);
+      };
+      for (const [i, [name, panel, close]] of [byEscape, reference, docs].entries()) {
+        // From the code, with the mouse: the student types on.
+        await room.editor.click({ position: { x: 200, y: 8 } });
+        await page.keyboard.press("Control+Home");
+        await room.button(name).click();
+        await panel.waitFor();
+        await closed(panel, close);
+        await page.keyboard.type(`// ${i} typed on `);
+        assert.match(await room.code(), new RegExp(`// ${i} typed on `), `${name}: into the void`);
+        // From the button, with the keyboard.
+        await room.button("Help").focus();
+        await room.button(name).focus();
+        await page.keyboard.press("Enter");
+        await panel.waitFor();
+        await closed(panel, close);
+        const focused = await page.evaluate(() =>
+          document.activeElement.getAttribute("aria-label")
+        );
+        assert.equal(focused, name, "the button that opened it");
+      }
+    },
+  },
+  {
+    name: "Escape under an announcement leaves the keyboard with the announcement",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      const { page } = room;
+      const { keyboard } = page;
+      const focused = (selector) =>
+        page.evaluate((it) => Boolean(document.activeElement.closest(it)), selector);
+
+      // A window has come over the open reference.
+      await room.editor.click();
+      await openReference(room);
+      const before = await room.code();
+      server.announce("Problem B is cancelled");
+      const news = page.locator("#announcement-title");
+      await room.until(() => news.count(), 2 * MINUTE, "no announcement");
+      await keyboard.press("Escape");
+      await delay(300);
+      await keyboard.press("x");
+      const inWindow = '[aria-labelledby="announcement-title"]';
+      assert(await focused(inWindow), "Escape took the keyboard out of the announcement");
+      assert.equal(await room.code(), before, "letters go into code behind the announcement");
+      await room.pass(2_000);
+      await keyboard.press("Tab");
+      if (!(await room.button("I understand").evaluate((it) => it === document.activeElement)))
+        await keyboard.press("Tab");
+      await keyboard.press("Enter");
+      await room.until(async () => !(await news.count()), 2_000, "Enter does not close it");
+      const article = page.getByRole("region", { name: "C++ reference article" });
+      assert(await article.isVisible(), "Escape closed what lies behind the announcement");
+      await keyboard.press("Escape");
+      await article.waitFor({ state: "hidden" });
+    },
+  },
+  {
+    // WebKit on a Mac gives a pressed button no focus, so the field keeps it: a click by
+    // script is the same here.
+    name: "a closed docs panel leaves the keyboard with the field that has it",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const { page } = room;
+      const { keyboard } = page;
+      const before = await room.code();
+      await room.editor.click();
+      await room.button("Docs assistant").click();
+      const docs = page.getByRole("textbox", { name: "Question" });
+      await docs.waitFor();
+      await page.getByRole("tab", { name: "Testcase", exact: true }).click();
+      await room.button("Add case").click();
+      const input = page.getByRole("textbox", { name: "Input", exact: true });
+      await input.fill("3");
+      await room.button("Close docs assistant").evaluate((it) => it.click());
+      await docs.waitFor({ state: "hidden" });
+      await delay(200);
+      await keyboard.type(" 4");
+      assert.equal(await input.inputValue(), "3 4", "the keyboard has left the field");
+      assert.equal(await room.code(), before);
+
+      // The same with the code, also when the panel was opened with the keyboard.
+      await room.button("Docs assistant").focus();
+      await keyboard.press("Enter");
+      await docs.waitFor();
+      await room.editor.click();
+      await room.button("Close docs assistant").evaluate((it) => it.click());
+      await docs.waitFor({ state: "hidden" });
+      await delay(200);
+      await keyboard.type("// still here");
+      assert.match(await room.code(), /still here/, "the keyboard has left the code");
+    },
+  },
+  {
+    name: "a second announcement does not wait for the answer to the first",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      server.announce("The round is delayed");
+      server.now += 1;
+      server.announce("The round is postponed");
+      server.fail("acknowledged", () => new Promise(() => {}));
+      const news = room.page.locator("#announcement-title");
+      const says = (title) => async () =>
+        (await news.count()) > 0 && (await news.innerText()) === title;
+      await room.until(says("The round is delayed"), 2 * MINUTE, "no announcement");
+      await room.pass(2_000);
+      const { x, y, width, height } = await room.button("I understand").boundingBox();
+      await room.page.mouse.click(x + width / 2, y + height / 2, { clickCount: 2 });
+      await room.until(says("The round is postponed"), 2_000, "the second one is not shown");
+      // The second half of a double click is no answer to a text that has just come.
+      await delay(300);
+      assert(await says("The round is postponed")(), "a double click closed both");
+      await room.pass(2_000);
+      await room.button("I understand").click({ timeout: 2_000 });
+      await room.until(async () => !(await news.count()), 2_000, "the room stays covered");
+      await room.type("// going on");
+      // Both reports arrive, one after the other.
+      server.heal("acknowledged");
+      const known = () => server.announcements.every(({ acknowledged }) => acknowledged);
+      await room.until(known, 5 * MINUTE, "staff see one as not read");
+    },
+  },
+  {
+    name: "staff learn that an announcement was read, also when the first answer was lost",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      server.announce("The round is delayed");
+      const news = room.page.locator("#announcement-title");
+      const known = () => server.announcements[0].acknowledged;
+      const read = async () => {
+        await room.until(() => news.count(), 2 * MINUTE, "no announcement");
+        await room.pass(2_000);
+        await room.button("I understand").click();
+        await room.until(async () => !(await news.count()), 2_000, "it stays");
+      };
+      server.fail("acknowledged", 503);
+      await read();
+      await room.pass(MINUTE);
+      assert.equal(known(), false);
+      // Another page: only this device remembers it.
+      await room.page.reload();
+      await room.editor.waitFor({ timeout: 30_000 });
+      await room.pass(MINUTE);
+      server.heal("acknowledged");
+      await room.until(known, 6 * MINUTE, "staff still see it as not read");
+      const asked = server.count("acknowledged");
+      await room.pass(3 * MINUTE);
+      assert.equal(await news.count(), 0, "it is shown again");
+      assert.equal(server.count("acknowledged"), asked, "told again without a need");
+    },
+  },
+  {
+    name: "a report that an announcement was read is not repeated to a server that refuses it",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      const news = room.page.locator("#announcement-title");
+      const read = async (title) => {
+        server.announce(title);
+        await room.until(() => news.count(), 2 * MINUTE, "no announcement");
+        await room.pass(2_000);
+        await room.button("I understand").click();
+        await room.until(async () => !(await news.count()), 2_000, "it stays");
+      };
+      server.fail("acknowledged", 404);
+      await read("The round is delayed");
+      await room.pass(8 * MINUTE);
+      assert.equal(server.count("acknowledged"), 1, "a clear no is asked again");
+      server.fail("acknowledged", 503);
+      await read("The round goes on");
+      await room.pass(16 * MINUTE);
+      const asked = server.count("acknowledged") - 1;
+      assert(asked >= 3 && asked <= 6, `a busy server was asked ${asked} times in 16 minutes`);
+    },
+  },
+  {
+    name: "the buttons of the top bar do not lie over the clock",
+    async run(open) {
+      const server = new ExamServer();
+      server.sheet = {
+        revision: 1,
+        title: "Formulas",
+        body: "a",
+        published_at: "2026-12-01T09:00:00Z",
+      };
+      const room = await open(server, {
+        desktop: { get_battery_status: { percentage: 100, charging: false, plugged_in: false } },
+      });
+      await room.page.locator("[aria-label^=Battery]").waitFor();
+      await room.button("Reference").waitFor();
+      for (let width = 1001; width <= 1400; width += 21) {
+        await room.page.setViewportSize({ width, height: 700 });
+        await delay(50);
+        const [over, right] = await room.page.evaluate(() => {
+          const box = (name) => document.querySelector(name).getBoundingClientRect();
+          return [
+            Math.round(box(".contest-countdown").right - box("[aria-label^=Battery]").left),
+            Math.round(box("[aria-label='Review and finish contest']").right),
+          ];
+        });
+        assert(over <= 0, `the battery lies ${over} px over the clock at ${width}`);
+        assert(right <= width, `Finish contest ends at ${right} in a window of ${width}`);
+        if (width === 1022) await room.picture("top-bar-1022");
+      }
+    },
+  },
+  {
+    name: "a long link in an announcement can be read to its end",
+    async run(open) {
+      const server = new ExamServer();
+      const room = await open(server);
+      const link = (times) => `https://example.test/${"averylongaddress".repeat(times)}`;
+      server.announce(`Read ${link(4)}`, `The new rules are here: ${link(12)}\n\nThank you.`);
+      await room.until(
+        () => room.page.locator("#announcement-title").count(),
+        2 * MINUTE,
+        "no announcement"
+      );
+      for (const width of [1366, 800]) {
+        await room.page.setViewportSize({ width, height: 600 });
+        await delay(100);
+        const hidden = await room.page.locator("#announcement-title").evaluate((title) => {
+          const box = title.closest("[tabindex='-1']");
+          return box.scrollWidth - box.clientWidth;
+        });
+        assert(hidden <= 0, `${hidden} px of the text are cut off at ${width}`);
+        await room.picture(`announcement-link-${width}`);
+      }
+    },
+  },
+  {
+    name: "in a narrow window the open reference does not scroll away",
+    async run(open) {
+      const room = await open(new ExamServer());
+      const { page } = room;
+      await page.setViewportSize({ width: 911, height: 512 });
+      const region = page.locator(".contest-camera-region");
+      await region.evaluate((it) => (it.scrollTop = 60));
+      await room.button("C++ reference").scrollIntoViewIfNeeded();
+      const scrolled = () => region.evaluate((it) => Math.round(it.scrollTop));
+      const left = await scrolled();
+      assert(left > 0, "the room does not scroll");
+      await openReference(room, "vector::push_back");
+      await room.picture("reference-911");
+      const field = page.getByRole("textbox", { name: /^Search the/ });
+      const before = await field.boundingBox();
+      await page.mouse.move(before.x + before.width / 2, before.y - 4);
+      await page.mouse.wheel(0, 500);
+      await delay(300);
+      assert.deepEqual(await field.boundingBox(), before, "the bar of the reference has moved");
+      const covered = await region.evaluate((it) => {
+        const at = it.getBoundingClientRect();
+        const found = document.elementFromPoint(at.left + 40, at.bottom - 8);
+        return Boolean(found.closest(".contest-reference-cover"));
+      });
+      assert(covered, "the room comes up below the reference");
+      await room.button("Back to contest").click();
+      await delay(200);
+      assert.equal(await scrolled(), left, "the room is not where it was left");
+    },
+  },
   // The browser puts a question above everything, so what had to be seen came up below it.
   ...[
     { width: 1024, height: 600 },
@@ -1651,6 +2239,7 @@ const SCENES = [
       await ask(COPY);
       server.announce("The exam ends later");
       await givesWay(COPY, "The exam ends later");
+      await room.pass(2_000);
       await room.button("I understand").click();
       await staysAway(COPY);
 

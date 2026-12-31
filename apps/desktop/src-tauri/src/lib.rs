@@ -47,6 +47,8 @@ mod network_probe;
 mod old_face_pictures;
 mod reference_navigation;
 mod shutdown;
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+mod startup_failure;
 mod updates;
 #[cfg(not(feature = "webdriver"))]
 mod webview_automation;
@@ -2389,6 +2391,28 @@ async fn get_firewall_warning() -> Option<&'static str> {
     None
 }
 
+/// What the launch would say about the clock of this computer, or `None`. Asked in
+/// setup, while there is still time to set it.
+#[tauri::command]
+async fn get_clock_warning(api_url: String) -> Option<String> {
+    core_rs::exam::clock_problem(measure_clock_skew(&api_url).await?)
+}
+
+/// The same for Remote Desktop, which only Windows has as a setting.
+#[tauri::command]
+async fn get_remote_desktop_warning() -> Option<&'static str> {
+    #[cfg(target_os = "windows")]
+    return tauri::async_runtime::spawn_blocking(|| {
+        // The device check at the launch tells when Windows gives no answer.
+        platform_rs::process_runner::optional(platform_rs::windows::detect_rdp_server)
+    })
+    .await
+    .is_ok_and(|on| on)
+    .then_some(core_rs::exam::REMOTE_DESKTOP_ON);
+    #[cfg(not(target_os = "windows"))]
+    None
+}
+
 /// Set on a relaunched process. Tauri starts it just before this one exits, so
 /// it waits for the instance lock instead of taking the old process for a
 /// second instance and quitting. macOS starts it after this one has ended.
@@ -2463,7 +2487,14 @@ fn lockdown_restore_status() -> LockdownRestoreStatus {
         return LockdownRestoreStatus {
             pending: platform_rs::windows::desktop_recovery_pending()
                 || windows_firewall::recovery_pending(),
-            items: vec![],
+            // Also without `pending`: Settings says how to get it back.
+            items: platform_rs::windows::left_for_administrator()
+                .map(|label| UnrestoredSettingView {
+                    label,
+                    fix_command: String::new(),
+                })
+                .into_iter()
+                .collect(),
         };
     }
     // While an exam holds the lockdown its snapshot is on disk by design;
@@ -3833,13 +3864,6 @@ pub fn run_helper_mode() -> Option<i32> {
     None
 }
 
-#[cfg(target_os = "linux")]
-fn show_linux_startup_error(error: &str) {
-    show_linux_message(&format!(
-        "{error}\n\nIf AMS Access is already open, use that window or close it before retrying. Otherwise, check that your local state folder is writable and supports file locking."
-    ));
-}
-
 /// Returns once the person has closed it. False when nothing can be shown.
 #[cfg(target_os = "linux")]
 fn show_linux_message(text: &str) -> bool {
@@ -3889,7 +3913,7 @@ pub fn run() {
         Ok(owner) => owner,
         Err(error) => {
             eprintln!("AMS Access cannot acquire desktop ownership: {error}");
-            show_linux_startup_error(&error);
+            show_linux_message(&error);
             return;
         }
     };
@@ -4062,6 +4086,12 @@ pub fn run() {
         });
     }
 
+    #[cfg(target_os = "windows")]
+    startup_failure::explain(platform_rs::windows::instance::show_startup_message);
+    #[cfg(target_os = "linux")]
+    startup_failure::explain(|text| {
+        show_linux_message(text);
+    });
     let mut context = tauri::generate_context!();
     updates::configure(context.config_mut());
     let app = updates::register(tauri::Builder::default(), context.config())
@@ -4139,6 +4169,8 @@ pub fn run() {
             relaunch_app,
             get_network_path_warnings,
             get_firewall_warning,
+            get_clock_warning,
+            get_remote_desktop_warning,
             open_privacy_settings,
             check_screen_sharing,
             get_screen_capture_permitted_apps,
@@ -4477,6 +4509,8 @@ pub fn run() {
                 platform_rs::linux::set_closed_program_callback(exam_watch::closed_by_app);
             }
             let _ = app;
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            startup_failure::window_is_ready();
             Ok(())
         })
         .on_window_event(|win, event| {

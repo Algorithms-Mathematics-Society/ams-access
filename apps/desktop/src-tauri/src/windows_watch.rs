@@ -164,6 +164,14 @@ pub(crate) fn start_windows_monitors(app: &tauri::AppHandle, generation: u64) {
             serde_json::json!({ "severity": "info", "settings": kept }),
         );
     }
+    if platform_rs::windows::take_unreadable_recovery() {
+        record_watcher_event(
+            Some(app),
+            "desktop_recovery_unreadable",
+            "The note of what an earlier exam had changed in Windows was damaged and is set aside; some of these settings may still be changed",
+            serde_json::json!({ "severity": "info" }),
+        );
+    }
     // Start the virtual desktop guard for the exam window when an HWND exists.
     if let Some(win) = app.get_webview_window("main") {
         if let Ok(hwnd) = win.hwnd() {

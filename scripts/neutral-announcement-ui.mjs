@@ -166,6 +166,8 @@ export async function runNeutralAnnouncementScenes({ openScene, contest, session
     );
     await capture(page, `neutral-announcement-${name}-room`);
     // One acknowledgement; never shown again; Help comes back with its draft.
+    // The button counts once there was time to read.
+    await advance(page, 1, 2_000);
     await page.getByRole("button", { name: "I understand", exact: true }).click();
     await delay(600);
     await advance(page, 14);
@@ -272,6 +274,7 @@ export async function runNeutralAnnouncementScenes({ openScene, contest, session
     check(w.room, "did not reach the room");
     if (withAnnouncement) {
       check(w.focusInAnnouncement, "focus left the announcement at the hand-over");
+      await advance(page, 1, 2_000);
       await page.getByRole("button", { name: "I understand", exact: true }).click();
       await delay(600);
       w = await warning();

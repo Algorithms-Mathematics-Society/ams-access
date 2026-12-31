@@ -479,6 +479,54 @@ test("a refused token waits for the version answer: a build that is too old is t
   assert.equal(h.render().type, "Suspense");
   assert.deepEqual(h.cleanup, []);
 });
+const tooOld = { minimum: "4.2.0", latest: "4.2.0", download_url: "fixture" };
+const mustUpdate = (h) => {
+  assert.equal(h.render().props.children.type, "UpdateRequiredDialog");
+  assert.deepEqual(h.routes, []);
+  assert.deepEqual(h.cleanup, []);
+  assert.ok(h.store.ams_active_session);
+};
+test("an exam that is running is finished on the build it was begun with", async () => {
+  const h = harness(true, record());
+  h.render();
+  h.mount();
+  h.version.resolve(tooOld);
+  await flush();
+  // Neither the exam nor the dialog before the server has said which.
+  status(h.render(), "Checking your access…");
+  assert.deepEqual(h.routes, []);
+  h.session.resolve(live());
+  await flush();
+  continues(h);
+  assert.deepEqual(h.sessionAsks, ["session-A"]);
+  assert.deepEqual(h.waits, [8_000], "the wait for that answer has an end");
+});
+for (const [name, answer] of [
+  ["only checked in", live({ status: "pending", phase: "verification" })],
+  ["not begun when the contest did", live({ status: "pending" })],
+  ["submitted", live({ status: "submitted" })],
+  ["ended by the organizer", live({ status: "terminated" })],
+  ["left", live({ status: "abandoned" })],
+  ["over", live({ phase: "ended" })],
+  ["closed", live({ ended_at: new Date().toISOString() })],
+  ["practice", live({ ends_at: null })],
+  ["no answer in time", new ProctorApiError(0)],
+  ["a server fault", new ProctorApiError(503)],
+  ["a busy server", new ProctorApiError(429)],
+  ["a refused sign-in", new ProctorApiError(401)],
+  ["another person's", new ProctorApiError(403)],
+  ["unknown", new ProctorApiError(404)],
+])
+  test(`a build that is too old must update when the session is: ${name}`, async () => {
+    const h = harness(true, record());
+    h.render();
+    h.mount();
+    h.version.resolve(tooOld);
+    if (answer instanceof ProctorApiError) h.session.reject(answer);
+    else h.session.resolve(answer);
+    await flush();
+    mustUpdate(h);
+  });
 test("Home gets the list on Continue, only with the server's time and only while it is new", async () => {
   const timed = [{ uid: "c1", server_time: "2026-12-26T00:00:00Z" }];
   for (const [list, later, seeded] of [

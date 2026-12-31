@@ -37,3 +37,11 @@ export function contestInProgress(session: ProctorSession): boolean {
     ["verification", "running"].includes(session.phase)
   );
 }
+
+/**
+ * Whether the server says that this person's exam has begun and is still
+ * going. Stricter than the above: checking in is not enough.
+ */
+export function examRunning(session: ProctorSession): boolean {
+  return contestInProgress(session) && session.status === "active" && session.phase === "running";
+}

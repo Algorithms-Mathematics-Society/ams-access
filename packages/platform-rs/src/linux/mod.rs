@@ -17,6 +17,7 @@ mod overlay_rules;
 mod overlay_scan;
 mod program_list;
 mod screens;
+mod stay_awake;
 pub mod touchpad;
 mod window_list;
 pub use gnome_overview::gnome_shell_answers;
@@ -1715,6 +1716,7 @@ pub fn lock_desktop() -> bool {
         spawn_kill_shield(generation);
         spawn_workspace_watchdog(generation);
         gnome_overview::spawn_overview_guard(generation);
+        stay_awake::spawn_stay_awake(generation);
         overlay_scan::spawn_overlay_watch(generation);
         spawn_focus_watchdog(generation);
     }

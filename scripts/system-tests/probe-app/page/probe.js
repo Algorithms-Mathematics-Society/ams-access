@@ -53,6 +53,7 @@ const ACTIONS = {
   recall: ({ key }) => localStorage.getItem(key),
   place,
   lastPress: () => lastPress,
+  valueOf: ({ selector }) => document.querySelector(selector).value,
   pointerTarget: ({ step }) => globalThis.pointerTarget[step](),
 };
 
@@ -62,6 +63,21 @@ async function execute({ id, action, ...details }) {
     return { id, ok: true, value: value ?? null };
   } catch (error) {
     return { id, ok: false, error: typeof error === "string" ? error : String(error) };
+  }
+}
+
+/**
+ * An answer that is lost would look like an app that gives none. The engine breaks
+ * off requests when a network of the computer comes or goes, also on loopback.
+ */
+async function deliver(result) {
+  for (;;) {
+    try {
+      return await send("/result", result);
+    } catch (error) {
+      show(`Sending the answer again: ${error}`);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
   }
 }
 
@@ -76,7 +92,7 @@ async function serve() {
     const task = await (await send("/next", {})).json();
     if (!task) continue;
     show(task.command ?? task.action);
-    await send("/result", await execute(task));
+    await deliver(await execute(task));
   }
 }
 

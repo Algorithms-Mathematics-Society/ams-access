@@ -29,7 +29,9 @@ export default function AppError({ error, reset }: { error: Error; reset: () => 
   useEffect(() => console.error("[app-error]", error), [error]);
   return (
     <main style={stuckScreenStyle}>
-      <h1 style={{ fontSize: "var(--font-size-xl, 1.25rem)", margin: 0 }}>Something went wrong</h1>
+      <h1 style={{ fontSize: "var(--font-size-xl, 1.25rem)", margin: "auto 0 0" }}>
+        Something went wrong
+      </h1>
       <p style={{ margin: 0, color: "var(--text-soft, CanvasText)" }}>
         Try again, or go back home. Going home puts your settings back first.
       </p>
@@ -37,6 +39,7 @@ export default function AppError({ error, reset }: { error: Error; reset: () => 
         aria-label="Error detail"
         style={{
           margin: 0,
+          flexShrink: 0,
           maxWidth: "min(680px, 90vw)",
           maxHeight: "30vh",
           overflow: "auto",
@@ -67,7 +70,12 @@ export default function AppError({ error, reset }: { error: Error; reset: () => 
           );
         }}
       />
-      <Button label="Back to Home" variant="secondary" onClick={() => void exitToHome(router)} />
+      <Button
+        label="Back to Home"
+        variant="secondary"
+        onClick={() => void exitToHome(router)}
+        style={{ marginBottom: "auto" }}
+      />
     </main>
   );
 }

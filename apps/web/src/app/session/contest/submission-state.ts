@@ -190,6 +190,8 @@ export const SUBMIT_NOT_COUNTED_MESSAGE =
   "The judge could not take that submission, and it was not counted. Press Submit to send your code again. If this repeats, contact an invigilator.";
 export const SUBMIT_NOT_STORED_MESSAGE =
   "Your code could not be stored, so nothing was submitted. Press Submit to try again.";
+export const SUBMIT_TOO_LATE_MESSAGE =
+  "The contest ended before your code arrived. It was not counted.";
 export const SUBMIT_UNKNOWN_MESSAGE =
   "The exam server did not confirm this submission. Press Submit again in a moment: it will not be counted twice.";
 
@@ -374,6 +376,34 @@ export function submitMessageStatus(outcome: SubmitMessageOutcome | undefined) {
   return outcome === "again" ? "warning" : "info";
 }
 
+/** A last Submit that brought no attempt, for the window before "Finish and exit". */
+export type FinishSubmitNote = { short: string; sentence: string };
+
+/** `open`: something can still be submitted, so going back helps. */
+export function finishSubmitNote(
+  problem: string,
+  outcome: SubmitMessageOutcome | undefined,
+  open: boolean
+): FinishSubmitNote | null {
+  if (typeof outcome !== "string") return null;
+  const last = `Your last Submit for problem ${problem}`;
+  // Held back by this page: the server may have this very code already.
+  if (outcome === "notice")
+    return {
+      short: "Nothing sent at the last Submit",
+      sentence: `Nothing was sent at your last Submit for problem ${problem}.${open ? " Go back to see why." : ""}`,
+    };
+  return outcome === "again"
+    ? {
+        short: "Last Submit not confirmed",
+        sentence: `${last} was not confirmed.${open ? " Go back and press Submit again." : ""}`,
+      }
+    : {
+        short: "Last Submit did not go through",
+        sentence: `${last} did not go through.${open ? " Go back to see why." : ""}`,
+      };
+}
+
 /** Whether the next press replays `kept` once its announcement is on screen:
  * announced for this very key, and different from the editor's code. */
 export function replayArmed(
@@ -433,7 +463,9 @@ export function submitRefusal(
     message?: string;
     detail?: Record<string, unknown> | null;
   },
-  earlierUnknown = false
+  earlierUnknown = false,
+  /** The contest is over by the room's clock (`endReached`). */
+  ended = false
 ): SubmitRefusal {
   if (error.status === 503) {
     if (error.code === "submission_failed")
@@ -452,14 +484,19 @@ export function submitRefusal(
           // the key.
           retireKey: [400, 403, 404, 409, 413, 422, 429].includes(error.status ?? 0),
           probe: false,
-          // 409 is a closed session and carries a sentence written for a
-          // candidate, so it is passed through.
+          // 409 is a contest that is over, or a closed session with a sentence
+          // written for a candidate, which is passed through. "Not running" is
+          // also said of a contest that was moved or set back, so the clock decides.
           message:
             error.status === 429
               ? `${rateLimitWait(error)} Your code is still in the editor.`
               : unanswered
                 ? SUBMIT_UNKNOWN_MESSAGE
-                : error.message || "The submission was not accepted.",
+                : ended &&
+                    error.status === 409 &&
+                    /contest (is not running|has ended)/.test(error.message ?? "")
+                  ? SUBMIT_TOO_LATE_MESSAGE
+                  : error.message || "The submission was not accepted.",
         };
   return refusal.retireKey && earlierUnknown
     ? { retireKey: false, probe: false, message: SUBMIT_UNKNOWN_MESSAGE, resolve: true }
@@ -510,6 +547,12 @@ export function keptKeyIsOld(request: Partial<KeptSends>, nowMs: number): boolea
   return typeof last === "number" && nowMs - last > SUBMIT_SETTLE_MS;
 }
 
+/** Whether a row stored as `row` may have been sent as `sent`. The room sends C++23
+ * as "cpp", and the server may store the C++ standard it chose for that. */
+function isSentLanguage(row: string, sent: string): boolean {
+  return row === sent || (sent === "cpp" && /^cpp\d+$/.test(row));
+}
+
 /**
  * Whether history holds a row that one of this key's sends may have made: the
  * same problem and language, created from the first send (2 s of clock slack)
@@ -536,7 +579,7 @@ export function uncertainRowPresent(
     const created = Date.parse(row.created_at);
     return (
       row.problem_label === request.problemLabel &&
-      row.language === request.language &&
+      isSentLanguage(row.language, request.language) &&
       !before.has(row.uid) &&
       created >= sentAt - 2000 &&
       created <= last + SUBMIT_SETTLE_MS

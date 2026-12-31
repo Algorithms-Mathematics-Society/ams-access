@@ -68,11 +68,15 @@ export const ActiveContestCard = memo(
     }
 
     const entryState = useMemo(() => getContestEntryState(c, now), [c, now]);
+    // A session that the server closed goes on when the contest gets more time.
     const finished =
       c.session_finished === true &&
       !c.is_practice &&
-      (entryState.phase === "live" || entryState.phase === "ended");
+      (entryState.phase === "ended" || (entryState.phase === "live" && !c.session_closed));
     const canEnter = entryState.canEnter && !finished;
+    // Finished by mistake, or ended by staff for the wrong person: setup asks the server,
+    // and lets them request the approval that it wants.
+    const canAskBack = entryState.canEnter && finished;
 
     // Preserve organizer-facing release timing on Home. The results page
     // continues to use the existing own-submissions endpoint and access paths.
@@ -250,6 +254,15 @@ export const ActiveContestCard = memo(
                 ? "Practice at your own pace."
                 : metaStatus}
           </Text>
+          {canAskBack && (
+            <AstryxButton
+              label={entering ? "Opening..." : "Request re-entry approval"}
+              variant="secondary"
+              isDisabled={entering}
+              isLoading={entering}
+              onClick={() => void enterContest()}
+            />
+          )}
           <AstryxButton
             onClick={() => {
               if (entering) return;
@@ -263,7 +276,7 @@ export const ActiveContestCard = memo(
               }
             }}
             label={
-              entering
+              entering && !canAskBack
                 ? "Opening..."
                 : finished || entryState.phase === "ended"
                   ? "View my submissions"
@@ -272,7 +285,7 @@ export const ActiveContestCard = memo(
                     : entryState.ctaLabel
             }
             isDisabled={(!canEnter && !resultsReady) || entering}
-            isLoading={entering}
+            isLoading={entering && !canAskBack}
             variant={(canEnter || resultsReady) && !isResumable ? "primary" : "secondary"}
             tooltip={
               !canEnter && !resultsReady

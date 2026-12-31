@@ -54,6 +54,7 @@ function report(platform, found, profile = "internal_pilot", permitted = []) {
 }
 
 const firstState = (value) => [typeof value === "function" ? value() : value, () => {}];
+const invoked = [];
 function component(path, useState = firstState) {
   const { outputText } = ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
     compilerOptions: {
@@ -74,6 +75,7 @@ function component(path, useState = firstState) {
       useEffect() {},
     },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "@ams/api-client": { invoke: async (...call) => void invoked.push(call) },
     "./readiness-advisories": advisories,
     "./readiness-blocking": blocking,
     "./readiness-status": states,
@@ -419,6 +421,42 @@ test("the camera guide names the chosen camera only when there is one", () => {
     assert.deepEqual(steps(os, true), [chosen, ...steps(os, false)]);
     assert.ok(!steps(os, false).includes(chosen));
   }
+});
+
+test("the guide of a computer without a camera says that, and nothing about permissions", () => {
+  const { ResolveModal } = component("./ResolveModal.tsx");
+  for (const os of ["windows", "macos", "linux"]) {
+    const all = nodes(
+      ResolveModal({
+        ...{ isOpen: true, onClose() {}, checkKey: "camera", theme: "light", cameraMissing: true },
+        telemetry: { platform: { os, arch: "x", family: "f" } },
+      })
+    );
+    const dialog = all.find((node) => node.props?.labelId === "resolve-modal-title").props;
+    assert.equal(dialog.subtitle, "No camera was found on this computer.");
+    const steps = all
+      .filter((node) => node.type === "ListItem")
+      .map((node) => node.props.label.props.children)
+      .join(" ");
+    assert.match(steps, /connect a USB webcam/);
+    assert.match(steps, /tell your organizer before the exam day/);
+    assert.doesNotMatch(steps, /permission|Zoom/i);
+    assert.ok(all.some((node) => node.props?.children === "Run checks again"));
+    // The privacy switch of Windows can look like no camera at all.
+    const windows = os === "windows";
+    assert.equal(/Turn on “Camera access”/.test(steps), windows);
+    assert.match(steps, /built-in camera, turn it on with its switch or key\. If not, connect/);
+    const open = all.find((node) => node.props?.children === "Open Windows camera settings");
+    assert.equal(open !== undefined, windows);
+    if (windows) {
+      open.props.onClick();
+      assert.deepEqual(invoked.at(-1), ["open_privacy_settings", { section: "camera" }]);
+    }
+  }
+  assert.match(
+    readFileSync(new URL("../page.tsx", import.meta.url), "utf8"),
+    /cameraMissing=\{cameraMissing\}/
+  );
 });
 
 test("while the camera is still opening, what must be fixed is not called a warning", () => {

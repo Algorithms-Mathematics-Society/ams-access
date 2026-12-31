@@ -49,6 +49,16 @@ test("only surrounding whitespace is removed", () => {
   assert.equal(formatHandle("john\u200bdoe"), "john\u200bdoe");
 });
 
+test("invisible characters around a handle go, as spaces do", () => {
+  // Mail and chat programs put them there, and nobody can see them.
+  for (const mark of ["\u200b", "\u2060", "\u00ad", "\u200e", "\ufeff", " \u200b "]) {
+    const name = encodeURIComponent(mark);
+    assert.equal(formatHandle(`ayush.s-kqmwd${mark}`), "ayush.s-kqmwd", name);
+    assert.equal(formatHandle(`${mark}ayush.s-kqmwd${mark}`), "ayush.s-kqmwd", name);
+    assert.equal(formatHandle(`ayush.s-kqmwd${mark}@access${mark}`), "ayush.s-kqmwd", name);
+  }
+});
+
 test("digits and underscores survive, since reused usernames carry them", () => {
   // An existing username is issued as the login id unchanged, so stripping
   // these would turn a real login into one that matches nothing.

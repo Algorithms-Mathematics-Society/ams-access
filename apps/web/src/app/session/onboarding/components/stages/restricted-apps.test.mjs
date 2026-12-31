@@ -33,6 +33,7 @@ async function step({ native, platform = "Win32", ...props }) {
   const went = [];
   const permitted = [];
   let watch = null;
+  let told = null;
   let at = 0;
   let dirty = false;
   let tree;
@@ -85,7 +86,12 @@ async function step({ native, platform = "Win32", ...props }) {
       if (name === "../../program-check") return programCheck;
       if (name === "@/lib/program-scan") return programScan;
       if (name === "../../use-waiver-watch")
-        return { useWaiverWatch: (stopped, checks) => (watch = stopped ? checks : null) };
+        return {
+          useWaiverWatch: (stopped, checks, _use, report) => {
+            watch = stopped ? checks : null;
+            told = stopped ? report : null;
+          },
+        };
       if (name === "@/lib/contest-allowances")
         return { permitPrograms: (_store, ...args) => permitted.push(args) };
       if (name === "../../support")
@@ -135,6 +141,7 @@ async function step({ native, platform = "Win32", ...props }) {
     permitted,
     /** The permissions that the step waits for, or null. */
     watch: () => watch,
+    told: () => told,
     buttons: () =>
       nodes(tree)
         .filter((it) => it.type === "Button")
@@ -171,18 +178,88 @@ test("a desktop side that does not fill the list goes on by itself, as before", 
     assert.deepEqual(it.went, ["pass"]);
     assert.deepEqual(
       it.sent.map(([command]) => command),
-      ["scan_processes", "note_programs_still_open"]
+      ["scan_processes", "get_remote_desktop_warning", "note_programs_still_open"]
     );
   }
   const blocked = await step({
     native: { scan_processes: scan({ clean: false, found: ["anydesk"], open: null }) },
   });
+  assert.equal(blocked.told(), null, "the person can still close it alone");
   await blocked.click("Check apps again");
   await blocked.click("Check apps again");
+  assert.deepEqual(blocked.told(), {
+    check: "restricted_apps",
+    reason: "restricted_application_detected",
+    detail: "restricted applications: anydesk",
+  });
   assert.deepEqual(blocked.lines(), ["AnyDesk"]);
   assert.deepEqual(blocked.buttons(), ["Check apps again"], "only staff can permit this one");
   assert.deepEqual(blocked.went, []);
   assert.deepEqual(blocked.watch(), ["restricted_apps", "remote_server"]);
+});
+
+const REMOTE = "Remote Desktop is switched on in Windows.";
+test("Remote Desktop is told beside the programs, while it can still be switched off", async () => {
+  let on = REMOTE;
+  const native = { scan_processes: scan(), get_remote_desktop_warning: () => on };
+  const it = await step({ native });
+  assert.deepEqual([it.says(), it.went], [[REMOTE], []], "nobody passes without having read it");
+  assert.deepEqual(it.buttons(), ["Check again", "Continue"], "the launch decides, as before");
+  assert.deepEqual(it.watch(), ["restricted_apps", "remote_server"]);
+  await it.click("Check again");
+  assert.deepEqual(it.went, []);
+  on = null;
+  await it.click("Check again");
+  assert.deepEqual([it.says(), it.went], [[], ["pass"]]);
+
+  on = REMOTE;
+  const goesOn = await step({ native });
+  await goesOn.click("Continue");
+  assert.deepEqual(goesOn.went, ["warn"]);
+  // A program that has to be closed still has to be closed.
+  const found = scan({ clean: false, found: ["anydesk"] });
+  const both = await step({ native: { ...native, scan_processes: found } });
+  assert.deepEqual([both.says()[1], both.buttons()], [REMOTE, ["Check apps again"]]);
+  // A look at the programs that failed goes on by itself, but not over this.
+  const failed = await step({ native: { ...native, scan_processes: scan({ clean: false }) } });
+  assert.deepEqual(failed.went, []);
+  assert.deepEqual(failed.buttons(), ["Try the check again", "Continue"]);
+});
+
+test("the console hears of programs only when they stop the person", async () => {
+  const native = { get_remote_desktop_warning: () => REMOTE };
+  const look = async (scanned, props = {}) => {
+    const it = await step({ native: { ...native, scan_processes: scan(scanned) }, ...props });
+    const again = it.buttons().find((label) => /again/.test(label));
+    await it.click(again);
+    await it.click(again);
+    return it.told();
+  };
+  const must = { clean: false, found: ["anydesk"] };
+  assert.equal((await look({ open: [CHROME] })) ?? null, null, "only Remote Desktop is on");
+  assert.equal((await look(must, { allowed: true })) ?? null, null, "the programs are permitted");
+  assert.match((await look(must)).detail, /anydesk/);
+});
+
+test("the review names Remote Desktop, and no app that would have to be closed", async () => {
+  const native = { scan_processes: scan(), get_remote_desktop_warning: () => REMOTE };
+  const details = [];
+  const it = await step({ native, onWarn: (detail) => details.push(detail) });
+  await it.click("Continue");
+  assert.deepEqual(details, [REMOTE]);
+});
+
+test("nothing is told about Remote Desktop where it is permitted, or is no setting", async () => {
+  const native = { scan_processes: scan(), get_remote_desktop_warning: () => REMOTE };
+  for (const props of [
+    { remoteAllowed: true },
+    { platform: "MacIntel" },
+    { platform: "Linux x86_64" },
+  ]) {
+    const it = await step({ native, ...props });
+    assert.deepEqual([it.says(), it.went], [[], ["pass"]]);
+    assert.ok(!it.sent.some(([command]) => command === "get_remote_desktop_warning"));
+  }
 });
 
 test("staff permit what is open when the person goes on, and the exam page knows it", async () => {
@@ -194,6 +271,11 @@ test("staff permit what is open when the person goes on, and the exam page knows
     await it.click("Continue with organizer approval");
     assert.deepEqual(it.went, ["warn"]);
     assert.deepEqual(it.permitted, practice ? [] : [["c1", ["anydesk", "Foo"]]]);
+    // The review says that, and not "Close other apps before entry".
+    const details = [];
+    const again = await step({ allowed: true, practice, native, onWarn: (d) => details.push(d) });
+    await again.click("Continue with organizer approval");
+    assert.deepEqual(details, ["Your organizer permitted these apps."]);
   }
 });
 

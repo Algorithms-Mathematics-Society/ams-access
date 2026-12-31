@@ -527,11 +527,10 @@ test("failed microphone retry handler suppresses duplicate clicks before React c
   assert.equal(cancelled, 1);
 });
 
-test("rendered pending recovery offers honest warning continuation without a second capture action", () => {
-  const initial = [false, false, false, false, 0, "checking", 0, true];
+/** The real step with its states given in their order: every part of it. */
+function rendered(initial, props) {
   let cursor = 0;
-  const output = {},
-    warnings = [];
+  const output = {};
   new Function(
     "require",
     "exports",
@@ -552,27 +551,53 @@ test("rendered pending recovery offers honest warning continuation without a sec
       };
     return new Proxy({}, { get: (_, key) => String(key) });
   }, output);
-  const tree = output.Stage10_AudioVerification({
-    onPass() {
-      assert.fail("pending is not a pass");
-    },
-    onWarn: (detail) => warnings.push(detail),
-  });
   function nodes(node) {
     if (Array.isArray(node)) return node.flatMap(nodes);
     if (!node || typeof node !== "object") return [];
     return [node, ...nodes(node.props?.children)];
   }
-  const rendered = nodes(tree);
+  return nodes(output.Stage10_AudioVerification(props));
+}
+
+test("without a microphone the text says that, and not to allow it, on every system", () => {
+  const said = ({ isMac, missing }) => {
+    const warnings = [];
+    const parts = rendered([isMac, missing, false, false, 0, "fail", 1, false], {
+      onPass: assert.fail,
+      onWarn: (detail) => warnings.push(detail),
+    });
+    parts.find((node) => node.props?.label === "Continue with warning").props.onClick();
+    const text = parts
+      .map((node) => node.props?.children)
+      .filter((child) => typeof child === "string");
+    return { text: text.join(" "), warning: warnings[0] };
+  };
+  for (const isMac of [true, false]) {
+    const { text, warning } = said({ isMac, missing: true });
+    assert.match(text, /No microphone was found\. Connect a microphone and try again/);
+    assert.doesNotMatch(text, /Allow microphone access|close other apps/);
+    assert.match(warning, /^No microphone was found/, "the review of the results says the same");
+    assert.match(said({ isMac, missing: false }).text, /Allow microphone access/);
+  }
+});
+
+test("rendered pending recovery offers honest warning continuation without a second capture action", () => {
+  const warnings = [];
+  const parts = rendered([false, false, false, false, 0, "checking", 0, true], {
+    onPass() {
+      assert.fail("pending is not a pass");
+    },
+    onWarn: (detail) => warnings.push(detail),
+  });
   assert.ok(
-    rendered.some(
+    parts.some(
       (node) =>
         node.props?.label === "Still waiting for microphone access" &&
         node.props.status === "checking"
     )
   );
-  assert.ok(!rendered.some((node) => node.props?.label === "Try microphone again"));
-  const action = rendered.find((node) => node.props?.label === "Continue with warning");
+  assert.ok(!parts.some((node) => node.props?.label === "Try microphone again"));
+  const action = parts.find((node) => node.props?.label === "Continue with warning");
   assert.ok(action);
   action.props.onClick();
   action.props.onClick();
@@ -615,7 +640,8 @@ test("a mute is judged at the deadline, not the moment it happens", async () => 
   await held.run();
   assert.ok(!held.calls.includes("fail"), "a mute right after capture starts is not final");
   held.deadline();
-  assert.ok(held.calls.includes("fail") && held.calls.includes("missing:true"));
+  assert.ok(held.calls.includes("fail") && held.calls.includes("missing:false"), "it is there");
+  assert.ok(!held.calls.includes("missing:true"));
   assert.ok(!held.calls.includes("passed"));
   // A brief interruption that clears before the deadline still passes.
   const track = { ...liveTrack(), muted: true };

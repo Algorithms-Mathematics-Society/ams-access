@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { VStack, HStack } from "@astryxdesign/core/Stack";
 import { Text, Heading } from "@astryxdesign/core/Text";
 import { Button } from "@astryxdesign/core/Button";
@@ -8,6 +9,9 @@ import { AlertTriangle } from "lucide-react";
 import { ContestOverlay } from "./ContestOverlay";
 import type { Announcement } from "../announcements";
 import { copyFromProblem } from "../clipboard-provenance";
+
+/** So long the button takes no press: nobody has read the text by then. */
+const NOT_READ_YET_MS = 1_500;
 
 /**
  * Something the organizers need this candidate to read before carrying on.
@@ -25,15 +29,29 @@ import { copyFromProblem } from "../clipboard-provenance";
 export function AnnouncementOverlay({
   announcement,
   onAcknowledge,
-  busy,
   dialogRef,
 }: {
   announcement: Announcement;
   onAcknowledge: () => void;
-  busy: boolean;
   dialogRef?: React.RefObject<HTMLDivElement | null>;
 }) {
   const issued = new Date(announcement.created_at);
+  // Somebody who is writing code goes on for a moment when this comes, and Tab, Space
+  // and Enter are keys of code too. So the time starts again with each letter.
+  const quietSinceRef = useRef(0);
+  const shownRef = useRef(announcement.uid);
+  useEffect(() => {
+    quietSinceRef.current = performance.now();
+    // The next one, after a press on the last: that button is no longer the place to be.
+    if (shownRef.current !== announcement.uid) dialogRef?.current?.focus({ preventScroll: true });
+    shownRef.current = announcement.uid;
+    const typed = (event: KeyboardEvent) => {
+      if (event.key.length === 1 && event.key !== " " && !event.ctrlKey && !event.metaKey)
+        quietSinceRef.current = performance.now();
+    };
+    document.addEventListener("keydown", typed, true);
+    return () => document.removeEventListener("keydown", typed, true);
+  }, [announcement.uid, dialogRef]);
   return (
     <ContestOverlay critical alert labelId="announcement-title" dialogRef={dialogRef}>
       <VStack gap={4} style={{ minWidth: 0 }}>
@@ -47,7 +65,7 @@ export function AnnouncementOverlay({
           </Text>
         </HStack>
 
-        <Heading id="announcement-title" level={2}>
+        <Heading id="announcement-title" level={2} style={{ overflowWrap: "anywhere" }}>
           {announcement.title}
         </Heading>
 
@@ -56,7 +74,7 @@ export function AnnouncementOverlay({
             line breaks without interpreting anything. */}
         <Text
           id="announcement-body"
-          style={{ whiteSpace: "pre-wrap" }}
+          style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
           onCopy={(event) => copyFromProblem(event, window.getSelection())}
         >
           {announcement.body}
@@ -69,10 +87,11 @@ export function AnnouncementOverlay({
               : ""}
           </Text>
           <Button
-            label={busy ? "Saving..." : "I understand"}
+            label="I understand"
             variant="primary"
-            isDisabled={busy}
-            onClick={onAcknowledge}
+            onClick={() => {
+              if (performance.now() - quietSinceRef.current >= NOT_READ_YET_MS) onAcknowledge();
+            }}
           />
         </HStack>
       </VStack>

@@ -27,6 +27,8 @@ interface ResolveModalProps {
   reported?: { detail: string | null; at: number } | null;
   /** A camera was chosen in Settings: Home and setup open that one and no other. */
   cameraChosen?: boolean;
+  /** The last look found no camera at all on this computer. */
+  cameraMissing?: boolean;
   theme: "dark" | "light";
   telemetry?: TelemetryQueryState;
   onOpenSettings?: () => void;
@@ -40,6 +42,8 @@ type ResolveFlow = {
   steps: string[];
   primaryLabel: string;
   primaryAction: "settings" | "retry" | "elevate" | "privacy-camera" | "privacy-microphone";
+  /** Also offer the camera page of the Windows settings. */
+  cameraSettings?: boolean;
   details: Array<{ label: string; value: string }>;
 };
 
@@ -55,7 +59,8 @@ function buildFlow(
   telemetry?: TelemetryQueryState,
   advisory = false,
   reported: ResolveModalProps["reported"] = null,
-  cameraChosen = false
+  cameraChosen = false,
+  cameraMissing = false
 ): ResolveFlow {
   const deviceState = (problem: string) => deviceStateLabel(status, { ok: "Passed", problem });
   const processes = telemetry?.processes;
@@ -111,6 +116,27 @@ function buildFlow(
       // On Windows the usual cause is the OS privacy toggle, deep-link
       // straight to it so fixing it is one click, not a Settings scavenger hunt.
       const winCamera = platform?.os?.toLowerCase().startsWith("windows") ?? false;
+      const winPrivacyStep = "Turn on “Camera access” and “Let desktop apps access your camera”.";
+      if (cameraMissing)
+        return {
+          title: "Camera needs attention",
+          problem: "No camera was found on this computer.",
+          steps: [
+            // The same switch can hide a camera completely.
+            ...(winCamera ? [winPrivacyStep] : []),
+            "If it has a built-in camera, turn it on with its switch or key.",
+            "If not, connect a USB webcam. Then run the checks again.",
+            "If you cannot get a webcam, tell your organizer before the exam day.",
+          ],
+          primaryLabel: "Run checks again",
+          primaryAction: "retry",
+          cameraSettings: winCamera,
+          details: [
+            { label: "Device check", value: deviceState("Camera failed readiness") },
+            { label: "Latest scan", value: lastScanned },
+            { label: "Suggested fix", value: "Connect a camera" },
+          ],
+        };
       return {
         title: "Camera needs attention",
         problem: "AMS Access cannot confirm a working camera for this session.",
@@ -120,7 +146,7 @@ function buildFlow(
             : []),
           ...(winCamera
             ? [
-                "Turn on “Camera access” and “Let desktop apps access your camera”.",
+                winPrivacyStep,
                 "Close Zoom, Meet, OBS, or any other app that may be using the camera, then run the camera test again.",
               ]
             : [
@@ -302,6 +328,7 @@ export function ResolveModal({
   advisory,
   reported,
   cameraChosen,
+  cameraMissing,
   theme,
   telemetry,
   onOpenSettings,
@@ -315,14 +342,25 @@ export function ResolveModal({
   const c = getThemeColors(theme);
   const flow = useMemo(
     () =>
-      checkKey ? buildFlow(checkKey, status, telemetry, advisory, reported, cameraChosen) : null,
-    [checkKey, status, telemetry, advisory, reported, cameraChosen]
+      checkKey
+        ? buildFlow(checkKey, status, telemetry, advisory, reported, cameraChosen, cameraMissing)
+        : null,
+    [checkKey, status, telemetry, advisory, reported, cameraChosen, cameraMissing]
   );
 
   if (!isOpen || !checkKey || !flow) return null;
 
   const activeCheckKey = checkKey;
   const activeFlow = flow;
+
+  async function openPrivacy(section: "camera" | "microphone") {
+    setActionNotice(null);
+    try {
+      await invoke("open_privacy_settings", { section });
+    } catch {
+      setActionNotice("Could not open Windows Settings. Please try again.");
+    }
+  }
 
   async function handlePrimaryAction() {
     setActionNotice(null);
@@ -352,12 +390,7 @@ export function ResolveModal({
       activeFlow.primaryAction === "privacy-camera" ||
       activeFlow.primaryAction === "privacy-microphone"
     ) {
-      const section = activeFlow.primaryAction === "privacy-camera" ? "camera" : "microphone";
-      try {
-        await invoke("open_privacy_settings", { section });
-      } catch {
-        setActionNotice("Could not open Windows Settings. Please try again.");
-      }
+      await openPrivacy(activeFlow.primaryAction === "privacy-camera" ? "camera" : "microphone");
       return;
     }
     setBusy(true);
@@ -457,6 +490,16 @@ export function ResolveModal({
             <Button theme={theme} variant="secondary" type="button" onClick={onClose}>
               Close
             </Button>
+            {activeFlow.cameraSettings && (
+              <Button
+                theme={theme}
+                variant="secondary"
+                type="button"
+                onClick={() => void openPrivacy("camera")}
+              >
+                Open Windows camera settings
+              </Button>
+            )}
             <Button
               theme={theme}
               variant="primary"

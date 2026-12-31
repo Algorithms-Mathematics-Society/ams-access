@@ -1536,7 +1536,7 @@ export const SCENES = {
     })(),
     (() => {
       let release;
-      const fx = teamFixture(lobbyBoard());
+      const fx = teamFixture(lobbyBoard(), { claim: (fixture) => fixture.board });
       return [
         "claim-during-slow-poll",
         {
@@ -1546,12 +1546,14 @@ export const SCENES = {
             fx.hold = new Promise((r) => (release = r));
             await nextPoll(page);
             await page.getByRole("button", { name: "Claim part 2", exact: true }).click();
-            await shown(page, "Team status is updating. Try again in a moment.");
+            await shown(page, "Claiming part 2…");
             assert.deepEqual(fx.posts, [], "a claim never races the poll");
             fx.hold = null;
             release();
             await page.waitForTimeout(300);
-            assert.deepEqual(fx.posts, [], "the dropped click is not replayed");
+            assert.deepEqual(fx.posts, ["claim"], "the click is sent once, after the poll");
+            await nextPoll(page);
+            assert.deepEqual(fx.posts, ["claim"], "and never again");
           },
         },
       ];

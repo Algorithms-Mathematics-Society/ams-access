@@ -30,6 +30,8 @@ async function wholeBody(request) {
 export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } = {}) {
   const pages = [];
   const queue = [];
+  /** Handed to a page and not answered yet: [page, task]. */
+  let given = [];
   const waiting = new Map();
   let wake = () => {};
   let lastId = 0;
@@ -42,7 +44,7 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
     return one;
   };
 
-  const nextTask = async (request) => {
+  const nextTask = async (page, request) => {
     if (queue.length === 0) {
       await new Promise((resolve) => {
         const timer = setTimeout(resolve, pollMs);
@@ -53,15 +55,31 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
       });
     }
     // A page that was closed while it waited must not swallow a command.
-    return request.socket.destroyed ? null : (queue.shift() ?? null);
+    if (request.socket.destroyed) return null;
+    const task = queue.shift() ?? null;
+    if (task) given.push([page, task]);
+    return task;
+  };
+
+  /**
+   * A page says hello again when a request of its own broke off. It keeps an answer
+   * until it is delivered, so what it has not answered by then never reached it.
+   */
+  const hello = (body) => {
+    if (!pages.some(({ page }) => page === body.page)) return void pages.push(body);
+    console.error(`the page ${body.page} lost a request and is back`);
+    const lost = given.filter(([page, task]) => page === body.page && waiting.has(task.id));
+    given = given.filter(([page]) => page !== body.page);
+    queue.unshift(...lost.map(([, task]) => task));
   };
 
   const routes = {
-    "/hello": async (body) => void pages.push(body),
-    "/next": async (_body, request) => nextTask(request),
+    "/hello": async (body) => hello(body),
+    "/next": async ({ page }, request) => nextTask(page, request),
     "/result": async ({ id, ok, value, error }) => {
       const settle = waiting.get(id);
       waiting.delete(id);
+      given = given.filter(([, task]) => task.id !== id);
       if (ok) settle?.resolve(value);
       else settle?.reject(new Error(error));
     },
@@ -132,6 +150,8 @@ export async function openProbeChannel({ port = PROBE_PORT, pollMs = POLL_MS } =
     place: (selector) => ask("place", { selector }),
     /** The mouse button the page saw go down last, and the id of what was under it. */
     lastPress: (timeoutMs) => ask("lastPress", {}, timeoutMs),
+    /** What stands in a text field. */
+    valueOf: (selector) => ask("valueOf", { selector }),
     /** "show", "seen" or "hide" of the page's pointer-target.js. */
     pointerTarget: (step) => ask("pointerTarget", { step }),
     close: () =>

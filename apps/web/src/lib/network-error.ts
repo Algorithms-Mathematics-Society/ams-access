@@ -12,9 +12,11 @@
  * diagnosis. An invigilator holding that message has no way to tell a wrong
  * host from a dead DNS from a stale firewall allowlist from a real outage.
  *
- * Pure and dependency-free so it can be unit tested, following the precedent
- * in `violation-queue-core.ts` and `session-clock.ts`.
+ * Pure so it can be unit tested, following the precedent in
+ * `violation-queue-core.ts` and `session-clock.ts`.
  */
+
+import { dateTimeFormatter } from "./date-time-format.ts";
 
 export type UnreachableInput = {
   /** `ProctorApiError.code`: "TIMEOUT", "UNREACHABLE" or "BAD_RESPONSE". */
@@ -51,6 +53,17 @@ const UNREACHABLE_MESSAGE = "Cannot reach the exam server. Ask an invigilator.";
 export const BAD_RESPONSE_MESSAGE =
   "The answer did not come from the exam server. Check that this computer is fully connected to the network, then try again.";
 
+/** Every secure connection fails on a computer that starts in 2015 because the battery
+ * of its clock is empty, and nobody looks at the date. A date more than a day before
+ * the day of this build is wrong. One in the future is not known here, and not blamed. */
+function wrongDateMessage({ now, built }: Clock): string | null {
+  if (!(now < Date.parse(built ?? "") - 24 * 60 * 60 * 1000)) return null;
+  const date = dateTimeFormatter({ day: "numeric", month: "long", year: "numeric" }).format(now);
+  return `This computer's date is wrong: it says ${date}. Set the date and time, or ask an invigilator to do it, then try again.`;
+}
+
+type Clock = { now: number; built?: string };
+
 const MESSAGES: Record<string, string> = {
   TIMEOUT: TIMEOUT_MESSAGE,
   BAD_RESPONSE: BAD_RESPONSE_MESSAGE,
@@ -66,8 +79,11 @@ function hostOf(apiBase: unknown): string | null {
   }
 }
 
-export function describeUnreachable(input: UnreachableInput): UnreachableDescription {
-  const message = MESSAGES[input.code] ?? UNREACHABLE_MESSAGE;
+export function describeUnreachable(
+  input: UnreachableInput,
+  clock: Clock = { now: Date.now(), built: process.env.NEXT_PUBLIC_BUILD_DATE }
+): UnreachableDescription {
+  const message = MESSAGES[input.code] ?? wrongDateMessage(clock) ?? UNREACHABLE_MESSAGE;
   const host = hostOf(input.apiBase);
   const code = input.code.trim();
 

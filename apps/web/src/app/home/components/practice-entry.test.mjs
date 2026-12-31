@@ -145,6 +145,19 @@ test("a practice card does not re-render on contest boundaries", () => {
   vm.runInNewContext(`${code}; globalThis.out = getContestEntryState;`, context);
   const getContestEntryState = context.out;
 
+  test("a contest far away is counted in days, one that is near to the minute", () => {
+    const hour = 3_600_000;
+    for (const [ms, text] of [
+      [820.8 * hour, "34 days"],
+      [48 * hour, "2 days"],
+      [48 * hour - 60_000, "47h 59m"],
+      [90 * 60_000, "1h 30m"],
+      [59 * 60_000, "59m"],
+      [0, "now"],
+    ])
+      assert.equal(context.formatDurationUntil(ms, 0), text);
+  });
+
   const now = Date.parse("2026-12-15T09:00:00Z");
   const base = {
     id: "c",

@@ -35,6 +35,7 @@ import {
   startSecondCopy,
   stopAll,
   takeFront,
+  tapKey,
   webViewWindows,
 } from "./windows-app.mjs";
 
@@ -79,6 +80,8 @@ const PLAN = {
   "crash.pointer": "after a crash and a new lockdown the pointer does all of that",
   "exit.while-locked": "closing the window during a lockdown puts every setting back",
   "exit.clean": "closing the window ends the app with exit code 0",
+  "keys.only-editing":
+    "the keys of a browser (load again, print, find, move with a caret) do nothing, typing and undo work",
   "menu.only-editing":
     "a right click on the page opens no menu, and one in a text field still opens a menu",
   "all.no-crash-event": "Windows recorded no crash or hang of the app",
@@ -319,6 +322,36 @@ await runSuite({
       app = await startProbe();
       await closeApp(app);
       expect(app.exitCode === 0, `exit ${app.exitCode}`);
+    });
+    await checks.run("keys.only-editing", async () => {
+      app = await startProbe();
+      const pages = channel.pageCount();
+      const { x, y } = await channel.place("#answer");
+      await pointer("click", { x, y });
+      const text = () => channel.valueOf("#answer");
+      const before = await text();
+      const without = (await webViewWindows()).length;
+      const wrong = [];
+      for (const key of ["F5", "Ctrl+R", "Ctrl+P", "Ctrl+F", "F3", "F7"]) {
+        await tapKey(key);
+        await sleep(1_500);
+        const windows = await webViewWindows();
+        if (windows.length !== without) wrong.push({ key, windows });
+        if (channel.pageCount() !== pages) wrong.push({ key, pages: channel.pageCount() });
+        if (wrong.length) break;
+      }
+      if (wrong.length) await photographScreen(inArtefacts("keys.png"));
+      expect(wrong.length === 0, JSON.stringify(wrong));
+      // The same keyboard writes, so the keys above did reach the page.
+      await tapKey("X");
+      const typed = await until("the letter is typed", async () => {
+        const now = await text();
+        return now !== before && now;
+      });
+      await tapKey("Ctrl+Z");
+      await until("it is undone", async () => (await text()) === before);
+      await killApp(app);
+      return { before, typed };
     });
     // Last, in a copy of its own: an open menu takes the next click and key.
     await checks.run("menu.only-editing", async () => {

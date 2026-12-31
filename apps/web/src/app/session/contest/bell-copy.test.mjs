@@ -3,7 +3,7 @@ import { roomSource } from "./room-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AUTO_FINISH_AFTER_BELL_MS, bellNotice } from "./session-clock.ts";
+import { AUTO_FINISH_AFTER_BELL_MS, bellNotice, endedNotice } from "./session-clock.ts";
 import { loadGateCopy } from "./entry-wait.ts";
 import { scheduleAutoFinish } from "./auto-finish.ts";
 
@@ -18,6 +18,22 @@ test("the bell says the computer stays locked until Finish contest, and when it 
   assert.equal(minutes, 10);
   assert.match(notice, new RegExp(`by itself after ${minutes} minutes`));
   assert.doesNotMatch(notice, /\u2014/);
+});
+
+test("a session that was ended says how the computer is unlocked", () => {
+  const ended = endedNotice("terminated", false);
+  assert.match(ended, /^An invigilator ended this session\. /);
+  assert.match(ended, /stays locked until you press Finish contest\.$/);
+  assert.match(
+    endedNotice("submitted", false),
+    /^This session has already been submitted\. This computer stays locked until/
+  );
+  // The timer of the bell runs here too, and is only told once it runs.
+  assert.equal(
+    endedNotice("terminated", true),
+    `${ended} ${bellNotice().split("Finish contest. ")[1]}`
+  );
+  assert.match(client, /\? endedNotice\(sessionEnded, bellRung\)/);
 });
 
 test("the notice and the auto-finish timer read the same constant", () => {

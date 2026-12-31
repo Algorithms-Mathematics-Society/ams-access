@@ -14,3 +14,9 @@ test("development skips persistent cache buffers while production keeps caching 
     assert(webpack.optimization.splitChunks.cacheGroups.katex);
   }
 });
+
+test("a build knows its own day, which cannot lie after the moment it is used", () => {
+  const { NEXT_PUBLIC_BUILD_DATE: day } = config(PHASE_PRODUCTION_BUILD).env;
+  assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
+  assert.ok(Date.parse(day) <= Date.now());
+});

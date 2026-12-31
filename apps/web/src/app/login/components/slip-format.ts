@@ -18,17 +18,25 @@ export const HANDLE_SUFFIX = "@access";
  * Lowercase, because handles are stored lowercase, the previous formatter
  * upper-cased for `AMS-7K3M-QR9T`, which for a handle matches nothing at all.
  *
- * Strip only the documented full-handle suffixes. Keep internal whitespace,
+ * Strip only the documented full-handle suffixes, and what cannot be seen at the
+ * ends (`trimUnseen`): neither can name another person. Keep internal whitespace,
  * punctuation, unknown domains and overlong input visible: deleting them can
  * turn a typo into another participant's valid identity. The server remains
  * responsible for rejecting an unrecognised ID.
  */
 export function formatHandle(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/@access(?:\.amsaccess\.com)?$/, "")
-    .trim();
+  return trimUnseen(trimUnseen(raw).replace(/@access(?:\.amsaccess\.com)?$/i, "")).toLowerCase();
+}
+
+/** Without the spaces and the invisible characters at both ends, which mail and
+ * chat programs copy along: zero width spaces, direction marks, soft hyphens. */
+export function trimUnseen(text: string): string {
+  return text.replace(/^[\s\p{Cf}]+/u, "").replace(/[\s\p{Cf}]+$/u, "");
+}
+
+/** Where the text cursor belongs in `formatHandle(raw)` when it stands at `caret` in `raw`. */
+export function handleCaret(raw: string, caret: number): number {
+  return formatHandle(`${raw.slice(0, caret)}.`).length - 1;
 }
 
 /** `XXXX-XXXX-XXXX`, hyphens included. */
@@ -53,6 +61,16 @@ export function issuedPassword(text: string): string | null {
  * character was extra. */
 export function formatPassword(raw: string): string {
   return issuedPassword(raw) ?? inGroups(raw);
+}
+
+/**
+ * The same for `formatPassword(raw)`: behind as many letters as before. A hyphen that
+ * the Delete key took away comes back, and the cursor passes it instead.
+ */
+export function passwordCaret(raw: string, caret: number, forwards = false): number {
+  const letters = inGroups(raw.slice(0, caret)).replace(/-/g, "").length;
+  const hyphens = forwards ? Math.floor(letters / 4) : Math.max(0, Math.ceil(letters / 4) - 1);
+  return Math.min(letters + hyphens, PASSWORD_LENGTH);
 }
 
 function inGroups(raw: string): string {

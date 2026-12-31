@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { attemptLimitError } from "./attempt-limits.ts";
+import { endReached } from "./session-clock.ts";
 import { toAttemptRecords } from "./attempt-adapter.ts";
 import {
   submitRefusal,
@@ -76,6 +77,8 @@ function fixture(shared = { accepted: new Map(), posts: [], store: new Map(), ne
     setResultSelections: () => {},
     toAttemptRecords,
     submitRefusal,
+    endReached,
+    clock: { endsAtMs: null, phase: "running" },
     submitRetryDelayMs,
     rateLimitWait,
     isSubmitReceipt,
@@ -1462,6 +1465,15 @@ test("V-02 the row match is bounded by the sends, and a corrupt record does not 
   assert.equal(uncertainRowPresent([at(60_000 + 6 * 60_000)], req), false, "after it");
   assert.equal(uncertainRowPresent([at(0, { language: "py" })], req), false);
   assert.equal(uncertainRowPresent([at(0, { problem_label: "B" })], req), false);
+  // C++23 goes out as "cpp", and the server may store the standard it chose.
+  for (const language of ["cpp23", "cpp20", "cpp17"])
+    assert.equal(uncertainRowPresent([at(0, { language })], req), true, language);
+  assert.equal(
+    uncertainRowPresent([at(0, { language: "cpp23" })], { ...req, language: "cpp17" }),
+    false,
+    "a standard that was named is stored as named"
+  );
+  assert.equal(uncertainRowPresent([at(0, { language: "c" })], req), false);
   // No send time recorded (an older record): presence cannot be ruled out.
   assert.equal(uncertainRowPresent([], { problemLabel: "A", language: "cpp" }), true);
   assert.doesNotThrow(() => uncertainRowPresent([at(0)], { ...req, before: "garbage" }));
@@ -1965,6 +1977,31 @@ test("a refusal that arrives after the owner changed retires nothing", async () 
   await pending;
   assert.deepEqual(errors, [null]);
   assert.equal(JSON.parse(f.shared.store.get(RETRY_KEY)).idempotencyKey, "key-1");
+});
+
+// The server refuses with the same words at the end and when an organizer sets
+// the contest back or moves it. Only the room's clock can tell the two apart.
+test("a refused Submit speaks of the end only when the contest is over", async () => {
+  const end = Date.parse("2026-12-15T10:00:00Z");
+  const say = async (now) => {
+    const f = fixture();
+    f.shared.now = now;
+    f.state.clock = { endsAtMs: end, phase: "running" };
+    f.state.submitSolution = async () => {
+      throw Object.assign(new f.state.ProctorApiError("contest is not running"), {
+        status: 409,
+        code: "",
+      });
+    };
+    const errors = [];
+    f.state.setSubmissionError = (value) => errors.push(value);
+    await f.submit();
+    return errors.at(-1);
+  };
+  const late = "The contest ended before your code arrived. It was not counted.";
+  assert.equal(await say(end + 1000), late);
+  assert.equal(await say(end - 1000), late, "the server's clock is a moment ahead");
+  assert.equal(await say(end - 40 * 60_000), "contest is not running");
 });
 
 // Model check S1 (history saturation, 206 actions): a lost accepted reply

@@ -67,6 +67,7 @@ function harness({
   let verdictFails = false;
   const lastScannedAtRef = { current: null };
   let telemetry = { platform: null, lastScannedAt: null };
+  let missing = null;
   const context = {
     setTelemetryQuery: (update) => {
       telemetry = update(telemetry);
@@ -93,6 +94,7 @@ function harness({
     hasNativeBridge: () => true,
     nativeCheckFallback: () => "fail",
     setDevicePlatform() {},
+    setCameraMissing: (value) => (missing = value),
     appendSecurityEvent: (event) => logs.push(event),
     cameraSession: { preferredVideoDevice: () => "usb-camera" },
     getBrowserMediaAvailability: async (deviceId) => {
@@ -146,6 +148,7 @@ function harness({
   const create = () => scopedCreate(...Object.values(context), readiness);
   const { start, scan: manual } = create();
   return {
+    cameraMissing: () => missing,
     ...{ start, manual, calls, applied, logs, evaluated, cameras, lastScannedAtRef },
     test: (rows) => {
       readiness = { ...readiness, ...rows };
@@ -307,6 +310,20 @@ test("a scan that broke off still says what the camera answered", async () => {
     ["ok", "fail", "unavailable"]
   );
   cleanup();
+});
+
+test("the scan keeps whether there is no camera at all", async () => {
+  for (const [camera, missing] of [
+    [{ ...answered, cameraAvailable: false, cameraMissing: true }, true],
+    [{ ...answered, cameraAvailable: false }, false],
+    [answered, false],
+  ]) {
+    const h = harness({ camera: Promise.resolve(camera) });
+    const cleanup = h.start(null);
+    await settle();
+    assert.equal(h.cameraMissing(), missing);
+    cleanup();
+  }
 });
 
 test("a test in Settings during the scan is newer than the scan", async () => {

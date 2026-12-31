@@ -200,7 +200,7 @@ function step(state, props = {}, cameras = "empty") {
     "@/lib/use-camera-devices": {
       useCameraDevices: () => ({ state: { devices: [], status: cameras }, refresh() {} }),
     },
-    "@/lib/camera-selection": { isSavedCameraUnavailable: () => false },
+    "@/lib/camera-selection": { isSavedCameraUnavailable: () => props.savedGone === true },
     "../../readiness-action": { readinessAction },
     "../../use-waiver-watch": { useWaiverWatch() {} },
   };
@@ -357,7 +357,7 @@ test("a failure comes into view when the student has scrolled away from it, with
 });
 
 /** The effect of a step that calls `name`, and what it watches. */
-function effectWith(file, name) {
+function effectWith(file, name, also = "") {
   const text = readFileSync(new URL(file, import.meta.url), "utf8");
   const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const found = [];
@@ -365,7 +365,8 @@ function effectWith(file, name) {
     if (
       ts.isCallExpression(node) &&
       node.expression.getText(tree) === "useEffect" &&
-      node.arguments[0].getText(tree).includes(`${name}(`)
+      node.arguments[0].getText(tree).includes(`${name}(`) &&
+      node.arguments[0].getText(tree).includes(also)
     )
       found.push(node);
     ts.forEachChild(node, visit);
@@ -380,9 +381,100 @@ function effectWith(file, name) {
   };
 }
 
+test("a camera that is plugged in at a missing camera is opened without a click", () => {
+  const { effect, watched } = effectWith(
+    "./Stage7_CameraInit.tsx",
+    "setRetryKey",
+    "wasMissingRef"
+  );
+  assert.deepEqual(watched, ["phase", "errorCode", "cameraListed"]);
+  /** Each visit: phase, reason, and what the list of cameras says. */
+  const opened = (...visits) => {
+    const refs = { wasMissingRef: false, generationRef: 0, completedRef: false };
+    for (const name in refs) refs[name] = { current: refs[name] };
+    let count = 0;
+    for (const [phase, errorCode, cameraListed] of visits) {
+      const scope = { ...refs, phase, errorCode, cameraListed, setPhase() {}, setError() {} };
+      scope.setRetryKey = (next) => (count = next(count));
+      new Function(...Object.keys(scope), `(${effect})()`)(...Object.values(scope));
+    }
+    return count;
+  };
+  const fail = (listed, reason = "missing") => ["fail", reason, listed];
+  assert.equal(opened(fail(null), fail(false), fail(null), fail(true)), 1);
+  assert.equal(opened(fail(false), fail(true), fail(true), fail(null), fail(true)), 1, "once");
+  assert.equal(opened(fail(true)), 0, "a listed camera that is not found needs the button");
+  assert.equal(opened(fail(false, "busy"), fail(true, "busy")), 0);
+  assert.equal(opened(fail(false), ["checking", "missing", false], fail(true)), 0);
+});
+
+test("a camera that comes back by itself is used without a click, unless the student went on", () => {
+  const { effect } = effectWith("./Stage7_CameraInit.tsx", "setRetryKey", "cameraSession.ensure");
+  const visit = () => {
+    const seen = { retries: 0, phases: [], errors: [], returning: false };
+    const scope = {
+      generationRef: { current: 0 },
+      completedRef: { current: false },
+      videoRef: { current: null },
+      cameraSession: {
+        ensure: () => new Promise(() => {}),
+        subscribe: (listener) => ((seen.tell = listener), () => {}),
+        returning: () => seen.returning,
+      },
+      setPhase: (phase) => seen.phases.push(phase),
+      setRetryKey: () => seen.retries++,
+      cancelPass() {},
+      setError: (error) => seen.errors.push(error),
+      setErrorCode() {},
+      setPermissionIssue() {},
+    };
+    new Function(...Object.keys(scope), `(${effect})()`)(...Object.values(scope));
+    return { ...scope, seen };
+  };
+  const { seen } = visit();
+  seen.tell("live");
+  assert.equal(seen.retries, 0, "nothing was lost");
+  seen.tell("lost");
+  seen.tell("live");
+  assert.deepEqual([seen.retries, seen.phases], [1, ["fail", "checking"]]);
+  const gone = visit();
+  gone.seen.tell("lost");
+  gone.generationRef.current += 1; // Another button was pressed.
+  gone.seen.tell("live");
+  assert.equal(gone.seen.retries, 0);
+  // The chosen camera takes its place again: nothing was disconnected.
+  for (const works of [true, false]) {
+    const { seen } = visit();
+    seen.returning = true;
+    seen.tell("lost");
+    assert.deepEqual([seen.phases, seen.errors], [["checking"], [null]]);
+    seen.returning = false;
+    seen.tell(works ? "live" : "lost");
+    assert.equal(seen.retries, works ? 1 : 0);
+    assert.equal(seen.phases.at(-1), works ? "checking" : "fail");
+    assert.equal(seen.errors.at(-1) === null, works);
+  }
+});
+
 test("while the names of the cameras are hidden, the list says when they appear", () => {
   const text = readFileSync(new URL("./Stage7_CameraInit.tsx", import.meta.url), "utf8");
   const hidden = text.split("{cameraIdentitiesHidden && (")[1].split("Refresh cameras")[0];
   assert.match(hidden, />\s*Camera names appear after you allow access\.\s*</);
   assert.doesNotMatch(text, /identities are hidden/);
+});
+
+test("while another camera gives the picture, nobody is told to choose one", () => {
+  const list = (phase) => {
+    const state = { phase, preferredCamera: "usb" };
+    const { props } = step(state, { savedGone: true }, "available").find(
+      (part) => part.type === "Selector"
+    );
+    return [props.status?.message, props.options.find(({ value }) => value === "usb").label];
+  };
+  assert.deepEqual(list("pass"), [undefined, "Saved camera"]);
+  assert.deepEqual(list("checking"), [undefined, "Saved camera"]);
+  assert.deepEqual(list("fail"), [
+    "Saved camera unavailable. Choose another camera.",
+    "Saved camera unavailable",
+  ]);
 });

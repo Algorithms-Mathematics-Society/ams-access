@@ -168,7 +168,7 @@ export function readinessCheckCopy(kind: ReadinessCheck["kind"]) {
       return {
         label: "Remote access",
         success: "No remote session",
-        fail: "Close remote desktop software",
+        fail: "Switch off remote access",
       };
     default:
       return { label: String(kind), success: "Check passed", fail: "Check failed" };
@@ -186,6 +186,7 @@ export function formatDurationUntil(targetMs: number, now: number, elapsedLabel 
   const minutes = Math.ceil(diff / 60000);
   if (minutes < 60) return minutes === 1 ? "1m" : `${minutes}m`;
   const hours = Math.floor(minutes / 60);
+  if (hours >= 48) return `${Math.floor(hours / 24)} days`;
   const remainingMinutes = minutes % 60;
   return remainingMinutes > 0 ? `${hours}h ${remainingMinutes}m` : `${hours}h`;
 }

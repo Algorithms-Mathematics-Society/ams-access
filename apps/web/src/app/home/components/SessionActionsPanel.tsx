@@ -17,6 +17,7 @@ export function SessionActionsPanel({
   activeSession,
   onResume,
   goesBackIn,
+  quiet = false,
   resumeBusy,
   resumeStatus,
   approvalUnavailable = false,
@@ -28,6 +29,8 @@ export function SessionActionsPanel({
   onResume: () => void;
   /** From `useCanGoBackIn`: Resume leads back into the contest now. */
   goesBackIn: boolean;
+  /** From `practiceGivesWay`: a real exam has the main button. */
+  quiet?: boolean;
   resumeBusy: boolean;
   resumeStatus: string | null;
   approvalUnavailable?: boolean;
@@ -56,8 +59,8 @@ export function SessionActionsPanel({
         ? "Validating..."
         : "Resume Active Session";
 
-  const hasQuietEmptyState =
-    !activeSession && !resumeBusy && !resumeChecking && !sessionsError && !resumeStatus;
+  // Not for `sessionsError` alone: the list of contests says it, and there is nothing to resume.
+  const hasQuietEmptyState = !activeSession && !resumeBusy && !resumeChecking && !resumeStatus;
   if (hasQuietEmptyState) return null;
 
   const statusText =
@@ -136,7 +139,7 @@ export function SessionActionsPanel({
             onClick={onResume}
             isDisabled={resumeButtonDisabled}
             isLoading={resumeBusy || resumeChecking}
-            variant={goesBackIn ? "primary" : "secondary"}
+            variant={goesBackIn && !quiet ? "primary" : "secondary"}
             icon={<Icon icon={Play} size="sm" />}
             tooltip={
               !activeSession

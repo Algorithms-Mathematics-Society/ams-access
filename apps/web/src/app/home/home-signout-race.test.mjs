@@ -176,6 +176,30 @@ test("the expired sign-in banner's Sign in is disabled while signing out", () =>
   );
 });
 
+test("someone who signs out is not told that their sign-in expired", () => {
+  const start = source.indexOf("  const signInExpired =");
+  const code = source.slice(start, source.indexOf(";\n", start) + 1);
+  const wasExpired = { current: false };
+  const shown = (signingOut, signedIn) =>
+    new Function(
+      "wasExpired",
+      "signingOut",
+      "identityHydrated",
+      "hasToken",
+      "invitedContestsQuery",
+      "ProctorApiError",
+      `${code}; return signInExpired;`
+    )(wasExpired, signingOut, true, () => signedIn, {}, class {});
+  assert.equal(shown(true, false), false, "the token goes first, the page a moment later");
+  assert.equal(shown(false, false), true, "after a failed clean-up it shows as before");
+  wasExpired.current = true;
+  assert.equal(shown(true, false), true, "it had expired before: the notice stays");
+  assert.equal(shown(false, true), false);
+  // The list stays for that moment, and nothing in it leads into a contest.
+  assert.match(source, /onPreflight=\{signingOut \? ignoreEntry : openPreflight\}/);
+  assert.match(source, /const contestsForUpdate =\s+signingOut \|\|/);
+});
+
 test("discardRecordedSessions removes only the named participant's recorded sessions", () => {
   reset();
   seed(A, "A1");

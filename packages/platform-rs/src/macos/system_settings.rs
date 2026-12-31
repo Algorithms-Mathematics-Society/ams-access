@@ -472,8 +472,7 @@ pub(super) fn engage(caffeinate_pid: Option<u32>) -> Result<(), String> {
         caffeinate_pid,
         unrestored: Vec::new(),
     };
-    store(&path, &snapshot)
-        .map_err(|error| format!("Could not record the lockdown for crash recovery: {error}"))
+    store(&path, &snapshot).map_err(|error| super::lockdown_recovery::cannot_record(&error))
 }
 
 // ── Restore ──────────────────────────────────────────────────────────────────

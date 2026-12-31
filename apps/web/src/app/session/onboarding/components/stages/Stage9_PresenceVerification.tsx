@@ -18,6 +18,7 @@ import {
   type PresenceVerdict,
 } from "../../presence-check";
 import { StageHeader, StatusBadge } from "../ui";
+import { WITHOUT_CAMERA } from "../../without-camera";
 import { VStack } from "@astryxdesign/core/VStack";
 import { Text } from "@astryxdesign/core/Text";
 
@@ -40,8 +41,11 @@ export function Stage9_PresenceVerification({
   onWarn,
   onReferencePhoto,
   onPhotoFailure,
+  permitted = false,
 }: {
   stream: MediaStream | null;
+  /** The organizer permitted this exam without a camera. */
+  permitted?: boolean;
   onPass(): void;
   onWarn(): void;
   onReferencePhoto?: (video: HTMLVideoElement | null) => Promise<boolean>;
@@ -164,6 +168,16 @@ export function Stage9_PresenceVerification({
       if (advanceTimer) clearTimeout(advanceTimer);
     };
   }, [stream, onPass, onWarn, onReferencePhoto, onPhotoFailure]);
+
+  if (permitted && !stream) {
+    return (
+      <VStack gap={5} width="100%">
+        <StageHeader label="Check your presence">
+          <Text color="secondary">{WITHOUT_CAMERA}</Text>
+        </StageHeader>
+      </VStack>
+    );
+  }
 
   const settled = verdict !== null;
   const passing = settled && isPresencePass(verdict);

@@ -6,7 +6,12 @@ import { currentSession, enqueueFor } from "@/lib/violation-queue";
 import { recordProctorSignal, type NativeBridge } from "./proctor-signal";
 import { toLanguageId } from "./components/language";
 import { editorLockExtensions } from "./editor-lock";
-import { CONTEST_INDENT_UNIT, FORMAT_TOO_LARGE, formatView } from "./format-code";
+import {
+  CONTEST_INDENT_UNIT,
+  FORMAT_NOT_PYTHON,
+  FORMAT_TOO_LARGE,
+  formatView,
+} from "./format-code";
 import { EDITOR_KEYS_HINT, setEditorEscapeFocused } from "./escape-ownership";
 import {
   DEFAULT_EDITOR_PREFERENCES,
@@ -543,9 +548,11 @@ let activeView: EditorView | null = null;
 /** The mounted pane's transient notice, so a refused format is never silent. */
 let activeNotice: ((text: string) => void) | null = null;
 
-/** Format a view; a file too large to format says so in the editor's notice. */
-function formatWithNotice(view: EditorView): boolean {
+/** Format a view; a file too large to format says so in the editor's notice, and
+ *  a Python file when the button was pressed (`asked`), not at every Ctrl+S. */
+function formatWithNotice(view: EditorView, asked = false): boolean {
   const result = formatView(view);
+  if (asked && result === "python") activeNotice?.(FORMAT_NOT_PYTHON);
   if (result === "too-large") activeNotice?.(FORMAT_TOO_LARGE);
   return result === true;
 }
@@ -553,7 +560,7 @@ function formatWithNotice(view: EditorView): boolean {
 /** Format whatever is in the editor. False when there is nothing mounted or
  *  nothing to change, which the caller uses to stay quiet. */
 export function formatActiveEditor(): boolean {
-  return activeView ? formatWithNotice(activeView) : false;
+  return activeView ? formatWithNotice(activeView, true) : false;
 }
 
 /** A paste from outside the exam, for staff. Metadata only, never what was
@@ -599,6 +606,21 @@ function createEditorExtensions(
       blur: () => {
         setEditorEscapeFocused(false);
       },
+      // The same rule for text that comes with the mouse. The editor's own text
+      // goes through the filter below when a drag starts, so it can still be moved.
+      drop: (event, view): boolean => {
+        const data = event.dataTransfer;
+        if (!data || view.state.readOnly) return false;
+        const text = data.getData("text/plain");
+        if (data.files.length === 0 && (!text || isAllowedClipboard(text))) return false;
+        event.preventDefault();
+        reportBlockedPaste(
+          { ...metaPayload, external: true, len: text.length, lines: text.split("\n").length },
+          text
+        );
+        onBlockedPaste?.();
+        return true;
+      },
       paste: (event, _view): boolean => {
         const text = event.clipboardData?.getData("text/plain") ?? "";
         if (!text) return false;
@@ -621,7 +643,7 @@ function createEditorExtensions(
         return true;
       },
     }),
-    // CodeMirror's own text for the clipboard, copied or cut: also the whole line
+    // CodeMirror's own text for the clipboard, copied, cut or dragged: also the whole line
     // when nothing is selected, and all parts of a selection with several.
     EditorView.clipboardOutputFilter.of((text) => {
       registerAllowedClipboard(text);

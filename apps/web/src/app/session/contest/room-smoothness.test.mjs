@@ -57,7 +57,7 @@ test("the statement's html object is the same until the statement changes", () =
   );
 });
 
-test("Copy says so on the button itself, and the sample may be pasted", (t) => {
+test("Copy says so on the button itself, and the sample may be pasted", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   class HTMLElement {}
   const button = Object.assign(new HTMLElement(), {
@@ -67,20 +67,31 @@ test("Copy says so on the button itself, and the sample may be pasted", (t) => {
   });
   const allowed = [];
   const written = [];
+  let refuses = false;
+  const writeText = async (text) => {
+    if (refuses) throw new DOMException("not allowed", "NotAllowedError");
+    written.push(text);
+  };
   const click = run(
     `${js(`const click = ${named(client, "handleProblemBodyClick").initializer.arguments[0].getText(client)}`)}; return click;`,
     {
       HTMLElement,
-      navigator: { clipboard: { writeText: async (text) => void written.push(text) } },
+      navigator: { clipboard: { writeText } },
       registerAllowedClipboard: (text) => allowed.push(text),
       window: { setTimeout: (...args) => setTimeout(...args) },
     }
   );
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
   click({ target: button });
+  await settled();
   assert.equal(button.textContent, "Copied");
   assert.deepEqual([allowed, written], [["3\n1 2 3"], ["3\n1 2 3"]]);
   t.mock.timers.tick(1400);
   assert.equal(button.textContent, "Copy");
+  refuses = true;
+  click({ target: button });
+  await settled();
+  assert.equal(button.textContent, "Copy", "nothing was copied");
 });
 
 test("a problem whose images are on their way says so, and draws them when they come", () => {
@@ -90,9 +101,20 @@ test("a problem whose images are on their way says so, and draws them when they 
   );
   assert.match(pane.getText(client), /imagesPending=\{imagesPending\.includes\(currentQId\)\}/);
   assert.match(problem.text, /\{imagesPending && \(\s*<Text type="supporting" role="status">/);
-  const html = named(client, "parsedProblemHtml").getText(client);
+  const html = named(client, "problemBodyHtml").getText(client);
   assert.match(html, /assets: problemImages \?\? \[\]/);
   assert.match(html, /problemImages,?\s*\]\s*\)$/, "a new image draws the statement again");
+});
+
+test("finished statements are remembered for one paper only", () => {
+  const memory = named(client, "statementHtml");
+  assert.match(memory.getText(client), /useMemo\(\s*\(\) => createStatementMemory\(\)/);
+  const [, deps] = memory.initializer.arguments;
+  assert.equal(deps.getText(client), "[questions]", "a new paper or none starts empty");
+  // Nothing goes to the page past the memory, which only holds sanitised text.
+  const body = named(client, "problemBodyHtml").getText(client);
+  assert.match(body, /=>\s*statementHtml\(/);
+  assert.doesNotMatch(client.text, /\b(parseDescription|enhanceSampleBlocks)\(/);
 });
 
 const room = named(client, "ContestPageClient");

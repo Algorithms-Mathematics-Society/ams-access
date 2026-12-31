@@ -107,3 +107,22 @@ export function finishReviewQuestions<T extends { id: string }>(
   if (!teamState || teamState.status === "solo") return questions;
   return questions.filter((question) => teamPartAccess(teamState, question.id).editable);
 }
+
+/** The own part can still be marked as done, and is not. After Finish it cannot be. */
+export function approvalLeftOpen(
+  state: LobbyState | null,
+  now = performance.now(),
+  wallNow = Date.now()
+): boolean {
+  const own = state && assignedWorkspaceLabel(state);
+  const submission = state?.board?.submission;
+  return Boolean(
+    own &&
+    submission &&
+    submission.revision > 0 &&
+    submission.submitted_revision !== submission.revision &&
+    !submission.mine &&
+    !state.board?.members.find((member) => member.is_me)?.absent &&
+    teamSubmissionBlock(state, own, now, wallNow) === null
+  );
+}
