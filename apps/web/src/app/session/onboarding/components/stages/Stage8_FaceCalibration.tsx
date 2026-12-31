@@ -7,7 +7,20 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { Text } from "@astryxdesign/core/Text";
 import { useEffect, useRef, useState } from "react";
 import type { FaceReviewContext } from "../../face-review";
-import { lumaStats, decideCapture, settlingMessage } from "../../face-frame";
+import {
+  BLACK_AFTER_MS,
+  blackPictureAdvice,
+  captureSize,
+  decideCapture,
+  lumaStats,
+  MAX_CAPTURE_BYTES,
+  refusedPictureAdvice,
+  settlingMessage,
+  SMALL_CAPTURE_PIXELS,
+  showsBlack,
+} from "../../face-frame";
+import { watchScanCamera } from "../../face-camera-watch";
+import { endedWithoutCamera, WITHOUT_CAMERA } from "../../without-camera";
 import { faceQuality, insideGuide, moveIntoGuide } from "../../face-position";
 import { cameraSession } from "@/lib/camera-session";
 import { isGatingRelaxed, warnGatingRelaxed } from "@/lib/gating";
@@ -36,6 +49,8 @@ const WHY_STOPPED: Record<string, string> = {
   camera_unavailable: "The camera is not working. Try again",
   camera_acquisition_failed: "The camera is not working. Try again",
   preview_failed: "The camera is not working. Try again",
+  black_picture:
+    "The picture is black. Open the lens cover, press the camera key, or turn on a light. Then try again",
   scan_deadline: "No clear picture of your face was taken. Move into better light and try again",
 };
 
@@ -46,6 +61,10 @@ type FaceCalibrationProps = {
   onFaceFallback?: (context?: FaceReviewContext) => void;
   cameraUnavailable?: boolean;
   onCameraReady?: (stream: MediaStream) => void;
+  /** A short window: the advice stands above the preview. */
+  adviceFirst?: boolean;
+  /** The organizer permitted this exam without a camera. */
+  permitted?: boolean;
 };
 
 export function Stage8_FaceCalibration(props: FaceCalibrationProps) {
@@ -73,6 +92,8 @@ function FaceCalibrationAttempt({
   onFaceFallback,
   cameraUnavailable = false,
   onCameraReady,
+  adviceFirst = false,
+  permitted = false,
   onRetry,
 }: {
   stream: MediaStream | null;
@@ -87,6 +108,8 @@ function FaceCalibrationAttempt({
   onRetry(): void;
   cameraUnavailable?: boolean;
   onCameraReady?: (stream: MediaStream) => void;
+  adviceFirst?: boolean;
+  permitted?: boolean;
 }) {
   type FaceKeypointLike = { x: number; y: number; label?: string };
   type FacePredictionLike = {
@@ -125,6 +148,8 @@ function FaceCalibrationAttempt({
   const poseRef = useRef({ yaw: 0, pitch: 0, roll: 0 });
   /** What a face outside the guide has to do; null when no face was found. */
   const outsideRef = useRef<string | null>(null);
+  /** Since when the picture is black; null while there is something in it. */
+  const blackSinceRef = useRef<number | null>(null);
   const lastDetectMs = useRef(0);
   const holdMsRef = useRef(0);
   const facePresentRef = useRef(false);
@@ -194,6 +219,8 @@ function FaceCalibrationAttempt({
   // nothing on screen to say the camera itself is the problem.
   const { state: cameraDevices } = useCameraDevices();
   const cameras = cameraDevices.devices.filter((device) => device.deviceId);
+  const severalCamerasRef = useRef(false);
+  severalCamerasRef.current = cameras.length > 1;
   const [chosenCamera, setChosenCamera] = useState(
     () => cameraSession.preferredVideoDevice() ?? ""
   );
@@ -269,18 +296,23 @@ function FaceCalibrationAttempt({
       // reduces exactly the variance and edge density the backend validator
       // thresholds on, the client was degrading the frame and then failing it
       // on the degradation.
-      const sourceW = video.videoWidth || cap.width;
-      const sourceH = video.videoHeight || cap.height;
-      if (cap.width !== sourceW) cap.width = sourceW;
-      if (cap.height !== sourceH) cap.height = sourceH;
-
       const ctx = cap.getContext("2d");
       if (ctx) {
-        ctx.save();
-        ctx.translate(cap.width, 0);
-        ctx.scale(-1, 1);
-        ctx.drawImage(video, 0, 0, cap.width, cap.height);
-        ctx.restore();
+        const draw = (pixels?: number) => {
+          const size = captureSize(
+            video.videoWidth || cap.width,
+            video.videoHeight || cap.height,
+            pixels
+          );
+          if (cap.width !== size.width) cap.width = size.width;
+          if (cap.height !== size.height) cap.height = size.height;
+          ctx.save();
+          ctx.translate(cap.width, 0);
+          ctx.scale(-1, 1);
+          ctx.drawImage(video, 0, 0, cap.width, cap.height);
+          ctx.restore();
+        };
+        draw();
 
         // Measure before submitting. A frame that is merely still settling,
         // the sensor's auto-exposure has not caught up yet, is retried rather
@@ -308,9 +340,13 @@ function FaceCalibrationAttempt({
         }
 
         try {
-          const blob = await new Promise<Blob | null>((resolve) =>
-            cap.toBlob(resolve, "image/png")
-          );
+          const png = () => new Promise<Blob | null>((resolve) => cap.toBlob(resolve, "image/png"));
+          let blob = await png();
+          // Too many bytes for the desktop side: the same picture with fewer pixels.
+          if (blob && blob.size > MAX_CAPTURE_BYTES) {
+            draw(SMALL_CAPTURE_PIXELS);
+            blob = await png();
+          }
           if (!owns(generation)) return;
           if (blob) {
             const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -342,8 +378,7 @@ function FaceCalibrationAttempt({
                 // save_face_image already recorded face_capture_rejected (C-05).
                 const reason = result?.rejection_reason ?? "save_failed";
                 setCaptureRejections((n) => n + 1);
-                if (!fallbackStartedRef.current)
-                  resetCaptureAttempt(`Capture rejected: ${reason.replace(/_/g, " ")}`);
+                if (!fallbackStartedRef.current) resetCaptureAttempt(refusedPictureAdvice(reason));
                 return; // do not advance stage
               }
               captureAccepted = true;
@@ -356,14 +391,8 @@ function FaceCalibrationAttempt({
           }
         } catch (error) {
           if (!owns(generation) || fallbackStartedRef.current) return;
-          const message =
-            error instanceof Error
-              ? error.message
-              : typeof error === "string"
-                ? error
-                : "capture_validation_failed";
           setCaptureRejections((n) => n + 1);
-          resetCaptureAttempt(`Capture validation failed: ${message}`, "Capture failed: try again");
+          resetCaptureAttempt(refusedPictureAdvice(String(error)), "Capture failed: try again");
           return;
         }
       }
@@ -373,7 +402,7 @@ function FaceCalibrationAttempt({
     if (!captureAccepted) {
       if (fallbackStartedRef.current) return;
       setCaptureRejections((n) => n + 1);
-      resetCaptureAttempt("Capture could not be validated.", "Capture failed: try again");
+      resetCaptureAttempt(refusedPictureAdvice(""), "Capture failed: try again");
       return;
     }
 
@@ -478,7 +507,8 @@ function FaceCalibrationAttempt({
     setReviewAvailable(true);
     setScanState("blocked");
     setStageBlocked(true);
-    setStopReason(reason);
+    const black = reason === "scan_deadline" && blackSinceRef.current !== null;
+    setStopReason(black ? "black_picture" : reason);
     // The scan is over: nothing on the preview may look tracked any more.
     setFacePresent(false);
     setQualityOk(false);
@@ -564,6 +594,15 @@ function FaceCalibrationAttempt({
     startupStartedAtRef.current = performance.now();
     startupTimerRef.current = setTimeout(() => checkDeadline(generation), STARTUP_WATCHDOG_MS);
     const recheck = () => checkDeadline(generation);
+    const unwatchCamera = watchScanCamera(
+      cameraSession,
+      () => (videoRef.current?.srcObject as MediaStream | null)?.getVideoTracks()[0],
+      {
+        onLost: () => makeReviewAvailable(generation, "camera_unavailable"),
+        // A new stream starts the scan again.
+        onBack: (stream) => owns(generation) && onCameraReady?.(stream),
+      }
+    );
     document.addEventListener("visibilitychange", recheck);
     window.addEventListener("pageshow", recheck);
 
@@ -651,6 +690,7 @@ function FaceCalibrationAttempt({
     void init();
     return () => {
       cancelled = true;
+      unwatchCamera();
       activeRef.current = false;
       invalidateAttempt();
       document.removeEventListener("visibilitychange", recheck);
@@ -717,6 +757,9 @@ function FaceCalibrationAttempt({
 
           detectionErrorsRef.current = 0;
           const detection = res[0];
+          const black = !detection && showsBlack(dctx, sourceWidth, sourceHeight);
+          blackSinceRef.current = black ? (blackSinceRef.current ?? performance.now()) : null;
+          const blackFor = black ? performance.now() - blackSinceRef.current! : 0;
 
           if (detection?.topLeft && detection?.bottomRight) {
             const [x1, y1] = detection.topLeft;
@@ -765,7 +808,9 @@ function FaceCalibrationAttempt({
           const ok = quality.ok;
           const hint = facePresentRef.current
             ? quality.hint
-            : (outsideRef.current ?? "Please come back into frame");
+            : blackFor >= BLACK_AFTER_MS
+              ? blackPictureAdvice(severalCamerasRef.current)
+              : (outsideRef.current ?? "Please come back into frame");
           qualityOkRef.current = facePresentRef.current && ok;
           const nextPoseLabel = facePresentRef.current ? getPoseLabel(poseRef.current) : "SCANNING";
 
@@ -835,11 +880,7 @@ function FaceCalibrationAttempt({
             return;
           }
           if (detectionErrorsRef.current >= 4) {
-            setRuntimeNote(
-              error instanceof Error
-                ? `Detector inference failed: ${error.message}`
-                : "Detector inference failed in this runtime."
-            );
+            setRuntimeNote("The face check has a problem. It tries again by itself.");
           }
           if (detectionErrorsRef.current >= 15) {
             makeReviewAvailable(generation, "inference_failed");
@@ -993,6 +1034,12 @@ function FaceCalibrationAttempt({
     minHeight: "var(--spacing-10)",
     paddingBlock: "var(--spacing-2)",
   } as const;
+  const askForReview = () => {
+    if (!onFaceFallback || !owns(attemptRef.current.generation)) return;
+    outcomeRef.current = "review";
+    invalidateAttempt();
+    onFaceFallback(reviewContext(reviewReasonRef.current));
+  };
   const retryOrReview = (
     <>
       <Button
@@ -1004,7 +1051,7 @@ function FaceCalibrationAttempt({
           invalidateAttempt();
           // A live handle can still have no decodable preview. Retrying
           // that same handle repeats the timeout instead of reopening it.
-          if (reviewReasonRef.current === "preview_failed") {
+          if (["preview_failed", "camera_unavailable"].includes(reviewReasonRef.current)) {
             cameraSession.releaseVideo(localStreamRef.current ?? stream ?? undefined);
           }
           onRetry();
@@ -1016,14 +1063,64 @@ function FaceCalibrationAttempt({
           type="button"
           variant="secondary"
           label="Continue and ask for an invigilator review"
-          onClick={() => {
-            if (!owns(attemptRef.current.generation)) return;
-            outcomeRef.current = "review";
-            invalidateAttempt();
-            onFaceFallback(reviewContext(reviewReasonRef.current));
-          }}
+          onClick={askForReview}
           style={wayOnStyle}
         />
+      )}
+    </>
+  );
+
+  // Nothing is wrong and there is nothing to scan. The same way on, with the same record.
+  if (stopped && onFaceFallback && endedWithoutCamera(permitted, stopReason)) {
+    return (
+      <VStack gap={4} width="100%">
+        <StageHeader label="Position your face" />
+        <VStack ref={stoppedRef} role="status" gap={3} hAlign="start">
+          <Text>{WITHOUT_CAMERA}</Text>
+          <Button type="button" variant="primary" label="Continue" onClick={askForReview} />
+        </VStack>
+      </VStack>
+    );
+  }
+
+  // What to do now. Under the preview it is out of sight in a short window.
+  const advice = (
+    <>
+      <Text
+        style={{
+          fontSize: "var(--font-size-base)",
+          fontFamily: "var(--font-family-body)",
+          color: qualityOk
+            ? "var(--color-text-primary)"
+            : lostTracking
+              ? "var(--color-error)"
+              : facePresent
+                ? "var(--color-text-primary)"
+                : "var(--color-text-secondary)",
+
+          textAlign: "center",
+          minHeight: "var(--spacing-5)",
+          transition: "color var(--transition-standard)",
+          lineHeight: 1.5,
+        }}
+      >
+        {guidance}
+      </Text>
+
+      {runtimeNote && (
+        <Text
+          style={{
+            fontSize: "var(--font-size-sm)",
+            fontFamily: "var(--font-family-body)",
+            color: "var(--color-warning)",
+
+            textAlign: "center",
+            maxWidth: "100%",
+            lineHeight: 1.6,
+          }}
+        >
+          {runtimeNote}
+        </Text>
       )}
     </>
   );
@@ -1088,6 +1185,7 @@ function FaceCalibrationAttempt({
         </VStack>
       )}
 
+      {!stopped && adviceFirst && advice}
       <VStack
         width="100%"
         maxWidth={320}
@@ -1223,44 +1321,7 @@ function FaceCalibrationAttempt({
               {displayedLockPct}%
             </Text>
           </VStack>
-
-          {/* Guidance text */}
-          <Text
-            style={{
-              fontSize: "var(--font-size-base)",
-              fontFamily: "var(--font-family-body)",
-              color: qualityOk
-                ? "var(--color-text-primary)"
-                : lostTracking
-                  ? "var(--color-error)"
-                  : facePresent
-                    ? "var(--color-text-primary)"
-                    : "var(--color-text-secondary)",
-
-              textAlign: "center",
-              minHeight: "var(--spacing-5)",
-              transition: "color var(--transition-standard)",
-              lineHeight: 1.5,
-            }}
-          >
-            {guidance}
-          </Text>
-
-          {runtimeNote && (
-            <Text
-              style={{
-                fontSize: "var(--font-size-sm)",
-                fontFamily: "var(--font-family-body)",
-                color: "var(--color-warning)",
-
-                textAlign: "center",
-                maxWidth: "100%",
-                lineHeight: 1.6,
-              }}
-            >
-              {runtimeNote}
-            </Text>
-          )}
+          {!adviceFirst && advice}
         </>
       )}
 

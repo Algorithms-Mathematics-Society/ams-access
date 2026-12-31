@@ -9,8 +9,12 @@ import { displayObservation, screenHint } from "../../display-check";
 import { readinessAction, type ReadinessObservation } from "../../readiness-action";
 import { CheckLine, StageHeader } from "../ui";
 import { PASS_PAUSE_MS } from "../../setup-pace";
-import { availableMonitors, invoke, type MonitorInfo } from "../../support";
+import { availableMonitors, invoke, withNullableTimeout, type MonitorInfo } from "../../support";
 import { useWaiverWatch } from "../../use-waiver-watch";
+
+/** An old computer that is busy may need seconds to list its screens. */
+const SCREENS_MS = 8_000;
+const HINT_MS = 3_000;
 
 export function Stage2_MonitorDetection({
   onPass,
@@ -36,6 +40,7 @@ export function Stage2_MonitorDetection({
   const [hint, setHint] = useState<ReturnType<typeof screenHint>>(null);
   const hintLooksRef = useRef(0);
   const generationRef = useRef(0);
+  const screensRef = useRef<Promise<MonitorInfo[] | null> | null>(null);
   const advancedRef = useRef(false);
   const passTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const policyRef = useRef(policy);
@@ -52,23 +57,18 @@ export function Stage2_MonitorDetection({
     cancelPass();
     setScanning(true);
     setDone(false);
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    const mons = await Promise.race([
-      availableMonitors(),
-      new Promise<null>((resolve) => {
-        timeout = setTimeout(() => resolve(null), 2000);
-      }),
-    ])
-      .catch(() => null)
-      .finally(() => clearTimeout(timeout));
+    // A new scan also takes the answer to a question that still runs, so a computer
+    // that is late each time gets through. A question that got lost holds up nothing.
+    const running = screensRef.current;
+    const screens = running ? Promise.race([running, availableMonitors()]) : availableMonitors();
+    screensRef.current = screens;
+    void screens.then(() => {
+      if (screensRef.current === screens) screensRef.current = null;
+    });
+    const mons = await withNullableTimeout(screens, SCREENS_MS);
     if (generationRef.current !== generation) return;
     // Without an answer in time there is nothing to explain.
-    const nextHint = screenHint(
-      await Promise.race([
-        invoke("get_screen_hint"),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1000)),
-      ])
-    );
+    const nextHint = screenHint(await withNullableTimeout(invoke("get_screen_hint"), HINT_MS));
     if (generationRef.current !== generation) return;
     hintLooksRef.current += nextHint ? 1 : 0;
     setHint(nextHint);
@@ -109,7 +109,17 @@ export function Stage2_MonitorDetection({
   // The parent works the policy out again. A grant does not change what this
   // scan observed or imply a verified pass.
   const blocked = done && action.decision === "block";
-  useWaiverWatch(blocked, ["external_display"], onOverridesChanged);
+  useWaiverWatch(blocked, ["external_display"], onOverridesChanged, {
+    check: "external_display",
+    reason: scanIndeterminate ? "external_display_indeterminate" : "external_display_detected",
+    detail: scanIndeterminate
+      ? "display setup could not be verified"
+      : `${monitors?.length ?? 0} screens detected`,
+  });
+
+  const permittedLine = (
+    <CheckLine label="Organizer override active: extra display permitted" status="warn" />
+  );
 
   return (
     <VStack gap={6} width="100%">
@@ -147,14 +157,16 @@ export function Stage2_MonitorDetection({
           />
           {multiDisplay ? (
             <>
-              <CheckLine
-                label={
-                  hardBlock
-                    ? "Disconnect the second / wireless display to continue"
-                    : "Multiple displays active: please disconnect external screens"
-                }
-                status={hardBlock ? "fail" : "warn"}
-              />
+              {!overrideActive && (
+                <CheckLine
+                  label={
+                    hardBlock
+                      ? "Disconnect the second / wireless display to continue"
+                      : "Multiple displays active: please disconnect external screens"
+                  }
+                  status={hardBlock ? "fail" : "warn"}
+                />
+              )}
               {hardBlock && (
                 <Banner
                   status="error"
@@ -162,12 +174,7 @@ export function Stage2_MonitorDetection({
                   description="Disconnect the extra display, then check again. Contact your invigilator if you need help."
                 />
               )}
-              {overrideActive && (
-                <CheckLine
-                  label="Organizer override active: extra display permitted"
-                  status="warn"
-                />
-              )}
+              {overrideActive && permittedLine}
               <Button
                 variant="secondary"
                 label={scanning ? "Checking displays..." : "Check displays again"}
@@ -204,11 +211,15 @@ export function Stage2_MonitorDetection({
           )}
           {scanIndeterminate && !multiDisplay && (
             <>
-              <Banner
-                status="error"
-                title="Could not verify your display setup"
-                description="Run the check again. If it keeps failing, ask your invigilator to review your setup."
-              />
+              {overrideActive ? (
+                permittedLine
+              ) : (
+                <Banner
+                  status="error"
+                  title="Could not verify your display setup"
+                  description="Run the check again. If it keeps failing, ask your invigilator to review your setup."
+                />
+              )}
               <Button
                 variant="secondary"
                 label={scanning ? "Scanning..." : "Re-scan displays"}

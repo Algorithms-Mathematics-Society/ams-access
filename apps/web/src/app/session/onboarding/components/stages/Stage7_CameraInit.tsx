@@ -110,11 +110,26 @@ export function Stage7_CameraInit({
     // forever: the preview simply stopped updating, with no event, no error
     // and no way forward. Now it surfaces as a failure with the retry button
     // the error path already renders.
+    // When it is back, also from another port, the step goes on by itself.
+    let lostIn = 0;
     const unsubscribe = cameraSession.subscribe((status) => {
-      if (!owns() || status !== "lost") return;
-      generationRef.current += 1;
+      const waiting = lostIn !== 0 && lostIn === generationRef.current;
+      if (status === "live" && waiting) {
+        completedRef.current = true;
+        setPhase("checking");
+        setError(null);
+        setRetryKey((key) => key + 1);
+      }
+      if (status !== "lost" || !(owns() || waiting)) return;
+      lostIn = generationRef.current += 1;
       cancelPass();
       setPermissionIssue(false);
+      // The chosen camera takes its place again: nothing is to be done.
+      if (cameraSession.returning()) {
+        setPhase("checking");
+        setError(null);
+        return;
+      }
       setErrorCode("missing");
       setError("The camera was disconnected. Reconnect it and try again.");
       setPhase("fail");
@@ -185,21 +200,46 @@ export function Stage7_CameraInit({
 
   const failureAction = readinessAction(policy, "camera", "failure");
   const stopped = phase === "fail" && failureAction.decision === "block";
-  useWaiverWatch(stopped, ["camera"], onOverridesChanged);
+  useWaiverWatch(stopped, ["camera"], onOverridesChanged, {
+    check: "camera",
+    reason: "camera_unavailable",
+    detail: `camera unavailable (${errorCode.replace("_", " ")})`,
+  });
   // Also when staff permit it during the failure: the way on appears in that block.
   useEffect(() => {
     if (phase === "fail") revealFailure(failureRef.current);
   }, [phase, stopped]);
+  // A camera that was missing is connected now: opened without a click.
+  // Null: no answer from the list. Any camera will do when the chosen one is gone.
+  const cameraListed =
+    cameraDevices.status === "available" ? true : cameraDevices.status === "empty" ? false : null;
+  const wasMissingRef = useRef(false);
+  useEffect(() => {
+    const missing = phase === "fail" && errorCode === "missing";
+    if (missing && cameraListed && wasMissingRef.current) {
+      generationRef.current += 1;
+      completedRef.current = true;
+      setPhase("checking");
+      setError(null);
+      setRetryKey((key) => key + 1);
+    }
+    // No answer from the list changes nothing.
+    if (!missing) wasMissingRef.current = false;
+    else if (cameraListed !== null) wasMissingRef.current = !cameraListed;
+  }, [phase, errorCode, cameraListed]);
   const selectableCameraDevices = cameraDevices.devices.filter((device) => device.deviceId);
   const cameraIdentitiesHidden =
     cameraDevices.status === "available" &&
     cameraDevices.devices.length > 0 &&
     selectableCameraDevices.length === 0;
-  const savedCameraUnavailable = isSavedCameraUnavailable(
-    preferredCamera || null,
-    cameraDevices.status,
-    selectableCameraDevices.map((device) => device.deviceId)
-  );
+  // Another camera may give the picture in its place: then nothing is to be done.
+  const savedCameraUnavailable =
+    phase === "fail" &&
+    isSavedCameraUnavailable(
+      preferredCamera || null,
+      cameraDevices.status,
+      selectableCameraDevices.map((device) => device.deviceId)
+    );
 
   return (
     <VStack gap={5} width="100%">
@@ -349,7 +389,9 @@ export function Stage7_CameraInit({
                 {
                   value: preferredCamera,
                   label:
-                    cameraDevices.status === "unavailable" || cameraDevices.status === "loading"
+                    phase !== "fail" ||
+                    cameraDevices.status === "unavailable" ||
+                    cameraDevices.status === "loading"
                       ? "Saved camera"
                       : "Saved camera unavailable",
                   disabled: savedCameraUnavailable,

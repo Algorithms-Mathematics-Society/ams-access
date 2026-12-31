@@ -26,7 +26,7 @@ function harness(result, platform = "Linux aarch64", native = true) {
     participantToken: () => String(generation),
     authHeaders: () => ({}),
     setTeamEntryMessage: (m) => messages.push(m),
-    setResumeStatus: (m) => messages.push(m),
+    setEntryProblem: (problem) => problem && messages.push(problem.title),
     probeTeamRound: async () => {
       calls.push("probe");
       return typeof result === "function" ? await result() : result;

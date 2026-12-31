@@ -143,7 +143,8 @@ export function parseSupportReceipt(value: string | null): SupportReceipt | null
     )
       return null;
     const message = data.pendingMessage;
-    if (message && (!UUID.test(message.uid) || !bounded(message.body, 1, 4000))) return null;
+    // A text that is too long cannot be sent, and must not take the conversation with it.
+    if (message && (!UUID.test(message.uid) || !bounded(message.body, 1, Infinity))) return null;
     if ((start || participantStart) && message) return null;
     return data;
   } catch {
@@ -206,6 +207,13 @@ export function mergeSupportMessages(
   return [...current, ...incoming.filter((m) => !seen.has(m.uid) && !!seen.add(m.uid))];
 }
 
+/** The server's own sentence in a list of refused fields. The others are of the library behind it. */
+function refusedDetail(detail: unknown): string | null {
+  if (!Array.isArray(detail)) return null;
+  const own = detail.find((one) => one?.type === "value_error" && typeof one.msg === "string");
+  return own ? own.msg.replace(/^Value error, /, "") : null;
+}
+
 export async function supportRequest<T>(
   base: string,
   path: string,
@@ -253,7 +261,7 @@ export async function supportRequest<T>(
             ? data.detail
             : response.status === 429
               ? "Too many requests. Retry later."
-              : "Check your contact details and retry.";
+              : (refusedDetail(data.detail) ?? "Check your contact details and retry.");
       throw new SupportRequestError(
         detail,
         response.status,

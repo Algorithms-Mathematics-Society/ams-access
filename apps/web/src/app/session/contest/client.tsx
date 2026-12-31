@@ -30,6 +30,7 @@ import { FinishReceipt } from "./room/FinishReceipt";
 import { IncidentReport } from "./room/IncidentReport";
 import { LeaveDialog } from "./room/LeaveDialog";
 import { NetworkDialog } from "./room/NetworkDialog";
+import { usePanelReturn } from "./room/use-panel-return";
 import { useSubmissionHistory } from "./room/use-submission-history";
 import { ASSISTANT_MAX_WIDTH, useWorkspaceLayout } from "./room/use-workspace-layout";
 import { KeptDraftNotice } from "./components/KeptDraftNotice";
@@ -81,12 +82,14 @@ import {
   teamPartAccess,
   teamSubmissionBlock,
   finishReviewQuestions,
+  approvalLeftOpen,
   workspaceAlreadyLoaded,
   type WorkspaceIdentity,
 } from "./team-workspace-entry";
 import { clearQueryCache, fetchJson, postJsonKeepalive } from "@/lib/api-client";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { cameraSession, isTrackDelivering } from "@/lib/camera-session";
+import { watchClockAfterSleep } from "@/lib/server-clock-wake";
 import { returnCameraVideo, showCamera, switchCamera, takeCameraVideo } from "@/lib/camera-preview";
 import { startCameraPreview } from "@/lib/camera-readiness";
 import { createPictureWatch } from "@/lib/camera-frame-progress";
@@ -153,6 +156,7 @@ import {
   keptRetryRecord,
   replayDiffers,
   shownOutcome,
+  finishSubmitNote,
   submitMessageStatus,
   type SubmitMessageOutcome,
   replayArmed,
@@ -170,10 +174,9 @@ import {
   isMathLoaded,
   loadMath,
   mathBeforePaper,
-  parseDescription,
+  createStatementMemory,
   splitProblemDescription,
   getAvailableProblemTabs,
-  enhanceSampleBlocks,
   type ProblemSectionKey,
 } from "./components/markdown";
 import { VERDICT_COLORS, VERDICT_BG, VERDICT_BORDER } from "./components/verdict-styles";
@@ -198,7 +201,9 @@ import { finishLockNotice } from "./finish-lock";
 import { escapeReachesPage, watchDialogEscape } from "./escape-ownership";
 import { LockGraceToast, BlockedAppsOverlay } from "./components/BlockedOverlay";
 import { FooterTrustStrip as FooterTrustStripView } from "./components/FooterTrustStrip";
-import { footerCameraStatus } from "./camera-status";
+import { RESUME_SETUP_KEY, scannedCamera } from "../onboarding/resume-setup";
+import { createStandInNote } from "./stand-in-note";
+import { footerCameraStatus, WITHOUT_CAMERA_LABEL } from "./camera-status";
 import { createFocusLeave, type NativeWord } from "./focus-leave";
 import {
   closeSignals,
@@ -225,7 +230,7 @@ import { QuestionRail } from "./components/QuestionRail";
 import { ProblemPane } from "./components/ProblemPane";
 import { EditorPanel, type EditorFile } from "./components/EditorPanel";
 import { TerminalPanel as TerminalPanelView } from "./components/TerminalPanel";
-import { CameraTile as CameraTileView } from "./components/CameraTile";
+import { CameraTile as CameraTileView, cameraTileShown } from "./components/CameraTile";
 import dynamic from "next/dynamic";
 
 // Voice is optional, Windows/Linux desktop media UI. Keep its engine and controls out
@@ -294,12 +299,14 @@ import {
   readSetupHandoff,
 } from "../onboarding/setup-handoff";
 import { getOrCreateDeviceId } from "../onboarding/support";
+import { createAckSender } from "./ack-sender";
 import {
   type Announcement,
   nextToShow,
   readAnnouncements,
   rememberAck,
   shouldFetch,
+  unsentAcks,
 } from "./announcements";
 import { AnnouncementOverlay } from "./components/AnnouncementOverlay";
 import {
@@ -323,6 +330,7 @@ import {
   keepWouldDrop,
   read as readAnswerBuffer,
   readKept as readKeptDraft,
+  sameDraft,
   swapKept as swapKeptDraft,
   write as writeAnswerBuffer,
   type BufferedAnswer,
@@ -358,6 +366,8 @@ import {
 import {
   AUTO_FINISH_AFTER_BELL_MS,
   bellNotice,
+  endReached,
+  endedNotice,
   isBell,
   paperIsOpen,
   type ClockPhase,
@@ -408,6 +418,7 @@ import {
   newCase,
   toWire,
 } from "./custom-cases";
+import { useKeptCases } from "./kept-cases";
 
 const API_URL = resolveApiBase();
 const ACTIVE_SESSION_KEY = STORAGE_KEYS.ACTIVE_SESSION;
@@ -879,7 +890,8 @@ export default function ContestPageClient() {
       ...previous,
       [runQuestionKey]: { ...previous[runQuestionKey], [mode]: snapshot },
     }));
-  const [problemTab, setProblemTab] = useState<ProblemSectionKey>("statement");
+  /** The section that is open in each problem. */
+  const [problemTabs, setProblemTabs] = useState<Record<string, ProblemSectionKey>>({});
   // A sample run and a custom run are two different questions, so they keep
   // two different answers. They used to share one set of slots with `runMode`
   // saying who wrote last, which meant running custom cases destroyed the
@@ -930,18 +942,32 @@ export default function ContestPageClient() {
   const runTimedOut = runSlices[runMode].timedOut;
   // Set when the judge hasn't returned a verdict within the polling window, the
   // submission is still queued (distinct from a hard connection error).
-  // The candidate's own cases, per question. Local only, exactly like the
-  // code itself -- there is no server copy of a draft any more, and a test
-  // case someone typed is no more worth persisting than the code it tests.
+  // The candidate's own cases, per question. Local only: the window keeps them
+  // for when the page loads again, until the exam is finished.
   const [questionCustomCases, setQuestionCustomCases] = useState<Record<string, CustomCase[]>>({});
+  const forgetCases = useKeptCases(sessionId, questionCustomCases, setQuestionCustomCases);
   const [loading, setLoading] = useState(true);
   // What the organizers have told this contest, and which of it this
   // candidate has not yet read. `seenRevision` is the integer the heartbeat
   // carries; the text is fetched only when it moves.
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [ackBusy, setAckBusy] = useState(false);
   const seenRevisionRef = useRef(0);
   const announcementFetchInFlightRef = useRef(false);
+  const markAnnouncement = (uid: string, news: Partial<Announcement>) =>
+    setAnnouncements((prev) => prev.map((row) => (row.uid === uid ? { ...row, ...news } : row)));
+  const sendAck = useStableCallback((uid: string) => acknowledgeAnnouncement(contestId, uid));
+  const unsentHere = useStableCallback(() =>
+    sessionId ? unsentAcks(announcements, localStorage, sessionId) : []
+  );
+  const [ackSender] = useState(() =>
+    createAckSender({
+      send: sendAck,
+      unsent: unsentHere,
+      onStored: (uid) => markAnnouncement(uid, { acknowledged: true }),
+    })
+  );
+  useEffect(() => ackSender.stop, [ackSender]);
+  const resendAcks = ackSender.serverReached;
   // How long entry has been waiting, so the boot screen can say something
   // true about it. Ticks only while `loading` holds, and stops the moment
   // the workspace mounts -- a timer left running behind the contest would
@@ -977,6 +1003,8 @@ export default function ContestPageClient() {
     files: EditorFile[];
     entrypoint?: string;
   } | null>(null);
+  /** What the last key press stored, until that is drawn. */
+  const storedByKeyRef = useRef<typeof latestActiveDraftRef.current>(null);
   const screenDraftRef = useRef<(id: string) => ScreenDraft | null>(() => null);
   // Bumped on a failed save so the debounced autosave effect re-arms and retries
   // even when the candidate has stopped typing (e.g. a transient network blip).
@@ -1150,7 +1178,13 @@ export default function ContestPageClient() {
   // CodeMirror is unsaved code waiting to be lost.
   const [referenceOpen, setReferenceOpen] = useState(false);
   const [statementFoot, setStatementFoot] = useState<HTMLElement | null>(null);
-  const closeReference = useCallback(() => setReferenceOpen(false), []);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const panelReturn = usePanelReturn(referenceOpen || assistantOpen);
+  const { opening: panelOpening, closing: panelClosing } = panelReturn;
+  const closeReference = useCallback(() => {
+    panelClosing();
+    setReferenceOpen(false);
+  }, [panelClosing]);
   // Once the reference has been opened it stays mounted, hidden, for the
   // rest of the session. Unmounting it threw away the book, the page, the
   // search, the result you were on and the scroll position, so every trip
@@ -1161,6 +1195,24 @@ export default function ContestPageClient() {
   useEffect(() => {
     if (referenceOpen) setReferenceMounted(true);
   }, [referenceOpen]);
+  // What it covers takes no keys: they went into code that nobody could see.
+  const referenceCoverRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const cover = referenceCoverRef.current;
+    if (!referenceOpen || !cover) return;
+    const covered = [...(cover.parentElement?.children ?? [])].filter(
+      (part): part is HTMLElement => part instanceof HTMLElement && part !== cover && !part.inert
+    );
+    for (const part of covered) part.inert = true;
+    // Below each other, the parts scroll as one, and the reference lies over their top.
+    const room = cover.closest(".contest-camera-region");
+    const place = room?.scrollTop ?? 0;
+    if (room) room.scrollTop = 0;
+    return () => {
+      for (const part of covered) part.inert = false;
+      if (room) room.scrollTop = place;
+    };
+  }, [referenceOpen, referenceMounted]);
   // Fetched in a quiet moment, so that the first opening shows it at once.
   const paperOnScreen = questions.length > 0;
   useEffect(() => {
@@ -1179,7 +1231,6 @@ export default function ContestPageClient() {
       if (idle) cancelIdleCallback(idle);
     };
   }, [paperOnScreen]);
-  const [assistantOpen, setAssistantOpen] = useState(false);
   // Same for the assistant: its history reloads from the server, but the
   // half-written question did not survive a trip to the editor, and every
   // open refetched the conversation.
@@ -1187,7 +1238,10 @@ export default function ContestPageClient() {
   useEffect(() => {
     if (assistantOpen) setAssistantMounted(true);
   }, [assistantOpen]);
-  const closeAssistant = useCallback(() => setAssistantOpen(false), []);
+  const closeAssistant = useCallback(() => {
+    panelClosing();
+    setAssistantOpen(false);
+  }, [panelClosing]);
   const [lockGraceActive, setLockGraceActive] = useState(false);
   const [lockGraceCountdown, setLockGraceCountdown] = useState(3);
   const [cameraCollapsed, setCameraCollapsed] = useState(true);
@@ -1195,13 +1249,15 @@ export default function ContestPageClient() {
   const toggleCameraPreview = useCallback(() => setCameraCollapsed((collapsed) => !collapsed), []);
   // The reference overlay covers the assistant, so only one is open.
   const toggleReference = useCallback(() => {
+    panelOpening();
     setAssistantOpen(false);
     setReferenceOpen((open) => !open);
-  }, []);
+  }, [panelOpening]);
   const toggleAssistant = useCallback(() => {
+    panelOpening();
     setReferenceOpen(false);
     setAssistantOpen((open) => !open);
-  }, []);
+  }, [panelOpening]);
   const [faceGraceCountdown, setFaceGraceCountdown] = useState(5);
   const [faceGraceActive, setFaceGraceActive] = useState(false);
 
@@ -1704,15 +1760,18 @@ export default function ContestPageClient() {
     if (!button) return;
 
     const sample = (button.nextElementSibling?.textContent ?? "").replace(/\n$/, "");
-    void navigator.clipboard?.writeText(sample).catch(() => {});
     // Mark this sample as an allowed clipboard source so pasting it back into the
     // editor is classified internal (F6), not flagged as an external code dump.
     registerAllowedClipboard(sample);
-    // On the button itself: as room state it would build the statement again.
-    button.textContent = "Copied";
-    window.setTimeout(() => {
-      button.textContent = "Copy";
-    }, 1400);
+    // Only once it is there: a clipboard can refuse. On the button itself: as room
+    // state it would build the statement again.
+    const copied = () => {
+      button.textContent = "Copied";
+      window.setTimeout(() => {
+        button.textContent = "Copy";
+      }, 1400);
+    };
+    void navigator.clipboard?.writeText(sample).then(copied, () => {});
   }, []);
 
   // Monitor faceStatus to trigger face grace period countdown
@@ -2512,6 +2571,8 @@ export default function ContestPageClient() {
   }
 
   function switchQuestion(idx: number) {
+    // From the finish review: the problem is behind an open reference.
+    setReferenceOpen(false);
     // Already open: loading it again would bring back the language it was opened with.
     if (idx === activeQ) return;
     if (questions[activeQ] && sessionId) {
@@ -2614,7 +2675,7 @@ export default function ContestPageClient() {
           ? (latest.entrypoint ?? questionEntrypoints[qId])
           : questionEntrypoints[qId],
     };
-    writeLocalAnswerBuffer();
+    storedByKeyRef.current = writeLocalAnswerBuffer() ? latestActiveDraftRef.current : null;
     setQuestionFiles((prev) => ({
       ...prev,
       [qId]: (prev[qId] ?? []).map((f) =>
@@ -2829,15 +2890,19 @@ export default function ContestPageClient() {
         // Stops when the candidate runs again or switches problem.
         const until = performance.now() + (caught.retryAfterSeconds || 5) * 1000;
         const code = caught.code;
+        let said = "";
         const tick = () => {
           const left = (until - performance.now()) / 1000;
-          if (runVisit !== runVisitRef.current) return clearInterval(timer);
-          if (left <= 0) {
+          if (left <= 0 || runVisit !== runVisitRef.current) {
             clearInterval(timer);
-            patchRun(mode, { error: null });
+            // Only this sentence goes, not what a newer run has said here.
+            setRunSlices((prev) =>
+              prev[mode].error === said ? { ...prev, [mode]: { ...prev[mode], error: null } } : prev
+            );
             return;
           }
-          patchRun(mode, { error: runCooldownMessage(code, left) });
+          said = runCooldownMessage(code, left);
+          patchRun(mode, { error: said });
         };
         const timer = setInterval(tick, 1000);
         tick();
@@ -3414,7 +3479,7 @@ export default function ContestPageClient() {
           if (!(caught instanceof ProctorApiError)) throw caught;
           const refused = caught;
           // See `submitRefusal` for when a key is retired and when it is kept.
-          let refusal = submitRefusal(refused, earlierUnknown);
+          let refusal = submitRefusal(refused, earlierUnknown, endReached(clock, serverNow()));
           // A refused replay: a finished request that made no row.
           if (refusal.resolve) {
             putBack();
@@ -3547,7 +3612,8 @@ export default function ContestPageClient() {
   // candidate inside the locked-down shell. Every step is failure-tolerant.
   async function runExitTeardown(
     preserveSession = false,
-    startedExitPhoto?: Promise<void>
+    startedExitPhoto?: Promise<void>,
+    ended?: string
   ): Promise<boolean> {
     // The sitting ends here, before anything is released: a detector that
     // fires during or after the release must not flag a finished candidate.
@@ -3578,7 +3644,7 @@ export default function ContestPageClient() {
         if (participant)
           localStorage.setItem(
             finishedContestKey(participant, stored.contest_id),
-            JSON.stringify({ id: stored.id, confirmed_at: Date.now() })
+            JSON.stringify({ id: stored.id, confirmed_at: Date.now(), ended })
           );
       }
     } catch {
@@ -3654,6 +3720,7 @@ export default function ContestPageClient() {
     const signOut = () => {
       if (destination === "/login" && !signedOut) {
         endParticipantSession("expired", clearQueryCache);
+        forgetCases(); // also a write that is still waiting
         signedOut = true;
       }
     };
@@ -3786,7 +3853,12 @@ export default function ContestPageClient() {
     // Closed at the end of the contest, or ended by an invigilator: as final
     // as a confirmed finish, with nothing to retry and nothing to resume.
     const { view, settled } = finishReceiptView(receipt);
-    if (settled) setFinishAnswered(true);
+    if (settled) {
+      setFinishAnswered(true);
+      // Nothing is left to leave: the question would lie over the answer.
+      setLeaveConfirm(false);
+      forgetCases();
+    }
     let draftSaved = receipt.draftSaved && unsavedOnDeviceRef.current.length === 0;
     // Over for certain: starter code nobody changed need not stay on this
     // device, nor what the server already holds. Anything else stays (see
@@ -3832,7 +3904,7 @@ export default function ContestPageClient() {
         "The latest draft could not be saved on this device. Previously acknowledged submissions are separate from draft saves."
       );
     try {
-      await runExitTeardown(!settled);
+      await runExitTeardown(!settled, undefined, view);
     } finally {
       // Keep the workspace locked, but allow an explicit bounded finish retry.
       // An unconfirmed request must retain Home's Resume recovery record.
@@ -4120,11 +4192,15 @@ export default function ContestPageClient() {
       // Keep the audio handle reachable by the microphone toggle while the
       // video is lost. Hide the camera stream and invalidate old preview work.
       bindingGeneration += 1;
-      setCameraStream(null);
+      // The chosen camera takes its place again: the tile only waits for it.
+      const returning = cameraSession.returning();
+      if (!returning) setCameraStream(null);
       setCameraVideoReady(false);
       setProctoringOk(false);
       if (retryTimer) clearTimeout(retryTimer);
-      setCameraError("The camera was disconnected. Reconnect it to resume monitoring.");
+      setCameraError(
+        returning ? null : "The camera was disconnected. Reconnect it to resume monitoring."
+      );
       scheduleRetry(() => {
         if (!cancelled) void acquire();
       }, 1500);
@@ -4272,6 +4348,7 @@ export default function ContestPageClient() {
       // drift and is authoritative over local deadline arithmetic.
       setContestPhase(live.phase);
       setClockSynced(true);
+      resendAcks();
 
       // An announcement is waiting. Staggered like the reference refresh
       // below: a thousand clients learning of the same publish within the
@@ -4819,15 +4896,13 @@ export default function ContestPageClient() {
 
   // The computer slept mid-exam (lid closed, power key, menu). The desktop
   // side records it for staff and sends it once the network is back; it is no
-  // request for help. The page only needs the right time again.
+  // request for help. The page only needs the right time again: at once, and
+  // also on Linux, where nobody tells it about the sleep.
   useEffect(() => {
     if (!sessionId) return;
     type Payload = { slept_secs?: number };
-    const unlisten = listen<{ kind: string; payload?: Payload }>("lockdown-event", (event) => {
+    const tellStaff = (event: { kind: string; payload?: Payload }) => {
       if (sittingOverRef.current || event?.kind !== "system_woke") return;
-      // performance.now() can pause during Mac sleep. Refresh the server
-      // anchor immediately through the existing single-flight heartbeat.
-      retryBeatRef.current?.();
       // What the desktop side recorded stays there: the page tells it instead.
       if (!nativeStreamArmed(sessionId))
         staffEvents.single(
@@ -4836,8 +4911,18 @@ export default function ContestPageClient() {
           `The computer was asleep for ${event.payload?.slept_secs ?? 0}s during the exam.`,
           { seconds: event.payload?.slept_secs }
         );
-    }).catch(() => () => {});
-    return () => void unlisten.then((stop) => stop()).catch(() => {});
+    };
+    return watchClockAfterSleep(
+      // The single-flight heartbeat, which repeats itself when it fails.
+      async () => {
+        if (!sittingOverRef.current) retryBeatRef.current();
+      },
+      (woke) =>
+        listen<{ kind: string; payload?: Payload }>("lockdown-event", (event) => {
+          tellStaff(event);
+          woke(event);
+        })
+    );
   }, [sessionId]);
 
   // A camera-less advisory entry must leave evidence rather than creating a
@@ -4854,6 +4939,24 @@ export default function ContestPageClient() {
     }, PRESENCE_SAMPLE_MS);
     return () => clearInterval(id);
   }, [cameraError, cameraStream, contestId, sessionId]);
+
+  // The same while another camera gives the picture in place of the chosen one.
+  const standInRef = useRef<ReturnType<typeof createStandInNote> | null>(null);
+  useEffect(() => {
+    if (!sessionId) return;
+    const note = createStandInNote({
+      staff: staffEvents,
+      contestId,
+      standIn: () => cameraSession.standIn(),
+      scanned: () => scannedCamera(ownStorage()?.getItem(RESUME_SETUP_KEY) ?? null, sessionId),
+    });
+    standInRef.current = note;
+    const id = setInterval(() => {
+      // Without any picture the loop above tells it.
+      if (!sittingOverRef.current && cameraSession.status() === "live") note.look();
+    }, PRESENCE_SAMPLE_MS);
+    return () => clearInterval(id);
+  }, [contestId, sessionId]);
 
   const faceHoldRef = useRef<DetectorHold<PresenceDetector> | null>(null);
   faceHoldRef.current ??= createDetectorHold(loadPresenceDetector, letGo);
@@ -5060,6 +5163,8 @@ export default function ContestPageClient() {
     async function tick() {
       if (cancelled) return;
       try {
+        // The chosen camera takes its place again: the next look is at that one.
+        if (cameraSession.returning()) return;
         if (!cameraEnabledRef.current) {
           // The candidate may switch the camera off. Staff read once that no
           // look was possible, so that the timeline has no silent gap.
@@ -5071,7 +5176,7 @@ export default function ContestPageClient() {
           if (!sittingOverRef.current) {
             const live = isTrackDelivering(cameraStream?.getVideoTracks()[0]);
             const answers = live && isVideoRendering(video) && picturesCome(video);
-            if (answers) staffEvents.good("camera");
+            if (answers) staffEvents.good("camera", standInRef.current?.gone());
             else staffEvents.bad("camera", "stopped_answering");
           }
           // Side by side: the face check keeps its rhythm on a slow computer,
@@ -5657,10 +5762,12 @@ export default function ContestPageClient() {
   }
 
   // The local buffer is the only persistence. Written on every change rather
-  // than debounced: a localStorage write costs nothing, and the debounce only
-  // ever existed to rate-limit the network call that no longer happens.
+  // than debounced: the debounce only ever existed to rate-limit the network
+  // call that no longer happens. A key press has stored its text already.
   useEffect(() => {
-    if (sessionId && currentQId) writeLocalAnswerBuffer();
+    const stored = sameDraft(storedByKeyRef.current, latestActiveDraftRef.current);
+    storedByKeyRef.current = null;
+    if (sessionId && currentQId && !stored) writeLocalAnswerBuffer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     questionFiles,
@@ -5680,6 +5787,11 @@ export default function ContestPageClient() {
     () => getAvailableProblemTabs(problemSections),
     [problemSections]
   );
+  const problemTab = problemTabs[currentQId] ?? "statement";
+  const setProblemTab = useCallback(
+    (tab: ProblemSectionKey) => setProblemTabs((tabs) => ({ ...tabs, [currentQId]: tab })),
+    [currentQId]
+  );
   const activeProblemTab = availableProblemTabs.includes(problemTab) ? problemTab : "statement";
   // Loaded as soon as the page is there, long before there is a paper. If that
   // failed, the next problem tries again.
@@ -5695,9 +5807,12 @@ export default function ContestPageClient() {
     };
   }, [mathReady, activeQ]);
   const problemImages = lateImages[currentQId] ?? currentQuestion?.cxxprobe?.assets;
-  const parsedProblemHtml = useMemo(
+  // For this paper only: another one, or none after signing out, starts empty.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
+  const statementHtml = useMemo(() => createStatementMemory(), [questions]);
+  const problemBodyHtml = useMemo(
     () =>
-      parseDescription(
+      statementHtml(
         problemSections[activeProblemTab] || currentDescriptionMd,
         currentQuestion?.cxxprobe
           ? {
@@ -5709,6 +5824,7 @@ export default function ContestPageClient() {
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- drawn again with the formulas
     [
+      statementHtml,
       activeProblemTab,
       currentDescriptionMd,
       currentQuestion,
@@ -5716,10 +5832,6 @@ export default function ContestPageClient() {
       mathReady,
       problemImages,
     ]
-  );
-  const problemBodyHtml = useMemo(
-    () => enhanceSampleBlocks(parsedProblemHtml),
-    [parsedProblemHtml]
   );
   const editorContest = useMemo(
     () =>
@@ -5762,9 +5874,7 @@ export default function ContestPageClient() {
     bellRung || Boolean(sessionEnded) || timeUpState !== "idle" || sessionReopen !== "idle";
 
   const judgingUnavailableReason = sessionEnded
-    ? sessionEnded === "terminated"
-      ? "An invigilator ended this session."
-      : "This session has already been submitted."
+    ? endedNotice(sessionEnded, bellRung)
     : sessionReopen !== "idle"
       ? reopenNotice(sessionReopen, unsavedOnDevice.length === 0)
       : bellRung
@@ -6165,17 +6275,10 @@ export default function ContestPageClient() {
   const remainingQuestionCount = Math.max(questions.length - attemptedQuestionCount, 0);
   useEffect(() => {
     if (!availableProblemTabs.includes(problemTab)) setProblemTab("statement");
-  }, [activeQ, availableProblemTabs, problemTab]);
+  }, [activeQ, availableProblemTabs, problemTab, setProblemTab]);
 
   // A camera that hangs still has its stream and its last picture.
   const cameraHealthy = Boolean(cameraStream && cameraVideoReady && !cameraError) && !cameraFailed;
-  const cameraStatusLabel = !cameraEnabled
-    ? "Camera off"
-    : cameraHealthy
-      ? "Camera active"
-      : cameraError || cameraFailed
-        ? "Camera issue"
-        : "Camera starting";
   // Driven by the five-second BlazeFace sample, not only by the older
   // faceStatus path -- that one needs its own detector to report "away" and
   // then a five-second grace on top, which is why an empty chair sat there
@@ -6188,7 +6291,18 @@ export default function ContestPageClient() {
   // Nothing about the camera to somebody whom staff permitted without one: they
   // read once that it is permitted.
   const withoutCamera = cameraWaived && !cameraHealthy;
+  // Not while a camera still opens: one that works is shown as one.
+  const cameraNotNeeded = withoutCamera && (!cameraEnabled || cameraFailed || cameraError !== null);
   const cameraWatched = cameraEnabled && !withoutCamera;
+  const cameraStatusLabel = cameraNotNeeded
+    ? WITHOUT_CAMERA_LABEL
+    : !cameraEnabled
+      ? "Camera off"
+      : cameraHealthy
+        ? "Camera active"
+        : cameraError || cameraFailed
+          ? "Camera issue"
+          : "Camera starting";
   const presenceWarning = cameraWatched && presenceStatus !== "presence_ok";
   // Framing shares the same banner. It lived inside the camera tile, where
   // it overlapped the buttons and truncated mid-word -- a thumbnail in the
@@ -6276,19 +6390,15 @@ export default function ContestPageClient() {
 
   const acknowledgeCurrent = useCallback(() => {
     if (!pendingAnnouncement || !sessionId) return;
-    setAckBusy(true);
     // Recorded locally first. The server is the authority, but a candidate
     // who acknowledged must not be shown the same postponement again while
-    // the request is still in flight or if it fails outright.
-    rememberAck(localStorage, sessionId, pendingAnnouncement.uid);
+    // the request is still in flight or if it fails outright. Nor does the next
+    // announcement wait for it: it covers the whole room.
     const uid = pendingAnnouncement.uid;
-    void acknowledgeAnnouncement(contestId, uid).finally(() => {
-      setAckBusy(false);
-      setAnnouncements((prev) =>
-        prev.map((row) => (row.uid === uid ? { ...row, acknowledged: true } : row))
-      );
-    });
-  }, [pendingAnnouncement, sessionId, contestId]);
+    rememberAck(localStorage, sessionId, uid);
+    markAnnouncement(uid, { readHere: true });
+    ackSender.read(uid);
+  }, [pendingAnnouncement, sessionId, ackSender]);
 
   // Ranks with the lock violation: both are mandatory, and an announcement
   // that a lower-priority dialog could cover is an announcement missed.
@@ -6308,7 +6418,9 @@ export default function ContestPageClient() {
   const networkDialogRef = useFocusTrap<HTMLDialogElement>(networkOverlayActive && !leaveConfirm);
 
   const lockViolationDialogRef = useFocusTrap<HTMLDivElement>(
-    lockGraceActive && lockGraceCountdown === 0 && timeUpState === "idle" && !leaveConfirm
+    lockGraceActive && lockGraceCountdown === 0 && timeUpState === "idle" && !leaveConfirm,
+    undefined,
+    "window"
   );
   // No focus trap: the candidate is still typing, and this must not take
   // the keyboard away to tell them to look up.
@@ -6351,10 +6463,18 @@ export default function ContestPageClient() {
   const finishReceiptDialogRef = useFocusTrap<HTMLDivElement>(
     timeUpState !== "idle" && !leaveConfirm
   );
+  // After the trap, which takes the first button: an Enter that is still held from
+  // "Finish and exit" must not press it.
+  useEffect(() => {
+    if (timeUpState === "submitting" && !leaveConfirm)
+      finishReceiptDialogRef.current?.focus({ preventScroll: true });
+  }, [timeUpState, leaveConfirm, finishReceiptDialogRef]);
   // No dismissal callback: Escape must not close an announcement. The only
   // way out is the acknowledgement, which is the record staff rely on.
   const announcementDialogRef = useFocusTrap<HTMLDivElement>(
-    announcementActive && timeUpState === "idle"
+    announcementActive && timeUpState === "idle",
+    undefined,
+    "window"
   );
   useEffect(() => {
     if (
@@ -6386,9 +6506,16 @@ export default function ContestPageClient() {
   const checkRunAgain = useStableCallback(recheckRun);
   const jump = useStableCallback(jumpToCompilerError);
   const finishNow = useStableCallback(handleSubmitConfirmed);
-  const focusEditor = useStableCallback(toggleEditorFocus);
+  // These lead to a part of the room, and an open reference covers all of it.
+  const focusEditor = useStableCallback(() => {
+    setReferenceOpen(false);
+    toggleEditorFocus();
+  });
   const resetLayout = useStableCallback(resetWorkspaceLayout);
-  const navigate = useStableCallback(navigateWorkspace);
+  const navigate = useStableCallback((region: Parameters<typeof navigateWorkspace>[0]) => {
+    setReferenceOpen(false);
+    navigateWorkspace(region);
+  });
   const workspaceControls = useMemo(
     () => (
       <>
@@ -6439,8 +6566,22 @@ export default function ContestPageClient() {
         bestScore: bestScores[q.id]
           ? outOf(bestScores[q.id]!.score, questions.find((x) => x.id === q.id)?.points)
           : undefined,
+        failedSubmit: finishSubmitNote(
+          problemLetter(q, q.order_index),
+          submissionErrors[`${sessionId ?? ""}:${q.id}`]?.outcome,
+          !editorLocked
+        ),
       })),
-    [questions, inTeamWorkspace, lobbyState, submissionsByQuestion, bestScores]
+    [
+      questions,
+      inTeamWorkspace,
+      lobbyState,
+      submissionsByQuestion,
+      bestScores,
+      submissionErrors,
+      sessionId,
+      editorLocked,
+    ]
   );
 
   const canEnterTeamPart =
@@ -6460,6 +6601,7 @@ export default function ContestPageClient() {
       <ContestLoadErrorScreen
         loadError={loadError}
         router={router}
+        leaving={{ restore: restoreStatus }}
         onRetry={() => void redirectAfterRelease(pendingRedirect)}
         exitTo={pendingRedirect.startsWith("/session/") ? "/home" : pendingRedirect}
       />
@@ -6504,6 +6646,7 @@ export default function ContestPageClient() {
       cameraCollapsed={cameraCollapsed}
       cameraHealthy={cameraHealthy}
       cameraEnabled={cameraEnabled}
+      cameraNotNeeded={cameraNotNeeded}
       micEnabled={micEnabled}
       micUnavailable={micUnavailable}
       handleToggleMedia={toggleMedia}
@@ -6579,7 +6722,6 @@ export default function ContestPageClient() {
     <AnnouncementOverlay
       announcement={pendingAnnouncement}
       onAcknowledge={acknowledgeCurrent}
-      busy={ackBusy}
       dialogRef={announcementDialogRef}
     />
   );
@@ -6694,6 +6836,7 @@ export default function ContestPageClient() {
             timeUpState={timeUpState}
             finishHistoryStatus={submissionHistoryStatus}
             finishQuestions={finishQuestions}
+            finishTeamNote={approvalLeftOpen(inTeamWorkspace ? lobbyState : null)}
             finishDraftStatus={
               unsavedOnDevice.length
                 ? `Not saved on this device: ${questions
@@ -6741,6 +6884,19 @@ export default function ContestPageClient() {
           gap={0}
           className="contest-camera-region"
           data-team-lobby={renderTeamLobby ? "true" : undefined}
+          data-reference-open={referenceOpen ? "true" : undefined}
+          data-camera-shown={
+            cameraTileShown({
+              inLobby: renderTeamLobby,
+              teamVoice: desktopTeamRoom && lobbyState.status !== "solo",
+              cameraStream,
+              cameraError,
+              sidebarCollapsed,
+              cameraCollapsed,
+            })
+              ? "true"
+              : undefined
+          }
           style={{ flex: 1, minHeight: 0, minWidth: 0, position: "relative", overflow: "hidden" }}
         >
           {renderTeamLobby ? (
@@ -6793,6 +6949,7 @@ export default function ContestPageClient() {
               <HStack
                 gap={0}
                 className="contest-body"
+                onBlurCapture={panelReturn.onBlurCapture}
                 data-editor-focus={editorFocused ? "true" : "false"}
                 align="stretch"
                 style={{
@@ -6877,7 +7034,8 @@ export default function ContestPageClient() {
                   style={{
                     flex: 1,
                     minHeight: 0,
-                    minWidth: 0,
+                    // The panels beside it give way: the code, Run and Submit stay in sight.
+                    minWidth: "calc(var(--spacing-10) * 8)",
                     background: "var(--color-background-body)",
                   }}
                 >
@@ -7107,7 +7265,9 @@ export default function ContestPageClient() {
                 </VStack>
                 {referenceMounted && (
                   <VStack
+                    ref={referenceCoverRef}
                     gap={0}
+                    className="contest-reference-cover"
                     style={{
                       position: "absolute",
                       inset: 0,
@@ -7143,9 +7303,14 @@ export default function ContestPageClient() {
         />
         {!renderTeamLobby && (
           <FooterTrustStrip
-            proctoringOk={proctoringOk}
+            proctoringOk={proctoringOk || (cameraNotNeeded && blockedApps.length === 0)}
             footerStatusDot={footerStatusDot}
-            cameraStatus={footerCameraStatus(cameraEnabled, cameraHealthy, cameraError)}
+            cameraStatus={footerCameraStatus(
+              cameraEnabled,
+              cameraHealthy,
+              cameraError,
+              cameraNotNeeded
+            )}
             online={browserOnline && connection === "online"}
             saveIndicator={saveIndicator}
             draftStatusLabel={activeDraftStatus.label}

@@ -184,11 +184,30 @@ test("recovery rejects malformed UUIDs, incomplete pending forms and conflicting
     { access: { ...access, uid: "-".repeat(36) } },
     { access, pendingMessage: { uid: "not-a-uuid", body: "hello" } },
     { access, pendingMessage: { uid: access.uid, body: " " } },
-    { access, pendingMessage: { uid: access.uid, body: "x".repeat(4001) } },
     { access, pendingStart: { ...start, phone: undefined } },
     { access, pendingStart: { ...start, category: "UNKNOWN" } },
     { access, pendingStart: { ...start, body: " " } },
     { access, pendingStart: start, pendingMessage: { uid: access.uid, body: "hello" } },
   ];
   for (const receipt of invalid) assert.equal(parseSupportReceipt(JSON.stringify(receipt)), null);
+  // Not malformed: a text the student has to shorten. The conversation stays readable.
+  const long = { access, pendingMessage: { uid: access.uid, body: "x".repeat(4001) } };
+  assert.deepEqual(parseSupportReceipt(JSON.stringify(long)), long);
+});
+
+test("a refusal of the server says which detail it does not take", async (t) => {
+  const answer = async (detail) => {
+    t.mock.method(globalThis, "fetch", async () => Response.json({ detail }, { status: 422 }));
+    return supportRequest("https://example.test", "/support/issues", undefined, {}).then(
+      () => assert.fail("it was refused"),
+      (error) => [error.status, error.message]
+    );
+  };
+  const own = { type: "value_error", msg: "Value error, Enter a valid phone number" };
+  const rule = { type: "string_too_short", msg: "String should have at least 5 characters" };
+  assert.deepEqual(await answer([own]), [422, "Enter a valid phone number"]);
+  assert.deepEqual(await answer([rule, own]), [422, "Enter a valid phone number"]);
+  // The words of the library behind it are not for a student.
+  for (const detail of [[rule], [], [null], undefined])
+    assert.deepEqual(await answer(detail), [422, "Check your contact details and retry."]);
 });

@@ -1,3 +1,5 @@
+import { otherCamera } from "../../../lib/camera-replacement.ts";
+
 /** Wait for permission without leaving a rejected side-promise or a late stream running. */
 export function getUserMediaWithTimeout(
   constraints: MediaStreamConstraints,
@@ -125,35 +127,48 @@ export async function testedMicrophoneGone(): Promise<boolean> {
   return microphones.every((device) => device[key] && device[key] !== value);
 }
 
-type MediaAvailability = { cameraAvailable: boolean; microphoneAvailable: boolean | null };
+type MediaAvailability = {
+  cameraAvailable: boolean;
+  microphoneAvailable: boolean | null;
+  /** The computer has no camera at all, as opposed to one that cannot be opened. */
+  cameraMissing?: true;
+};
 let availabilityInFlight: { deviceId: string | null; result: Promise<MediaAvailability> } | null =
   null;
 
 /** Share overlapping baseline/preflight probes; never cache a finished hardware check. */
 export function getBrowserMediaAvailability(
-  /** The camera chosen in Settings, which setup opens and no other. */
+  /** The camera chosen in Settings, which setup opens as long as it is there. */
   deviceId: string | null = null
 ): Promise<MediaAvailability> {
   if (availabilityInFlight?.deviceId === deviceId) return availabilityInFlight.result;
   // Only camera is checked here. Microphone permission belongs to its explicit
   // onboarding step (or the user-initiated Settings test). Allow
   // 30s for the candidate to answer. Release each successful stream immediately.
-  const probe = async (constraints: MediaStreamConstraints) => {
+  const probe = async (constraints: MediaStreamConstraints): Promise<MediaAvailability> => {
     try {
-      const stream = await getUserMediaWithTimeout(constraints, 30_000);
+      const stream = await getUserMediaWithTimeout(constraints, 30_000).catch(async (error) => {
+        // As in setup, which opens another camera when the chosen one is gone.
+        const chosen = deviceId && { id: deviceId, name: null };
+        if (!chosen || !(await otherCamera(navigator.mediaDevices, chosen, error))) throw error;
+        return getUserMediaWithTimeout({ video: true }, 30_000);
+      });
       stream.getTracks().forEach((track) => track.stop());
-      return true;
-    } catch {
-      return false;
+      return { cameraAvailable: true, microphoneAvailable: null };
+    } catch (error) {
+      const missing = (error as { name?: string } | null)?.name === "NotFoundError";
+      return {
+        cameraAvailable: false,
+        microphoneAvailable: null,
+        ...(missing && { cameraMissing: true as const }),
+      };
     }
   };
   const request = {
     deviceId,
-    result: probe({ video: deviceId ? { deviceId: { exact: deviceId } } : true })
-      .then((cameraAvailable) => ({ cameraAvailable, microphoneAvailable: null }))
-      .finally(() => {
-        if (availabilityInFlight === request) availabilityInFlight = null;
-      }),
+    result: probe({ video: deviceId ? { deviceId: { exact: deviceId } } : true }).finally(() => {
+      if (availabilityInFlight === request) availabilityInFlight = null;
+    }),
   };
   availabilityInFlight = request;
   return request.result;

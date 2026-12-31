@@ -143,6 +143,13 @@ function harness({
           },
         };
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
+      if (name === "react-dom")
+        return {
+          flushSync(change) {
+            change();
+            h.render();
+          },
+        };
       if (name.endsWith("api-base")) return { resolveApiBase: () => "https://example.test" };
       if (name.endsWith("proctor-api"))
         return {
@@ -867,4 +874,121 @@ test("the topic follows the last failure", () => {
   assert.equal(loginHelp.loginHelpError(null, true, 503), "Sign-in failed with status 503.");
   assert.match(loginHelp.loginHelpError("host · TIMEOUT", true, 0), /TIMEOUT/);
   assert.match(loginHelp.loginHelpError(null, true, "503 secret"), /did not complete/);
+});
+
+/** What the open message field answers when the browser checks the form. */
+function complaint(h) {
+  let says;
+  h.all("TextArea")[0].props.ref({ setCustomValidity: (text) => (says = text) });
+  return says;
+}
+
+test("a message in an open conversation has the limit of the first one", async () => {
+  const h = harness({ stored: { access: ACCESS } });
+  await active(h, [message()]);
+  h.field("Message", "x".repeat(4001));
+  assert.equal(complaint(h), "Please shorten this to 4000 characters.");
+  h.field("Message", "x".repeat(4000));
+  assert.equal(complaint(h), "");
+  h.unmount();
+});
+
+test("a conversation saved with a message that is too long can still be read", async () => {
+  const pendingMessage = { uid: MESSAGE_UID, body: "x".repeat(4001) };
+  const h = harness({ stored: { access: ACCESS, pendingMessage } });
+  await active(h, [message()]);
+  assert.match(h.text(), /I can help/);
+  assert.equal(h.all("TextArea")[0].props.value.length, 4001);
+  h.unmount();
+});
+
+const refusal = (status, text = "Enter a valid phone number") =>
+  Object.assign(new Error(text), { status });
+const shut = (h) => [...h.all("TextInput"), ...h.all("TextArea")].filter((n) => n.props.isDisabled);
+const labels = (h) => h.all("Button").map((n) => n.props.label);
+
+test("details the server refuses can be corrected at once, and go out as a new request", async () => {
+  const h = harness();
+  contact(h);
+  h.send();
+  h.context.crypto.randomUUID = () => NEXT_MESSAGE_UID;
+  h.requests[0].reject(refusal(422));
+  await flush();
+  h.render();
+  assert.match(h.text(), /Enter a valid phone number/);
+  assert.doesNotMatch(h.text(), /awaiting confirmation/);
+  assert.equal(shut(h).length, 0);
+  assert.ok(labels(h).includes("Send request"));
+  assert.equal(h.storage.has(GUEST_STORAGE_KEY), false);
+  assert.equal(h.all("TextArea")[0].props.value.trim(), "The password is rejected.");
+  h.field("Phone number", "9999999999");
+  h.send();
+  assert.equal(h.requests[1].body.uid, NEXT_MESSAGE_UID);
+  assert.equal(h.requests[1].body.phone, "9999999999");
+  h.unmount();
+});
+
+test("without a clear refusal the same request is kept and sent again", async () => {
+  for (const error of [new Error("Connection interrupted"), refusal(409), refusal(503)]) {
+    const h = harness();
+    contact(h);
+    h.send();
+    h.context.crypto.randomUUID = () => NEXT_MESSAGE_UID;
+    h.requests[0].reject(error);
+    await flush();
+    h.render();
+    assert.equal(shut(h).length, 4);
+    h.send();
+    assert.equal(h.requests[1].body.uid, MESSAGE_UID);
+    h.unmount();
+  }
+});
+
+test("a refused first message and a refused later one both open their field again", async () => {
+  const first = harness({ kind: "OTHER" });
+  contact(first);
+  first.send();
+  first.requests[0].reject(refusal(422));
+  await flush();
+  first.render();
+  assert.equal(shut(first).length, 0);
+  assert.equal(first.storage.has(SUPPORT_STORAGE_KEY), false);
+  assert.equal(first.all("TextArea")[0].props.value, "The password is rejected.");
+  first.unmount();
+
+  const pendingMessage = { uid: MESSAGE_UID, body: "x".repeat(4001) };
+  const later = harness({ stored: { access: ACCESS, pendingMessage } });
+  await active(later, [message()]);
+  later.send();
+  later.requests.at(-1).reject(refusal(422));
+  await flush();
+  later.render();
+  assert.equal(shut(later).length, 0);
+  assert.equal(later.receipt().pendingMessage, undefined);
+  assert.equal(later.receipt().access.uid, ACCESS.uid);
+  assert.equal(later.all("TextArea")[0].props.value.length, 4001);
+  assert.match(later.text(), /I can help/);
+  later.unmount();
+});
+
+test("a first message of spaces only is an empty field, not a request", () => {
+  for (const kind of ["OTHER", "LOGIN"]) {
+    const h = harness({ kind });
+    contact(h);
+    h.field(kind === "OTHER" ? "Message" : "Your issue", "  \n ");
+    // What the field holds when the browser checks it.
+    let checked;
+    h.all("form")[0].props.onSubmit({
+      preventDefault() {},
+      currentTarget: {
+        reportValidity: () => {
+          checked = h.all("TextArea")[0].props.value;
+          return checked !== "";
+        },
+      },
+    });
+    assert.equal(checked, "");
+    assert.equal(h.requests.length, 0);
+    h.unmount();
+  }
 });

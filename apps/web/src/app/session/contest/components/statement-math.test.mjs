@@ -14,6 +14,16 @@ const js = ts.transpileModule(readFileSync(new URL("./markdown.ts", import.meta.
 let mod;
 globalThis.window ??= globalThis;
 let sanitized = [];
+/** What the sanitiser is asked to do with each element, now and at the last cleaning. */
+let hooks = [];
+let lastHooks = [];
+/** What the sanitiser gives back; a test can make it take something out. */
+let cleans = (html) => html;
+const sanitiser = {
+  sanitize: (html) => ((lastHooks = [...hooks]), sanitized.push(html), cleans(html)),
+  addHook: (at, hook) => hooks.push([at, hook]),
+  removeHook: (at, hook) => (hooks = hooks.filter((it) => it[0] !== at || it[1] !== hook)),
+};
 let katexLoads = 0;
 /** What `import("katex")` does; a test can make it fail or wait. */
 let katexFile = () => ({ __esModule: true, default: require("katex") });
@@ -21,8 +31,7 @@ let katexFile = () => ({ __esModule: true, default: require("katex") });
 function open() {
   mod = { exports: {} };
   new Function("require", "exports", js)((name) => {
-    if (name === "dompurify")
-      return { __esModule: true, default: { sanitize: (html) => (sanitized.push(html), html) } };
+    if (name === "dompurify") return { __esModule: true, default: sanitiser };
     if (name === "katex") {
       katexLoads++;
       return katexFile();
@@ -32,7 +41,7 @@ function open() {
   }, mod.exports);
   return mod.exports;
 }
-const { enhanceSampleBlocks, parseDescription, loadMath } = open();
+const { createStatementMemory, enhanceSampleBlocks, parseDescription, loadMath } = open();
 await loadMath();
 
 /** The HTML with every formula written as [its letters and digits]. */
@@ -129,6 +138,26 @@ test("the sanitiser is the last step, after formulas, code and Copy buttons", ()
   assert.match(samples, /<button[^>]*>Copy<\/button><pre><code>1<\/code><\/pre>/);
 });
 
+// With the real sanitiser: scripts/statement-html-verify.mjs.
+test("the last cleaning keeps the drawing of a root, and no other drawing", () => {
+  const html = enhanceSampleBlocks(parseDescription("$x \\le \\sqrt{n}$"));
+  const [root] = /<svg[\s\S]*?<\/svg>/.exec(html);
+  assert.match(root, /<path d="M/);
+  const [[at, look]] = lastHooks;
+  assert.equal(at, "uponSanitizeElement");
+  const stays = (outerHTML, localName = "svg") => {
+    let there = true;
+    look({ localName, outerHTML, remove: () => (there = false) });
+    return there;
+  };
+  assert.ok(stays(root));
+  assert.ok(stays("<p></p>", "p"));
+  assert.ok(!stays('<svg><path d="M0 0h9"></path></svg>'));
+  assert.ok(!stays(root.replace("<svg", '<svg onload="ran()"')));
+  // Other pages use the same sanitiser.
+  assert.deepEqual(hooks, []);
+});
+
 test("an attribute has what the author wrote, and no element", () => {
   assert.equal(
     parseDescription("![at \\$5 for `x` or $a < b$](a.png)"),
@@ -193,4 +222,82 @@ test("a library that never answers holds the paper for a moment only", async () 
   assert.ok(performance.now() - started < 5_000);
   assert.equal(page.isMathLoaded(), false);
   katexFile = good;
+});
+
+/** How often the sanitiser runs meanwhile, and what comes out. */
+const counted = (work) => {
+  sanitized = [];
+  const html = work();
+  return [sanitized.length, html];
+};
+const A = "Given $n$ and `x`.\n\n```\n1 2\n```";
+const pictures = (url) => ({
+  statementPath: "a/statement.md",
+  assets: [{ path: "a/one.png", object_url: url }],
+});
+
+test("a problem that was open before comes back without being built again", () => {
+  const html = createStatementMemory();
+  const [built, first] = counted(() => html(A));
+  assert.ok(built > 0);
+  assert.equal(first, enhanceSampleBlocks(parseDescription(A)), "what the page got before");
+  html("Another problem");
+  assert.deepEqual(
+    counted(() => html(A)),
+    [0, first]
+  );
+});
+
+test("what is remembered went through the sanitiser, all of it", () => {
+  cleans = (html) => html.replace(/ onerror="[^"]*"/g, "");
+  try {
+    const html = createStatementMemory();
+    const first = html('<b onerror="x()">n</b>');
+    assert.match(first, /<b>n<\/b>/);
+    assert.equal(html('<b onerror="x()">n</b>'), first);
+    assert.equal(sanitized.map(cleans).at(-1), first, "the last cleaning made it");
+  } finally {
+    cleans = (html) => html;
+  }
+});
+
+test("whatever changes the page builds the statement anew", (t) => {
+  // No picture in this statement, so an empty search is all it needs.
+  const content = { querySelectorAll: () => [] };
+  globalThis.document = { createElement: () => ({ innerHTML: "", content }) };
+  t.after(() => delete globalThis.document);
+  const html = createStatementMemory();
+  const again = (...input) => counted(() => html(...input))[0] > 0;
+  html(A);
+  assert.ok(again(`${A} Corrected.`), "a corrected statement");
+  assert.ok(again(A, undefined, { latexCode: true }), "code from LaTeX");
+  assert.ok(again(A, { statementPath: "a/statement.md", assets: [] }), "a problem with pictures");
+  assert.ok(again(A, pictures("blob:1")), "a picture that came late");
+  assert.ok(again(A, pictures("blob:2")), "the same picture at another address");
+  assert.ok(again(A, { ...pictures("blob:2"), statementPath: "b/statement.md" }), "its folder");
+  for (const input of [[A], [A, pictures("blob:1")], [A, undefined, { latexCode: true }]])
+    assert.ok(!again(...input));
+});
+
+test("a statement from before the formulas came is drawn again with them", async () => {
+  const page = open();
+  const html = page.createStatementMemory();
+  assert.match(html("$n$"), /<code>n<\/code>/);
+  await page.loadMath();
+  assert.match(html("$n$"), /class="katex/);
+});
+
+test("the memory has a limit: what was not open for longest goes first", () => {
+  const long = (letter) => letter.repeat(1_000);
+  const html = createStatementMemory(5_000);
+  for (const letter of ["a", "b"]) html(long(letter));
+  const built = (letter) => counted(() => html(long(letter)))[0] > 0;
+  assert.ok(!built("a"));
+  assert.ok(built("c"));
+  assert.ok(!built("a"), "it was open just now");
+  assert.ok(built("b"));
+  const huge = "h".repeat(9_000);
+  html(huge);
+  assert.ok(counted(() => html(huge))[0] > 0, "too long to keep");
+  assert.ok(!built("b"), "and it pushes nothing out");
 });

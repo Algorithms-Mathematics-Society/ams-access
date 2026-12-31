@@ -105,6 +105,9 @@ function harness() {
       selected = value;
     },
     setHasUnsavedChanges() {},
+    setReferenceOpen: (value) => {
+      context.referenceOpen = value;
+    },
     loadQuestion() {},
     selectedLanguage: "C++17",
     setSubmitError() {},
@@ -163,6 +166,7 @@ test("switching questions during Run POST preserves its queued status and result
   await flush();
   assert.equal(h.posts.length, 1);
   h.render().switchQuestion(1);
+  assert.equal(h.context.referenceOpen, false, "the chosen problem is not behind the reference");
   await h.render().triggerRun();
   assert.equal(h.posts.length, 1, "navigation must not open a duplicate Run window");
   h.posts[0].resolve({ uid: "run-A" });

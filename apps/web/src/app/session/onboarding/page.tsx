@@ -70,12 +70,15 @@ import { exitToHome } from "@/lib/exit-to-home";
 import { releaseDeviceControls } from "@/lib/release-device-controls";
 import { hasPendingFullscreenWork } from "./components/stages/fullscreen-lifecycle";
 import { contestPolicy, effectiveReadinessPolicy } from "./effective-policy";
+import { clockMayBeWrong, readinessAction } from "./readiness-action";
 import {
   readinessBlockKinds,
   readinessBlockMessage,
   readinessErrorText,
 } from "./components/labels";
 import { engageNetworkProtection } from "./entry-network";
+import { forgetStoppedReports } from "./stopped-report";
+import { endedWithoutCamera, reviewDetails } from "./without-camera";
 import { finishPractice } from "./practice-finish";
 import { SetupIntro } from "./components/SetupIntro";
 import { VerifyingEntry, WaitingForStart } from "./components/EntryProgress";
@@ -126,6 +129,7 @@ import {
   tooEarlyRetryDelay,
 } from "./setup-gate";
 import { approvalMessage } from "@/app/home/components/approval-feedback";
+import { startResumePolling } from "@/app/home/components/resume-polling";
 import { createStageAdvanceController } from "./components/stage-advance";
 import {
   buildFaceReviewEvent,
@@ -441,6 +445,8 @@ export default function OnboardingPage() {
     [contestId, dryRun, router]
   );
 
+  useEffect(() => forgetStoppedReports, []);
+
   useEffect(() => {
     let cancelled = false;
     void authorizeSetup(() => cancelled);
@@ -528,14 +534,15 @@ export default function OnboardingPage() {
     }
   }
 
-  async function refreshSetupApproval() {
+  /** `automatic`: nobody pressed, so only news changes the page. */
+  async function refreshSetupApproval(automatic = false) {
     const gate = setupGateRef.current;
     if (gate.kind !== "approval" || approvalRequestPendingRef.current || setupLeavingRef.current)
       return;
-    approvalRequestPendingRef.current = true;
+    if (!automatic) approvalRequestPendingRef.current = true;
     const epoch = authorizationEpochRef.current;
     const auth = authGeneration();
-    setApprovalRequestBusy(true);
+    if (!automatic) setApprovalRequestBusy(true);
     try {
       const request = await latestResumeRequest(gate.sessionId);
       if (
@@ -545,10 +552,13 @@ export default function OnboardingPage() {
         auth !== authGeneration()
       )
         return;
+      if (automatic && (!request || request.status === gate.request?.status)) return;
       setSetupGate({ ...gate, request });
-    } catch {
+    } catch (error) {
+      if (automatic) throw error;
       if (
         !setupLeavingRef.current &&
+        setupGateRef.current === gate &&
         epoch === authorizationEpochRef.current &&
         auth === authGeneration()
       )
@@ -558,10 +568,19 @@ export default function OnboardingPage() {
             "Could not check approval. Device setup remains stopped. Retry entry authorization or return Home for help.",
         });
     } finally {
-      approvalRequestPendingRef.current = false;
-      setApprovalRequestBusy(false);
+      if (!automatic) {
+        approvalRequestPendingRef.current = false;
+        setApprovalRequestBusy(false);
+      }
     }
   }
+  const refreshApprovalRef = useRef(refreshSetupApproval);
+  refreshApprovalRef.current = refreshSetupApproval;
+  // An approval is good for a limited time, so the student hears of it here as on Home.
+  useEffect(() => {
+    if (setupGate.kind !== "approval" || setupGate.request?.status !== "pending") return;
+    return startResumePolling(() => refreshApprovalRef.current(true));
+  }, [setupGate]);
 
   useEffect(() => {
     if (
@@ -608,6 +627,7 @@ export default function OnboardingPage() {
   const wideLayout = useMediaQuery("(min-width: 960px)");
   // 1366 x 768 with the display at 150 %: what the step is about comes into view.
   const lowWindow = useMediaQuery("(max-height: 640px)");
+  const shortWindow = useMediaQuery("(max-height: 800px)");
 
   // Keep ref in sync with state so the unmount cleanup below sees the latest stream.
   useEffect(() => {
@@ -710,7 +730,7 @@ export default function OnboardingPage() {
     return cameraSession.subscribe((status) => {
       if (!cameraAttemptedRef.current) return;
       if (status !== "live") {
-        handleCameraReady(null);
+        if (!cameraSession.returning()) handleCameraReady(null);
         return;
       }
       const stream = cameraSession.current();
@@ -1476,6 +1496,8 @@ export default function OnboardingPage() {
       if (!advanceController.advance(stageRun, "warn")) return;
       faceReviewContextRef.current = context;
       faceReviewRef.current.request();
+      // Pulled out during the scan: the next steps must not look for a picture.
+      if (endedWithoutCamera(cameraOverride, context?.reason ?? "")) handleCameraReady(null);
       setWarningDetails((previous) => ({
         ...previous,
         [stageRun.stage]: dryRun
@@ -1483,7 +1505,7 @@ export default function OnboardingPage() {
           : "Face capture was not verified. Invigilator review requested; it will be queued when your session starts.",
       }));
     },
-    [advanceController, stageRun, dryRun]
+    [advanceController, stageRun, dryRun, cameraOverride, handleCameraReady]
   );
 
   const saveResumeReferencePhoto = useCallback(async (video: HTMLVideoElement | null) => {
@@ -1801,8 +1823,9 @@ export default function OnboardingPage() {
           <>
             <SetupContestContext
               contest={contestIndex}
+              contestId={contestId}
+              failed={contextError !== null}
               dryRun={dryRun}
-              hasContest={Boolean(contestId)}
               sponsorPlacement={
                 !dryRun && !policyBlock && !entryBlockedMessage
                   ? currentStage === 0
@@ -2096,6 +2119,10 @@ export default function OnboardingPage() {
                               onPass={advancePass}
                               onWarn={advanceWarn}
                               allowed={programsOverride}
+                              remoteAllowed={
+                                readinessAction(effectivePolicy, "remote_server", "failure")
+                                  .decision === "warn"
+                              }
                               practice={dryRun}
                               onOverridesChanged={setOverrides}
                             />
@@ -2122,6 +2149,8 @@ export default function OnboardingPage() {
                               onPass={advancePass}
                               dryRun={dryRun}
                               onFaceFallback={handleFaceFallback}
+                              adviceFirst={shortWindow}
+                              permitted={cameraOverride}
                             />
                           )}
                           {currentStage === 8 && reusedFaceScan && (
@@ -2133,6 +2162,7 @@ export default function OnboardingPage() {
                           {currentStage === 8 && (
                             <Stage9_PresenceVerification
                               stream={cameraStream}
+                              permitted={cameraOverride}
                               onReferencePhoto={
                                 reusedFaceScan ? saveResumeReferencePhoto : undefined
                               }
@@ -2151,12 +2181,19 @@ export default function OnboardingPage() {
                             />
                           )}
                           {currentStage === 10 && (
-                            <Stage11_NetworkValidation onPass={advancePass} onWarn={advanceWarn} />
+                            <Stage11_NetworkValidation
+                              onPass={advancePass}
+                              onWarn={advanceWarn}
+                              clockAllowed={clockMayBeWrong(dryRun, effectivePolicy)}
+                            />
                           )}
                           {reviewOnScreen && (
                             <Stage12_IntegrityConfirmation
                               results={results}
-                              warningDetails={warningDetails}
+                              warningDetails={reviewDetails(
+                                warningDetails,
+                                cameraOverride && !cameraStream
+                              )}
                               onPass={advancePass}
                               blocked={block.by !== null}
                               blockReason={block.reason}

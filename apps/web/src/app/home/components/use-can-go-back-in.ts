@@ -52,3 +52,27 @@ export function useCanGoBackIn(facts: Facts): boolean {
   }, [answer, session, verification, approvalUnavailable, busy, window, contest]);
   return answer;
 }
+
+/**
+ * Whether the saved session is one of a practice contest and a real exam is still to
+ * be sat. Practice has no end, so its session stays open for ever, and stood above
+ * the exam with a button as white. It can still be resumed, but not by mistake.
+ */
+export function practiceGivesWay(
+  facts: Pick<Facts, "session" | "window"> & { contests: InvitedContest[]; loading: boolean },
+  now: number
+): boolean {
+  const { session, window, contests, loading } = facts;
+  if (!session) return false;
+  const saved = contests.find((contest) => contest.id === session.contest_id);
+  // Without the list: a practice contest has no end.
+  const practice = saved ? saved.is_practice === true : window?.ends_at === null;
+  if (!practice) return false;
+  if (loading) return true;
+  return contests.some(
+    (contest) =>
+      !contest.is_practice &&
+      !contest.session_finished &&
+      ["too_early", "verification_open", "live"].includes(getContestEntryState(contest, now).phase)
+  );
+}

@@ -10,7 +10,15 @@ import {
   type ClockSnapshot,
 } from "../session-clock";
 
-export function useFocusTrap<T extends HTMLElement>(active: boolean, onEscape?: () => void) {
+/**
+ * `startAt` "window": for a window that comes by itself. Its first button would get the
+ * next key of somebody who is writing code. The keyboard still reaches it with Tab.
+ */
+export function useFocusTrap<T extends HTMLElement>(
+  active: boolean,
+  onEscape?: () => void,
+  startAt: "first" | "window" = "first"
+) {
   const ref = useRef<T>(null);
 
   useEffect(() => {
@@ -25,7 +33,8 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean, onEscape?: 
     const focusable = Array.from(trappedRoot.querySelectorAll<HTMLElement>(selector)).filter(
       (el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true"
     );
-    (focusable[0] ?? trappedRoot).focus({ preventScroll: true });
+    const start = startAt === "window" ? trappedRoot : (focusable[0] ?? trappedRoot);
+    start.focus({ preventScroll: true });
     // A dismissible dialog owns Escape: the page and native blockers let it through (V-10).
     const releaseEscape = onEscape ? acquireOrdinaryEscape() : null;
     if (onEscape) trappedRoot.setAttribute(ESCAPE_DISMISS_ATTRIBUTE, "");
@@ -49,7 +58,9 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean, onEscape?: 
 
       const first = currentFocusable[0];
       const last = currentFocusable[currentFocusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      const atStart =
+        document.activeElement === first || document.activeElement === trappedRoot;
+      if (event.shiftKey && atStart) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -72,7 +83,7 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean, onEscape?: 
         previousFocus?.focus({ preventScroll: true });
       }
     };
-  }, [active, onEscape]);
+  }, [active, onEscape, startAt]);
 
   return ref;
 }

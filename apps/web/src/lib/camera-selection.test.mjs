@@ -113,3 +113,17 @@ test("missing-camera guidance identifies an unavailable exact choice", () => {
   assert.match(missingCameraGuidance(true), /choose another camera/i);
   assert.doesNotMatch(missingCameraGuidance(false), /selected camera/i);
 });
+
+test("the name of the chosen camera is kept with it, and an older choice has none", () => {
+  const storage = memoryStorage();
+  withWindow(storage, () => {
+    const store = browserCameraPreferenceStore();
+    assert.equal(store.readName(), null);
+    store.write("camera-b", "USB Webcam");
+    assert.deepEqual([store.read(), store.readName()], ["camera-b", "USB Webcam"]);
+    store.write("camera-c");
+    assert.deepEqual([store.read(), store.readName()], ["camera-c", null]);
+    storage.values.set(CAMERA_PREFERENCE_KEY, "{broken");
+    assert.equal(store.readName(), null);
+  });
+});

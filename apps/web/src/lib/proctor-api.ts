@@ -743,6 +743,12 @@ export async function studentLogin(loginId: string, password: string): Promise<L
 
 /** Every sign-in ends here, so none can skip the previous person's cleanup. */
 export function acceptSignIn(result: LoginResult): LoginResult {
+  // JSON, but not a sign-in: something between here and the server answered. Kept, it
+  // would be stored as one, and the next start would ask whether to go on with it.
+  if (typeof result?.token !== "string" || !result.user)
+    throw new ProctorApiError("The answer did not come from the exam server.", 0, "BAD_RESPONSE", {
+      api_base: API,
+    });
   setToken(result.token, result.expires_in);
   claimResumeRecord();
   noteServerTime(result.server_time);
@@ -915,13 +921,12 @@ export async function listAnnouncements(contestUid: string): Promise<unknown> {
 
 /** Record that this candidate read one. Never throws.
  *
- * A failed acknowledgement must not interrupt an exam, and the next
- * heartbeat brings the announcement back anyway, so the retry is free.
- * Returns whether the server accepted it. */
+ * A failed acknowledgement must not interrupt an exam. "refused" is a clear no, which
+ * asking again does not change; "later" is no answer, or a server that is busy. */
 export async function acknowledgeAnnouncement(
   contestUid: string,
   announcementUid: string
-): Promise<boolean> {
+): Promise<"stored" | "refused" | "later"> {
   try {
     await request<void>(
       "POST",
@@ -929,9 +934,11 @@ export async function acknowledgeAnnouncement(
         `${encodeURIComponent(announcementUid)}/ack`,
       {}
     );
-    return true;
-  } catch {
-    return false;
+    return "stored";
+  } catch (caught) {
+    const status = caught instanceof ProctorApiError ? caught.status : 0;
+    const clearNo = status >= 400 && status < 500 && ![401, 408, 429].includes(status);
+    return clearNo ? "refused" : "later";
   }
 }
 

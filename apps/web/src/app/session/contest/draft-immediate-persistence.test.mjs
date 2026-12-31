@@ -8,6 +8,7 @@ import { attemptLimitError } from "./attempt-limits.ts";
 import { defaultStarterFor } from "./components/language.ts";
 import { readRetryRecord, replayDiffers, sendableDraft } from "./submission-state.ts";
 import { DraftSync } from "./draft-sync.ts";
+import { sameDraft } from "./answer-buffer.ts";
 
 const source = roomSource();
 const ast = ts.createSourceFile(
@@ -67,6 +68,19 @@ const commitSnapshot = ts.transpileModule(`const commit = ${committedSnapshot};`
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
+let afterDrawing;
+function findEffect(node) {
+  if (
+    ts.isCallExpression(node) &&
+    node.expression.getText(ast) === "useEffect" &&
+    /^\(\) => \{[^}]*\bwriteLocalAnswerBuffer\(\)/.test(node.arguments[0]?.getText(ast))
+  )
+    afterDrawing = node.arguments[0].getText(ast);
+  ts.forEachChild(node, findEffect);
+}
+findEffect(ast);
+assert.ok(afterDrawing, "what the screen shows is stored after drawing");
+
 function fixture(overrides = {}) {
   const entries = new Map();
   const retryEntries = new Map();
@@ -102,6 +116,8 @@ function fixture(overrides = {}) {
       },
     },
     unsavedOnDeviceRef: { current: [] },
+    storedByKeyRef: { current: null },
+    sameDraft,
     settledDraftsRef: { current: new Set() },
     heldDraftsRef: { current: new Set() },
     staleReplayConfirmedRef: { current: null },
@@ -176,7 +192,7 @@ function fixture(overrides = {}) {
   };
   const api = new Function(
     ...Object.keys(state),
-    `${handlers}; return { handleLanguageChange, handleCodeChange, handleResetCode, handleSave, writeLocalAnswerBuffer, triggerRun, handleSubmitSolution };`
+    `${handlers}; const currentQId = "A"; const drawn = ${afterDrawing}; return { drawn, handleLanguageChange, handleCodeChange, handleResetCode, handleSave, writeLocalAnswerBuffer, triggerRun, handleSubmitSolution };`
   )(...Object.values(state));
   return {
     api,
@@ -246,6 +262,50 @@ test("each edit reaches the local buffer before React commits, preserving scratc
   flush();
   assert.equal(api.writeLocalAnswerBuffer(), true); // stale redirect closure
   assert.equal(entries.get("session-1:A").files[0].content, "second");
+});
+
+test("one key is stored once, and at once", () => {
+  const written = [];
+  let full = false;
+  const { api, state, commit, flush } = fixture({
+    writeAnswerBuffer: (_store, _session, _question, answer) => (
+      written.push(answer.files.map((file) => file.content).join("|")),
+      !full
+    ),
+  });
+  const draw = () => {
+    flush();
+    state.editorFiles = state.questionFiles.A;
+    commit();
+    api.drawn();
+  };
+  const since = () => written.splice(0);
+  api.handleCodeChange("a");
+  assert.deepEqual(since(), ["a|notes"], "before anything is drawn");
+  draw();
+  assert.deepEqual(since(), [], "not the same text again");
+  api.drawn();
+  assert.deepEqual(since(), ["a|notes"], "another reason to store it counts");
+
+  api.handleCodeChange("ab");
+  api.handleCodeChange("abc");
+  draw();
+  assert.deepEqual(since(), ["ab|notes", "abc|notes"], "two keys before one drawing");
+
+  api.handleCodeChange("abcd");
+  state.questionFiles.A = state.questionFiles.A.map((file) =>
+    file.id === "A:scratch" ? { ...file, content: "more notes" } : file
+  );
+  since();
+  draw();
+  assert.deepEqual(since(), ["abcd|more notes"], "what is on the screen is something else");
+
+  full = true;
+  api.handleCodeChange("abcde");
+  since();
+  full = false;
+  draw();
+  assert.deepEqual(since(), ["abcde|more notes"], "the first write failed, so it is tried again");
 });
 
 test("an immediate language switch keeps the last uncommitted edit and every tab", async () => {

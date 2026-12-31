@@ -347,7 +347,12 @@ test("unelevated Windows entry records what was not applied without waiving keyb
   // An earlier exam is undone, and the values are written down, before the first change.
   assert.match(
     normalUser,
-    /restore_with\(registry, storage\)\?;[\s\S]*?storage\.publish\([\s\S]*?apply\(registry, entry\)/
+    /match try_restore\(registry, storage\) \{\s*Ok\(_\) => [\s\S]*?storage\.publish\([\s\S]*?apply\(registry, entry\)/
+  );
+  // Left undone is only what Windows keeps to administrators; its values are still written down.
+  assert.match(
+    normalUser,
+    /Err\(unfinished\) => Ok\(unfinished\.for_administrator\.ok_or\(unfinished\.error\)\?\)/
   );
 });
 

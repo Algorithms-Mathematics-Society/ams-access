@@ -7,11 +7,12 @@ import { useRouter } from "next/navigation";
 
 import { invoke } from "@ams/api-client";
 import { clearQueryCache, useApiQuery } from "@/lib/api-client";
+import { describeUnreachable } from "@/lib/network-error";
 import { useTheme } from "@/lib/theme";
 import { authHeaders, participantToken } from "@/lib/candidate-auth";
 import { supportsTeamDesktopWebView, TEAM_PLATFORM_MESSAGE } from "@/lib/team-platform";
 import { probeTeamRound, TEAM_WRONG_CONTEST_MESSAGE } from "@/lib/team-lobby";
-import { STORAGE_KEYS, finishedContestKey } from "@/constants/storage-keys";
+import { STORAGE_KEYS, closedWithContest, finishedContestKey } from "@/constants/storage-keys";
 import {
   authGeneration,
   currentParticipantUid,
@@ -33,6 +34,7 @@ import {
   discardRecordedSessions,
   endParticipantSession,
   hasOwnUnsentWork,
+  unsentWorkIsOver,
 } from "@/lib/participant-exit";
 
 // ── Types ──────────────────────────────────────────────────────
@@ -62,7 +64,11 @@ import { useHomeContestNavigation } from "./components/use-home-contest-navigati
 import { ContestCalendar } from "./components/ContestCalendar";
 import { ContestsPanel } from "./components/ContestsPanel";
 import { SessionActionsPanel } from "./components/SessionActionsPanel";
-import { useCanGoBackIn, type SessionWindow } from "./components/use-can-go-back-in";
+import {
+  practiceGivesWay,
+  useCanGoBackIn,
+  type SessionWindow,
+} from "./components/use-can-go-back-in";
 import { ReadinessWidget } from "./components/ReadinessPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
@@ -93,6 +99,9 @@ const HomeUpdateOffer = lazy<typeof HomeOffer>(() =>
     () => ({ default: () => null })
   )
 );
+
+/** For the moment of signing out, when the list still shows. */
+const ignoreEntry = async () => "ignored" as const;
 
 /** An update that is waiting must not hold up setup, and setup never waits for this. */
 function cancelWaitingUpdate() {
@@ -239,6 +248,7 @@ export default function HomePage() {
     readiness,
     setReadiness,
     readinessReport,
+    cameraMissing,
     telemetryQuery,
     refreshTelemetry,
     rescan,
@@ -378,20 +388,50 @@ export default function HomePage() {
       ),
     []
   );
+  // Which advice the sign-out dialog gives: work of a contest that is over can
+  // no longer be submitted. The list here may be from before the contest got
+  // more time, so the server is asked while the dialog is open. Without its
+  // answer in time the dialog keeps the usual advice; it never waits.
+  const [discardIsOver, setDiscardIsOver] = useState(false);
+  useEffect(() => {
+    if (!confirmDiscardOpen) return;
+    let waiting = true;
+    const limit = setTimeout(() => (waiting = false), 3_000);
+    void unsentWorkIsOver(localStorage, currentParticipantUid(), (contestId) =>
+      getContest(contestId, { includeReference: false })
+    ).then((over) => {
+      if (waiting && over) setDiscardIsOver(true);
+    });
+    return () => {
+      waiting = false;
+      clearTimeout(limit);
+      setDiscardIsOver(false);
+    };
+  }, [confirmDiscardOpen]);
   const contestsWithFinishStatus = useMemo(() => {
     const participant = identityHydrated ? currentParticipantUid() : null;
     if (!participant) return contests;
     try {
-      return contests.map((contest) =>
-        !contest.is_practice && localStorage.getItem(finishedContestKey(participant, contest.id))
-          ? { ...contest, session_finished: true }
-          : contest
-      );
+      return contests.map((contest) => {
+        const mark = contest.is_practice
+          ? null
+          : localStorage.getItem(finishedContestKey(participant, contest.id));
+        return mark
+          ? { ...contest, session_finished: true, session_closed: closedWithContest(mark) }
+          : contest;
+      });
     } catch {
       return contests;
     }
   }, [contests, identityHydrated]);
   const [teamEntryMessage, setTeamEntryMessage] = useState<string | null>(null);
+  const [entryProblem, setEntryProblem] = useState<{ title: string; help: string } | null>(null);
+  const entryMessageRef = useRef<HTMLDivElement>(null);
+  // They stand above the list, and the button may be far down in it.
+  useEffect(() => {
+    if (entryProblem || teamEntryMessage)
+      entryMessageRef.current?.scrollIntoView({ block: "nearest" });
+  }, [entryProblem, teamEntryMessage]);
   const [unsupportedTeamDevice, setUnsupportedTeamDevice] = useState(false);
   const teamEntryProbe = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -465,9 +505,10 @@ export default function HomePage() {
         return "navigating" as const;
       } catch {
         entryNavigationRef.current = false;
-        setResumeStatus(
-          "Could not start a new setup attempt on this device. Ask your invigilator for help before rejoining."
-        );
+        setEntryProblem({
+          title: "Could not start a new setup attempt on this device.",
+          help: "Ask your invigilator for help before rejoining.",
+        });
         return "blocked" as const;
       }
     },
@@ -897,8 +938,18 @@ export default function HomePage() {
   }
 
   // Match the existing resume guards; keep position stable while the action runs.
+  const practiceWaits = practiceGivesWay(
+    {
+      session: activeSession,
+      window: sessionWindow,
+      contests: contestsWithFinishStatus,
+      loading: contestsLoading,
+    },
+    serverNow()
+  );
   const prioritizeRecovery = Boolean(
     activeSession &&
+    !practiceWaits &&
     (goesBackIn ||
       resumeVerification === "retryable" ||
       (resumeVerification === "verified" &&
@@ -907,19 +958,35 @@ export default function HomePage() {
   // A token that expired, was revoked or is missing (a signed-out exit lands
   // here too) made Refresh fail for ever with no way to sign in. Drafts and
   // the saved session stay on the device for after sign-in.
-  const signInExpired =
-    identityHydrated &&
-    (!hasToken() ||
-      (invitedContestsQuery.error instanceof ProctorApiError &&
-        invitedContestsQuery.error.status === 401));
+  // Signing out drops the token a moment before the page changes: that is no expiry.
+  const wasExpired = useRef(false);
+  const signInExpired = signingOut
+    ? wasExpired.current
+    : identityHydrated &&
+      (!hasToken() ||
+        (invitedContestsQuery.error instanceof ProctorApiError &&
+          invitedContestsQuery.error.status === 401));
+  wasExpired.current = signInExpired;
   // The update offer needs the server's own list and no exam session that may
   // still be open. Anything less counts as no answer, and hides it.
   const openSession =
     activeSession && !contests.some((c) => c.id === activeSession.contest_id && c.is_practice);
   const contestsForUpdate =
-    signInExpired || openSession || !invitedContestsQuery.data || invitedContestsQuery.error
+    signingOut ||
+    signInExpired ||
+    openSession ||
+    !invitedContestsQuery.data ||
+    invitedContestsQuery.error
       ? null
       : contests;
+  // The Wi-Fi sign-in page of a college answers everything: the student can do something about it.
+  const listErrorReason =
+    invitedContestsQuery.error instanceof ProctorApiError && invitedContestsQuery.error.status === 0
+      ? describeUnreachable({
+          code: invitedContestsQuery.error.code,
+          apiBase: invitedContestsQuery.error.detail?.api_base,
+        }).message
+      : null;
   const contestsPanel = signInExpired ? (
     <Banner
       key="contests"
@@ -950,7 +1017,8 @@ export default function HomePage() {
       searchQuery={contestSearch}
       onSearchChange={setContestSearch}
       error={sessionsError ?? (invitedContestsQuery.error ? "Could not load your contests." : null)}
-      onPreflight={openPreflight}
+      errorReason={listErrorReason}
+      onPreflight={signingOut ? ignoreEntry : openPreflight}
       readinessContext={contestantReadiness}
     />
   );
@@ -960,11 +1028,12 @@ export default function HomePage() {
       activeSession={activeSession}
       onResume={handleResumeActiveSession}
       goesBackIn={goesBackIn}
+      quiet={practiceWaits}
       resumeBusy={resumeBusy}
       resumeStatus={resumeStatus}
       approvalUnavailable={approvalUnavailable}
       resumeVerification={resumeVerification}
-      sessionsError={sessionsError}
+      sessionsError={signInExpired ? null : sessionsError}
       theme={theme}
     />
   );
@@ -1038,12 +1107,24 @@ export default function HomePage() {
                 description="Use the device approved by your organizer to continue."
               />
             )}
-            {(unsupportedTeamDevice || teamEntryMessage) && (
-              <Banner
-                status="warning"
-                title="Team round compatibility"
-                description={teamEntryMessage ?? TEAM_PLATFORM_MESSAGE}
-              />
+            {(unsupportedTeamDevice || teamEntryMessage || entryProblem) && (
+              <VStack ref={entryMessageRef} gap={6}>
+                {entryProblem && (
+                  <Banner
+                    status="error"
+                    role="alert"
+                    title={entryProblem.title}
+                    description={entryProblem.help}
+                  />
+                )}
+                {(unsupportedTeamDevice || teamEntryMessage) && (
+                  <Banner
+                    status="warning"
+                    title="Team round compatibility"
+                    description={teamEntryMessage ?? TEAM_PLATFORM_MESSAGE}
+                  />
+                )}
+              </VStack>
             )}
             {prioritizeRecovery ? [recoveryPanel, contestsPanel] : [contestsPanel, recoveryPanel]}
           </DashboardColumns>
@@ -1081,12 +1162,27 @@ export default function HomePage() {
         width="calc(var(--spacing-10) * 12)"
       >
         <VStack gap={5}>
-          <Text color="secondary">
-            This device holds contest code that may exist nowhere else: answers that may not have
-            reached the server, or code kept aside when a newer saved copy was opened. Signing out
-            deletes it from this device and it cannot be recovered. Stay signed in to resume your
-            session and submit or restore it first.
-          </Text>
+          {/* Both advices keep their room, so no button moves when the answer comes. */}
+          <div style={{ display: "grid" }}>
+            {[false, true].map((over) => (
+              <div
+                key={String(over)}
+                style={{
+                  gridArea: "1 / 1",
+                  visibility: over === discardIsOver ? "visible" : "hidden",
+                }}
+              >
+                <Text color="secondary">
+                  This device holds contest code that may exist nowhere else: answers that may not
+                  have reached the server, or code kept aside when a newer saved copy was opened.
+                  Signing out deletes it from this device and it cannot be recovered.{" "}
+                  {over
+                    ? "The contest is over, so this code can no longer be submitted. What you already submitted is not affected."
+                    : "Stay signed in to resume your session and submit or restore it first."}
+                </Text>
+              </div>
+            ))}
+          </div>
           <HStack gap={3} justify="end" wrap="wrap">
             <AstryxButton
               label="Stay signed in"
@@ -1115,6 +1211,7 @@ export default function HomePage() {
           advisory={!blocks(activeResolveModal)}
           reported={reported}
           cameraChosen={cameraSession.preferredVideoDevice() !== null}
+          cameraMissing={cameraMissing}
           theme={theme}
           telemetry={telemetryQuery}
           onOpenSettings={() => {

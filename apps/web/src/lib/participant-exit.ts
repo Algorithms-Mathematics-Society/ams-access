@@ -1,4 +1,4 @@
-import { STORAGE_KEYS } from "../constants/storage-keys.ts";
+import { STORAGE_KEYS, finishedContestKey } from "../constants/storage-keys.ts";
 import {
   PARTICIPANT_RECORD_KEYS,
   RESUME_OWNER_KEY,
@@ -108,15 +108,66 @@ export function discardRecordedSessions(
   }
 }
 
-/** Whether `owner` has work on this device that may exist nowhere else: a
- * buffered answer or a kept copy of one of their own sessions. Another
- * participant's drafts, and drafts nobody can be named for, do not count. */
-export function hasOwnUnsentWork(store: Storage, owner: string | null): boolean {
+/** The sessions of `owner` with work on this device that may exist nowhere
+ * else: a buffered answer or a kept copy. Another participant's drafts, and
+ * drafts nobody can be named for, do not count. */
+function unsentWorkSessions(store: Storage, owner: string | null): Set<string> {
   const own = ownSessionIds(store, owner);
+  const ids = new Set<string>();
   try {
-    return Object.keys(store).some((key) => isBufferKey(key) && own.has(draftSessionId(key) ?? ""));
+    for (const key of Object.keys(store)) {
+      const id = isBufferKey(key) ? draftSessionId(key) : null;
+      if (id && own.has(id)) ids.add(id);
+    }
+  } catch {
+    // Unreadable storage: nothing readable to lose.
+  }
+  return ids;
+}
+
+export function hasOwnUnsentWork(store: Storage, owner: string | null): boolean {
+  return unsentWorkSessions(store, owner).size > 0;
+}
+
+/** Whether all of `owner`'s unsent work belongs to contests that are over, so
+ * none of it can be submitted any more. The finished marks and the session
+ * records name a session's contest; work they do not place is not over. Whether
+ * a contest is over only the server knows (`ask`): it may have got more time. */
+export async function unsentWorkIsOver(
+  store: Storage,
+  owner: string | null,
+  ask: (contestId: string) => Promise<{ phase: string }>
+): Promise<boolean> {
+  const left = unsentWorkSessions(store, owner);
+  if (!owner || left.size === 0) return false;
+  const marks = finishedContestKey(owner, "");
+  const contests = new Set<string>();
+  try {
+    for (const id of left) {
+      let placed = false;
+      for (const key of Object.keys(store)) {
+        const isMark = key.startsWith(marks);
+        if (!isMark && !SESSION_RECORD_KEYS.includes(key)) continue;
+        const record = readRecord(store, key);
+        const contest = isMark ? key.slice(marks.length) : record?.contest_id;
+        if (record?.id !== id || !contest) continue;
+        contests.add(contest);
+        placed = true;
+      }
+      if (!placed) return false;
+    }
+    const answers = await Promise.all([...contests].map(ask));
+    return answers.every((contest) => contest?.phase === "ended");
   } catch {
     return false;
+  }
+}
+
+function readRecord(store: Storage, key: string): { id?: string; contest_id?: string } | null {
+  try {
+    return JSON.parse(store.getItem(key) ?? "null");
+  } catch {
+    return null;
   }
 }
 
@@ -158,6 +209,12 @@ export function endParticipantSession(
   // Read before the session records go: a sign-out deletes only the drafts of
   // the participant's own sessions (Home asks first about exactly those).
   const own = ownSessionIds(store, owner);
+  try {
+    // Own test cases stay for a page that loads again, never past a sign-in.
+    sessionStorage.removeItem(STORAGE_KEYS.OWN_CASES);
+  } catch {
+    // No window storage: nothing was kept there.
+  }
   if (kind !== "expired") {
     // What a full device could not store goes as its stored twin does below:
     // Submit's requests (`retry-store.ts`) and events (`violation-queue-core.ts`).
@@ -175,7 +232,8 @@ export function endParticipantSession(
   try {
     for (const key of Object.keys(store)) {
       const kept =
-        !key.startsWith("ams_") ||
+        // `ams:` is the editor's font size and line wrap.
+        !/^ams[_:]/.test(key) ||
         key === STORAGE_KEYS.DEVICE_ID ||
         key === STORAGE_KEYS.THEME ||
         key.startsWith(`${OWNER_PREFIX}:`) ||

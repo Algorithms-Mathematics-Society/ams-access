@@ -1,4 +1,4 @@
-# AMS Access 6.3.0
+# AMS Access 6.3.1
 
 Windows, Linux and macOS. Check the SHA-256 of your installer against the
 `SHA256SUMS-*.txt` file for your platform before running it.
@@ -6,12 +6,56 @@ Windows, Linux and macOS. Check the SHA-256 of your installer against the
 On Windows the installer is unsigned, so SmartScreen may show "Windows
 protected your PC". Choose **More info**, then **Run anyway**.
 
-6.3.0 makes the exam room, setup and Home steadier and easier to read, above all in small
-windows and on a slow network. Install it by hand, as before. The app does not announce it by
-itself.
+6.3.1 repairs many small things that go wrong only sometimes: on old computers, without a
+webcam, on a slow network, or when something is pressed at an unlucky moment. Install it by
+hand, as before. The app does not announce it by itself.
 
 On Ubuntu, install all system updates first. If the `.deb` then says that something is
 missing, run `sudo apt update && sudo apt --fix-broken install`.
+
+## New in 6.3.1
+
+In the exam:
+
+- Formulas show root signs, long arrows, braces and tall brackets.
+- Format and Ctrl+S never change what a program does. For Python the Format button says why
+  the code stays as it is.
+- The result of Run custom comes into view when the run ends.
+- An announcement stays open while you type, until you have closed it.
+- The finish window names each problem whose last Submit did not arrive.
+- A Submit that arrives after the end says that it was not counted.
+- One refused answer of the server no longer closes the exam.
+- Your own test cases are there again when the page loads again.
+- A problem opens at its title, and again where you left it.
+
+In setup and on Home:
+
+- A computer without a webcam is told so before the exam day, with what to do. An exam that
+  your organizer permitted without a camera no longer asks for a face scan.
+- A webcam that you plug in is opened without a click. When the webcam you have chosen comes
+  back, also at another USB port, the app uses it again.
+- The face scan says what is wrong with a picture that is black, too dark or too bright.
+- A wrong clock and Remote Desktop are named early, with what to do about them.
+- When a contest gets more time, a student who was still in it can enter again.
+- An open practice session no longer stands above the real exam.
+
+When you sign in:
+
+- A character that cannot be seen in the login ID does no harm, or is named.
+- A corrected character in the password stays where you typed it.
+- The privacy, terms and licences pages can be read to the end.
+
+On single systems:
+
+- On a slow computer, the checks of setup wait long enough for its answers, and a problem that
+  you had open before comes back at once.
+- Windows: the colours are right with older versions of WebView2. The device check is faster.
+  The installers name the Windows they need.
+- Linux: the screen stays on in an exam without a camera. A second start says who has the
+  app open.
+- macOS: a full disk says what to do before the exam.
+
+# Also in this release: 6.3.0
 
 ## New in 6.3.0
 

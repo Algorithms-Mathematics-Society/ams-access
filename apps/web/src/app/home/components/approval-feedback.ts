@@ -12,9 +12,7 @@ export function approvalMessage(
   const checkLabel = setup ? "Check approval status" : "Resume";
   switch (status?.toUpperCase()) {
     case "PENDING":
-      return setup
-        ? "Re-entry request received. Choose Check approval status to see the organizer’s decision. You do not need to send another request."
-        : "Re-entry request received. Waiting for organizer approval. Status refreshes automatically; you do not need to send another request.";
+      return "Re-entry request received. Waiting for organizer approval. Status refreshes automatically; you do not need to send another request.";
     case "APPROVED":
       return `Re-entry approved. Choose ${setup ? "Continue to setup" : "Resume"} to run the required setup checks and rejoin.`;
     case "REJECTED":

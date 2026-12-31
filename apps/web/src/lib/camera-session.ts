@@ -1,5 +1,6 @@
 import { emptyStoppedVideo } from "./camera-preview.ts";
 import { withCameraTimeout } from "./camera-readiness.ts";
+import { chosenCamera, otherCamera, type FoundCamera } from "./camera-replacement.ts";
 import { browserCameraPreferenceStore, type CameraPreferenceStore } from "./camera-selection.ts";
 
 // One camera for the whole exam.
@@ -43,6 +44,7 @@ export type AudioListener = (track: MediaStreamTrack | null) => void;
 type MediaDevicesLike = Pick<MediaDevices, "getUserMedia"> & {
   addEventListener?: MediaDevices["addEventListener"];
   removeEventListener?: MediaDevices["removeEventListener"];
+  enumerateDevices?: MediaDevices["enumerateDevices"];
 };
 
 export type CameraSessionDeps = {
@@ -65,6 +67,11 @@ export type CameraSession = {
   current(): MediaStream | null;
   status(): CameraStatus;
   preferredVideoDevice(): string | null;
+  /** The camera that is open in place of the chosen one, which is gone. */
+  standIn(): { id: string | null; sameName: boolean } | null;
+  /** The chosen camera is being opened in its place again. "lost" is then no
+   * loss, and comes a second time when there is no picture in the end. */
+  returning(): boolean;
   setPreferredVideoDevice(deviceId: string | null): Promise<MediaStream>;
   /** Release only the owned video. A stale stream cannot release a replacement. */
   releaseVideo(expectedStream?: MediaStream, options?: { preserveRecovery?: boolean }): void;
@@ -122,6 +129,17 @@ const AUDIO_REOPEN_COOLDOWN_MS = 2000;
 const AUDIO_REOPEN_BURST = 5;
 const AUDIO_REOPEN_QUIET_MS = AUDIO_REOPEN_COOLDOWN_MS * AUDIO_REOPEN_BURST;
 
+/** A webcam with a loose cable, or after sleep, is back within seconds. A
+ * camera with another name takes its place only after that. */
+const CHOSEN_RETURNS_MS = 3000;
+/** Back in the list for this long, it is used again. Twice as long after each
+ * return, up to about a minute, so that a loose cable does not make the picture
+ * jump all the time. Five quiet minutes and it counts from the start. */
+const STAYS_MS = 2000;
+const MOST_DOUBLINGS = 5;
+const QUIET_MS = 5 * 60_000;
+const OPENS_PAUSED_MS = 1500;
+
 function stopVideo(track: MediaStreamTrack | null) {
   track?.stop();
   emptyStoppedVideo();
@@ -138,6 +156,22 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
   let generation = 0;
   let videoGeneration = 0;
   let preferredDeviceId: string | null | undefined;
+  /** The name of the chosen camera, which it keeps at another port. */
+  let preferredName: string | null = null;
+  /** Another camera is open because the chosen one was gone. `id`: the one that
+   * was asked for, null when it was any. */
+  let standIn: { id: string | null; sameName: boolean } | null = null;
+  let chosenEndedAt = -Infinity;
+  /** The way back to the chosen one, while it opens. */
+  let goingBack: Promise<void> | null = null;
+  let returnTimer: ReturnType<typeof setTimeout> | null = null;
+  let returnTo: string | null = null;
+  let returns = 0;
+  let returnedAt = -Infinity;
+  /** It was back and did not open. Only when it was away again is it tried again. */
+  let failedReturn: string | null = null;
+  /** Ends the wait for the chosen camera early. */
+  let deviceListChanged = () => {};
   let pendingVideo: Promise<void> | null = null;
   let selectionPending = false;
   // Whether a camera has ever been opened in this session. Guards the replug
@@ -210,6 +244,10 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
 
   function announce(next: CameraStatus) {
     if (next === status) return;
+    tell(next);
+  }
+
+  function tell(next: CameraStatus) {
     status = next;
     // A throwing listener must not stop the others from hearing that the
     // camera died, that is the one message they all need.
@@ -222,7 +260,82 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
     }
   }
 
+  function forgetReturn() {
+    if (returnTimer !== null) clearTimeout(returnTimer);
+    returnTimer = null;
+    returnTo = null;
+  }
+
+  const findChosen = async () => {
+    const id = preferred();
+    return id ? chosenCamera(deps.mediaDevices!, { id, name: preferredName }) : null;
+  };
+  // Not every picture says its camera. Then it is the one that was asked for.
+  const videoId = () => videoTrack?.getSettings?.().deviceId ?? standIn?.id ?? null;
+
+  /** While another camera stands in: is the chosen one back, and does it stay? */
+  async function considerReturn(): Promise<void> {
+    const found = await findChosen();
+    if (!standIn || !videoTrack || pendingVideo || selectionPending) return;
+    if (!found) failedReturn = null;
+    if (!found || found.id === videoId() || found.id === failedReturn) return forgetReturn();
+    if (returnTo === found.id) return;
+    forgetReturn();
+    returnTo = found.id;
+    if (performance.now() - returnedAt > QUIET_MS) returns = 0;
+    const stays = STAYS_MS * 2 ** Math.min(returns, MOST_DOUBLINGS);
+    // A camera that stands in and is paused shows nothing: no need to wait.
+    returnTimer = setTimeout(
+      async () => {
+        const still = await findChosen();
+        const here = returnTo === found.id;
+        if (here) forgetReturn();
+        if (!here || still?.id !== found.id) return;
+        if (standIn && videoTrack && !pendingVideo && !selectionPending) goBack(found);
+      },
+      isTrackDelivering(videoTrack) ? stays : 0
+    );
+  }
+
+  /** One camera at a time: the other one is closed first, and opened again when
+   * the chosen one does not open. */
+  function goBack(found: FoundCamera) {
+    const before = standIn;
+    const beforeId = videoId();
+    const [opened, openedVideo] = [generation, videoGeneration];
+    const isStale = () => opened !== generation || openedVideo !== videoGeneration;
+    returns += 1;
+    returnedAt = performance.now();
+    stopVideo(videoTrack);
+    videoTrack = null;
+    const open = async () => {
+      try {
+        const stream = await askForVideo(found.id);
+        // The student can have picked another one meanwhile: that is the chosen one.
+        if (!isStale()) standIn = found.sameName ? found : null;
+        return stream;
+      } catch (error) {
+        if (isStale()) throw error;
+        failedReturn = found.id;
+        standIn = before;
+        return askForVideo(beforeId);
+      }
+    };
+    void recover(open).then(() => {
+      const check = () => {
+        if (!isStale() && !pendingVideo && status === "lost") tell("lost");
+      };
+      // One that opened can be paused for a moment.
+      setTimeout(check, isTrackUsable(videoTrack ?? undefined) ? OPENS_PAUSED_MS : 0);
+    });
+    goingBack = pendingVideo;
+    // Whoever shows the picture takes the new one, as after a replug.
+    announce("lost");
+  }
+
   function reassess() {
+    deviceListChanged();
+    if (standIn) void considerReturn();
     // The microphone recovers independently. This used to return below while
     // the camera was healthy, so an unplugged headset never came back.
     audioChangeAt = Date.now();
@@ -255,10 +368,10 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
   }
 
   /** Try to reopen the explicitly owned camera after a device-list change. */
-  function recover(): Promise<void> {
+  function recover(open?: () => Promise<MediaStream>): Promise<void> {
     if (pendingVideo || selectionPending || !deps.mediaDevices) return Promise.resolve();
     const opened = generation;
-    const pending = openTrack("video", opened);
+    const pending = openTrack("video", opened, videoGeneration, open);
     pendingVideo = pending;
     return pending.then(
       () => {
@@ -285,10 +398,17 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
     if (kind === "video") {
       videoTrack = track;
       everOpened = true;
+      // It can have come back while the other one was opened.
+      if (standIn) setTimeout(() => void considerReturn(), 0);
       // `ended` is terminal for a track: the device went away and this handle
       // will never produce another frame, whatever the UI is still showing.
       track.addEventListener("ended", () => {
-        if (videoTrack === track) announce("lost");
+        if (videoTrack !== track) return;
+        if (!standIn || standIn.sameName) chosenEndedAt = performance.now();
+        announce("lost");
+        // The list can change before the track ends, and that change was not
+        // used. No other may come when another camera is there already.
+        if (preferred() && Date.now() - audioChangeAt <= CHOSEN_RETURNS_MS) reassess();
       });
       // A muted track is still `live`. Nothing watched for this, so a camera
       // claimed by another application reported healthy indefinitely.
@@ -317,31 +437,86 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
   }
 
   function preferred(): string | null {
-    if (preferredDeviceId === undefined) preferredDeviceId = deps.preferenceStore?.read() ?? null;
+    if (preferredDeviceId === undefined) {
+      preferredDeviceId = deps.preferenceStore?.read() ?? null;
+      preferredName = deps.preferenceStore?.readName?.() ?? null;
+    }
     return preferredDeviceId;
   }
 
-  function videoConstraints(): MediaTrackConstraints {
-    const deviceId = preferred();
-    return deviceId ? { ...VIDEO_CONSTRAINTS, deviceId: { exact: deviceId } } : VIDEO_CONSTRAINTS;
+  const askForVideo = (deviceId: string | null): Promise<MediaStream> =>
+    withCameraTimeout(
+      deps.mediaDevices!.getUserMedia({
+        video: deviceId
+          ? { ...VIDEO_CONSTRAINTS, deviceId: { exact: deviceId } }
+          : VIDEO_CONSTRAINTS,
+      }),
+      deps.requestTimeoutMs ?? 8000,
+      "Camera request timed out",
+      (late) => late.getTracks().forEach((track) => track.stop())
+    );
+
+  /** The camera of the choice, or another one when that is really gone. */
+  async function openWantedCamera(isStale: () => boolean): Promise<MediaStream> {
+    const id = preferred();
+    standIn = null;
+    if (!id) return askForVideo(null);
+    for (;;) {
+      const changed = new Promise<void>((resolve) => (deviceListChanged = resolve));
+      try {
+        const stream = await askForVideo(id);
+        const name = stream.getVideoTracks()[0]?.label;
+        if (name && name !== preferredName && !isStale()) {
+          preferredName = name;
+          try {
+            deps.preferenceStore?.write(id, name);
+          } catch {
+            // Known until the app is closed.
+          }
+        }
+        return stream;
+      } catch (error) {
+        const find = () => otherCamera(deps.mediaDevices!, { id, name: preferredName }, error);
+        const other = isStale() ? null : await find();
+        if (isStale()) throw new Error("Camera selection changed");
+        if (!other) throw error;
+        const wait = other.sameName ? 0 : chosenEndedAt + CHOSEN_RETURNS_MS - performance.now();
+        if (wait <= 0) {
+          standIn = { id: other.id, sameName: other.sameName };
+          const stream = await askForVideo(other.id);
+          if (!other.hidden || isStale()) return stream;
+          // The names are known now: the same webcam may be another one.
+          const named = await find();
+          const [opened] = stream.getVideoTracks();
+          if (!named?.sameName || named.id === opened?.getSettings().deviceId) return stream;
+          stream.getTracks().forEach((track) => track.stop());
+          if (isStale()) throw new Error("Camera selection changed");
+          standIn = named;
+          return askForVideo(named.id);
+        }
+        await Promise.race([changed, new Promise((resolve) => setTimeout(resolve, wait))]);
+        if (isStale()) throw new Error("Camera selection changed");
+      }
+    }
   }
 
   function openTrack(
     kind: "video" | "audio",
     opened: number,
-    openedVideo = videoGeneration
+    openedVideo = videoGeneration,
+    open?: () => Promise<MediaStream>
   ): Promise<void> {
-    const md = deps.mediaDevices!;
+    const isStale = () => opened !== generation || openedVideo !== videoGeneration;
     const request =
       kind === "video"
-        ? md.getUserMedia({ video: videoConstraints() })
-        : md.getUserMedia({ audio: true });
-    return withCameraTimeout(
-      request,
-      deps.requestTimeoutMs ?? 8000,
-      kind === "video" ? "Camera request timed out" : "Microphone request timed out",
-      (late) => late.getTracks().forEach((track) => track.stop())
-    ).then((stream) => {
+        ? (open?.() ?? openWantedCamera(isStale))
+        : withCameraTimeout(
+            deps.mediaDevices!.getUserMedia({ audio: true }),
+            deps.requestTimeoutMs ?? 8000,
+            "Microphone request timed out",
+            (late) => late.getTracks().forEach((track) => track.stop())
+          );
+    return request.then((stream) => {
       const track = kind === "video" ? stream.getVideoTracks()[0] : stream.getAudioTracks()[0];
       // A grant can arrive after release, or contain tracks we did not ask for.
       for (const granted of stream.getTracks()) {
@@ -368,15 +543,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
     opened: number,
     openedVideo: number
   ): Promise<MediaStreamTrack> {
-    const constraints = deviceId
-      ? { ...VIDEO_CONSTRAINTS, deviceId: { exact: deviceId } }
-      : VIDEO_CONSTRAINTS;
-    return withCameraTimeout(
-      deps.mediaDevices!.getUserMedia({ video: constraints }),
-      deps.requestTimeoutMs ?? 8000,
-      "Camera request timed out",
-      (late) => late.getTracks().forEach((track) => track.stop())
-    ).then((stream) => {
+    return askForVideo(deviceId).then((stream) => {
       const track = stream.getVideoTracks()[0];
       for (const granted of stream.getTracks()) {
         if (granted !== track) granted.stop();
@@ -466,6 +633,14 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       return preferred();
     },
 
+    standIn() {
+      return standIn && videoTrack ? { id: videoId(), sameName: standIn.sameName } : null;
+    },
+
+    returning() {
+      return goingBack !== null && goingBack === pendingVideo;
+    },
+
     async setPreferredVideoDevice(deviceId) {
       if (!deps.mediaDevices) throw new Error("Camera not available on this device");
       attachDeviceListener();
@@ -488,12 +663,16 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
           }
           try {
             // A storage failure must leave the working track and preference intact.
-            deps.preferenceStore?.write(next);
+            deps.preferenceStore?.write(next, next ? replacement.label || null : null);
           } catch (error) {
             replacement.stop();
             throw error;
           }
           preferredDeviceId = next;
+          preferredName = next ? replacement.label || null : null;
+          standIn = null;
+          failedReturn = null;
+          forgetReturn();
           adopt(replacement, "video");
           stopVideo(previous);
         } catch (error) {
@@ -522,6 +701,7 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       videoGeneration += 1;
       pendingVideo = null;
       selectionPending = false;
+      forgetReturn();
       stopVideo(videoTrack);
       videoTrack = null;
       // Contest preview retries retain permission/replug ownership. Settings
@@ -548,6 +728,9 @@ export function createCameraSession(deps: CameraSessionDeps): CameraSession {
       pendingVideo = null;
       pendingAudio = null;
       selectionPending = false;
+      standIn = null;
+      failedReturn = null;
+      forgetReturn();
       stopVideo(videoTrack);
       audioTrack?.stop();
       videoTrack = null;

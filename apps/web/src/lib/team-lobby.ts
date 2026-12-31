@@ -1,3 +1,4 @@
+import { AUTH_RECHECK_MS, onUnauthorized } from "../app/session/contest/auth-loss.ts";
 import { signInFailureMessage } from "./auth-expired-message.ts";
 import { jitteredDelayMs, retryAfterSeconds } from "./retry-jitter.ts";
 import { parseTeamVote, voteRemainingMs, type TeamVote } from "./team-vote.ts";
@@ -257,6 +258,23 @@ export function countdownMs(
       )
     : null;
 }
+const STATUS_FAILED = "Team status unavailable. Please try again.";
+const APPROVAL_FAILED = "Could not update your approval. Check the current revision and try again.";
+const ALREADY_CHANGED =
+  "The team revision or approval changed. Review the updated count before approving again.";
+type TeamAction = "claim" | "release" | "ready" | "approve" | "withdraw";
+/** A press that came while the lobby's own question was out, and what the student saw then. */
+type Press = {
+  action: TeamAction;
+  label?: string;
+  revision?: number;
+  team?: string;
+  own?: string;
+  at: number;
+};
+/** One question takes 8 s at most. After a longer wait (the computer slept) nobody expects
+ * the press to be sent any more. */
+const PRESS_LIMIT_MS = 10_000;
 /** One shared team/voice source per authorized identity. Owner must stop on auth changes.
  * Completion scheduled: 3–5s visible (~750 GET/s at 3,000 clients, 1,000/s
  * interval upper bound), 15s hidden (200/s), plus one wake per server deadline,
@@ -299,7 +317,11 @@ export function createTeamLobbyController(options: {
     deadlineWoken: string | null = null,
     // Consecutive failed polls and the server's last Retry-After, for back-off.
     pollFailures = 0,
-    serverWaitMs = 0;
+    serverWaitMs = 0,
+    // When a 401 came that nothing has confirmed yet, and whether to ask again for it.
+    refusedAt: number | null = null,
+    recheck = false,
+    waiting: Press | null = null;
   const emit = (patch: Partial<LobbyState>) => {
     if (!stopped) {
       state = { ...state, ...patch };
@@ -322,6 +344,11 @@ export function createTeamLobbyController(options: {
             random,
           })
         : 3000 + Math.floor(Math.max(0, Math.min(1, random())) * 2000);
+    // Still refused with a sentence: staff can put that right, so ask on, slowly.
+    if (state.status === "denied") delay = Math.max(delay, 15_000 + Math.floor(random() * 5000));
+    // The whole hall may have been refused in the same second: spread this too.
+    if (recheck) delay = AUTH_RECHECK_MS + Math.floor(random() * AUTH_RECHECK_MS);
+    recheck = false;
     const deadline = state.board && nextDeadline(state.board);
     if (deadline && deadline !== deadlineWoken) {
       const remaining = countdownMs(state.board!, state.sampledAt, now())!;
@@ -332,11 +359,7 @@ export function createTeamLobbyController(options: {
     }
     timer = setTimeout(() => void run(), delay);
   };
-  async function run(
-    action?: "claim" | "release" | "ready" | "approve" | "withdraw",
-    label?: string,
-    revision?: number
-  ) {
+  async function run(action?: TeamAction, label?: string, revision?: number) {
     if (stopped || terminal) return;
     if (busy) {
       if (!action) queued = true;
@@ -385,10 +408,14 @@ export function createTeamLobbyController(options: {
       // Any 200 proves a team round (classifyTeamRoundProbe), readable or not.
       if (!action && (response.ok || response.status === 304) && !state.teamConfirmed)
         state = { ...state, teamConfirmed: true };
+      // The server took the token, whatever else it says. A refusal is told apart below.
+      const refused = response.status === 401 || response.status === 403;
+      if (!refused && response.status < 500 && response.status !== 429) refusedAt = null;
       if (response.status === 304) return;
       const body: unknown = await response.json().catch(() => null);
       if (stopped) return;
       if (!response.ok) {
+        etag = null;
         // The token names another contest: terminal, and only signing in
         // again can help, so no error text is shown here (#326).
         if (
@@ -400,17 +427,37 @@ export function createTeamLobbyController(options: {
           emit({ board: null, status: "wrong-contest", error: null });
           return;
         }
-        if (response.status === 401 || response.status === 403) {
-          terminal = true;
+        const revoked =
+          response.status === 401 && /revoked/i.test(String(object(body) ? body.detail : ""));
+        if (response.status === 401 && !revoked) {
+          // One 401 can be a brief fault of the server and may not end the room
+          // (see auth-loss.ts): the last board stays until a second one confirms it.
+          const step = onUnauthorized(refusedAt, now());
+          refusedAt = step.firstAt;
+          if (!step.signedOut) {
+            recheck = true;
+            emit(
+              state.status === "denied"
+                ? {}
+                : action
+                  ? { error: voteAction ? APPROVAL_FAILED : STATUS_FAILED }
+                  : { status: "error", error: null }
+            );
+            return;
+          }
+        }
+        // Without a sentence of our server a 403 comes from something in between,
+        // and is a failed question like any other.
+        if (response.status === 401 || (object(body) && string(body.detail, 500) && refused)) {
+          terminal = response.status === 401;
           emit({
             board: null,
             status: "denied",
-            error:
-              response.status === 401
-                ? // Signing in again cannot help a revoked login; only an expired one.
-                  /revoked/i.test(String(object(body) ? body.detail : ""))
-                  ? signInFailureMessage(object(body) ? body.detail : undefined)
-                  : `${signInFailureMessage(object(body) ? body.detail : undefined)} Exit and sign in again.`
+            error: revoked
+              ? // Signing in again cannot help a revoked login; only an expired one.
+                signInFailureMessage(object(body) ? body.detail : undefined)
+              : response.status === 401
+                ? `${signInFailureMessage()} Exit and sign in again.`
                 : "You do not have access to this team in this contest. Use Help to contact your organizer, or exit.",
           });
           return;
@@ -426,10 +473,7 @@ export function createTeamLobbyController(options: {
             return;
           }
         }
-        const detail =
-          object(body) && string(body.detail, 500)
-            ? body.detail
-            : "Team status unavailable. Please try again.";
+        const detail = object(body) && string(body.detail, 500) ? body.detail : STATUS_FAILED;
         if (action && response.status === 409) queued = true;
         throw new Error(
           voteAction
@@ -438,8 +482,8 @@ export function createTeamLobbyController(options: {
               : response.status === 409 && /absent member/.test(detail)
                 ? "You were marked absent, so you can't change the team's approval."
                 : response.status === 409
-                  ? "The team revision or approval changed. Review the updated count before approving again."
-                  : "Could not update your approval. Check the current revision and try again."
+                  ? ALREADY_CHANGED
+                  : APPROVAL_FAILED
             : action === "ready" && response.status === 404
               ? "Ready is unavailable on this server. Your parts will lock when the selection timer ends."
               : detail
@@ -463,6 +507,8 @@ export function createTeamLobbyController(options: {
         return;
       }
       if (!action) pollFailures++;
+      // A failed question changes nothing about a refusal.
+      if (state.status === "denied") return;
       emit({
         error:
           // fetch rejects with a TypeError when no HTTP response arrived; its
@@ -485,51 +531,92 @@ export function createTeamLobbyController(options: {
         queued = false;
         const message = state.error;
         await run();
-        if (message) emit({ error: message });
-      } else schedule();
+        if (message && !state.pending) emit({ error: message });
+      } else if (!sendWaiting()) schedule();
     }
   }
-  function vote(action: "approve" | "withdraw", revision: number) {
-    const board = state.board,
-      submission = board?.submission;
-    if (busy && !state.pending && !stopped && !terminal) {
-      emit({ error: "Team status is updating. Review it and try your approval again." });
-      return;
+  const ownPart = () => state.board?.members.find((m) => m.is_me)?.part_label ?? undefined;
+  /** Whether the board on the screen allows it. */
+  function allowed({ action, label, revision }: Press): boolean {
+    const board = state.board;
+    if (state.status !== "team" || !board) return false;
+    if (action === "approve" || action === "withdraw") {
+      const submission = board.submission;
+      return Boolean(
+        submission &&
+        board.allocation.locked &&
+        revision === submission.revision &&
+        revision !== 0 &&
+        submission.submitted_revision !== revision &&
+        voteRemainingMs(
+          submission,
+          board.server_time,
+          state.sampledAt,
+          now(),
+          state.sampledWallAt,
+          wallNow()
+        ) > 0 &&
+        (action === "approve" ? !submission.mine : submission.mine)
+      );
     }
-    if (
-      stopped ||
-      terminal ||
-      busy ||
-      state.pending ||
-      state.status !== "team" ||
-      !board ||
-      !submission ||
-      !board.allocation.locked ||
-      revision !== submission.revision ||
-      revision === 0 ||
-      submission.submitted_revision === revision ||
-      voteRemainingMs(
-        submission,
-        board.server_time,
-        state.sampledAt,
-        now(),
-        state.sampledWallAt,
-        wallNow()
-      ) <= 0 ||
-      (action === "approve" ? submission.mine : !submission.mine)
-    )
-      return;
-    void run(action, undefined, revision);
+    if (board.phase.name !== "choosing" || board.allocation.locked) return false;
+    if (action === "claim") return board.parts.some((p) => p.label === label && p.holder === null);
+    if (action === "release") return Boolean(ownPart());
+    return Boolean(
+      board.readiness_supported === true &&
+      board.readiness?.can_ready &&
+      !board.readiness.mine &&
+      ownPart() &&
+      countdownMs(board, state.sampledAt, now()) !== 0
+    );
   }
-  /** A part action clicked while an ordinary poll is in flight is not sent
-   * (the board may be about to change) but must not be silently dropped. */
-  const pollInFlight = () => {
-    if (busy && !state.pending && !stopped && !terminal) {
-      emit({ error: "Team status is updating. Try again in a moment." });
+  /** While an ordinary question is out the board may be about to change: the press is
+   * remembered, shown as pending like one that was sent, and sent after the answer. */
+  function press(action: TeamAction, label?: string, revision?: number) {
+    const next: Press = {
+      action,
+      label,
+      revision,
+      team: state.board?.team.uid,
+      own: ownPart(),
+      at: wallNow(),
+    };
+    if (stopped || terminal || state.pending || !allowed(next)) return;
+    if (!busy) return void run(action, label, revision);
+    waiting = next;
+    emit({ pending: true, error: null });
+  }
+  /** Sends the remembered press, once and only if it still means what the student saw. */
+  function sendWaiting(): boolean {
+    const next = waiting;
+    waiting = null;
+    if (!next || stopped) return false;
+    emit({ pending: false });
+    const { action, label, revision } = next;
+    const board = state.board;
+    if (terminal || state.status !== "team" || !board) return false;
+    // Moved to another team meanwhile: the press was not meant for this board.
+    if (next.team !== board.team.uid) return false;
+    const votes = action === "approve" || action === "withdraw";
+    if (wallNow() - next.at > PRESS_LIMIT_MS) {
+      emit({
+        error: votes
+          ? "Team status is updating. Review it and try your approval again."
+          : "Team status is updating. Try again in a moment.",
+      });
+      return false;
+    }
+    const inTime = votes || countdownMs(board, state.sampledAt, now()) !== 0;
+    if (inTime && next.own === ownPart() && allowed(next)) {
+      void run(action, label, revision);
       return true;
     }
+    if (votes && board.submission?.revision !== revision) emit({ error: ALREADY_CHANGED });
+    // The sentence the server has for the same press.
+    if (action === "claim" && board.parts.some((p) => p.label === label && p.holder !== null))
+      emit({ error: `part '${label}' is already held by another member` });
     return false;
-  };
+  }
   emit({});
   void run();
   return {
@@ -538,54 +625,11 @@ export function createTeamLobbyController(options: {
       etag = null;
       void run();
     },
-    claim: (label: string) => {
-      if (pollInFlight()) return;
-      if (
-        state.pending ||
-        busy ||
-        state.status !== "team" ||
-        state.board?.phase.name !== "choosing" ||
-        state.board.allocation.locked ||
-        !state.board.parts.some((p) => p.label === label && p.holder === null)
-      )
-        return;
-      void run("claim", label);
-    },
-    release: () => {
-      if (pollInFlight()) return;
-      if (
-        state.pending ||
-        busy ||
-        state.status !== "team" ||
-        state.board?.phase.name !== "choosing" ||
-        state.board.allocation.locked ||
-        !state.board.members.some((m) => m.is_me && m.part_label)
-      )
-        return;
-      void run("release");
-    },
-    ready: () => {
-      if (pollInFlight()) return;
-      const board = state.board;
-      if (
-        stopped ||
-        terminal ||
-        state.pending ||
-        busy ||
-        state.status !== "team" ||
-        board?.readiness_supported !== true ||
-        !board.readiness?.can_ready ||
-        board.readiness.mine ||
-        board.phase.name !== "choosing" ||
-        board.allocation.locked ||
-        !board.members.some((m) => m.is_me && m.part_label) ||
-        countdownMs(board, state.sampledAt, now()) === 0
-      )
-        return;
-      void run("ready");
-    },
-    approve: (revision: number) => vote("approve", revision),
-    withdraw: (revision: number) => vote("withdraw", revision),
+    claim: (label: string) => press("claim", label),
+    release: () => press("release"),
+    ready: () => press("ready"),
+    approve: (revision: number) => press("approve", undefined, revision),
+    withdraw: (revision: number) => press("withdraw", undefined, revision),
     stop: () => {
       stopped = true;
       clearTimeout(timer);

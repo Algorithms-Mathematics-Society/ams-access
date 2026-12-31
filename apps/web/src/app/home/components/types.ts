@@ -15,6 +15,8 @@ export type InvitedContest = {
   verification_window_minutes?: number | null;
   results_visible_at?: string | null;
   session_finished?: boolean;
+  /** Finished because the server closed the session with the contest, not by a person. */
+  session_closed?: boolean;
   /** A rehearsal on real problems, unscored and with no clock. Distinct from
    *  a "practice run", which is the device check at ?mode=dry-run and opens
    *  no contest at all, the two must never be labelled the same way. */

@@ -380,6 +380,8 @@ const SLIP_STEPS = {
     await arrive("/home");
     await button("Resume Active Session").click(WAIT);
     await arrive("/session/onboarding");
+    // Leaving while setup still loads would cut its requests, and WebKit reports that.
+    await button(/begin setup/i).waitFor(WAIT);
     await openRoom();
     await page.locator(".cm-content", { hasText: "my work" }).first().waitFor(WAIT);
   },

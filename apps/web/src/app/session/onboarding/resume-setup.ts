@@ -45,3 +45,13 @@ export function canReuseFaceScan(
     now - saved.passedAt < RESUME_SETUP_MAX_AGE_MS
   );
 }
+
+/** The camera of the face scan that let this session in. */
+export function scannedCamera(raw: string | null, sessionId: string): string | null {
+  try {
+    const saved = JSON.parse(raw ?? "null") as Partial<ResumeSetup> | null;
+    return saved?.sessionId === sessionId && saved.cameraId ? saved.cameraId : null;
+  } catch {
+    return null;
+  }
+}

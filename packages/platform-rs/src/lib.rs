@@ -88,6 +88,10 @@ mod windows_overlay_rules_tests;
 #[path = "windows/screen_rules.rs"]
 mod windows_screen_rules_tests;
 
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "windows/remote_host.rs"]
+mod windows_remote_host_tests;
+
 // Mac AppKit dispatch cancellation is pure and can be exercised on every host.
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos/deferred_job.rs"]

@@ -86,3 +86,47 @@ test("all camera-effect retry delays route through the actual single scheduler",
   const directTimers = [...cameraEffect.matchAll(/retryTimer\s*=\s*setTimeout/g)];
   assert.equal(directTimers.length, 1, "only scheduleRetry may assign a retry timer");
 });
+
+/** The actual listener the room gives to the camera session. */
+function roomListener(context) {
+  let listener;
+  (function visit(node) {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.getText(ast) === "cameraSession.subscribe" &&
+      node.arguments[0].getText(ast).includes("setCameraError")
+    )
+      listener = node.arguments[0].getText(ast);
+    ts.forEachChild(node, visit);
+  })(ast);
+  assert.ok(listener, "the room listens to the camera session");
+  const code = ts.transpileModule(`const listener = ${listener};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function(
+    ...Object.keys(context),
+    `let cancelled = false, bindingGeneration = 0, retryTimer = null; ${code} return listener;`
+  )(...Object.values(context));
+}
+
+test("while the chosen camera takes its place again, nobody reads that it was disconnected", () => {
+  const shown = { stream: "other", error: null, ready: true };
+  let returning = true;
+  const tell = roomListener({
+    cameraSession: { returning: () => returning },
+    setCameraError: (error) => (shown.error = error),
+    setCameraStream: (stream) => (shown.stream = stream),
+    setCameraVideoReady: (ready) => (shown.ready = ready),
+    setProctoringOk() {},
+    acquire() {},
+    scheduleRetry() {},
+    clearTimeout() {},
+  });
+  tell("lost");
+  // The tile stays, and says "Camera starting".
+  assert.deepEqual(shown, { stream: "other", error: null, ready: false });
+  returning = false;
+  tell("lost");
+  assert.equal(shown.stream, null);
+  assert.match(shown.error, /^The camera was disconnected\./);
+});

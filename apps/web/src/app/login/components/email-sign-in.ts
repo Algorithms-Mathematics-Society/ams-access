@@ -8,6 +8,7 @@
  * good; the expiry and the count of tries here only say so sooner.
  */
 
+import { trimUnseen } from "./slip-format.ts";
 import { describeUnreachable } from "../../../lib/network-error.ts";
 import type { EmailCodeRequest } from "../../../lib/email-sign-in-api.ts";
 import type { ProctorApiError } from "../../../lib/proctor-api.ts";
@@ -216,11 +217,15 @@ export function codeFromText(text: string): string {
  * unfinished or mistyped, and would only use up one of the few tries. */
 export const isWholeCode = (code: string): boolean => code.length === 8 || code.length === 10;
 
-/** What is wrong with an address, or null. Only the server knows if it is registered. */
+/** The address as it is sent: without spaces and invisible characters around it. */
+export const plainEmail = trimUnseen;
+
+/** What is wrong with an address, or null. Only the server knows if it is registered, and
+ * it does not say so: a slip that no address can have would end in waiting for a code. */
 export function emailProblem(email: string): string | null {
-  const address = email.trim();
+  const address = plainEmail(email);
   if (!address) return "Enter your email address.";
-  return /^[^\s@]+@[^\s@]+$/.test(address)
+  return /^[^\s@,;:<>\p{Cf}]+@[^\s@,;:<>\p{Cf}]+\.[^\s@,;:<>\p{Cf}.]+$/u.test(address)
     ? null
     : "Enter your full email address, for example name@college.edu.";
 }

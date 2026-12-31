@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { windowOverRoom } from "./escape-ownership.ts";
 
 // Runs the real useFocusTrap with React's effect hook stubbed, against a fake root.
 const source = readFileSync(new URL("./components/hooks.ts", import.meta.url), "utf8");
@@ -81,6 +82,44 @@ test("a trap without a dismiss callback (announcement, receipt) is not marked", 
     assert.equal(ref.current.attributes.size, 0);
     assert.deepEqual(owners, []);
   }));
+
+// An announcement comes while somebody types: the next Space pressed its button.
+test("a window that comes by itself takes the focus, not its first button", () => {
+  const previous = globalThis.document;
+  let press;
+  globalThis.document = {
+    activeElement: null,
+    addEventListener: (_, handler) => (press = handler),
+    removeEventListener() {},
+    body: {},
+  };
+  try {
+    const place = (name, more) => ({
+      name,
+      ...more,
+      focus() {
+        document.activeElement = this;
+      },
+    });
+    const button = place("button", { hasAttribute: () => false, getAttribute: () => null });
+    const windowRoot = place("window", { ...root(), querySelectorAll: () => [button] });
+    const open = (startAt) => {
+      const { effects, useFocusTrap } = load();
+      useFocusTrap(true, undefined, startAt).current = windowRoot;
+      effects[0]();
+      return document.activeElement.name;
+    };
+    assert.equal(open(undefined), "button", "as before for a window that the student opened");
+    assert.equal(open("window"), "window");
+    // From there Shift+Tab would leave the window for the room behind it.
+    let stopped = false;
+    press({ key: "Tab", shiftKey: true, preventDefault: () => (stopped = true) });
+    assert.ok(stopped);
+    assert.equal(document.activeElement.name, "button");
+  } finally {
+    globalThis.document = previous;
+  }
+});
 
 test("focus inside an open native dialog lets the native hook pass Escape; leaving it re-blocks", async () => {
   const { dialogEscapeFocus } = await import("./escape-ownership.ts");
@@ -231,4 +270,46 @@ test("the native hook lets Escape through after a mouse click left nothing focus
     globalThis.window = previousWindow;
     globalThis.MutationObserver = previousObserver;
   }
+});
+
+// The design library writes aria-modal on its dialogs also while they are closed, and
+// the one for a lost connection is in the page during the whole exam.
+test("only a window that is open lies over the room", () => {
+  const part = (tag, attributes, shown) => ({
+    getClientRects: () => (shown ? [{}] : []),
+    matches: (selector) =>
+      selector.split(",").some((one) => {
+        const [, name, wanted, not] = one
+          .trim()
+          .match(/^(\w*)((?:\[[^\]]+\])*)(?::not\((\w+)\))?$/);
+        const has = [...wanted.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)];
+        return (
+          (!name || name === tag) &&
+          not !== tag &&
+          has.every(
+            ([, key, value]) => key in attributes && (value ?? attributes[key]) === attributes[key]
+          )
+        );
+      }),
+  });
+  const modal = { "aria-modal": "true" };
+  const closed = [
+    part("dialog", modal, false),
+    // A popover with settings, put away.
+    part("div", { ...modal, role: "dialog" }, false),
+    part("section", {}, true),
+  ];
+  const over = (...parts) => {
+    const previous = globalThis.document;
+    const all = (selector) => parts.filter((one) => one.matches(selector));
+    globalThis.document = { querySelectorAll: all, querySelector: (it) => all(it)[0] ?? null };
+    try {
+      return windowOverRoom();
+    } finally {
+      globalThis.document = previous;
+    }
+  };
+  assert.equal(over(...closed), false, "nothing is open");
+  assert.equal(over(...closed, part("dialog", { ...modal, open: "" }, true)), true, "a question");
+  assert.equal(over(...closed, part("div", modal, true)), true, "an announcement");
 });

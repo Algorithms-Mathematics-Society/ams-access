@@ -10,6 +10,7 @@ import {
   copyFromOutput,
   copyFromProblem,
   copyFromReference,
+  dragFromProblem,
   isAllowedClipboard,
   isFromOutput,
   openAllowedClipboard,
@@ -162,6 +163,30 @@ test("text selected in the problem can be pasted, a selection beyond it is as be
   assert.deepEqual([copy("", inside), copy(null, inside)], [[], []]);
 });
 
+test("text dragged out of the problem is as good as copied, a link or a picture stays there", () => {
+  openAllowedClipboard("s1", null);
+  const inside = {};
+  const drag = (text) => {
+    const done = [];
+    dragFromProblem(
+      {
+        currentTarget: { contains: (node) => node === inside },
+        dataTransfer: { setData: (type, value) => done.push(type, value) },
+        preventDefault: () => done.push("stopped"),
+      },
+      {
+        toString: () => text,
+        rangeCount: 1,
+        getRangeAt: () => ({ commonAncestorContainer: inside }),
+      }
+    );
+    return done;
+  };
+  assert.deepEqual(drag("3 5\n1 2 3"), ["text/plain", "3 5\n1 2 3"]);
+  assert.equal(isAllowedClipboard("3 5\n1 2 3"), true);
+  assert.deepEqual(drag(""), ["stopped"]);
+});
+
 test("an example of the reference may be pasted, and only what is on that page", () => {
   openAllowedClipboard("s1", disk());
   const page = "std::lower_bound\nExample\n#include <algorithm>\nint main()\n{\n    f();\n}\n";
@@ -227,6 +252,11 @@ test("every panel with text of our own says so when it is copied", () => {
   const read = (name) => readFileSync(new URL(`./components/${name}.tsx`, import.meta.url), "utf8");
   for (const name of ["ProblemPane", "AnnouncementOverlay", "ReferenceSheet"])
     assert.match(read(name), /onCopy=\{\(event\) => copyFromProblem\(event, window/, name);
+  assert.match(read("ProblemPane"), /onDragStart=\{\(event\) => dragFromProblem\(event, window/);
+  assert.match(
+    read("TerminalPanel"),
+    /onDragStart=\{\(event\) => copyFromOutput\(event\.target, w/
+  );
   assert.match(read("ReferencePanel"), /copyFromReference\(shadowRef/);
   assert.match(read("TerminalPanel"), /copyFromOutput\(event\.target, window/);
 });
@@ -284,7 +314,7 @@ test("editor paste handler prevents insertion and shows notice for short externa
   assert.match(client, /return \(\) => \{\s+resetAllowedClipboard\(\)/);
 });
 
-test("copying and pasting one's own code 50 times gives staff nothing, a blocked paste gives one event", () => {
+test("copying, pasting and dragging one's own code gives staff nothing, a blocked text gives one event", () => {
   const source = readFileSync(new URL("./editor-pane.tsx", import.meta.url), "utf8");
   const start = source.indexOf("    EditorView.domEventHandlers({");
   const end = source.indexOf("    lineNumbers(),", start);
@@ -329,4 +359,26 @@ test("copying and pasting one's own code 50 times gives staff nothing, a blocked
   assert.deepEqual(told, []);
   assert.equal(paste("int main() {}\n"), true);
   assert.deepEqual(told, [{ external: true, len: 14, lines: 2 }]);
+
+  // Dragging follows the same rule. CodeMirror sends its own text through the same filter.
+  const drop = (text, { files = [], readOnly = false } = {}) => {
+    let stopped = false;
+    const taken = handlers.drop(
+      { dataTransfer: { files, getData: () => text }, preventDefault: () => (stopped = true) },
+      { state: { readOnly } }
+    );
+    assert.equal(stopped, taken);
+    return taken;
+  };
+  told.length = 0;
+  for (let i = 0; i < 50; i++) assert.equal(drop(copy(`own ${i}`)), false, "it moves");
+  assert.equal(drop(""), false);
+  assert.equal(drop("outside", { readOnly: true }), false, "the editor refuses it by itself");
+  assert.deepEqual(told, []);
+  assert.equal(drop("int f() {}\n"), true);
+  assert.equal(drop("", { files: [{}] }), true);
+  assert.deepEqual(told, [
+    { external: true, len: 11, lines: 2 },
+    { external: true, len: 0, lines: 1 },
+  ]);
 });

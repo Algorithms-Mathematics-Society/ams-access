@@ -20,6 +20,8 @@ const { outputText } = ts.transpileModule(
 /** The real form, with a browser's rules for text that enters a field. */
 function form() {
   const values = { loginId: "", password: "" };
+  // The text cursor of the last field that changed.
+  const caret = { at: 0 };
   const jsx = (type, props) => ({ type, props });
   const exports = {};
   new Function("require", "exports", outputText)((name) => {
@@ -61,18 +63,61 @@ function form() {
     const kept = value.slice(0, start) + value.slice(end);
     const added = text.replace(/[\r\n]/g, "").slice(0, Math.max(0, maxLength - kept.length));
     if (!added && start === end) return false;
-    onChange({
-      target: { value: value.slice(0, start) + added + value.slice(end) },
-      nativeEvent: { inputType },
+    change(id, onChange, value.slice(0, start) + added + value.slice(end), start + added.length, {
+      inputType,
     });
     return false;
   };
+  /** The browser has changed the field and put the cursor at `at`. Text that a script
+   * writes afterwards moves it to the end, and only another call moves it back. */
+  function change(id, onChange, text, at, nativeEvent) {
+    caret.at = at;
+    let value = text;
+    const target = {
+      get value() {
+        return value;
+      },
+      set value(next) {
+        if (next !== value) caret.at = next.length;
+        value = next;
+      },
+      get selectionStart() {
+        return caret.at;
+      },
+      setSelectionRange: (start) => {
+        caret.at = Math.min(start, value.length);
+      },
+    };
+    onChange({ target, currentTarget: target, nativeEvent });
+    // React writes the new state into the field when it is not there already.
+    target.value = id === "login-id" ? values.loginId : values.password;
+  }
   const put = (inputType) => (id, text, start, end, clipboardData) => {
     const all = input(id).value.length;
     return enter(id, text, inputType, start ?? 0, end ?? start ?? all, clipboardData);
   };
+  /** One key at the cursor, as somebody corrects a text. */
+  const press = (id, key) => {
+    const { value, onChange } = input(id);
+    const at = caret.at;
+    if (key === "Backspace" && at > 0)
+      change(id, onChange, value.slice(0, at - 1) + value.slice(at), at - 1, {
+        inputType: "deleteContentBackward",
+      });
+    else if (key === "Delete" && at < value.length)
+      change(id, onChange, value.slice(0, at) + value.slice(at + 1), at, {
+        inputType: "deleteContentForward",
+      });
+    else if (key.length === 1) enter(id, key, "insertText", at, at);
+  };
   return {
     values,
+    /** Puts the cursor behind `at` characters, then presses the keys one by one. */
+    correct: (id, at, ...keys) => {
+      caret.at = at;
+      for (const key of keys) press(id, key);
+      return values[id === "login-id" ? "loginId" : "password"];
+    },
     /** Over everything in the field, or at `start`, or over `[start, end)`. */
     paste: put("insertFromPaste"),
     /** All in one piece, as a password manager or dictation does. */
@@ -190,6 +235,42 @@ test("a key pressed inside a full password does not push its last letter out", (
     field.type("X", at);
     assert.equal(field.values.password, "ABCD-EFGH-JKMN", `at ${at}`);
   }
+});
+
+test("a character corrected inside the password goes where the wrong one was", () => {
+  for (const [at, keys, want] of [
+    [7, ["Backspace", "x"], "ABCD-EXGH-JKMN"],
+    [3, ["Delete", "z"], "ABCZ-EFGH-JKMN"],
+    // The first and the last of a group, from both sides of its hyphen.
+    [6, ["Backspace", "q"], "ABCD-QFGH-JKMN"],
+    [5, ["Backspace", "Backspace", "q"], "ABCQ-EFGH-JKMN"],
+    [4, ["Backspace", "q"], "ABCQ-EFGH-JKMN"],
+    [4, ["Delete", "Delete", "q"], "ABCD-QFGH-JKMN"],
+    [14, ["Backspace", "q"], "ABCD-EFGH-JKMQ"],
+    [0, ["Delete", "Delete", "q", "r"], "QRCD-EFGH-JKMN"],
+    // Two in a row, over a hyphen.
+    [7, ["Backspace", "Backspace", "Backspace", "x", "y", "z"], "ABCX-YZGH-JKMN"],
+  ])
+    assert.equal(
+      fullForm().correct("login-password", at, ...keys),
+      want,
+      `at ${at}: ${keys.join(" ")}`
+    );
+});
+
+test("a sign that no password has does not move the cursor", () => {
+  const field = form();
+  field.type("ABCDEFGH");
+  assert.equal(field.correct("login-password", 2, ".", "x"), "ABXC-DEFG-H");
+});
+
+test("a capital inside the login ID stays where it was typed", () => {
+  const field = form();
+  field.paste("login-id", "ayush.s-kwd");
+  assert.equal(field.correct("login-id", 9, "Q", "M"), "ayush.s-kqmwd");
+  const spaced = form();
+  spaced.paste("login-id", "ayush.s-kwd");
+  assert.equal(spaced.correct("login-id", 0, " ", "X"), "xayush.s-kwd");
 });
 
 test("a pasted login ID of the longest kind is not cut", () => {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import { AccessDialog } from "./AccessDialog";
 import { VStack, HStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
@@ -50,6 +51,19 @@ type HelpRequestModalProps = {
   contestId?: string | null;
   defaultEmail?: string;
 };
+
+/** The field only counts: what is over the limit would be cut, or refused by the server. */
+function limitLength(field: HTMLTextAreaElement | null, text: string, limit: number) {
+  if (!field) return;
+  field.required = true;
+  field.setCustomValidity(
+    text.length > limit ? `Please shorten this to ${limit} characters.` : ""
+  );
+}
+
+/** The server read the request and does not take it. Nothing was stored, so nothing can be
+ * sent twice: the text may change. After any other failure it may have arrived. */
+const isRefused = (error: unknown) => (error as { status?: number } | null)?.status === 422;
 
 /** One support conversation survives closing, navigation and reloading this window. */
 export function HelpRequestModal({
@@ -132,8 +146,11 @@ export function HelpRequestModal({
     }
   }
 
-  function acknowledge(expected: SupportReceipt): boolean {
-    const next = { access: expected.access, owner: expected.owner };
+  /** Done with this operation: `next` is what is left of it. */
+  function acknowledge(
+    expected: SupportReceipt,
+    next: SupportReceipt | null = { access: expected.access, owner: expected.owner }
+  ): boolean {
     // Another mounted help surface may have started a new chat or queued a
     // later message while this request was awaiting its response. Neither
     // that recovery record nor an adopted local conversation belongs to it.
@@ -146,7 +163,8 @@ export function HelpRequestModal({
       try {
         const latest = parseSupportReceipt(sessionStorage.getItem(storageKey));
         if (matchesSupportOperation(latest, expected)) {
-          sessionStorage.setItem(storageKey, JSON.stringify(next));
+          if (next) sessionStorage.setItem(storageKey, JSON.stringify(next));
+          else sessionStorage.removeItem(storageKey);
         }
       } catch {
         storageFailed.current = true;
@@ -307,6 +325,8 @@ export function HelpRequestModal({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // Spaces alone are nothing: cleared, the field says by itself that it is empty.
+    if (query && !query.trim()) flushSync(() => setQuery(""));
     if (!ready || inFlight.current || !event.currentTarget.reportValidity()) return;
     inFlight.current = true;
     const generation = authGeneration();
@@ -346,6 +366,7 @@ export function HelpRequestModal({
         }
       } catch (e) {
         if (!guestOperation || matchesGuestIssueDraft(guestIssueRef.current, guestOperation)) {
+          if (isRefused(e)) saveGuestIssue(null);
           setError(e instanceof Error ? e.message : "Unable to send. Retry safely.");
         }
       } finally {
@@ -434,6 +455,8 @@ export function HelpRequestModal({
         validIdentity() &&
         (!operation || matchesSupportOperation(receiptRef.current, operation))
       ) {
+        if (operation && isRefused(e))
+          acknowledge(operation, operation.pendingMessage ? undefined : null);
         setError(e instanceof Error ? e.message : "Unable to send. Retry safely.");
       }
     } finally {
@@ -567,14 +590,7 @@ export function HelpRequestModal({
               maxLength={limit}
               isRequired
               isDisabled={locked}
-              ref={(el) => {
-                if (!el) return;
-                el.required = true;
-                // The field only counts. What is over the limit would be cut without a word.
-                el.setCustomValidity(
-                  query.length > limit ? `Please shorten this to ${limit} characters.` : ""
-                );
-              }}
+              ref={(el) => limitLength(el, query, limit)}
             />
             {pendingStart && error !== SUPPORT_REVOKED_MESSAGE && (
               <Text type="supporting">
@@ -711,12 +727,10 @@ export function HelpRequestModal({
                   rows={3}
                   value={draft}
                   onChange={setDraft}
-                  maxLength={4000}
+                  maxLength={MAX_MESSAGE}
                   isDisabled={busy || Boolean(receipt.pendingMessage)}
                   isRequired
-                  ref={(el) => {
-                    if (el) el.required = true;
-                  }}
+                  ref={(el) => limitLength(el, draft, MAX_MESSAGE)}
                 />
                 {receipt.pendingMessage && error !== SUPPORT_REVOKED_MESSAGE && (
                   <Text type="supporting">

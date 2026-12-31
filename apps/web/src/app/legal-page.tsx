@@ -40,8 +40,10 @@ export function LegalPage({
   return (
     <main
       className="legal-shell"
+      // The body does not scroll, so this has to, and the keyboard scrolls what has the focus.
+      tabIndex={0}
       style={{
-        minHeight: "100vh",
+        height: "100vh",
         overflowY: "auto",
         background: "var(--color-background-body)",
         color: "var(--color-text-primary)",

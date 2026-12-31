@@ -73,6 +73,11 @@ function getCacheEntry<T>(key: string): QueryCacheEntry<T> | undefined {
   return queryCache.get(key) as QueryCacheEntry<T> | undefined;
 }
 
+/** What a screen before this one loaded, for as long as this one waits for its own answer. */
+export function cachedQuery<T>(key: string): T | undefined {
+  return getCacheEntry<T>(key)?.data;
+}
+
 async function fetchWithTimeout<T>(
   input: RequestInfo | URL,
   init: RequestInit,

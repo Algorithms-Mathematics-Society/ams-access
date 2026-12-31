@@ -128,8 +128,8 @@ test("approval labels distinguish decisions and never fabricate times", () => {
 
 test("setup describes manual status checks and names its approved action", () => {
   assert.match(approvalMessage("pending"), /refreshes automatically/);
-  assert.match(approvalMessage("pending", null, "setup"), /Check approval status/);
-  assert.doesNotMatch(approvalMessage("pending", null, "setup"), /automatically/);
+  // Setup asks by itself too.
+  assert.equal(approvalMessage("pending", null, "setup"), approvalMessage("pending"));
   assert.match(approvalMessage("approved", null, "setup"), /Continue to setup/);
   assert.match(approvalMessage("approved"), /Choose Resume/);
 });
@@ -192,7 +192,7 @@ test("a finished graded contest opens submissions, while a finished practice con
         onPreflight: async (id) => entries.push(id),
       })
     );
-    const action = rendered.find((node) => node.type === "Button");
+    const action = rendered.findLast((node) => node.type === "Button");
     assert.equal(action.props.label, is_practice ? "Enter Contest" : "View my submissions");
     assert.equal(action.props.isDisabled, false);
     assert.ok(rendered.some((node) => node.props?.label === (is_practice ? "LIVE" : "Finished")));
@@ -201,6 +201,88 @@ test("a finished graded contest opens submissions, while a finished practice con
   assert.deepEqual(paths, ["/results?contestId=live"]);
   assert.deepEqual(entries, ["live"]);
 });
+/** What the card of a graded contest offers in this phase. */
+function gradedCard(phase, contest) {
+  const live = phase === "live";
+  const { ActiveContestCard } = component("./ContestCards.tsx", {
+    react: {
+      memo: (fn) => fn,
+      useState: (value) => [typeof value === "function" ? value() : value, () => {}],
+      useMemo: (compute) => compute(),
+      useRef: (value) => ({ current: value }),
+      useEffect() {},
+    },
+    "next/navigation": { useRouter: () => ({ push() {} }) },
+    "@/lib/proctor-api": { serverNow: () => 0 },
+    "@/lib/date-time-format": { dateTimeFormatter: () => ({ format: () => "1 June" }) },
+    "./utils": {
+      getContestEntryState: () => ({
+        phase,
+        canEnter: live,
+        ctaLabel: live ? "Enter Contest" : "Ended",
+        statusLabel: phase.toUpperCase(),
+        sessionType: "resume",
+      }),
+      formatDurationUntil: () => "1 hour",
+    },
+  });
+  const entries = [];
+  const shown = nodes(
+    ActiveContestCard({
+      c: { id: "c", title: "Algorithms", ...contest },
+      onPreflight: async (...entry) => entries.push(entry),
+    })
+  );
+  const buttons = shown.filter((node) => node.type === "Button").map((node) => node.props);
+  return { entries, buttons, status: shown.find((node) => node.type === "Token").props.label };
+}
+
+test("a session the server closed is finished only while its contest is over", () => {
+  const closed = { session_finished: true, session_closed: true };
+  const over = gradedCard("ended", closed);
+  assert.equal(over.status, "Finished");
+  assert.deepEqual(
+    over.buttons.map(({ label }) => label),
+    ["View my submissions"]
+  );
+  // The organizer added time: the server goes on with this session, without approval.
+  const extended = gradedCard("live", closed);
+  assert.equal(extended.status, "LIVE");
+  assert.deepEqual(
+    extended.buttons.map(({ label, isDisabled }) => [label, isDisabled]),
+    [["Enter Contest", false]]
+  );
+  extended.buttons[0].onClick();
+  assert.deepEqual(extended.entries, [["c", "resume"]]);
+});
+
+test("someone who finished a contest that still runs can ask to go back in", () => {
+  const { buttons, entries } = gradedCard("live", { session_finished: true });
+  const [ask, view] = buttons;
+  assert.deepEqual(
+    buttons.map(({ label, isDisabled }) => [label, isDisabled]),
+    [
+      ["Request re-entry approval", false],
+      ["View my submissions", false],
+    ]
+  );
+  assert.deepEqual([ask.variant, view.variant], ["secondary", "primary"]);
+  // To setup, which asks the server and files the request, as after any other way there.
+  ask.onClick();
+  assert.deepEqual(entries, [["c", "resume"]]);
+  // The words of the button there.
+  const setup = readFileSync(new URL("../../session/onboarding/page.tsx", import.meta.url), "utf8");
+  assert.ok(setup.includes(`label="${ask.label}"`));
+  // Nowhere else: not after the end, not before the finish, not in practice.
+  for (const [phase, contest] of [
+    ["ended", { session_finished: true }],
+    ["live", {}],
+    ["live", { session_finished: true, session_closed: true }],
+    ["live", { session_finished: true, is_practice: true }],
+  ])
+    assert.equal(gradedCard(phase, contest).buttons.length, 1);
+});
+
 test("readiness rows expose actual outcome visibly, not only in aria labels", () => {
   const { ReadinessItem } = component("./ReadinessPanel.tsx", {
     "./readiness-advisories": { fixLabel },
@@ -375,6 +457,11 @@ test("Resume and its sentence follow one answer: does it lead back in", () => {
   assert.equal(no.resume.isDisabled, false);
   assert.equal(no.resume.variant, "secondary");
   assert.equal(no.says, false);
+  // Practice beside a real exam: it still goes on, but is not the main button.
+  const practice = show({ goesBackIn: true, quiet: true });
+  assert.equal(practice.resume.variant, "secondary");
+  assert.equal(practice.resume.isDisabled, false);
+  assert.equal(practice.says, true);
   // Another message takes the place of the sentence, it does not join it.
   assert.equal(show({ goesBackIn: true, resumeStatus: "Re-entry approved." }).says, false);
 });
@@ -434,7 +521,7 @@ test("the card of the contest that Resume leads to is not a second main button",
   for (const session_finished of [false, true]) {
     const button = (isResumable) => {
       const c = { id: "a", title: "A", session_finished };
-      return nodes(card({ c, isResumable })).find((node) => node.type === "Button").props;
+      return nodes(card({ c, isResumable })).findLast((node) => node.type === "Button").props;
     };
     const [alone, beside] = [button(false), button(true)];
     assert.equal(alone.variant, "primary");
@@ -451,12 +538,14 @@ test("the card of the contest that Resume leads to is not a second main button",
 test("Home shows no recovery section when there is nothing to resume", () => {
   const nothing = { activeSession: null, resumeVerification: "none" };
   assert.equal(sessionPanel(nothing), null);
+  // The list says itself that it could not be refreshed: no Resume that nobody can press.
+  assert.equal(sessionPanel({ ...nothing, sessionsError: "Could not refresh sessions." }), null);
   // Anything there is to say still has its section.
   for (const props of [
+    { ...nothing, resumeStatus: "Stored session has expired.", resumeVerification: "invalid" },
     { sessionsError: "Could not refresh sessions." },
-    { resumeStatus: "Stored active session has expired.", resumeVerification: "invalid" },
   ])
-    assert.equal(sessionPanel({ ...nothing, ...props }).props["aria-label"], "Session recovery");
+    assert.equal(sessionPanel(props).props["aria-label"], "Session recovery");
 });
 
 test("the app check says must fix only when the open apps block entry", () => {
@@ -621,6 +710,60 @@ test("resolve support copy reports unavailable or denied clipboard and only ackn
     if (mode !== "success")
       assert.match(state.notice, mode === "missing" ? /unavailable/ : /denied/);
   }
+});
+
+test("what only an administrator start can switch on again is told, without a warning", () => {
+  const LABEL = "Still switched off: Task Manager";
+  const notice = (status) => {
+    const effects = [];
+    const kept = [];
+    let slot = 0;
+    const { SettingsPermissions } = component("./SettingsDetails.tsx", {
+      react: {
+        memo: (fn) => fn,
+        useState(value) {
+          const i = slot++;
+          if (!(i in kept)) kept[i] = typeof value === "function" ? value() : value;
+          return [kept[i], (next) => (kept[i] = next)];
+        },
+        useRef: (value) => ({ current: value }),
+        useEffect: (run) => effects.push(run),
+      },
+      "@ams/api-client": {
+        invoke: () => ({ then: (accept) => (accept(status), { catch() {} }) }),
+        listen: () => ({ catch: () => Promise.resolve(null) }),
+      },
+      "@/lib/release-device-controls": {
+        getLastReleaseResult: () => null,
+        recoveryIsPending: () => false,
+        releaseRestoreStatus: () => null,
+      },
+      "./readiness-status": states,
+    });
+    const page = nodes(SettingsPermissions({ readiness: {}, platform: "windows" }));
+    const card = page.find((node) => node.props?.platform === "windows");
+    card.type(card.props);
+    effects[0]();
+    slot = 0;
+    return nodes(card.type(card.props))
+      .filter((node) => node.type === "Banner")
+      .map(({ props }) => {
+        if (props.title === LABEL) {
+          // Who switched it off is not known: it can be a rule of the college.
+          assert.match(props.description, /by an exam or by a rule of this computer/);
+          assert.match(props.description, /ask the administrator of the computer/);
+          assert.match(props.description, /even if it is their rule/);
+        }
+        return [props.status, props.title];
+      });
+  };
+  const items = [{ label: LABEL, fix_command: "" }];
+  assert.deepEqual(notice({ pending: false, items }), [["info", LABEL]]);
+  assert.deepEqual(notice({ pending: false, items: [] }), []);
+  // Among what a restore can still bring back it stands in the list.
+  assert.deepEqual(notice({ pending: true, items }), [
+    ["warning", "Some settings are still changed"],
+  ]);
 });
 
 test("a setting without a command of its own has no box, no Copy and no word about pasting", () => {

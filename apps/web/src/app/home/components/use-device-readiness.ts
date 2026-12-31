@@ -59,6 +59,7 @@ export function useDeviceReadiness({
   // As the policy knows it: "windows_no_firewall", not only "windows".
   const [devicePlatform, setDevicePlatform] = useState<string>();
   const [telemetryQuery, setTelemetryQuery] = useState<TelemetryQueryState>(EMPTY_TELEMETRY);
+  const [cameraMissing, setCameraMissing] = useState(false);
   const telemetryInFlightRef = useRef<Promise<TelemetrySnapshot | null> | null>(null);
   const lastScannedAtRef = useRef<number | null>(null);
 
@@ -207,7 +208,8 @@ export function useDeviceReadiness({
     const mediaRequest = getBrowserMediaAvailability(cameraSession.preferredVideoDevice()).then(
       (media) => {
         cameraAnswered = true;
-        if (!isCancelled())
+        if (!isCancelled()) {
+          setCameraMissing(media.cameraMissing === true);
           appendSecurityEvent(
             "HARDWARE: Media availability camera=" +
               (media.cameraAvailable ? "available" : "missing") +
@@ -218,6 +220,7 @@ export function useDeviceReadiness({
                   ? "available"
                   : "missing")
           );
+        }
         return media;
       }
     );
@@ -446,6 +449,7 @@ export function useDeviceReadiness({
     readiness,
     setReadiness,
     readinessReport,
+    cameraMissing,
     telemetryQuery,
     refreshTelemetry,
     rescan,

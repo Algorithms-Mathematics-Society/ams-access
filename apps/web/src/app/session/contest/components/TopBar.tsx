@@ -7,6 +7,7 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { CountdownBadge } from "./CountdownBadge";
 import { ContestOverlay } from "./ContestOverlay";
 import type { ClockSnapshot } from "../session-clock";
+import type { FinishSubmitNote } from "../submission-state";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { AccessMark } from "@/components/AccessLogo";
 import { CutText } from "@/components/CutText";
@@ -23,6 +24,8 @@ export interface FinishQuestionReview {
   hasAccepted: boolean;
   /** IOI: the best score so far, such as "163 of 250 points". */
   bestScore?: string;
+  /** The last Submit of this problem was not confirmed, or failed. */
+  failedSubmit?: FinishSubmitNote | null;
 }
 
 export interface TopBarProps {
@@ -39,6 +42,8 @@ export interface TopBarProps {
   timeUpState: "idle" | "submitting" | "submitted" | "closed" | "terminated" | "running" | "error";
   finishQuestions: FinishQuestionReview[];
   finishHistoryStatus?: "loading" | "available" | "unavailable" | "stale";
+  /** In a team part: "My part is done" can still be pressed, and was not. */
+  finishTeamNote?: boolean;
   finishDraftStatus: string;
   finishDraftNeedsAttention: boolean;
   finishReviewSuspended: boolean;
@@ -65,6 +70,7 @@ export function TopBar({
   timeUpState,
   finishQuestions,
   finishHistoryStatus = "available",
+  finishTeamNote = false,
   finishDraftStatus,
   finishDraftNeedsAttention,
   finishReviewSuspended,
@@ -162,6 +168,7 @@ export function TopBar({
     (count, question) => count + question.pendingCount,
     0
   );
+  const failedSubmits = finishQuestions.filter((question) => question.failedSubmit);
   const historyKnown = finishHistoryStatus === "available" || finishHistoryStatus === "stale";
   return (
     <HStack
@@ -308,6 +315,11 @@ export function TopBar({
                           ? ` · ${question.pendingCount} awaiting result`
                           : ""}
                       </Text>
+                      {question.failedSubmit && (
+                        <Text type="supporting" style={{ color: "var(--color-text-red)" }}>
+                          {question.failedSubmit.short}
+                        </Text>
+                      )}
                     </VStack>
                     <Button
                       label="Review"
@@ -323,6 +335,12 @@ export function TopBar({
                 ))}
               </VStack>
             </VStack>
+            {finishTeamNote && (
+              <Text style={{ color: "var(--color-text-yellow)" }}>
+                You have not said that your part is done. Open Team and press "My part is done"
+                before you finish, or your team waits until the deadline.
+              </Text>
+            )}
             <VStack gap={2}>
               <Text type="label">Current draft</Text>
               <Text
@@ -344,6 +362,15 @@ export function TopBar({
                 Waiting for your solution submission before finishing the attempt. You can still go
                 back and contact your invigilator.
               </Text>
+            )}
+            {failedSubmits.length > 0 && (
+              <VStack gap={1} role="alert">
+                {failedSubmits.map((question) => (
+                  <Text key={question.id} style={{ color: "var(--color-text-red)" }}>
+                    {question.failedSubmit!.sentence}
+                  </Text>
+                ))}
+              </VStack>
             )}
             {submitError && (
               <Text role="alert" style={{ color: "var(--color-text-red)" }}>

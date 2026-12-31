@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { clockIsSynchronised, listContests, serverNow } from "../../../lib/proctor-api.ts";
+import { describeUnreachable } from "../../../lib/network-error.ts";
+import {
+  ProctorApiError,
+  clockIsSynchronised,
+  listContests,
+  serverNow,
+} from "../../../lib/proctor-api.ts";
 const source = readFileSync(new URL("./ContestsPanel.tsx", import.meta.url), "utf8");
 const code = ts.transpileModule(source, {
   compilerOptions: {
@@ -127,6 +133,41 @@ test("source without data plus error shows unavailable, not a search miss", () =
     false
   );
 });
+test("a list that did not come says why, with or without older contests", () => {
+  const errorReason = "The answer did not come from the exam server.";
+  const banner = (props) => render(props).find((n) => n.type === "Banner").props;
+  const empty = banner({ error: "Could not load your contests.", errorReason });
+  assert.equal(empty.title, "Contests unavailable");
+  assert.equal(empty.description, errorReason);
+  const stale = banner({ contests, error: "Could not refresh sessions.", errorReason });
+  assert.equal(stale.title, "Could not refresh sessions.");
+  assert.ok(stale.description.startsWith(`${errorReason} Showing the last available contests.`));
+  // Nothing known about it: the sentences as before.
+  assert.equal(banner({ error: "Failed" }).description, "Use Refresh above to try again.");
+  assert.match(banner({ contests, error: "Failed" }).description, /^Showing the last available/);
+});
+
+test("Home hands on the reason when there was no answer of the server", () => {
+  const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
+  const start = page.indexOf("  const listErrorReason =");
+  assert.ok(start > 0, "Home has a reason");
+  const code = ts.transpileModule(page.slice(start, page.indexOf(";\n", start) + 1), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const reason = (error) =>
+    new Function(
+      "invitedContestsQuery",
+      "ProctorApiError",
+      "describeUnreachable",
+      `${code}; return listErrorReason;`
+    )({ error }, ProctorApiError, describeUnreachable);
+  assert.match(reason(new ProctorApiError("", 0, "BAD_RESPONSE")), /fully connected/);
+  assert.match(reason(new ProctorApiError("", 0, "UNREACHABLE")), /Cannot reach the exam server/);
+  for (const error of [undefined, new Error("x"), new ProctorApiError("Busy", 503)])
+    assert.equal(reason(error), null);
+  assert.match(page, /<ContestsPanel[^>]*?\serrorReason=\{listErrorReason\}/);
+});
+
 test("successful empty source and ordinary search miss retain distinct empty states", () => {
   assert.equal(render().find((n) => n.type === "ListEmpty").props.title, "No contests yet");
   assert.equal(
