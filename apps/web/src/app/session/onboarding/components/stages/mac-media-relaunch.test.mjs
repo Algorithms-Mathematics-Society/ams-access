@@ -56,7 +56,6 @@ function render(name, state, props) {
     },
     "@/lib/camera-selection": {
       isSavedCameraUnavailable: () => false,
-      isWantedCameraListed: () => null,
     },
     "../../use-waiver-watch": { useWaiverWatch() {} },
     "../../readiness-action": { readinessAction: () => ({ decision: "block" }) },

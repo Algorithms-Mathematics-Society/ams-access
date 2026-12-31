@@ -833,11 +833,31 @@ test("the chosen camera is asked for exactly, and only the same one is shared", 
   await Promise.all([any, usb]);
 });
 
-function fakeCamera(t, getUserMedia) {
+test("setup opens another camera when the chosen one is gone, so Home finds it, too", async (t) => {
+  let cameras = ["built-in"];
+  const asked = [];
+  fakeCamera(
+    t,
+    async ({ video }) => {
+      asked.push(video);
+      const id = video.deviceId?.exact;
+      if (cameras.length === 0 || (id && !cameras.includes(id)) || cameras.includes("busy"))
+        throw Object.assign(new Error("no"), { name: id ? "OverconstrainedError" : "AbortError" });
+      return { getTracks: () => [] };
+    },
+    async () => cameras.map((deviceId) => ({ kind: "videoinput", deviceId, label: deviceId }))
+  );
+  assert.equal((await getBrowserMediaAvailability("usb")).cameraAvailable, true);
+  assert.deepEqual(asked, [{ deviceId: { exact: "usb" } }, true]);
+  for (cameras of [[], ["busy"]])
+    assert.equal((await getBrowserMediaAvailability("usb")).cameraAvailable, false);
+});
+
+function fakeCamera(t, getUserMedia, enumerateDevices) {
   const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
-    value: { mediaDevices: { getUserMedia } },
+    value: { mediaDevices: { getUserMedia, enumerateDevices } },
   });
   t.after(() => Object.defineProperty(globalThis, "navigator", old));
 }

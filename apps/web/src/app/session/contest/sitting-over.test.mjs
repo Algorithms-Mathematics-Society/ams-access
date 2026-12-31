@@ -4,6 +4,8 @@ import { roomSource } from "./room-source.mjs";
 // session. The detectors are lifted out of client.tsx and run unmodified in
 // the receipt's state.
 // C-05: while the sitting is on, one incident makes one server-bound record.
+import { createStandInNote } from "./stand-in-note.ts";
+import { RESUME_SETUP_KEY, scannedCamera } from "../onboarding/resume-setup.ts";
 import test from "node:test";
 import {
   STORAGE_KEYS,
@@ -25,6 +27,7 @@ import { LEGACY_STORAGE_KEY, ViolationQueue } from "../../../lib/violation-queue
 import { createBlockedAppIncidents } from "./blocked-app-incidents.ts";
 import { createFocusLeave, NATIVE_WORD_MS } from "./focus-leave.ts";
 import { createStaffEvents } from "../../../lib/staff-events.ts";
+import { watchClockAfterSleep } from "../../../lib/server-clock-wake.ts";
 import {
   createAllowances,
   DISPLAY_NOTE_ONLY,
@@ -380,7 +383,8 @@ for (const over of [true, false]) {
   test(`${when}: a wake ${over ? "asks for nothing" : "asks for the right time"}`, async () => {
     let beats = 0;
     let onEvent;
-    runEffect('"system_woke"', {
+    const stop = runEffect('"system_woke"', {
+      watchClockAfterSleep,
       sessionId: "session-1",
       sittingOverRef,
       listen: (_name, handler) => ((onEvent = handler), Promise.resolve(() => {})),
@@ -390,6 +394,7 @@ for (const over of [true, false]) {
     onEvent({ kind: "system_woke" });
     onEvent({ kind: "focus_loss" });
     assert.equal(beats, over ? 0 : 1);
+    stop();
   });
 }
 
@@ -1271,4 +1276,132 @@ test("let in with a waiver for what only the exam sees: nobody is stopped", asyn
   found = ["Screen Sharing", "teamviewer"];
   await h.look(60);
   assert.deepEqual([h.shown, h.posted], [["TeamViewer"], ["blocked_app_started"]]);
+});
+
+/** The room's looks at the camera: `during(seconds, camera)`, where the camera is
+ * "chosen", "dark" (no picture) or the one that stands in. Gives what staff read. */
+function cameraLooks() {
+  let now = 1_800_000_000_000;
+  let camera = "chosen";
+  const sittingOverRef = { current: false };
+  const standInRef = { current: null };
+  const keep = (cameraId) =>
+    memory({ [RESUME_SETUP_KEY]: JSON.stringify({ sessionId: "session-1", cameraId }) });
+  const told = [];
+  const staffEvents = createStaffEvents({
+    now: () => ({ ms: now, clock: "server" }),
+    ready: () => true,
+    checks: { camera: 5_000 },
+    record: ({ kind, severity, sentence, evidence }) =>
+      told.push([kind, severity, evidence.state, evidence.reason, evidence.seconds, sentence]),
+  });
+  const effect = (marker, more) => {
+    let look;
+    const cleanup = runEffect(marker, {
+      sessionId: "session-1",
+      contestId: "contest-1",
+      sittingOverRef,
+      PRESENCE_SAMPLE_MS: 5_000,
+      staffEvents,
+      setInterval: (fn) => ((look = fn), 1),
+      clearInterval() {},
+      ...more,
+    });
+    return [() => look(), cleanup];
+  };
+  const [dark] = effect("cameraFailureReason(cameraError)", {
+    cameraStream: null,
+    cameraError: "No camera was found.",
+    cameraFailureReason: () => "device_missing",
+  });
+  const h = { told, staffEvents, sittingOverRef, storage: keep("usb"), keep };
+  const [standsIn, cleanup] = effect("createStandInNote(", {
+    standInRef,
+    createStandInNote,
+    scannedCamera,
+    RESUME_SETUP_KEY,
+    ownStorage: () => h.storage,
+    cameraSession: {
+      status: () => (camera === "dark" ? "lost" : "live"),
+      standIn: () => (typeof camera === "string" ? null : camera),
+    },
+  });
+  h.cleanup = cleanup;
+  h.during = (seconds, which = "chosen") => {
+    camera = which;
+    for (let left = seconds; left > 0; left -= 5) {
+      now += 5_000;
+      standsIn();
+      if (camera === "dark") dark();
+      // The look of the presence check, which has its own test.
+      else if (!sittingOverRef.current) staffEvents.good("camera", standInRef.current.gone());
+    }
+    return told.splice(0);
+  };
+  return h;
+}
+const OTHER = { id: "built-in", sameName: false };
+const TWIN = { id: "port-2", sameName: true };
+const STANDS_IN = "The chosen camera was gone. Another camera is in use.";
+const TWIN_IN = "The chosen camera was gone. A camera with the same name is in use.";
+const IS_BACK = "The chosen camera, or one with the same name, is in use again.";
+const NO_PICTURE = "The camera gave no picture, so nobody could be seen.";
+const start = (text) => ["check_unavailable", "info", "start", "device_missing", undefined, text];
+const end = (seconds, text) => [
+  "check_unavailable",
+  "info",
+  "end",
+  "device_missing",
+  seconds,
+  text,
+];
+
+test("another camera in place of the chosen one: the same report as of a lost one, no more", () => {
+  const h = cameraLooks();
+  assert.deepEqual(h.during(600), []);
+  assert.deepEqual(h.during(30, OTHER), [], "a replug by hand is not told, as before");
+  assert.deepEqual(h.during(60), []);
+  assert.deepEqual(h.during(600, OTHER), [start(STANDS_IN)]);
+  assert.deepEqual(h.during(10), [end(600, IS_BACK)]);
+  // The same name: said once, however long it is in use.
+  assert.deepEqual(h.during(3600, TWIN), [start(TWIN_IN), end(30, IS_BACK)]);
+  // Lost again after that: the time counts from now.
+  assert.deepEqual(h.during(30, OTHER), []);
+  assert.equal(h.during(5, OTHER).length, 1);
+  h.during(10);
+  // The face scan was made with it.
+  h.storage = h.keep("built-in");
+  assert.deepEqual(h.during(600, OTHER), []);
+  h.storage = null;
+  assert.equal(h.during(600, OTHER).length, 1, "no scan to compare with");
+  h.during(10);
+  assert.equal(h.during(600, { id: null, sameName: false }).length, 1, "nobody knows which one");
+  h.sittingOverRef.current = true;
+  assert.deepEqual(h.during(600), []);
+  h.cleanup();
+});
+
+test("time without a picture and time on another camera are one loss, with one report", () => {
+  const h = cameraLooks();
+  h.during(60);
+  // Told after 30 seconds, as without the other camera.
+  assert.deepEqual(h.during(25, "dark"), []);
+  assert.deepEqual(h.during(25, OTHER), [start(STANDS_IN)]);
+  assert.deepEqual(h.during(5), [end(50, IS_BACK)]);
+  assert.deepEqual(h.during(20, OTHER), []);
+  assert.deepEqual(h.during(20, "dark"), [start(NO_PICTURE)]);
+  // Whatever follows, it ends when the chosen one is back.
+  assert.deepEqual(h.during(100, OTHER), []);
+  assert.deepEqual(h.during(100, "dark"), []);
+  assert.deepEqual(h.during(5), [end(240, "The camera gives a picture again.")]);
+  assert.deepEqual(h.during(40, "dark"), [start(NO_PICTURE)]);
+  assert.deepEqual(h.during(600, TWIN), [end(40, "The camera gives a picture again.")]);
+  // A short pause of that one is no new loss.
+  assert.deepEqual(h.during(10, "dark"), []);
+  assert.deepEqual(h.during(600, TWIN), []);
+  // The check of the camera ran while it gave a picture, whichever it was.
+  h.staffEvents.openExam("session-1");
+  h.during(100, OTHER);
+  assert.ok(h.staffEvents.totals().camera[0] >= 95_000);
+  h.cleanup();
 });
