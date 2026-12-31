@@ -324,13 +324,20 @@ mod tests {
 
     #[test]
     fn a_full_disk_is_told_with_what_to_do() {
-        let full = cannot_record(&std::io::Error::from_raw_os_error(28));
+        use std::io::{Error, ErrorKind};
+        // The number is the Unix one, and this test also runs on Windows.
+        #[cfg(unix)]
+        assert_eq!(Error::from_raw_os_error(28).kind(), ErrorKind::StorageFull);
+        let full = cannot_record(&Error::new(
+            ErrorKind::StorageFull,
+            "No space left on device",
+        ));
         assert!(full.contains("No space left on device"), "{full}");
         assert!(
             full.ends_with(". Free some space on this Mac and try again."),
             "{full}"
         );
-        let other = cannot_record(&std::io::Error::from_raw_os_error(13));
+        let other = cannot_record(&Error::from(ErrorKind::PermissionDenied));
         assert!(!other.contains("Free"), "{other}");
     }
 
