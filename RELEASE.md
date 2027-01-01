@@ -30,11 +30,16 @@ the draft. Existing local 3.1.0 installers must be rebuilt to carry 3.1.1 metada
 
 ## What ships
 
-| Platform | Artifacts                   | Signed                   |
-| -------- | --------------------------- | ------------------------ |
-| Windows  | `.msi`, `-setup.exe`        | **No**, see below        |
-| Linux    | `.deb`, `.rpm`, `.AppImage` | n/a                      |
-| macOS    | `.dmg` (arm64 + Intel)      | signed **and notarized** |
+| Platform | Artifacts                                  | Signed                   |
+| -------- | ------------------------------------------ | ------------------------ |
+| Windows  | `.msi`, `-setup.exe`, `-offline-setup.exe` | **No**, see below        |
+| Linux    | `.deb`, `.rpm`, `.AppImage`                | n/a                      |
+| macOS    | `.dmg` (arm64 + Intel)                     | signed **and notarized** |
+
+The offline installer is the `-setup.exe` with Microsoft's whole WebView2 inside
+(`scripts/build-offline-installer.mjs`). The build takes the newest one from
+Microsoft and checks its signature. Updates never use it: an app installed with
+it updates with the normal installer.
 
 Once in-app updates are switched on, a release also has one `.app.tar.gz` for
 each Mac processor and `latest.json`. They are for the app itself, not for
