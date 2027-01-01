@@ -1,5 +1,5 @@
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Check } from "lucide-react";
 import { acquireOrdinaryEscape } from "../escape-ownership";
 import { Button } from "@astryxdesign/core/Button";
@@ -177,12 +177,16 @@ export default function TeamWorkspacePanel({
             {/* The panel is the tab list's next stop. A tab list gives one
                 tabbable tab, so without this Tab from the selected tab leaves
                 the dialog entirely on a section whose content has no controls
-                of its own -- Integration being exactly that. */}
+                of its own -- Integration being exactly that.
+                A table that comes first moves up by the dialog's top padding,
+                to touch its edge. Here the tabs are above it, so there is none. */}
             <div
               role="tabpanel"
               tabIndex={0}
               aria-label={SECTIONS.find((item) => item.value === section)?.label}
-              style={{ outlineOffset: 2 }}
+              style={
+                { outlineOffset: 2, "--container-padding-block-start": "0px" } as CSSProperties
+              }
             >
               {section === "progress" ? (
                 <VStack gap={4}>
