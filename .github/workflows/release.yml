@@ -417,6 +417,20 @@ jobs:
           fi
           node "$checker" "target/${{ matrix.target }}/release/bundle"
 
+      # The same program again, with Microsoft's whole WebView2 inside: for
+      # computers that have none and cannot download it. The certificate goes
+      # along as above. A rebuilt tag from before 6.3.2 has no such installer.
+      - name: Build the offline Windows installer
+        if: runner.os == 'Windows' && hashFiles('apps/desktop/src-tauri/tauri.offline.conf.json') != ''
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          options=(--target "${{ matrix.target }}")
+          if [ -n "${TAURI_WINDOWS_THUMBPRINT:-}" ]; then
+            options+=(--config "{\"bundle\":{\"windows\":{\"certificateThumbprint\":\"${TAURI_WINDOWS_THUMBPRINT}\"}}}")
+          fi
+          node scripts/build-offline-installer.mjs "target/${{ matrix.target }}/release/bundle" "${options[@]}"
+
       - name: Validate Linux package payloads
         if: runner.os == 'Linux'
         shell: bash
@@ -520,7 +534,8 @@ jobs:
           done
           # Windows
           for f in "${BASE}"/msi/*.msi \
-                   "${BASE}"/nsis/*-setup.exe; do
+                   "${BASE}"/nsis/*-setup.exe \
+                   "${BASE}"/nsis-offline/*-offline-setup.exe; do
             [ -f "$f" ] && FILES="${FILES}${f}"$'\n'
           done
           # macOS. The .dmg is what people download by hand. The .app.tar.gz

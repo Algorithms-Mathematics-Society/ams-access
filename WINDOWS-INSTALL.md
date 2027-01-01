@@ -34,10 +34,18 @@ Use the release version approved by the organizer for your contest, from the
 Do not install an untested newer release during a live contest. In the filenames
 below, replace `<version>` with that approved version. Take **one** installer:
 
-| File                                 | When                               |
-| ------------------------------------ | ---------------------------------- |
-| `AMS.Access_<version>_x64-setup.exe` | Normal choice                      |
-| `AMS.Access_<version>_x64_en-US.msi` | Deploying by Group Policy / Intune |
+| File                                         | When                                                                                 |
+| -------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `AMS.Access_<version>_x64-setup.exe`         | Normal choice                                                                        |
+| `AMS.Access_<version>_x64-offline-setup.exe` | The normal installer stops because it cannot download WebView2. Releases after 6.3.1 |
+| `AMS.Access_<version>_x64_en-US.msi`         | Deploying by Group Policy / Intune                                                   |
+
+The app needs Microsoft's WebView2. Windows 11 and most Windows 10 computers have
+it. Where it is missing, the normal installer and the `.msi` download it while
+they install, and stop when the network does not let them. The offline installer
+has it inside, about 300 MB, and installs without a network. It changes nothing
+on a computer that already has WebView2. Installing is all it does without a
+network: signing in and the exam still need one.
 
 Also download `SHA256SUMS-x86_64-pc-windows-msvc.txt`.
 

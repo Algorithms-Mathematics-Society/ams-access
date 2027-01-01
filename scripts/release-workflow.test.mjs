@@ -136,6 +136,7 @@ const shell = (script, cwd, env) =>
 const BUILT = {
   "x86_64-pc-windows-msvc": [
     "nsis/AMS Access_6.1.0_x64-setup.exe",
+    "nsis-offline/AMS Access_6.1.0_x64-offline-setup.exe",
     "msi/AMS Access_6.1.0_x64_en-US.msi",
   ],
   "aarch64-apple-darwin": [

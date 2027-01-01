@@ -36,13 +36,14 @@ export function markProblem(program, kind) {
   return null;
 }
 
+export const NSIS = {
+  folder: "nsis",
+  ending: "-setup.exe",
+  kind: "NSS",
+  unpack: (file, dir) => ["7z", ["x", "-y", `-o${dir}`, file]],
+};
 const PACKAGES = [
-  {
-    folder: "nsis",
-    ending: "-setup.exe",
-    kind: "NSS",
-    unpack: (file, dir) => ["7z", ["x", "-y", `-o${dir}`, file]],
-  },
+  NSIS,
   {
     folder: "msi",
     ending: ".msi",
@@ -58,27 +59,36 @@ function run(command, args) {
   if (result.status !== 0) throw new Error(`${command} failed with ${result.status}`);
 }
 
+/** Unpacks an installer, calls `look(program, folder)` and removes the copy again. */
+export function inPackage(file, { unpack }, look, execute = run) {
+  const dir = mkdtempSync(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "ams-package-"));
+  try {
+    execute(...unpack(file, dir));
+    const programs = readdirSync(dir, { recursive: true }).filter(
+      (name) => path.basename(name) === PROGRAM
+    );
+    if (programs.length !== 1) {
+      throw new Error(
+        `expected one ${PROGRAM} in ${path.basename(file)}, found ${programs.length}`
+      );
+    }
+    return look(path.join(dir, programs[0]), dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export function checkPackages(bundleDir, execute = run) {
-  for (const { folder, ending, kind, unpack } of PACKAGES) {
+  for (const kindOfPackage of PACKAGES) {
+    const { folder, ending, kind } = kindOfPackage;
     const source = path.resolve(bundleDir, folder);
     const found = readdirSync(source).filter((name) => name.endsWith(ending));
     if (found.length !== 1)
       throw new Error(`expected one ${ending} in ${folder}, found ${found.length}`);
-    const dir = mkdtempSync(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "ams-package-"));
-    try {
-      execute(...unpack(path.join(source, found[0]), dir));
-      const programs = readdirSync(dir, { recursive: true }).filter(
-        (name) => path.basename(name) === PROGRAM
-      );
-      if (programs.length !== 1) {
-        throw new Error(`expected one ${PROGRAM} in ${found[0]}, found ${programs.length}`);
-      }
-      const problem = markProblem(readFileSync(path.join(dir, programs[0])), kind);
-      if (problem) throw new Error(`${found[0]}: ${problem}`);
-      console.log(`OK ${found[0]} is marked ${kind}`);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const look = (program) => markProblem(readFileSync(program), kind);
+    const problem = inPackage(path.join(source, found[0]), kindOfPackage, look, execute);
+    if (problem) throw new Error(`${found[0]}: ${problem}`);
+    console.log(`OK ${found[0]} is marked ${kind}`);
   }
 }
 

@@ -217,7 +217,7 @@ jobs:
           REQUIRE_UPDATER_SIGNER: "1"
         run: |
           node --test --test-timeout=120000 --import ./scripts/test-file-ends.mjs scripts/updater-manifest.test.mjs scripts/updater-release-state.test.mjs \
-            scripts/check-windows-packages.test.mjs scripts/release-workflow.test.mjs
+            scripts/check-windows-packages.test.mjs scripts/build-offline-installer.test.mjs scripts/release-workflow.test.mjs
           python3 scripts/pack-macos-update.test.py
 
       - name: Rules for the workflows and the release gate
@@ -753,6 +753,22 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
+      # As in release.yml. Kept apart from the two above, because it is large and
+      # only one job needs it.
+      - name: Build the offline Windows installer
+        if: runner.os == 'Windows'
+        run: node scripts/build-offline-installer.mjs target/release/bundle
+
+      - name: Upload the offline Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-offline-installer
+          path: target/release/bundle/nsis-offline/*.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
       # The system tests need an app that carries out commands. This is the
       # program that was just built, linked once more with a page that does. It
       # comes after the uploads and checks above, because it replaces their
@@ -1193,6 +1209,45 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: system-windows-installers-evidence
+          path: system-test-evidence
+          if-no-files-found: warn
+          retention-days: 7
+
+  system-windows-offline:
+    # Installs on a computer without WebView2 that cannot download it.
+    needs: bundle-smoke
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: windows-latest
+    name: System test (Windows offline installer)
+    timeout-minutes: 25
+    env:
+      SYSTEM_TEST_ARTEFACTS: ${{ github.workspace }}/system-test-evidence
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-installers
+          path: build
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-offline-installer
+          path: offline
+
+      - name: Install without WebView2 and without a download
+        timeout-minutes: 18
+        shell: bash
+        run: node scripts/system-tests/windows/offline-installer.mjs offline/*.exe build/nsis/*.exe
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: system-windows-offline-evidence
           path: system-test-evidence
           if-no-files-found: warn
           retention-days: 7

@@ -30,7 +30,7 @@ export function throwawayKey() {
 }
 
 const OTHER_FILES = {
-  "x86_64-pc-windows-msvc": () => [],
+  "x86_64-pc-windows-msvc": (version) => [`AMS.Access_${version}_x64-offline-setup.exe`],
   "aarch64-apple-darwin": (version) => [`AMS.Access_${version}_aarch64.dmg`],
   "x86_64-apple-darwin": (version) => [`AMS.Access_${version}_x64.dmg`],
   "x86_64-unknown-linux-gnu": (version) => [

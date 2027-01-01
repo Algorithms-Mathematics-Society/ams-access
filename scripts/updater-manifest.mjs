@@ -36,7 +36,8 @@ export const UPDATES = [
   {
     key: "windows-x86_64-nsis",
     name: (version) => `AMS.Access_${version}_x64-setup.exe`,
-    looksLike: /\.exe$/i,
+    // The offline installer is for people to download. An update does not need it.
+    looksLike: /(?<!_x64-offline-setup)\.exe$/i,
     target: "x86_64-pc-windows-msvc",
     system: "windows",
   },
