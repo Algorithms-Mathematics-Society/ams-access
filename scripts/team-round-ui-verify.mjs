@@ -622,7 +622,20 @@ async function verifyBenchmarkPaging({ page }) {
   assert.equal(await rows.count(), 10);
   await pager.scrollIntoViewIfNeeded();
 }
+/** The heading row is read on its own, not through the line under the tabs. */
+async function verifyStandingsBelowTabs({ page }) {
+  const heading = page
+    .getByRole("table", { name: "Team standings" })
+    .getByRole("columnheader", { name: "Team", exact: true });
+  await heading.waitFor();
+  const gap = await heading.evaluate((el) => {
+    const tabs = el.closest("dialog").querySelector('[aria-label="Team sections"]');
+    return el.getBoundingClientRect().top - tabs.getBoundingClientRect().bottom;
+  });
+  assert(gap >= 8, `The heading row of the standings starts ${gap}px below the tabs`);
+}
 async function verifyLiveBoardPaging({ page }) {
+  await verifyStandingsBelowTabs({ page });
   const pager = page.getByRole("navigation", { name: "Live team standings pages" });
   const next = pager.getByRole("button", { name: "Go to next page", exact: true });
   // The standings are a table now: a row per team, the name in its own cell.
@@ -1063,27 +1076,31 @@ export const SCENES = {
           ],
         },
         200,
-        { resize: { width: 390, height: 640 } }
+        { resize: { width: 390, height: 640 }, after: verifyStandingsBelowTabs }
       ),
     ],
 
     ["empty", liveScene({ teams: [] })],
     [
       "long-names",
-      liveScene({
-        benchmark: {},
-        teams: [
-          {
-            uid: "team-1",
-            name: "The Extraordinarily Long-Named Algorithmic Collective of Team Seven",
-            rank: 1,
-            score: 100,
-            solved: 4,
-            integration_passed: true,
-            performance: { score: 1, median_ns: 100, iqr_ns: 5, revision: 2, pending: true },
-          },
-        ],
-      }),
+      liveScene(
+        {
+          benchmark: {},
+          teams: [
+            {
+              uid: "team-1",
+              name: "The Extraordinarily Long-Named Algorithmic Collective of Team Seven",
+              rank: 1,
+              score: 100,
+              solved: 4,
+              integration_passed: true,
+              performance: { score: 1, median_ns: 100, iqr_ns: 5, revision: 2, pending: true },
+            },
+          ],
+        },
+        200,
+        { after: verifyStandingsBelowTabs }
+      ),
     ],
     ["denied-light", liveScene({}, 403, { theme: "light" })],
     ["retrying", liveScene({}, 503)],
